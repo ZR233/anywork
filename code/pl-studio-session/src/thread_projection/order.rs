@@ -108,21 +108,14 @@ pub(super) fn presentation_ids<'a>(
     items: &'a [pl_model::completion::CompletionPresentationItem],
 ) -> impl Iterator<Item = String> + 'a {
     items.iter().flat_map(move |item| {
-        item.parts
-            .iter()
-            .map(move |part| {
-                presentation_id(
-                    attempt_id,
-                    generation,
-                    &item.provider_item_id,
-                    Some(presentation_part(part)),
-                )
-            })
-            .chain(
-                item.parts
-                    .is_empty()
-                    .then(|| presentation_id(attempt_id, generation, &item.provider_item_id, None)),
+        item.row_parts().map(move |part| {
+            presentation_id(
+                attempt_id,
+                generation,
+                &item.provider_item_id,
+                part.map(presentation_part),
             )
+        })
     })
 }
 

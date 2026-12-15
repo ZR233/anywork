@@ -498,11 +498,8 @@ impl Edit<'_> {
                     PureError::MemoryError(format!("presentation item reservation failed: {error}"))
                 })
         };
-        if item.parts.is_empty() {
-            reserve(None)?;
-        }
-        for part in &item.parts {
-            reserve(Some(presentation_part(part.kind, part.content_index)))?;
+        for part in item.row_parts() {
+            reserve(part.map(|part| presentation_part(part.kind, part.content_index)))?;
         }
         let item_id: Arc<str> = Arc::from(provider_item_id);
         for part in &item.parts {

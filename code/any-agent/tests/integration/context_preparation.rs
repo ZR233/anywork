@@ -1242,6 +1242,101 @@ async fn capacity_recovery_thread(dispatched: Arc<std::sync::atomic::AtomicUsize
     thread
 }
 
+#[derive(Debug)]
+struct ConcurrentHistory {
+    thread: AgentHost,
+    rewrite: bool,
+    attempts: Arc<Mutex<Vec<bool>>>,
+}
+
+impl ContextPreparationHook for ConcurrentHistory {
+    async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+        let result = CapacityRecovery(self.attempts.clone())
+            .before_step(request.clone())
+            .await;
+        if self.rewrite {
+            let mut records = request.committed_context.records.to_vec();
+            // Same length and identities, different content.
+            records[0].content = vec![text("corrected history")];
+            self.thread
+                .replace_context(any_agent::thread::ReplaceContext {
+                    expected_revision: request.committed_context.revision,
+                    reason: any_agent::thread::ContextReplacementReason::Rebuild,
+                    records,
+                })
+                .await
+                .unwrap();
+        } else {
+            for (id, content) in [("first", vec![text("added")]), ("old", vec![])] {
+                self.thread
+                    .patch_runtime_facts(vec![RuntimeFact {
+                        source_id: id.into(),
+                        content,
+                    }])
+                    .await
+                    .unwrap();
+            }
+        }
+        result
+    }
+}
+
+#[tokio::test]
+async fn compaction_keeps_concurrent_tail_and_clears_but_never_overwrites_rewritten_history() {
+    for rewrite in [false, true] {
+        let thread = capacity_recovery_thread(Default::default()).await;
+        let before = thread
+            .update_facts(vec![RuntimeFact {
+                source_id: "old".into(),
+                content: vec![text("obsolete")],
+            }])
+            .await
+            .unwrap();
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        thread
+            .set_context_preparation(Some(ContextPreparer::new(ConcurrentHistory {
+                thread: thread.clone(),
+                rewrite,
+                attempts: attempts.clone(),
+            })))
+            .await
+            .unwrap();
+        let result = thread
+            .compact_context(before.revision, Default::default())
+            .await;
+        let snapshot = thread.snapshot();
+        thread.set_context_preparation(None).await.unwrap();
+        thread.close().await.unwrap();
+        assert_eq!(*attempts.lock().unwrap(), [true]);
+        if rewrite {
+            assert!(matches!(
+                result,
+                Err(any_agent::thread::ThreadError::ContextConflict { .. })
+            ));
+            assert_eq!(
+                snapshot.context.records[0].content,
+                [text("corrected history")]
+            );
+            assert_eq!(snapshot.context.records.len(), before.records.len());
+        } else {
+            let reduced = result.unwrap();
+            assert_eq!(reduced, snapshot.context);
+            assert_eq!(reduced.records.len(), 3);
+            assert_eq!(reduced.records[0].id, "reduced");
+            assert_eq!(reduced.records[1].content, [text("added")]);
+            assert!(
+                matches!(&reduced.records[2].source, ContextSource::RuntimeFact {source_id} if source_id == "old")
+            );
+            assert!(
+                snapshot
+                    .runtime_facts
+                    .iter()
+                    .any(|f| f.source_id == "old" && f.content.is_empty())
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn manual_compaction_commits_without_new_input_or_model_turn_and_can_continue() {
     let (model, observed) = ScriptedModel::new(&[]);

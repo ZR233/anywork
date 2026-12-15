@@ -1855,6 +1855,54 @@ fn live_status_reasoning_completed_matches_fifo_and_refreshes_preview() -> Resul
         other => panic!("expected Working, got {other:?}"),
     }
 
+    // An empty completion must not erase the last useful heading, whether
+    // that heading came from a prior item or from this item's own deltas.
+    for (id, delta, expected) in [
+        ("r-3", None, "Second completed summary"),
+        ("r-4", Some("Reading files"), "Reading files"),
+    ] {
+        if let Some(text) = delta {
+            let _ = layer.on_live_event(&CoreLiveEvent::ReasoningDelta {
+                attempt_id: "att-1".into(),
+                item_id: id.into(),
+                generation: 0,
+                text: text.into(),
+                replace: false,
+                is_summary: true,
+            });
+        }
+        let empty = make_text_event(
+            &format!("att-1:{id}"),
+            HistoryEventKind::ReasoningCompleted,
+            None,
+            "",
+            "turn-1",
+            resources,
+        )?;
+        let snapshot = layer.on_history_record(&empty.to_record()).unwrap();
+        assert!(matches!(snapshot.phase, LiveStatusPhase::Working {
+            reasoning_preview: Some(ref preview), ..
+        } if preview == expected));
+    }
+    let boundary = make_text_event(
+        "answer",
+        HistoryEventKind::TextCompleted,
+        Some(ThreadTextChannel::Final),
+        "done",
+        "turn-1",
+        resources,
+    )?;
+    assert!(matches!(
+        layer
+            .on_history_record(&boundary.to_record())
+            .unwrap()
+            .phase,
+        LiveStatusPhase::Working {
+            reasoning_preview: None,
+            ..
+        }
+    ));
+
     Ok(())
 }
 
@@ -2208,6 +2256,30 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
     envelope.fields.remove("arguments");
     prepare_event(&mut completed, resources, envelope)?;
     let mut batch = vec![completed];
+    // Older writers materialized one completed row per provider item without parts.
+    // They must not consume page slots or displace the real reasoning body below.
+    for index in 0..20 {
+        let id = any_agent::model::presentation::presentation_item_id(
+            "attempt",
+            0,
+            &format!("private-{index}"),
+            None,
+        );
+        let mut empty = make_text_event(
+            &id,
+            HistoryEventKind::ReasoningCompleted,
+            None,
+            "",
+            "turn",
+            resources,
+        )?;
+        let mut envelope: EventPayloadEnvelope = serde_json::from_str(&empty.payload_json)?;
+        envelope.fields.clear();
+        envelope.meta.started_at = None;
+        envelope.head = None;
+        prepare_event(&mut empty, resources, envelope)?;
+        batch.push(empty);
+    }
     for i in 0..79 {
         let call = format!("tool-{i}");
         for (stage, output) in [
@@ -2238,6 +2310,21 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
     batch.push(reasoning);
     store.accept_batch(&batch).await?;
     let reader = store.reader();
+    let catch_up = reader
+        .committed_events_after(boundary, boundary + 22, 22)
+        .await?;
+    assert_eq!(catch_up.len(), 22);
+    assert_eq!(catch_up[0].timeline_role, HistoryTimelineRole::Work);
+    assert!(
+        catch_up[1..21]
+            .iter()
+            .enumerate()
+            .all(
+                |(offset, record)| record.timeline_role == HistoryTimelineRole::Hidden
+                    && record.seq == boundary + 2 + offset as u64
+            )
+    );
+    assert_eq!(catch_up[21].timeline_role, HistoryTimelineRole::Work);
     let started = std::time::Instant::now();
     let load = |cursor| {
         super::TimelineDataLayer::load_work_group_members(&reader, Some(boundary), None, cursor, 9)

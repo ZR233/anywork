@@ -17,6 +17,7 @@ pub(super) struct ModePreparation {
 pub(super) fn freeze_mode_for_turn(
     request: &mut ContextPreparationRequest,
     modes: Option<&crate::mode::ThreadModeManager>,
+    prepared: Option<&[ExtensionMutation]>,
 ) -> Result<ModePreparation, any_agent::model::ModelError> {
     let Some(modes) = modes.filter(|_| {
         !request
@@ -51,7 +52,29 @@ pub(super) fn freeze_mode_for_turn(
     }
     let new_turn = root_prompt.is_some()
         && previous.frozen_turn_id.as_deref() != Some(request.model.turn_id.as_str());
-    let next = if new_turn {
+    // An in-flight turn has already selected its mode. Reuse that selection unless
+    // the owner installed a different snapshot, and never read a hot-reloaded catalog.
+    let next = if let Some(writes) = prepared
+        && new_turn
+    {
+        let selected = writes.iter().find_map(|write| match write {
+            ExtensionMutation::Put {
+                id,
+                expected_revision: Some(revision),
+                payload,
+            } if id == crate::mode::MODE_EXTENSION && *revision == record.revision => Some(payload),
+            _ => None,
+        });
+        match selected {
+            Some(payload) => crate::mode::decode_mode_snapshot(payload).map_err(receipt_error)?,
+            None => {
+                let current = previous.registered().map_err(receipt_error)?;
+                previous
+                    .updated_for_turn(&current, request.model.turn_id.clone())
+                    .map_err(receipt_error)?
+            }
+        }
+    } else if new_turn {
         let mode = modes
             .snapshot()
             .mode(&previous.definition.id)

@@ -377,6 +377,27 @@ mod tests {
             definitions.join("generic-enabled.toml"),
             generic_enabled.encode()?,
         )?;
+        for (id, command, args) in [
+            ("agy-command", "agy", vec!["acp"]),
+            (
+                "agy-server-command",
+                "agy_acp_server.exe",
+                vec!["--arbitrary"],
+            ),
+        ] {
+            let definition = crate::config::AcpServiceDefinition {
+                billing_policy: None,
+                id: id.into(),
+                display_name: id.into(),
+                enabled: false,
+                launch: crate::config::AcpLaunch::Command {
+                    command: command.into(),
+                    args: args.into_iter().map(str::to_owned).collect(),
+                },
+                env: Default::default(),
+            };
+            std::fs::write(definitions.join(format!("{id}.toml")), definition.encode()?)?;
+        }
         let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
             studio_home: Some(home.path().to_owned()),
             host: StudioHostKind::Test,
@@ -402,9 +423,36 @@ mod tests {
                 .capabilities
                 .query_usage
         };
+        let brand_key_for = |id: &str| {
+            accounts
+                .iter()
+                .find(|account| {
+                    account.identity
+                        == AccountIdentity::Acp {
+                            account_id: id.into(),
+                        }
+                })
+                .unwrap_or_else(|| panic!("missing summary for {id}"))
+                .brand_key
+                .clone()
+        };
         assert!(query_usage_for("template-enabled"));
         assert!(!query_usage_for("template-disabled"));
         assert!(!query_usage_for("generic-enabled"));
+        assert_eq!(
+            brand_key_for("template-enabled").as_deref(),
+            Some("antigravity")
+        );
+        assert_eq!(
+            brand_key_for("template-disabled").as_deref(),
+            Some("antigravity")
+        );
+        assert_eq!(brand_key_for("generic-enabled"), None);
+        assert_eq!(brand_key_for("agy-command").as_deref(), Some("antigravity"));
+        assert_eq!(
+            brand_key_for("agy-server-command").as_deref(),
+            Some("antigravity")
+        );
         runtime.shutdown_runtime().await?;
         Ok(())
     }

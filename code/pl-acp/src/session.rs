@@ -1535,6 +1535,7 @@ impl State {
         });
         if !matches_tool(PermissionToolCall {
             name,
+            wrapped_mcp_server: wrapped_mcp_server(request),
             meta: request.tool_call.meta.as_ref(),
         }) {
             return None;

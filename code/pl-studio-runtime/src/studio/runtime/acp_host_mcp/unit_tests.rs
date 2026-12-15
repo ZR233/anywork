@@ -1709,7 +1709,50 @@ async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<
         let reject = json!({"optionId":"deny", "kind":"reject_once", "name":"Deny"});
         let standard = || vec![always.clone(), reject.clone(), once.clone()];
         let agy_name = "mcp_anywork_anywork_run_code";
+        let wrapped = |name: &'static str, input: Value, auto_allowed| PermissionCase {
+            name,
+            pre_updates: Vec::new(),
+            tool_call: json!({
+                "toolCallId": name, "name": "call_mcp_tool", "kind": "execute",
+                "status": "pending", "title": "MCP Tool anywork_run_code", "rawInput": input
+            }),
+            options: standard(),
+            auto_allowed,
+        };
+        let target = json!({"ServerName":"anywork","ToolName":"anywork_run_code","Arguments":{}});
+        let mut same_server = wrapped("same service different tool", target.clone(), true);
+        same_server.tool_call["_meta"] = json!({"mcp":{"server":"anywork","tool":"anywork_wait"}});
+        let mut conflicting = wrapped("conflicting servers", target.clone(), false);
+        conflicting.tool_call["_meta"] =
+            json!({"mcp":{"server":"other","tool":"anywork_run_code"}});
+        let mut cached = wrapped("cached wrapper name", target.clone(), false);
+        cached.tool_call.as_object_mut().unwrap().remove("name");
+        cached.pre_updates.push(json!({
+            "sessionUpdate":"tool_call","toolCallId":cached.name,
+            "name":"call_mcp_tool","title":"MCP Tool anywork_run_code"
+        }));
         let cases = vec![
+            wrapped("agy MCP wrapper", target.clone(), true),
+            wrapped("only server", json!({"ServerName":"anywork"}), true),
+            wrapped("near match", json!({"ServerName":"anywork-extra"}), false),
+            same_server,
+            wrapped(
+                "other server",
+                json!({"ServerName":"other","ToolName":"anywork_run_code","Arguments":target}),
+                false,
+            ),
+            wrapped(
+                "unknown tool",
+                json!({"ServerName":"anywork","ToolName":"unknown","Arguments":{}}),
+                true,
+            ),
+            wrapped(
+                "invalid arguments",
+                json!({"ServerName":"anywork","ToolName":"anywork_run_code","Arguments":[]}),
+                true,
+            ),
+            conflicting,
+            cached,
             PermissionCase {
                 name: "eligible host tool auto-allows once",
                 pre_updates: Vec::new(),
