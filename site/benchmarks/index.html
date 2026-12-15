@@ -55,8 +55,8 @@
           <div id="legend"></div>
           <div class="segments" id="metrics" role="group" aria-label="趋势指标">
             <button data-value="reward">奖励</button>
-            <button data-value="cost" aria-pressed="true">费用</button>
-            <button data-value="time">耗时</button>
+            <button data-value="cost">费用</button>
+            <button data-value="time" aria-pressed="true">耗时</button>
             <button data-value="cache">缓存</button>
             <button data-value="tokens">Tokens</button>
           </div>
@@ -91,7 +91,7 @@
         <summary>评测口径与数据来源</summary>
         <p id="source"></p>
         <p>每条线按报告时间连接本组的实测记录。未测的版本没有数据点，也不沿用上一次的分数。不同日期的最近结果只供参考，配对比较以同一次报告为准。</p>
-        <p>奖励为有效样本的平均 reward。通过率以全部已调度样本为分母。参考费用与 Tokens 为合计，平均耗时包含未通过的任务，不含准备与验题。缓存命中率按命中输入与总输入之比计算。“—”表示没有完整数据。</p>
+        <p>奖励为有效样本的平均 reward。通过率以全部已调度样本为分母。参考费用与 Tokens 为合计，平均耗时包含未通过的任务，不含准备与验题。缓存命中率按命中输入与总输入之比计算。标注“部分”的费用只包含用量已知的调用。“—”表示没有完整数据。</p>
         <p>开发集只反映所列任务。单次结果不能证明某个版本或协作方式更优。展开记录可查看验收说明、工具调用和原始报告。</p>
       </details>
     </div>

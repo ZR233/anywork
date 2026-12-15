@@ -114,7 +114,8 @@ tr > :last-child:not(:only-child) { width: 44px; text-align: center; }
   .panel { padding: 14px 12px 8px; margin-bottom: 12px; }
   .segments { width: 100%; }
   .segments button { font-size: 13px; padding: 9px 8px; }
-  #legend { gap: 6px 12px; font-size: 12px; }
+  #legend { gap: 6px 14px; font-size: 12px; }
+  #legend .role { display: none; }
   .badge { gap: 5px; }
   .footnote { font-size: 12px; margin-bottom: 5px; }
   #hint { width: 100%; }

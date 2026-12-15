@@ -42,10 +42,17 @@ function format(key, value) {
   return value === null ? "—" : metrics[key][1](value);
 }
 
+function cellText(key, stats) {
+  if (key === "cost" && stats.costs.referenceUsd === null && stats.costs.knownReferenceUsd !== null) {
+    return "部分 " + usd(Number(stats.costs.knownReferenceUsd));
+  }
+  return format(key, metricValue(stats, key));
+}
+
 function badge(key) {
   const { color, name, role } = series[key];
   return `<span class="badge" style="--series:${color}">
-    <i class="shape ${key}" aria-hidden="true"></i>${name}${role ? ` · ${role}` : ""}</span>`;
+    <i class="shape ${key}" aria-hidden="true"></i><span>${name}${role ? `<span class="role"> · ${role}</span>` : ""}</span></span>`;
 }
 
 function options(select, items, current = 0) {
@@ -54,7 +61,7 @@ function options(select, items, current = 0) {
 }
 
 let taskGroups, modelGroups, runs, rows;
-let metric = "cost";
+let metric = "time";
 let taskId = "";
 let byVersion = false;
 let revision = 0;
@@ -209,14 +216,14 @@ function draw() {
     if (!list) return "";
     return `<strong>${date(list[0].run)} UTC</strong><br>${label}` +
       list.map(({ variant, stats }) =>
-        `<br>${badge(variant.variant)} ${esc(version(variant))}　<b>${esc(format(metric, metricValue(stats, metric)))}</b>`
+        `<br>${badge(variant.variant)} ${esc(version(variant))}　<b>${esc(cellText(metric, stats))}</b>`
       ).join("") + "<br>点击实测点查看报告";
   };
   chart.setOption({
     animation: false,
     textStyle: { fontFamily: getComputedStyle(target).fontFamily, color: "#54483e", fontSize: 12 },
     tooltip: { trigger: "axis", confine: true, formatter: tooltip, axisPointer: { type: "line" } },
-    grid: { left: byVersion ? 42 : 10, right: byVersion ? 56 : 38, top: 27, bottom: 10, containLabel: true },
+    grid: { left: byVersion ? 42 : 10, right: 82, top: 20, bottom: 10, containLabel: true },
     graphic: noData ? [{ type: "text", left: "center", top: "middle", style: { text: `暂无完整的${label}数据`, fill: "#6c5e53", fontSize: 15 } }] : [],
     xAxis: {
       show: !noData, type: "category", data: axis, boundaryGap: axis.length === 1,
@@ -248,9 +255,9 @@ function draw() {
             symbolOffset: [offset * 15, 0],
             label: {
               show: i === points.length - 1 && n !== null && axis.length <= 12,
-              position: id === axis[0] && axis.length > 1 ? "right" : "top",
+              position: "right",
               color, fontWeight: 600, distance: 8,
-              formatter: () => format(metric, n),
+              formatter: () => metric === "tokens" ? axisLabel(n) : format(metric, n).replaceAll(" ", ""),
             },
           };
         }),
@@ -258,9 +265,12 @@ function draw() {
     }),
   }, true);
   target.setAttribute("aria-label", `${label}历史趋势，${axis.length} 轮，详见下方历史记录`);
+  const partial = metric === "cost" && rows.some(({ stats }) =>
+    stats.costs.referenceUsd === null && stats.costs.knownReferenceUsd !== null);
   const ratesDiffer = metric === "cost" && new Set(runs.map(run => run.pricingTableVersion)).size > 1;
   $("#hint").textContent = `${label} · 按实测时间排序，未测版本留空` +
     (axis.length === 1 ? "。当前仅一轮，显示单点" : "") +
+    (partial ? "。费用不完整的记录仅在表中列出已知部分" : "") +
     (ratesDiffer ? "。各轮参考价表不同，详见记录" : "");
 }
 
@@ -278,7 +288,7 @@ function renderTable(target, entries, caption) {
         <th scope="row">${badge(v.variant)}</th>
         <td>${esc(version(v))}</td>
         <td><time title="${date(run)} UTC" datetime="${esc(run.recordedAt)}">${target.id === "history" ? date(run).slice(2) : run.recordedAt.slice(5, 10).replace("-", "/")}</time></td>
-        ${columns.map(k => `<td data-label="${metrics[k][0]}">${esc(format(k, metricValue(stats, k)))}</td>`).join("")}
+        ${columns.map(k => `<td data-label="${metrics[k][0]}">${esc(cellText(k, stats))}</td>`).join("")}
         <td><button class="expand" id="${id}" data-index="${index}" aria-expanded="false"
           aria-label="${esc(`${series[v.variant].name} ${version(v)} ${date(run)} 详情`)}">›</button></td>
       </tr>`;
@@ -318,7 +328,7 @@ function description({ variant: v, stats }, run) {
     `<li><b>${esc(taskLabel(task.taskId))}</b>
       <span>奖励 ${format("reward", task.validRewardMean)}</span>
       <span>${task.successes}/${task.scheduled} 通过</span>
-      <span>${esc(usd(metricValue(task, "cost")))}</span>
+      <span>${esc(cellText("cost", task))}</span>
       <span>${esc(duration(task.wallMsMean))}</span>
       <span>缓存 ${pct(task.tokens.cacheHitRate)}</span>
     </li>`).join("");
@@ -395,7 +405,7 @@ async function start() {
     Object.entries(metrics).filter(([k]) => !columns.includes(k))
       .map(([k, [name]]) => `<option value="${k}">${name}</option>`).join("");
   $("#diagnostics").onchange = event => {
-    metric = event.target.value || "cost";
+    metric = event.target.value || "time";
     toggle("#metrics", metric);
     draw();
   };
