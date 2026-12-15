@@ -341,3 +341,90 @@ fn compact_reference_keeps_complex_arguments_in_full_discovery() {
     catalog[0].execution = ExecutionMode::Spawned;
     assert_eq!(render_resident_reference(&catalog), Some(reference));
 }
+
+#[test]
+fn discovery_matches_multi_token_queries_and_ranks_by_coverage() {
+    use crate::tool::opaque::{ProgramCatalogEntry, ToolDocumentation};
+    use api::{ApiInput, discover};
+    let entry = |id: &str, group: &str, description: &str| ToolCatalogEntry {
+        instance_id: uuid::Uuid::new_v4(),
+        document: ProgramCatalogEntry {
+            declaration: Arc::new(ModelToolDeclaration {
+                tool_id: id.into(),
+                definition: ToolDefinition::json(id, description, json!({"type":"object"}))
+                    .unwrap(),
+                allow_programmatic: false,
+                presentation_contract: None,
+            }),
+            exposure: ToolExposure::Program { parallel: false },
+            execution: ExecutionMode::Awaited,
+            documentation: ToolDocumentation::OnDemand,
+            group: group.into(),
+            required_review_report: false,
+        },
+    };
+    let catalog = vec![
+        entry(
+            "deepseek_web_search",
+            "builtin",
+            "Search the web through DeepSeek when other configured search tools are unavailable.",
+        ),
+        entry(
+            "deepseek_web_fetch",
+            "builtin",
+            "Fetch a web page as Markdown through DeepSeek when other extraction tools are unavailable.",
+        ),
+        entry(
+            "read_file",
+            "workspace",
+            "Read lines from a workspace file.",
+        ),
+        entry("exec", "workspace", "Run a shell command in the workspace."),
+    ];
+
+    let ids = |query: &str| -> Vec<String> {
+        let output = discover(
+            ApiInput {
+                query: Some(query.into()),
+                ..Default::default()
+            },
+            &catalog,
+        )
+        .unwrap();
+        output.data().unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Multi-keyword natural query (e.g. model searching for weather/web/search/fetch tools)
+    // matches both DeepSeek web tools and excludes unrelated workspace tools.
+    assert_eq!(
+        ids("weather web search fetch http"),
+        vec!["deepseek_web_fetch", "deepseek_web_search"]
+    );
+
+    // Space-separated tokens rank tools matching more distinct tokens ahead of partial matches.
+    assert_eq!(
+        ids("web search"),
+        vec!["deepseek_web_search", "deepseek_web_fetch"]
+    );
+    assert_eq!(
+        ids("web web search"),
+        vec!["deepseek_web_search", "deepseek_web_fetch"]
+    );
+
+    // Punctuation-separated tokens are also split cleanly.
+    assert_eq!(
+        ids("web,fetch/search"),
+        vec!["deepseek_web_fetch", "deepseek_web_search"]
+    );
+
+    // Exact/full-substring summary match stays higher priority than multi-token fallback.
+    assert_eq!(ids("read lines"), vec!["read_file"]);
+
+    // Pure delimiter queries return empty without failing.
+    assert!(ids(", / |").is_empty());
+}
