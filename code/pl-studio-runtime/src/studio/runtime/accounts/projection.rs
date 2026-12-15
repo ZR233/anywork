@@ -116,6 +116,8 @@ pub(super) fn read_changed(
                                         &entry.definition,
                                     )
                             });
+                        let brand_key =
+                            crate::studio::runtime::acp_accounts::account_brand_key(&account);
                         accounts.push(AccountSummary {
                             identity: AccountIdentity::Acp {
                                 account_id: account.account_id,
@@ -123,9 +125,7 @@ pub(super) fn read_changed(
                             name: account.name,
                             display_endpoint: None,
                             chatgpt_account: None,
-                            brand_key: account
-                                .template
-                                .map(|template| template.as_str().to_owned()),
+                            brand_key,
                             is_default: false,
                             billing_kind: None,
                             billing_policy: None,

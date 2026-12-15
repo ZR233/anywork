@@ -35,4 +35,4 @@ mod upgrade_tests;
 
 pub(crate) use admission::{AcpAccountAcceptance, AcpAccountRuntime};
 pub(crate) use connection::{AccountConnection, PreparedConnection};
-pub(crate) use projection::acp_account_catalog;
+pub(crate) use projection::{account_brand_key, acp_account_catalog};
