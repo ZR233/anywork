@@ -102,6 +102,20 @@ impl std::fmt::Debug for StudioCompaction {
 }
 
 impl ContextPreparationHook for StudioCompaction {
+    fn refresh_compaction_facts(
+        &self,
+        extensions: &BTreeMap<String, ExtensionRecord>,
+        facts: &mut Vec<any_agent::thread::RuntimeFact>,
+    ) -> Result<(), ModelError> {
+        let mode = extensions
+            .get(crate::mode::MODE_EXTENSION)
+            .map(|record| crate::mode::workflow_binding_from_snapshot(&record.payload))
+            .transpose()
+            .map_err(receipt_error)?
+            .flatten();
+        super::facts::project_progress(extensions, mode, facts)
+    }
+
     fn validate_program_facts(
         &self,
         catalog: &[any_agent::tool::opaque::ProgramCatalogEntry],
@@ -146,8 +160,6 @@ impl StudioCompaction {
                 crate::mode::MODE_EXTENSION,
                 crate::instruction::INSTRUCTIONS_EXTENSION,
                 "studio.instructions.binding",
-                crate::workflow_tool::WORKFLOW_EXTENSION,
-                crate::plan_tool::PLAN_EXTENSION,
                 "studio.workspace",
             ],
         );
@@ -229,6 +241,9 @@ impl StudioCompaction {
                 == ThreadCompactionDecision::Keep
         };
         if keep {
+            // A normal preview uses the frozen projection. A compaction instead
+            // restores these facts from the owner's staged extensions at commit.
+            inputs.include_keys(&frozen, super::facts::PROGRESS_EXTENSIONS);
             // Only a non-compacting commit needs the repaired records as an owned candidate.
             let replacement = (repaired_instructions || repaired_document).then(|| {
                 any_agent::thread::ReplaceContext {
@@ -302,7 +317,8 @@ impl StudioCompaction {
                 // These facts are restored from their current owners after replacement.
                 // Their text cannot be reliably removed once paraphrased into a summary.
                 !matches!(&record.source, ContextSource::RuntimeFact { source_id }
-                    if is_tool_sdk_source(source_id) || matches!(source_id.as_str(), PROJECT_INSTRUCTIONS_SOURCE | PLATFORM_SOURCE | SESSION_FILES_SOURCE))
+                    if is_tool_sdk_source(source_id) || super::facts::is_progress_fact(source_id)
+                        || matches!(source_id.as_str(), PROJECT_INSTRUCTIONS_SOURCE | PLATFORM_SOURCE | SESSION_FILES_SOURCE))
             });
         model_request.attempt_id = call.inference_id.clone();
         model_request.members = Some(members);

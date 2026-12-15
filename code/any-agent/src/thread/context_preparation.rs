@@ -176,6 +176,18 @@ pub enum ContextPreparation {
 
 /// An optional context policy; implementation owns model protocols and its reduction algorithm.
 pub trait ContextPreparationHook: Send + Sync + fmt::Debug + 'static {
+    /// Reproject facts owned by live extensions after staging a compaction's writes.
+    /// Runs synchronously inside the owner's candidate transaction. Only derive facts
+    /// from the supplied state, without I/O. Frozen compaction inputs still require
+    /// revision checks and cannot be rebased here.
+    fn refresh_compaction_facts(
+        &self,
+        _extensions: &BTreeMap<String, ExtensionRecord>,
+        _facts: &mut Vec<RuntimeFact>,
+    ) -> Result<(), ModelError> {
+        Ok(())
+    }
+
     /// Checks that the staged facts agree with the plan after applying the host's exclusions.
     fn validate_program_facts(
         &self,
@@ -192,6 +204,12 @@ pub trait ContextPreparationHook: Send + Sync + fmt::Debug + 'static {
     ) -> impl Future<Output = ContextPreparation> + Send;
 }
 trait ErasedHook: Send + Sync + fmt::Debug {
+    fn refresh_compaction_facts(
+        &self,
+        extensions: &BTreeMap<String, ExtensionRecord>,
+        facts: &mut Vec<RuntimeFact>,
+    ) -> Result<(), ModelError>;
+
     fn validate_program_facts(
         &self,
         catalog: &[ProgramCatalogEntry],
@@ -204,6 +222,14 @@ trait ErasedHook: Send + Sync + fmt::Debug {
     ) -> futures::future::BoxFuture<'_, ContextPreparation>;
 }
 impl<T: ContextPreparationHook> ErasedHook for T {
+    fn refresh_compaction_facts(
+        &self,
+        extensions: &BTreeMap<String, ExtensionRecord>,
+        facts: &mut Vec<RuntimeFact>,
+    ) -> Result<(), ModelError> {
+        ContextPreparationHook::refresh_compaction_facts(self, extensions, facts)
+    }
+
     fn validate_program_facts(
         &self,
         catalog: &[ProgramCatalogEntry],
@@ -502,7 +528,7 @@ impl Owner {
                     instruction_binding,
                     rejected_mutations,
                     replacement,
-                    facts,
+                    mut facts,
                     mutations,
                     excluded_tool_ids,
                 } => {
@@ -527,9 +553,14 @@ impl Owner {
                         if compacted && compaction_applied {
                             return Err(ThreadError::InvalidContext);
                         }
+                        extensions::stage_extensions(&mut candidate, mutations)?;
+                        if compacted {
+                            hook.0
+                                .refresh_compaction_facts(&candidate.extensions, &mut facts)
+                                .map_err(|error| ThreadError::Model(Arc::new(error)))?;
+                        }
                         hook.0
                             .validate_program_facts(&final_plan.program_catalog(), &facts)?;
-                        extensions::stage_extensions(&mut candidate, mutations)?;
                         if let Some(mut replacement) = replacement {
                             if let Some(binding) = instruction_binding {
                                 binding.resolve(&mut replacement, &candidate)?;

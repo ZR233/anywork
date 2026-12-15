@@ -191,15 +191,35 @@ class _ChatItemViewState extends State<ChatItemView> {
     ),
     'agent' => _agent(context),
     'inference' => _inference(context),
-    'contextCompaction' => TimelineActivityRow(
-      icon: Icons.compress_outlined,
-      label: context.l10n.timelineContextCompacted,
-      expandable: false,
-    ),
+    'contextCompaction' => _compaction(context),
     'connection' => _connection(context),
     'raw' => _raw(context),
     _ => _unavailable('未知内容类别：${item.type}', null),
   };
+
+  Widget _compaction(BuildContext context) {
+    final outcome = chatObject(
+      item.data['outcome'],
+      'contextCompaction.outcome',
+    );
+    final status = chatString(
+      outcome['kind'],
+      'contextCompaction.outcome.kind',
+    );
+    final l10n = context.l10n;
+    return TimelineActivityRow(
+      icon: Icons.compress_outlined,
+      isIssue: status == 'failed',
+      label: switch (status) {
+        'completed' => l10n.timelineContextCompacted,
+        'failed' || 'cancelled' => l10n.acpUpdateCompaction(
+          localizedOutcomeStatus(context, status),
+        ),
+        _ => l10n.acpUpdateCompaction(l10n.timelineWaitUnknownStatus),
+      },
+      expandable: false,
+    );
+  }
 
   Widget _connection(BuildContext context) {
     final reasonBody = item.body('reason');

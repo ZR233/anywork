@@ -27,15 +27,13 @@ pub(super) fn current_facts(
     mode: Option<&crate::mode::RegisteredThreadMode>,
     supports_function_calling: bool,
 ) -> Result<Vec<any_agent::thread::RuntimeFact>, any_agent::model::ModelError> {
-    use any_agent::{context::ContextContent, thread::RuntimeFact};
+    use any_agent::thread::RuntimeFact;
     let mut facts = request
         .current_facts
         .iter()
         .filter(|fact| {
-            !matches!(
-                fact.source_id.as_str(),
-                "studio.plan" | "studio.plan.document" | "studio.workflow" | "studio.workspace"
-            ) && !fact.source_id.starts_with("studio.instructions:")
+            fact.source_id != "studio.workspace"
+                && !fact.source_id.starts_with("studio.instructions:")
                 && !is_tool_sdk_source(&fact.source_id)
         })
         .cloned()
@@ -44,18 +42,65 @@ pub(super) fn current_facts(
     if supports_function_calling && let Some(fact) = resident_fact(request.program_catalog()) {
         facts.insert(fact.source_id.clone(), fact);
     }
-    let mut put = |source_id: &str, content: String| {
-        facts.insert(
-            source_id.into(),
-            RuntimeFact {
-                source_id: source_id.into(),
-                content: vec![ContextContent::Text {
-                    text: content.into(),
-                }],
-            },
+    if let Some(record) = request.extensions.get("studio.workspace") {
+        let fact = crate::agent_host::tools::runtime_text_fact(
+            "studio.workspace",
+            format!("Assigned workspace:\n{}", record.payload.content()),
         );
+        facts.insert(fact.source_id.clone(), fact);
+    }
+    if let Some(record) = request
+        .extensions
+        .get(crate::instruction::INSTRUCTIONS_EXTENSION)
+    {
+        let snapshot =
+            crate::instruction::decode_snapshot(&record.payload).map_err(receipt_error)?;
+        for record in snapshot.context_records(&request.model.thread_id) {
+            if let any_agent::context::ContextSource::RuntimeFact { source_id } = record.source {
+                facts.insert(
+                    source_id.clone(),
+                    RuntimeFact {
+                        source_id,
+                        content: record.content,
+                    },
+                );
+            }
+        }
+    }
+    let mut facts = facts.into_values().collect();
+    project_progress(
+        &request.extensions,
+        mode.and_then(|mode| mode.workflow_binding()),
+        &mut facts,
+    )?;
+    Ok(facts)
+}
+
+pub(super) const PROGRESS_EXTENSIONS: &[&str] = &[
+    crate::workflow_tool::WORKFLOW_EXTENSION,
+    crate::plan_tool::PLAN_EXTENSION,
+];
+
+pub(super) fn is_progress_fact(source_id: &str) -> bool {
+    matches!(
+        source_id,
+        "studio.plan" | "studio.plan.document" | "studio.workflow"
+    )
+}
+
+/// Plan and workflow describe current progress, independent of the history being summarized.
+pub(super) fn project_progress(
+    extensions: &std::collections::BTreeMap<String, any_agent::thread::extensions::ExtensionRecord>,
+    mode: Option<crate::workflow_tool::WorkflowBinding>,
+    facts: &mut Vec<any_agent::thread::RuntimeFact>,
+) -> Result<(), any_agent::model::ModelError> {
+    facts.retain(|fact| !is_progress_fact(&fact.source_id));
+    let mut put = |source_id: &str, content: String| {
+        facts.push(crate::agent_host::tools::runtime_text_fact(
+            source_id, content,
+        ));
     };
-    if let Some(record) = request.extensions.get(crate::plan_tool::PLAN_EXTENSION) {
+    if let Some(record) = extensions.get(crate::plan_tool::PLAN_EXTENSION) {
         let state = crate::plan_tool::decode_plan_state(&record.payload).map_err(receipt_error)?;
         let section =
             crate::plan_tool::plan_model_context_section(&state).map_err(receipt_error)?;
@@ -80,10 +125,7 @@ pub(super) fn current_facts(
             serde_json::to_string(&metadata).map_err(receipt_error)?,
         );
     }
-    if let Some(record) = request
-        .extensions
-        .get(crate::workflow_tool::WORKFLOW_EXTENSION)
-    {
+    if let Some(record) = extensions.get(crate::workflow_tool::WORKFLOW_EXTENSION) {
         let state =
             crate::workflow_tool::decode_workflow_state(&record.payload).map_err(receipt_error)?;
         if state.current_run.is_some() {
@@ -92,44 +134,17 @@ pub(super) fn current_facts(
                     "current workflow Mode snapshot is unavailable",
                 ))
             })?;
-            let section = crate::workflow_tool::workflow_model_context_section(
-                &state,
-                mode.workflow_binding(),
-            )
-            .map_err(receipt_error)?
-            .ok_or_else(|| {
-                receipt_error(std::io::Error::other(
-                    "current workflow state does not match its registered graph",
-                ))
-            })?;
+            let section = crate::workflow_tool::workflow_model_context_section(&state, Some(mode))
+                .map_err(receipt_error)?
+                .ok_or_else(|| {
+                    receipt_error(std::io::Error::other(
+                        "current workflow state does not match its registered graph",
+                    ))
+                })?;
             put("studio.workflow", section.content);
         }
     }
-    if let Some(record) = request.extensions.get("studio.workspace") {
-        put(
-            "studio.workspace",
-            format!("Assigned workspace:\n{}", record.payload.content()),
-        );
-    }
-    if let Some(record) = request
-        .extensions
-        .get(crate::instruction::INSTRUCTIONS_EXTENSION)
-    {
-        let snapshot =
-            crate::instruction::decode_snapshot(&record.payload).map_err(receipt_error)?;
-        for record in snapshot.context_records(&request.model.thread_id) {
-            if let any_agent::context::ContextSource::RuntimeFact { source_id } = record.source {
-                facts.insert(
-                    source_id.clone(),
-                    RuntimeFact {
-                        source_id,
-                        content: record.content,
-                    },
-                );
-            }
-        }
-    }
-    Ok(facts.into_values().collect())
+    Ok(())
 }
 
 /// A project document is an observation of the active working copy. Remove superseded texts

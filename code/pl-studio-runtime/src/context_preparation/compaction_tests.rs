@@ -223,10 +223,43 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
     ];
     let instructions = Arc::new(load_builtin_catalog());
     let modes = crate::mode::ThreadModeManager::default();
+    let mut workflow = None;
+    let mut initial_facts = dynamic_facts
+        .iter()
+        .map(|&(source, text)| crate::agent_host::tools::runtime_text_fact(source, text.to_owned()))
+        .collect::<Vec<_>>();
     if with_mode {
         let mode = crate::studio::thread::register_builtins(&modes, &instructions)?
             .mode(&crate::mode::ThreadModeId::auto())
             .context("Auto mode")?;
+        if !change_skill {
+            let binding = mode.workflow_binding().context("auto workflow")?;
+            let mut state = crate::workflow_tool::WorkflowSessionState {
+                revision: 1,
+                current_run: Some(crate::workflow_tool::new_run(&binding, None, "original", 1)),
+                ..Default::default()
+            };
+            thread
+                .mutate_extensions(vec![ExtensionMutation::Put {
+                    id: crate::workflow_tool::WORKFLOW_EXTENSION.into(),
+                    expected_revision: None,
+                    payload: crate::workflow_tool::encode_workflow_state(&state)?,
+                }])
+                .await?;
+            let previous_id = state.current_run.as_ref().unwrap().run_id.clone();
+            let section = crate::workflow_tool::workflow_model_context_section(
+                &state,
+                Some(binding.clone()),
+            )?
+            .context("initial workflow projection")?;
+            initial_facts.push(crate::agent_host::tools::runtime_text_fact(
+                crate::workflow_tool::WORKFLOW_EXTENSION,
+                section.content,
+            ));
+            state.revision += 1;
+            state.current_run = Some(crate::workflow_tool::new_run(&binding, None, "advanced", 2));
+            workflow = Some((previous_id, state));
+        }
         thread
             .mutate_extensions(vec![ExtensionMutation::Put {
                 id: crate::mode::MODE_EXTENSION.into(),
@@ -264,16 +297,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
             }],
         })
         .await?;
-    thread
-        .patch_runtime_facts(
-            dynamic_facts
-                .iter()
-                .map(|&(source, text)| {
-                    crate::agent_host::tools::runtime_text_fact(source, text.to_owned())
-                })
-                .collect(),
-        )
-        .await?;
+    thread.patch_runtime_facts(initial_facts).await?;
     let shutdown = CancellationToken::new();
     let server = tokio::spawn(
         axum::serve(listener, app)
@@ -297,7 +321,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
             .set_context_preparation(Some(preparer(
                 &route,
                 model,
-                                with_mode.then_some(modes),
+                with_mode.then_some(modes),
                 &config.models,
                 instructions.clone(),
                 None,
@@ -324,6 +348,15 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
             // An unrelated OnDemand publication occurs while the paid compaction reply is held.
             install_controls(&thread, true, "resident_fixture").await?;
         }
+        if let Some((_, state)) = &workflow {
+            let id = crate::workflow_tool::WORKFLOW_EXTENSION;
+            let revision = thread.snapshot().extensions[id].revision;
+            thread.mutate_extensions(vec![ExtensionMutation::Put {
+                id: id.into(),
+                expected_revision: Some(revision),
+                payload: crate::workflow_tool::encode_workflow_state(state)?,
+            }]).await?;
+        }
         release_compaction.notify_one();
         timeout(Duration::from_secs(5), run)
             .await
@@ -344,7 +377,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
     assert_eq!(
         sent.len(),
         if change_skill { 2 } else { 3 },
-        "unexpected request after the compaction result"
+        "unexpected request after the compaction result: {result:?}"
     );
     assert!(sent[0].contains("ORIGINAL_LEDGER") && sent[0].contains("KEEP_ORIGINAL_USER_INPUT"));
     assert!(sent[1].contains(&policy(&instructions).requirement));
@@ -382,6 +415,26 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
                 && sent[2].contains("KEEP_ORIGINAL_USER_INPUT")
         );
         assert!(!sent[2].contains("ORIGINAL_LEDGER"));
+        if let Some((old_id, state)) = workflow {
+            assert!(sent[0].contains(&old_id));
+            assert!(!sent[1].contains(&old_id));
+            let current_id = state.current_run.unwrap().run_id;
+            assert!(sent[2].contains(&current_id));
+            assert!(!sent[2].contains(&old_id));
+            // Inspect the atomic replacement itself. The next preparation can
+            // independently refresh facts and must not conceal a stale commit.
+            let effects = thread.effects().await?;
+            let mut replacements = effects
+                .iter()
+                .flat_map(|effect| effect.replacements.iter())
+                .filter(|replacement| replacement.reason == ContextReplacementReason::Compaction);
+            let replaced = serde_json::to_string(
+                &replacements.next().context("committed compaction")?.current,
+            )?;
+            assert!(replacements.next().is_none());
+            assert!(replaced.contains(&current_id));
+            assert!(!replaced.contains(&old_id));
+        }
     }
     Ok(())
 }
