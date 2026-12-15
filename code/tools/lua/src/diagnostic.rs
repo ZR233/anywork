@@ -161,6 +161,54 @@ pub(super) fn host_failure(
     }
 }
 
+fn syntax_hint(code: &str, line: Option<usize>, message: &str) -> String {
+    let at = line
+        .and_then(|n| code.lines().nth(n.checked_sub(1)?))
+        .unwrap_or_default();
+    if message.contains("near ':'")
+        && at
+            .split(|c: char| c != '_' && !c.is_alphanumeric())
+            .any(|word| word == "api")
+    {
+        return r#"Call the top-level api tool outside run_code with JSON such as {"ids":["exec"]}. Only the returned Lua calls belong in run_code."#.into();
+    }
+    let patch_call =
+        |s: &str| s.contains("tools.apply_patch(") || s.contains(r#"tools["apply_patch"]("#);
+    if patch_call(at) || (message.contains("<eof>") && patch_call(code)) {
+        return "Pass patch text directly. Complete the Lua call before the raw block. No proc.wait or closing Lua syntax after the patch.\n--! args=raw\nreturn tools.apply_patch(args.patch)\n--! arg patch\n*** Begin Patch\n...\n*** End Patch".into();
+    }
+    if message.contains("near '`'") {
+        return "Lua has no backtick strings. Use return proc.wait(tools.exec{command='pwd'}) for short commands. For scripts, use --! args=raw with command=args.cmd.".into();
+    }
+    if message.contains("near '#'") && at.contains("r#") {
+        return format!(
+            "Rust-style raw strings are invalid in Lua. Put the entire shell command and its heredoc after --! arg cmd.\n{RAW_ARGUMENT_EXAMPLE}"
+        );
+    }
+    if message.contains("invalid escape sequence")
+        || message.contains("unfinished string")
+        || message.contains("unfinished long string")
+    {
+        return format!(
+            "Put multiline shell text, regexes and backslashes in args.cmd verbatim. No backticks or Lua quotes around the raw block.\n{RAW_ARGUMENT_EXAMPLE}"
+        );
+    }
+    if (message.contains("<name> expected near") && at.contains(':'))
+        || message.contains("'}' expected near ':'")
+    {
+        return "Lua fields use = (e.g. timeoutMs=60000). Use return proc.wait(tools.exec{command='pwd', timeoutMs=60000})".into();
+    }
+    if at.trim_start().starts_with("const ") || at.contains("await ") {
+        return "Use local instead of const and remove await. Example: local r = proc.wait(tools.exec{command='pwd'}) print(r.stdout)".into();
+    }
+    if message.contains("']' expected near ':'") {
+        return "Use string.sub(s, -500) for a Lua string suffix. For slices in shell scripts use --! args=raw with args.cmd.".into();
+    }
+    format!(
+        "Check for a missing }} or extra ) and check [[...]] / [=[...]=] delimiters. For shell scripts use:\n{RAW_ARGUMENT_EXAMPLE}"
+    )
+}
+
 pub(super) fn capture(
     code: &str,
     error: mlua::Error,
@@ -185,9 +233,7 @@ pub(super) fn capture(
             _ => None,
         };
         let suggestion = match source {
-            InputSource::RawText(_) => format!(
-                "Use Lua: local r = proc.wait(tools.exec{{command='pwd'}}). Use key=value fields. Remove const and await. Check for a missing }} and check [[...]] / [=[...]=] delimiters. Use string.sub(s, -500) instead of s[-500:]. Put the whole shell script in a named raw argument:\n{RAW_ARGUMENT_EXAMPLE}"
-            ),
+            InputSource::RawText(_) => syntax_hint(code, line, &message),
             InputSource::StructuredWorker { .. } => format!(
                 "Use Lua local variables, direct calls without await, and key=value fields such as stderr=r.stderr. Pass structured arguments in the JSON args object with return tools.<name>(args). Shell example: {COMMAND_EXAMPLE}"
             ),

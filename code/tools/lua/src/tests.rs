@@ -231,8 +231,8 @@ async fn tool_description_examples_execute_verbatim() {
         .map(|tail| tail.split_once("\n```").expect("closed Lua example").0)
         .collect();
     let expected = [
-        ["ls -la"],
         ["python3 - <<'PY' || exit $?\nrows = [[1, 2]]\nprint(rows[0][-1:])\nPY"],
+        ["ls -la"],
     ];
     assert_eq!(blocks.len(), expected.len());
     for (index, (source, expected)) in blocks.into_iter().zip(expected).enumerate() {
@@ -327,6 +327,72 @@ async fn malformed_literal_compiles_before_any_dispatch_and_raw_retry_is_explici
         assert_eq!(run_raw(&corrected, host.clone()).await.error, None);
         assert_eq!(*host.0.lock().expect("recorded commands"), [command]);
     }
+}
+
+#[tokio::test]
+async fn syntax_recovery_distinguishes_discovery_fields_and_shell_text() {
+    let host = CommandMock::default();
+    for (program, hint) in [
+        (r#"print(api({"ids":["exec"]}))"#, "outside run_code"),
+        (
+            "const r = await tools.exec({command:'pwd'})",
+            "local instead of const",
+        ),
+        ("return tools.exec{command=`pwd`}", "command='pwd'"),
+        ("local text = r#\"first\nsecond\"#", "--! arg cmd"),
+        ("return tools.exec{command='pwd\nls'}", "args.cmd"),
+        (
+            "--! args=raw\nreturn tools.exec{command=args.cmd, timeoutMs:120000}\n--! arg cmd\nPRIVATE_COMMAND",
+            "timeoutMs=60000",
+        ),
+    ] {
+        let error = run_raw(program, host.clone())
+            .await
+            .error
+            .expect("invalid Lua");
+        assert!(
+            error.contains(hint) && !error.contains("PRIVATE_COMMAND"),
+            "{error}"
+        );
+    }
+    assert!(host.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn broken_patch_wrapper_suggests_a_direct_call_and_preserves_raw_text_on_retry() {
+    struct Patch(Arc<Mutex<Vec<String>>>);
+    impl ToolHost for Patch {
+        fn bindings(&self) -> Vec<Binding> {
+            vec![Binding {
+                name: "apply_patch".into(),
+                parallel: false,
+                kind: super::BindingKind::Text,
+            }]
+        }
+        async fn call(
+            &self,
+            name: String,
+            arguments: String,
+        ) -> Result<Option<Value>, CallFailure> {
+            assert_eq!(name, "apply_patch");
+            self.0.lock().unwrap().push(arguments);
+            Ok(Some(json!({"ok":true})))
+        }
+    }
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let bad = "return proc.wait(tools.apply_patch([=[*** Begin Patch\n*** End Patch\n]=])";
+    let error = run_raw(bad, Patch(calls.clone())).await.error.unwrap();
+    assert!(calls.lock().unwrap().is_empty());
+    let (_, hint) = error.split_once("--! args=raw\n").unwrap();
+    let (call, _) = hint.split_once("\n--! arg patch\n").unwrap();
+    let patch = format!(
+        "*** Begin Patch\n*** Add File: a\n{}*** End Patch",
+        "+text ]=] \\ ]]\n".repeat(3000)
+    );
+    let source = format!("--! args=raw\n{call}\n--! arg patch\n{patch}");
+    let result = run_raw(&source, Patch(calls.clone())).await;
+    assert_eq!(result.error, None);
+    assert_eq!(*calls.lock().unwrap(), [patch]);
 }
 
 #[tokio::test]
