@@ -67,7 +67,8 @@ impl BridgeStudioUpdateOperation {
             .map_err(|error| BridgeError::from(anyhow::anyhow!("{error}")))?;
         installed_bridge()?
             .studio
-            .abort_cancelled_studio_update_installation()
+            .updater()
+            .abort_cancelled_installation()
             .await
             .map_err(BridgeError::from)
     }
@@ -100,7 +101,7 @@ pub async fn check_studio_update() -> Result<(), BridgeError> {
     let token = cancellation.clone();
     let (checked, result) = tokio::sync::oneshot::channel();
     register_update_operation(cancellation, Arc::default(), async move {
-        let result = bridge.studio.check_studio_update(&token).await;
+        let result = bridge.studio.updater().check(&token).await;
         let completion = match &result {
             Ok(()) => Ok(()),
             Err(error)
@@ -197,7 +198,7 @@ pub async fn start_studio_background_update() -> Result<(), BridgeError> {
     let stop = StudioUpdateCancellation::new();
     let token = stop.clone();
     let owner = register_update_operation(stop, Arc::default(), async move {
-        bridge.studio.run_studio_background_updates(token).await;
+        bridge.studio.updater().run_background(token).await;
         Ok(())
     })
     .await;
@@ -210,7 +211,8 @@ pub async fn cancel_current_update_preparation() -> Result<(), BridgeError> {
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .cancel_current_update_preparation()
+        .updater()
+        .cancel_current_preparation()
         .await
         .map_err(BridgeError::from)
 }
@@ -240,7 +242,7 @@ pub async fn prepare_studio_update(
 ) -> Result<BridgeStudioUpdateOperation, BridgeError> {
     let _gate = lifecycle_gate().lock().await;
     let bridge = active_bridge().await?;
-    let state = bridge.studio.read_update_state().await;
+    let state = bridge.studio.updater().read_state().await;
     if state.revision() < expected_revision
         || !state
             .update()
@@ -257,7 +259,8 @@ pub async fn prepare_studio_update(
     let inner = register_update_operation(cancellation, result, async move {
         let result = bridge
             .studio
-            .prepare_studio_update(expected_revision, &version, token)
+            .updater()
+            .prepare(expected_revision, &version, token)
             .await
             .map_err(|error| format!("Studio update preparation owner failed: {error:#}"))?;
         *output.lock().await = Some(bridge_preparation_result(result));

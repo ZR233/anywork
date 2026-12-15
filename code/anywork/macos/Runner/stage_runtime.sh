@@ -10,12 +10,6 @@ mkdir -p "$licenses"
 /usr/bin/ditto "$PROJECT_DIR/LICENSE.flutter" "$licenses/LICENSE.flutter"
 /usr/bin/ditto "$PROJECT_DIR/../../../LICENSE" "$licenses/LICENSE.anywork"
 /usr/bin/ditto "$PROJECT_DIR/../../pl-studio-runtime/THIRD_PARTY_NOTICES.md" "$licenses/THIRD_PARTY_NOTICES.md"
-if [ "${ANYWORK_DEMO:-}" = "true" ]; then
-  rm -f "$bridge"
-  rm -rf "$helpers"
-  rm -rf "$host_mcp"
-  exit 0
-fi
 : "${ANYWORK_BRIDGE_LIBRARY:?Run cargo xtask build-gui or run-gui to build the Rust bridge}"
 : "${ANYWORK_REMOTE_HELPER_DIR:?xtask must prepare bundled remote helpers}"
 : "${ANYWORK_HOST_MCP_DIR:?xtask must prepare native Host MCP resources}"

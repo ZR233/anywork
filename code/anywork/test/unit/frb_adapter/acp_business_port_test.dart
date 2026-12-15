@@ -3,6 +3,9 @@ import '../../support/test_app_lifecycle.dart';
 import 'dart:async';
 
 import 'package:anywork/src/app/app_composition.dart';
+
+import '../../support/fake_studio/fake_app_graph.dart';
+
 import 'package:anywork/src/infrastructure/frb/studio_api.dart';
 import 'package:anywork/src/rust/api/studio/handlers/acp_business/feed.dart';
 import 'package:anywork/src/rust/api/studio/types/acp_business.dart' as b;
@@ -693,7 +696,7 @@ void main() {
   });
 
   test('demo composition remains explicitly unsupported, never a fake ACP business session', () async {
-    final graph = createDemoAppGraph();
+    final graph = createFakeAppGraph();
     expect(() => graph.client.acpSessions, throwsUnsupportedError);
     final report = await graph.close(
       budget: ClientCloseBudget(const Duration(seconds: 5)),

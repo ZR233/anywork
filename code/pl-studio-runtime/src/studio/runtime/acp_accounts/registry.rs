@@ -19,7 +19,7 @@ use crate::studio::{paths::StudioPaths, unix_seconds};
 
 use pl_remote_helper::Executor;
 
-use super::super::acp_ops::{AcpTaskSlot, CommandLedger};
+use pl_acp_install::acp_ops::{AcpTaskSlot, CommandLedger};
 
 /// 每条接入在认证 owner 中的代次记录。
 pub(super) struct Slot {

@@ -45,8 +45,6 @@ pub mod execution_domain;
 pub mod invocation;
 pub mod remote;
 
-pub mod container;
-pub mod file;
 pub mod shell;
 pub mod workspace_file;
 

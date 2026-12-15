@@ -30,12 +30,6 @@ enum DesktopTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DemoMode {
-    Native,
-    Demo,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FlutterProcessMode {
     Batch,
     Resident,
@@ -43,7 +37,6 @@ enum FlutterProcessMode {
 
 #[derive(Debug, Clone, Copy)]
 struct FlutterInvocation<'a> {
-    demo_mode: DemoMode,
     process_mode: FlutterProcessMode,
     bridge_artifacts: Option<&'a RustBridgeArtifacts>,
     remote_helper_bundle_dir: Option<&'a Path>,
@@ -177,7 +170,6 @@ pub(crate) fn verify_gui() -> Result<()> {
         &workspace_root,
         &app_dir,
         &["analyze", "--no-pub", ".", "../anywork_previews"],
-        DemoMode::Native,
     )?;
     run_tool(
         "dart",
@@ -230,7 +222,6 @@ pub(crate) fn run_desktop_integration_test(
         &app_dir,
         &run_args,
         FlutterInvocation {
-            demo_mode: DemoMode::Native,
             process_mode: FlutterProcessMode::Resident,
             bridge_artifacts: Some(preparation.bridge()),
             remote_helper_bundle_dir: Some(preparation.helpers()),
@@ -320,7 +311,6 @@ pub(crate) fn run_gui(options: RunGuiOptions) -> Result<()> {
         configure_flutter_environment(
             &mut command,
             FlutterInvocation {
-                demo_mode: DemoMode::Native,
                 process_mode: FlutterProcessMode::Resident,
                 bridge_artifacts: None,
                 remote_helper_bundle_dir: None,
@@ -343,17 +333,11 @@ pub(crate) fn run_gui(options: RunGuiOptions) -> Result<()> {
         "startup_stage=development_preflight elapsed_ms={}",
         preflight_started.elapsed().as_millis()
     );
-    let demo_mode = if options.demo {
-        DemoMode::Demo
-    } else {
-        DemoMode::Native
-    };
-    let remote_helper_bundle_dir = prepare_remote_helpers(&workspace_root, demo_mode)?;
-    let host_mcp_bundle_dir = prepare_host_mcp(&workspace_root, demo_mode)?;
+    let remote_helper_bundle_dir = prepare_remote_helpers(&workspace_root)?;
+    let host_mcp_bundle_dir = prepare_host_mcp(&workspace_root)?;
     let run_args = run_gui_args(target, &version_define, &options);
     let bridge_artifacts = prepare_bridge_artifacts(
         &workspace_root,
-        demo_mode,
         BridgeConfiguration::Debug,
         options.no_full_migration,
     )?;
@@ -362,15 +346,14 @@ pub(crate) fn run_gui(options: RunGuiOptions) -> Result<()> {
         &app_dir,
         &run_args,
         FlutterInvocation {
-            demo_mode,
             process_mode: if options.inspect {
                 FlutterProcessMode::Resident
             } else {
                 FlutterProcessMode::Batch
             },
-            bridge_artifacts: bridge_artifacts.as_ref(),
-            remote_helper_bundle_dir: remote_helper_bundle_dir.as_deref(),
-            host_mcp_bundle_dir: host_mcp_bundle_dir.as_deref(),
+            bridge_artifacts: Some(&bridge_artifacts),
+            remote_helper_bundle_dir: Some(&remote_helper_bundle_dir),
+            host_mcp_bundle_dir: Some(&host_mcp_bundle_dir),
             log_level: options.log_level,
         },
     )
@@ -395,7 +378,6 @@ fn run_gui_native_launch(
     let version_define = format!("--dart-define=ANYWORK_VERSION={app_version}");
     print_context(workspace_root, app_dir);
     let spec = NativeLaunchSpec::from_options(app_dir, &options)?;
-    let demo_mode = spec.demo_mode;
     let (bundle_dir, bridge_artifacts, remote_helper_bundle_dir, host_mcp_bundle_dir) =
         if let Some(preparation) = DesktopTestPreparation::from_environment(workspace_root)? {
             ensure!(
@@ -403,8 +385,8 @@ fn run_gui_native_launch(
                 "--no-full-migration cannot use prebuilt desktop test inputs"
             );
             ensure!(
-                !spec.profile && spec.demo_mode == DemoMode::Native,
-                "the live test preparation requires a native debug build; profile/demo needs its own preparation"
+                !spec.profile,
+                "the live test preparation requires a native debug build; profile needs its own preparation"
             );
             let arguments = run_native_launch_args(
                 target,
@@ -427,7 +409,6 @@ fn run_gui_native_launch(
                     &spec,
                     &version_define,
                     FlutterInvocation {
-                        demo_mode,
                         process_mode: FlutterProcessMode::Batch,
                         bridge_artifacts: Some(preparation.bridge()),
                         remote_helper_bundle_dir: Some(preparation.helpers()),
@@ -438,9 +419,9 @@ fn run_gui_native_launch(
             })?;
             (
                 bundle,
-                Some(preparation.bridge().clone()),
-                Some(preparation.helpers().to_owned()),
-                Some(preparation.host_mcp().to_owned()),
+                preparation.bridge().clone(),
+                preparation.helpers().to_owned(),
+                preparation.host_mcp().to_owned(),
             )
         } else {
             let preflight_started = std::time::Instant::now();
@@ -450,11 +431,10 @@ fn run_gui_native_launch(
                 "startup_stage=native_preflight elapsed_ms={}",
                 preflight_started.elapsed().as_millis()
             );
-            let remote_helper_bundle_dir = prepare_remote_helpers(workspace_root, demo_mode)?;
-            let host_mcp_bundle_dir = prepare_host_mcp(workspace_root, demo_mode)?;
+            let remote_helper_bundle_dir = prepare_remote_helpers(workspace_root)?;
+            let host_mcp_bundle_dir = prepare_host_mcp(workspace_root)?;
             let bridge_artifacts = prepare_bridge_artifacts(
                 workspace_root,
-                demo_mode,
                 if spec.profile {
                     BridgeConfiguration::Profile
                 } else {
@@ -469,11 +449,10 @@ fn run_gui_native_launch(
                 &spec,
                 &version_define,
                 FlutterInvocation {
-                    demo_mode,
                     process_mode: FlutterProcessMode::Batch,
-                    bridge_artifacts: bridge_artifacts.as_ref(),
-                    remote_helper_bundle_dir: remote_helper_bundle_dir.as_deref(),
-                    host_mcp_bundle_dir: host_mcp_bundle_dir.as_deref(),
+                    bridge_artifacts: Some(&bridge_artifacts),
+                    remote_helper_bundle_dir: Some(&remote_helper_bundle_dir),
+                    host_mcp_bundle_dir: Some(&host_mcp_bundle_dir),
                     log_level: options.log_level,
                 },
             )?;
@@ -495,11 +474,10 @@ fn run_gui_native_launch(
     configure_flutter_environment(
         &mut command,
         FlutterInvocation {
-            demo_mode,
             process_mode: FlutterProcessMode::Resident,
-            bridge_artifacts: bridge_artifacts.as_ref(),
-            remote_helper_bundle_dir: remote_helper_bundle_dir.as_deref(),
-            host_mcp_bundle_dir: host_mcp_bundle_dir.as_deref(),
+            bridge_artifacts: Some(&bridge_artifacts),
+            remote_helper_bundle_dir: Some(&remote_helper_bundle_dir),
+            host_mcp_bundle_dir: Some(&host_mcp_bundle_dir),
             log_level: options.log_level,
         },
     );
@@ -624,7 +602,6 @@ struct NativeLaunchSpec {
     entrypoint: String,
     profile: bool,
     capture: bool,
-    demo_mode: DemoMode,
     report: Option<PathBuf>,
 }
 
@@ -657,11 +634,6 @@ impl NativeLaunchSpec {
             entrypoint,
             profile: options.profile,
             capture: options.capture,
-            demo_mode: if options.demo {
-                DemoMode::Demo
-            } else {
-                DemoMode::Native
-            },
             report: options.native_exit_report.clone(),
         })
     }
@@ -734,31 +706,24 @@ pub(crate) fn build_gui(options: BuildGuiOptions) -> Result<()> {
         codegen::check_gui_generated_sources_for_build(&workspace_root, &app_dir)?;
     }
     let version_define = format!("--dart-define=ANYWORK_VERSION={app_version}");
-    let demo_mode = if options.demo {
-        DemoMode::Demo
-    } else {
-        DemoMode::Native
-    };
-    let remote_helper_bundle_dir = prepare_remote_helpers(&workspace_root, demo_mode)?;
-    let host_mcp_bundle_dir = prepare_host_mcp(&workspace_root, demo_mode)?;
+    let remote_helper_bundle_dir = prepare_remote_helpers(&workspace_root)?;
+    let host_mcp_bundle_dir = prepare_host_mcp(&workspace_root)?;
     let configuration = if options.debug {
         BridgeConfiguration::Debug
     } else {
         BridgeConfiguration::Release
     };
     let args = build_gui_args(target, &version_define, configuration);
-    let bridge_artifacts =
-        prepare_bridge_artifacts(&workspace_root, demo_mode, configuration, false)?;
+    let bridge_artifacts = prepare_bridge_artifacts(&workspace_root, configuration, false)?;
     run_flutter_with_process_mode(
         &workspace_root,
         &app_dir,
         &args,
         FlutterInvocation {
-            demo_mode,
             process_mode: FlutterProcessMode::Batch,
-            bridge_artifacts: bridge_artifacts.as_ref(),
-            remote_helper_bundle_dir: remote_helper_bundle_dir.as_deref(),
-            host_mcp_bundle_dir: host_mcp_bundle_dir.as_deref(),
+            bridge_artifacts: Some(&bridge_artifacts),
+            remote_helper_bundle_dir: Some(&remote_helper_bundle_dir),
+            host_mcp_bundle_dir: Some(&host_mcp_bundle_dir),
             log_level: None,
         },
     )?;
@@ -780,11 +745,11 @@ pub(crate) fn build_gui(options: BuildGuiOptions) -> Result<()> {
         DistCleanMode::Clean
     };
     copy_release_artifacts(&artifact_dir, &dist_dir, clean_mode, target)?;
-    if matches!(demo_mode, DemoMode::Native) && !options.without_anywk {
+    if !options.without_anywk {
         crate::cli_bundle::build_for_gui(&workspace_root, &dist_dir, &app_version.to_string())?;
     }
     #[cfg(target_os = "linux")]
-    if target == DesktopTarget::Linux && matches!(demo_mode, DemoMode::Native) {
+    if target == DesktopTarget::Linux {
         let helper = remote_helper::native_binary(
             &workspace_root,
             "pl-studio-update",
@@ -828,12 +793,11 @@ fn ensure_flutter_dependencies_for_build(workspace_root: &Path, app_dir: &Path) 
         workspace_root,
         app_dir,
         &["pub", "get", "--enforce-lockfile"],
-        DemoMode::Native,
     )
 }
 
 pub(super) fn ensure_flutter_dependencies(workspace_root: &Path, app_dir: &Path) -> Result<()> {
-    run_flutter(workspace_root, app_dir, &["pub", "get"], DemoMode::Native)
+    run_flutter(workspace_root, app_dir, &["pub", "get"])
 }
 
 fn print_context(workspace_root: &Path, app_dir: &Path) {
@@ -841,67 +805,47 @@ fn print_context(workspace_root: &Path, app_dir: &Path) {
     println!("Studio app dir: {}", app_dir.display());
 }
 
-fn prepare_remote_helpers(workspace_root: &Path, demo_mode: DemoMode) -> Result<Option<PathBuf>> {
-    if matches!(demo_mode, DemoMode::Native) {
-        let started = std::time::Instant::now();
-        let bundle_dir = remote_helper::prepare_bundle_resources(workspace_root)?;
-        println!(
-            "startup_stage=build_remote_helpers elapsed_ms={}",
-            started.elapsed().as_millis()
-        );
-        return Ok(Some(bundle_dir));
-    }
-    Ok(None)
+fn prepare_remote_helpers(workspace_root: &Path) -> Result<PathBuf> {
+    let started = std::time::Instant::now();
+    let bundle_dir = remote_helper::prepare_bundle_resources(workspace_root)?;
+    println!(
+        "startup_stage=build_remote_helpers elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
+    Ok(bundle_dir)
 }
 
-fn prepare_host_mcp(workspace_root: &Path, demo_mode: DemoMode) -> Result<Option<PathBuf>> {
-    if matches!(demo_mode, DemoMode::Demo) {
-        return Ok(None);
-    }
+fn prepare_host_mcp(workspace_root: &Path) -> Result<PathBuf> {
     let started = std::time::Instant::now();
     let resources = host_mcp::prepare_bundle_resources(workspace_root)?;
     println!(
         "startup_stage=build_host_mcp elapsed_ms={}",
         started.elapsed().as_millis()
     );
-    Ok(Some(resources))
+    Ok(resources)
 }
 
 fn prepare_bridge_artifacts(
     workspace_root: &Path,
-    demo_mode: DemoMode,
     configuration: BridgeConfiguration,
     no_full_migration: bool,
-) -> Result<Option<RustBridgeArtifacts>> {
-    if matches!(demo_mode, DemoMode::Native) {
-        let started = std::time::Instant::now();
-        let result = rust_bridge::build_workspace_artifacts(
-            workspace_root,
-            configuration,
-            no_full_migration,
-        )
-        .map(Some);
-        println!(
-            "startup_stage=build_bridge elapsed_ms={}",
-            started.elapsed().as_millis()
-        );
-        return result;
-    }
-    Ok(None)
+) -> Result<RustBridgeArtifacts> {
+    let started = std::time::Instant::now();
+    let result =
+        rust_bridge::build_workspace_artifacts(workspace_root, configuration, no_full_migration);
+    println!(
+        "startup_stage=build_bridge elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
+    result
 }
 
-fn run_flutter(
-    workspace_root: &Path,
-    app_dir: &Path,
-    args: &[&str],
-    demo_mode: DemoMode,
-) -> Result<()> {
+fn run_flutter(workspace_root: &Path, app_dir: &Path, args: &[&str]) -> Result<()> {
     run_flutter_with_process_mode(
         workspace_root,
         app_dir,
         args,
         FlutterInvocation {
-            demo_mode,
             process_mode: FlutterProcessMode::Batch,
             bridge_artifacts: None,
             remote_helper_bundle_dir: None,
@@ -917,7 +861,7 @@ fn run_flutter_with_process_mode(
     args: &[&str],
     invocation: FlutterInvocation<'_>,
 ) -> Result<()> {
-    let args = flutter_args(args, invocation.demo_mode);
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let display = process::display_command("flutter", &args);
     let mut command = process::path_command("flutter", &args);
     command.current_dir(app_dir);
@@ -944,14 +888,6 @@ fn configure_flutter_environment(command: &mut Command, invocation: FlutterInvoc
     command.env_remove(BRIDGE_DEBUG_SYMBOLS_ENV);
     command.env_remove(BUNDLE_DIR_ENV);
     command.env_remove(host_mcp::BUNDLE_DIR_ENV);
-    match invocation.demo_mode {
-        DemoMode::Native => {
-            command.env_remove("ANYWORK_DEMO");
-        }
-        DemoMode::Demo => {
-            command.env("ANYWORK_DEMO", "true");
-        }
-    }
     match invocation.log_level {
         Some(log_level) => {
             command.env("ANYWORK_LOG_LEVEL", log_level.as_str());
@@ -972,14 +908,6 @@ fn configure_flutter_environment(command: &mut Command, invocation: FlutterInvoc
     if let Some(bundle_dir) = invocation.host_mcp_bundle_dir {
         command.env(host_mcp::BUNDLE_DIR_ENV, bundle_dir);
     }
-}
-
-fn flutter_args(args: &[&str], demo_mode: DemoMode) -> Vec<OsString> {
-    let mut result = args.iter().map(OsString::from).collect::<Vec<_>>();
-    if matches!(demo_mode, DemoMode::Demo) && !args.contains(&"--dart-define=ANYWORK_DEMO=true") {
-        result.push(OsString::from("--dart-define=ANYWORK_DEMO=true"));
-    }
-    result
 }
 
 fn copy_release_artifacts(

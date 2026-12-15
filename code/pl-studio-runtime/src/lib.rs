@@ -12,7 +12,6 @@ pub use studio::{
     AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
 };
 mod hash;
-mod toml_schema;
 mod tool_json;
 
 mod account_usage;
@@ -20,8 +19,6 @@ pub mod agent;
 mod agent_host;
 pub(crate) mod approval;
 pub mod builtin_resources;
-#[doc(hidden)] // Shared with the crate's timeline integration tests.
-pub mod chat;
 pub mod composer;
 pub mod config;
 mod config_editor;
@@ -83,6 +80,8 @@ pub use pl_model::runtime::{RunBudget, RunBudgetExceeded};
 pub use pl_studio_protocol::prelude::*;
 
 pub use studio::LocationPreviewSnapshot;
+#[cfg(feature = "bot")]
+pub use studio::StudioBotsHandle;
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
     AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, AttachmentStorage, DesktopAction,
@@ -90,15 +89,16 @@ pub use studio::{
     DraftAcpSelection, DraftAttachment, DraftBackend, PersistenceState, PersistenceStateSnapshot,
     SessionDraft, SessionDraftContent, SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate,
     SshServerRuntimeEntry, StudioConfigurationSource, StudioDirectoryState, StudioHostKind,
-    StudioInstance, StudioInstanceLease, StudioReadyUpdate, StudioRecoveryImpact,
-    StudioRecoveryIssue, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
-    StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner, StudioRuntime,
-    StudioRuntimeLifecycleState, StudioRuntimeOptions, StudioRuntimeSnapshot,
-    StudioRuntimeStateKind, StudioStartAcpThreadRequest, StudioStartNewThreadRequest,
-    StudioStartNewThreadResponse, StudioStartupError, StudioStartupErrorKind, StudioStartupPolicy,
-    StudioStartupRecovery, StudioStore, StudioSubmitPromptOptions, StudioSubmitPromptRequest,
-    StudioSubmitPromptResponse, StudioUpdateActivity, StudioUpdatePreparationResult,
-    StudioUpdateStateSnapshot, StudioWorktreeInspection, StudioWorktreeRecoveryPreview,
+    StudioInstance, StudioInstanceLease, StudioLspHandle, StudioMcpHandle, StudioModesHandle,
+    StudioReadyUpdate, StudioRecoveryImpact, StudioRecoveryIssue, StudioRecoveryIssueAction,
+    StudioRecoveryIssueCategory, StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner,
+    StudioRuntime, StudioRuntimeLifecycleState, StudioRuntimeOptions, StudioRuntimeSnapshot,
+    StudioRuntimeStateKind, StudioSshHandle, StudioStartAcpThreadRequest,
+    StudioStartNewThreadRequest, StudioStartNewThreadResponse, StudioStartupError,
+    StudioStartupErrorKind, StudioStartupPolicy, StudioStartupRecovery, StudioStatisticsHandle,
+    StudioStore, StudioSubmitPromptOptions, StudioSubmitPromptRequest, StudioSubmitPromptResponse,
+    StudioUpdateActivity, StudioUpdatePreparationResult, StudioUpdateStateSnapshot,
+    StudioUpdaterHandle, StudioWorktreeInspection, StudioWorktreeRecoveryPreview,
     ThreadMetadataObservation, ThreadPreparationObserver, ThreadRecord, ThreadsObservation,
     WorkspaceRecord,
 };

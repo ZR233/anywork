@@ -75,7 +75,8 @@ async fn wait_thread_lsp(
     matches: impl Fn(&crate::StudioThreadLspStateSnapshot) -> bool,
 ) -> Result<crate::protocol::StudioThreadLspStateSnapshot> {
     let subscription = runtime
-        .open_thread_lsp_observation(thread_id.to_owned(), Default::default())
+        .lsp()
+        .observe_thread(thread_id.to_owned(), Default::default())
         .await?;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -114,7 +115,7 @@ async fn cold_reads_and_reset_preserve_binding_then_hot_reset_applies_configurat
         .close(&thread.id)
         .await?;
     env.runtime.refresh_thread_lsp_states().await;
-    let cold = env.runtime.read_thread_lsp_state(&thread.id).await?;
+    let cold = env.runtime.lsp().read_thread_state(&thread.id).await?;
     assert!(cold.binding_id.is_none());
     assert!(cold.servers.is_empty());
     let request = crate::ThreadLspResetRequest {
@@ -124,7 +125,8 @@ async fn cold_reads_and_reset_preserve_binding_then_hot_reset_applies_configurat
     };
     let stale = env
         .runtime
-        .reset_thread_lsp_server(request.clone())
+        .lsp()
+        .reset_thread_server(request.clone())
         .await
         .unwrap_err();
     assert_eq!(
@@ -153,11 +155,15 @@ async fn cold_reads_and_reset_preserve_binding_then_hot_reset_applies_configurat
         .context("warm Thread LSP binding")?;
     env.runtime.refresh_thread_lsp_states().await;
     env.runtime.refresh_thread_lsp_states().await;
-    assert_eq!(env.runtime.read_thread_lsp_state(&thread.id).await?, first);
+    assert_eq!(
+        env.runtime.lsp().read_thread_state(&thread.id).await?,
+        first
+    );
 
     env.install_lsp_fixture("thread reset").await?;
     env.runtime
-        .reset_thread_lsp_server(crate::ThreadLspResetRequest {
+        .lsp()
+        .reset_thread_server(crate::ThreadLspResetRequest {
             binding_id: binding_id.clone(),
             ..request
         })
@@ -174,7 +180,8 @@ async fn cold_reads_and_reset_preserve_binding_then_hot_reset_applies_configurat
 
     env.install_lsp_fixture("project reset").await?;
     env.runtime
-        .reset_lsp_request(crate::LspResetRequest::Workspace {
+        .lsp()
+        .reset_request(crate::LspResetRequest::Workspace {
             workspace_id: env.project_id.clone(),
         })
         .await?;
@@ -241,7 +248,7 @@ async fn native_and_acp_assemblies_share_the_canonical_directory_and_release_ind
     assert!(lease.is_bound_to(&acp.registry, acp.paths.workspace_root()));
     assert_eq!(acp.paths.workspace_root(), canonical);
 
-    env.runtime.probe_lsp_server(&env.project_id).await?;
+    env.runtime.lsp().probe_server(&env.project_id).await?;
     assert!(
         acp.registry
             .has_ready_servers(acp.paths.workspace_root())
@@ -294,7 +301,7 @@ async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Resul
         wait_thread_lsp(&env.runtime, &first.id, |state| state.binding_id.is_some()).await?;
     assert!(!first_state.binding_id.as_deref().unwrap().is_empty());
     assert!(first_state.servers.is_empty());
-    let first_read = env.runtime.read_thread_lsp_state(&first.id).await?;
+    let first_read = env.runtime.lsp().read_thread_state(&first.id).await?;
     assert_eq!(first_read.revision, first_state.revision);
 
     let second = env.create_active().await?;
@@ -305,7 +312,8 @@ async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Resul
 
     let stale = env
         .runtime
-        .reset_thread_lsp_server(crate::ThreadLspResetRequest {
+        .lsp()
+        .reset_thread_server(crate::ThreadLspResetRequest {
             thread_id: first.id.clone(),
             binding_id: "expired-binding-qualification".into(),
             server_id: "irrelevant-while-stale".into(),
@@ -323,7 +331,8 @@ async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Resul
 
     let absent = env
         .runtime
-        .reset_thread_lsp_server(crate::ThreadLspResetRequest {
+        .lsp()
+        .reset_thread_server(crate::ThreadLspResetRequest {
             thread_id: first.id.clone(),
             binding_id: first_state.binding_id.clone().unwrap(),
             server_id: "not-a-member".into(),
@@ -339,7 +348,8 @@ async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Resul
 
     let retired_subscription = env
         .runtime
-        .open_thread_lsp_observation(first.id.clone(), Default::default())
+        .lsp()
+        .observe_thread(first.id.clone(), Default::default())
         .await?;
     let scope = env
         .runtime
@@ -367,14 +377,15 @@ async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Resul
     .await
     .context("retired Thread LSP empty projection was not published")??;
     assert!(retired.servers.is_empty());
-    let empty_read = env.runtime.read_thread_lsp_state(&first.id).await?;
+    let empty_read = env.runtime.lsp().read_thread_state(&first.id).await?;
     assert_eq!(empty_read.revision, retired.revision);
     assert_eq!(empty_read.binding_id, None);
     assert!(empty_read.servers.is_empty());
 
     let released = env
         .runtime
-        .reset_thread_lsp_server(crate::ThreadLspResetRequest {
+        .lsp()
+        .reset_thread_server(crate::ThreadLspResetRequest {
             thread_id: first.id.clone(),
             binding_id: first_state.binding_id.clone().unwrap(),
             server_id: "released-binding-server".into(),
@@ -392,7 +403,8 @@ async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Resul
 
     let unknown = env
         .runtime
-        .read_thread_lsp_state("unknown-thread-lsp")
+        .lsp()
+        .read_thread_state("unknown-thread-lsp")
         .await
         .expect_err("unknown Thread must not become an empty successful projection");
     assert_eq!(
@@ -413,7 +425,8 @@ async fn thread_lsp_cancellation_after_snapshot_commits_only_empty_projection() 
     let thread_id = created.id.clone();
     let observation = env
         .runtime
-        .open_thread_lsp_observation(thread_id.clone(), Default::default())
+        .lsp()
+        .observe_thread(thread_id.clone(), Default::default())
         .await?;
     let initial = loop {
         let snapshot = observation
@@ -430,7 +443,8 @@ async fn thread_lsp_cancellation_after_snapshot_commits_only_empty_projection() 
     let binding_id = initial.binding_id.clone().unwrap();
     let retirement = env
         .runtime
-        .open_thread_lsp_observation(thread_id.clone(), Default::default())
+        .lsp()
+        .observe_thread(thread_id.clone(), Default::default())
         .await?;
     let (entered, captured) = oneshot::channel();
     let (resume, released) = oneshot::channel();
@@ -466,7 +480,7 @@ async fn thread_lsp_cancellation_after_snapshot_commits_only_empty_projection() 
         "captured LSP server member must be non-empty"
     );
     refresh.await?;
-    let published = env.runtime.read_thread_lsp_state(&thread_id).await?;
+    let published = env.runtime.lsp().read_thread_state(&thread_id).await?;
     assert!(published.revision > initial.revision);
     assert_eq!(published.binding_id, None);
     assert!(published.servers.is_empty());

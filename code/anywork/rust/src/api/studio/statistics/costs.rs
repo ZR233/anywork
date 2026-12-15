@@ -88,6 +88,7 @@ pub(super) async fn query_usage_costs_on(
         BridgeCostGroupBy::UtcDay => CostGroupBy::UtcDay,
     });
     let projection = runtime
+        .statistics()
         .query_usage_costs(&CostQuery {
             scope,
             time_range,

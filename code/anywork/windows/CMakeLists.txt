@@ -59,139 +59,131 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
-if("$ENV{ANYWORK_DEMO}" STREQUAL "true")
-  message(STATUS "ANYWORK_DEMO=true; skipping Rust bridge DLL staging.")
-else()
-  set(ANYWORK_BRIDGE_LIBRARY "$ENV{ANYWORK_BRIDGE_LIBRARY}")
-  file(TO_CMAKE_PATH "${ANYWORK_BRIDGE_LIBRARY}" ANYWORK_BRIDGE_LIBRARY)
-  if(ANYWORK_BRIDGE_LIBRARY STREQUAL "")
-    message(FATAL_ERROR
-      "ANYWORK_BRIDGE_LIBRARY is required. Build or run the Windows GUI "
-      "through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
-  endif()
-  if(NOT IS_ABSOLUTE "${ANYWORK_BRIDGE_LIBRARY}")
-    message(FATAL_ERROR
-      "ANYWORK_BRIDGE_LIBRARY must be an absolute path: "
-      "${ANYWORK_BRIDGE_LIBRARY}")
-  endif()
-  if(NOT EXISTS "${ANYWORK_BRIDGE_LIBRARY}"
-      OR IS_DIRECTORY "${ANYWORK_BRIDGE_LIBRARY}")
-    message(FATAL_ERROR
-      "ANYWORK_BRIDGE_LIBRARY is not a file: "
-      "${ANYWORK_BRIDGE_LIBRARY}")
-  endif()
-
-  set(ANYWORK_BRIDGE_DLL
-    "${CMAKE_BINARY_DIR}/runner/$<CONFIG>/pl_studio_bridge.dll")
-  set(ANYWORK_BRIDGE_OUTPUTS "${ANYWORK_BRIDGE_DLL}")
-  set(ANYWORK_BRIDGE_DEPENDS "${ANYWORK_BRIDGE_LIBRARY}")
-  set(ANYWORK_BRIDGE_COPY_DEBUG_SYMBOLS)
-
-  set(ANYWORK_BRIDGE_DEBUG_SYMBOLS "$ENV{ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
-  file(TO_CMAKE_PATH "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}" ANYWORK_BRIDGE_DEBUG_SYMBOLS)
-  if(NOT ANYWORK_BRIDGE_DEBUG_SYMBOLS STREQUAL "")
-    if(NOT IS_ABSOLUTE "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
-      message(FATAL_ERROR
-        "ANYWORK_BRIDGE_DEBUG_SYMBOLS must be an absolute path: "
-        "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
-    endif()
-    if(NOT EXISTS "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}"
-        OR IS_DIRECTORY "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
-      message(FATAL_ERROR
-        "ANYWORK_BRIDGE_DEBUG_SYMBOLS is not a file: "
-        "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
-    endif()
-
-    set(ANYWORK_BRIDGE_PDB
-      "${CMAKE_BINARY_DIR}/runner/$<CONFIG>/pl_studio_bridge.pdb")
-    list(APPEND ANYWORK_BRIDGE_OUTPUTS "${ANYWORK_BRIDGE_PDB}")
-    list(APPEND ANYWORK_BRIDGE_DEPENDS "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
-    list(APPEND ANYWORK_BRIDGE_COPY_DEBUG_SYMBOLS
-      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}" "${ANYWORK_BRIDGE_PDB}")
-  endif()
-
-  # Flutter can reuse its native build graph when only the external Rust
-  # workspace changed. Keep this target intentionally always out of date so
-  # every invoked Windows build rechecks the prebuilt bridge bytes; the
-  # copy_if_different commands avoid touching staged files unnecessarily.
-  add_custom_target(pl_studio_bridge_dll
-    COMMAND "${CMAKE_COMMAND}" -E make_directory
-      "${CMAKE_BINARY_DIR}/runner/$<CONFIG>"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-      "${ANYWORK_BRIDGE_LIBRARY}" "${ANYWORK_BRIDGE_DLL}"
-    ${ANYWORK_BRIDGE_COPY_DEBUG_SYMBOLS}
-    DEPENDS ${ANYWORK_BRIDGE_DEPENDS}
-    BYPRODUCTS ${ANYWORK_BRIDGE_OUTPUTS}
-    COMMENT "Staging prebuilt Rust bridge artifacts"
-    VERBATIM
-  )
-  add_dependencies(${BINARY_NAME} pl_studio_bridge_dll)
+set(ANYWORK_BRIDGE_LIBRARY "$ENV{ANYWORK_BRIDGE_LIBRARY}")
+file(TO_CMAKE_PATH "${ANYWORK_BRIDGE_LIBRARY}" ANYWORK_BRIDGE_LIBRARY)
+if(ANYWORK_BRIDGE_LIBRARY STREQUAL "")
+  message(FATAL_ERROR
+    "ANYWORK_BRIDGE_LIBRARY is required. Build or run the Windows GUI "
+    "through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
 endif()
+if(NOT IS_ABSOLUTE "${ANYWORK_BRIDGE_LIBRARY}")
+  message(FATAL_ERROR
+    "ANYWORK_BRIDGE_LIBRARY must be an absolute path: "
+    "${ANYWORK_BRIDGE_LIBRARY}")
+endif()
+if(NOT EXISTS "${ANYWORK_BRIDGE_LIBRARY}"
+    OR IS_DIRECTORY "${ANYWORK_BRIDGE_LIBRARY}")
+  message(FATAL_ERROR
+    "ANYWORK_BRIDGE_LIBRARY is not a file: "
+    "${ANYWORK_BRIDGE_LIBRARY}")
+endif()
+
+set(ANYWORK_BRIDGE_DLL
+  "${CMAKE_BINARY_DIR}/runner/$<CONFIG>/pl_studio_bridge.dll")
+set(ANYWORK_BRIDGE_OUTPUTS "${ANYWORK_BRIDGE_DLL}")
+set(ANYWORK_BRIDGE_DEPENDS "${ANYWORK_BRIDGE_LIBRARY}")
+set(ANYWORK_BRIDGE_COPY_DEBUG_SYMBOLS)
+
+set(ANYWORK_BRIDGE_DEBUG_SYMBOLS "$ENV{ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
+file(TO_CMAKE_PATH "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}" ANYWORK_BRIDGE_DEBUG_SYMBOLS)
+if(NOT ANYWORK_BRIDGE_DEBUG_SYMBOLS STREQUAL "")
+  if(NOT IS_ABSOLUTE "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
+    message(FATAL_ERROR
+      "ANYWORK_BRIDGE_DEBUG_SYMBOLS must be an absolute path: "
+      "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
+  endif()
+  if(NOT EXISTS "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}"
+      OR IS_DIRECTORY "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
+    message(FATAL_ERROR
+      "ANYWORK_BRIDGE_DEBUG_SYMBOLS is not a file: "
+      "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
+  endif()
+
+  set(ANYWORK_BRIDGE_PDB
+    "${CMAKE_BINARY_DIR}/runner/$<CONFIG>/pl_studio_bridge.pdb")
+  list(APPEND ANYWORK_BRIDGE_OUTPUTS "${ANYWORK_BRIDGE_PDB}")
+  list(APPEND ANYWORK_BRIDGE_DEPENDS "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}")
+  list(APPEND ANYWORK_BRIDGE_COPY_DEBUG_SYMBOLS
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${ANYWORK_BRIDGE_DEBUG_SYMBOLS}" "${ANYWORK_BRIDGE_PDB}")
+endif()
+
+# Flutter can reuse its native build graph when only the external Rust
+# workspace changed. Keep this target intentionally always out of date so
+# every invoked Windows build rechecks the prebuilt bridge bytes; the
+# copy_if_different commands avoid touching staged files unnecessarily.
+add_custom_target(pl_studio_bridge_dll
+  COMMAND "${CMAKE_COMMAND}" -E make_directory
+    "${CMAKE_BINARY_DIR}/runner/$<CONFIG>"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+    "${ANYWORK_BRIDGE_LIBRARY}" "${ANYWORK_BRIDGE_DLL}"
+  ${ANYWORK_BRIDGE_COPY_DEBUG_SYMBOLS}
+  DEPENDS ${ANYWORK_BRIDGE_DEPENDS}
+  BYPRODUCTS ${ANYWORK_BRIDGE_OUTPUTS}
+  COMMENT "Staging prebuilt Rust bridge artifacts"
+  VERBATIM
+)
+add_dependencies(${BINARY_NAME} pl_studio_bridge_dll)
 
 # Stage the prebuilt remote helper bundle resources (prepared by xtask).
 # The runtime resolves them next to the executable through
 # data/remote-helper/<target>/; no build environment is needed at run time.
-if("$ENV{ANYWORK_DEMO}" STREQUAL "true")
-  message(STATUS "ANYWORK_DEMO=true; skipping remote helper resource staging.")
-else()
-  set(ANYWORK_REMOTE_HELPER_DIR "$ENV{ANYWORK_REMOTE_HELPER_DIR}")
-  # Environment paths use native Windows separators. Normalize before install()
-  # serializes them into CMake source, where backslashes become escape sequences.
-  file(TO_CMAKE_PATH "${ANYWORK_REMOTE_HELPER_DIR}" ANYWORK_REMOTE_HELPER_DIR)
-  if(ANYWORK_REMOTE_HELPER_DIR STREQUAL "")
-    message(FATAL_ERROR
-      "ANYWORK_REMOTE_HELPER_DIR is required. Build or run the Windows GUI "
-      "through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
-  endif()
-  if(NOT IS_ABSOLUTE "${ANYWORK_REMOTE_HELPER_DIR}")
-    message(FATAL_ERROR
-      "ANYWORK_REMOTE_HELPER_DIR must be an absolute path: "
-      "${ANYWORK_REMOTE_HELPER_DIR}")
-  endif()
-  if(NOT EXISTS "${ANYWORK_REMOTE_HELPER_DIR}"
-      OR NOT IS_DIRECTORY "${ANYWORK_REMOTE_HELPER_DIR}")
-    message(FATAL_ERROR
-      "ANYWORK_REMOTE_HELPER_DIR is not a directory: "
-      "${ANYWORK_REMOTE_HELPER_DIR}")
-  endif()
-  string(TOLOWER "${CMAKE_VS_PLATFORM_NAME}" _anywork_windows_platform)
-  if(_anywork_windows_platform STREQUAL "x64")
-    set(_anywork_host_mcp_target x86_64-pc-windows-msvc)
-  elseif(_anywork_windows_platform STREQUAL "arm64")
-    set(_anywork_host_mcp_target aarch64-pc-windows-msvc)
-  else()
-    message(FATAL_ERROR
-      "Unsupported Host MCP platform: ${CMAKE_VS_PLATFORM_NAME}")
-  endif()
-  set(_anywork_helper_targets
-    aarch64-unknown-linux-musl
-    x86_64-unknown-linux-musl)
-  foreach(_anywork_helper_target IN LISTS _anywork_helper_targets)
-    if(NOT EXISTS
-        "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.zst"
-        OR NOT EXISTS
-        "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.metadata.json")
-      message(FATAL_ERROR
-        "Remote helper resources for ${_anywork_helper_target} are missing under "
-        "${ANYWORK_REMOTE_HELPER_DIR}; rebuild with "
-        "'cargo xtask build-gui'.")
-    endif()
-  endforeach()
-  set(ANYWORK_HOST_MCP_DIR "$ENV{ANYWORK_HOST_MCP_DIR}")
-  file(TO_CMAKE_PATH "${ANYWORK_HOST_MCP_DIR}" ANYWORK_HOST_MCP_DIR)
-  if(NOT IS_ABSOLUTE "${ANYWORK_HOST_MCP_DIR}" OR
-      NOT IS_DIRECTORY "${ANYWORK_HOST_MCP_DIR}")
-    message(FATAL_ERROR
-      "ANYWORK_HOST_MCP_DIR must name an absolute resource directory; "
-      "build through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
-  endif()
-  foreach(_anywork_mcp_file pl-studio-mcp.zst pl-studio-mcp.metadata.json)
-    if(NOT EXISTS "${ANYWORK_HOST_MCP_DIR}/${_anywork_host_mcp_target}/${_anywork_mcp_file}")
-      message(FATAL_ERROR "Missing Host MCP resource: ${_anywork_mcp_file}; rebuild through xtask.")
-    endif()
-  endforeach()
+set(ANYWORK_REMOTE_HELPER_DIR "$ENV{ANYWORK_REMOTE_HELPER_DIR}")
+# Environment paths use native Windows separators. Normalize before install()
+# serializes them into CMake source, where backslashes become escape sequences.
+file(TO_CMAKE_PATH "${ANYWORK_REMOTE_HELPER_DIR}" ANYWORK_REMOTE_HELPER_DIR)
+if(ANYWORK_REMOTE_HELPER_DIR STREQUAL "")
+  message(FATAL_ERROR
+    "ANYWORK_REMOTE_HELPER_DIR is required. Build or run the Windows GUI "
+    "through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
 endif()
+if(NOT IS_ABSOLUTE "${ANYWORK_REMOTE_HELPER_DIR}")
+  message(FATAL_ERROR
+    "ANYWORK_REMOTE_HELPER_DIR must be an absolute path: "
+    "${ANYWORK_REMOTE_HELPER_DIR}")
+endif()
+if(NOT EXISTS "${ANYWORK_REMOTE_HELPER_DIR}"
+    OR NOT IS_DIRECTORY "${ANYWORK_REMOTE_HELPER_DIR}")
+  message(FATAL_ERROR
+    "ANYWORK_REMOTE_HELPER_DIR is not a directory: "
+    "${ANYWORK_REMOTE_HELPER_DIR}")
+endif()
+string(TOLOWER "${CMAKE_VS_PLATFORM_NAME}" _anywork_windows_platform)
+if(_anywork_windows_platform STREQUAL "x64")
+  set(_anywork_host_mcp_target x86_64-pc-windows-msvc)
+elseif(_anywork_windows_platform STREQUAL "arm64")
+  set(_anywork_host_mcp_target aarch64-pc-windows-msvc)
+else()
+  message(FATAL_ERROR
+    "Unsupported Host MCP platform: ${CMAKE_VS_PLATFORM_NAME}")
+endif()
+set(_anywork_helper_targets
+  aarch64-unknown-linux-musl
+  x86_64-unknown-linux-musl)
+foreach(_anywork_helper_target IN LISTS _anywork_helper_targets)
+  if(NOT EXISTS
+      "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.zst"
+      OR NOT EXISTS
+      "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.metadata.json")
+    message(FATAL_ERROR
+      "Remote helper resources for ${_anywork_helper_target} are missing under "
+      "${ANYWORK_REMOTE_HELPER_DIR}; rebuild with "
+      "'cargo xtask build-gui'.")
+  endif()
+endforeach()
+set(ANYWORK_HOST_MCP_DIR "$ENV{ANYWORK_HOST_MCP_DIR}")
+file(TO_CMAKE_PATH "${ANYWORK_HOST_MCP_DIR}" ANYWORK_HOST_MCP_DIR)
+if(NOT IS_ABSOLUTE "${ANYWORK_HOST_MCP_DIR}" OR
+    NOT IS_DIRECTORY "${ANYWORK_HOST_MCP_DIR}")
+  message(FATAL_ERROR
+    "ANYWORK_HOST_MCP_DIR must name an absolute resource directory; "
+    "build through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
+endif()
+foreach(_anywork_mcp_file pl-studio-mcp.zst pl-studio-mcp.metadata.json)
+  if(NOT EXISTS "${ANYWORK_HOST_MCP_DIR}/${_anywork_host_mcp_target}/${_anywork_mcp_file}")
+    message(FATAL_ERROR "Missing Host MCP resource: ${_anywork_mcp_file}; rebuild through xtask.")
+  endif()
+endforeach()
 
 
 # Generated plugin build rules, which manage building the plugins and adding
@@ -250,20 +242,18 @@ install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)
 
-if(NOT "$ENV{ANYWORK_DEMO}" STREQUAL "true")
-  foreach(_anywork_helper_target IN LISTS _anywork_helper_targets)
-    install(FILES
-        "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.zst"
-        "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.metadata.json"
-      DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/remote-helper/${_anywork_helper_target}"
-      COMPONENT Runtime)
-  endforeach()
+foreach(_anywork_helper_target IN LISTS _anywork_helper_targets)
   install(FILES
-      "${ANYWORK_HOST_MCP_DIR}/${_anywork_host_mcp_target}/pl-studio-mcp.zst"
-      "${ANYWORK_HOST_MCP_DIR}/${_anywork_host_mcp_target}/pl-studio-mcp.metadata.json"
-    DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/host-mcp/${_anywork_host_mcp_target}"
+      "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.zst"
+      "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.metadata.json"
+    DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/remote-helper/${_anywork_helper_target}"
     COMPONENT Runtime)
-endif()
+endforeach()
+install(FILES
+    "${ANYWORK_HOST_MCP_DIR}/${_anywork_host_mcp_target}/pl-studio-mcp.zst"
+    "${ANYWORK_HOST_MCP_DIR}/${_anywork_host_mcp_target}/pl-studio-mcp.metadata.json"
+  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/host-mcp/${_anywork_host_mcp_target}"
+  COMPONENT Runtime)
 
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)

@@ -35,14 +35,12 @@ xtask 已定义的 `target/manual-gui/` 证据输出仍遵循工具入口，临�
 
 ```powershell
 cargo xtask run-gui
-cargo xtask run-gui --demo
 cargo xtask run-gui --inspect
 cargo xtask preview-gui --headless --no-devtools
 cargo xtask run-gui --release
 cargo xtask test-project --suite desktop
 cargo xtask test-project --suite native
 cargo xtask build-gui
-cargo xtask build-gui --demo
 cargo xtask build-gui --no-clean
 cargo xtask build-gui --check-generated
 ```
@@ -58,7 +56,7 @@ cargo xtask build-gui --check-generated
 
 ## 依赖与生成文件
 
-`run-gui --release` 仅运行 `dist/anywork-release` 中已有的当前平台原生程序，不执行构建、生成或依赖解析。缺少程序时先执行 `build-gui`；不要将 demo 构建当作真实发布程序。关闭和取消沿用平台进程树所有权。
+`run-gui --release` 仅运行 `dist/anywork-release` 中已有的当前平台原生程序，不执行构建、生成或依赖解析。缺少程序时先执行 `build-gui`。关闭和取消沿用平台进程树所有权。
 
 `run-gui` 和 `build-gui` 直接调用 Flutter 的依赖命令，由 Flutter 自身负责缓存、锁和错误返回。
 `xtask` 不维护工作区锁、不写入依赖指纹，也不改写 `pubspec.lock`；构建使用

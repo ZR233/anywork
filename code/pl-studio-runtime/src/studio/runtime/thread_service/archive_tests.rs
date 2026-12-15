@@ -419,12 +419,10 @@ async fn archive_temp_failure_survives_restart_and_cold_reads_do_not_recreate_te
 mod worktree_settlement {
     use super::*;
     use crate::studio::{
-        store::{
-            directory::DirectoryDelta,
-            thread_preparation::{PreparationBinding, PreparationIdentity},
-        },
+        store::thread_preparation::{PreparationBinding, PreparationIdentity},
         worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
     };
+    use pl_studio_storage::studio_store::directory::DirectoryDelta;
     #[tokio::test]
     async fn archive_owned_worktrees_wait_for_borrowers_and_git_locks_discard_content_and_preserve_refs()
     -> Result<()> {
@@ -528,7 +526,7 @@ mod worktree_settlement {
             runtime.workspaces.worktrees.record_durable(lease).await?;
             let root = if root_owned {
                 let (delta, session, agent) = DirectoryDelta::register_session(
-                    crate::studio::store::directory::SessionDirectoryUpsert {
+                    pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
                         session_id: "owned-root".into(),
                         workspace_id: &project.id,
                         title: "owned",

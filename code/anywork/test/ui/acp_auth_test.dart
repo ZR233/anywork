@@ -10,7 +10,9 @@ import 'package:anywork/src/features/settings/accounts/state/account_presentatio
 import 'package:anywork/src/features/settings/accounts/state/account_view_key_values.dart';
 import 'package:anywork/src/features/settings/accounts/views/account_details_view.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
-import 'package:anywork/src/infrastructure/demo/statistics/demo_statistics_feed.dart';
+
+import '../support/fake_studio/statistics/demo_statistics_feed.dart';
+
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/studio_client.dart';

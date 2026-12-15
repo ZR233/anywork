@@ -43,7 +43,7 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
     let entered = CancellationToken::new();
     let resume = CancellationToken::new();
     let id = "terminal-display-fault";
-    runtime.statistics().set_thread_read_control(
+    runtime.statistics_service().set_thread_read_control(
         id,
         CallReadControl::Pause {
             entered: entered.clone(),
@@ -520,10 +520,10 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
 #[ignore = "scale test; run via rust-scale-checks"]
 async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -> Result<()> {
     use crate::studio::records::row_projection;
-    use crate::studio::storage::calls::{CallAgentKey, CallIdentity};
-    use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
     use any_agent::thread::ApiCallEventSink;
     use pl_studio_statistics::ledger::calls::test_support::native_call_fixture;
+    use pl_studio_statistics::ledger::calls::{CallAgentKey, CallIdentity};
+    use pl_studio_storage::studio_store::directory::{DirectoryDelta, SessionDirectoryUpsert};
     use std::time::{Duration, Instant};
 
     for (history, active) in [(10, 1), (100, 10), (1000, 12), (5000, 12)] {
@@ -634,7 +634,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
             };
             let others_before = passes();
             let target_before = target_passes();
-            let calls = runtime.statistics().calls();
+            let calls = runtime.statistics_service().calls();
             let sink = calls.native_call_sink_for_agent(
                 target,
                 target,

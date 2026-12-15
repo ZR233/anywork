@@ -14,7 +14,9 @@ import 'package:anywork/src/features/settings/settings_scope.dart';
 import 'package:anywork/src/features/status/thread_status_bar.dart';
 import 'package:anywork/src/features/status/status_view.dart';
 import 'package:anywork/src/features/status/started_items_panel.dart';
-import 'package:anywork/src/infrastructure/demo/statistics/demo_agent_statistics_port.dart';
+
+import '../support/fake_studio/statistics/demo_agent_statistics_port.dart';
+
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';

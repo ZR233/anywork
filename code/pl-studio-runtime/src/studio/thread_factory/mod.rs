@@ -502,10 +502,10 @@ mod review_archive_tests {
     };
     use crate::studio::{
         StudioStore,
-        store::directory::{DirectoryDelta, ProjectDirectoryRecord},
         worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
     };
     use crate::test_support::storage::close_factory;
+    use pl_studio_storage::studio_store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 
     #[tokio::test]
     async fn archive_registry_seal_rejects_factory_binding_before_scope_commit()

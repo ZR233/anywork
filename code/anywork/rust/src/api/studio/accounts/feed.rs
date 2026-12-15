@@ -3,7 +3,7 @@ use super::{
     types::{BridgeAccountDomainFrame, BridgeAccountObservationTarget},
 };
 use crate::api::studio::bridge_runtime::active_bridge;
-use crate::api::studio::subscription::factory::BridgeObservationFactory;
+use crate::api::studio::observation::factory::BridgeObservationFactory;
 use crate::api::studio::types::BridgeError;
 use crate::pull_observation::{BridgePullObservation, PullObservationSource};
 use pl_studio_runtime::accounts::AccountObservation;

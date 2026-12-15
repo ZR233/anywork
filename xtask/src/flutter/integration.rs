@@ -15,9 +15,9 @@ mod native;
 pub(super) use native::tool_identity as native_tool_identity;
 
 use super::{
-    BridgeConfiguration, DemoMode, DesktopTarget, RustBridgeArtifacts,
-    ensure_desktop_build_environment, ensure_flutter_dependencies_for_build, paths,
-    prepare_bridge_artifacts, prepare_host_mcp, prepare_remote_helpers,
+    BridgeConfiguration, DesktopTarget, RustBridgeArtifacts, ensure_desktop_build_environment,
+    ensure_flutter_dependencies_for_build, paths, prepare_bridge_artifacts, prepare_host_mcp,
+    prepare_remote_helpers,
 };
 
 pub(crate) const PREPARATION_ENV: &str = "ANYWORK_DESKTOP_TEST_PREPARATION";
@@ -85,19 +85,9 @@ impl DesktopTestPreparation {
             "startup_stage=native_preflight elapsed_ms={}",
             started.elapsed().as_millis()
         );
-        let helpers = prepare_remote_helpers(&workspace, DemoMode::Native)?
-            .context("desktop tests require helper inputs")?
-            .canonicalize()?;
-        let host_mcp = prepare_host_mcp(&workspace, DemoMode::Native)?
-            .context("desktop tests require Host MCP inputs")?
-            .canonicalize()?;
-        let bridge = prepare_bridge_artifacts(
-            &workspace,
-            DemoMode::Native,
-            BridgeConfiguration::Debug,
-            false,
-        )?
-        .context("desktop tests require a debug bridge")?;
+        let helpers = prepare_remote_helpers(&workspace)?.canonicalize()?;
+        let host_mcp = prepare_host_mcp(&workspace)?.canonicalize()?;
+        let bridge = prepare_bridge_artifacts(&workspace, BridgeConfiguration::Debug, false)?;
         let artifacts = artifact_identity(&bridge, &helpers, &host_mcp)?;
         let inputs = Inputs {
             source: source_identity(&workspace)?,

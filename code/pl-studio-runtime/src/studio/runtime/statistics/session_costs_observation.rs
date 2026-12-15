@@ -9,9 +9,9 @@ use tokio_util::sync::CancellationToken;
 use super::super::StudioRuntime;
 use super::{StatisticsService, studio_error_from_statistics};
 use crate::studio::StudioDirectoryState;
-use crate::studio::storage::calls::{SessionCostProgressView, SessionCostSignal};
 use crate::{StudioError, StudioErrorCode, StudioPurposeCostSnapshot, StudioResult};
 use pl_bus::{Signal, Subscription};
+use pl_studio_statistics::ledger::calls::{SessionCostProgressView, SessionCostSignal};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommittedSessionCosts {
@@ -85,7 +85,7 @@ impl StudioRuntime {
     ///
     /// Opening registers wakeups only. The first `next` checks the authoritative
     /// directory and distinguishes an unknown identity from a confirmed deletion.
-    pub fn open_session_costs_observation(
+    pub(super) fn open_session_costs_observation_impl(
         &self,
         session_id: SessionId,
         cancellation: CancellationToken,
@@ -339,10 +339,10 @@ mod tests {
 
     use super::*;
     use crate::studio::runtime::thread_service::test_support::{configure, options};
-    use crate::studio::storage::calls::{CallAgentKey, CallIdentity};
     use any_agent::thread::ApiCallEventSink as _;
     use anyhow::Context as _;
     use pl_studio_statistics::ledger::calls::test_support::native_call_fixture;
+    use pl_studio_statistics::ledger::calls::{CallAgentKey, CallIdentity};
 
     async fn next(source: &TypedSessionCostsObservation) -> anyhow::Result<SessionCostsFrame> {
         tokio::time::timeout(Duration::from_secs(5), source.next())
@@ -366,7 +366,9 @@ mod tests {
         let b_member = events.directory_member(&b.id)?.context("session B")?;
         let a_id = SessionId::new(a_member.session.session_id.as_str())?;
         let b_id = SessionId::new(b_member.session.session_id.as_str())?;
-        let read = runtime.open_session_costs_observation(a_id.clone(), CancellationToken::new());
+        let read = runtime
+            .statistics()
+            .observe_session_costs(a_id.clone(), CancellationToken::new());
         let SessionCostsFrame::Snapshot {
             revision,
             value,
@@ -468,8 +470,9 @@ mod tests {
         let events = &runtime.workspaces.directory_state;
         let member = events.directory_member(&root.id)?.context("root member")?;
         let key = SessionId::new(member.session.session_id.as_str())?;
-        let baseline =
-            runtime.open_session_costs_observation(key.clone(), CancellationToken::new());
+        let baseline = runtime
+            .statistics()
+            .observe_session_costs(key.clone(), CancellationToken::new());
         let SessionCostsFrame::Snapshot {
             revision: baseline_revision,
             ..
@@ -477,7 +480,9 @@ mod tests {
         else {
             anyhow::bail!("expected a baseline");
         };
-        let read = runtime.open_session_costs_observation(key.clone(), CancellationToken::new());
+        let read = runtime
+            .statistics()
+            .observe_session_costs(key.clone(), CancellationToken::new());
         let barrier = runtime.statistics.pause_after_session_cost_sql();
         let (first, update) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(read.next(), async {
@@ -512,9 +517,13 @@ mod tests {
 
         let calls = runtime.statistics.calls();
         let deleting = std::sync::Arc::new(
-            runtime.open_session_costs_observation(key.clone(), CancellationToken::new()),
+            runtime
+                .statistics()
+                .observe_session_costs(key.clone(), CancellationToken::new()),
         );
-        let closing = runtime.open_session_costs_observation(key.clone(), CancellationToken::new());
+        let closing = runtime
+            .statistics()
+            .observe_session_costs(key.clone(), CancellationToken::new());
         let barrier = runtime.statistics.pause_after_session_cost_sql();
         let (closed, close_result) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(closing.next(), async {
@@ -605,8 +614,9 @@ mod tests {
             .generation;
         assert!(reopened_generation > previous_generation);
 
-        let retained =
-            runtime.open_session_costs_observation(key.clone(), CancellationToken::new());
+        let retained = runtime
+            .statistics()
+            .observe_session_costs(key.clone(), CancellationToken::new());
         let mut terminal = Box::pin(retained.next());
         assert!(matches!(
             terminal.as_mut().await?,

@@ -114,7 +114,8 @@ fn script() -> Vec<Step> {
 async fn state(env: &Environment, id: &str, present: bool, after: u64) -> Result<()> {
     let observation = env
         .runtime
-        .open_thread_mcp_observation(id.to_owned(), Default::default())?;
+        .mcp()
+        .observe_thread(id.to_owned(), Default::default())?;
     loop {
         let snapshot = observation
             .next()
@@ -176,7 +177,7 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
         );
         submit(&env, id, "invalid").await?;
         ensure!(tool_output(&env.root_provider, "invalid-refresh")?.contains("unknown field"));
-        ensure!(env.runtime.read_thread_mcp("another-thread").await.is_err());
+        ensure!(env.runtime.mcp().read_thread("another-thread").await.is_err());
 
         // Publish a skill and a peer in the same live catalog. Both should be visible
         // on the wire once, even when the model immediately requests another refresh.
@@ -190,7 +191,7 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
         )?;
         let created = env
             .runtime
-            .create_mcp_document(&CreateMcpDocumentRequest {
+            .mcp().create_document(&CreateMcpDocumentRequest {
                 scope: McpScope::Host,
                 id: "fixture".into(),
                 raw_toml: configuration(&env, "created", true)?,
@@ -246,10 +247,10 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
             pids.len() == 1,
             "refresh restarted an unchanged MCP peer: {pids:?}"
         );
-        let before_save = env.runtime.read_thread_mcp(id).await?.generation;
+        let before_save = env.runtime.mcp().read_thread(id).await?.generation;
         let saved = env
             .runtime
-            .update_mcp_document(&UpdateMcpDocumentRequest {
+            .mcp().update_document(&UpdateMcpDocumentRequest {
                 document: created.document.context("created document")?,
                 expected_revision: created.revision,
                 raw_toml: configuration(&env, "saved", true)?,
@@ -297,11 +298,11 @@ async fn real_thread_refresh_and_config_mutations_publish_state_and_reuse_equal_
         }
 
         std::fs::write(&path, configuration(&env, "reloaded", true)?)?;
-        env.runtime.reload_mcp_catalog(&McpScope::Host).await?;
+        env.runtime.mcp().reload_catalog(&McpScope::Host).await?;
         state(&env, id, true, 0).await?;
         env.runtime
-            .delete_mcp_document(&DeleteMcpDocumentRequest {
-                expected_revision: env.runtime.read_mcp_document(&document)?.revision,
+            .mcp().delete_document(&DeleteMcpDocumentRequest {
+                expected_revision: env.runtime.mcp().read_document(&document)?.revision,
                 document,
             })
             .await?;
@@ -374,13 +375,13 @@ async fn real_thread_reconnect_validates_target_replaces_session_and_redacts_fai
         let id = &started.thread.id;
         completed(&env, id, "empty").await?;
         submit(&env, id, "unknown").await?;
-        let disabled = env.runtime.create_mcp_document(&CreateMcpDocumentRequest {
+        let disabled = env.runtime.mcp().create_document(&CreateMcpDocumentRequest {
             scope: McpScope::Host,
             id: "fixture".into(),
             raw_toml: configuration(&env, "created", false)?,
         }).await?;
         submit(&env, id, "disabled").await?;
-        env.runtime.create_mcp_document(&CreateMcpDocumentRequest {
+        env.runtime.mcp().create_document(&CreateMcpDocumentRequest {
             scope: McpScope::Host,
             id: "credential".into(),
             raw_toml: "schema_version = 1\nid = 'credential'\nkind = 'server'\nenabled = true\ntransport = 'streamableHttp'\nurl = 'http://127.0.0.1:1/mcp'\nbearer_token_env_var = 'ANYWORK_TEST_RECONNECT_MISSING_CREDENTIAL_6E894E'\n".into(),
@@ -388,13 +389,13 @@ async fn real_thread_reconnect_validates_target_replaces_session_and_redacts_fai
         submit(&env, id, "credential").await?;
         ensure!(!env.repo.join("mcp-requests.jsonl").exists(),
             "rejected commands must not launch an MCP process");
-        env.runtime.update_mcp_document(&UpdateMcpDocumentRequest {
+        env.runtime.mcp().update_document(&UpdateMcpDocumentRequest {
             document: disabled.document.context("disabled document")?,
             expected_revision: disabled.revision,
             raw_toml: configuration(&env, "created", true)?,
         }).await?;
         state(&env, id, true, 0).await?;
-        let before = env.runtime.read_thread_mcp(id).await?;
+        let before = env.runtime.mcp().read_thread(id).await?;
         // Only a newly started process reads the modified peer and advertises this schema.
         std::fs::write(env.repo.join("peer.py"), mcp_stdio::STDIO_MCP_SCRIPT.replace(
             "os.environ[\"MCP_SCHEMA_TAG\"]", "'reconnected'",
@@ -423,7 +424,7 @@ async fn real_thread_reconnect_validates_target_replaces_session_and_redacts_fai
         ensure!(tool_output(&env.root_provider, "failed")?.contains("remains unavailable"));
         ensure!(failed.contains("remains unavailable"));
         ensure!(!failed.contains("private-reconnect-secret"));
-        let snapshot = env.runtime.read_thread_mcp(id).await?;
+        let snapshot = env.runtime.mcp().read_thread(id).await?;
         ensure!(snapshot.servers.iter().any(|server| server.id == "fixture"
             && server.lifecycle == ThreadMcpLifecycleKind::Unavailable),
             "failed replacement must not project old readiness: {snapshot:?}");

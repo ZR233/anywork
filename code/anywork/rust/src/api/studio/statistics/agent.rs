@@ -9,7 +9,7 @@ use super::types::agent::{
     BridgeAgentStatisticsSnapshot, BridgeHistoryCursor,
 };
 use crate::api::studio::bridge_runtime::active_bridge;
-use crate::api::studio::subscription::factory::BridgeObservationFactory;
+use crate::api::studio::observation::factory::BridgeObservationFactory;
 use crate::api::studio::types::BridgeError;
 use crate::api::studio::types::cost::BridgeCostSummary;
 use crate::pull_observation::{BridgePullObservation, PullObservationSource};
@@ -30,7 +30,7 @@ pub(crate) async fn query_agent_statistics_on(
     runtime: &StudioRuntime,
     agent: BridgeAgentKey,
 ) -> Result<BridgeAgentStatisticsSnapshot, BridgeError> {
-    let snapshot = runtime.query_agent_statistics(agent.try_into()?).await?;
+    let snapshot = runtime.statistics().query_agent(agent.try_into()?).await?;
     Ok(bridge_agent_snapshot(&snapshot))
 }
 
@@ -44,7 +44,10 @@ pub(crate) async fn query_agent_cost_on(
     runtime: &StudioRuntime,
     agent: BridgeAgentKey,
 ) -> Result<BridgeCostSummary, BridgeError> {
-    let cost = runtime.query_agent_cost(agent.try_into()?).await?;
+    let cost = runtime
+        .statistics()
+        .query_agent_cost(agent.try_into()?)
+        .await?;
     Ok((&cost).into())
 }
 
@@ -66,7 +69,8 @@ pub(crate) async fn query_agent_statistics_history_on(
 ) -> Result<BridgeAgentStatisticsPage, BridgeError> {
     let query = history_query(cursor, limit)?;
     let page = runtime
-        .query_agent_statistics_history(agent.try_into()?, query)
+        .statistics()
+        .query_agent_history(agent.try_into()?, query)
         .await?;
     Ok(bridge_agent_history(&page))
 }
@@ -101,7 +105,8 @@ impl BridgeObservationFactory {
                 "An agent statistics feed next read is already in flight",
                 move |_| async move {
                     source
-                        .open_agent_statistics_feed(agent)
+                        .statistics()
+                        .open_agent_feed(agent)
                         .await
                         .map_err(Into::into)
                 },
@@ -176,11 +181,11 @@ impl BridgeAgentStatisticsFeed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::studio::observation::factory::tests::Environment;
     use crate::api::studio::statistics::types::agent::{
         BridgeStatisticsEvidence, BridgeStatisticsRecordKind, BridgeStatisticsSource,
         BridgeStatisticsUnit,
     };
-    use crate::api::studio::subscription::factory::tests::Environment;
     use crate::api::studio::types::BridgeErrorCode;
     use anyhow::{Context, Result, ensure};
     use pl_lifecycle::ScopeOwner;
@@ -335,7 +340,8 @@ mod tests {
             ensure!(feed.agent() == agent);
             let queried = env
                 .runtime
-                .query_agent_statistics(agent.clone().try_into()?)
+                .statistics()
+                .query_agent(agent.clone().try_into()?)
                 .await?;
 
             // 首帧是注册时同 revision 的完整基线，而不是增量或空快照。

@@ -10,7 +10,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::studio::paths::StudioPaths;
-use crate::studio::store::{SessionLayoutMigrationFailed, StudioStore, session_layout};
+use crate::studio::store::{SessionLayoutMigrationFailed, StudioStore};
+use pl_studio_storage::session_layout;
 
 const JOURNAL: &str = "storage-migration.toml";
 const LEGACY_ROOTS: [&str; 2] = ["v2", "studio/v2"];
@@ -84,7 +85,8 @@ async fn prepare_inner(paths: &StudioPaths) -> Result<()> {
     // layout requires both databases. No writer or statistics service starts in staging.
     let calls_result = async {
         let calls =
-            crate::studio::storage::calls::CallsStore::prepare(&stage.calls_database()).await?;
+            pl_studio_statistics::ledger::calls::CallsStore::prepare(&stage.calls_database())
+                .await?;
         calls.close().await?;
         Ok::<_, anyhow::Error>(())
     }

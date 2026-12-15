@@ -48,7 +48,7 @@ use tokio_util::sync::CancellationToken;
 use super::super::agy_telemetry::TurnUsage;
 use crate::AgentThreadIdentity;
 use crate::studio::runtime::statistics::{StatisticsService, StatisticsSink};
-use crate::studio::storage::calls::AcpCostSessionOrigin;
+use pl_studio_statistics::ledger::calls::AcpCostSessionOrigin;
 
 /// 一条已受理终态的 AGY 测量申请：只带冻结的身份与时间窗口，不带 prompt 正文。
 pub(super) struct MeasurementRequest {

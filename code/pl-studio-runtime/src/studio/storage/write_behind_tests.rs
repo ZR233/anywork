@@ -5,8 +5,8 @@ use anyhow::Result;
 use sea_orm::ConnectionTrait;
 
 use crate::studio::StudioStore;
-use crate::studio::store::directory::{DirectoryDelta, ProjectRemoval};
 use crate::studio::worktree::worktree_lease::{load_leases, test_support::prepared_child_lease};
+use pl_studio_storage::studio_store::directory::{DirectoryDelta, ProjectRemoval};
 use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
 use pl_studio_storage::write_behind::test_support::{MAX_BATCH_COMMITS, wait_for_durable_ticket};
 

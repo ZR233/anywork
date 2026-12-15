@@ -28,7 +28,8 @@ pub fn read_thread_mode_definition(
     Ok(bridge_thread_mode_definition_snapshot(
         bridge
             .studio
-            .read_thread_mode_definition(&thread_mode_id(mode_id)?)?,
+            .modes()
+            .read_definition(&thread_mode_id(mode_id)?)?,
     ))
 }
 
@@ -40,7 +41,7 @@ pub async fn save_thread_mode_definition(
 ) -> Result<BridgeThreadModeDefinitionCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
     Ok(bridge_thread_mode_command_reply(
-        bridge.studio.save_thread_mode_definition(
+        bridge.studio.modes().save_definition(
             &operation_id,
             expected_revision,
             document.try_into()?,
@@ -59,7 +60,8 @@ pub async fn delete_thread_mode_definition(
     Ok(bridge_thread_mode_command_reply(
         bridge
             .studio
-            .delete_thread_mode_definition(&operation_id, expected_revision, &mode_id)?,
+            .modes()
+            .delete_definition(&operation_id, expected_revision, &mode_id)?,
     ))
 }
 
@@ -72,7 +74,8 @@ pub async fn reload_thread_mode_definitions(
     Ok(bridge_thread_mode_command_reply(
         bridge
             .studio
-            .reload_thread_mode_definitions(&operation_id, expected_revision)?,
+            .modes()
+            .reload_definitions(&operation_id, expected_revision)?,
     ))
 }
 
@@ -82,13 +85,13 @@ pub fn validate_thread_mode_definition(
 ) -> Result<BridgeThreadModeValidationResult, BridgeError> {
     let bridge = installed_bridge()?;
     Ok(bridge_thread_mode_validation_result(
-        bridge.studio.validate_thread_mode_definition(&json),
+        bridge.studio.modes().validate_definition(&json),
     ))
 }
 
 /// Returns the JSON schema used by the textual authoring surface.
 pub fn thread_mode_definition_schema() -> Result<String, BridgeError> {
-    Ok(installed_bridge()?.studio.thread_mode_definition_schema())
+    Ok(installed_bridge()?.studio.modes().definition_schema())
 }
 
 /// Replays a typed workflow preview through the production Rust machine.
@@ -98,6 +101,7 @@ pub fn preview_thread_mode_workflow(
     Ok(bridge_workflow_preview_snapshot(
         installed_bridge()?
             .studio
-            .preview_thread_mode_workflow(request.try_into()?)?,
+            .modes()
+            .preview_workflow(request.try_into()?)?,
     ))
 }

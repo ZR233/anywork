@@ -130,7 +130,7 @@ mod projection {
         )
         .expect("projection config initializes");
         use crate::studio::runtime::statistics;
-        use crate::studio::storage::calls::CallsStore;
+        use pl_studio_statistics::ledger::calls::CallsStore;
         let store = StudioStore::open_memory().await?;
         let events = StudioDirectoryState::new(
             store.clone(),

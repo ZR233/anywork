@@ -31,7 +31,8 @@ pub async fn measured_steps(
     tokio::time::timeout_at(limit, async {
         loop {
             let page = runtime
-                .query_agent_statistics_history(agent.clone(), HistoryQuery::default())
+                .statistics()
+                .query_agent_history(agent.clone(), HistoryQuery::default())
                 .await
                 .ok()?;
             let mut record_ids = std::collections::BTreeSet::new();

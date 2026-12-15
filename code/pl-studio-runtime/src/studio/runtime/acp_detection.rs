@@ -21,10 +21,10 @@ use futures::{FutureExt, future::BoxFuture};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
-use super::acp_ops::AcpTaskSlot;
 use super::acp_worker::{AcpWorker, PROCESS_CLEANUP_LIMIT, Reclaim};
 use crate::config::AcpServiceDefinition;
 use crate::studio::paths::StudioPaths;
+use pl_acp_install::acp_ops::AcpTaskSlot;
 use pl_remote_helper::Executor;
 
 #[derive(Clone)]
@@ -33,7 +33,7 @@ pub(crate) struct AcpLocalDetectionRuntime {
 }
 
 pub(crate) type AcpLocalDetectionAcceptance =
-    super::acp_ops::TopicAcceptance<AcpLocalDetectionSnapshot>;
+    pl_acp_install::acp_ops::TopicAcceptance<AcpLocalDetectionSnapshot>;
 
 struct Inner {
     paths: StudioPaths,

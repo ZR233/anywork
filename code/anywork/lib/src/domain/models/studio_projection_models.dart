@@ -2,8 +2,6 @@ import 'package:anywork_client/models.dart';
 import 'package:anywork_client/model_directory.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
-import 'studio_state.dart';
-
 part 'studio_projection_models.freezed.dart';
 
 @freezed
@@ -12,13 +10,6 @@ abstract class ShellChromeView with _$ShellChromeView {
     required List<StudioRecoveryIssue> applicationRecoveryIssues,
     required PersistenceStateSnapshot persistenceState,
   }) = _ShellChromeView;
-
-  factory ShellChromeView.fromState(StudioState state) {
-    return ShellChromeView(
-      applicationRecoveryIssues: state.applicationRecoveryIssues,
-      persistenceState: state.persistenceState,
-    );
-  }
 }
 
 @freezed
@@ -58,28 +49,6 @@ abstract class HeaderView with _$HeaderView {
     required ThreadRuntimeView runtime,
     required List<PendingInteraction> pendingInteractions,
   }) = _HeaderView;
-
-  factory HeaderView.fromState(StudioState state) {
-    final root = state.selectedRootRow;
-    final workspaceId = root?.workspaceId ?? state.selectedProjectId;
-    StudioProject? selectedProject;
-    for (final project in state.projects) {
-      if (project.id == workspaceId) {
-        selectedProject = project;
-        break;
-      }
-    }
-    return HeaderView(
-      selectedRootRow: root,
-      selectedProject: selectedProject,
-      selectedProjectId: state.selectedProjectId,
-      workspaceRows: state.rowsForSelectedSession,
-      agents: state.selectedAgents,
-      selectedThreadId: state.selectedThreadId,
-      runtime: state.runtime,
-      pendingInteractions: state.pendingInteractions,
-    );
-  }
 }
 
 @freezed

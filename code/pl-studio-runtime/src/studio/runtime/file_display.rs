@@ -144,7 +144,7 @@ impl DisplayFiles<'_> {
             return saved_file_display_receipt(delivery.output.details()).map_err(Into::into);
         }
         let reader = self.reads.store.open_history_reader(thread_id).await?;
-        let delivery = crate::studio::storage::tool_task::read_by_call(
+        let delivery = pl_studio_storage::thread_writer::tool_task::read_by_call(
             &reader,
             &self.reads.store.product().session_resources(thread_id)?,
             &call_id,
@@ -283,8 +283,10 @@ impl DisplayFiles<'_> {
                 );
                 let resources = self.reads.store.product().session_resources(thread_id)?;
                 let details = if let Some(task) =
-                    crate::studio::storage::tool_task::read_by_call(&reader, &resources, call_id)
-                        .await?
+                    pl_studio_storage::thread_writer::tool_task::read_by_call(
+                        &reader, &resources, call_id,
+                    )
+                    .await?
                     && let Some(delivery) = task.delivery
                 {
                     delivery

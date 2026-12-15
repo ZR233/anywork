@@ -328,7 +328,9 @@ async fn wait_state(
     server: &str,
     state: Lifecycle,
 ) -> Result<()> {
-    let observation = runtime.open_thread_mcp_observation(id.to_owned(), Default::default())?;
+    let observation = runtime
+        .mcp()
+        .observe_thread(id.to_owned(), Default::default())?;
     while let Some(frame) = observation.next().await? {
         if frame
             .value
@@ -401,7 +403,7 @@ async fn optional_preparation_accepts_before_handshake_then_refreshes_and_report
         let optional = tool_id("optional");
         assert!(!env.discover(&thread, &[&optional]).await?.found(&optional));
 
-        let initial = env.runtime.read_thread_mcp(&response.thread.id).await?;
+        let initial = env.runtime.mcp().read_thread(&response.thread.id).await?;
         assert!(
             initial
                 .servers
@@ -428,7 +430,8 @@ async fn optional_preparation_accepts_before_handshake_then_refreshes_and_report
 
         assert!(
             env.runtime
-                .read_thread_mcp(&response.thread.id)
+                .mcp()
+                .read_thread(&response.thread.id)
                 .await?
                 .generation
                 > initial.generation
@@ -692,13 +695,14 @@ async fn invalid_reconnect_preserves_pending_optional_preparation() -> Result<()
             // optional handshake remains held. A rejected command must not fence that owner.
             let optional = tool_id("optional");
             assert!(!env.discover(&thread, &[&optional]).await?.found(&optional));
-            let before = env.runtime.read_thread_mcp(&response.thread.id).await?;
+            let before = env.runtime.mcp().read_thread(&response.thread.id).await?;
             assert_eq!(before.servers[0].lifecycle, Lifecycle::Connecting);
 
             let rejected = tokio::time::timeout(
                 Duration::from_secs(2),
                 env.runtime
-                    .reconnect_thread_mcp(crate::ReconnectThreadMcpRequest {
+                    .mcp()
+                    .reconnect_thread(crate::ReconnectThreadMcpRequest {
                         thread_id: response.thread.id.clone(),
                         server_id: Some("missing".into()),
                     }),
@@ -713,7 +717,7 @@ async fn invalid_reconnect_preserves_pending_optional_preparation() -> Result<()
             assert!(rejected.to_string().contains("not enabled"), "{rejected:#}");
             assert!(!server.gate.release.is_cancelled());
             assert_eq!(
-                env.runtime.read_thread_mcp(&response.thread.id).await?,
+                env.runtime.mcp().read_thread(&response.thread.id).await?,
                 before,
                 "rejection must not mutate the existing preparation projection"
             );
@@ -779,7 +783,8 @@ async fn pending_preparation_is_joined_on_configuration_reconnect_and_shutdown()
                 }
                 let reconnecting =
                     env.runtime
-                        .reconnect_thread_mcp(crate::ReconnectThreadMcpRequest {
+                        .mcp()
+                        .reconnect_thread(crate::ReconnectThreadMcpRequest {
                             thread_id: response.thread.id.clone(),
                             server_id: None,
                         });
@@ -789,7 +794,7 @@ async fn pending_preparation_is_joined_on_configuration_reconnect_and_shutdown()
                 let result = reconnecting.await;
                 if let Some(replacement) = &replacement {
                     assert!(result.is_err());
-                    let state = env.runtime.read_thread_mcp(&response.thread.id).await?;
+                    let state = env.runtime.mcp().read_thread(&response.thread.id).await?;
                     assert_eq!(state.servers[0].endpoint_summary, replacement.url);
                     assert_eq!(state.servers[0].lifecycle, Lifecycle::Unavailable);
                 } else {
@@ -804,10 +809,10 @@ async fn pending_preparation_is_joined_on_configuration_reconnect_and_shutdown()
                     document("optional", &server, false, "enabled = false\n"),
                 )
                 .await?;
-                env.runtime.reload_mcp_catalog(&McpScope::Host).await?;
+                env.runtime.mcp().reload_catalog(&McpScope::Host).await?;
                 server.gate.release.cancel();
                 assert_eq!(server.gate.handshakes.load(Ordering::SeqCst), 1);
-                let state = env.runtime.read_thread_mcp(&response.thread.id).await?;
+                let state = env.runtime.mcp().read_thread(&response.thread.id).await?;
                 assert!(
                     state
                         .servers
@@ -815,7 +820,7 @@ async fn pending_preparation_is_joined_on_configuration_reconnect_and_shutdown()
                         .all(|entry| entry.lifecycle != Lifecycle::Available)
                 );
                 env.shutdown().await?;
-                let closed = env.runtime.read_thread_mcp(&response.thread.id).await?;
+                let closed = env.runtime.mcp().read_thread(&response.thread.id).await?;
                 assert!(
                     closed.servers.is_empty(),
                     "no late producer publication after close"

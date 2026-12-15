@@ -17,11 +17,11 @@ impl StudioStore {
 }
 
 #[cfg(test)]
-use super::object::studio_object;
-#[cfg(test)]
 use any_agent::context::{ResourceReference, content_hash};
 #[cfg(test)]
 use anyhow::ensure;
+#[cfg(test)]
+use pl_studio_storage::studio_objects::studio_object;
 #[cfg(test)]
 use pl_tool::file_display::{FileDisplayReceipt, FileDisplayResult, validate_file_display_receipt};
 #[cfg(test)]

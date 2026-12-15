@@ -473,7 +473,8 @@ async fn save_fixture_bot(
     tools_enabled: bool,
 ) -> anyhow::Result<()> {
     runtime
-        .save_bot(SaveBotRequest {
+        .bots()
+        .save(SaveBotRequest {
             operation_id: format!("bot-tools-{revision}"),
             bot_id: Some("refresh-fixture".into()),
             expected_config_revision: revision,
@@ -522,7 +523,7 @@ async fn assert_bot_tools(
 #[ignore = "scale test; run via rust-scale-checks"]
 async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale()
 -> anyhow::Result<()> {
-    use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
+    use pl_studio_storage::studio_store::directory::{DirectoryDelta, SessionDirectoryUpsert};
     use std::sync::atomic::Ordering;
 
     for (history, active) in [(10, 1), (100, 2), (1000, 4)] {

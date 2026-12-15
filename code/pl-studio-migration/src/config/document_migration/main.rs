@@ -193,17 +193,16 @@ pub fn load_main(path: &Path, content: &str) -> Result<LoadedDocument<MainDocume
             (legacy, old.source_version)
         }
     };
-    let document =
-        pl_studio_config::legacy_document::migrate_legacy_main(legacy).map_err(|error| {
-            toml_schema::migration_error(
-                path,
-                ENTITY,
-                source,
-                target,
-                "migrate account compaction policy",
-                error,
-            )
-        })?;
+    let document = super::legacy_document::migrate_legacy_main(legacy).map_err(|error| {
+        toml_schema::migration_error(
+            path,
+            ENTITY,
+            source,
+            target,
+            "migrate account compaction policy",
+            error,
+        )
+    })?;
     Ok(LoadedDocument {
         document,
         source_version,

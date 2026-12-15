@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::super::acp_ops::AcpTaskSlot;
+use pl_acp_install::acp_ops::AcpTaskSlot;
 
 use super::admission::AcpAccountRuntime;
 use super::mapping::AcpFailure;

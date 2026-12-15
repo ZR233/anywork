@@ -18,8 +18,8 @@ impl StudioStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::toml_schema;
     use anyhow::Context;
+    use pl_studio_config::toml_schema;
     use pl_studio_migration::settings::migration::load_document;
     use std::path::Path;
 
@@ -190,7 +190,8 @@ value = '''
             assert!(
                 error
                     .chain()
-                    .any(|cause| cause.is::<crate::toml_schema::DocumentMigrationFailed>()),
+                    .any(|cause| cause
+                        .is::<pl_studio_config::toml_schema::DocumentMigrationFailed>()),
                 "expected a typed migration failure, got: {error:#}"
             );
             assert_eq!(std::fs::read(&path)?, content.as_bytes());

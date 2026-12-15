@@ -1,7 +1,8 @@
 //! Startup-only migration of the legacy active first-input pointer.
 
 use super::*;
-use crate::studio::store::{thread_archive::ArchiveScope, thread_delete::DeletePhase};
+use crate::studio::store::thread_archive::ArchiveScope;
+use pl_studio_storage::thread_delete::DeletePhase;
 use sha2::{Digest, Sha256};
 
 impl StudioRuntime {

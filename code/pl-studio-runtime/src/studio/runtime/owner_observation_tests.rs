@@ -12,8 +12,8 @@ use anyhow::{Context, Result};
 use tokio::sync::Barrier;
 
 use super::StudioRuntime;
-use crate::studio::store::directory::DirectoryDelta;
 use crate::{StudioHostKind, StudioRuntimeOptions};
+use pl_studio_storage::studio_store::directory::DirectoryDelta;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -101,7 +101,9 @@ async fn closing_mcp_catalog_observation_preserves_execution_authority() -> Resu
         ssh_alias: "b".into(),
     };
     let cancellation = CancellationToken::new();
-    let reader = runtime.open_mcp_catalog_observation(scope.clone(), cancellation.clone())?;
+    let reader = runtime
+        .mcp()
+        .observe_catalog(scope.clone(), cancellation.clone())?;
     let baseline = reader.next().await?.context("MCP catalog baseline")?;
     assert_eq!(baseline.value.scope, scope);
     assert_eq!(baseline.stamp.revision, baseline.value.revision);
@@ -140,8 +142,8 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
     })
     .await?;
     let project = runtime.open_project(&workspace).await?;
-    let (root_delta, root_session, _) =
-        DirectoryDelta::register_session(crate::studio::store::directory::SessionDirectoryUpsert {
+    let (root_delta, root_session, _) = DirectoryDelta::register_session(
+        pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
             session_id: "interaction-root".into(),
             workspace_id: &project.id,
             title: "root",
@@ -149,7 +151,8 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
             workspace_mode: crate::ThreadWorkspaceMode::Local,
             workspace_path: workspace.to_string_lossy().into_owned(),
             role: crate::config::ROOT_AGENT_ROUTE_KEY,
-        });
+        },
+    );
     runtime
         .workspaces
         .directory_state
@@ -176,7 +179,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
         .workspaces
         .directory_state
         .commit_directory(DirectoryDelta::register_child_agent(
-            crate::studio::store::directory::RegisteredChildAgent {
+            pl_studio_storage::studio_store::directory::RegisteredChildAgent {
                 agent_id: child_id.clone(),
                 parent_agent_id: root_id.clone(),
                 session_id: root_id.clone(),

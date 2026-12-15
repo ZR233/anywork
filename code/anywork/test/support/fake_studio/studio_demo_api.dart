@@ -16,7 +16,7 @@ import 'package:anywork_client/statistics.dart'
         CurrencyTotal,
         UsageCostSummary;
 
-import '../../domain/models/cost_ledger.dart';
+import 'package:anywork/src/domain/models/cost_ledger.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -35,8 +35,9 @@ import 'package:anywork_client/studio_ports.dart';
 import 'package:flutter/foundation.dart'
     show visibleForTesting, protected, listEquals, mapEquals;
 
-import '../../domain/models/studio_models.dart';
-import '../../platform/error_log.dart';
+import 'package:anywork/src/domain/models/studio_models.dart';
+import 'package:anywork/src/platform/error_log.dart';
+
 import 'accounts/demo_account_observation.dart';
 
 part 'studio_demo_conversation.dart';

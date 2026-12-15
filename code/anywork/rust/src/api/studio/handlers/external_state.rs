@@ -12,7 +12,7 @@ pub async fn read_mcp_catalog(
     scope: BridgeMcpScope,
 ) -> Result<BridgeMcpCatalogSnapshot, BridgeError> {
     let bridge = active_bridge().await?;
-    let snapshot = bridge.studio.read_mcp_catalog(&scope.into())?;
+    let snapshot = bridge.studio.mcp().read_catalog(&scope.into())?;
     Ok(snapshot.into())
 }
 
@@ -20,7 +20,7 @@ pub async fn reload_mcp_catalog(
     scope: BridgeMcpScope,
 ) -> Result<BridgeMcpCatalogSnapshot, BridgeError> {
     let bridge = active_bridge().await?;
-    let snapshot = bridge.studio.reload_mcp_catalog(&scope.into()).await?;
+    let snapshot = bridge.studio.mcp().reload_catalog(&scope.into()).await?;
     Ok(snapshot.into())
 }
 
@@ -30,7 +30,8 @@ pub async fn read_mcp_document(
     let bridge = active_bridge().await?;
     let content = bridge
         .studio
-        .read_mcp_document(&document.into())
+        .mcp()
+        .read_document(&document.into())
         .map_err(anyhow::Error::from)?;
     Ok(content.into())
 }
@@ -41,7 +42,8 @@ pub async fn create_mcp_document(
     let bridge = active_bridge().await?;
     let receipt = bridge
         .studio
-        .create_mcp_document(&input.into())
+        .mcp()
+        .create_document(&input.into())
         .await
         .map_err(anyhow::Error::from)?;
     Ok(receipt.into())
@@ -53,7 +55,8 @@ pub async fn update_mcp_document(
     let bridge = active_bridge().await?;
     let receipt = bridge
         .studio
-        .update_mcp_document(&input.into())
+        .mcp()
+        .update_document(&input.into())
         .await
         .map_err(anyhow::Error::from)?;
     Ok(receipt.into())
@@ -65,7 +68,8 @@ pub async fn delete_mcp_document(
     let bridge = active_bridge().await?;
     let receipt = bridge
         .studio
-        .delete_mcp_document(&input.into())
+        .mcp()
+        .delete_document(&input.into())
         .await
         .map_err(anyhow::Error::from)?;
     Ok(receipt.into())
@@ -75,7 +79,7 @@ pub async fn reconnect_thread_mcp(
     input: BridgeReconnectThreadMcpInput,
 ) -> Result<BridgeThreadMcpStateSnapshot, BridgeError> {
     let bridge = active_bridge().await?;
-    let snapshot = bridge.studio.reconnect_thread_mcp(input.into()).await?;
+    let snapshot = bridge.studio.mcp().reconnect_thread(input.into()).await?;
     Ok(snapshot.into())
 }
 
@@ -85,7 +89,8 @@ pub async fn read_thread_lsp_state(
     let bridge = active_bridge().await?;
     Ok(bridge
         .studio
-        .read_thread_lsp_state(&thread_id)
+        .lsp()
+        .read_thread_state(&thread_id)
         .await?
         .into())
 }
@@ -96,20 +101,21 @@ pub async fn reset_thread_lsp_server(
     let bridge = active_bridge().await?;
     Ok(bridge
         .studio
-        .reset_thread_lsp_server(input.into())
+        .lsp()
+        .reset_thread_server(input.into())
         .await?
         .into())
 }
 
 pub async fn read_lsp_state() -> Result<BridgeLspStateSnapshot, BridgeError> {
     let bridge = active_bridge().await?;
-    let state = bridge.studio.read_lsp_state().await;
+    let state = bridge.studio.lsp().read_state().await;
     Ok(bridge_lsp_state(state.state))
 }
 
 pub async fn probe_lsp_server(workspace_id: String) -> Result<BridgeLspStateSnapshot, BridgeError> {
     let bridge = active_bridge().await?;
-    bridge.studio.probe_lsp_server(&workspace_id).await?;
+    bridge.studio.lsp().probe_server(&workspace_id).await?;
     read_lsp_state().await
 }
 
@@ -128,7 +134,7 @@ pub async fn reset_lsp(input: LspScopeInput) -> Result<BridgeLspStateSnapshot, B
         }
         LspScopeInput::All => pl_studio_runtime::LspResetRequest::All,
     };
-    bridge.studio.reset_lsp_request(request).await?;
+    bridge.studio.lsp().reset_request(request).await?;
     read_lsp_state().await
 }
 

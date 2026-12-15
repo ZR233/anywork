@@ -54,7 +54,7 @@ async fn restored_ssh_cleanup_authority_requires_the_saved_endpoint_and_an_idle_
         let store = StudioStore::open(&database).await?;
         // The restore below reopens an existing installation, which requires both databases.
         let paths = crate::studio::paths::StudioPaths::from_home(temp.path().to_owned());
-        crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database())
+        pl_studio_statistics::ledger::calls::CallsStore::prepare(&paths.calls_database())
             .await?
             .close()
             .await?;

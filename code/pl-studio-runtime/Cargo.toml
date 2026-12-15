@@ -64,7 +64,6 @@ pl-lifecycle = { workspace = true }
 pl-observation = { path = "../pl-observation" }
 anyhow = { workspace = true }
 sea-orm = { workspace = true }
-sea-orm-migration = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 prost = { workspace = true }

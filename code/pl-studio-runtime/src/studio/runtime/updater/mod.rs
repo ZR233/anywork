@@ -758,60 +758,83 @@ where
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy)]
+pub struct StudioUpdaterHandle<'a> {
+    runtime: &'a super::StudioRuntime,
+}
+
 impl super::StudioRuntime {
+    pub fn updater(&self) -> StudioUpdaterHandle<'_> {
+        StudioUpdaterHandle { runtime: self }
+    }
+}
+
+impl StudioUpdaterHandle<'_> {
+    pub fn observe(
+        self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> super::LatestObservation<StudioUpdateStateSnapshot> {
+        self.runtime.updater.observe_updater(
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
+    }
+
     /// Desktop startup input, before bootstrap or any update command is admitted.
-    pub async fn record_studio_update_installation_failure(&self, message: String) -> Result<()> {
-        self.updater.record_installation_failure(message).await
+    pub async fn record_installation_failure(self, message: String) -> Result<()> {
+        self.runtime
+            .updater
+            .record_installation_failure(message)
+            .await
     }
 
-    pub async fn abort_cancelled_studio_update_installation(&self) -> Result<()> {
-        self.updater.abort_cancelled_installation().await
+    pub async fn abort_cancelled_installation(self) -> Result<()> {
+        self.runtime.updater.abort_cancelled_installation().await
     }
 
-    pub async fn abort_studio_update_installation(&self) -> Result<()> {
-        self.updater.abort_installation().await
+    pub async fn abort_installation(self) -> Result<()> {
+        self.runtime.updater.abort_installation().await
     }
 
-    pub async fn read_update_state(&self) -> StudioUpdateStateSnapshot {
-        self.updater.read().await
+    pub async fn read_state(self) -> StudioUpdateStateSnapshot {
+        self.runtime.updater.read().await
     }
 
-    pub async fn check_studio_update(
-        &self,
+    pub async fn check(
+        self,
         cancellation: &pl_studio_update::StudioUpdateCancellation,
     ) -> Result<()> {
-        self.updater.check_cancellable(cancellation).await
+        self.runtime.updater.check_cancellable(cancellation).await
     }
 
     /// Retained background scheduler; only process shutdown cancels this token.
-    pub async fn run_studio_background_updates(
-        &self,
-        stop: pl_studio_update::StudioUpdateCancellation,
-    ) {
-        self.updater.run_automatic(stop).await;
+    pub async fn run_background(self, stop: pl_studio_update::StudioUpdateCancellation) {
+        self.runtime.updater.run_automatic(stop).await;
     }
 
-    pub async fn cancel_current_update_preparation(&self) -> Result<()> {
-        self.updater.cancel_current().await
+    pub async fn cancel_current_preparation(self) -> Result<()> {
+        self.runtime.updater.cancel_current().await
     }
 
     /// Windows hands off before cleanup. Linux commits only after the runtime stops cleanly.
-    pub async fn launch_studio_update_on_exit(&self, version: &str) -> Result<Option<String>> {
+    pub async fn launch_on_exit(self, version: &str) -> Result<Option<String>> {
         #[cfg(not(windows))]
         anyhow::ensure!(
-            self.runtime_snapshot().await?.state.is_stopped(),
+            self.runtime.runtime_snapshot().await?.state.is_stopped(),
             "Studio runtime has not stopped cleanly"
         );
-        self.updater.launch_ready_on_exit(version).await
+        self.runtime.updater.launch_ready_on_exit(version).await
     }
 
-    pub async fn prepare_studio_update(
-        &self,
+    pub async fn prepare(
+        self,
         expected_revision: u64,
         version: &str,
         cancellation: pl_studio_update::StudioUpdateCancellation,
     ) -> Result<StudioUpdatePreparationResult> {
-        self.updater
+        self.runtime
+            .updater
             .prepare_selected(expected_revision, version, cancellation)
             .await
     }

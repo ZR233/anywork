@@ -1,15 +1,10 @@
-//! Startup/import-only frozen formats and forward conversions. Current codecs live in `current_document`.
-pub(super) use pl_studio_migration::config::document_migration::migrate_cached_model;
-#[cfg(feature = "config-document-migration")]
-pub(super) use pl_studio_migration::config::document_migration::{load_main, load_profile};
-
 #[cfg(all(test, feature = "config-document-migration"))]
 mod tests {
     use std::path::Path;
 
-    use super::*;
-    use crate::config::current_document::MainDocumentExt as _;
+    use pl_studio_config::current_document::MainDocumentExt as _;
     use pl_studio_config::current_document::main::{decode_main, main_from_config};
+    use pl_studio_migration::config::document_migration::load_main;
 
     const VERSION_KEY: &str = "schema_version";
 

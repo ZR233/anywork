@@ -161,7 +161,7 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
     if installed {
         assert_eq!(original["receivedBy"]["program"], program);
         assert!(original["receivedBy"]["wait"].as_u64().unwrap() > 0);
-        let saved = crate::studio::storage::tool_task::read(&reader, &resources, pid)
+        let saved = pl_studio_storage::thread_writer::tool_task::read(&reader, &resources, pid)
             .await?
             .context("original already on disk at consumption")?;
         assert_eq!(
@@ -192,12 +192,12 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
     run.await??;
     writer.close(epoch, ClosePurpose::Preserve).await?;
     history_writer.drain_isolated_for_close(id).await?;
-    let program = crate::studio::storage::tool_task::read(&reader, &resources, program)
+    let program = pl_studio_storage::thread_writer::tool_task::read(&reader, &resources, program)
         .await?
         .context("original Program")?;
     let delivery = program.delivery.context("cancelled Lua delivery")?;
     let data = delivery.output.data().context("cancelled Lua output")?;
-    let process = crate::studio::storage::tool_task::read(&reader, &resources, pid)
+    let process = pl_studio_storage::thread_writer::tool_task::read(&reader, &resources, pid)
         .await?
         .context("original Process")?;
     let delivery = process.delivery.context("original Process delivery")?;

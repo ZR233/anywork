@@ -6,7 +6,7 @@ use anyhow::Context;
 
 use super::*;
 use crate::studio::runtime::thread_service::test_support::{configure, options};
-use crate::studio::store::directory::DirectoryDelta;
+use pl_studio_storage::studio_store::directory::DirectoryDelta;
 
 #[tokio::test]
 async fn agent_info_native_root_reads_resident_then_saved_instructions_without_rescan() -> Result<()>

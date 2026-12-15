@@ -1,11 +1,15 @@
-import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart'
+import '../../support/fake_studio/studio_demo_api.dart'
     show DemoStudioTransport;
+
 import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 import 'package:anywork/src/infrastructure/frb/studio_api.dart';
 
 import 'dart:async';
 
 import 'package:anywork/src/app/app_composition.dart';
+
+import '../../support/fake_studio/fake_app_graph.dart';
+
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/presentation/providers/typed_observation.dart';
 import 'package:anywork/src/rust/api/studio/observation.dart';
@@ -174,7 +178,7 @@ void main() {
   );
 
   test('Demo uses the same typed observation and retry contract', () async {
-    final graph = createDemoAppGraph();
+    final graph = createFakeAppGraph();
     addTearDown(() async {
       await (graph.client.transport as DemoStudioTransport).beginRuntimeExit(
         remainingMs: 3000,

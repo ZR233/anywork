@@ -110,144 +110,182 @@ impl ConnectorTurnResources {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct StudioBotsHandle<'a> {
+    runtime: &'a StudioRuntime,
+}
+
 impl StudioRuntime {
-    pub async fn read_bots(&self) -> Result<BotsStateSnapshot> {
-        Ok(self.bots.snapshot().await)
+    pub fn bots(&self) -> StudioBotsHandle<'_> {
+        StudioBotsHandle { runtime: self }
+    }
+}
+
+impl StudioBotsHandle<'_> {
+    pub fn observe(
+        self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> super::LatestObservation<crate::BotsStateSnapshot> {
+        observe_bots(
+            &self.runtime.bots,
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
     }
 
-    pub async fn save_bot(&self, request: SaveBotRequest) -> Result<BotsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+    pub async fn read(self) -> Result<BotsStateSnapshot> {
+        Ok(self.runtime.bots.snapshot().await)
+    }
+
+    pub async fn save(self, request: SaveBotRequest) -> Result<BotsCommandReply> {
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
         if let Some(route) = &request.model_route {
             super::settings_api::validated_route(
-                &self.config_runtime.read()?.config,
+                &self.runtime.config_runtime.read()?.config,
                 "bot",
                 &route.account_id,
                 &route.model_id,
                 route.effort.as_deref(),
             )?;
         }
-        self.bots
-            .save_bot(request, self.owner_epoch())
+        self.runtime
+            .bots
+            .save_bot(request, self.runtime.owner_epoch())
             .await
             .map_err(bot_err)
     }
 
-    pub async fn delete_bot(&self, request: DeleteBotRequest) -> Result<BotsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        self.bots
+    pub async fn delete(self, request: DeleteBotRequest) -> Result<BotsCommandReply> {
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
+        self.runtime
+            .bots
             .delete_bot(
                 request.operation_id,
                 request.bot_id,
                 request.expected_config_revision,
-                self.owner_epoch(),
+                self.runtime.owner_epoch(),
             )
             .await
             .map_err(bot_err)
     }
 
-    pub async fn start_bot_registration(
-        &self,
+    pub async fn start_registration(
+        self,
         request: StartBotRegistrationRequest,
     ) -> Result<BotsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        self.bots
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
+        self.runtime
+            .bots
             .start_registration(
                 request.operation_id,
                 request.name,
                 request.workspace_id,
-                self.owner_epoch(),
+                self.runtime.owner_epoch(),
             )
             .await
             .map_err(bot_err)
     }
 
-    pub async fn cancel_bot_registration(
-        &self,
+    pub async fn cancel_registration(
+        self,
         request: CancelBotRegistrationRequest,
     ) -> Result<BotsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        self.bots
-            .cancel_registration(request.operation_id, request.attempt_id, self.owner_epoch())
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
+        self.runtime
+            .bots
+            .cancel_registration(
+                request.operation_id,
+                request.attempt_id,
+                self.runtime.owner_epoch(),
+            )
             .await
             .map_err(bot_err)
     }
 
-    pub async fn set_bot_enabled(&self, request: SetBotEnabledRequest) -> Result<BotsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        self.bots
+    pub async fn set_enabled(self, request: SetBotEnabledRequest) -> Result<BotsCommandReply> {
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
+        self.runtime
+            .bots
             .set_enabled(
                 request.operation_id,
                 request.bot_id,
                 request.expected_config_revision,
                 request.enabled,
-                self.owner_epoch(),
+                self.runtime.owner_epoch(),
             )
             .await
             .map_err(bot_err)
     }
 
-    pub async fn retry_bot_connection(
-        &self,
+    pub async fn retry_connection(
+        self,
         request: RetryBotConnectionRequest,
     ) -> Result<BotsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        self.bots
-            .retry_connection(request.operation_id, request.bot_id, self.owner_epoch())
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
+        self.runtime
+            .bots
+            .retry_connection(
+                request.operation_id,
+                request.bot_id,
+                self.runtime.owner_epoch(),
+            )
             .await
             .map_err(bot_err)
     }
 
-    pub async fn set_bot_trusted_user(
-        &self,
+    pub async fn set_trusted_user(
+        self,
         request: SetBotTrustedUserRequest,
     ) -> Result<BotsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        self.bots
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
+        self.runtime
+            .bots
             .set_trusted_user(
                 request.operation_id,
                 request.bot_id,
                 request.expected_config_revision,
                 request.open_id,
                 request.trusted,
-                self.owner_epoch(),
+                self.runtime.owner_epoch(),
             )
             .await
             .map_err(bot_err)
     }
 
-    pub async fn set_bot_trusted_chat(
-        &self,
+    pub async fn set_trusted_chat(
+        self,
         request: SetBotTrustedChatRequest,
     ) -> Result<BotsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        self.bots
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
+        self.runtime
+            .bots
             .set_trusted_chat(
                 request.operation_id,
                 request.bot_id,
                 request.expected_config_revision,
                 request.chat_id,
                 request.trusted,
-                self.owner_epoch(),
+                self.runtime.owner_epoch(),
             )
             .await
             .map_err(bot_err)
     }
 
-    pub async fn list_bot_conversations(
-        &self,
+    pub async fn list_conversations(
+        self,
         request: ListBotConversationsRequest,
     ) -> Result<BotConversationPage> {
-        self.bots
+        self.runtime
+            .bots
             .list_conversations(&request.bot_id, request.cursor.as_deref(), request.limit)
             .await
             .map_err(bot_err)
     }
 
-    pub async fn read_bot_messages(
-        &self,
-        request: ReadBotMessagesRequest,
-    ) -> Result<BotMessagePage> {
-        self.bots
+    pub async fn read_messages(self, request: ReadBotMessagesRequest) -> Result<BotMessagePage> {
+        self.runtime
+            .bots
             .read_messages(
                 &request.bot_id,
                 &request.chat_id,
@@ -260,15 +298,16 @@ impl StudioRuntime {
             .map_err(bot_err)
     }
 
-    pub async fn send_bot_message(&self, request: SendBotMessageRequest) -> Result<BotSendResult> {
-        Self::validate_operation_id(&request.operation_id)?;
-        self.bots
+    pub async fn send_message(self, request: SendBotMessageRequest) -> Result<BotSendResult> {
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
+        self.runtime
+            .bots
             .send_message(
                 request.operation_id,
                 request.bot_id,
                 request.chat_id,
                 request.text,
-                self.owner_epoch(),
+                self.runtime.owner_epoch(),
             )
             .await
             .map_err(bot_err)

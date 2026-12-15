@@ -722,11 +722,11 @@ fn assert_tool_approval_detail(detail: &Value, expected: Value) {
 
 #[tokio::test]
 async fn native_read_interaction_exposes_only_the_shared_approval_fields() -> Result<()> {
-    use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
     use any_agent::thread::{
         current::{RuntimeEpoch, ThreadCurrent},
         permissions::{PermissionRecord, PermissionState},
     };
+    use pl_studio_storage::studio_store::directory::{DirectoryDelta, SessionDirectoryUpsert};
 
     let fixture = Fixture::new("session-tools-native-approval").await?;
     let runtime = &fixture.runtime;

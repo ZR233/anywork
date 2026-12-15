@@ -246,7 +246,7 @@ async fn assert_saved_tool_payload_is_queryable(
     assert_eq!(status.committed_sequence, 0);
     assert_eq!(channel.handoff_ticket(), 0);
     assert!(
-        crate::studio::storage::tool_task::read(
+        pl_studio_storage::thread_writer::tool_task::read(
             &history.reader(),
             &fixture.sink.0.resources,
             &task.id
@@ -327,12 +327,12 @@ async fn assert_saved_tool_payload_is_queryable(
     )
     .await?;
     let saved =
-        crate::studio::storage::tool_task::read(&reader, &fixture.sink.0.resources, &task.id)
+        pl_studio_storage::thread_writer::tool_task::read(&reader, &fixture.sink.0.resources, &task.id)
             .await?
             .context("completed task must be read from its original History fact")?;
     assert_eq!(saved.task, task);
     assert_eq!(
-        crate::studio::storage::tool_task::read(&reader, &fixture.sink.0.resources, &task.call_id)
+        pl_studio_storage::thread_writer::tool_task::read(&reader, &fixture.sink.0.resources, &task.call_id)
             .await?
             .unwrap()
             .task,
@@ -340,7 +340,7 @@ async fn assert_saved_tool_payload_is_queryable(
     );
     assert_delivery(&saved.delivery.context("complete original tool delivery")?)?;
     assert!(
-        crate::studio::storage::tool_task::read(&reader, &fixture.sink.0.resources, "task:unknown")
+        pl_studio_storage::thread_writer::tool_task::read(&reader, &fixture.sink.0.resources, "task:unknown")
             .await?
             .is_none()
     );

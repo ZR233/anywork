@@ -1,4 +1,4 @@
-use pl_model_openai_wire::error::decode_openai_error;
+use pl_model_openai_wire::error::classify_openai_error;
 use pl_model_wire::provider_error::{
     ClassifiedProviderError, ErrorDecodeError, ProviderErrorInput, ProviderErrorPolicy,
     ProviderFailureKind as Kind,
@@ -18,29 +18,23 @@ impl ProviderErrorPolicy for MiniMaxErrorPolicy {
                 return Ok(Some(base.classify()));
             }
         }
-        let error = decode_openai_error(&input)?;
-        let status = input.failure_status(error.as_ref().and_then(|error| error.http_status));
-        let mut fallback = ClassifiedProviderError::from_http_status(status);
-        if status == Some(429) {
-            fallback.kind = Kind::RateLimit;
-        }
-        let Some(error) = error else {
-            return Ok(status.filter(|status| *status >= 400).map(|_| fallback));
-        };
-        let (kind, retryable) = error.terminal_kind.map_or_else(
-            || {
+        classify_openai_error(
+            &input,
+            true,
+            |status, fallback| {
+                if status == Some(429) {
+                    fallback.kind = Kind::RateLimit;
+                }
+            },
+            |error, _| {
                 // A generic HTTP status or an unknown subcode must not hide a known cause.
-                let reasons = [error.code.as_deref(), error.error_type.as_deref()];
-                reasons
+                [error.code.as_deref(), error.error_type.as_deref()]
                     .into_iter()
                     .flatten()
                     .filter_map(|reason| reason.parse().ok().and_then(business_reason))
                     .min_by_key(|(_, retryable)| *retryable)
-                    .unwrap_or((fallback.kind, fallback.retryable))
             },
-            |kind| (kind, false),
-        );
-        Ok(Some(error.classify(kind, retryable)))
+        )
     }
 }
 

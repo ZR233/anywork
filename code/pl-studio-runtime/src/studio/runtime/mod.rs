@@ -20,7 +20,6 @@ mod acp_detection;
 pub(crate) mod acp_host_mcp;
 mod acp_install;
 mod acp_launch;
-mod acp_ops;
 mod acp_tool_catalog;
 pub(in crate::studio) mod acp_workspace_tools;
 mod agent_info;
@@ -97,19 +96,24 @@ mod updater;
 
 pub(crate) use account_usage::AccountUsageCacheMigrationError;
 pub(crate) use account_usage::AccountUsageRuntime;
+#[cfg(feature = "bot")]
+pub use bots_api::StudioBotsHandle;
+pub use lsp::StudioLspHandle;
+pub use mcp_api::StudioMcpHandle;
+pub use mode_definitions::StudioModesHandle;
 pub(crate) use session_command::SessionCommandOwner;
 pub(crate) use session_read::SessionReadOwner;
 pub(crate) use shutdown_progress::ShutdownProgressBus;
 pub(crate) use skill_catalog::SkillCatalogRuntime;
 pub use skill_catalog::{SkillSearchResult, SkillsStateSnapshot};
-pub use ssh::{SshPasswordUpdate, SshServerRuntimeEntry};
+pub use ssh::{SshPasswordUpdate, SshServerRuntimeEntry, StudioSshHandle};
 #[cfg(feature = "benchmarks")]
 pub(crate) use statistics::GlobalStatisticsProjection;
 pub(crate) use statistics::StatisticsService;
 pub use statistics::events::{
     TokenSpeed, TokenSpeedFrame, TokenSpeedObservation, TokenSpeedSource, TokenSpeedStamp,
 };
-pub use statistics::{AgentStatisticsEvent, AgentStatisticsFeed};
+pub use statistics::{AgentStatisticsEvent, AgentStatisticsFeed, StudioStatisticsHandle};
 pub use statistics::{
     CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,
 };
@@ -117,7 +121,7 @@ use thread_title::ThreadTitleTasks;
 pub(crate) use updater::StudioUpdateRuntime;
 pub use updater::{
     StudioReadyUpdate, StudioUpdateActivity, StudioUpdatePreparationResult,
-    StudioUpdateStateSnapshot,
+    StudioUpdateStateSnapshot, StudioUpdaterHandle,
 };
 
 pub use pl_studio_session::prompt_input::{StudioSubmitPromptOptions, StudioSubmitPromptRequest};
@@ -300,30 +304,6 @@ impl StudioRuntime {
         &self.catalog.builtin_agents
     }
 
-    /// Refreshes committed performance materials and opens the native statistics feed.
-    pub async fn open_statistics_feed(&self) -> pl_studio_statistics::StatisticsFeed {
-        self.statistics.subscribe_global().await
-    }
-
-    /// 打开 `statistics.token_speed.v1` 的 owner-backed latest 观察（key = `AgentKey`）。
-    ///
-    /// 复用本 runtime 的统计 owner（同一 AgentSlot/watch 与同一 owner epoch）；不创建
-    /// Bus family、第二 reducer 或常驻转发。`cancellation` 只作为本观察的父令牌：
-    /// 关闭只取消本观察自己的子令牌，不取消业务 Owner。
-    pub async fn open_token_speed_observation(
-        &self,
-        agent: pl_studio_statistics::AgentKey,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> crate::StudioResult<TokenSpeedObservation> {
-        statistics::events::observe_token_speed(
-            &self.statistics,
-            agent,
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-        .await
-    }
-
     pub fn open_recovery_state_observation(
         &self,
         cancellation: pl_lifecycle::CancellationToken,
@@ -372,31 +352,6 @@ impl StudioRuntime {
         )
     }
 
-    pub fn open_updater_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<crate::StudioUpdateStateSnapshot> {
-        self.updater.observe_updater(
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub fn open_mcp_catalog_observation(
-        &self,
-        scope: crate::McpScope,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> crate::StudioResult<LatestObservation<crate::McpCatalogSnapshot>> {
-        crate::config::observation::observe_mcp_catalog(
-            &self.config_runtime,
-            scope,
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
     pub fn open_skills_observation(
         &self,
         workspace_id: String,
@@ -404,60 +359,6 @@ impl StudioRuntime {
     ) -> crate::StudioResult<LatestObservation<crate::StudioSkillsStateSnapshot>> {
         self.catalog.skills.observe_skills(
             workspace_id,
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub fn open_lsp_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<crate::StudioLspStateSnapshot> {
-        self.tools.lsp_state.observe_lsp(
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub async fn open_thread_lsp_observation(
-        &self,
-        thread_id: String,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> crate::StudioResult<LatestObservation<crate::StudioThreadLspStateSnapshot>> {
-        validate_scope(&thread_id, "thread_id")?;
-        let observation = self.tools.lsp_state.observe_thread_lsp(
-            thread_id.clone(),
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        );
-        self.read_protocol_thread(&thread_id)
-            .await
-            .map_err(crate::studio_error_from_anyhow)?;
-        Ok(observation)
-    }
-
-    pub fn open_thread_mcp_observation(
-        &self,
-        thread_id: String,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> crate::StudioResult<LatestObservation<crate::ThreadMcpStateSnapshot>> {
-        self.session_commands.thread_factory.observe_thread_mcp(
-            thread_id,
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub fn open_thread_mode_catalog_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<crate::mode::ThreadModeCatalogSnapshot> {
-        crate::config::observation::observe_thread_mode_catalog(
-            &self.config_runtime,
             self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),
@@ -544,31 +445,6 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::AcpLocalDetectionSnapshot> {
         self.accounts.acp_detection.observe_acp_local_detection(
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub fn open_model_performance_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<pl_studio_statistics::StudioModelPerformanceSnapshot> {
-        statistics::observe_global_model_performance(
-            self.statistics.global(),
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    #[cfg(feature = "bot")]
-    pub fn open_bots_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<crate::BotsStateSnapshot> {
-        bots_api::observe_bots(
-            &self.bots,
             self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),

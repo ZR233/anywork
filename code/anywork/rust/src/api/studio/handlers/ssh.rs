@@ -14,7 +14,8 @@ pub async fn list_ssh_servers() -> Result<Vec<SshServerDto>, BridgeError> {
     let bridge = active_bridge().await?;
     Ok(bridge
         .studio
-        .list_ssh_servers()
+        .ssh()
+        .list_servers()
         .await?
         .into_iter()
         .map(server_dto)
@@ -30,7 +31,8 @@ pub async fn save_ssh_server(request: SaveSshServerRequest) -> Result<SshServerD
     let entry = active_bridge()
         .await?
         .studio
-        .save_ssh_server(
+        .ssh()
+        .save_server(
             SshServerProfile {
                 alias: request.alias,
                 host_name: request.host_name,
@@ -48,7 +50,8 @@ pub async fn delete_ssh_server(alias: String) -> Result<(), BridgeError> {
     active_bridge()
         .await?
         .studio
-        .delete_ssh_server(&alias)
+        .ssh()
+        .delete_server(&alias)
         .await?;
     Ok(())
 }
@@ -59,7 +62,8 @@ pub async fn authenticate_ssh_server(
     let snapshot = active_bridge()
         .await?
         .studio
-        .authenticate_ssh_server(&request.alias, request.password, request.remember_password)
+        .ssh()
+        .authenticate_server(&request.alias, request.password, request.remember_password)
         .await?;
     Ok(connection_dto(snapshot))
 }
@@ -68,7 +72,8 @@ pub async fn test_ssh_connection(alias: String) -> Result<SshConnectionSnapshotD
     let snapshot = active_bridge()
         .await?
         .studio
-        .test_ssh_connection(&alias)
+        .ssh()
+        .test_connection(&alias)
         .await?;
     Ok(connection_dto(snapshot))
 }
@@ -77,7 +82,8 @@ pub async fn reconnect_ssh_server(alias: String) -> Result<SshConnectionSnapshot
     let snapshot = active_bridge()
         .await?
         .studio
-        .reconnect_ssh_server(&alias)
+        .ssh()
+        .reconnect_server(&alias)
         .await?;
     Ok(connection_dto(snapshot))
 }
@@ -90,6 +96,7 @@ pub async fn browse_remote_directories(
     let listing = active_bridge()
         .await?
         .studio
+        .ssh()
         .browse_remote_directories(&alias, path, cursor)
         .await?;
     Ok(RemoteDirectoryListingDto {
@@ -113,6 +120,7 @@ pub async fn close_remote_directory(alias: String, cursor: String) -> Result<(),
     active_bridge()
         .await?
         .studio
+        .ssh()
         .close_remote_directory(&alias, cursor)
         .await?;
     Ok(())
@@ -122,6 +130,7 @@ pub async fn open_remote_project(alias: String, path: String) -> Result<ProjectD
     Ok(active_bridge()
         .await?
         .studio
+        .ssh()
         .open_remote_project(&alias, path)
         .await?
         .into())

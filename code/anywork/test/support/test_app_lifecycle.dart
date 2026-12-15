@@ -7,7 +7,9 @@ import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/domain/timeline_file_download.dart';
 import 'package:anywork_client/desktop_files.dart';
 import 'package:anywork/src/app/studio_startup_host.dart';
-import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart';
+
+import 'fake_studio/studio_demo_api.dart';
+
 import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/acp_ports.dart';
 import 'package:anywork_client/acp_sessions.dart';

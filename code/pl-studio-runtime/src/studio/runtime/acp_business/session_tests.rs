@@ -1148,7 +1148,7 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
             .session_resources(&target.thread_id)?;
         // The production reader resolves the committed event's receiptRef and reads its
         // original bytes from this member's resource store.
-        let saved = crate::studio::storage::tool_task::read_by_call(
+        let saved = pl_studio_storage::thread_writer::tool_task::read_by_call(
             &reader,
             &resources,
             &live_delivery.call_id,
@@ -2292,6 +2292,7 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
     .await?;
     let result = async {
         let remote = runtime
+            .ssh()
             .open_remote_project("anywork-709-loopback", remote_path)
             .await?;
         let revision = runtime
@@ -3953,8 +3954,8 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
             .is_err()
     );
     let (_, mut native_session, mut native) =
-        crate::studio::store::directory::DirectoryDelta::register_session(
-            crate::studio::store::directory::SessionDirectoryUpsert {
+        pl_studio_storage::studio_store::directory::DirectoryDelta::register_session(
+            pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
                 session_id: "native-neighbor".into(),
                 workspace_id: &fixture.workspace.id,
                 title: "Native neighbor",
@@ -3969,7 +3970,7 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
     native_session.root_agent_id = target.thread_id.clone();
     native.agent_id = native_session.root_agent_id.clone();
     native.session_id = native_session.session_id.clone();
-    let native_delta = crate::studio::store::directory::DirectoryDelta {
+    let native_delta = pl_studio_storage::studio_store::directory::DirectoryDelta {
         session_upserts: vec![native_session],
         agent_upserts: vec![native.clone()],
         ..Default::default()
@@ -4226,7 +4227,7 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
         .runtime
         .workspaces
         .directory_state
-        .commit_directory(crate::studio::store::directory::DirectoryDelta {
+        .commit_directory(pl_studio_storage::studio_store::directory::DirectoryDelta {
             agent_upserts: vec![child.clone()],
             ..Default::default()
         })
@@ -5048,7 +5049,8 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
         .context("cold ACP workflow graph")?;
     assert_eq!(cold_graph.mode_id, crate::mode::ThreadModeId::auto());
     let definition = restarted
-        .read_thread_mode_definition(&crate::mode::ThreadModeId::auto())
+        .modes()
+        .read_definition(&crate::mode::ThreadModeId::auto())
         .context("auto mode definition")?;
     let workflow = definition
         .document

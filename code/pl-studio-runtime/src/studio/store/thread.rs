@@ -1,6 +1,6 @@
 //! Thread/会话目录记录的冷读取入口。
 //!
-//! 目录 mutation 已统一走 `store::directory::DirectoryDelta` 的 write-behind
+//! 目录 mutation 已统一走 `pl_studio_storage::studio_store::directory::DirectoryDelta` 的 write-behind
 //! 通道（design/17 §17.2）；本文件只保留命令路径允许的聚合冷加载与分页查询，
 //! 全部从 `catalog.toml` 的会话/成员记录投影，不从 Native 快照反推成员归属。
 

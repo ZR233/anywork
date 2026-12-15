@@ -5,8 +5,8 @@ use super::super::{
 };
 use super::{DraftStart, DraftStartState, FirstInputDriver};
 use crate::studio::records::ThreadRecord;
-use crate::studio::store::directory::DirectoryDelta;
 use anyhow::{Context, Result};
+use pl_studio_storage::studio_store::directory::DirectoryDelta;
 
 impl FirstInputDriver {
     #[tracing::instrument(
@@ -129,7 +129,7 @@ impl FirstInputDriver {
             .await;
             return Err(error);
         }
-        let upsert = crate::studio::store::directory::SessionDirectoryUpsert {
+        let upsert = pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
             session_id: root.identity.session_id.to_string(),
             workspace_id: &request.workspace_id,
             title: &provisional,

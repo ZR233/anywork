@@ -1,11 +1,9 @@
-pub(crate) mod calls;
 pub(crate) mod coordinator;
 pub(crate) mod history_migration;
 #[cfg(test)]
 mod sqlite_util;
 pub(crate) mod state;
 pub(crate) mod thread_writer;
-pub(crate) mod tool_task;
 #[cfg(test)]
 mod write_behind_tests;
 
@@ -30,7 +28,8 @@ mod schema_admission_tests {
     /// a writer changes the SQLite file. This also covers takeover of supported pre-framework files.
     #[tokio::test]
     async fn studio_databases_adopt_current_files_and_refuse_future_writes() -> Result<()> {
-        use crate::studio::{StudioStore, paths::StudioPaths, storage::calls::CallsStore};
+        use crate::studio::{StudioStore, paths::StudioPaths};
+        use pl_studio_statistics::ledger::calls::CallsStore;
         use sea_orm::{DatabaseBackend, Statement};
         // Schema 26 has no session_checkpoint, so the old future-checkpoint fault is not copied.
         for family in ["product", "history", "calls"] {

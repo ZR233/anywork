@@ -143,7 +143,7 @@ mod tests {
 
     use super::*;
     use crate::studio::runtime::acp_business::resources::statistics::test_support::*;
-    use crate::studio::storage::calls::AcpCostSessionOrigin;
+    use pl_studio_statistics::ledger::calls::AcpCostSessionOrigin;
 
     /// 一轮 prompt 的三次生成；第三次只读取缓存，第二次没有缓存写入。
     async fn three_step_turn(fixture: &mut Fixture) {

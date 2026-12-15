@@ -47,7 +47,7 @@ pl-studio-runtime → pl-remote-mount → pl-remote-helper
 - `pl-model` 不依赖 `pl-tool`；`pl-tool` 消费 `pl-model` 已解析的账号能力与模型路由。
 - `pl-agent-tool` 拥有供应商无关的可执行工具声明、消费接口及作者结果容器；程序值、模型内容和可选详情分别表达，内容元素由实际领域实例化，不引入 Core、产品或存储依赖。基础特性不依赖其他 Anywork crate、RMCP、Tokio 或网络运行时；可选 `typed` 特性增加 Serde/Schemars 作者适配，可选 `macros` 特性增加薄过程宏。`pl-agent-tool-macros` 不反向依赖接口库。模型协议层消费基础契约。`any-agent` 同时提供原生工具编写入口，重导出对应的 typed 契约和过程宏。
 - `pl-lifecycle` 只负责作用域、资源构造交接、取消、单任务真实退出结果的保留、清理完成观察与原实例重试，不依赖业务 crate、产品协议、存储或界面；调用方仍负责任务的准入、代次、业务收尾和领域资源的关闭顺序。同步解绑回调须快速、非阻塞，截止时刻不能中断已经开始的同步回调；可能耗时的清理使用异步资源。
-- `pl-bus` 只提供类型化、按需登记的进程内值消息通道，使用 Tokio 的同步通道原语而不创建执行所有者；不依赖业务 crate、产品协议或持久化。`pl-observation` 组合变化唤醒与读取生命周期，不拥有业务事实或规定业务错误。各领域所有者负责创建实例、提供权威读取并决定关闭顺序；普通观察的产品接线仍在迁移，不能将基础 crate 已存在视为全部调用方已迁移。
+- `pl-bus` 只提供类型化、按需登记的进程内值消息通道，使用 Tokio 的同步通道原语而不创建执行所有者；不依赖业务 crate、产品协议或持久化。`pl-observation` 组合变化唤醒与读取生命周期，不拥有业务事实或规定业务错误。各领域所有者负责创建实例、提供权威读取并决定关闭顺序；普通产品状态观察已统一通过 `LatestObservation` 与 FRB `BridgeObservationHandle` 拉取消费，不再保留旧推送快照总线。
 - 独立工具按能力家族组成 crate，同家族工具用模块组织，拥有各自声明、参数校验、领域执行编排与结果；不机械按每个工具名称拆包。MCP 动态工具与资源门面同属 MCP 家族，不按远端目录名称创建静态包。家族及其独立支持层不得直接或传递依赖 `pl-tool`、`any-agent`、`pl-model` 或 Studio；必要的算法、SDK 与领域能力接口不属于宿主依赖。产品 DTO、注册、授权、任务交付与历史保存不进入独立工具的公开契约。
 - `pl-tool` 是 Anywork 工具宿主适配及运行基础设施，不是独立工具的依赖入口。它将冻结的调用事实和受限能力传给工具，并将领域结果适配为内核输出；配置、凭据解析、工作区选择、持久化及产品事件仍归 Studio。共享支持只承载实际复用的文件、进程、媒体或服务能力，不建立通用产品上下文、第二套状态、注册表或调度器。
 - `any-agent` 拥有唯一的 Tokio 执行所有者，负责冻结工具声明、授权、暴露面、运行配置和执行租约。默认纯内存运行。Native SDK 装配三项固定控制，Lua 作者和业务工具由实际宿主提供。Studio 和外部宿主沿用同一 Thread 所有者，协议投影由模型适配层完成。
@@ -61,7 +61,7 @@ pl-studio-runtime → pl-remote-mount → pl-remote-helper
 
 以下约束定义 Studio 的目标依赖方向。上图记录现役依赖，随实际消费者迁移同步更新，不将临时重导出保留为公共入口。
 
-- `pl-studio-runtime` 只负责实例准入、依赖组装、恢复编排与有序关闭。FRB 和 CLI 经领域句柄访问业务，不经过逐方法代理。
+- `pl-studio-runtime` 只负责实例准入、依赖组装、恢复编排与有序关闭。FRB 和 CLI 经领域句柄（如 `sessions()`、`bots()`、`updater()`、`ssh()`、`mcp()`、`lsp()`、`modes()`、`statistics()`）访问业务，持续收束其余旧代理入口。
 - `pl-studio-session` 持有会话业务与执行装配，依赖存储、配置、统计与既有执行基础设施，不依赖 Bot 或导出实现。`pl-studio-storage`、`pl-studio-config`、`pl-studio-statistics` 不依赖 session 或 Runtime；迁移和导出不反向依赖 Runtime。
 - `pl-studio-connectors` 定义它需要的会话、交互和附件端口。可靠导出由交付方拥有窄端口、`pl-studio-run-export` 实现，由 CLI 显式注入；桌面不依赖 exporter，不启用 Bot 的构建不编译 Bot 业务。协议 crate 不承载 IO 或具体服务。
 - 各事实所有者提供窄查询和最小作用域通知，不将可靠结果交给可合并通道。生命周期、存储、配置和呈现边界见各领域章节。
@@ -107,11 +107,11 @@ pl-studio-runtime → pl-remote-mount → pl-remote-helper
 | `pl-studio-protocol` | Studio 传输无关产品协议与纯状态 DTO（`SessionDirectoryRow`、`AgentDefinitionSnapshot`、`AgentBinding`、`StudioError`、`ThreadModeId`、Workflow/Plan/RuntimeSnapshot/Skills/Updater/Workspaces DTO 等）；不依赖运行时存储、数据库或网络连接器，均不反向依赖 `pl-studio-runtime` |
 | `pl-acp-install` | 受管 Antigravity/ACP 服务端发现、准入锁、安装校验与离线准备实现，通过 `AcpInstallHost` 特征与宿主解耦，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-connectors` | 拥有 `ConnectorManager`、Bot 现役配置、注册凭据与连接代次、配对和入站准入、唯一会话 lane、发送回执及飞书协议。Runtime 装配历史兼容入口与会话/工具资源能力；连接器不反向依赖 Runtime 或 `pl-studio-migration`。 |
-| `pl-studio-config` | 拥有 `ConfigStore`、`ConfigRuntime`、期望配置和版本、模型目录、Profile/MCP/账号配置及凭据读写。领域只发布快照和作用域 revision；启动维护、实际 Agent/模式注册表及 GUI 观察适配由相应 owner 提供，不反向依赖 Runtime。 |
+| `pl-studio-config` | 拥有 `ConfigStore`、`ConfigRuntime`、期望配置和当前版本编解码、模型目录、Profile/MCP/账号配置及凭据读写（不含历史配置格式解码）。领域只发布快照和作用域 revision；启动维护、实际 Agent/模式注册表及 GUI 观察适配由相应 owner 提供，不反向依赖 Runtime。 |
 | `pl-studio-db-support` | 多个 SQLite 文件家族共用的路径打开选项与错误分类；不执行产品事务，不持有业务状态或写入者。 |
 | `pl-studio-session` | 应用级 `SessionService`、唯一会话表、代次 owner 与 `SessionState`、会话读写与草稿、成员与资源生命周期、ConversationStore 注册、Native 时间线与可靠交付；不依赖 Runtime、连接器或 exporter。 |
 | `pl-studio-storage` | 现行产品库 Catalog/Settings/Workspace、附件原件和访问 gate、会话目录写回、可靠 History 写入队列和事务、真实回执、固定切点读取与租约，以及关闭记录的持久化格式；不依赖 Runtime 或 Session |
-| `pl-studio-migration` | 冻结旧格式的显式维护边界：History 27/28 → 29 的只读准入、转换、备份与续接；`current.json` 旧 schema 1–3 的显式转换；配置、目录与资源相关 TOML 文档的版本转换。History 维护使用 Storage 的现行 schema 和独占写租约，不反向依赖 `pl-studio-runtime` |
+| `pl-studio-migration` | 冻结旧格式的显式维护边界：History 27/28 → 29 的只读准入、转换、备份与续接；`current.json` 旧 schema 1–3 的显式转换；主配置与 Profile 的历史文档转换、可恢复启动期 schema 迁移操作机（`config::schema_migration`），以及目录与资源相关 TOML 文档的版本转换。History 维护使用 Storage 的现行 schema 和独占写租约，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-runtime` | 实例准入、跨领域组装、恢复和关闭编排、产品目录与观察接线（见 [14](./14-runtime-host.md)）。配置、统计、机器人从各自 owner 取事实；Runtime 仍承载具体会话/执行装配及产品存储接线，目标职责见 §2.1。上层协议转换留给 FRB、CLI 等实际消费者。 |
 | `pl-studio-bridge` | Studio 运行时的 FRB 桌面桥接适配 |
 | `pl-studio-cli` | `anywk` 非交互式生产宿主；命令参数、输入预检、原生任务终态观察与退出编排，不拥有第二套智能体循环，见 [29](./29-cli-harbor.md) |

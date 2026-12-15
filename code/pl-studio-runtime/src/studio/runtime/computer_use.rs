@@ -157,7 +157,7 @@ impl StudioRuntime {
         automatic: bool,
     ) -> Result<ComputerUseDetection> {
         let document = canonical_document_ref(&McpScope::Host, COMPUTER_USE_ID)?;
-        let current = match self.read_mcp_document(&document) {
+        let current = match self.mcp().read_document(&document) {
             Ok(content) => Some(content),
             Err(McpDocumentError::NotFound(_)) => None,
             Err(error) => return Err(error.into()),
@@ -228,20 +228,22 @@ impl StudioRuntime {
             if let Some(content) = &current {
                 let raw_toml = file.render_edit(&McpScope::Host, &content.raw_toml)?;
                 if raw_toml != content.raw_toml {
-                    self.update_mcp_document(&UpdateMcpDocumentRequest {
-                        document,
-                        expected_revision: content.revision,
-                        raw_toml,
-                    })
-                    .await?;
+                    self.mcp()
+                        .update_document(&UpdateMcpDocumentRequest {
+                            document,
+                            expected_revision: content.revision,
+                            raw_toml,
+                        })
+                        .await?;
                 }
             } else {
-                self.create_mcp_document(&CreateMcpDocumentRequest {
-                    scope: McpScope::Host,
-                    id: file.id.clone(),
-                    raw_toml: file.encode()?,
-                })
-                .await?;
+                self.mcp()
+                    .create_document(&CreateMcpDocumentRequest {
+                        scope: McpScope::Host,
+                        id: file.id.clone(),
+                        raw_toml: file.encode()?,
+                    })
+                    .await?;
             }
             return Ok(ComputerUseDetection::Configured { command, version });
         }
@@ -355,7 +357,7 @@ for line in sys.stdin:
                 .contains("cua_run_code")
         );
         assert!(matches!(
-            runtime.read_mcp_document(&document),
+            runtime.mcp().read_document(&document),
             Err(McpDocumentError::NotFound(_))
         ));
         install(true)?;
@@ -370,16 +372,17 @@ for line in sys.stdin:
 
     async fn disable_and_recheck(runtime: &StudioRuntime, command: String) -> Result<()> {
         let document = canonical_document_ref(&McpScope::Host, COMPUTER_USE_ID)?;
-        let active = runtime.read_mcp_document(&document)?;
+        let active = runtime.mcp().read_document(&document)?;
         assert!(active.raw_toml.contains("enabled = true"));
         runtime
-            .update_mcp_document(&UpdateMcpDocumentRequest {
+            .mcp()
+            .update_document(&UpdateMcpDocumentRequest {
                 document: document.clone(),
                 expected_revision: active.revision,
                 raw_toml: active.raw_toml.replace("enabled = true", "enabled = false"),
             })
             .await?;
-        let disabled = runtime.read_mcp_document(&document)?;
+        let disabled = runtime.mcp().read_document(&document)?;
         assert_eq!(
             runtime.detect_installed_computer_use(None, true).await?,
             ComputerUseDetection::Disabled
@@ -391,7 +394,7 @@ for line in sys.stdin:
             ComputerUseDetection::Configured { .. }
         ));
         assert_eq!(
-            runtime.read_mcp_document(&document)?.revision,
+            runtime.mcp().read_document(&document)?.revision,
             disabled.revision
         );
         Ok(())

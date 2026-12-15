@@ -15,7 +15,9 @@ import 'package:anywork/src/features/settings/accounts/views/accounts_list_view.
 import 'package:anywork/src/features/settings/accounts/widgets/account_usage_metrics.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_usage_view.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
-import 'package:anywork/src/infrastructure/demo/statistics/demo_statistics_feed.dart';
+
+import '../support/fake_studio/statistics/demo_statistics_feed.dart';
+
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/studio_client.dart';

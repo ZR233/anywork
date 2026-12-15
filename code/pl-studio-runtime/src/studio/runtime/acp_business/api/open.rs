@@ -283,11 +283,11 @@ impl AcpBusinessOwner {
         };
         // 远端会话是否为本次新建：只有加载/接管的会话，首个费用报告才可能成为 baseline。
         let session_origin = match &intent {
-            AcpOpenIntent::New => crate::studio::storage::calls::AcpCostSessionOrigin::Fresh,
+            AcpOpenIntent::New => pl_studio_statistics::ledger::calls::AcpCostSessionOrigin::Fresh,
             AcpOpenIntent::Load { .. }
             | AcpOpenIntent::Resume { .. }
             | AcpOpenIntent::Recover { .. } => {
-                crate::studio::storage::calls::AcpCostSessionOrigin::Adopted
+                pl_studio_statistics::ledger::calls::AcpCostSessionOrigin::Adopted
             }
         };
         let requested_mode = initial.as_ref().map(|root| root.mode.clone());

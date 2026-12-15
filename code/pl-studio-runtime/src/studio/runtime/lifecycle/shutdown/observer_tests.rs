@@ -14,7 +14,7 @@ use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
 use crate::studio::runtime::observation_lifecycle::{
     ObservationCloseError, ObserverTask, RuntimeObservationOwner,
 };
-use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord};
+use pl_studio_storage::studio_store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 
 struct PausedProjection {
     _temp: tempfile::TempDir,

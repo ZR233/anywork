@@ -57,13 +57,9 @@ static CFDataRef Activate(CFMessagePortRef port, SInt32 message,
 }
 
 - (void)prepare {
-#if defined(ANYWORK_DEMO_true)
-  return;
-#endif
   _instance = std::make_unique<anywork::DesktopInstanceBootstrap>();
   auto claim = _instance->Claim();
   if (claim == anywork::InstanceClaim::Failed) _exit(1);
-  // Demo hosts have no data lease and deliberately do not share an activation endpoint.
   if (_instance->key().empty()) return;
   NSString *key = [[NSString alloc] initWithBytes:_instance->key().data()
       length:_instance->key().size() encoding:NSASCIIStringEncoding];

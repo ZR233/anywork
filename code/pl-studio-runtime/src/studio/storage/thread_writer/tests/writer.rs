@@ -202,7 +202,7 @@ async fn resume_feedback_uses_operation_sources_and_immutable_original_receipts(
             )
             .await?;
         let document: serde_json::Value = serde_json::from_str(&detail.payload_json)?;
-        let bytes = crate::studio::history_resources::read_material(
+        let bytes = pl_studio_storage::thread_writer::resources::read_material(
             &fixture.store.product().session_resources(id)?,
             &document["content"]["payload"],
             Some(64 * 1024),
@@ -637,7 +637,7 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     let fixture = Fixture::new(id).await?;
     let session = ModelFactory::new(model.clone()).open_session().await?;
     let owner = AgentHost::start_current(id.into(), Some(session))?;
-    let calls = crate::studio::storage::calls::CallsStore::open(
+    let calls = pl_studio_statistics::ledger::calls::CallsStore::open(
         &fixture.store.product().paths().calls_database(),
     )
     .await?;

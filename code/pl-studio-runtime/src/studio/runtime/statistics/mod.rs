@@ -18,10 +18,11 @@ use pl_studio_statistics::{
     StudioModelPerformanceSnapshot,
 };
 
+use crate::studio::StudioDirectoryState;
 #[cfg(test)]
 use crate::studio::StudioStore;
 use crate::studio::runtime::latest_observation::LatestObservation;
-use crate::studio::{StudioDirectoryState, storage::calls::CallsStore};
+use pl_studio_statistics::ledger::calls::CallsStore;
 
 use pl_studio_statistics::service::AgentDirectory;
 pub use pl_studio_statistics::service::{
@@ -36,22 +37,73 @@ pub use session_costs_observation::{
 
 use crate::{StudioError, StudioErrorCode, StudioResult};
 
+#[derive(Clone, Copy)]
+pub struct StudioStatisticsHandle<'a> {
+    runtime: &'a super::StudioRuntime,
+}
+
 impl super::StudioRuntime {
+    pub fn statistics(&self) -> StudioStatisticsHandle<'_> {
+        StudioStatisticsHandle { runtime: self }
+    }
+
     /// Test fixtures use the canonical statistics owner.
     #[cfg(test)]
-    pub(crate) fn statistics(&self) -> &StatisticsService {
+    pub(crate) fn statistics_service(&self) -> &StatisticsService {
         &self.statistics
+    }
+}
+
+impl StudioStatisticsHandle<'_> {
+    /// Refreshes committed performance materials and opens the native statistics feed.
+    pub async fn open_feed(self) -> pl_studio_statistics::StatisticsFeed {
+        self.runtime.statistics.subscribe_global().await
+    }
+
+    /// 打开 `statistics.token_speed.v1` 的 owner-backed latest 观察（key = `AgentKey`）。
+    pub async fn observe_token_speed(
+        self,
+        agent: pl_studio_statistics::AgentKey,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> crate::StudioResult<events::TokenSpeedObservation> {
+        events::observe_token_speed(
+            &self.runtime.statistics,
+            agent,
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
+        .await
+    }
+
+    pub fn observe_model_performance(
+        self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> super::LatestObservation<pl_studio_statistics::StudioModelPerformanceSnapshot> {
+        observe_global_model_performance(
+            self.runtime.statistics.global(),
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
+    }
+
+    /// Opens a typed, demand-scoped observation of one session's committed costs.
+    pub fn observe_session_costs(
+        self,
+        session_id: crate::SessionId,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> TypedSessionCostsObservation {
+        self.runtime
+            .open_session_costs_observation_impl(session_id, cancellation)
     }
 
     /// 按 Agent 的统计快照：已提交材料加可选的最新实时观测，同版本发布。
     ///
     /// 未知 Agent 返回 `NotFound`；存在但无数据返回空快照（未知用量/费用，不伪造零消耗）。
     /// 冷查询不激活 Agent、不启动进程。
-    pub async fn query_agent_statistics(
-        &self,
-        agent: AgentKey,
-    ) -> StudioResult<AgentStatisticsSnapshot> {
-        self.statistics
+    pub async fn query_agent(self, agent: AgentKey) -> StudioResult<AgentStatisticsSnapshot> {
+        self.runtime
+            .statistics
             .query_agent(agent)
             .await
             .map(|snapshot| (*snapshot).clone())
@@ -59,8 +111,9 @@ impl super::StudioRuntime {
     }
 
     /// 只读已保存的费用事实；不访问供应商、不按当前价目表重算。
-    pub async fn query_agent_cost(&self, agent: AgentKey) -> StudioResult<CostSummary> {
-        self.statistics
+    pub async fn query_agent_cost(self, agent: AgentKey) -> StudioResult<CostSummary> {
+        self.runtime
+            .statistics
             .query_cost(agent)
             .await
             .map_err(studio_error_from_statistics)
@@ -70,13 +123,15 @@ impl super::StudioRuntime {
     /// Time ranges are half-open UTC seconds; account/model/day grouping may replay
     /// the indexed facts because selection must precede filtering.
     pub async fn query_usage_costs(
-        &self,
+        self,
         query: &pl_studio_statistics::CostQuery<'_>,
     ) -> StudioResult<pl_studio_statistics::CostProjection> {
-        self.statistics
+        self.runtime
+            .statistics
             .ensure_open()
             .map_err(studio_error_from_statistics)?;
-        self.statistics
+        self.runtime
+            .statistics
             .read_cost_query(query)
             .await
             .map_err(|error| {
@@ -87,23 +142,22 @@ impl super::StudioRuntime {
 
     /// 按 Agent 的 keyset 历史页：`recorded_at DESC, kind ASC, record_id DESC` 稳定排序，
     /// cursor 为上一页最后一条，limit 默认 64、上限 128。
-    pub async fn query_agent_statistics_history(
-        &self,
+    pub async fn query_agent_history(
+        self,
         agent: AgentKey,
         query: HistoryQuery,
     ) -> StudioResult<AgentStatisticsPage> {
-        self.statistics
+        self.runtime
+            .statistics
             .query_history(agent, query)
             .await
             .map_err(studio_error_from_statistics)
     }
 
     /// 打开一个 Agent 的 latest-value 只读订阅；首帧是注册时同 revision 的完整基线。
-    pub async fn open_agent_statistics_feed(
-        &self,
-        agent: AgentKey,
-    ) -> StudioResult<AgentStatisticsFeed> {
-        self.statistics
+    pub async fn open_agent_feed(self, agent: AgentKey) -> StudioResult<AgentStatisticsFeed> {
+        self.runtime
+            .statistics
             .open_agent_statistics_feed(agent)
             .await
             .map_err(studio_error_from_statistics)

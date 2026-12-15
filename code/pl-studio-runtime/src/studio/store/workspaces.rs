@@ -6,11 +6,13 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord, ProjectRemoval};
-    use crate::toml_schema::{self, DocumentMigrationFailed};
     use anyhow::Result;
+    use pl_studio_config::toml_schema::{self, DocumentMigrationFailed};
     use pl_studio_migration::workspaces::schema;
     use pl_studio_protocol::WorkspaceKind;
+    use pl_studio_storage::studio_store::directory::{
+        DirectoryDelta, ProjectDirectoryRecord, ProjectRemoval,
+    };
     use pl_studio_storage::workspaces::WorkspacesDocument;
 
     fn current_entry() -> WorkspaceEntry {

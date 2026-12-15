@@ -33,16 +33,6 @@ pub(crate) enum Command {
     VerifyGui,
     /// Check the Dart Client boundary and run SDK-only Client tests.
     VerifyClient,
-    /// Report a deterministic JSON baseline of the repository's Runtime sources.
-    #[command(after_help = "See xtask/runtime-source-baseline.md for the measurement contract.")]
-    RuntimeSourceBaseline {
-        /// Git commit, tag or branch to measure (defaults to HEAD).
-        #[arg(long, value_name = "REV", conflicts_with = "worktree")]
-        rev: Option<String>,
-        /// Measure tracked and non-ignored untracked files on disk instead of a commit.
-        #[arg(long)]
-        worktree: bool,
-    },
     /// Run desktop integration_test or native lifecycle project suites.
     TestProject(TestProjectOptions),
     /// Build and run the isolated GUI acceptance tool (arguments forwarded).
@@ -95,14 +85,11 @@ pub(crate) struct ToolOptions {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub(crate) struct RunGuiOptions {
     /// Run the existing release bundle without building or resolving dependencies.
-    #[arg(long, conflicts_with_all = ["demo", "profile", "capture", "native_launch"])]
+    #[arg(long, conflicts_with_all = ["profile", "capture", "native_launch"])]
     pub(crate) release: bool,
     /// Build the development bridge without legacy migration or Bot support.
-    #[arg(long, conflicts_with_all = ["release", "demo"])]
+    #[arg(long, conflicts_with = "release")]
     pub(crate) no_full_migration: bool,
-    /// Run with ANYWORK_DEMO=true.
-    #[arg(long)]
-    pub(crate) demo: bool,
     /// Register the non-release Flutter content capture extensions.
     #[arg(long, conflicts_with = "release")]
     pub(crate) capture: bool,
@@ -219,9 +206,6 @@ pub(crate) struct BuildGuiOptions {
     /// Build a debug bundle without staging release artifacts.
     #[arg(long)]
     pub(crate) debug: bool,
-    /// Build with ANYWORK_DEMO=true.
-    #[arg(long)]
-    pub(crate) demo: bool,
     /// Keep existing files in dist/anywork-release.
     #[arg(long)]
     pub(crate) no_clean: bool,
@@ -229,7 +213,7 @@ pub(crate) struct BuildGuiOptions {
     #[arg(long)]
     pub(crate) check_generated: bool,
     /// Leave anywk for the release assembly runner to install.
-    #[arg(long, conflicts_with_all = ["debug", "demo", "no_clean"])]
+    #[arg(long, conflicts_with_all = ["debug", "no_clean"])]
     pub(crate) without_anywk: bool,
 }
 
@@ -331,7 +315,7 @@ mod inspection_tests {
             panic!("run-gui command expected");
         };
         assert!(options.native_launch && options.inspect && options.capture);
-        assert!(!options.profile && !options.release && !options.demo);
+        assert!(!options.profile && !options.release);
         assert!(options.native_launch_target.is_none());
         assert_eq!(
             options.native_exit_report,

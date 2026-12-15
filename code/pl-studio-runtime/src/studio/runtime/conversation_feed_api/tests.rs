@@ -556,7 +556,7 @@ async fn cold_checkpoint_workspace_check_keeps_data_errors_and_existing_diagnost
     let corrupt_snapshot = saved.current.state.to_paused_snapshot();
     let db = runtime.store.database();
     let id = saved.thread_id.as_str();
-    let recorded_identity = crate::studio::store::object::studio_object::Entity::find_by_id((
+    let recorded_identity = pl_studio_storage::studio_objects::studio_object::Entity::find_by_id((
         "thread".to_owned(),
         id.to_owned(),
         "workspaceIdentity".to_owned(),

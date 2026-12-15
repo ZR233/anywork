@@ -124,10 +124,10 @@ fn is_bundled_agent_error(error: &anyhow::Error) -> bool {
 }
 
 fn has_document_chain_error(error: &anyhow::Error) -> bool {
-    error.is::<crate::toml_schema::DocumentChainInvalid>()
+    error.is::<pl_studio_config::toml_schema::DocumentChainInvalid>()
         || error
             .chain()
-            .any(|cause| cause.is::<crate::toml_schema::DocumentChainInvalid>())
+            .any(|cause| cause.is::<pl_studio_config::toml_schema::DocumentChainInvalid>())
 }
 
 fn is_session_layout_migration(error: &anyhow::Error) -> bool {
@@ -139,7 +139,7 @@ fn is_session_layout_migration(error: &anyhow::Error) -> bool {
 }
 
 fn is_storage_migration(error: &anyhow::Error) -> bool {
-    error.is::<crate::toml_schema::DocumentMigrationFailed>()
+    error.is::<pl_studio_config::toml_schema::DocumentMigrationFailed>()
         || error.is::<StorageMigrationFailed>()
         || error
             .chain()
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn document_errors_retain_migration_classification() {
-        let error = crate::toml_schema::migration_error(
+        let error = pl_studio_config::toml_schema::migration_error(
             Path::new("catalog.toml"),
             "catalog",
             Some(5),
@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn document_context_preserves_environment_and_internal_classification() {
-        let error = crate::toml_schema::migration_error(
+        let error = pl_studio_config::toml_schema::migration_error(
             Path::new("settings.toml"),
             "settings",
             Some(1),
@@ -221,10 +221,9 @@ mod tests {
             StudioStartupError::input("settings", input_error(error)).kind,
             StudioStartupErrorKind::Environment
         );
-        let error = crate::ConfigRuntimeError::Migration(crate::toml_schema::chain_error(
-            "settings",
-            anyhow::anyhow!("bad path"),
-        ));
+        let error = crate::ConfigRuntimeError::Migration(
+            pl_studio_config::toml_schema::chain_error("settings", anyhow::anyhow!("bad path")),
+        );
         assert_eq!(
             StudioStartupError::input("settings", input_error(error)).kind,
             StudioStartupErrorKind::Internal

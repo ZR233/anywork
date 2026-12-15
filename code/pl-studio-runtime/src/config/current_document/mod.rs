@@ -1,10 +1,7 @@
 //! Current-only persisted codecs. Startup/import migrations converge here, never the reverse.
 //!
-//! 当前 wire 格式的编解码实现已迁入 `pl-studio-config`；本模块只保留产品装配用到的
-//! 转换契约与 Runtime 侧的回归测试，确认装配读到的仍是当前结构。
-
-pub(in crate::config) use pl_studio_config::current_document::MainDocumentExt;
-pub(in crate::config) use pl_studio_config::current_document::main::main_from_config;
+//! 当前 wire 格式的编解码实现已迁入 `pl-studio-config`；本模块只保留 Runtime 侧的回归测试，
+//! 确认装配读到的仍是当前结构。
 
 #[cfg(test)]
 mod tests {

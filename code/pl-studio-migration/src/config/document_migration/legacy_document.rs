@@ -11,8 +11,8 @@ use pl_model::config::{AccountConfig, RemoteCompactionPolicy};
 use pl_model::protocol::WireApi;
 use pl_protocol::Result;
 
-use crate::current_document::main::MainDocument;
-use crate::document_wire::{
+use pl_studio_config::current_document::main::MainDocument;
+use pl_studio_config::document_wire::{
     CurrentMainWire, CurrentRuntimeConfig, LegacyOpenAiCompactionMode, MainWire, Models,
 };
 
@@ -92,14 +92,14 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::current_document::LegacyDocument;
-    use crate::current_document::main::{decode_main, main_from_config};
-    use crate::desired::StudioConfig;
-    use crate::document_wire::{
+    use pl_model::config::{AccountId, ModelCatalogId};
+    use pl_studio_config::current_document::LegacyDocument;
+    use pl_studio_config::current_document::main::{decode_main, main_from_config};
+    use pl_studio_config::desired::StudioConfig;
+    use pl_studio_config::document_wire::{
         DeepSeekWebSearchConfig, DelegationSettings, InstructionsConfig, LegacyRuntimeConfig,
         SkillsConfigCurrent, StudioUiConfig, WebSearchConfig,
     };
-    use pl_model::config::{AccountId, ModelCatalogId};
 
     const RESPONSES_ACCOUNT: &str = "openai-account";
     const CHAT_ACCOUNT: &str = "zhipu-account";
@@ -271,7 +271,7 @@ mod tests {
             .expect("current document is a table")
             .insert(
                 "schema_version".into(),
-                i64::from(crate::STUDIO_CONFIG_SCHEMA_VERSION).into(),
+                i64::from(pl_studio_config::STUDIO_CONFIG_SCHEMA_VERSION).into(),
             );
         let desired: StudioConfig = value
             .try_into()

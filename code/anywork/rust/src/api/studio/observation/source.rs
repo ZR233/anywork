@@ -68,7 +68,8 @@ impl ObservationSource {
         Ok(match request {
             Request::TokenSpeed(key) => {
                 let observation = runtime
-                    .open_token_speed_observation(key.try_into()?, shutdown)
+                    .statistics()
+                    .observe_token_speed(key.try_into()?, shutdown)
                     .await?;
                 let agent = observation.agent();
                 let key = resource_key(&[
@@ -130,7 +131,7 @@ impl ObservationSource {
                 |value| Value::ModelCatalog(Box::new(bridge_model_catalog_state(value.state))),
             ),
             Request::McpCatalog { scope } => latest(
-                runtime.open_mcp_catalog_observation(scope.into(), shutdown)?,
+                runtime.mcp().observe_catalog(scope.into(), shutdown)?,
                 |value| match &value.scope {
                     McpScope::Host => resource_key(&["config.mcp_catalog.v1", "host"]),
                     McpScope::Ssh { ssh_alias } => {
@@ -140,29 +141,25 @@ impl ObservationSource {
                 |value| Ok(Value::McpCatalog(value.into())),
             ),
             Request::ThreadMcp { thread_id } => latest(
-                runtime.open_thread_mcp_observation(thread_id, shutdown)?,
+                runtime.mcp().observe_thread(thread_id, shutdown)?,
                 |value| resource_key(&["studio.thread_mcp.v1", &value.thread_id]),
                 |value| Ok(Value::ThreadMcp(value.into())),
             ),
             Request::ThreadLsp { thread_id } => latest(
-                runtime
-                    .open_thread_lsp_observation(thread_id, shutdown)
-                    .await?,
+                runtime.lsp().observe_thread(thread_id, shutdown).await?,
                 |value| resource_key(&["studio.thread_lsp.v1", &value.thread_id]),
                 |value| Ok(Value::ThreadLsp(value.into())),
             ),
-            Request::Lsp => global(
-                runtime.open_lsp_observation(shutdown),
-                "studio.lsp.v1",
-                |value| Value::Lsp(bridge_lsp_state(value.state)),
-            ),
+            Request::Lsp => global(runtime.lsp().observe(shutdown), "studio.lsp.v1", |value| {
+                Value::Lsp(bridge_lsp_state(value.state))
+            }),
             Request::Skills { workspace_id } => latest(
                 runtime.open_skills_observation(workspace_id, shutdown)?,
                 |value| resource_key(&["studio.skills.v1", &value.workspace_id]),
                 |value| Ok(Value::Skills(bridge_skills_state(value))),
             ),
             Request::ThreadModeCatalog => global(
-                runtime.open_thread_mode_catalog_observation(shutdown),
+                runtime.modes().observe_catalog(shutdown),
                 "config.thread_mode_catalog.v1",
                 |value| Value::ThreadModeCatalog(bridge_thread_mode_catalog(value)),
             ),
@@ -170,7 +167,9 @@ impl ObservationSource {
                 let session_id = SessionId::new(session_id)
                     .map_err(|_| BridgeError::invalid_argument("sessionId must not be empty"))?;
                 mapped_source!(
-                    runtime.open_session_costs_observation(session_id, shutdown),
+                    runtime
+                        .statistics()
+                        .observe_session_costs(session_id, shutdown),
                     |frame| Ok(session_costs_frame(frame))
                 )
             }
@@ -189,7 +188,7 @@ impl ObservationSource {
                 },
             ),
             Request::Updater => global(
-                runtime.open_updater_observation(shutdown),
+                runtime.updater().observe(shutdown),
                 "studio.updater.v1",
                 |value| Value::Updater(bridge_update_state(value)),
             ),
@@ -214,7 +213,7 @@ impl ObservationSource {
             ),
             #[cfg(feature = "bot")]
             Request::Bots => global(
-                runtime.open_bots_observation(shutdown),
+                runtime.bots().observe(shutdown),
                 "studio.bots.v1",
                 |value| {
                     Value::Bots(Box::new(

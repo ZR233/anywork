@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use tokio::sync::Barrier;
 
 use super::StudioRuntime;
-use crate::studio::store::directory::DirectoryDelta;
+use pl_studio_storage::studio_store::directory::DirectoryDelta;
 use crate::{StudioHostKind, StudioRuntimeOptions};
 use tokio_util::sync::CancellationToken;
 

@@ -129,7 +129,7 @@ pub(super) async fn retain_draft_attachments(
     sources: &[super::composer::source::PreparedSource],
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Result<Vec<DraftAttachment>> {
-    crate::studio::store::session_layout::safe_path(paths, &root).await?;
+    pl_studio_storage::session_layout::safe_path(paths, &root).await?;
     let resources = FileResourceStore::new(root);
     let mut attachments = Vec::with_capacity(sources.len());
     for source in sources {

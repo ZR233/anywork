@@ -16,7 +16,7 @@ async fn exercise(fail_watcher: bool) -> anyhow::Result<()> {
         runtime.store.clone(),
         runtime.workspaces.directory_state.clone(),
         runtime.session_commands.thread_factory.clone(),
-        runtime.statistics().clone(),
+        runtime.statistics_service().clone(),
         runtime.lifecycle.recovery.clone(),
     )?;
     let result = crate::studio::thread_factory::mcp::tests::exercise_member_mcp_exit_fence(

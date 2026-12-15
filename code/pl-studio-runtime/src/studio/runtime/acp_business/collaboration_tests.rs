@@ -2040,10 +2040,10 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
 
         // Modern spawn is root-only. Seed a previously published cold descendant
         // without relaxing production spawn policy; its checkout and lease are real.
-        use crate::studio::{
-            store::directory::DirectoryDelta,
-            worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity, WorktreeLeaseState},
+        use crate::studio::worktree::worktree_lease::{
+            WorkspaceEndpoint, WorkspaceIdentity, WorktreeLeaseState,
         };
+        use pl_studio_storage::studio_store::directory::DirectoryDelta;
         let child_id = "saved-acp-grandchild";
         let mut child = runtime.store.directory_member(parent_id)?.context("ACP parent directory")?.agent;
         child.agent_id = child_id.into();

@@ -385,11 +385,14 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
         crate::history::HistoryLimits::default(),
     )
     .await?;
-    let program =
-        crate::studio::storage::tool_task::read_by_call(&cold_reader, &resources, ORIGINAL_CALL)
-            .await?
-            .and_then(|saved| saved.delivery)
-            .context("missing Program result in reopened history")?;
+    let program = pl_studio_storage::thread_writer::tool_task::read_by_call(
+        &cold_reader,
+        &resources,
+        ORIGINAL_CALL,
+    )
+    .await?
+    .and_then(|saved| saved.delivery)
+    .context("missing Program result in reopened history")?;
     assert!(matches!(program.outcome, ToolOutcome::Succeeded));
     assert_eq!(
         program
@@ -406,11 +409,14 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
         .details()
         .and_then(|details| details["nestedCallIds"][0].as_str())
         .context("Program did not record its command call")?;
-    let saved_command =
-        crate::studio::storage::tool_task::read_by_call(&cold_reader, &resources, command_call)
-            .await?
-            .and_then(|saved| saved.delivery)
-            .context("missing original command result in reopened history")?;
+    let saved_command = pl_studio_storage::thread_writer::tool_task::read_by_call(
+        &cold_reader,
+        &resources,
+        command_call,
+    )
+    .await?
+    .and_then(|saved| saved.delivery)
+    .context("missing original command result in reopened history")?;
     assert_eq!(saved_command.output, result);
     for (resource, bytes) in [
         (stdout, stdout_bytes.as_slice()),
@@ -419,7 +425,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
         assert_eq!(
             {
                 use any_agent::context::ResourceReader;
-                let reference = crate::studio::history_resources::find_retained(
+                let reference = pl_studio_storage::thread_writer::resources::find_retained(
                     &cold_reader,
                     &resources,
                     resource.id(),
@@ -701,7 +707,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         .await?
         .context("original Process receipt")?;
     assert!(reader.timeline_resource(receipt.id()).await?.is_none());
-    let original_bytes = crate::studio::history_resources::read_material(
+    let original_bytes = pl_studio_storage::thread_writer::resources::read_material(
         &resources,
         &serde_json::to_value(&receipt)?,
         None,
@@ -759,7 +765,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         assert_eq!(
             {
                 use any_agent::context::ResourceReader;
-                let reference = crate::studio::history_resources::find_retained(
+                let reference = pl_studio_storage::thread_writer::resources::find_retained(
                     &reader,
                     &resources,
                     reference.id(),
@@ -781,7 +787,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         Some(receipt.clone())
     );
     assert_eq!(
-        crate::studio::history_resources::read_material(
+        pl_studio_storage::thread_writer::resources::read_material(
             &resources,
             &serde_json::to_value(&receipt)?,
             None
@@ -789,10 +795,11 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         .await?,
         Some(original_bytes)
     );
-    let saved_program = crate::studio::storage::tool_task::read(&reader, &resources, &program.id)
-        .await?
-        .and_then(|saved| saved.delivery)
-        .context("original Program terminal result")?;
+    let saved_program =
+        pl_studio_storage::thread_writer::tool_task::read(&reader, &resources, &program.id)
+            .await?
+            .and_then(|saved| saved.delivery)
+            .context("original Program terminal result")?;
     assert_eq!(saved_program.output, program_delivery.output);
     assert_eq!(
         saved_program.delivered_context,
