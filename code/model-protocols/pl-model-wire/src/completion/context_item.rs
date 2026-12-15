@@ -84,6 +84,11 @@ impl ResponsesContextItem {
     }
 
     pub fn from_wire(value: serde_json::Value) -> Option<Self> {
+        let kind = Self::kind_from_wire(&value)?;
+        Some(Self { kind, value })
+    }
+
+    pub fn kind_from_wire(value: &serde_json::Value) -> Option<ResponsesContextItemKind> {
         let kind = match value.get("type").and_then(serde_json::Value::as_str)? {
             "reasoning" => ResponsesContextItemKind::Reasoning,
             "web_search_call" => ResponsesContextItemKind::WebSearchCall,
@@ -101,7 +106,7 @@ impl ResponsesContextItem {
             | "code_interpreter_call" => return None,
             _ => ResponsesContextItemKind::Unknown,
         };
-        Some(Self { kind, value })
+        Some(kind)
     }
 }
 

@@ -17,6 +17,7 @@ mod responses;
 use chat::ChatRequestBody;
 pub use pl_model_wire::completion::request_support::sent_model_from_wire_body;
 use responses::ResponsesRequestBody;
+pub use responses::project_responses_history_item;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]

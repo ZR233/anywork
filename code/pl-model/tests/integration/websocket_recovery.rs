@@ -797,8 +797,11 @@ async fn invalid_continuation_replays_native_phase_reasoning_and_output_fields_w
         json!({"id":"original-commentary","type":"message","role":"assistant","phase":"commentary","status":"completed","content":[{"type":"output_text","text":"original commentary","annotations":[]}]}),
         json!({"id":"original-final","type":"message","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":"original final","annotations":[]}]}),
     ];
-    let first_events = output.iter().enumerate().map(|(index, item)| json!({"type":"response.output_item.done","output_index":index,"item":item}))
-        .chain([json!({"type":"response.completed","response":{"id":"native-first","model":"recovery-model","output":output,"usage":{"input_tokens":11,"output_tokens":3}}})]).collect();
+    let mut raw = output.clone();
+    raw[0]["status"] = json!("completed");
+    raw[2]["content"][0]["logprobs"] = json!([{"token":"x".repeat(128 * 1024)}]);
+    let first_events = raw.iter().enumerate().map(|(index, item)| json!({"type":"response.output_item.done","output_index":index,"item":item}))
+        .chain([json!({"type":"response.completed","response":{"id":"native-first","model":"recovery-model","output":raw,"usage":{"input_tokens":11,"output_tokens":3}}})]).collect();
     let mut candidate = interrupted_text("discarded native candidate");
     candidate.push(json!({"type":"error","error":{"code":"invalid_previous_response_id","message":"expired continuation"}}));
     let fixture = FixtureServer::start(vec![
@@ -860,6 +863,7 @@ async fn invalid_continuation_replays_native_phase_reasoning_and_output_fields_w
     assert_eq!(records.len(), 3);
     assert_eq!(records[1].body["previous_response_id"], "native-first");
     let mut frozen = records[0].body["input"].as_array().unwrap().clone();
+    assert_eq!(records[1].body["input"].as_array().unwrap().len(), 1);
     frozen.extend(output);
     frozen.extend(records[1].body["input"].as_array().unwrap().iter().cloned());
     assert_eq!(records[2].body["input"], json!(frozen));
