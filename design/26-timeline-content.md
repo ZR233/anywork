@@ -40,6 +40,8 @@ flowchart TD
 - **`timeline_role = 1`（`Work`，折叠工作项）**：工具生命周期（`tool_called` / `tool_waiting_approval` / `tool_backgrounded` / `tool_cancel_requested` / `tool_completed`）、推理终态（`reasoning_completed`）、子智能体终态（`agent_completed`）与等待/技能/文件过程事件。不直接推送给主时间线。
 - **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、`input_consumed`、`input_discarded` 等事件不进入主时间线，也不触发封组。现役执行不再产生 `step_preempted`；旧历史中的该记录、原 payload 及其非终局 `Commentary` 正文沿用原读取规则，不为清理生产链删除历史。
 
+模型推理项没有任何公开片段时，模型层保留原始回执和续接数据，时间线不预留位置，也不生成思考行。带索引的摘要或正文片段即使最终文本为空，仍按原身份收束已开始的预览。历史中可确认的无片段、无摘要、无正文的已完成推理占位项不参与工作组边界和成员分页，增量读取按隐藏事件推进原序号，不改写历史。
+
 工作组稳定身份使用组内**第一条工作事件的单调序号 `work:<first_work_seq>`**，边界事件使用 `msg:<seq>`。实时和历史都以接下来的 `Boundary` 封组。最新边界之后尚未封口的工作保留为待封组摘要，重开或重启时继续等待下一条边界。分页接缝按同一边界归属分组。
 
 ## 26.3 双状态机与天然封组时序

@@ -245,6 +245,24 @@ pub(super) async fn event_head(db: &impl ConnectionTrait) -> Result<u64> {
         .map_err(|_| HistoryError::Integrity("negative history head".into()))
 }
 
+// Older writers gave partless provider reasoning its own completed Work row.
+// Exclude only proven empty placeholders before range detection and pagination.
+// CASE keeps payload parsing off the ordinary indexed path.
+fn visible_work(prefix: &str) -> String {
+    format!(
+        "{prefix}timeline_role=1 AND CASE
+           WHEN {prefix}kind='reasoning_completed'
+             AND {prefix}entity_id GLOB 'model:*:presentation:item:*:empty'
+             AND {prefix}payload_schema='anywork.event/3'
+           THEN CASE WHEN json_valid({prefix}payload_json) THEN NOT (
+             json_extract({prefix}payload_json,'$.head.status') IS 'completed'
+             AND json_type({prefix}payload_json,'$.head.preview.summary') IS 'null'
+             AND json_type({prefix}payload_json,'$.head.preview.hasBody') IS 'false'
+           ) ELSE 1 END
+           ELSE 1 END"
+    )
+}
+
 pub(super) fn direct_timeline_sql() -> &'static str {
     static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SQL.get_or_init(|| {
@@ -252,7 +270,7 @@ pub(super) fn direct_timeline_sql() -> &'static str {
             "SELECT {D_COLUMNS}, \
                     EXISTS ( \
                         SELECT 1 FROM history_events w \
-                        WHERE w.timeline_role=1 \
+                        WHERE {work} \
                           AND w.seq>d.seq \
                           AND w.seq<COALESCE( \
                               (SELECT n.seq FROM history_events n \
@@ -268,7 +286,7 @@ pub(super) fn direct_timeline_sql() -> &'static str {
                         ) THEN ( \
                             SELECT COALESCE(w2.occurred_at, w2.recorded_at) \
                             FROM history_events w2 \
-                            WHERE w2.timeline_role=1 AND w2.seq>d.seq AND w2.seq<? \
+                            WHERE {tail_work} AND w2.seq>d.seq AND w2.seq<? \
                             ORDER BY w2.seq DESC LIMIT 1 \
                         ) \
                         ELSE NULL \
@@ -276,7 +294,9 @@ pub(super) fn direct_timeline_sql() -> &'static str {
              FROM history_events d \
              WHERE d.timeline_role=2 AND d.seq<=? \
              ORDER BY d.seq DESC \
-             LIMIT ?"
+             LIMIT ?",
+            work = visible_work("w."),
+            tail_work = visible_work("w2."),
         )
     })
 }
@@ -369,7 +389,7 @@ pub(super) async fn has_work_in_range(
     }
     let row = db
         .query_one_raw(statement(
-            "SELECT EXISTS(SELECT 1 FROM history_events WHERE timeline_role=1 AND seq>? AND seq<?) AS present",
+            &format!("SELECT EXISTS(SELECT 1 FROM history_events WHERE {} AND seq>? AND seq<?) AS present", visible_work("")),
             vec![number(lower_excl)?.into(), number(upper_excl)?.into()],
         ))
         .await
@@ -393,8 +413,8 @@ pub(super) async fn work_range_events(
         .query_all_raw(statement(
             &format!(
                 "SELECT {COLUMNS} FROM history_events \
-                 WHERE timeline_role=1 AND seq>? AND seq<=? \
-                 ORDER BY seq ASC LIMIT ?"
+                 WHERE {} AND seq>? AND seq<=? \
+                 ORDER BY seq ASC LIMIT ?", visible_work("")
             ),
             vec![
                 number(after_excl)?.into(),
@@ -437,7 +457,8 @@ pub(super) async fn work_member_anchor(
         .query_one_raw(statement(
             &format!(
                 "SELECT ({key}) AS member, kind FROM history_events
-                  WHERE timeline_role=1 AND seq=?1"
+                  WHERE {} AND seq=?1",
+                visible_work("")
             ),
             vec![number(seq)?.into()],
         ))
@@ -469,7 +490,7 @@ pub(super) async fn work_member_anchors(
     let rows = db.query_all_raw(statement(
         &format!("WITH candidates AS (
                     SELECT seq, kind, {key} AS member FROM history_events
-                    WHERE timeline_role=1 AND seq>?3 AND seq<=?2
+                    WHERE {} AND seq>?3 AND seq<=?2
                  )
                  SELECT c.member, c.seq AS first_seq,
                         c.kind <> 'tool_called' AND c.member LIKE 'call:%' AS needs_prior
@@ -485,7 +506,7 @@ pub(super) async fn work_member_anchors(
                     SELECT 1 FROM history_events p WHERE p.event_id=c.member
                       AND p.timeline_role=1 AND p.seq>?1 AND p.seq<c.seq AND ({prior_key})=c.member
                  )
-                 ORDER BY c.seq LIMIT ?4"),
+                 ORDER BY c.seq LIMIT ?4", visible_work("")),
         vec![number(lower)?.into(), number(upper)?.into(), number(after_member)?.into(), i64::from(limit).into()],
     )).await.inspect(|_| {
         tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "work member anchors");
@@ -569,8 +590,9 @@ pub(super) async fn work_endpoint(
     db.query_one_raw(statement(
         &format!(
             "SELECT seq, COALESCE(occurred_at, recorded_at) AS event_time_ms
-                  FROM history_events WHERE timeline_role=1 AND seq>? AND seq<=?
-                  ORDER BY seq {order} LIMIT 1"
+                  FROM history_events WHERE {} AND seq>? AND seq<=?
+                  ORDER BY seq {order} LIMIT 1",
+            visible_work("")
         ),
         vec![number(after)?.into(), number(through)?.into()],
     ))
@@ -594,16 +616,25 @@ pub(super) async fn committed_timeline_events(
     let columns = COLUMNS
         .strip_suffix("payload_json")
         .expect("payload is the final column");
+    // Catch-up needs every sequence number, including hidden events.
     let rows = db.query_all_raw(statement(
         &format!("SELECT {columns}
+                  ({}) AS visible_work,
                   CASE WHEN timeline_role=2 THEN payload_json ELSE '' END AS payload_json
-                  FROM history_events WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?"),
+                  FROM history_events WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?", visible_work("")),
         vec![number(after)?.into(), number(through)?.into(), number(limit as u64)?.into()],
     )).await.inspect(|_| {
         tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "committed timeline events");
     })?;
     rows.into_iter()
-        .map(|row| Ok(decode_row(row)?.record))
+        .map(|row| {
+            let visible: bool = row.try_get("", "visible_work")?;
+            let mut record = decode_row(row)?.record;
+            if record.timeline_role == HistoryTimelineRole::Work && !visible {
+                record.timeline_role = HistoryTimelineRole::Hidden;
+            }
+            Ok(record)
+        })
         .collect()
 }
 
@@ -996,7 +1027,7 @@ pub(super) async fn count_work_in_range(
         .query_one_raw(statement(
             &format!(
                 "SELECT COUNT(*) AS cnt FROM history_events \
-                 WHERE timeline_role=1 AND seq>? AND seq<?{turn_clause}"
+                 WHERE {} AND seq>? AND seq<?{turn_clause}", visible_work("")
             ),
             values,
         ))

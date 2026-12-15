@@ -10,6 +10,20 @@ pub struct CompletionPresentationItem {
     pub parts: Vec<CompletionPresentationPart>,
 }
 
+impl CompletionPresentationItem {
+    /// Row identities shared by progress reservations and terminal projection.
+    /// An empty message owns a row. Reasoning without any public part is only
+    /// provider state, but even an empty indexed part can close a live preview.
+    pub fn row_parts(&self) -> impl Iterator<Item = Option<&CompletionPresentationPart>> {
+        let empty_message =
+            self.parts.is_empty() && matches!(self.kind, CompletionPresentationItemKind::Text(_));
+        self.parts
+            .iter()
+            .map(Some)
+            .chain(empty_message.then_some(None))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "channel", rename_all = "camelCase")]
 pub enum CompletionPresentationItemKind {

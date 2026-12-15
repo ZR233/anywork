@@ -2208,6 +2208,30 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
     envelope.fields.remove("arguments");
     prepare_event(&mut completed, resources, envelope)?;
     let mut batch = vec![completed];
+    // Older writers materialized one completed row per provider item without parts.
+    // They must not consume page slots or displace the real reasoning body below.
+    for index in 0..20 {
+        let id = any_agent::model::presentation::presentation_item_id(
+            "attempt",
+            0,
+            &format!("private-{index}"),
+            None,
+        );
+        let mut empty = make_text_event(
+            &id,
+            HistoryEventKind::ReasoningCompleted,
+            None,
+            "",
+            "turn",
+            resources,
+        )?;
+        let mut envelope: EventPayloadEnvelope = serde_json::from_str(&empty.payload_json)?;
+        envelope.fields.clear();
+        envelope.meta.started_at = None;
+        envelope.head = None;
+        prepare_event(&mut empty, resources, envelope)?;
+        batch.push(empty);
+    }
     for i in 0..79 {
         let call = format!("tool-{i}");
         for (stage, output) in [
@@ -2238,6 +2262,21 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
     batch.push(reasoning);
     store.accept_batch(&batch).await?;
     let reader = store.reader();
+    let catch_up = reader
+        .committed_events_after(boundary, boundary + 22, 22)
+        .await?;
+    assert_eq!(catch_up.len(), 22);
+    assert_eq!(catch_up[0].timeline_role, HistoryTimelineRole::Work);
+    assert!(
+        catch_up[1..21]
+            .iter()
+            .enumerate()
+            .all(
+                |(offset, record)| record.timeline_role == HistoryTimelineRole::Hidden
+                    && record.seq == boundary + 2 + offset as u64
+            )
+    );
+    assert_eq!(catch_up[21].timeline_role, HistoryTimelineRole::Work);
     let started = std::time::Instant::now();
     let load = |cursor| {
         super::TimelineDataLayer::load_work_group_members(&reader, Some(boundary), None, cursor, 9)
