@@ -1855,6 +1855,54 @@ fn live_status_reasoning_completed_matches_fifo_and_refreshes_preview() -> Resul
         other => panic!("expected Working, got {other:?}"),
     }
 
+    // An empty completion must not erase the last useful heading, whether
+    // that heading came from a prior item or from this item's own deltas.
+    for (id, delta, expected) in [
+        ("r-3", None, "Second completed summary"),
+        ("r-4", Some("Reading files"), "Reading files"),
+    ] {
+        if let Some(text) = delta {
+            let _ = layer.on_live_event(&CoreLiveEvent::ReasoningDelta {
+                attempt_id: "att-1".into(),
+                item_id: id.into(),
+                generation: 0,
+                text: text.into(),
+                replace: false,
+                is_summary: true,
+            });
+        }
+        let empty = make_text_event(
+            &format!("att-1:{id}"),
+            HistoryEventKind::ReasoningCompleted,
+            None,
+            "",
+            "turn-1",
+            resources,
+        )?;
+        let snapshot = layer.on_history_record(&empty.to_record()).unwrap();
+        assert!(matches!(snapshot.phase, LiveStatusPhase::Working {
+            reasoning_preview: Some(ref preview), ..
+        } if preview == expected));
+    }
+    let boundary = make_text_event(
+        "answer",
+        HistoryEventKind::TextCompleted,
+        Some(ThreadTextChannel::Final),
+        "done",
+        "turn-1",
+        resources,
+    )?;
+    assert!(matches!(
+        layer
+            .on_history_record(&boundary.to_record())
+            .unwrap()
+            .phase,
+        LiveStatusPhase::Working {
+            reasoning_preview: None,
+            ..
+        }
+    ));
+
     Ok(())
 }
 
