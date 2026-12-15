@@ -99,7 +99,7 @@ uv run --project integrations/harbor anywk-bench prepare \
   --api-key-env OPENAI_API_KEY --api responses \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
   --model openai/gpt-5.4 --effort low \
-  --variants A B --baseline-version 0.172.0 \
+  --variants A B --baseline-version 0.177.4 \
   --cost-stop-usd 20 --cost-stop-basis reference \
   --output target/harbor/direct-plan
 
@@ -107,7 +107,7 @@ uv run --project integrations/harbor anywk-bench prepare \
 uv run --project integrations/harbor anywk-bench prepare \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
   --model openai/gpt-5.4 --effort low \
-  --variants A --baseline-version 0.172.0 \
+  --variants A --baseline-version 0.177.4 \
   --codex-auth-file ~/.codex/auth.json \
   --cost-stop-usd 20 --cost-stop-basis reference \
   --output target/harbor/codex-only-plan
@@ -129,7 +129,7 @@ uv run --project integrations/harbor anywk-bench prepare \
   --suite dev --task-manifest integrations/harbor/manifests/dev.json \
   --task-id snorkel-ai/posthog-feat-personhog-writer-add \
   --reward-key reward --attempts 1 \
-  --variants A B --baseline-version 0.172.0 \
+  --variants A B --baseline-version 0.177.4 \
   --pricing-file benchmarks/harbor/pricing/reference-rates.json \
   --cost-stop-usd 5 --cost-stop-basis reference --output target/harbor/deepseek-plan
 uv run --project integrations/harbor anywk-bench run \
