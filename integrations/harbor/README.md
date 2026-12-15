@@ -186,6 +186,10 @@ uv run --project integrations/harbor anywk-bench-publish \
 
 默认输出到 `benchmarks/harbor/reports/<YYYY>/<timestamp>-<suite>-<variants>-<id>.json`（一运行一文件，无合并冲突，自动拒绝包含本机路径或凭据的字段）。提交该文件到 `main` 后，GitHub Pages 工作流会自动运行 `python3 site/build.py --out target/pages` 聚合并更新 `/benchmarks/` 可视化页面。
 
+页面只读取当前 v1 历史报告。报告按套件、数据集、测例集合、主模型、推理强度、尝试数和通过阈值分组。首次对照可用 `--variants A S B --baseline-version 0.177.4`，后续单独发布 `--variants S B` 或单组即可。每组只连接自己的实测点，版本号相同的不同运行也会保留。最近实测按组显示日期，只有同轮共同有效的任务才计算配对奖励差。
+
+本地构建先在 Python 虚拟环境中执行 `python3 -m pip install -r site/requirements.txt`，再执行 `python3 site/build.py --out target/pages`。可用 Node.js 22.7 及以上执行 `node --test site/benchmarks/history.test.mjs` 检查缺测、分组和未知值。
+
 版本号必须选实际包含 CLI 的已发布版本，上例的版本号不是发布承诺。凭据变量必须由所选原生账号的 `bearer_token_env` 声明，只保存变量名。A 组外部执行框架还需其官方支持的凭据变量；模型必须确实相同。基线单费用保留在 `baselineReportedCostUsd`，不按当前目录重新计价。其类别未经证明时 Standard/Actual 均未知，不进入主费用指标，也会触发未知费用停止投放。
 
 原生输入要求 `schema_version=37`、API 账号、`catalog.source="explicit"` 及冻结的模型能力/连接/上下文/价格；显式模型使用 `base.slug` 标识与 `extra` 绑定，拒绝旧平铺 `model_id`。拒绝内联凭据和凭据头。账号实际计费使用 `billing_policy`：省略保持自动推断；`{ kind = "unknown" }` 为显式覆盖；订阅必须指定 `overage`（`included`、`unknown` 或带 `value` 的 `metered`），不能由订阅认证推断免费。渲染器原样保留这些区别，不写回推断结果。渲染器关闭 MCP、网络搜索和自动技能学习。固定模型 B 统一路由并检查全树账单；C/D 使用相同自动委派配置和候选池。关闭隐式用户技能，显式外部技能用重复 `--skill-dir` 冻结上传；不接受未冻结的 `skills.external_dirs`。

@@ -1,17 +1,19 @@
-#!/usr/bin/env python3
 """Assemble and verify the static GitHub Pages bundle for anywork."""
 
 from __future__ import annotations
 
 import argparse
-from html.parser import HTMLParser
 import json
 import math
-from pathlib import Path
 import re
 import shutil
 import struct
 import sys
+from datetime import datetime
+from html.parser import HTMLParser
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -22,6 +24,7 @@ STATIC_FILES = (
     "benchmarks/index.html",
     "benchmarks/benchmarks.css",
     "benchmarks/benchmarks.js",
+    "benchmarks/history.js",
     "vendor/echarts.min.js",
     "vendor/LICENSE-echarts.txt",
 )
@@ -46,7 +49,6 @@ ICON_TARGETS = {
     256: "assets/app-icon-256.png",
 }
 
-UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z$")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{4,128}$")
 SENSITIVE_PATTERNS = (
     re.compile(r"(?:^|[\s\"'(=])/(?:home|Users|root|tmp|var|private)/"),
@@ -55,46 +57,13 @@ SENSITIVE_PATTERNS = (
     re.compile(r"\bBearer\s+[A-Za-z0-9._-]{12,}\b", re.IGNORECASE),
 )
 
-REQUIRED_REPORT_KEYS = {
-    "schemaVersion",
-    "runId",
-    "recordedAt",
-    "suite",
-    "taskSelection",
-    "dataset",
-    "planHash",
-    "harborCommit",
-    "attempts",
-    "passThreshold",
-    "model",
-    "effort",
-    "pricingTableVersion",
-    "note",
-    "taskIds",
-    "variants",
-    "pairedComparisons",
-}
-REQUIRED_VARIANT_KEYS = {
-    "variant",
-    "agent",
-    "version",
-    "gitCommit",
-    "mode",
-    "connectionMode",
-    "planned",
-    "scheduled",
-    "valid",
-    "invalid",
-    "successes",
-    "timeouts",
-    "deliveryRate",
-    "validRewardMean",
-    "latencyMs",
-    "tokens",
-    "costs",
-    "diagnostics",
-    "tasks",
-}
+HISTORY_SCHEMA = (
+    Path(__file__).resolve().parents[1]
+    / "benchmarks/harbor/schema/history-report.v1.schema.json"
+)
+HISTORY_VALIDATOR = Draft202012Validator(
+    json.loads(HISTORY_SCHEMA.read_text(encoding="utf-8"))
+)
 
 
 class LocalAssetCollector(HTMLParser):
@@ -172,45 +141,41 @@ def _assert_sanitized(value: object, source: Path, path: str = "$") -> None:
 
 
 def _validate_history_report(report: object, source: Path) -> dict:
-    if not isinstance(report, dict):
-        raise ValueError(f"Benchmark report must be a JSON object: {source}")
-    missing = REQUIRED_REPORT_KEYS - set(report.keys())
-    extra = set(report.keys()) - REQUIRED_REPORT_KEYS
-    if missing or extra:
+    error = next(HISTORY_VALIDATOR.iter_errors(report), None)
+    if error is not None:
         raise ValueError(
-            f"Benchmark report keys mismatch in {source} (missing={sorted(missing)}, extra={sorted(extra)})"
+            f"Invalid benchmark report at {error.json_path} in {source}: {error.validator}"
         )
-    if report["schemaVersion"] != 1:
-        raise ValueError(f"Unsupported benchmark report schemaVersion in {source}")
-    run_id = report["runId"]
-    if not isinstance(run_id, str) or not SAFE_ID_RE.fullmatch(run_id):
-        raise ValueError(f"Invalid runId '{run_id}' in {source}")
-    recorded_at = report["recordedAt"]
-    if not isinstance(recorded_at, str) or not UTC_RE.fullmatch(recorded_at):
-        raise ValueError(f"Invalid recordedAt '{recorded_at}' in {source}")
-    if report["suite"] not in ("smoke", "dev", "full"):
-        raise ValueError(f"Invalid suite '{report['suite']}' in {source}")
-    if report["taskSelection"] not in ("canonical", "subset"):
-        raise ValueError(f"Invalid taskSelection '{report['taskSelection']}' in {source}")
-    if not isinstance(report["model"], str) or not report["model"].strip():
-        raise ValueError(f"Missing model in {source}")
-    if not isinstance(report["taskIds"], list) or not report["taskIds"]:
-        raise ValueError(f"Empty taskIds in {source}")
-    variants = report["variants"]
-    if not isinstance(variants, list) or not variants:
-        raise ValueError(f"Empty variants in {source}")
-    for variant in variants:
-        if not isinstance(variant, dict):
-            raise ValueError(f"Variant must be an object in {source}")
-        v_missing = REQUIRED_VARIANT_KEYS - set(variant.keys())
-        if v_missing:
-            raise ValueError(f"Variant missing keys {sorted(v_missing)} in {source}")
-        if variant["variant"] not in ("A", "B", "C", "D", "S"):
-            raise ValueError(f"Invalid variant '{variant['variant']}' in {source}")
-        if variant["connectionMode"] not in ("direct", "profile", "baseline"):
-            raise ValueError(f"Invalid connectionMode '{variant['connectionMode']}' in {source}")
     _assert_sanitized(report, source)
+    if not SAFE_ID_RE.fullmatch(report["runId"]):
+        raise ValueError(f"Unsafe benchmark runId in {source}")
+    datetime.fromisoformat(report["recordedAt"])
+    ids = sorted(report["taskIds"])
+    if len(set(ids)) != len(ids) or not report["model"].strip():
+        raise ValueError(f"Invalid benchmark taskIds or model in {source}")
+    seen = set()
+    for variant in report["variants"]:
+        key = variant["variant"]
+        if key in seen or sorted(row["taskId"] for row in variant["tasks"]) != ids:
+            raise ValueError(
+                f"Duplicate variant or mismatched tasks for {key} in {source}"
+            )
+        if sum(row["scheduled"] for row in variant["tasks"]) != variant["scheduled"]:
+            raise ValueError(f"Mismatched scheduled counts for {key} in {source}")
+        seen.add(key)
     return report
+
+
+def _compact_variant(variant: dict) -> dict:
+    # 包含未通过的实测任务。成功任务的 P50 不能代替整轮的平均耗时。
+    measured = [task for task in variant["tasks"] if task["scheduled"]]
+    mean = None
+    if measured and all(task["wallMsMean"] is not None for task in measured):
+        mean = (
+            sum(task["wallMsMean"] * task["scheduled"] for task in measured)
+            / variant["scheduled"]
+        )
+    return {**{k: v for k, v in variant.items() if k != "tasks"}, "wallMsMean": mean}
 
 
 def assemble_benchmarks_data(reports_dir: Path, out_dir: Path) -> int:
@@ -224,12 +189,7 @@ def assemble_benchmarks_data(reports_dir: Path, out_dir: Path) -> int:
         for path in sorted(reports_dir.rglob("*.json")):
             if path.is_symlink():
                 raise ValueError(f"Refusing symlink benchmark report: {path}")
-            raw = json.loads(
-                path.read_text(encoding="utf-8"),
-                parse_constant=lambda _: (_ for _ in ()).throw(
-                    ValueError(f"Non-finite JSON constant in {path}")
-                ),
-            )
+            raw = json.loads(path.read_text(encoding="utf-8"))
             report = _validate_history_report(raw, path)
             run_id = report["runId"]
             if run_id in seen_ids:
@@ -237,39 +197,25 @@ def assemble_benchmarks_data(reports_dir: Path, out_dir: Path) -> int:
             seen_ids.add(run_id)
             reports.append(report)
 
-    reports.sort(key=lambda item: (item["recordedAt"], item["runId"]))
+    reports.sort(
+        key=lambda item: (datetime.fromisoformat(item["recordedAt"]), item["runId"])
+    )
 
     index_runs: list[dict] = []
     for report in reports:
         run_id = report["runId"]
         (runs_dir / f"{run_id}.json").write_text(
-            json.dumps(report, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+            json.dumps(
+                report, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+            ),
             encoding="utf-8",
         )
-        compact_variants = [
-            {key: value for key, value in variant.items() if key != "tasks"}
-            for variant in report["variants"]
-        ]
         index_runs.append(
             {
-                "schemaVersion": report["schemaVersion"],
-                "runId": run_id,
-                "recordedAt": report["recordedAt"],
-                "suite": report["suite"],
-                "taskSelection": report["taskSelection"],
-                "dataset": report["dataset"],
-                "planHash": report["planHash"],
-                "harborCommit": report["harborCommit"],
-                "attempts": report["attempts"],
-                "passThreshold": report["passThreshold"],
-                "model": report["model"],
-                "effort": report["effort"],
-                "pricingTableVersion": report["pricingTableVersion"],
-                "note": report["note"],
-                "taskCount": len(report["taskIds"]),
-                "taskIds": report["taskIds"],
-                "variants": compact_variants,
-                "pairedComparisons": report["pairedComparisons"],
+                **report,
+                "variants": [
+                    _compact_variant(variant) for variant in report["variants"]
+                ],
             }
         )
 

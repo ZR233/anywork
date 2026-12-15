@@ -32,185 +32,72 @@
          href="https://github.com/ZR233/anywork/tree/main/benchmarks/harbor/reports"
          target="_blank"
          rel="noopener">
-        原始报告
+        原始报告 <span aria-hidden="true">↗</span>
       </a>
     </div>
   </header>
 
-  <main id="main" class="bench-main">
-    <section class="bench-toolbar-wrap" aria-label="筛选条件">
-      <div class="container bench-toolbar">
-        <div class="toolbar-group" role="group" aria-label="Suite">
-          <div class="segmented" id="suite-segmented">
-            <button type="button" class="seg-btn is-active" data-suite="all">全部</button>
-            <button type="button" class="seg-btn" data-suite="dev">dev</button>
-            <button type="button" class="seg-btn" data-suite="full">full</button>
-            <button type="button" class="seg-btn" data-suite="smoke">smoke</button>
-          </div>
-        </div>
-
-        <div class="toolbar-group toolbar-selects">
-          <label class="select-field">
-            <span class="field-label">测例</span>
-            <select id="tasks-select" aria-label="测例"></select>
-          </label>
-          <label class="select-field">
-            <span class="field-label">模型</span>
-            <select id="model-select" aria-label="模型"></select>
-          </label>
-          <label class="select-field">
-            <span class="field-label">强度</span>
-            <select id="effort-select" aria-label="推理强度"></select>
-          </label>
-        </div>
-
-        <div class="toolbar-group toolbar-right">
-          <div class="segmented" id="axis-segmented" role="group" aria-label="横轴模式">
-            <button type="button" class="seg-btn is-active" data-axis="time">时间</button>
-            <button type="button" class="seg-btn" data-axis="version">版本</button>
-          </div>
-          <div class="segmented" id="cost-segmented" role="group" aria-label="费用口径">
-            <button type="button" class="seg-btn is-active" data-cost="reference">参考价</button>
-            <button type="button" class="seg-btn" data-cost="standard">Standard</button>
-          </div>
-        </div>
+  <main id="main" class="container">
+    <div class="heading">
+      <h1>基准评测</h1>
+      <span id="scope"></span>
+      <div class="filters" hidden>
+        <select id="tasks" aria-label="测例集"></select>
+        <select id="model" aria-label="主模型和推理强度"></select>
       </div>
-    </section>
+    </div>
+    <p id="status" role="status">正在加载评测记录…</p>
 
-    <section id="empty-state" class="container bench-empty" hidden>
-      <div class="empty-card">
-        <h1 class="empty-title">暂无基准记录</h1>
-        <code class="empty-cmd">uv run --project integrations/harbor anywk-bench-publish --input &lt;run-dir&gt;</code>
-      </div>
-    </section>
-
-    <div id="bench-content" hidden>
-      <section class="bench-kpi-strip" aria-label="最新指标对比">
-        <div class="container">
-          <dl class="bench-kpi-grid">
-            <div class="kpi-card">
-              <dt>交付通过率</dt>
-              <dd class="kpi-value" id="kpi-delivery">—</dd>
-              <dd class="kpi-meta" id="kpi-delivery-delta"></dd>
-            </div>
-            <div class="kpi-card">
-              <dt id="kpi-cost-label">参考费用</dt>
-              <dd class="kpi-value" id="kpi-cost">—</dd>
-              <dd class="kpi-meta" id="kpi-cost-delta"></dd>
-            </div>
-            <div class="kpi-card">
-              <dt>缓存命中率</dt>
-              <dd class="kpi-value" id="kpi-cache">—</dd>
-              <dd class="kpi-meta" id="kpi-cache-delta"></dd>
-            </div>
-            <div class="kpi-card">
-              <dt>成功任务 P50</dt>
-              <dd class="kpi-value" id="kpi-latency">—</dd>
-              <dd class="kpi-meta" id="kpi-latency-delta"></dd>
-            </div>
-          </dl>
+    <div id="content" hidden>
+      <section class="panel" aria-labelledby="trend-title">
+        <div class="panel-head">
+          <h2 id="trend-title">历史趋势</h2>
+          <div id="legend"></div>
+          <div class="segments" id="metrics" role="group" aria-label="趋势指标">
+            <button data-value="reward">奖励</button>
+            <button data-value="cost" aria-pressed="true">费用</button>
+            <button data-value="time">耗时</button>
+            <button data-value="cache">缓存</button>
+            <button data-value="tokens">Tokens</button>
+          </div>
+        </div>
+        <div id="trend" role="img"></div>
+        <div class="footnote">
+          <span id="hint"></span>
+          <select id="diagnostics" aria-label="更多趋势指标"></select>
+          <button id="axis" class="link" aria-pressed="false">按版本标注</button>
         </div>
       </section>
 
-      <section class="container bench-section">
-        <article class="panel panel-wide">
-          <div class="panel-head">
-            <div class="panel-title-wrap">
-              <h1 class="panel-title">版本演进</h1>
-              <span class="panel-count" id="trend-count"></span>
-            </div>
-            <div class="segmented" id="metric-segmented" role="tablist" aria-label="指标切换">
-              <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" data-metric="deliveryRate">通过率</button>
-              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="validRewardMean">奖励均值</button>
-              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="cost">费用</button>
-              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="cacheHitRate">缓存命中</button>
-              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="latencyP50">成功任务 P50</button>
-              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="tokensTotal">总 Token</button>
-            </div>
-          </div>
-          <div id="chart-trend" class="chart-box chart-box-lg" role="img" aria-label="Anywork 与 Codex 版本指标演变折线图"></div>
-        </article>
-      </section>
-
-      <section class="container bench-section">
-        <div class="bench-split">
-          <article class="panel">
-            <div class="panel-head panel-head-stack">
-              <div class="panel-title-wrap">
-                <h2 class="panel-title">版本对照</h2>
-                <span class="delta-badge" id="compare-ci-badge" hidden></span>
-              </div>
-              <div class="panel-controls">
-                <select id="compare-anywork-select" class="compact-select" aria-label="Anywork 版本"></select>
-                <span class="vs-sep" aria-hidden="true">vs</span>
-                <select id="compare-codex-select" class="compact-select" aria-label="Codex 版本"></select>
-                <div class="segmented segmented-sm" id="compare-dim-segmented" role="group" aria-label="对照维度">
-                  <button type="button" class="seg-btn is-active" data-dim="tokens">Token</button>
-                  <button type="button" class="seg-btn" data-dim="cost">费用</button>
-                  <button type="button" class="seg-btn" data-dim="wallMs">耗时</button>
-                  <button type="button" class="seg-btn" data-dim="reward">得分</button>
-                </div>
-              </div>
-            </div>
-            <div id="chart-compare" class="chart-box" role="img" aria-label="Anywork 与 Codex 逐任务对照柱状图"></div>
-          </article>
-
-          <article class="panel">
-            <div class="panel-head panel-head-stack">
-              <div class="panel-title-wrap">
-                <h2 class="panel-title">Harness 诊断</h2>
-                <span class="tag-pill">Anywork</span>
-              </div>
-              <div class="panel-controls">
-                <div class="segmented segmented-sm" id="diag-variant-segmented" role="group" aria-label="Anywork 变体">
-                  <button type="button" class="seg-btn is-active" data-variant="all">全部</button>
-                  <button type="button" class="seg-btn" data-variant="B">B</button>
-                  <button type="button" class="seg-btn" data-variant="C">C</button>
-                  <button type="button" class="seg-btn" data-variant="D">D</button>
-                  <button type="button" class="seg-btn" data-variant="S" title="禁用子智能体">S</button>
-                </div>
-              </div>
-            </div>
-            <div id="chart-diagnostics" class="chart-box" role="img" aria-label="Anywork Harness 诊断指标趋势图"></div>
-          </article>
+      <section class="panel" aria-labelledby="latest-title">
+        <div class="panel-head">
+          <h2 id="latest-title">最近实测</h2>
+          <div id="task-picker" class="segments" role="group" aria-label="选择全页展示的测例"></div>
         </div>
+        <div id="latest"></div>
+        <p id="freshness" class="footnote" hidden></p>
       </section>
 
-      <section class="container bench-section">
-        <article class="panel panel-wide">
-          <div class="panel-head">
-            <div class="panel-title-wrap">
-              <h2 class="panel-title">运行记录</h2>
-              <span class="panel-count" id="runs-count"></span>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <table class="runs-table">
-              <thead>
-                <tr>
-                  <th class="col-toggle" aria-label="展开"></th>
-                  <th>时间</th>
-                  <th>Suite</th>
-                  <th>目标</th>
-                  <th>版本</th>
-                  <th>模型</th>
-                  <th class="num">通过率</th>
-                  <th class="num" id="table-cost-th">参考费用</th>
-                  <th class="num">缓存</th>
-                  <th class="num">成功任务 P50</th>
-                  <th class="num">工具发现占比</th>
-                  <th>备注</th>
-                </tr>
-              </thead>
-              <tbody id="runs-tbody"></tbody>
-            </table>
-          </div>
-        </article>
+      <section class="panel" aria-labelledby="history-title">
+        <div class="panel-head">
+          <h2 id="history-title">历史记录</h2>
+          <span id="count"></span>
+          <select id="filter" aria-label="按评测组查看历史记录"></select>
+        </div>
+        <div id="history"></div>
       </section>
+
+      <details class="method">
+        <summary>评测口径与数据来源</summary>
+        <p id="source"></p>
+        <p>每条线按报告时间连接本组的实测记录。未测的版本没有数据点，也不沿用上一次的分数。不同日期的最近结果只供参考，配对比较以同一次报告为准。</p>
+        <p>奖励为有效样本的平均 reward。通过率以全部已调度样本为分母。参考费用与 Tokens 为合计，平均耗时包含未通过的任务，不含准备与验题。缓存命中率按命中输入与总输入之比计算。“—”表示没有完整数据。</p>
+        <p>开发集只反映所列任务。单次结果不能证明某个版本或协作方式更优。展开记录可查看验收说明、工具调用和原始报告。</p>
+      </details>
     </div>
   </main>
 
-  <script src="../vendor/echarts.min.js" defer></script>
-  <script src="./benchmarks.js" defer></script>
+  <script src="../vendor/echarts.min.js"></script>
+  <script type="module" src="./benchmarks.js"></script>
 </body>
 </html>

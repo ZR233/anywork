@@ -31,7 +31,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build and verify static site
-        run: python3 site/build.py --out target/pages
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pages"
+          source "$RUNNER_TEMP/pages/bin/activate"
+          python3 -m pip install -r site/requirements.txt
+          python3 site/build.py --out target/pages
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
