@@ -35,7 +35,7 @@ where
                     line_bytes = line_bytes.saturating_add(1);
                 }
                 event_bytes = event_bytes.saturating_add(1);
-                if event_bytes > super::MAX_SSE_EVENT_BYTES {
+                if event_bytes > 64 * 1024 * 1024 {
                     return Err(super::sse_protocol_error(
                         "SSE event exceeds the 64 MiB receive limit",
                         request_id.clone(),

@@ -1,13 +1,11 @@
-//! Bounded collection of the provider's replay view, before display filtering.
+//! Collection of the provider's replay view, before display filtering.
 
 use super::super::AssistantReplay;
-use pl_protocol::{ProviderFailureStage, PureError, Result};
+use pl_protocol::{ProviderFailureStage, Result};
 
 use crate::provider_error::protocol_failure;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-
-const MAX_REPLAY_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub enum ReplayUpdate {
@@ -27,9 +25,6 @@ pub struct ReplayCollector {
     terminal: Option<Vec<Value>>,
     chat: Option<String>,
     gemini_parts: Vec<Value>,
-    // Responses output includes opaque state in addition to the separately bounded text.
-    responses_bytes: usize,
-    bytes: usize,
 }
 
 impl ReplayCollector {
@@ -42,36 +37,12 @@ impl ReplayCollector {
             .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
     }
 
-    // Canonical block metadata without a corresponding native item still belongs to the native
-    // output quota. Actual provider items are retained once and referred to by their identity.
-    pub fn replace_block_metadata(
-        &mut self,
-        old: Option<&Value>,
-        new: Option<&Value>,
-    ) -> Result<()> {
-        if old.is_none() && new.is_none() {
-            return Ok(());
-        }
-        let bytes = |value: Option<&Value>| {
-            value
-                .map(serde_json::to_vec)
-                .transpose()
-                .map(|v| v.map_or(0, |v| v.len()))
-        };
-        self.bytes = bounded((self.bytes - bytes(old)?).checked_add(bytes(new)?))?;
-        Ok(())
-    }
-
     pub fn apply(&mut self, update: ReplayUpdate) -> Result<()> {
         match update {
             ReplayUpdate::PendingItem { index, item } => {
-                let size = serde_json::to_vec(&item)?.len();
-                self.responses_bytes =
-                    bounded_responses(self.responses_bytes.saturating_add(size))?;
                 self.pending_items.push((index, item));
             }
             ReplayUpdate::Item { index, item } => {
-                let size = serde_json::to_vec(&item)?.len();
                 if let Some(id) = item.get("id").and_then(Value::as_str)
                     && let Some(&position) = self.identities.get(id)
                 {
@@ -98,14 +69,6 @@ impl ReplayCollector {
                 let same_item = |pending: &Value| {
                     pending.get("id").is_some() && pending.get("id") == item.get("id")
                 };
-                let replaced = self
-                    .pending_items
-                    .iter()
-                    .filter(|(_, pending)| same_item(pending))
-                    .map(|(_, pending)| serde_json::to_vec(pending).expect("JSON value").len())
-                    .sum::<usize>();
-                let next =
-                    bounded_responses((self.responses_bytes - replaced).saturating_add(size))?;
                 if let Some(index) = index {
                     self.positions.insert(index);
                 }
@@ -114,16 +77,13 @@ impl ReplayCollector {
                 }
                 self.pending_items
                     .retain(|(_, pending)| !same_item(pending));
-                self.responses_bytes = next;
                 self.items.push((index, item));
             }
             ReplayUpdate::Output { items } => {
-                bounded_responses(serde_json::to_vec(&items)?.len())?;
                 self.terminal = Some(items);
             }
             ReplayUpdate::TextDelta(delta) => {
                 let text = self.chat.get_or_insert_with(String::new);
-                bounded(text.len().checked_add(delta.len()))?;
                 text.push_str(&delta);
             }
             ReplayUpdate::GeminiPart(part) => {
@@ -138,13 +98,10 @@ impl ReplayCollector {
                         && (last.get("thought").and_then(Value::as_bool) == Some(true)) == thought
                         && let Some(Value::String(existing)) = last.get_mut("text")
                     {
-                        self.bytes = bounded(self.bytes.checked_add(delta.len()))?;
                         existing.push_str(delta);
                         return Ok(());
                     }
                 }
-                let size = serde_json::to_vec(&part)?.len();
-                self.bytes = bounded(self.bytes.checked_add(size))?;
                 self.gemini_parts.push(part);
             }
         }
@@ -239,22 +196,4 @@ fn is_plain_gemini_text_part(part: &Value) -> bool {
     obj.keys()
         .all(|key| matches!(key.as_str(), "text" | "thought"))
         && obj.get("thought").is_none_or(Value::is_boolean)
-}
-
-// A terminal Responses event can contain the entire native output. Apply the same
-// budget to the streamed items even when the endpoint omits the terminal array.
-fn bounded_responses(bytes: usize) -> Result<usize> {
-    let limit = crate::transport::MAX_SSE_EVENT_BYTES;
-    if bytes > limit {
-        return Err(PureError::MemoryError(format!(
-            "Responses replay output exceeds {} MiB ({bytes} bytes)",
-            limit / (1024 * 1024)
-        )));
-    }
-    Ok(bytes)
-}
-
-fn bounded(size: Option<usize>) -> Result<usize> {
-    size.filter(|size| *size <= MAX_REPLAY_BYTES)
-        .ok_or_else(|| PureError::MemoryError("provider replay output exceeds 16 MiB".into()))
 }
