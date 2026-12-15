@@ -39,7 +39,7 @@ pub(crate) struct StreamCompletionAccumulator {
     blocks: Vec<ModelStreamBlock>,
     /// Derived lookup by block or provider item identity; the ordered blocks remain the source.
     block_indexes: HashMap<String, Vec<usize>>,
-    /// Bounded shallow block relationships; native bodies remain owned/charged by replay.
+    /// Bounded shallow block relationships. Replay owns the native bodies.
     block_bytes: usize,
     tool_calls: Vec<ToolCall>,
     tool_call_callers: HashMap<String, ToolCallCaller>,
@@ -1184,9 +1184,8 @@ impl StreamCompletionAccumulator {
             ModelStreamEvent::PresentationItem { .. } => return Ok(()),
             _ => return Ok(()),
         };
-        // The decoder already admitted the raw item to replay before its normalized block. Do not
-        // clone or charge that same item again as presentation metadata. A canonical-only producer
-        // without a native item retains its metadata here under the same native-output quota.
+        // Replay receives native items first. Only retain metadata here when it cannot
+        // be recovered from the native item by identity.
         let shared_metadata = provider
             .and_then(|part| self.replay.native_item(&part.item_id))
             .is_some_and(|item| Some(item) == metadata);
@@ -1198,12 +1197,6 @@ impl StreamCompletionAccumulator {
             })
         });
         if let Some(index) = existing {
-            if metadata.is_some() {
-                self.replay.replace_block_metadata(
-                    self.blocks[index].provider_metadata.as_ref(),
-                    owned_metadata,
-                )?;
-            }
             let block = &mut self.blocks[index];
             block.closed |= closed;
             if metadata.is_some() {
@@ -1233,7 +1226,6 @@ impl StreamCompletionAccumulator {
             .ok_or_else(|| {
                 PureError::MemoryError("provider block identities exceed 16 MiB".into())
             })?;
-        self.replay.replace_block_metadata(None, owned_metadata)?;
         let index = self.blocks.len();
         self.blocks.push(ModelStreamBlock {
             id: id.clone(),
@@ -1408,12 +1400,46 @@ mod current_tests {
     }
 
     #[test]
+    fn responses_replays_opaque_state_larger_than_the_text_budget() {
+        let mut acc = StreamCompletionAccumulator::new(None);
+        let mut decoder =
+            OPENAI_WIRE_CODEC.new_stream_decoder(WireApi::Responses, &Default::default());
+        let reasoning = json!({
+            "id":"reasoning", "type":"reasoning", "summary":[],
+            "encrypted_content":"a".repeat(MAX_OUTPUT_BYTES)
+        });
+        let message = json!({
+            "id":"message", "type":"message", "role":"assistant",
+            "content":[{"type":"output_text","text":"ok"}]
+        });
+        for item in [&reasoning, &message] {
+            feed(
+                &mut acc,
+                &mut decoder,
+                json!({"type":"response.output_item.done","item":item}),
+            );
+        }
+        feed(
+            &mut acc,
+            &mut decoder,
+            json!({"type":"response.completed",
+            "response":{"id":"response","output":[reasoning,message]}}),
+        );
+
+        let response = acc.finish().unwrap();
+        assert_eq!(response.content.as_deref(), Some("ok"));
+        let Some(crate::completion::AssistantReplay::Responses { output }) = response.replay else {
+            panic!("expected Responses replay");
+        };
+        assert!(output == [reasoning, message]);
+    }
+
+    #[test]
     fn native_block_metadata_does_not_spend_presentation_budget_twice() {
         let mut acc = StreamCompletionAccumulator::new(None);
         let mut decoder =
             OPENAI_WIRE_CODEC.new_stream_decoder(WireApi::Responses, &Default::default());
-        // Native replay and completed presentation each already have their own 16 MiB ceiling.
-        // Charging this raw item again as block metadata used to reject this valid response.
+        // Duplicating the raw item as presentation metadata would exhaust the budget.
         let text = "s".repeat(MAX_OUTPUT_BYTES / 2 + 4096);
         feed(
             &mut acc,

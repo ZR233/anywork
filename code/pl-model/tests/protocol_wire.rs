@@ -1163,15 +1163,20 @@ async fn terminal_replay_completes_missing_items_and_rejects_conflicting_authori
     }
 }
 
-/// 原生 reasoning item 的 output-only `status` 不能发送到严格 Responses 输入；保留其余
-/// 原生字段与 function_call 身份。来源兼容性由带来源绑定的 Thread 帧单独验证。
 #[tokio::test]
-async fn responses_replay_strips_output_only_status_for_strict_input() {
-    let output = vec![
-        json!({"id":"source-reason","type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"plan the search"}],"encrypted_content":"source-encrypted","status":"completed"}),
+async fn responses_replay_preserves_reasoning_and_calls_without_output_metadata() {
+    let expected = vec![
+        json!({"id":"source-reason","type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"plan the search"}],"encrypted_content":"source-encrypted"}),
         json!({"id":"source-call","type":"function_call","name":"lookup","call_id":"source-call","arguments":"{\"key\":\"rust\"}","status":"completed"}),
         json!({"id":"source-message","type":"message","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":"Found the docs.","annotations":[]}]}),
     ];
+    let mut output = expected.clone();
+    output[0]["status"] = json!("completed");
+    output[2]["encrypted_content"] = json!("redundant");
+    output[1]["encrypted_content"] = json!("opaque-call".repeat(8192));
+    output[2]["content"][0]["annotations"] =
+        json!([{"type":"url_citation","title":"title".repeat(8192)}]);
+    output[2]["content"][0]["logprobs"] = json!([{"token":"token".repeat(8192)}]);
     let mut source_events =
         vec![json!({"type":"response.created","response":{"id":"source-response"}})];
     for (index, item) in output.iter().enumerate() {
@@ -1221,18 +1226,12 @@ async fn responses_replay_strips_output_only_status_for_strict_input() {
         }));
     }
 
-    // 严格网关的期望输入：原生 reasoning 去掉 output-only `status`，其余事实（reasoning 身份、
-    // 加密内容、function_call 身份）保持不变。
-    let expected = output
-        .iter()
-        .map(|item| {
-            let mut item = item.clone();
-            if item["type"] == "reasoning" {
-                item.as_object_mut().unwrap().remove("status");
-            }
-            item
-        })
-        .collect::<Vec<_>>();
+    let Some(pl_model::completion::AssistantReplay::Responses { output: original }) =
+        &response.replay
+    else {
+        panic!("expected native response");
+    };
+    assert!(original == &output);
     let target = FixtureServer::start(vec![
         Step::prompt(
             Protocol::ResponsesHttp,
@@ -1260,6 +1259,7 @@ async fn responses_replay_strips_output_only_status_for_strict_input() {
 
     let records = target.finish().await.unwrap();
     let input = records[0].body["input"].as_array().unwrap();
+    assert!(serde_json::to_vec(&records[0].body).unwrap().len() < 4096);
     let reasoning = input
         .iter()
         .find(|item| item["type"] == "reasoning")

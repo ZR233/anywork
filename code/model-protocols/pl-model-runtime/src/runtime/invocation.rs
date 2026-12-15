@@ -1126,7 +1126,21 @@ pub(in crate::runtime) mod chatgpt_tests {
             }
             .into(),
         );
-        assert_eq!(body(&runner, selected)["input"][2], reasoning);
+        let search = json!({"type":"web_search_call","id":"search","status":"completed",
+            "action":{"type":"search","query":"rust","sources":[{"url":"https://example.com"}]},
+            "results":[{"text":"search result"}]});
+        selected.input.push(
+            crate::completion::ResponsesContextItem::from_wire(search)
+                .unwrap()
+                .into(),
+        );
+        let encoded = body(&runner, selected);
+        assert_eq!(encoded["input"][2], reasoning);
+        assert_eq!(
+            encoded["input"][3],
+            json!({"type":"web_search_call","id":"search",
+            "status":"completed","action":{"type":"search","query":"rust"}})
+        );
     }
 
     #[tokio::test]

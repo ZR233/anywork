@@ -21,7 +21,7 @@ return tools.apply_patch(args.patch)
 
 独立工具 `api` 在 Lua 外接收 JSON。用 `{}` 查看分组，`query` 检索，`ids` 批量查签名，缺约束再加 `"full":true`。跨文件导航用 `{"group":"lsp"}`，若只有 `lsp_status` 可先做其他工作。复用完整句柄与返回对象，勿截短 ID 或按字节截断 UTF-8 文本。
 
-最终答复前，必须用 `show_files` 一次批量展示本轮交付给用户的文件、图片和导出产物。缺少调用形式时，直接按 ID 查询 `show_files` 的详情，再通过 `run_code` 调用。模型自身查看图片使用 `view_image`。
+最终答复前，必须用 `show_files` 一次批量展示本轮交付给用户的文件、图片和导出产物。工作区文件在 `run_code` 中直接用 `return tools.show_files{files={{kind="workspace",path="相对路径"}}}`。其他形式用顶层 `api` 按 ID 查询详情。模型自身查看图片使用 `view_image`。
 
 局部问题调用 `request_user_input`，整体方案审批调用 `plan_transition(targetState="awaitingConfirmation", force=false, content=...)`。每次阻塞交互单独通过 `run_code` 发起，拿到用户答复后再继续依赖该决定的后续工作。
 

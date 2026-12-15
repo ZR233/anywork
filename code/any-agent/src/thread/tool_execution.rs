@@ -59,14 +59,33 @@ pub(super) fn model_delivery_context(
     }
     let mut content = output.content().to_vec();
     if let ToolOutcome::Failed(error) = outcome {
-        let diagnostic = error.diagnostic().to_string();
-        if !content.iter().any(
-            |item| matches!(item, ContextContent::Text { text } if text.as_ref() == diagnostic),
-        ) {
-            content.push(ContextContent::Text {
-                text: Arc::from(format!("Framework recorded tool failure: {diagnostic}")),
-            });
+        let diagnostic = error.diagnostic();
+        let rendered = diagnostic.to_string();
+        let mut already_explained = false;
+        for item in &content {
+            let ContextContent::Text { text } = item else {
+                continue;
+            };
+            if text.as_ref() == rendered {
+                return content;
+            }
+            // A tool may include the complete message and recovery advice in a
+            // richer report. Keep the framework's code, even for untrusted output.
+            if let Some(advice) = &diagnostic.suggestion
+                && text.contains(&diagnostic.message)
+                && text.contains(advice)
+            {
+                already_explained = true;
+            }
         }
+        let detail = if already_explained {
+            format!("[{}]", diagnostic.code)
+        } else {
+            rendered
+        };
+        content.push(ContextContent::Text {
+            text: Arc::from(format!("Framework recorded tool failure: {detail}")),
+        });
     }
     content
 }
