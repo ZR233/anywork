@@ -186,10 +186,10 @@ pub(super) fn capture(
         };
         let suggestion = match source {
             InputSource::RawText(_) => format!(
-                "Repair the Lua syntax near the token. Use key=value inside tables, check for a missing }} and check [[...]] / [=[...]=] delimiters. Use string.sub(s, -500) instead of s[-500:]. Put the whole shell script in a named raw argument:\n{RAW_ARGUMENT_EXAMPLE}"
+                "Use Lua: local r = proc.wait(tools.exec{{command='pwd'}}). Use key=value fields. Remove const and await. Check closing }} and [[...]] / [=[...]=] delimiters. Use string.sub(s, -500) instead of s[-500:]. Put the whole shell script in a named raw argument:\n{RAW_ARGUMENT_EXAMPLE}"
             ),
             InputSource::StructuredWorker { .. } => format!(
-                "Repair the Lua syntax near the token. Lua table fields use key=value, for example stderr=r.stderr. Pass structured arguments in the JSON args object with return tools.<name>(args). Shell example: {COMMAND_EXAMPLE}"
+                "Use Lua local variables, direct calls without await, and key=value fields such as stderr=r.stderr. Pass structured arguments in the JSON args object with return tools.<name>(args). Shell example: {COMMAND_EXAMPLE}"
             ),
         };
         let mut failure = ToolDiagnostic::new("lua_syntax_error", message);

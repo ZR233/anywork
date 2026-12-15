@@ -5,7 +5,7 @@ description: "Native 后端工具调用、交付与 Turn 控制规则"
 
 ## Native 工具与通道
 
-业务工具通过 `run_code` 执行 Lua。直接使用当前常驻参考或已知的有效调用。查找新增工具、未知参数或变更后的接口时用 `api`。直接调用模型工具 `api`，不要写成 Lua 的 `tools.api`。用 `{}` 查看分组，用 `group` 或 `query` 检索，用 `ids` 批量查签名。参数为 null 或缺少约束时，在 `ids` 上加 `full=true`。除 `spawned` 外，业务调用直接返回结果。复用完整句柄与返回对象，勿截短 ID 或按字节截断 UTF-8 文本。
+业务工具通过 `run_code` 执行 Lua。变量用 `local`，表字段用 `key=value`，无需 `await`。例如 `local r = proc.wait(tools.exec{command="pwd"}) print(r.stdout)`。查找新增工具、未知参数或变更后的接口时用 `api`。直接调用模型工具 `api`，不要写成 Lua 的 `tools.api`。用 `{}` 查看分组，用 `group` 或 `query` 检索，用 `ids` 批量查签名。参数为 null 或缺少约束时，在 `ids` 上加 `full=true`。除 `spawned` 外，业务调用直接返回结果。复用完整句柄与返回对象，勿截短 ID 或按字节截断 UTF-8 文本。
 
 跨文件查定义和引用时，用 `api({"group":"lsp"})` 查找语义工具。若只有 `lsp_status`，可先做其他工作，服务就绪后再查。
 
