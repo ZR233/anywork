@@ -5,11 +5,11 @@ use pl_lifecycle::ScopeOwner;
 use pl_provider_fixture::{ReplyStage, responses_text_chunks};
 use tokio::time::timeout;
 
+use super::factory::{BridgeObservationFactory, tests::Environment};
 use super::types::{BridgeObservationStamp, BridgeObservationValue as Value};
 use super::{BridgeObservationFrame as Frame, BridgeObservationHandle, BridgeObservationRequest};
 use crate::api::studio::{
     statistics::types::agent::{BridgeAgentKey, BridgeTokenSpeedSource},
-    subscription::factory::{BridgeObservationFactory, tests::Environment},
     types::{
         BridgeErrorCode, BridgeMcpScope, BridgeProjectDirectoryState, BridgeRecoveryStateSnapshot,
     },
@@ -47,7 +47,8 @@ async fn token_speed_reads_the_real_agent_and_delivers_a_provider_update() -> Re
 
         let owner = env
             .runtime
-            .query_agent_statistics(key.clone().try_into()?)
+            .statistics()
+            .query_agent(key.clone().try_into()?)
             .await?;
         let handle = factory
             .open_observation(BridgeObservationRequest::TokenSpeed(key.clone()))

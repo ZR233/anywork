@@ -11,7 +11,9 @@ import 'package:anywork/src/features/settings/accounts/views/account_details_vie
 import 'package:anywork/src/features/settings/accounts/views/native_account_editor_view.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_template_selector.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
-import 'package:anywork/src/infrastructure/demo/statistics/demo_statistics_feed.dart';
+
+import '../support/fake_studio/statistics/demo_statistics_feed.dart';
+
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/accounts.dart' as domain;
 import 'package:anywork_client/account_usage.dart';

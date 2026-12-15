@@ -39,7 +39,11 @@ pub async fn save_bot(
     bot_command!(request, {
         let bridge = active_bridge().await?;
         Ok(bridge_bots_command_reply(
-            bridge.studio.save_bot(protocol_save_bot(request)).await?,
+            bridge
+                .studio
+                .bots()
+                .save(protocol_save_bot(request))
+                .await?,
         ))
     })
 }
@@ -52,7 +56,8 @@ pub async fn delete_bot(
         Ok(bridge_bots_command_reply(
             bridge
                 .studio
-                .delete_bot(protocol_delete_bot(request))
+                .bots()
+                .delete(protocol_delete_bot(request))
                 .await?,
         ))
     })
@@ -66,7 +71,8 @@ pub async fn start_bot_registration(
         Ok(bridge_bots_command_reply(
             bridge
                 .studio
-                .start_bot_registration(protocol_start_registration(request))
+                .bots()
+                .start_registration(protocol_start_registration(request))
                 .await?,
         ))
     })
@@ -80,7 +86,8 @@ pub async fn cancel_bot_registration(
         Ok(bridge_bots_command_reply(
             bridge
                 .studio
-                .cancel_bot_registration(protocol_cancel_registration(request))
+                .bots()
+                .cancel_registration(protocol_cancel_registration(request))
                 .await?,
         ))
     })
@@ -94,7 +101,8 @@ pub async fn set_bot_enabled(
         Ok(bridge_bots_command_reply(
             bridge
                 .studio
-                .set_bot_enabled(protocol_set_enabled(request))
+                .bots()
+                .set_enabled(protocol_set_enabled(request))
                 .await?,
         ))
     })
@@ -108,7 +116,8 @@ pub async fn retry_bot_connection(
         Ok(bridge_bots_command_reply(
             bridge
                 .studio
-                .retry_bot_connection(protocol_retry_connection(request))
+                .bots()
+                .retry_connection(protocol_retry_connection(request))
                 .await?,
         ))
     })
@@ -122,7 +131,8 @@ pub async fn set_bot_trusted_user(
         Ok(bridge_bots_command_reply(
             bridge
                 .studio
-                .set_bot_trusted_user(protocol_set_trusted_user(request))
+                .bots()
+                .set_trusted_user(protocol_set_trusted_user(request))
                 .await?,
         ))
     })
@@ -136,7 +146,8 @@ pub async fn set_bot_trusted_chat(
         Ok(bridge_bots_command_reply(
             bridge
                 .studio
-                .set_bot_trusted_chat(protocol_set_trusted_chat(request))
+                .bots()
+                .set_trusted_chat(protocol_set_trusted_chat(request))
                 .await?,
         ))
     })
@@ -150,7 +161,8 @@ pub async fn list_bot_conversations(
         Ok(bridge_conversation_page(
             bridge
                 .studio
-                .list_bot_conversations(protocol_list_conversations(request))
+                .bots()
+                .list_conversations(protocol_list_conversations(request))
                 .await?,
         ))
     })
@@ -164,7 +176,8 @@ pub async fn read_bot_messages(
         Ok(bridge_message_page(
             bridge
                 .studio
-                .read_bot_messages(protocol_read_messages(request))
+                .bots()
+                .read_messages(protocol_read_messages(request))
                 .await?,
         ))
     })
@@ -178,7 +191,8 @@ pub async fn send_bot_message(
         Ok(bridge_send_result(
             bridge
                 .studio
-                .send_bot_message(protocol_send_message(request))
+                .bots()
+                .send_message(protocol_send_message(request))
                 .await?,
         ))
     })

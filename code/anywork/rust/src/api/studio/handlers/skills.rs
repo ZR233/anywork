@@ -7,7 +7,7 @@ pub async fn read_skills_state(
 ) -> Result<BridgeSkillsStateSnapshot, BridgeError> {
     let bridge = active_bridge().await?;
     Ok(bridge_skills_state(
-        bridge.studio.read_skills_state(&workspace_id).await,
+        bridge.studio.skills().read_state(&workspace_id).await,
     ))
 }
 
@@ -16,7 +16,7 @@ pub async fn discover_skills(
 ) -> Result<BridgeSkillsStateSnapshot, BridgeError> {
     let bridge = active_bridge().await?;
     Ok(bridge_skills_state(
-        bridge.studio.discover_skills(&workspace_id).await?.into(),
+        bridge.studio.skills().discover(&workspace_id).await?.into(),
     ))
 }
 
@@ -29,7 +29,8 @@ pub async fn search_skills(
     Ok(bridge_skill_search_result(
         bridge
             .studio
-            .search_skills(&workspace_id, &query, limit as usize)
+            .skills()
+            .search(&workspace_id, &query, limit as usize)
             .await?,
     ))
 }

@@ -311,7 +311,7 @@ fn save_profile_for_workspace(
     fixture: &Fixture,
     workspace_mode: crate::AgentWorkspaceMode,
 ) -> Result<()> {
-    fixture.runtime.save_user_agent_profile(
+    fixture.runtime.settings().save_user_agent_profile(
         "save-acp-child".into(),
         None,
         "acp-child",
@@ -375,7 +375,7 @@ async fn acp_program_catalog_evaluation_visibility_tracks_root_native_capability
                 );
                 Ok(config)
             })?;
-        fixture.runtime.save_user_agent_profile(
+        fixture.runtime.settings().save_user_agent_profile(
             "save-native-child".into(),
             None,
             "native-child",
@@ -887,7 +887,7 @@ async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled
             .iter()
             .find(|profile| profile.definition.definition_id == "acp-child")
             .context("test child Profile")?;
-        runtime.save_user_agent_profile(
+        runtime.settings().save_user_agent_profile(
             "disable-child-dispatch".into(),
             Some(&profile.definition.revision),
             "acp-child",
@@ -1116,7 +1116,7 @@ async fn native_and_acp_roots_restore_cold_children_with_new_report_generation()
             let old_generation = resources.generation.clone();
             let mut inspection = fixture
                 .runtime
-                .open_acp_session(OpenAcpSessionRequest {
+                .acp().open_session(OpenAcpSessionRequest {
                     account_id: "business-peer".into(),
                     expected_connection_revision: fixture.revision,
                     workspace_id: fixture.workspace.id.clone(),
@@ -1131,7 +1131,7 @@ async fn native_and_acp_roots_restore_cold_children_with_new_report_generation()
                 "UI must receive the retained original observer"
             );
             Fixture::ready(&mut inspection).await?;
-            let closed = fixture.runtime.close_acp_session(inspection.target).await?;
+            let closed = fixture.runtime.acp().close_session(inspection.target).await?;
             assert!(closed.local_complete, "{closed:?}");
             assert_root_resident(&owner, &caller, native);
             drop(resources);
@@ -1306,7 +1306,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
         ));
         Ok(config)
     })?;
-    fixture.runtime.save_user_agent_profile(
+    fixture.runtime.settings().save_user_agent_profile(
         "save-native-child".into(), None,
         "native-child", &crate::config::UserAgentProfile {
             enabled: true, display_name: "Native child".into(),
@@ -1511,7 +1511,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
         ));
         Ok(config)
     })?;
-    fixture.runtime.save_user_agent_profile(
+    fixture.runtime.settings().save_user_agent_profile(
         "save-native-child".into(), None,
         "native-child", &crate::config::UserAgentProfile {
             enabled: true, display_name: "Native child".into(),
@@ -2040,10 +2040,10 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
 
         // Modern spawn is root-only. Seed a previously published cold descendant
         // without relaxing production spawn policy; its checkout and lease are real.
-        use crate::studio::{
-            store::directory::DirectoryDelta,
-            worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity, WorktreeLeaseState},
+        use crate::studio::worktree::worktree_lease::{
+            WorkspaceEndpoint, WorkspaceIdentity, WorktreeLeaseState,
         };
+        use pl_studio_storage::studio_store::directory::DirectoryDelta;
         let child_id = "saved-acp-grandchild";
         let mut child = runtime.store.directory_member(parent_id)?.context("ACP parent directory")?.agent;
         child.agent_id = child_id.into();
@@ -2094,7 +2094,7 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
         )];
         git(root, &["merge", "--ff-only", &delivery])?;
         std::fs::write(fixture.home.path().join("mode"), "prompt-hold")?;
-        runtime.prompt_acp_session(parent_target.clone(), content()).await?;
+        runtime.acp().prompt_session(parent_target.clone(), content()).await?;
         let error = close("refuse-active-member").await.expect_err("ACP run is still active");
         assert!(error.to_string().contains("interrupt ACP child execution"), "{error:#}");
         assert!(runtime.store.agent_close(parent_id).await?.is_none());
@@ -2120,7 +2120,7 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
         assert!(child_path.join("late-edit.txt").is_file());
         let blocked = runtime.store.agent_close(child_id).await?.context("retained close record")?;
         assert!(blocked.git.context("retryable remove grant")?.phase == pl_studio_storage::agent_close::RemovalPhase::Preflight);
-        assert!(runtime.prompt_acp_session(parent_target, content()).await.is_err());
+        assert!(runtime.acp().prompt_session(parent_target, content()).await.is_err());
 
         std::fs::remove_file(child_path.join("late-edit.txt"))?;
         let retried = close("retry-known-before-removal").await?;
@@ -2260,7 +2260,7 @@ async fn acp_worktree_force_close_waits_for_publication_and_external_borrower() 
         // At the acknowledged idle cut, replace the latest run. Composer
         // releases the member permit but still owns the paused publication.
         let (entered, release) = resources.composer_submit_pause.arm(child_id);
-        let composer = runtime.prepare_acp_composer(target.clone(), "force-race".into())?;
+        let composer = runtime.acp().prepare_composer(target.clone(), "force-race".into())?;
         let submission = composer.submit_with_expected_run(
             "publish after refused close".into(),
             Vec::new(),
@@ -2326,7 +2326,7 @@ async fn acp_worktree_force_close_waits_for_publication_and_external_borrower() 
         assert_eq!(git(&path, &["rev-parse", "HEAD"])?, child_head);
         assert_eq!(std::fs::read_to_string(&dirty)?, "retain until explicitly removed\n");
         assert!(!runtime.store.directory_member(child_id)?.context("ACP child directory")?.agent.explicitly_closed);
-        let run = runtime.prompt_acp_session(target, vec![crate::acp_schema::ContentBlock::Text(
+        let run = runtime.acp().prompt_session(target, vec![crate::acp_schema::ContentBlock::Text(
             crate::acp_schema::TextContent::new("continue after refused force close"),
         )]).await?;
         let next = completion(&resources, completed.completion_sequence).await?;
@@ -2401,7 +2401,7 @@ async fn acp_parent_joins_five_real_mixed_child_reports() -> Result<()> {
                     );
                     Ok(config)
                 })?;
-            fixture.runtime.save_user_agent_profile(
+            fixture.runtime.settings().save_user_agent_profile(
                 "join-save-native-child".into(),
                 None,
                 "join-native-child",
@@ -2593,7 +2593,7 @@ async fn native_child_rejects_service_replacement_before_hot_and_cold_model_work
             ));
             Ok(config)
         })?;
-        runtime.save_user_agent_profile(
+        runtime.settings().save_user_agent_profile(
             "save-rebind-child".into(), None, "rebind-child",
             &crate::config::UserAgentProfile {
                 enabled: true,

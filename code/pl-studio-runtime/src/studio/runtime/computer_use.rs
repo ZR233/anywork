@@ -138,26 +138,29 @@ async fn probe(command: &str, shutdown: &CancellationToken) -> Result<String> {
     checked
 }
 
-impl StudioRuntime {
+impl super::StudioFilesHandle<'_> {
     pub async fn detect_computer_use(
-        &self,
+        self,
         selected: Option<String>,
         automatic: bool,
     ) -> Result<ComputerUseDetection> {
         if !cfg!(any(windows, target_os = "macos")) {
             return Ok(ComputerUseDetection::Unsupported);
         }
-        self.detect_installed_computer_use(selected, automatic)
+        self.runtime
+            .detect_installed_computer_use(selected, automatic)
             .await
     }
+}
 
+impl StudioRuntime {
     async fn detect_installed_computer_use(
         &self,
         selected: Option<String>,
         automatic: bool,
     ) -> Result<ComputerUseDetection> {
         let document = canonical_document_ref(&McpScope::Host, COMPUTER_USE_ID)?;
-        let current = match self.read_mcp_document(&document) {
+        let current = match self.mcp().read_document(&document) {
             Ok(content) => Some(content),
             Err(McpDocumentError::NotFound(_)) => None,
             Err(error) => return Err(error.into()),
@@ -228,20 +231,22 @@ impl StudioRuntime {
             if let Some(content) = &current {
                 let raw_toml = file.render_edit(&McpScope::Host, &content.raw_toml)?;
                 if raw_toml != content.raw_toml {
-                    self.update_mcp_document(&UpdateMcpDocumentRequest {
-                        document,
-                        expected_revision: content.revision,
-                        raw_toml,
-                    })
-                    .await?;
+                    self.mcp()
+                        .update_document(&UpdateMcpDocumentRequest {
+                            document,
+                            expected_revision: content.revision,
+                            raw_toml,
+                        })
+                        .await?;
                 }
             } else {
-                self.create_mcp_document(&CreateMcpDocumentRequest {
-                    scope: McpScope::Host,
-                    id: file.id.clone(),
-                    raw_toml: file.encode()?,
-                })
-                .await?;
+                self.mcp()
+                    .create_document(&CreateMcpDocumentRequest {
+                        scope: McpScope::Host,
+                        id: file.id.clone(),
+                        raw_toml: file.encode()?,
+                    })
+                    .await?;
             }
             return Ok(ComputerUseDetection::Configured { command, version });
         }
@@ -290,7 +295,7 @@ mod tests {
         let home = root.path().join("home");
         let runtime = StudioRuntime::initialize(options(&home)).await?;
         let ComputerUseDetection::Configured { command, version } =
-            runtime.detect_computer_use(None, true).await?
+            runtime.files().detect_computer_use(None, true).await?
         else {
             bail!("No installed dsh launcher found");
         };
@@ -301,7 +306,7 @@ mod tests {
         drop(runtime);
         let reopened = StudioRuntime::initialize(options(&home)).await?;
         assert_eq!(
-            reopened.detect_computer_use(None, true).await?,
+            reopened.files().detect_computer_use(None, true).await?,
             ComputerUseDetection::Disabled
         );
         reopened.shutdown_runtime().await?;
@@ -355,7 +360,7 @@ for line in sys.stdin:
                 .contains("cua_run_code")
         );
         assert!(matches!(
-            runtime.read_mcp_document(&document),
+            runtime.mcp().read_document(&document),
             Err(McpDocumentError::NotFound(_))
         ));
         install(true)?;
@@ -370,16 +375,17 @@ for line in sys.stdin:
 
     async fn disable_and_recheck(runtime: &StudioRuntime, command: String) -> Result<()> {
         let document = canonical_document_ref(&McpScope::Host, COMPUTER_USE_ID)?;
-        let active = runtime.read_mcp_document(&document)?;
+        let active = runtime.mcp().read_document(&document)?;
         assert!(active.raw_toml.contains("enabled = true"));
         runtime
-            .update_mcp_document(&UpdateMcpDocumentRequest {
+            .mcp()
+            .update_document(&UpdateMcpDocumentRequest {
                 document: document.clone(),
                 expected_revision: active.revision,
                 raw_toml: active.raw_toml.replace("enabled = true", "enabled = false"),
             })
             .await?;
-        let disabled = runtime.read_mcp_document(&document)?;
+        let disabled = runtime.mcp().read_document(&document)?;
         assert_eq!(
             runtime.detect_installed_computer_use(None, true).await?,
             ComputerUseDetection::Disabled
@@ -391,7 +397,7 @@ for line in sys.stdin:
             ComputerUseDetection::Configured { .. }
         ));
         assert_eq!(
-            runtime.read_mcp_document(&document)?.revision,
+            runtime.mcp().read_document(&document)?.revision,
             disabled.revision
         );
         Ok(())

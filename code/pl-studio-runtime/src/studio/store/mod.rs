@@ -9,19 +9,13 @@ pub(crate) mod agent_close;
 
 pub(crate) mod attachment;
 
-pub(in crate::studio) mod directory;
-mod error;
 pub(in crate::studio) mod host_execution;
 mod lifecycle;
-#[cfg(test)]
-pub(in crate::studio) mod object;
 pub(in crate::studio) use pl_studio_storage::studio_store::ProjectRow;
 pub(super) mod schema;
-pub(in crate::studio) mod session_layout;
 pub(in crate::studio) mod settings;
 mod thread;
 pub(in crate::studio) mod thread_archive;
-pub(in crate::studio) mod thread_delete;
 pub(crate) mod thread_preparation;
 pub(in crate::studio) mod workspaces;
 
@@ -35,7 +29,8 @@ pub struct StudioStore {
     conversations: ConversationRegistry,
 }
 
-pub use error::{SessionLayoutMigrationFailed, StudioDatabaseError};
+pub use pl_studio_storage::product_database::StudioDatabaseError;
+pub use pl_studio_storage::studio_store::SessionLayoutMigrationFailed;
 impl StudioStore {
     /// The product persistence owner behind this handle; directory write-behind commits use it
     /// directly instead of routing through this session-projection handle.

@@ -11,9 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::StudioRuntime;
 use crate::studio::directory_state::StudioDirectoryState;
-use crate::studio::store::directory::{ThreadDirectoryCursor, WorkspaceDirectoryCursor};
 use pl_bus::{Signal, Subscription};
 use pl_observation::{ObservationGate, PullStep};
+use pl_studio_storage::studio_store::directory::{ThreadDirectoryCursor, WorkspaceDirectoryCursor};
 
 #[derive(Clone)]
 pub struct ThreadsObservation {
@@ -640,7 +640,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_facts_notify_actual_members_with_distinct_identities() -> Result<()> {
-        use crate::studio::store::directory::DirectoryDelta;
+        use pl_studio_storage::studio_store::directory::DirectoryDelta;
 
         let (_temp, events) = fixture().await?;
         let mut root = row("root-thread", 1);
@@ -727,7 +727,7 @@ mod tests {
 
     #[tokio::test]
     async fn cursor_and_project_search_changes_are_structure_dependencies() -> Result<()> {
-        use crate::studio::store::directory::{DirectoryDelta, ProjectRemoval};
+        use pl_studio_storage::studio_store::directory::{DirectoryDelta, ProjectRemoval};
 
         let (_temp, events) = fixture().await?;
         events.apply_thread_delta(vec![row("a", 2)], vec![]).await?;

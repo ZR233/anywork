@@ -389,6 +389,7 @@ pub async fn studio_read_acp_draft_configuration(
     let state = active_bridge()
         .await?
         .studio
+        .accounts()
         .read_acp_initial_configuration(&account_id, expected_connection_revision, refresh)
         .await
         .map_err(BridgeError::from)?;

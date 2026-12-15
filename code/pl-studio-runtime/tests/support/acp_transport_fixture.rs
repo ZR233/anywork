@@ -69,7 +69,7 @@ impl AcpTransportFixture {
         })
         .await?;
         let workspace = runtime.open_project(&workspace).await?;
-        runtime.save_acp_account(UpdateAcpAccountRequest {
+        runtime.accounts().save_acp(UpdateAcpAccountRequest {
             operation_id: "save-business-peer".into(),
             expected_document_revision: None,
             account: AcpAccountUpdate {
@@ -107,7 +107,8 @@ impl AcpTransportFixture {
             },
         })?;
         let revision = runtime
-            .read_settings()?
+            .settings()
+            .read()?
             .config
             .settings
             .acp_accounts
@@ -129,7 +130,8 @@ impl AcpTransportFixture {
 
     pub async fn open_intent(&self, intent: AcpOpenIntent) -> Result<AcpSessionOpen> {
         self.runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: "business-peer".into(),
                 expected_connection_revision: self.revision,
                 workspace_id: self.workspace.id.clone(),

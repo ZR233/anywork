@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{OnceCell, SetError};
 use tokio_util::sync::CancellationToken;
 
-use super::subscription::factory::BridgeObservationFactory;
+use super::observation::factory::BridgeObservationFactory;
 use super::types::{BridgeError, BridgeExitIntent};
 
 static BRIDGE: OnceCell<BridgeRuntime> = OnceCell::const_new();
@@ -151,10 +151,8 @@ impl BridgeRuntime {
         match pl_studio_update::linux::take_installation_failure() {
             Ok(Some((update, error))) => {
                 if let Err(error) = studio
-                    .record_studio_update_installation_failure(format!(
-                        "Update {}: {error}",
-                        update.version
-                    ))
+                    .updater()
+                    .record_installation_failure(format!("Update {}: {error}", update.version))
                     .await
                 {
                     tracing::error!(%error, "failed to project installation outcome");

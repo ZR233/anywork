@@ -4,6 +4,7 @@ mod api;
 mod state;
 mod watcher;
 
+pub use api::StudioLspHandle;
 pub(super) use state::LspStateRuntime;
 
 #[cfg(test)]

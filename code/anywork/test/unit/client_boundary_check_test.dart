@@ -707,11 +707,10 @@ void ignore() {
   test('UI import closure allows a Dart Demo transport', () {
     const entry = 'code/anywork/test/ui/page_test.dart';
     const support = 'code/anywork/test/support/recording_demo_transport.dart';
-    const demo =
-        'code/anywork/lib/src/infrastructure/demo/studio_demo_api.dart';
+    const demo = 'code/anywork/test/support/fake_studio/studio_demo_api.dart';
     final sources = <String, String>{
       entry: "import '../support/recording_demo_transport.dart';",
-      support: "import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart';",
+      support: "import 'fake_studio/studio_demo_api.dart';",
       demo: "import 'package:anywork_client/studio_ports.dart';",
     };
     expect(

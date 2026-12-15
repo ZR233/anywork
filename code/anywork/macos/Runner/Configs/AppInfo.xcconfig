@@ -17,4 +17,3 @@ PRODUCT_COPYRIGHT = Copyright © 2026 anywork contributors. All rights reserved.
 ENABLE_APP_SANDBOX = NO
 SWIFT_OBJC_BRIDGING_HEADER = Runner/Runner-Bridging-Header.h
 CLANG_CXX_LANGUAGE_STANDARD = c++17
-OTHER_CPLUSPLUSFLAGS = $(inherited) -DANYWORK_DEMO_$(ANYWORK_DEMO)=1

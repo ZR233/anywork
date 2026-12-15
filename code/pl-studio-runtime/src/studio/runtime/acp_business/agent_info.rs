@@ -6,22 +6,19 @@ use pl_studio_statistics::{AgentId, AgentKey};
 use sdk::schema::SessionConfigOptionCategory;
 
 use super::{AcpWorkflowPlanOwner, projection, resources::AcpAccountSummary};
-use crate::studio::runtime::StudioRuntime;
 use crate::{
     AcpAgentInfoSnapshot, AcpCapabilitiesSummary, AcpHostInstructionsDelivery,
     AcpHostInstructionsInfo, AcpHostInstructionsState, AcpReportedConfigValue, AcpSessionTarget,
     AcpWorkspaceBindingSummary, AgentBackend, AgentModeSummary, SessionId, StudioError,
 };
 
-impl StudioRuntime {
+impl super::StudioAcpHandle<'_> {
     /// Reads a known ACP member or a matching live draft, without opening a connection.
-    pub async fn read_acp_agent_info(
-        &self,
-        target: AcpSessionTarget,
-    ) -> Result<AcpAgentInfoSnapshot> {
-        self.session_commands
+    pub async fn read_agent_info(self, target: AcpSessionTarget) -> Result<AcpAgentInfoSnapshot> {
+        self.runtime
+            .session_commands
             .reads
-            .read_acp_agent_info(target, &self.session_commands.thread_factory)
+            .read_acp_agent_info(target, &self.runtime.session_commands.thread_factory)
             .await
     }
 }

@@ -98,7 +98,7 @@ pub(in crate::studio::session) async fn read_native_report(
             && event.kind == HistoryEventKind::ParentReportRecorded
             && event.message_id.as_deref() == Some(report_ref)
             && event.source
-                == Some(crate::studio::history_delivery::source(
+                == Some(pl_studio_storage::thread_writer::delivery::source(
                     thread_id,
                     "parent_report"
                 )),
@@ -110,10 +110,13 @@ pub(in crate::studio::session) async fn read_native_report(
         "invalid frozen report envelope"
     );
     let resources = store.product().session_resources(thread_id)?;
-    let bytes =
-        crate::studio::history_resources::read_material(&resources, &payload["deliveryRef"], None)
-            .await?
-            .context("frozen report payload is missing")?;
+    let bytes = pl_studio_storage::thread_writer::resources::read_material(
+        &resources,
+        &payload["deliveryRef"],
+        None,
+    )
+    .await?
+    .context("frozen report payload is missing")?;
     let opaque: any_agent::context::OpaquePayload = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(
         opaque.format() == "pl.studio.parent-report" && opaque.version() == 1,

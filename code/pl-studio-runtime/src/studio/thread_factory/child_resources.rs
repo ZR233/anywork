@@ -366,14 +366,16 @@ impl StudioThreadFactory {
         }
         self.services
             .directory_state
-            .register_child_agent(crate::studio::store::directory::RegisteredChildAgent {
-                agent_id: child_identity.agent_id.to_string(),
-                parent_agent_id: caller_identity.agent_id.to_string(),
-                session_id: child_identity.session_id.to_string(),
-                role: profile.profile.profile_id.clone(),
-                title: request.task_summary.as_str().to_owned(),
-                frozen_model: Some(crate::studio::delegation::profile_model(&profile.profile)),
-            })
+            .register_child_agent(
+                pl_studio_storage::studio_store::directory::RegisteredChildAgent {
+                    agent_id: child_identity.agent_id.to_string(),
+                    parent_agent_id: caller_identity.agent_id.to_string(),
+                    session_id: child_identity.session_id.to_string(),
+                    role: profile.profile.profile_id.clone(),
+                    title: request.task_summary.as_str().to_owned(),
+                    frozen_model: Some(crate::studio::delegation::profile_model(&profile.profile)),
+                },
+            )
             .await
             .map_err(|error| resource_error("register child product association", error))?;
         let persisted_thread = self

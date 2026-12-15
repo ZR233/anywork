@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 
 use crate::studio::records::ThreadRecord;
-use crate::studio::store::directory::DirectoryDelta;
+use pl_studio_storage::studio_store::directory::DirectoryDelta;
 
 use super::super::session_draft::local_thread_workspace;
 use super::super::thread_title::{ThreadTitleCancellationCause, manual_title};
@@ -127,7 +127,7 @@ impl super::super::SessionCommandOwner {
             .await?;
         let workspace_path = local_thread_workspace(&project, &thread_id, None, None).await?;
         let (mut delta, session, agent) = DirectoryDelta::register_session(
-            crate::studio::store::directory::SessionDirectoryUpsert {
+            pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
                 session_id: thread_id,
                 workspace_id,
                 title,

@@ -105,7 +105,7 @@ pub(super) fn gap(gap: sdk::Gap) -> AcpObservationGap {
     }
 }
 pub(super) fn methods(methods: Vec<pl_acp::auth::AuthMethod>) -> Vec<AcpAuthMethod> {
-    super::super::acp_ops::map_auth_methods(methods)
+    pl_acp_install::acp_ops::map_auth_methods(methods)
 }
 
 pub(super) fn server_info(info: sdk::schema::Implementation) -> AcpServerInfoSnapshot {

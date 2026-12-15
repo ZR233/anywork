@@ -1,4 +1,5 @@
 //! Canonical login owner; unsuccessful or discarded attempts never become saved accounts.
+#[cfg(test)]
 use super::StudioRuntime;
 use crate::protocol::*;
 use crate::{AccountAuthenticationMethod, ChatGptAccountInfo};
@@ -284,19 +285,19 @@ fn failure(error: ChatGptAuthError) -> ChatGptLoginFailureCode {
     }
 }
 
-impl StudioRuntime {
+impl super::StudioAccountsHandle<'_> {
     pub async fn start_chatgpt_login(
-        &self,
+        self,
         input: StartChatGptLoginRequest,
     ) -> Result<ChatGptLoginCommandReply> {
-        self.accounts.start_chatgpt_login(input).await
+        self.runtime.accounts.start_chatgpt_login(input).await
     }
 
     pub async fn cancel_chatgpt_login(
-        &self,
+        self,
         input: CancelChatGptLoginRequest,
     ) -> Result<ChatGptLoginCommandReply> {
-        self.accounts.cancel_chatgpt_login(input).await
+        self.runtime.accounts.cancel_chatgpt_login(input).await
     }
 }
 
@@ -705,12 +706,18 @@ mod tests {
             editor_id: "cancel-editor".into(),
             account_id: "cancel-account".into(),
         };
-        let started = runtime.start_chatgpt_login(request.clone()).await?;
+        let started = runtime
+            .accounts()
+            .start_chatgpt_login(request.clone())
+            .await?;
         let observation =
-            runtime.open_account_observation(AccountObservationTarget::ChatGptLogin {
-                login_id: request.login_id.clone(),
-            })?;
+            runtime
+                .accounts()
+                .open_observation(AccountObservationTarget::ChatGptLogin {
+                    login_id: request.login_id.clone(),
+                })?;
         let cancelled = runtime
+            .accounts()
             .cancel_chatgpt_login(CancelChatGptLoginRequest {
                 login_id: request.login_id.clone(),
                 editor_id: request.editor_id.clone(),
@@ -729,12 +736,15 @@ mod tests {
                 snapshot: cancelled.snapshot.clone()
             }
         );
-        assert_eq!(runtime.start_chatgpt_login(request).await?, cancelled);
+        assert_eq!(
+            runtime.accounts().start_chatgpt_login(request).await?,
+            cancelled
+        );
         observation.close().await?;
 
         let account_id = "chatgpt-fixture-account";
         completed(&runtime, "save-login", account_id);
-        let revision = runtime.read_settings()?.config.revision;
+        let revision = runtime.settings().read()?.config.revision;
         let mut input = AccountSettingsUpdate {
             account_id: account_id.into(),
             authentication: AccountAuthenticationIntent::ChatGpt {
@@ -754,7 +764,8 @@ mod tests {
         };
         assert!(
             runtime
-                .create_account(CreateAccountRequest {
+                .accounts()
+                .create(CreateAccountRequest {
                     operation_id: "wrong-save".into(),
                     expected_revision: revision,
                     account: input.clone()
@@ -816,7 +827,8 @@ mod tests {
                 .is_some()
         );
         runtime
-            .create_account(CreateAccountRequest {
+            .accounts()
+            .create(CreateAccountRequest {
                 operation_id: "correct-save".into(),
                 expected_revision: revision,
                 account: input,
@@ -829,11 +841,12 @@ mod tests {
         assert!(account.bearer_token.is_none());
         let session = account.chatgpt_session.clone().unwrap();
         assert_eq!(session.access_token().await?, "fixture-private-access");
-        let wire = serde_json::to_string(&runtime.read_settings()?)?;
+        let wire = serde_json::to_string(&runtime.settings().read()?)?;
         assert!(!wire.contains("fixture-private"));
         assert!(
             runtime
-                .patch_account(patch(
+                .accounts()
+                .patch(patch(
                     account_id,
                     snapshot.revision - 1,
                     AccountAuthenticationIntent::ApiKey
@@ -843,7 +856,8 @@ mod tests {
         );
         assert_eq!(session.access_token().await?, "fixture-private-access");
         runtime
-            .patch_account(patch(
+            .accounts()
+            .patch(patch(
                 account_id,
                 snapshot.revision,
                 AccountAuthenticationIntent::ApiKey,
@@ -857,7 +871,8 @@ mod tests {
         assert_eq!(session.access_token().await, Err(ChatGptAuthError::Revoked));
         assert!(
             runtime
-                .patch_account(patch(
+                .accounts()
+                .patch(patch(
                     account_id,
                     api.revision,
                     AccountAuthenticationIntent::ChatGpt {
@@ -870,7 +885,8 @@ mod tests {
         );
         completed(&runtime, "second-login", account_id);
         runtime
-            .patch_account(patch(
+            .accounts()
+            .patch(patch(
                 account_id,
                 api.revision,
                 AccountAuthenticationIntent::ChatGpt {
@@ -889,11 +905,16 @@ mod tests {
             editor_id: "reauth-editor".into(),
             account_id: account_id.into(),
         };
-        runtime.start_chatgpt_login(reauth.clone()).await?;
+        runtime
+            .accounts()
+            .start_chatgpt_login(reauth.clone())
+            .await?;
         let observation =
-            runtime.open_account_observation(AccountObservationTarget::ChatGptLogin {
-                login_id: reauth.login_id.clone(),
-            })?;
+            runtime
+                .accounts()
+                .open_observation(AccountObservationTarget::ChatGptLogin {
+                    login_id: reauth.login_id.clone(),
+                })?;
         let authorization_url = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 if let Some(AccountDomainFrame::ChatGptLogin { snapshot, .. }) =
@@ -914,6 +935,7 @@ mod tests {
         assert!(!params.contains_key("agent_name_hint"));
         assert!(!params.contains_key("id_token_hint"));
         runtime
+            .accounts()
             .cancel_chatgpt_login(CancelChatGptLoginRequest {
                 login_id: reauth.login_id,
                 editor_id: reauth.editor_id,

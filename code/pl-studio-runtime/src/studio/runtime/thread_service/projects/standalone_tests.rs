@@ -37,7 +37,8 @@ async fn standalone_prepare_is_concurrent_idempotent_and_rejects_project_operati
     assert!(runtime.archive_project(&project.id).await.is_err());
     assert!(
         runtime
-            .apply_settings_field(crate::UpdateSettingsFieldRequest {
+            .settings()
+            .apply_field(crate::UpdateSettingsFieldRequest {
                 operation_id: "pin-standalone".into(),
                 update: crate::SettingsFieldUpdate::ProjectPinned {
                     id: project.id.clone(),
@@ -109,7 +110,7 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
     let root = temp.path().join("documents/anywork");
     tokio::fs::create_dir_all(&root).await?;
     let path = dunce::canonicalize(&root)?.to_string_lossy().into_owned();
-    let owner = crate::studio::store::directory::ProjectDirectoryRecord {
+    let owner = pl_studio_storage::studio_store::directory::ProjectDirectoryRecord {
         id: "project-canonical-standalone".into(),
         kind: WorkspaceKind::Standalone,
         name: "preserved owner".into(),

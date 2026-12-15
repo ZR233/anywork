@@ -8,8 +8,9 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_acti
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_members_view.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_presentation.dart';
-import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart'
-    show demoWorkMemberHead;
+
+import '../support/fake_studio/studio_demo_api.dart' show demoWorkMemberHead;
+
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter_test/flutter_test.dart';

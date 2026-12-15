@@ -556,7 +556,7 @@ async fn cold_checkpoint_workspace_check_keeps_data_errors_and_existing_diagnost
     let corrupt_snapshot = saved.current.state.to_paused_snapshot();
     let db = runtime.store.database();
     let id = saved.thread_id.as_str();
-    let recorded_identity = crate::studio::store::object::studio_object::Entity::find_by_id((
+    let recorded_identity = pl_studio_storage::studio_objects::studio_object::Entity::find_by_id((
         "thread".to_owned(),
         id.to_owned(),
         "workspaceIdentity".to_owned(),
@@ -751,7 +751,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
 
     let saved = ColdConversation::new(ThreadWorkspaceMode::Worktree).await?;
     let runtime = StudioRuntime::initialize(options(&saved.home)).await?;
-    runtime.save_user_agent_profile(
+    runtime.settings().save_user_agent_profile(
         "save-recovery-fixture".into(),
         None,
         "recovery-fixture",

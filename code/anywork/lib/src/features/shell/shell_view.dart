@@ -20,7 +20,7 @@ import '../conversation/interactions/state/interaction_payload.dart';
 
 part 'shell_view.g.dart';
 
-/// 视图层空 runtime。领域里的空值是 [StudioState] 私有常量，这里保持同形。
+/// 视图层空 runtime 占位常量。
 const shellEmptyRuntime = ThreadRuntimeView(
   modelId: '',
   contextTokens: 0,

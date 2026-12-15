@@ -94,135 +94,119 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}/lib")
 # Stage the prebuilt Rust bridge shared library (built by xtask via cargo).
 # The runner sets rpath to $ORIGIN/lib, and the Dart side loads the library
 # by its stem next to the executable, mirroring the Windows DLL contract.
-# The staging reads the environment at install time (escaped \$ENV) so a
-# cached CMake configure from a demo build cannot shadow a native build.
-if("$ENV{ANYWORK_DEMO}" STREQUAL "true")
-  message(STATUS "ANYWORK_DEMO=true; skipping Rust bridge library staging.")
-else()
-  set(ANYWORK_BRIDGE_LIBRARY "$ENV{ANYWORK_BRIDGE_LIBRARY}")
-  if(ANYWORK_BRIDGE_LIBRARY STREQUAL "")
-    message(FATAL_ERROR
-      "ANYWORK_BRIDGE_LIBRARY is required. Build or run the Linux GUI "
-      "through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
-  endif()
-  if(NOT IS_ABSOLUTE "${ANYWORK_BRIDGE_LIBRARY}")
-    message(FATAL_ERROR
-      "ANYWORK_BRIDGE_LIBRARY must be an absolute path: "
-      "${ANYWORK_BRIDGE_LIBRARY}")
-  endif()
-  if(NOT EXISTS "${ANYWORK_BRIDGE_LIBRARY}"
-      OR IS_DIRECTORY "${ANYWORK_BRIDGE_LIBRARY}")
-    message(FATAL_ERROR
-      "ANYWORK_BRIDGE_LIBRARY is not a file: "
-      "${ANYWORK_BRIDGE_LIBRARY}")
-  endif()
+set(ANYWORK_BRIDGE_LIBRARY "$ENV{ANYWORK_BRIDGE_LIBRARY}")
+if(ANYWORK_BRIDGE_LIBRARY STREQUAL "")
+  message(FATAL_ERROR
+    "ANYWORK_BRIDGE_LIBRARY is required. Build or run the Linux GUI "
+    "through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
+endif()
+if(NOT IS_ABSOLUTE "${ANYWORK_BRIDGE_LIBRARY}")
+  message(FATAL_ERROR
+    "ANYWORK_BRIDGE_LIBRARY must be an absolute path: "
+    "${ANYWORK_BRIDGE_LIBRARY}")
+endif()
+if(NOT EXISTS "${ANYWORK_BRIDGE_LIBRARY}"
+    OR IS_DIRECTORY "${ANYWORK_BRIDGE_LIBRARY}")
+  message(FATAL_ERROR
+    "ANYWORK_BRIDGE_LIBRARY is not a file: "
+    "${ANYWORK_BRIDGE_LIBRARY}")
 endif()
 
 install(CODE "
-    if(NOT \"\$ENV{ANYWORK_DEMO}\" STREQUAL \"true\")
-      set(_anywork_bridge \"\$ENV{ANYWORK_BRIDGE_LIBRARY}\")
-      if(_anywork_bridge STREQUAL \"\" OR NOT EXISTS \"\${_anywork_bridge}\")
-        message(FATAL_ERROR
-          \"ANYWORK_BRIDGE_LIBRARY is missing at install time: \
-           build through 'cargo xtask build-gui' or 'cargo xtask run-gui'.\")
-      endif()
-      file(COPY \"\${_anywork_bridge}\" DESTINATION \"${INSTALL_BUNDLE_LIB_DIR}\")
+    set(_anywork_bridge \"\$ENV{ANYWORK_BRIDGE_LIBRARY}\")
+    if(_anywork_bridge STREQUAL \"\" OR NOT EXISTS \"\${_anywork_bridge}\")
+      message(FATAL_ERROR
+        \"ANYWORK_BRIDGE_LIBRARY is missing at install time: \
+         build through 'cargo xtask build-gui' or 'cargo xtask run-gui'.\")
     endif()
+    file(COPY \"\${_anywork_bridge}\" DESTINATION \"${INSTALL_BUNDLE_LIB_DIR}\")
   " COMPONENT Runtime)
 
 # Stage the prebuilt remote helper bundle resources (prepared by xtask).
 # The runtime resolves them next to the executable through
 # data/remote-helper/<target>/; no build environment is needed at run time.
-if("$ENV{ANYWORK_DEMO}" STREQUAL "true")
-  message(STATUS "ANYWORK_DEMO=true; skipping remote helper resource staging.")
-else()
-  set(ANYWORK_REMOTE_HELPER_DIR "$ENV{ANYWORK_REMOTE_HELPER_DIR}")
-  if(ANYWORK_REMOTE_HELPER_DIR STREQUAL "")
-    message(FATAL_ERROR
-      "ANYWORK_REMOTE_HELPER_DIR is required. Build or run the Linux GUI "
-      "through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
-  endif()
-  if(NOT IS_ABSOLUTE "${ANYWORK_REMOTE_HELPER_DIR}")
-    message(FATAL_ERROR
-      "ANYWORK_REMOTE_HELPER_DIR must be an absolute path: "
-      "${ANYWORK_REMOTE_HELPER_DIR}")
-  endif()
-  if(NOT EXISTS "${ANYWORK_REMOTE_HELPER_DIR}"
-      OR NOT IS_DIRECTORY "${ANYWORK_REMOTE_HELPER_DIR}")
-    message(FATAL_ERROR
-      "ANYWORK_REMOTE_HELPER_DIR is not a directory: "
-      "${ANYWORK_REMOTE_HELPER_DIR}")
-  endif()
-  foreach(_anywork_helper_target aarch64-unknown-linux-musl x86_64-unknown-linux-musl)
-    if(NOT EXISTS
-        "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.zst"
-        OR NOT EXISTS
-        "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.metadata.json")
-      message(FATAL_ERROR
-        "Remote helper resources for ${_anywork_helper_target} are missing under "
-        "${ANYWORK_REMOTE_HELPER_DIR}; rebuild with "
-        "'cargo xtask build-remote-helper --all-targets'.")
-    endif()
-  endforeach()
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-    set(_anywork_host_mcp_target x86_64-unknown-linux-gnu)
-  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
-    set(_anywork_host_mcp_target aarch64-unknown-linux-gnu)
-  else()
-    message(FATAL_ERROR "Unsupported Host MCP architecture: ${CMAKE_SYSTEM_PROCESSOR}")
-  endif()
-  set(ANYWORK_HOST_MCP_DIR "$ENV{ANYWORK_HOST_MCP_DIR}")
-  if(NOT IS_ABSOLUTE "${ANYWORK_HOST_MCP_DIR}" OR
-      NOT IS_DIRECTORY "${ANYWORK_HOST_MCP_DIR}")
-    message(FATAL_ERROR
-      "ANYWORK_HOST_MCP_DIR must name an absolute resource directory; "
-      "build through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
-  endif()
-  foreach(_anywork_mcp_file pl-studio-mcp.zst pl-studio-mcp.metadata.json)
-    if(NOT EXISTS "${ANYWORK_HOST_MCP_DIR}/${_anywork_host_mcp_target}/${_anywork_mcp_file}")
-      message(FATAL_ERROR "Missing Host MCP resource: ${_anywork_mcp_file}; rebuild through xtask.")
-    endif()
-  endforeach()
+set(ANYWORK_REMOTE_HELPER_DIR "$ENV{ANYWORK_REMOTE_HELPER_DIR}")
+if(ANYWORK_REMOTE_HELPER_DIR STREQUAL "")
+  message(FATAL_ERROR
+    "ANYWORK_REMOTE_HELPER_DIR is required. Build or run the Linux GUI "
+    "through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
 endif()
+if(NOT IS_ABSOLUTE "${ANYWORK_REMOTE_HELPER_DIR}")
+  message(FATAL_ERROR
+    "ANYWORK_REMOTE_HELPER_DIR must be an absolute path: "
+    "${ANYWORK_REMOTE_HELPER_DIR}")
+endif()
+if(NOT EXISTS "${ANYWORK_REMOTE_HELPER_DIR}"
+    OR NOT IS_DIRECTORY "${ANYWORK_REMOTE_HELPER_DIR}")
+  message(FATAL_ERROR
+    "ANYWORK_REMOTE_HELPER_DIR is not a directory: "
+    "${ANYWORK_REMOTE_HELPER_DIR}")
+endif()
+foreach(_anywork_helper_target aarch64-unknown-linux-musl x86_64-unknown-linux-musl)
+  if(NOT EXISTS
+      "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.zst"
+      OR NOT EXISTS
+      "${ANYWORK_REMOTE_HELPER_DIR}/${_anywork_helper_target}/pl-remote-helper.metadata.json")
+    message(FATAL_ERROR
+      "Remote helper resources for ${_anywork_helper_target} are missing under "
+      "${ANYWORK_REMOTE_HELPER_DIR}; rebuild with "
+      "'cargo xtask build-remote-helper --all-targets'.")
+  endif()
+endforeach()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  set(_anywork_host_mcp_target x86_64-unknown-linux-gnu)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  set(_anywork_host_mcp_target aarch64-unknown-linux-gnu)
+else()
+  message(FATAL_ERROR "Unsupported Host MCP architecture: ${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+set(ANYWORK_HOST_MCP_DIR "$ENV{ANYWORK_HOST_MCP_DIR}")
+if(NOT IS_ABSOLUTE "${ANYWORK_HOST_MCP_DIR}" OR
+    NOT IS_DIRECTORY "${ANYWORK_HOST_MCP_DIR}")
+  message(FATAL_ERROR
+    "ANYWORK_HOST_MCP_DIR must name an absolute resource directory; "
+    "build through 'cargo xtask build-gui' or 'cargo xtask run-gui'.")
+endif()
+foreach(_anywork_mcp_file pl-studio-mcp.zst pl-studio-mcp.metadata.json)
+  if(NOT EXISTS "${ANYWORK_HOST_MCP_DIR}/${_anywork_host_mcp_target}/${_anywork_mcp_file}")
+    message(FATAL_ERROR "Missing Host MCP resource: ${_anywork_mcp_file}; rebuild through xtask.")
+  endif()
+endforeach()
 
 install(CODE "
-    if(NOT \"\$ENV{ANYWORK_DEMO}\" STREQUAL \"true\")
-      set(_anywork_helpers \"\$ENV{ANYWORK_REMOTE_HELPER_DIR}\")
-      if(_anywork_helpers STREQUAL \"\" OR NOT EXISTS \"\${_anywork_helpers}\")
-        message(FATAL_ERROR
-          \"ANYWORK_REMOTE_HELPER_DIR is missing at install time: \
-           build through 'cargo xtask build-gui' or 'cargo xtask run-gui'.\")
-      endif()
-      file(MAKE_DIRECTORY \"${INSTALL_BUNDLE_DATA_DIR}/remote-helper\")
-      foreach(_anywork_helper_target aarch64-unknown-linux-musl x86_64-unknown-linux-musl)
-        file(MAKE_DIRECTORY
-          \"${INSTALL_BUNDLE_DATA_DIR}/remote-helper/\${_anywork_helper_target}\")
-        foreach(_anywork_helper_file pl-remote-helper.zst pl-remote-helper.metadata.json)
-          execute_process(COMMAND \"${CMAKE_COMMAND}\" -E copy_if_different
-            \"\${_anywork_helpers}/\${_anywork_helper_target}/\${_anywork_helper_file}\"
-            \"${INSTALL_BUNDLE_DATA_DIR}/remote-helper/\${_anywork_helper_target}/\${_anywork_helper_file}\")
-        endforeach()
-      endforeach()
+    set(_anywork_helpers \"\$ENV{ANYWORK_REMOTE_HELPER_DIR}\")
+    if(_anywork_helpers STREQUAL \"\" OR NOT EXISTS \"\${_anywork_helpers}\")
+      message(FATAL_ERROR
+        \"ANYWORK_REMOTE_HELPER_DIR is missing at install time: \
+         build through 'cargo xtask build-gui' or 'cargo xtask run-gui'.\")
     endif()
+    file(MAKE_DIRECTORY \"${INSTALL_BUNDLE_DATA_DIR}/remote-helper\")
+    foreach(_anywork_helper_target aarch64-unknown-linux-musl x86_64-unknown-linux-musl)
+      file(MAKE_DIRECTORY
+        \"${INSTALL_BUNDLE_DATA_DIR}/remote-helper/\${_anywork_helper_target}\")
+      foreach(_anywork_helper_file pl-remote-helper.zst pl-remote-helper.metadata.json)
+        execute_process(COMMAND \"${CMAKE_COMMAND}\" -E copy_if_different
+          \"\${_anywork_helpers}/\${_anywork_helper_target}/\${_anywork_helper_file}\"
+          \"${INSTALL_BUNDLE_DATA_DIR}/remote-helper/\${_anywork_helper_target}/\${_anywork_helper_file}\")
+      endforeach()
+    endforeach()
   " COMPONENT Runtime)
 
 install(CODE "
-    if(NOT \"\$ENV{ANYWORK_DEMO}\" STREQUAL \"true\")
-      set(_anywork_mcp \"\$ENV{ANYWORK_HOST_MCP_DIR}\")
-      if(NOT IS_ABSOLUTE \"\${_anywork_mcp}\" OR NOT IS_DIRECTORY \"\${_anywork_mcp}\")
-        message(FATAL_ERROR \"ANYWORK_HOST_MCP_DIR is missing at install time; rebuild through xtask.\")
-      endif()
-      file(MAKE_DIRECTORY \"${INSTALL_BUNDLE_DATA_DIR}/host-mcp/${_anywork_host_mcp_target}\")
-      foreach(_anywork_mcp_file pl-studio-mcp.zst pl-studio-mcp.metadata.json)
-        execute_process(COMMAND \"${CMAKE_COMMAND}\" -E copy_if_different
-          \"\${_anywork_mcp}/${_anywork_host_mcp_target}/\${_anywork_mcp_file}\"
-          \"${INSTALL_BUNDLE_DATA_DIR}/host-mcp/${_anywork_host_mcp_target}/\${_anywork_mcp_file}\"
-          RESULT_VARIABLE _anywork_mcp_copy)
-        if(NOT _anywork_mcp_copy EQUAL 0)
-          message(FATAL_ERROR \"Failed to install Host MCP resource: \${_anywork_mcp_file}\")
-        endif()
-      endforeach()
+    set(_anywork_mcp \"\$ENV{ANYWORK_HOST_MCP_DIR}\")
+    if(NOT IS_ABSOLUTE \"\${_anywork_mcp}\" OR NOT IS_DIRECTORY \"\${_anywork_mcp}\")
+      message(FATAL_ERROR \"ANYWORK_HOST_MCP_DIR is missing at install time; rebuild through xtask.\")
     endif()
+    file(MAKE_DIRECTORY \"${INSTALL_BUNDLE_DATA_DIR}/host-mcp/${_anywork_host_mcp_target}\")
+    foreach(_anywork_mcp_file pl-studio-mcp.zst pl-studio-mcp.metadata.json)
+      execute_process(COMMAND \"${CMAKE_COMMAND}\" -E copy_if_different
+        \"\${_anywork_mcp}/${_anywork_host_mcp_target}/\${_anywork_mcp_file}\"
+        \"${INSTALL_BUNDLE_DATA_DIR}/host-mcp/${_anywork_host_mcp_target}/\${_anywork_mcp_file}\"
+        RESULT_VARIABLE _anywork_mcp_copy)
+      if(NOT _anywork_mcp_copy EQUAL 0)
+        message(FATAL_ERROR \"Failed to install Host MCP resource: \${_anywork_mcp_file}\")
+      endif()
+    endforeach()
   " COMPONENT Runtime)
 
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"

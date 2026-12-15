@@ -14,7 +14,6 @@ use crate::{
 };
 use anyhow::Result;
 
-use super::super::acp_ops::{AcpTaskSlot, LedgerCheck};
 use super::super::acp_worker::PROCESS_CLEANUP_LIMIT;
 use super::mapping::{acp_error, ensure_operation_id, ledger_rejection};
 use super::operation::{self, OperationPlan};
@@ -23,6 +22,7 @@ use super::registry::{
 };
 use crate::config::{AcpDefinitionsSnapshot, ConfigRuntime, SettingsCommitObserver};
 use crate::studio::paths::StudioPaths;
+use pl_acp_install::acp_ops::{AcpTaskSlot, LedgerCheck};
 use pl_remote_helper::Executor;
 
 /// 认证 owner 本体；`Clone` 只克隆共享句柄，不复制事实。
@@ -35,7 +35,7 @@ pub(crate) struct AcpAccountRuntime {
 ///
 /// 回执（receipt）由 runtime 用同一 `resource_stamp`/`command_receipt` 风格组装，owner 不复制
 /// 第二套回执构造。
-pub(crate) type AcpAccountAcceptance = super::super::acp_ops::TopicAcceptance<AcpAuthSnapshot>;
+pub(crate) type AcpAccountAcceptance = pl_acp_install::acp_ops::TopicAcceptance<AcpAuthSnapshot>;
 
 impl AcpAccountRuntime {
     pub(crate) fn observe_acp_auth(

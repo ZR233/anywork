@@ -132,7 +132,7 @@ pub(crate) fn credential_recovery_gate(home: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 启动期配置维护：历史 schema 迁移的实现仍留在 Runtime，由组装层注入配置域。
+/// 启动期配置维护：将 `pl-studio-migration` 拥有的历史 schema 迁移接入配置域端口。
 #[cfg(feature = "config-document-migration")]
 pub(crate) struct ConfigStartupMaintenance {
     agents: Arc<dyn AgentDefinitionCatalog>,
@@ -145,7 +145,11 @@ impl StartupMaintenance for ConfigStartupMaintenance {
         paths: &ConfigPaths,
         credentials: &dyn pl_studio_config::credential::CredentialStore,
     ) -> anyhow::Result<()> {
-        super::schema_migration::resume_for_startup(paths, credentials, self.agents.as_ref())
+        pl_studio_migration::config::schema_migration::resume_for_startup(
+            paths,
+            credentials,
+            self.agents.as_ref(),
+        )
     }
 
     fn prepare(
@@ -155,7 +159,7 @@ impl StartupMaintenance for ConfigStartupMaintenance {
         original: Option<&[u8]>,
         write: &dyn Fn(&Path, &[u8]) -> pl_protocol::Result<()>,
     ) -> anyhow::Result<pl_studio_config::StudioConfig> {
-        super::schema_migration::prepare_for_startup(
+        pl_studio_migration::config::schema_migration::prepare_for_startup(
             paths,
             credentials,
             original,
@@ -260,7 +264,7 @@ pub fn config_environment(agents: Arc<dyn AgentDefinitionCatalog>) -> ConfigEnvi
     let environment = ConfigEnvironment::new(
         agents.clone(),
         credential_recovery_gate,
-        crate::config::document_migration::migrate_cached_model,
+        pl_studio_migration::config::document_migration::migrate_cached_model,
     );
     #[cfg(feature = "config-document-migration")]
     let environment = environment.with_maintenance(Arc::new(ConfigStartupMaintenance { agents }));

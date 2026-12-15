@@ -6,22 +6,82 @@ use pl_tool::command::WorkspaceExecutionBinding;
 use super::super::StudioRuntime;
 use super::state::{LspOperation, health};
 
+#[derive(Clone, Copy)]
+pub struct StudioLspHandle<'a> {
+    runtime: &'a StudioRuntime,
+}
+
 impl StudioRuntime {
-    pub async fn read_lsp_state(&self) -> crate::StudioLspStateSnapshot {
-        self.tools.lsp_state.read().await
+    pub fn lsp(&self) -> StudioLspHandle<'_> {
+        StudioLspHandle { runtime: self }
+    }
+}
+
+impl StudioLspHandle<'_> {
+    pub fn observe(
+        self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> super::super::LatestObservation<crate::StudioLspStateSnapshot> {
+        self.runtime.tools.lsp_state.observe_lsp(
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
+    }
+
+    pub async fn observe_thread(
+        self,
+        thread_id: String,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> crate::StudioResult<super::super::LatestObservation<crate::StudioThreadLspStateSnapshot>>
+    {
+        super::super::validate_scope(&thread_id, "thread_id")?;
+        let observation = self.runtime.tools.lsp_state.observe_thread_lsp(
+            thread_id.clone(),
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        );
+        self.runtime
+            .read_protocol_thread(&thread_id)
+            .await
+            .map_err(crate::studio_error_from_anyhow)?;
+        Ok(observation)
+    }
+
+    pub async fn read_state(self) -> crate::StudioLspStateSnapshot {
+        self.runtime.tools.lsp_state.read().await
     }
 
     /// Reads the already-published LSP association projection for a known Thread.
-    pub async fn read_thread_lsp_state(
-        &self,
+    pub async fn read_thread_state(
+        self,
         thread_id: &str,
     ) -> Result<crate::protocol::StudioThreadLspStateSnapshot> {
-        self.read_protocol_thread(thread_id).await?;
-        Ok(self.tools.lsp_state.read_thread(thread_id))
+        self.runtime.read_protocol_thread(thread_id).await?;
+        Ok(self.runtime.tools.lsp_state.read_thread(thread_id))
     }
 
     /// Resets one server through the current Thread binding and returns its new published cut.
-    pub async fn reset_thread_lsp_server(
+    pub async fn reset_thread_server(
+        self,
+        request: crate::ThreadLspResetRequest,
+    ) -> Result<crate::protocol::StudioThreadLspStateSnapshot> {
+        self.runtime.reset_thread_lsp_server_impl(request).await
+    }
+
+    pub async fn probe_server(self, workspace_id: &str) -> Result<()> {
+        self.runtime.probe_lsp_server_impl(workspace_id).await
+    }
+
+    /// Resolves transport-neutral Project identities into an internal LSP reset scope.
+    pub async fn reset_request(self, request: crate::LspResetRequest) -> Result<()> {
+        self.runtime.reset_lsp_request_impl(request).await
+    }
+}
+
+impl StudioRuntime {
+    async fn reset_thread_lsp_server_impl(
         &self,
         request: crate::ThreadLspResetRequest,
     ) -> Result<crate::protocol::StudioThreadLspStateSnapshot> {
@@ -117,7 +177,7 @@ impl StudioRuntime {
         Ok(state)
     }
 
-    pub async fn probe_lsp_server(&self, workspace_id: &str) -> Result<()> {
+    async fn probe_lsp_server_impl(&self, workspace_id: &str) -> Result<()> {
         let _command = self.tools.lsp_state.command().await;
         let project = self.workspaces.project_record(workspace_id).await?;
         let binding = self
@@ -145,7 +205,7 @@ impl StudioRuntime {
             self.tools.lsp_state.failed(&error).await?;
             return Err(error);
         }
-        let health = health(&self.tools.lsp, self.read_lsp_state().await.state.value()).await;
+        let health = health(&self.tools.lsp, self.lsp().read_state().await.state.value()).await;
         self.tools.lsp_state.ready(health, true).await?;
         Ok(())
     }
@@ -161,7 +221,7 @@ impl StudioRuntime {
         match result {
             Ok(()) => {
                 let health =
-                    health(&self.tools.lsp, self.read_lsp_state().await.state.value()).await;
+                    health(&self.tools.lsp, self.lsp().read_state().await.state.value()).await;
                 self.tools.lsp_state.ready(health, false).await?;
                 Ok(())
             }
@@ -172,8 +232,7 @@ impl StudioRuntime {
         }
     }
 
-    /// Resolves transport-neutral Project identities into an internal LSP reset scope.
-    pub async fn reset_lsp_request(&self, request: crate::LspResetRequest) -> Result<()> {
+    async fn reset_lsp_request_impl(&self, request: crate::LspResetRequest) -> Result<()> {
         use crate::LspResetRequest;
         use pl_lsp::runtime::LspScope;
 

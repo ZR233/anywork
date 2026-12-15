@@ -1,28 +1,33 @@
 use anyhow::Result;
 
-use super::super::StudioRuntime;
+use super::StudioSettingsHandle;
 
-impl StudioRuntime {
+impl StudioSettingsHandle<'_> {
     /// 原子创建或保存一个用户 Agent Profile TOML。
     pub fn save_user_agent_profile(
-        &self,
+        self,
         operation_id: String,
         expected_revision: Option<&str>,
         profile_id: &str,
         profile: &crate::config::UserAgentProfile,
     ) -> Result<crate::SettingsCommandReply> {
-        self.accounts
-            .save_user_agent_profile(operation_id, expected_revision, profile_id, profile)
+        self.runtime.accounts.save_user_agent_profile(
+            operation_id,
+            expected_revision,
+            profile_id,
+            profile,
+        )
     }
 
     /// 启用或禁用不可编辑、不可删除的系统 Agent Profile。
     pub fn set_system_agent_enabled(
-        &self,
+        self,
         operation_id: String,
         profile_id: &str,
         enabled: bool,
     ) -> Result<crate::SettingsCommandReply> {
-        self.accounts
+        self.runtime
+            .accounts
             .set_system_agent_enabled(operation_id, profile_id, enabled)
     }
 }

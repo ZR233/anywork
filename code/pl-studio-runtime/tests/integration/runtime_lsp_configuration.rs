@@ -309,7 +309,7 @@ async fn configuration_journey(shell: bool) -> Result<()> {
              language_ids = ['missing']\nextensions = ['missing']\n",
         )?;
         std::fs::write(env.repo.join("source.fixture"), "line one\nline two\n")?;
-        let mut events = env.runtime.open_lsp_observation(Default::default());
+        let mut events = env.runtime.lsp().observe(Default::default());
         // Do not configure/probe the registry directly: Thread assembly owns discovery.
         let started = env.start(ThreadWorkspaceMode::Local, "plain").await?;
         let thread = &started.thread.id;
@@ -319,11 +319,12 @@ async fn configuration_journey(shell: bool) -> Result<()> {
             wait_lsp(&events, "fixture", false).await?;
         }
         // A fresh subscription includes the latest baseline even if both failures coalesced.
-        events = env.runtime.open_lsp_observation(Default::default());
+        events = env.runtime.lsp().observe(Default::default());
         wait_lsp(&events, "missing", false).await?;
         let thread_lsp = env
             .runtime
-            .open_thread_lsp_observation(thread.clone(), Default::default())
+            .lsp()
+            .observe_thread(thread.clone(), Default::default())
             .await?;
         let failed_ids: &[&str] = if shell {
             &["missing"]
@@ -366,7 +367,7 @@ async fn configuration_journey(shell: bool) -> Result<()> {
 
         // Real file and shell writes must trigger reloading; no test-owned registry refresh,
         // runtime restart, new Thread or explicit GUI reload is allowed here.
-        events = env.runtime.open_lsp_observation(Default::default());
+        events = env.runtime.lsp().observe(Default::default());
         submit(&env, thread, "repair configuration").await?;
         ensure!(std::fs::read_to_string(env.repo.join(REPAIR_PATH))? == configuration);
         wait_lsp(&events, "fixture", true).await?;
@@ -416,11 +417,12 @@ async fn configuration_journey(shell: bool) -> Result<()> {
             .binding_id
             .clone()
             .context("current Thread LSP binding ID")?;
-        let before_reset_revision = env.runtime.read_lsp_state().await.state.revision();
-        let reset_events = env.runtime.open_lsp_observation(Default::default());
+        let before_reset_revision = env.runtime.lsp().read_state().await.state.revision();
+        let reset_events = env.runtime.lsp().observe(Default::default());
         let reset = env
             .runtime
-            .reset_thread_lsp_server(pl_studio_runtime::ThreadLspResetRequest {
+            .lsp()
+            .reset_thread_server(pl_studio_runtime::ThreadLspResetRequest {
                 thread_id: thread.clone(),
                 binding_id: binding.clone(),
                 server_id: "fixture".into(),
@@ -444,7 +446,7 @@ async fn configuration_journey(shell: bool) -> Result<()> {
             "reset of fixture must not reset the neighboring missing server"
         );
         wait_lsp_revision(&reset_events, "fixture", before_reset_revision).await?;
-        let after_reset = env.runtime.read_thread_lsp_state(thread).await?;
+        let after_reset = env.runtime.lsp().read_thread_state(thread).await?;
         ensure!(after_reset.binding_id.as_deref() == Some(binding.as_str()));
         ensure!(
             after_reset

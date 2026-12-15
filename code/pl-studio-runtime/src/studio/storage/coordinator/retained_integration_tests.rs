@@ -224,7 +224,7 @@
         let first = coordinator.queue_state(&calls);
         assert_eq!(first.queue.pending_operations, 1);
 
-        calls.seed_fixture_usage(super::super::calls::SessionUsageProjection {
+        calls.seed_fixture_usage(super::pl_studio_statistics::ledger::calls::SessionUsageProjection {
             root_thread_id: "joint-report".into(),
             thread_id: "joint-report".into(),
             revision: 1,

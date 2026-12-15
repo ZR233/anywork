@@ -245,7 +245,8 @@ mod real_transport {
             ensure!(initialized == 1 && ready == 1 && settled == 1);
             let run = fixture
                 .runtime
-                .prompt_acp_session(
+                .acp()
+                .prompt_session(
                     target.clone(),
                     vec![acp_schema::ContentBlock::Text(
                         acp_schema::TextContent::new("actual FRB run"),
@@ -258,8 +259,13 @@ mod real_transport {
                 }
             })
             .await?;
-            let active =
-                convert::snapshot(fixture.runtime.acp_session_snapshot(target.clone()).await?)?;
+            let active = convert::snapshot(
+                fixture
+                    .runtime
+                    .acp()
+                    .session_snapshot(target.clone())
+                    .await?,
+            )?;
             let bridged_run: BridgeAcpRunId = run.into();
             ensure!(active.active_run == Some(bridged_run));
             ensure!(active.target == bridged);
@@ -313,11 +319,19 @@ mod real_transport {
             ensure!(next?.is_none());
             ensure!(handle.next().await?.is_none());
             ensure!(handle.inner.source.lock().await.is_none());
-            let held = fixture.runtime.acp_session_snapshot(target.clone()).await?;
+            let held = fixture
+                .runtime
+                .acp()
+                .session_snapshot(target.clone())
+                .await?;
             ensure!(held.ready && !held.closing && held.active_run == Some(run));
             std::fs::write(fixture.home.path().join("release"), "")?;
             let completed = loop {
-                let snapshot = fixture.runtime.acp_session_snapshot(target.clone()).await?;
+                let snapshot = fixture
+                    .runtime
+                    .acp()
+                    .session_snapshot(target.clone())
+                    .await?;
                 if let Some(completed) = snapshot.last_completed {
                     break completed;
                 }
@@ -325,7 +339,7 @@ mod real_transport {
             };
             ensure!(completed.run == run && completed.result.is_ok());
             ensure!(completed.summary == "actual answer");
-            let close = convert::close(fixture.runtime.close_acp_session(target.clone()).await?)?;
+            let close = convert::close(fixture.runtime.acp().close_session(target.clone()).await?)?;
             ensure!(
                 close.local_complete && !close.sdk_finished && !close.cleanup_timed_out,
                 "{close:?}"
@@ -347,7 +361,8 @@ mod real_transport {
             ensure!(!methods.lines().any(|method| method == "session/cancel"));
             let stale = fixture
                 .runtime
-                .interrupt_acp_session(target, run)
+                .acp()
+                .interrupt_session(target, run)
                 .await
                 .unwrap_err();
             ensure!(matches!(
@@ -378,7 +393,7 @@ mod real_transport {
             let target = opened.target.clone();
             // Leave the original observation unread until publication finishes.
             loop {
-                match fixture.runtime.acp_session_snapshot(target.clone()).await {
+                match fixture.runtime.acp().session_snapshot(target.clone()).await {
                     Ok(snapshot) if snapshot.ready => break,
                     Ok(_) => {}
                     Err(error) if error.kind == AcpBusinessFailureKind::NotReady => {}
@@ -432,8 +447,13 @@ mod real_transport {
             }
             ensure!(texts == (0..65).map(|i| format!("history {i}")).collect::<Vec<_>>());
             ensure!(settled == 1);
-            let snapshot =
-                convert::snapshot(fixture.runtime.acp_session_snapshot(target.clone()).await?)?;
+            let snapshot = convert::snapshot(
+                fixture
+                    .runtime
+                    .acp()
+                    .session_snapshot(target.clone())
+                    .await?,
+            )?;
             ensure!(
                 snapshot.ready
                     && snapshot.acp_session_id.as_ref().map(|id| id.value.as_str())
@@ -441,7 +461,7 @@ mod real_transport {
             );
             ensure!(snapshot.observation_gap.is_none());
             handle.close().await?;
-            let close = fixture.runtime.close_acp_session(target).await?;
+            let close = fixture.runtime.acp().close_session(target).await?;
             ensure!(
                 close.local_complete && !close.sdk_finished && close.owner_failures.is_empty(),
                 "{close:?}"

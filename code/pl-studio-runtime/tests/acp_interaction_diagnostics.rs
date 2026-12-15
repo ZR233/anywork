@@ -138,7 +138,8 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
                 AcpTransportFixture::ready(&mut open).await?;
                 fixture
                     .runtime
-                    .prompt_acp_session(
+                    .acp()
+                    .prompt_session(
                         open.target.clone(),
                         vec![acp_schema::ContentBlock::Text(
                             acp_schema::TextContent::new("Simulate a tool echo"),
@@ -217,7 +218,8 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
             ensure!(
                 fixture
                     .runtime
-                    .close_acp_session(open.target)
+                    .acp()
+                    .close_session(open.target)
                     .await?
                     .local_complete
             );

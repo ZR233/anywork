@@ -6,13 +6,11 @@ use pl_lifecycle::{Managed, ManagedResource};
 use pl_studio_runtime::{ConversationFeed, StudioError, StudioErrorCode};
 use tokio::sync::{Mutex, RwLock};
 
+use crate::api::studio::observation::factory::BridgeObservationFactory;
 use crate::api::studio::{
     bridge_runtime::active_bridge,
     convert::presentation,
-    subscription::{
-        error::{close_error, open_error},
-        factory::BridgeObservationFactory,
-    },
+    subscription::error::{close_error, open_error},
     types::{
         BridgeConversationEvent, BridgeError, BridgeLiveStatusSnapshot, BridgeResourceWindow,
         BridgeSessionDetailKind, BridgeSessionDetailWindow, BridgeSessionMetaSnapshot,

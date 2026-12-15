@@ -120,34 +120,36 @@ impl PreparedAcpComposer {
     }
 }
 
-impl StudioRuntime {
-    pub fn read_acp_composer_receipt(
-        &self,
+impl super::StudioAcpHandle<'_> {
+    pub fn read_composer_receipt(
+        self,
         target: &AcpSessionTarget,
         operation_id: &str,
     ) -> Result<Option<AcpComposerReceipt>, AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .read_acp_composer_receipt(target, operation_id)
     }
 
-    pub fn prepare_acp_composer(
-        &self,
+    pub fn prepare_composer(
+        self,
         target: AcpSessionTarget,
         operation_id: String,
     ) -> Result<PreparedAcpComposer, AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .prepare_acp_composer(target, operation_id)
     }
 
     /// Reserves the exact ACP session instance, prepares its attachments, then publishes one prompt.
-    pub async fn acp_submit_composer(
-        &self,
+    pub async fn submit_composer(
+        self,
         target: AcpSessionTarget,
         operation_id: String,
         text: String,
         attachments: Vec<ComposerAttachmentSource>,
     ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
-        self.acp_submit_composer_request(AcpSubmitComposerRequest {
+        self.submit_composer_request(AcpSubmitComposerRequest {
             target,
             operation_id,
             text,
@@ -159,11 +161,12 @@ impl StudioRuntime {
 
     /// Product entry for idle submission or replacement of the run observed in the snapshot.
     /// Replays an accepted operation by input identity without reapplying its run precondition.
-    pub async fn acp_submit_composer_request(
-        &self,
+    pub async fn submit_composer_request(
+        self,
         request: AcpSubmitComposerRequest,
     ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .acp_submit_composer_request(request)
             .await
     }

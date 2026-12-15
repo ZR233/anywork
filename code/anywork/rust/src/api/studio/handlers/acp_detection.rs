@@ -14,6 +14,7 @@ pub async fn start_acp_local_detection(
     Ok(bridge_acp_local_detection_reply(
         bridge
             .studio
+            .accounts()
             .start_acp_local_detection(StartAcpLocalDetectionRequest { operation_id })?,
     ))
 }
@@ -27,6 +28,7 @@ pub async fn cancel_acp_local_detection(
     Ok(bridge_acp_local_detection_reply(
         bridge
             .studio
+            .accounts()
             .cancel_acp_local_detection(CancelAcpLocalDetectionRequest {
                 operation_id,
                 target_operation_id,

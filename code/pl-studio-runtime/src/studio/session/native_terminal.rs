@@ -97,7 +97,9 @@ pub(crate) async fn obligation_event(
     );
     event.run_id = Some(run_id.to_string());
     event.message_id = Some(original.id.clone());
-    event.source = Some(crate::studio::history_delivery::source(child_id, KIND));
+    event.source = Some(pl_studio_storage::thread_writer::delivery::source(
+        child_id, KIND,
+    ));
     event.payload_schema = "pl.studio.native-terminal-obligation/1".into();
     event.payload_json = serde_json::to_string(&serde_json::json!({
         "messageDigest": frozen.digest,
@@ -118,7 +120,7 @@ async fn read_frozen(
         "invalid Native terminal obligation envelope"
     );
     let payload: serde_json::Value = serde_json::from_str(&event.payload_json)?;
-    let bytes = crate::studio::history_resources::read_material(
+    let bytes = pl_studio_storage::thread_writer::resources::read_material(
         resources,
         &payload["content"]["obligation"],
         None,
@@ -140,14 +142,14 @@ async fn read_frozen(
         original_event.kind == HistoryEventKind::ParentReportRecorded
             && original_event.message_id.as_deref() == Some(frozen.message_id.as_str())
             && original_event.source
-                == Some(crate::studio::history_delivery::source(
+                == Some(pl_studio_storage::thread_writer::delivery::source(
                     child,
                     "parent_report"
                 )),
         "Native terminal original event identity conflict"
     );
     let original_payload: serde_json::Value = serde_json::from_str(&original_event.payload_json)?;
-    let original_bytes = crate::studio::history_resources::read_material(
+    let original_bytes = pl_studio_storage::thread_writer::resources::read_material(
         resources,
         &original_payload["deliveryRef"],
         None,
@@ -168,7 +170,10 @@ async fn read_frozen(
             && message.digest() == frozen.digest
             && event.event_id == obligation_id(&frozen.message_id)
             && event.message_id.as_deref() == Some(frozen.message_id.as_str())
-            && event.source == Some(crate::studio::history_delivery::source(child, KIND))
+            && event.source
+                == Some(pl_studio_storage::thread_writer::delivery::source(
+                    child, KIND
+                ))
             && crate::studio::agent_close::terminal_report_run_id(&message).is_none_or(|run_id| {
                 original_event.run_id.as_deref() == Some(run_id.as_str())
                     && event.run_id.as_deref() == Some(run_id.as_str())
@@ -214,7 +219,7 @@ pub(crate) async fn saved_obligations(
     };
     let events = reader
         .unsettled_source_events(
-            crate::studio::history_delivery::source(&child.id, KIND),
+            pl_studio_storage::thread_writer::delivery::source(&child.id, KIND),
             KIND.into(),
             SETTLED.into(),
         )
@@ -345,7 +350,10 @@ impl SessionRuntime {
                     && saved.kind.as_str() == phase.trim_end_matches(':')
                     && saved.payload_schema == "pl.studio.native-terminal-phase/1"
                     && saved.message_id.as_deref() == Some(original.id.as_str())
-                    && saved.source == Some(crate::studio::history_delivery::source(child, KIND)),
+                    && saved.source
+                        == Some(pl_studio_storage::thread_writer::delivery::source(
+                            child, KIND
+                        )),
                 "Native terminal phase identity conflict"
             );
             return Ok(true);
@@ -361,7 +369,9 @@ impl SessionRuntime {
             0,
         );
         event.message_id = Some(original.id.clone());
-        event.source = Some(crate::studio::history_delivery::source(child, KIND));
+        event.source = Some(pl_studio_storage::thread_writer::delivery::source(
+            child, KIND,
+        ));
         event.payload_schema = "pl.studio.native-terminal-phase/1".into();
         event.payload_json =
             serde_json::to_string(&serde_json::json!({"messageDigest": frozen.digest}))?;

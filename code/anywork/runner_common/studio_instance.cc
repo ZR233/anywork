@@ -19,7 +19,6 @@
 namespace anywork {
 
 DesktopInstanceBootstrap::DesktopInstanceBootstrap() {
-#if !defined(ANYWORK_DEMO)
 #if defined(_WIN32)
   std::vector<wchar_t> executable(32768);
   const DWORD length = GetModuleFileNameW(
@@ -79,13 +78,9 @@ DesktopInstanceBootstrap::DesktopInstanceBootstrap() {
     report_ = nullptr;
     std::fputs("anywork-instance event=claim_failed code=packaged_bridge_unavailable\n", stderr);
   }
-#endif
 }
 
 InstanceClaim DesktopInstanceBootstrap::Claim() {
-#if defined(ANYWORK_DEMO)
-  return InstanceClaim::Primary;
-#else
   if (claim_ == nullptr) return InstanceClaim::Failed;
   const NativeInstanceClaim claim = claim_();
   if (claim.key[64] != '\0' || std::strlen(claim.key) != 64) {
@@ -103,7 +98,6 @@ InstanceClaim DesktopInstanceBootstrap::Claim() {
     case 1: return InstanceClaim::Occupied;
     default: return InstanceClaim::Failed;
   }
-#endif
 }
 
 void DesktopInstanceBootstrap::Report(InstanceEvent event) const {

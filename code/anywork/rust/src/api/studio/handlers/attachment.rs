@@ -53,6 +53,7 @@ pub async fn read_acp_file_display(
     let bridge = active_bridge().await?;
     Ok(bridge
         .studio
-        .read_acp_file_display(thread_id, display_id)
+        .files()
+        .read_acp_display(thread_id, display_id)
         .await?)
 }

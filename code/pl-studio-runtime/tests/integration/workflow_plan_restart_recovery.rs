@@ -350,7 +350,7 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
         .context("restored workflow graph")?;
     assert_eq!(graph.mode_id, ThreadModeId::auto());
     assert_eq!(graph.initial_state_id, "triage");
-    let definition = restarted.read_thread_mode_definition(&ThreadModeId::auto())?;
+    let definition = restarted.modes().read_definition(&ThreadModeId::auto())?;
     let workflow = definition
         .document
         .workflow

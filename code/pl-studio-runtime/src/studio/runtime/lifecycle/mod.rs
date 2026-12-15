@@ -4,6 +4,7 @@ mod builder;
 mod framework;
 mod initialization;
 mod project;
+pub use project::StudioSkillsHandle;
 mod recovery;
 pub(super) use recovery::WorkspaceRecovery;
 mod recovery_task;

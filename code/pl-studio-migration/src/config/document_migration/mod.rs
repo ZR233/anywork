@@ -3,6 +3,8 @@
 mod account;
 mod billing;
 #[cfg(feature = "config-document-migration")]
+mod legacy_document;
+#[cfg(feature = "config-document-migration")]
 mod main;
 #[cfg(feature = "config-document-migration")]
 mod profile;

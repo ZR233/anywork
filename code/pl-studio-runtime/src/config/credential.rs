@@ -1,3 +1,4 @@
+#[cfg(test)]
 pub(super) use pl_studio_config::credential::CredentialStore;
 #[cfg(test)]
 pub(super) use pl_studio_config::credential::MemoryCredentialStore;

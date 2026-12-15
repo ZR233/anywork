@@ -448,7 +448,7 @@ async fn desktop_reads_relative_to_document_and_keeps_copies_independent() -> Re
             .id;
         support::completed(&env, &thread, "read document").await?;
         let read = |action, path: &str, document, connection| {
-            env.runtime.desktop_file(DesktopFileRequest {
+            env.runtime.files().desktop_file(DesktopFileRequest {
                 thread_id: thread.clone(),
                 action,
                 path: path.into(),
@@ -501,9 +501,9 @@ async fn desktop_reads_relative_to_document_and_keeps_copies_independent() -> Re
             .context("Missing copy")?;
         std::fs::write(copy, "edited")?;
         assert_eq!(std::fs::read(env.repo.join("notes.txt"))?, b"root");
-        assert!(env.runtime.desktop_mount_enabled()?);
-        env.runtime.set_desktop_mount_enabled(false)?;
-        assert!(!env.runtime.desktop_mount_enabled()?);
+        assert!(env.runtime.files().desktop_mount_enabled()?);
+        env.runtime.files().set_desktop_mount_enabled(false)?;
+        assert!(!env.runtime.files().desktop_mount_enabled()?);
         Ok(())
     }
     .await;

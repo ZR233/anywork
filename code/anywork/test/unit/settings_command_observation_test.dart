@@ -5,8 +5,9 @@ import '../support/test_app_lifecycle.dart';
 
 import 'dart:async';
 
-import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart'
+import '../support/fake_studio/studio_demo_api.dart'
     show demoAccountCatalogFixture;
+
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/accounts_ports.dart';

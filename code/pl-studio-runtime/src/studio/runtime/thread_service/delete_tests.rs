@@ -6,14 +6,12 @@ use std::path::Path;
 
 mod publication_recovery;
 use crate::studio::{
-    store::{
-        directory::DirectoryDelta, thread_delete::DeletePhase,
-        thread_preparation::PreparationIdentity,
-    },
+    store::thread_preparation::PreparationIdentity,
     worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
 };
 use crate::test_support::storage::{ThreadStorageSink, spawn_live_projection_for_thread};
 use any_agent::thread::AgentHost;
+use pl_studio_storage::{studio_store::directory::DirectoryDelta, thread_delete::DeletePhase};
 use pl_tool::workspace::SessionFiles;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
@@ -209,11 +207,11 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
             evidence: Evidence::Estimated,
         })
     };
-    let before = runtime.query_agent_statistics(agent.clone()).await?;
+    let before = runtime.statistics().query_agent(agent.clone()).await?;
     assert_eq!(before.agent, agent, "the member resolves before deletion");
-    let lease = runtime.statistics().bind(execution("instance-1"));
+    let lease = runtime.statistics_service().bind(execution("instance-1"));
     lease.try_submit(live("instance-1"))?;
-    let feed = runtime.open_agent_statistics_feed(agent.clone()).await?;
+    let feed = runtime.statistics().open_agent_feed(agent.clone()).await?;
     assert!(matches!(
         feed.next().await?,
         Some(AgentStatisticsEvent::Snapshot(_))
@@ -221,7 +219,7 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
 
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
     use pl_studio_statistics::ledger::calls::test_support::seed_root_usage;
-    let calls = runtime.statistics().calls();
+    let calls = runtime.statistics_service().calls();
     seed_root_usage(calls, &root.id, 1, None)?;
     let ticket = calls.admitted_ticket();
     tokio::time::timeout(
@@ -271,7 +269,8 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
         .context("retry must finish the original ledger deletion")?;
 
     let revoked = runtime
-        .query_agent_statistics(agent.clone())
+        .statistics()
+        .query_agent(agent.clone())
         .await
         .err()
         .context("the deleted agent still resolves to statistics")?;
@@ -291,7 +290,7 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
     );
     assert_eq!(
         runtime
-            .statistics()
+            .statistics_service()
             .bind(execution("instance-2"))
             .try_submit(live("instance-2")),
         Err(StatisticsAdmissionError::Closed),
@@ -1148,7 +1147,7 @@ async fn permanent_delete_cold_missing_or_unreadable_history_skips_storage_and_t
         let runtime = StudioRuntime::initialize(options(&home)).await?;
         let project = runtime.open_project(&workspace).await?;
         let (delta, session, agent) = DirectoryDelta::register_session(
-            crate::studio::store::directory::SessionDirectoryUpsert {
+            pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
                 session_id: "delete-cold".into(),
                 workspace_id: &project.id,
                 title: "cold",
@@ -1730,7 +1729,7 @@ async fn permanent_delete_effect_before_ack_preserves_host_and_execution_replace
         let old_member = old_payload["members"][0].as_object_mut().unwrap();
         old_member.remove("hostRemovalStarted");
         old_member.remove("executionRemovalStarted");
-        let old: crate::studio::store::thread_delete::ThreadDeleteOperation =
+        let old: pl_studio_storage::thread_delete::ThreadDeleteOperation =
             serde_json::from_value(old_payload)?;
         assert!(
             old.members[0].host_removal_started && old.members[0].execution_removal_started,
@@ -1880,7 +1879,7 @@ async fn permanent_delete_releases_unregistered_worktree_without_touching_leftov
         runtime.workspaces.worktrees.record_durable(lease).await?;
         let root = if root_owned {
             let (delta, session, agent) = DirectoryDelta::register_session(
-                crate::studio::store::directory::SessionDirectoryUpsert {
+                pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
                     session_id: "owned-root".into(),
                     workspace_id: &project.id,
                     title: "owned",
@@ -2248,11 +2247,11 @@ mod required {
                 if missing_progress {
                     legacy.workspace_cleanup = None;
                 }
-                crate::studio::store::object::checked_bump_revision(
+                pl_studio_storage::studio_objects::checked_bump_revision(
                     &mut legacy.revision,
                     "legacy private retirement fixture",
                 )?;
-                crate::studio::store::object::put_object(
+                pl_studio_storage::studio_objects::put_object(
                     runtime.store.database(),
                     id,
                     &legacy,
@@ -2803,7 +2802,7 @@ mod required {
             let project = runtime.open_project(&workspace).await?;
             // Publish only directory identity: the original preparation never attached storage.
             let (delta, session, agent) = DirectoryDelta::register_session(
-                crate::studio::store::directory::SessionDirectoryUpsert {
+                pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
                     session_id: "private-root".into(),
                     workspace_id: &project.id,
                     title: "root",
@@ -3808,7 +3807,6 @@ mod recovery {
 async fn session_cost_observation_reads_only_its_root_and_survives_failed_read() -> Result<()> {
     use crate::observation::SessionCostsFrame;
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
-    use crate::studio::storage::calls::{CallAgentKey, CallIdentity};
     use crate::{InferenceAccounting, InferenceBillingRecord};
     use any_agent::thread::ApiCallEventSink;
     use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
@@ -3816,6 +3814,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         CostAssessment, CostEvidence, CostValue, Currency, Money, UsageCosts, parse_decimal,
     };
     use pl_model::runtime::{ModelSubAttemptReceipt, SETTLEMENT_VERSION, model_sub_attempt_id};
+    use pl_studio_statistics::ledger::calls::{CallAgentKey, CallIdentity};
     use sea_orm::TransactionTrait;
 
     let temp = tempfile::tempdir()?;
@@ -3825,7 +3824,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     tokio::fs::create_dir_all(&workspace).await?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let project = runtime.open_project(&workspace).await?;
-    let calls = runtime.statistics().calls();
+    let calls = runtime.statistics_service().calls();
     let usd = Currency::new("USD")?;
     let known = |amount, evidence| -> Result<CostAssessment> {
         Ok(CostAssessment {
@@ -3917,7 +3916,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         thread_id: pl_protocol::ThreadId::new("cost-root-b")?,
     };
     let (delta, _, _) = DirectoryDelta::register_session_with_identity(
-        crate::studio::store::directory::SessionDirectoryUpsert {
+        pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
             session_id: other.session_id.to_string(),
             workspace_id: &project.id,
             title: "B",
@@ -3955,7 +3954,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         )
         .await??;
     }
-    let unknown = runtime.open_session_costs_observation(
+    let unknown = runtime.statistics().observe_session_costs(
         pl_protocol::SessionId::new(other.thread_id.as_str())?,
         Default::default(),
     );
@@ -3964,9 +3963,15 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         crate::StudioErrorCode::NotFound
     );
     unknown.close().await?;
-    runtime.statistics().global().initialize_projection().await;
+    runtime
+        .statistics_service()
+        .global()
+        .initialize_projection()
+        .await;
     let first_id = pl_protocol::SessionId::new(root.id.as_str())?;
-    let first = runtime.open_session_costs_observation(first_id.clone(), Default::default());
+    let first = runtime
+        .statistics()
+        .observe_session_costs(first_id.clone(), Default::default());
     let Some(SessionCostsFrame::Snapshot {
         owner_epoch,
         revision: prior_revision,
@@ -4039,8 +4044,9 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .create_thread(&project.id, "Delete during cost read")
         .await?;
     let removed_session = pl_protocol::SessionId::new(removed.id.as_str())?;
-    let removal =
-        runtime.open_session_costs_observation(removed_session.clone(), Default::default());
+    let removal = runtime
+        .statistics()
+        .observe_session_costs(removed_session.clone(), Default::default());
     assert!(matches!(
         removal.next().await?,
         Some(SessionCostsFrame::Snapshot { .. })
@@ -4053,7 +4059,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .archive_thread("wake-cost-read".into(), removed.id.clone())
         .await?
         .context("archive should wake the costs observer")?;
-    let pause = runtime.statistics().pause_after_session_cost_sql();
+    let pause = runtime.statistics_service().pause_after_session_cost_sql();
     let remove_during_read = async {
         pause.wait().await;
         let result = runtime
@@ -4090,8 +4096,9 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .await?,
     )
     .await?;
-    let pending =
-        runtime.open_session_costs_observation(other.session_id.clone(), Default::default());
+    let pending = runtime
+        .statistics()
+        .observe_session_costs(other.session_id.clone(), Default::default());
     assert!(matches!(
         pending.next().await?,
         Some(SessionCostsFrame::Snapshot { .. })
@@ -4110,7 +4117,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
             ..Default::default()
         })
         .await?;
-    let pause = runtime.statistics().pause_after_session_cost_sql();
+    let pause = runtime.statistics_service().pause_after_session_cost_sql();
     let admit_during_read = async {
         pause.wait().await;
         let ticket = submit(
@@ -4200,8 +4207,9 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
 
     #[cfg(feature = "benchmarks")]
     let before_other = calls.observation().snapshot();
-    let other_observation =
-        runtime.open_session_costs_observation(other.session_id.clone(), Default::default());
+    let other_observation = runtime
+        .statistics()
+        .observe_session_costs(other.session_id.clone(), Default::default());
     let Some(SessionCostsFrame::Snapshot { value, .. }) = other_observation.next().await? else {
         anyhow::bail!("second root baseline missing");
     };
@@ -4278,8 +4286,9 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert_eq!(recovered_epoch, owner_epoch);
     assert_eq!(archived.ledger_revision, prior_ledger);
     assert!(revision > prior_revision);
-    let archived_detail =
-        runtime.open_session_costs_observation(first_id.clone(), Default::default());
+    let archived_detail = runtime
+        .statistics()
+        .observe_session_costs(first_id.clone(), Default::default());
     let Some(SessionCostsFrame::Snapshot { value, .. }) = archived_detail.next().await? else {
         anyhow::bail!("archived root baseline missing");
     };
@@ -4292,8 +4301,9 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert!(!calls.has_session_cost_subscribers(&first_id));
     assert!(!directory.has_session_cost_directory_subscribers(&first_id));
     for _ in 0..100 {
-        let lease =
-            runtime.open_session_costs_observation(other.session_id.clone(), Default::default());
+        let lease = runtime
+            .statistics()
+            .observe_session_costs(other.session_id.clone(), Default::default());
         assert!(calls.has_session_cost_subscribers(&other.session_id));
         assert!(directory.has_session_cost_directory_subscribers(&other.session_id));
         drop(lease);
@@ -4302,8 +4312,9 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     }
     runtime.shutdown_runtime().await?;
     let reopened = StudioRuntime::initialize(options(&home)).await?;
-    let observation =
-        reopened.open_session_costs_observation(other.session_id.clone(), Default::default());
+    let observation = reopened
+        .statistics()
+        .observe_session_costs(other.session_id.clone(), Default::default());
     let Some(SessionCostsFrame::Snapshot { value, .. }) = observation.next().await? else {
         anyhow::bail!("reopened root baseline missing");
     };

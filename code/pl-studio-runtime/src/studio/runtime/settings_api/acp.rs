@@ -16,76 +16,57 @@ use crate::config::acp::{
     AcpLaunch, AcpServiceDefinition, validate_acp_account_id, validate_acp_name,
 };
 
-use super::StudioRuntime;
+use super::super::StudioAccountsHandle;
 use super::account_edit::invalid_settings_argument;
 
-impl StudioRuntime {
+impl StudioAccountsHandle<'_> {
     /// 读取 ACP 接入模板目录；纯读取默认值，不启动程序、不检查凭据。
-    pub fn load_acp_account_catalog(&self) -> AcpAccountCatalog {
+    pub fn load_acp_catalog(self) -> AcpAccountCatalog {
         super::super::acp_accounts::acp_account_catalog()
     }
 
     /// 保存（新增或更新）一条 ACP 接入。
-    ///
-    /// 只写这份接入资源；默认账号、模式/角色路由与 Native 账号都不被重放。这里既不验证也不等待
-    /// 受管安装：保存成功不是安装就绪或认证通过的证明，检查时会在 `prepare` 阶段给出类型化失败。
-    /// 启动来源和 env 只保存到该接入文件；保存不探测命令、安装模板或恢复退役字段。
-    pub fn save_acp_account(
-        &self,
-        request: UpdateAcpAccountRequest,
-    ) -> Result<SettingsCommandReply> {
-        self.accounts.save_acp_account(request)
+    pub fn save_acp(self, request: UpdateAcpAccountRequest) -> Result<SettingsCommandReply> {
+        self.runtime.accounts.save_acp_account(request)
     }
 
     /// 删除一条 ACP 接入。
-    ///
-    /// 只移除本地接入并取消其所属操作；不注销官方账号、不删除官方凭据、不影响其它接入。
-    pub fn remove_acp_account(
-        &self,
-        request: RemoveAcpAccountRequest,
-    ) -> Result<SettingsCommandReply> {
-        self.accounts
-            .remove_acp_account(request, self.store.product().paths())
+    pub fn remove_acp(self, request: RemoveAcpAccountRequest) -> Result<SettingsCommandReply> {
+        self.runtime
+            .accounts
+            .remove_acp_account(request, self.runtime.store.product().paths())
     }
 
     /// 当前 canonical ACP 认证快照；纯读取，不启动程序。
-    pub fn read_acp_auth_state(&self) -> AcpAuthSnapshot {
-        self.accounts.read_acp_auth_state()
+    pub fn read_acp_auth_state(self) -> AcpAuthSnapshot {
+        self.runtime.accounts.read_acp_auth_state()
     }
 
     pub async fn read_acp_initial_configuration(
-        &self,
+        self,
         account_id: &str,
         expected_connection_revision: u64,
         refresh: bool,
     ) -> Result<crate::AcpConfigCacheState> {
-        self.accounts
+        self.runtime
+            .accounts
             .read_acp_initial_configuration(account_id, expected_connection_revision, refresh)
             .await
     }
 
     /// 受理一次 ACP 认证操作（检查或登录）。
-    ///
-    /// 命令只校验配置连接身份与操作准入，随后立即返回受理回执；进展与终态经 `acpAuth` topic
-    /// 发布，调用方不会因人工登录而挂起。
-    pub fn start_acp_auth(&self, request: StartAcpAuthRequest) -> Result<AcpAuthCommandReply> {
-        self.accounts.start_acp_auth(request)
+    pub fn start_acp_auth(self, request: StartAcpAuthRequest) -> Result<AcpAuthCommandReply> {
+        self.runtime.accounts.start_acp_auth(request)
     }
 
     /// 在原连接上继续 ACP 登录。
-    ///
-    /// 命令只校验配置连接身份与操作准入，随后立即返回受理回执；进展与终态经 `acpAuth` topic
-    /// 发布，调用方不会因人工登录而挂起。
-    pub fn continue_acp_auth(
-        &self,
-        request: ContinueAcpAuthRequest,
-    ) -> Result<AcpAuthCommandReply> {
-        self.accounts.continue_acp_auth(request)
+    pub fn continue_acp_auth(self, request: ContinueAcpAuthRequest) -> Result<AcpAuthCommandReply> {
+        self.runtime.accounts.continue_acp_auth(request)
     }
 
     /// 取消当前 ACP 认证操作；终态仍由 owner 在资源收尾后发布。
-    pub fn cancel_acp_auth(&self, request: CancelAcpAuthRequest) -> Result<AcpAuthCommandReply> {
-        self.accounts.cancel_acp_auth(request)
+    pub fn cancel_acp_auth(self, request: CancelAcpAuthRequest) -> Result<AcpAuthCommandReply> {
+        self.runtime.accounts.cancel_acp_auth(request)
     }
 }
 

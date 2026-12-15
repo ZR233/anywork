@@ -321,7 +321,7 @@ async fn seed_private_crash_fixture(base: &Path) -> Result<()> {
     runtime
         .workspaces
         .directory_state
-        .commit_directory(crate::studio::store::directory::DirectoryDelta {
+        .commit_directory(pl_studio_storage::studio_store::directory::DirectoryDelta {
             agent_upserts: vec![crate::studio::records::AgentDirectoryRecord {
                 agent_id: protocol.id.clone(),
                 session_id: protocol.root_thread_id.clone(),

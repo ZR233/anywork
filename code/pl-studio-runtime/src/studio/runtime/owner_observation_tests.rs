@@ -12,8 +12,8 @@ use anyhow::{Context, Result};
 use tokio::sync::Barrier;
 
 use super::StudioRuntime;
-use crate::studio::store::directory::DirectoryDelta;
 use crate::{StudioHostKind, StudioRuntimeOptions};
+use pl_studio_storage::studio_store::directory::DirectoryDelta;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -39,8 +39,8 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
         Ok(config)
     })?;
 
-    let settings = runtime.open_settings_config_observation(Default::default());
-    let catalogs = runtime.open_model_catalog_observation(Default::default());
+    let settings = runtime.settings().observe_config(Default::default());
+    let catalogs = runtime.accounts().observe_model_catalog(Default::default());
     let settings_baseline = settings.next().await?.context("settings baseline")?;
     assert_eq!(settings_baseline.stamp.revision, before.revision + 1);
     assert!(catalogs.next().await?.is_some());
@@ -67,12 +67,12 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
     assert!(futures::poll!(Box::pin(settings.next())).is_pending());
     assert!(futures::poll!(Box::pin(catalogs.next())).is_pending());
 
-    let reloaded = runtime.reload_settings(before.revision + 3).await?;
+    let reloaded = runtime.settings().reload(before.revision + 3).await?;
     let catalog = catalogs.next().await?.context("catalog reload")?;
     assert_eq!(catalog.value.state.value(), Some(&reloaded.catalog));
     assert!(futures::poll!(Box::pin(catalogs.next())).is_pending());
     let cancel = CancellationToken::new();
-    let reopened = runtime.open_model_catalog_observation(cancel.clone());
+    let reopened = runtime.accounts().observe_model_catalog(cancel.clone());
     let baseline = reopened.next().await?.context("fresh catalog baseline")?;
     assert_eq!(baseline.stamp.revision, owner.read_catalog()?.revision);
     cancel.cancel();
@@ -101,7 +101,9 @@ async fn closing_mcp_catalog_observation_preserves_execution_authority() -> Resu
         ssh_alias: "b".into(),
     };
     let cancellation = CancellationToken::new();
-    let reader = runtime.open_mcp_catalog_observation(scope.clone(), cancellation.clone())?;
+    let reader = runtime
+        .mcp()
+        .observe_catalog(scope.clone(), cancellation.clone())?;
     let baseline = reader.next().await?.context("MCP catalog baseline")?;
     assert_eq!(baseline.value.scope, scope);
     assert_eq!(baseline.stamp.revision, baseline.value.revision);
@@ -140,8 +142,8 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
     })
     .await?;
     let project = runtime.open_project(&workspace).await?;
-    let (root_delta, root_session, _) =
-        DirectoryDelta::register_session(crate::studio::store::directory::SessionDirectoryUpsert {
+    let (root_delta, root_session, _) = DirectoryDelta::register_session(
+        pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
             session_id: "interaction-root".into(),
             workspace_id: &project.id,
             title: "root",
@@ -149,7 +151,8 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
             workspace_mode: crate::ThreadWorkspaceMode::Local,
             workspace_path: workspace.to_string_lossy().into_owned(),
             role: crate::config::ROOT_AGENT_ROUTE_KEY,
-        });
+        },
+    );
     runtime
         .workspaces
         .directory_state
@@ -176,7 +179,7 @@ async fn child_interactions_observation_tracks_projection_without_activating_chi
         .workspaces
         .directory_state
         .commit_directory(DirectoryDelta::register_child_agent(
-            crate::studio::store::directory::RegisteredChildAgent {
+            pl_studio_storage::studio_store::directory::RegisteredChildAgent {
                 agent_id: child_id.clone(),
                 parent_agent_id: root_id.clone(),
                 session_id: root_id.clone(),

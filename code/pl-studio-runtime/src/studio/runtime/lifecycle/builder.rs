@@ -16,7 +16,7 @@ use super::super::{
 /// Owners and sources required to assemble one [`StudioRuntime`].
 pub(super) struct RuntimeAssemblyParts {
     pub(super) store: StudioStore,
-    pub(super) calls: crate::studio::storage::calls::CallsStore,
+    pub(super) calls: pl_studio_statistics::ledger::calls::CallsStore,
     pub(super) config_runtime: ConfigRuntime,
     /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
     pub(super) thread_modes: crate::mode::ThreadModeManager,

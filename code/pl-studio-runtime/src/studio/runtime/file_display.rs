@@ -49,7 +49,16 @@ struct DisplayFiles<'a> {
     mounts: &'a pl_remote_mount::Mounts,
 }
 
+#[derive(Clone, Copy)]
+pub struct StudioFilesHandle<'a> {
+    pub(super) runtime: &'a StudioRuntime,
+}
+
 impl StudioRuntime {
+    pub fn files(&self) -> StudioFilesHandle<'_> {
+        StudioFilesHandle { runtime: self }
+    }
+
     fn display_files(&self) -> DisplayFiles<'_> {
         DisplayFiles {
             reads: &self.session_commands.reads,
@@ -57,28 +66,32 @@ impl StudioRuntime {
             mounts: &self.workspaces.remote_mounts,
         }
     }
+}
 
+impl StudioFilesHandle<'_> {
     /// Reads an authoritative host-persisted ACP file display receipt as JSON.
-    pub async fn read_acp_file_display(
-        &self,
+    pub async fn read_acp_display(
+        self,
         thread_id: String,
         display_id: String,
     ) -> Result<Option<String>> {
-        self.display_files()
+        self.runtime
+            .display_files()
             .read_acp_file_display(thread_id, display_id)
             .await
     }
 
     /// Saves one published item to an already confirmed device-local destination.
     /// The observer receives cumulative staged bytes and the acknowledged pause state.
-    pub async fn download_display_file(
-        &self,
+    pub async fn download_display(
+        self,
         request: DisplayDownloadRequest,
         pause: watch::Receiver<bool>,
         cancel: CancellationToken,
         progress: impl FnMut(u64, bool) + Send,
     ) -> Result<DisplayDownloadOutcome> {
-        self.display_files()
+        self.runtime
+            .display_files()
             .download_display_file(request, pause, cancel, progress)
             .await
     }
@@ -144,7 +157,7 @@ impl DisplayFiles<'_> {
             return saved_file_display_receipt(delivery.output.details()).map_err(Into::into);
         }
         let reader = self.reads.store.open_history_reader(thread_id).await?;
-        let delivery = crate::studio::storage::tool_task::read_by_call(
+        let delivery = pl_studio_storage::thread_writer::tool_task::read_by_call(
             &reader,
             &self.reads.store.product().session_resources(thread_id)?,
             &call_id,
@@ -283,8 +296,10 @@ impl DisplayFiles<'_> {
                 );
                 let resources = self.reads.store.product().session_resources(thread_id)?;
                 let details = if let Some(task) =
-                    crate::studio::storage::tool_task::read_by_call(&reader, &resources, call_id)
-                        .await?
+                    pl_studio_storage::thread_writer::tool_task::read_by_call(
+                        &reader, &resources, call_id,
+                    )
+                    .await?
                     && let Some(delivery) = task.delivery
                 {
                     delivery

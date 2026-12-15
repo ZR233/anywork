@@ -10,7 +10,7 @@ use crate::api::studio::types::{
 // ── Settings ──
 
 pub fn load_account_catalog() -> Result<BridgeAccountCatalogSnapshot, BridgeError> {
-    Ok(installed_bridge()?.studio.load_account_catalog()?.into())
+    Ok(installed_bridge()?.studio.accounts().load_catalog()?.into())
 }
 
 /// Applies one typed settings field/resource mutation. Sibling values are
@@ -23,7 +23,8 @@ pub async fn apply_settings_field(
     Ok(settings_command_reply(
         bridge
             .studio
-            .apply_settings_field(pl_studio_runtime::UpdateSettingsFieldRequest {
+            .settings()
+            .apply_field(pl_studio_runtime::UpdateSettingsFieldRequest {
                 operation_id,
                 update: input.into(),
             })
@@ -33,7 +34,7 @@ pub async fn apply_settings_field(
 
 pub async fn read_settings_state() -> Result<BridgeSettingsStateResponse, BridgeError> {
     let bridge = active_bridge().await?;
-    Ok(bridge_settings_snapshot(bridge.studio.read_settings()?))
+    Ok(bridge_settings_snapshot(bridge.studio.settings().read()?))
 }
 
 pub async fn remove_account_model(
@@ -43,14 +44,17 @@ pub async fn remove_account_model(
     model_id: String,
 ) -> Result<BridgeSettingsCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
-    Ok(settings_command_reply(bridge.studio.remove_account_model(
-        pl_studio_runtime::RemoveAccountModelRequest {
-            operation_id,
-            expected_revision: expected_settings_revision,
-            account_id,
-            model_id,
-        },
-    )?))
+    Ok(settings_command_reply(
+        bridge
+            .studio
+            .accounts()
+            .remove_model(pl_studio_runtime::RemoveAccountModelRequest {
+                operation_id,
+                expected_revision: expected_settings_revision,
+                account_id,
+                model_id,
+            })?,
+    ))
 }
 
 /// Changes only the unified enabled field of one exact catalog member.
@@ -61,7 +65,7 @@ pub async fn set_account_model_enabled(
     enabled: bool,
 ) -> Result<BridgeSettingsCommandReply, BridgeError> {
     Ok(settings_command_reply(
-        active_bridge().await?.studio.set_account_model_enabled(
+        active_bridge().await?.studio.accounts().set_model_enabled(
             pl_studio_runtime::SetAccountModelEnabledRequest {
                 operation_id,
                 account_id,
@@ -80,13 +84,15 @@ pub async fn set_account_billing_policy(
 ) -> Result<BridgeSettingsCommandReply, BridgeError> {
     let billing_policy = policy_intent(billing_policy)?;
     Ok(settings_command_reply(
-        active_bridge().await?.studio.set_account_billing_policy(
-            pl_studio_runtime::SetAccountBillingPolicyRequest {
+        active_bridge()
+            .await?
+            .studio
+            .accounts()
+            .set_billing_policy(pl_studio_runtime::SetAccountBillingPolicyRequest {
                 operation_id,
                 account_id,
                 billing_policy,
-            },
-        )?,
+            })?,
     ))
 }
 
@@ -96,7 +102,7 @@ pub async fn save_runtime_permission_mode(
 ) -> Result<BridgeSettingsCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
     Ok(settings_command_reply(
-        bridge.studio.save_permission_settings(
+        bridge.studio.settings().save_permission(
             pl_studio_runtime::UpdatePermissionSettingsRequest { operation_id, mode },
         )?,
     ))
@@ -111,7 +117,8 @@ pub async fn create_account(
     Ok(settings_command_reply(
         bridge
             .studio
-            .create_account(account_settings_request(
+            .accounts()
+            .create(account_settings_request(
                 operation_id,
                 expected_settings_revision,
                 input,
@@ -126,13 +133,16 @@ pub async fn set_default_account(
     account_id: String,
 ) -> Result<BridgeSettingsCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
-    Ok(settings_command_reply(bridge.studio.set_default_account(
-        pl_studio_runtime::SetDefaultAccountRequest {
-            operation_id,
-            expected_revision: expected_settings_revision,
-            account_id,
-        },
-    )?))
+    Ok(settings_command_reply(
+        bridge
+            .studio
+            .accounts()
+            .set_default(pl_studio_runtime::SetDefaultAccountRequest {
+                operation_id,
+                expected_revision: expected_settings_revision,
+                account_id,
+            })?,
+    ))
 }
 
 pub async fn remove_account(
@@ -145,7 +155,8 @@ pub async fn remove_account(
     Ok(settings_command_reply(
         bridge
             .studio
-            .remove_account(pl_studio_runtime::RemoveAccountRequest {
+            .accounts()
+            .remove(pl_studio_runtime::RemoveAccountRequest {
                 operation_id,
                 expected_revision: expected_settings_revision,
                 account_id,

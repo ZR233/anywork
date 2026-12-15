@@ -112,7 +112,7 @@ impl ReadOwners {
         };
         ensure!(!self.stopping.is_cancelled(), stale_scope());
         let permit = self.permits.clone().try_acquire_owned().map_err(|_| {
-            crate::chat::ChatError::Overloaded(
+            pl_studio_session::chat::ChatError::Overloaded(
                 "close an existing tool read scope before opening another".into(),
             )
         })?;
@@ -873,7 +873,7 @@ async fn search_text(
     let Some(value) = envelope.fields.get("text") else {
         return Ok(None);
     };
-    crate::studio::history_resources::read_material(resources, value, Some(800_000))
+    pl_studio_storage::thread_writer::resources::read_material(resources, value, Some(800_000))
         .await?
         .map(|bytes| String::from_utf8(bytes).map_err(anyhow::Error::from))
         .transpose()

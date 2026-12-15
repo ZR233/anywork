@@ -1,14 +1,13 @@
 //! One managed pull handle for explicitly exported ordinary observations.
 
+pub(crate) mod factory;
 mod source;
 pub mod types;
 
+use self::factory::BridgeObservationFactory;
 use self::source::ObservationSource;
 use self::types::{BridgeObservationFrame, BridgeObservationRequest};
-use crate::api::studio::{
-    bridge_runtime::active_bridge, subscription::factory::BridgeObservationFactory,
-    types::BridgeError,
-};
+use crate::api::studio::{bridge_runtime::active_bridge, types::BridgeError};
 use crate::pull_observation::BridgePullObservation;
 
 /// Opens a read-only observation of the active Studio runtime.

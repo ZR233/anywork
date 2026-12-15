@@ -248,71 +248,96 @@ impl SshCommands<'_> {
             .map_err(|error| anyhow::anyhow!(error))
     }
 }
+#[derive(Clone, Copy)]
+pub struct StudioSshHandle<'a> {
+    runtime: &'a StudioRuntime,
+}
+
 impl StudioRuntime {
-    fn ssh(&self) -> SshCommands<'_> {
+    pub fn ssh(&self) -> StudioSshHandle<'_> {
+        StudioSshHandle { runtime: self }
+    }
+
+    pub(super) async fn hydrate_ssh_servers(&self) -> Result<()> {
+        self.ssh().commands().hydrate_ssh_servers().await
+    }
+}
+
+impl<'a> StudioSshHandle<'a> {
+    fn commands(self) -> SshCommands<'a> {
         SshCommands {
-            ssh_manager: &self.workspaces.ssh_manager,
-            config_runtime: &self.config_runtime,
-            thread_factory: &self.session_commands.thread_factory,
+            ssh_manager: &self.runtime.workspaces.ssh_manager,
+            config_runtime: &self.runtime.config_runtime,
+            thread_factory: &self.runtime.session_commands.thread_factory,
         }
     }
-    pub(super) async fn hydrate_ssh_servers(&self) -> Result<()> {
-        self.ssh().hydrate_ssh_servers().await
+
+    pub async fn list_servers(self) -> Result<Vec<SshServerRuntimeEntry>> {
+        self.commands().list_ssh_servers().await
     }
-    pub async fn list_ssh_servers(&self) -> Result<Vec<SshServerRuntimeEntry>> {
-        self.ssh().list_ssh_servers().await
-    }
-    pub async fn save_ssh_server(
-        &self,
+
+    pub async fn save_server(
+        self,
         profile: SshServerProfile,
         password: SshPasswordUpdate,
     ) -> Result<SshServerRuntimeEntry> {
-        self.ssh().save_ssh_server(profile, password).await
+        self.commands().save_ssh_server(profile, password).await
     }
-    pub async fn delete_ssh_server(&self, alias: &str) -> Result<()> {
-        self.ssh().delete_ssh_server(alias).await
+
+    pub async fn delete_server(self, alias: &str) -> Result<()> {
+        self.commands().delete_ssh_server(alias).await
     }
-    pub async fn authenticate_ssh_server(
-        &self,
+
+    pub async fn authenticate_server(
+        self,
         alias: &str,
         password: String,
         remember_password: bool,
     ) -> Result<SshConnectionSnapshot> {
-        self.ssh()
+        self.commands()
             .authenticate_ssh_server(alias, password, remember_password)
             .await
     }
-    pub async fn test_ssh_connection(&self, alias: &str) -> Result<SshConnectionSnapshot> {
-        self.ssh().test_ssh_connection(alias).await
+
+    pub async fn test_connection(self, alias: &str) -> Result<SshConnectionSnapshot> {
+        self.commands().test_ssh_connection(alias).await
     }
-    pub async fn reconnect_ssh_server(&self, alias: &str) -> Result<SshConnectionSnapshot> {
-        self.ssh().reconnect_ssh_server(alias).await
+
+    pub async fn reconnect_server(self, alias: &str) -> Result<SshConnectionSnapshot> {
+        self.commands().reconnect_ssh_server(alias).await
     }
+
     pub async fn browse_remote_directories(
-        &self,
+        self,
         alias: &str,
         path: Option<String>,
         cursor: Option<String>,
     ) -> Result<RemoteDirectoryListing> {
-        self.ssh()
+        self.commands()
             .browse_remote_directories(alias, path, cursor)
             .await
     }
-    pub async fn close_remote_directory(&self, alias: &str, cursor: String) -> Result<()> {
-        self.ssh().close_remote_directory(alias, cursor).await
+
+    pub async fn close_remote_directory(self, alias: &str, cursor: String) -> Result<()> {
+        self.commands().close_remote_directory(alias, cursor).await
     }
-    pub async fn open_remote_project(&self, alias: &str, path: String) -> Result<WorkspaceRecord> {
-        self.ssh().ensure_ssh_password_hydrated(alias).await;
+
+    pub async fn open_remote_project(self, alias: &str, path: String) -> Result<WorkspaceRecord> {
+        self.commands().ensure_ssh_password_hydrated(alias).await;
         let workspace = self
+            .runtime
             .workspaces
             .ssh_manager
             .open_workspace(alias, path)
             .await
             .map_err(|error| anyhow::anyhow!(error))?;
         let canonical_path = workspace.canonical_path().to_string();
-        self.sessions()
+        self.runtime
+            .sessions()
             .serialize_directory_change(
-                self.workspaces.commit_remote_project(alias, canonical_path),
+                self.runtime
+                    .workspaces
+                    .commit_remote_project(alias, canonical_path),
             )
             .await
     }

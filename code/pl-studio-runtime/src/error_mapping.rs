@@ -79,7 +79,7 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
     if error.downcast_ref::<StudioDatabaseError>().is_some() {
         return StudioError::storage();
     }
-    if let Some(error) = error.downcast_ref::<crate::chat::ChatError>() {
+    if let Some(error) = error.downcast_ref::<pl_studio_session::chat::ChatError>() {
         return chat_error(error);
     }
     if let Some(error) = error.chain().find_map(|cause| {
@@ -504,8 +504,8 @@ fn history_error(error: &crate::history::HistoryError) -> StudioError {
     }
 }
 
-fn chat_error(error: &crate::chat::ChatError) -> StudioError {
-    use crate::chat::ChatError as Chat;
+fn chat_error(error: &pl_studio_session::chat::ChatError) -> StudioError {
+    use pl_studio_session::chat::ChatError as Chat;
     match error {
         Chat::InvalidArgument(reason) => StudioError::new(
             StudioErrorCode::InvalidArgument,
@@ -803,7 +803,7 @@ mod typed_mapping_tests {
 #[cfg(test)]
 mod conversation_read_tests {
     use super::*;
-    use crate::chat::ChatError;
+    use pl_studio_session::chat::ChatError;
 
     #[test]
     fn independent_read_failures_keep_recovery_and_cursor_meaning_without_exposing_payloads() {

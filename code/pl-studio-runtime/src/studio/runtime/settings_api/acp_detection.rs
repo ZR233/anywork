@@ -6,25 +6,28 @@ use crate::{
 };
 use anyhow::Result;
 
-use super::StudioRuntime;
+use super::{StudioAccountsHandle, StudioRuntime};
 
-impl StudioRuntime {
-    pub fn read_acp_local_detection_state(&self) -> AcpLocalDetectionSnapshot {
-        self.accounts.acp_detection.read_state()
+impl StudioAccountsHandle<'_> {
+    pub fn read_acp_local_detection_state(self) -> AcpLocalDetectionSnapshot {
+        self.runtime.accounts.acp_detection.read_state()
     }
 
     pub fn start_acp_local_detection(
-        &self,
+        self,
         request: StartAcpLocalDetectionRequest,
     ) -> Result<AcpLocalDetectionCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
-        let acceptance = self.accounts.acp_detection.start(request)?;
+        let acceptance = self.runtime.accounts.acp_detection.start(request)?;
         Ok(AcpLocalDetectionCommandReply {
-            receipt: self.command_receipt(
+            receipt: self.runtime.command_receipt(
                 operation_id,
                 acceptance.changed,
-                vec![self.resource_stamp("acp-local-detection", acceptance.snapshot.revision)],
+                vec![
+                    self.runtime
+                        .resource_stamp("acp-local-detection", acceptance.snapshot.revision),
+                ],
                 CommandEffectPoint::Immediate,
                 false,
             ),
@@ -33,18 +36,21 @@ impl StudioRuntime {
     }
 
     pub fn cancel_acp_local_detection(
-        &self,
+        self,
         request: CancelAcpLocalDetectionRequest,
     ) -> Result<AcpLocalDetectionCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        Self::validate_operation_id(&request.target_operation_id)?;
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
+        StudioRuntime::validate_operation_id(&request.target_operation_id)?;
         let operation_id = request.operation_id.clone();
-        let acceptance = self.accounts.acp_detection.cancel(request)?;
+        let acceptance = self.runtime.accounts.acp_detection.cancel(request)?;
         Ok(AcpLocalDetectionCommandReply {
-            receipt: self.command_receipt(
+            receipt: self.runtime.command_receipt(
                 operation_id,
                 acceptance.changed,
-                vec![self.resource_stamp("acp-local-detection", acceptance.snapshot.revision)],
+                vec![
+                    self.runtime
+                        .resource_stamp("acp-local-detection", acceptance.snapshot.revision),
+                ],
                 CommandEffectPoint::Immediate,
                 false,
             ),

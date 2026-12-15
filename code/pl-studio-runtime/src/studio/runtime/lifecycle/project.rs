@@ -101,23 +101,64 @@ impl StudioRuntime {
         });
         Ok(())
     }
+}
 
-    pub async fn discover_skills(&self, workspace_id: &str) -> Result<SkillsStateSnapshot> {
-        let target = self.workspaces.project_skills_target(workspace_id).await?;
-        let settings = self.config_runtime.read()?.config.skills;
-        self.catalog
+#[derive(Clone, Copy)]
+pub struct StudioSkillsHandle<'a> {
+    runtime: &'a StudioRuntime,
+}
+
+impl StudioRuntime {
+    pub fn skills(&self) -> StudioSkillsHandle<'_> {
+        StudioSkillsHandle { runtime: self }
+    }
+}
+
+impl StudioSkillsHandle<'_> {
+    pub fn observe(
+        self,
+        workspace_id: String,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> crate::StudioResult<super::super::LatestObservation<crate::StudioSkillsStateSnapshot>>
+    {
+        self.runtime.catalog.skills.observe_skills(
+            workspace_id,
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
+    }
+
+    /// Reads a Project Skills owner snapshot without scanning the filesystem.
+    pub async fn read_state(self, workspace_id: &str) -> crate::StudioSkillsStateSnapshot {
+        self.runtime.catalog.skills.read(workspace_id).await.into()
+    }
+
+    pub async fn discover(self, workspace_id: &str) -> Result<SkillsStateSnapshot> {
+        let target = self
+            .runtime
+            .workspaces
+            .project_skills_target(workspace_id)
+            .await?;
+        let settings = self.runtime.config_runtime.read()?.config.skills;
+        self.runtime
+            .catalog
             .discover_project_skills(workspace_id, target, &settings)
             .await
     }
 
-    pub async fn search_skills(
-        &self,
+    pub async fn search(
+        self,
         workspace_id: &str,
         query: &str,
         limit: usize,
     ) -> Result<SkillSearchResult> {
-        self.workspaces.project_record(workspace_id).await?;
-        self.catalog.skills.search(workspace_id, query, limit).await
+        self.runtime.workspaces.project_record(workspace_id).await?;
+        self.runtime
+            .catalog
+            .skills
+            .search(workspace_id, query, limit)
+            .await
     }
 }
 

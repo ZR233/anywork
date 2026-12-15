@@ -3,7 +3,7 @@ use super::{
     types::{BridgeAccountDomainFrame, BridgeAccountObservationTarget},
 };
 use crate::api::studio::bridge_runtime::active_bridge;
-use crate::api::studio::subscription::factory::BridgeObservationFactory;
+use crate::api::studio::observation::factory::BridgeObservationFactory;
 use crate::api::studio::types::BridgeError;
 use crate::pull_observation::{BridgePullObservation, PullObservationSource};
 use pl_studio_runtime::accounts::AccountObservation;
@@ -27,7 +27,7 @@ impl BridgeObservationFactory {
                 &self.scope,
                 "accountObservations",
                 "An account next read is already in flight",
-                move |_| async move { Ok(source.open_account_observation(target.into())?) },
+                move |_| async move { Ok(source.accounts().open_observation(target.into())?) },
             )
             .await?,
         })
@@ -41,7 +41,8 @@ pub async fn read_account_domain(
         active_bridge()
             .await?
             .studio
-            .read_account_domain(&target.into())?,
+            .accounts()
+            .read_domain(&target.into())?,
     ))
 }
 

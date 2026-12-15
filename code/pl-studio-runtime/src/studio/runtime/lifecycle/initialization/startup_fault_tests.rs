@@ -166,7 +166,7 @@ async fn cli_startup_leaves_existing_bot_directories_dormant() -> Result<()> {
     ));
     let runtime = StudioRuntime::initialize(options).await?;
     #[cfg(feature = "bot")]
-    assert!(runtime.read_bots().await?.bots.is_empty());
+    assert!(runtime.bots().read().await?.bots.is_empty());
     runtime.shutdown_runtime().await?;
     assert_eq!(std::fs::read(directory.join("config.toml"))?, original);
     Ok(())
@@ -293,9 +293,9 @@ fn agent_declaration_invariant_errors_are_internal_and_never_data_recovery_input
 #[tokio::test]
 async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread() -> Result<()> {
     use crate::config::{ConfigPaths, ConfigStore, StudioConfig};
-    use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord};
     use pl_model::config::{AccountConfig, AccountId, ModelRouteConfig};
     use pl_model::model::ModelDefinition;
+    use pl_studio_storage::studio_store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
@@ -421,7 +421,8 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
         .registered_session_paths(&old.id)?
         .current_file();
     host.runtime
-        .save_bot(crate::SaveBotRequest {
+        .bots()
+        .save(crate::SaveBotRequest {
             operation_id: "seed-retired-bot".into(),
             bot_id: Some(bot_id.into()),
             expected_config_revision: 0,
@@ -489,8 +490,8 @@ async fn seed(home: &Path) -> Result<StudioPaths> {
     crate::studio::startup::storage_layout::prepare(&paths).await?;
     let store = crate::StudioStore::prepare_database(&paths.database()).await?;
     crate::config::ensure_default_host_builtins_if_fresh(&paths.config_paths())?;
-    let mut delta = crate::studio::store::directory::DirectoryDelta::upsert_project(
-        crate::studio::store::directory::ProjectDirectoryRecord {
+    let mut delta = pl_studio_storage::studio_store::directory::DirectoryDelta::upsert_project(
+        pl_studio_storage::studio_store::directory::ProjectDirectoryRecord {
             id: "project-cold".into(),
             kind: crate::WorkspaceKind::Project,
             name: "Cold".into(),
@@ -502,17 +503,18 @@ async fn seed(home: &Path) -> Result<StudioPaths> {
             closed: false,
         },
     );
-    let (thread_delta, _, _) = crate::studio::store::directory::DirectoryDelta::register_session(
-        crate::studio::store::directory::SessionDirectoryUpsert {
-            session_id: "cold".into(),
-            workspace_id: "project-cold",
-            title: "cold",
-            mode: crate::mode::ThreadModeId::auto(),
-            workspace_mode: crate::ThreadWorkspaceMode::Local,
-            workspace_path: "/tmp/project-cold".into(),
-            role: crate::config::ROOT_AGENT_ROUTE_KEY,
-        },
-    );
+    let (thread_delta, _, _) =
+        pl_studio_storage::studio_store::directory::DirectoryDelta::register_session(
+            pl_studio_storage::studio_store::directory::SessionDirectoryUpsert {
+                session_id: "cold".into(),
+                workspace_id: "project-cold",
+                title: "cold",
+                mode: crate::mode::ThreadModeId::auto(),
+                workspace_mode: crate::ThreadWorkspaceMode::Local,
+                workspace_path: "/tmp/project-cold".into(),
+                role: crate::config::ROOT_AGENT_ROUTE_KEY,
+            },
+        );
     delta.session_upserts = thread_delta.session_upserts;
     delta.agent_upserts = thread_delta.agent_upserts;
     store.product().persist_directory_summaries(&delta).await?;
@@ -546,8 +548,8 @@ async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() ->
     store
         .product()
         .persist_directory_summaries(
-            &crate::studio::store::directory::DirectoryDelta::register_child_agent(
-                crate::studio::store::directory::RegisteredChildAgent {
+            &pl_studio_storage::studio_store::directory::DirectoryDelta::register_child_agent(
+                pl_studio_storage::studio_store::directory::RegisteredChildAgent {
                     agent_id: "synthetic-child".into(),
                     parent_agent_id: "cold".into(),
                     session_id: "cold".into(),
@@ -723,7 +725,7 @@ async fn account_usage_future_cache_is_backed_up_before_default_startup() -> Res
 
 #[tokio::test]
 async fn canonical_toml_document_faults_reject_storage_admission_without_rewriting() -> Result<()> {
-    use crate::studio::storage::calls::CallsStore;
+    use pl_studio_statistics::ledger::calls::CallsStore;
     for name in ["catalog", "settings", "workspaces"] {
         for (case, bytes) in [
             ("future-version", b"schemaVersion = 99\n".as_slice()),
@@ -889,7 +891,7 @@ async fn corrupted_current_storage_is_archived_and_preserves_external_data() -> 
 #[cfg(feature = "config-document-migration")]
 #[tokio::test]
 async fn known_configuration_migration_and_cold_sessions_survive_initialization() -> Result<()> {
-    use crate::studio::storage::calls::CallsStore;
+    use pl_studio_statistics::ledger::calls::CallsStore;
     use pl_studio_statistics::ledger::calls::test_support::seed_root_usage;
     let temp = tempfile::tempdir()?;
     let home = temp.path();

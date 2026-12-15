@@ -356,7 +356,7 @@ pub async fn shutdown_runtime(
             if matches!(intent, BridgeExitIntent::Exit) {
                 match tokio::time::timeout(
                     remaining_until(deadline),
-                    bridge.studio.abort_studio_update_installation(),
+                    bridge.studio.updater().abort_installation(),
                 )
                 .await
                 {
@@ -397,7 +397,7 @@ pub async fn shutdown_runtime(
                 // installer may already own the handoff and must continue independently.
                 match tokio::time::timeout(
                     remaining_until(deadline),
-                    bridge.studio.abort_studio_update_installation(),
+                    bridge.studio.updater().abort_installation(),
                 )
                 .await
                 {
@@ -507,7 +507,7 @@ async fn handoff_update(version: &str, deadline: Instant) -> &'static BridgeUpda
                 version,
                 deadline,
                 cfg!(target_os = "linux"),
-                bridge.studio.launch_studio_update_on_exit(version),
+                bridge.studio.updater().launch_on_exit(version),
             )
             .await
         })

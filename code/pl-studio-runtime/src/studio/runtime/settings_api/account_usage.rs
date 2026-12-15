@@ -1,9 +1,9 @@
 use anyhow::Result;
 
-use super::super::StudioRuntime;
+use super::super::StudioAccountsHandle;
 
-impl StudioRuntime {
-    pub async fn check_account_usage(&self, account_id: &str) -> Result<()> {
-        self.accounts.account_usage.check(account_id).await
+impl StudioAccountsHandle<'_> {
+    pub async fn check_usage(self, account_id: &str) -> Result<()> {
+        self.runtime.accounts.account_usage.check(account_id).await
     }
 }

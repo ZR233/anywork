@@ -16,11 +16,7 @@ void main() {
 }
 
 void bootstrapStudio({AppGraph? graph}) {
-  final AppGraph application =
-      graph ??
-      (const bool.fromEnvironment('ANYWORK_DEMO')
-          ? createDemoAppGraph()
-          : createProductionAppGraph());
+  final AppGraph application = graph ?? createProductionAppGraph();
   FlutterError.onError = (details) {
     FlutterError.presentError(details);
     recordDartError(details.exception, details.stack);

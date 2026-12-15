@@ -27,7 +27,6 @@ use tokio_util::sync::CancellationToken;
 use crate::studio::WorkspaceUsageLease;
 use crate::studio::runtime::acp_accounts::AccountConnection;
 use crate::studio::runtime::acp_host_mcp::{HostMcp, HostMcpLaunch};
-use crate::studio::storage::calls::AcpCostSessionOrigin;
 use crate::studio::thread_factory::StudioThreadFactory;
 use crate::studio::thread_factory::mcp_index::ThreadMcpSlot;
 use crate::{
@@ -39,6 +38,7 @@ pub(crate) use continuation::{
 };
 pub(in crate::studio::runtime) use permission_decisions::PermissionDecision;
 use permission_decisions::{PermissionDecisions, TerminalPermission};
+use pl_studio_statistics::ledger::calls::AcpCostSessionOrigin;
 use report_delivery::ReportSlot;
 use statistics::AcpStatistics;
 
@@ -1190,10 +1190,12 @@ impl AcpResources {
                     events.commit_agent_update(agent_base, agent).await?;
                 } else {
                     events
-                        .commit_directory(crate::studio::store::directory::DirectoryDelta {
-                            agent_upserts: vec![agent],
-                            ..Default::default()
-                        })
+                        .commit_directory(
+                            pl_studio_storage::studio_store::directory::DirectoryDelta {
+                                agent_upserts: vec![agent],
+                                ..Default::default()
+                            },
+                        )
                         .await?;
                 }
             } else if let Some((session_base, agent_base)) = baseline {
@@ -1210,7 +1212,7 @@ impl AcpResources {
                     metadata.peer = Some(pushed_title(update));
                 }
                 events
-                    .commit_directory(crate::studio::store::directory::DirectoryDelta {
+                    .commit_directory(pl_studio_storage::studio_store::directory::DirectoryDelta {
                         session_upserts: vec![session],
                         agent_upserts: vec![agent],
                         ..Default::default()

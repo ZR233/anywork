@@ -39,8 +39,8 @@ pub(crate) async fn register_test_thread(
     store: &StudioStore,
     thread: &crate::Thread,
 ) -> Result<()> {
-    let mut delta = crate::studio::store::directory::DirectoryDelta::upsert_project(
-        crate::studio::store::directory::ProjectDirectoryRecord {
+    let mut delta = pl_studio_storage::studio_store::directory::DirectoryDelta::upsert_project(
+        pl_studio_storage::studio_store::directory::ProjectDirectoryRecord {
             id: thread.workspace_id.clone(),
             kind: crate::WorkspaceKind::Project,
             name: "Test".into(),
@@ -107,7 +107,7 @@ impl CloseFactoryFixture {
     }
 
     pub(crate) async fn install(&self, owner: &crate::session::SessionRuntime) -> Result<()> {
-        let calls = crate::studio::storage::calls::CallsStore::open(
+        let calls = pl_studio_statistics::ledger::calls::CallsStore::open(
             &self.store.product().paths().calls_database(),
         )
         .await?;

@@ -463,7 +463,7 @@ async fn durable_terminal_recovers_before_first_recipient_pending_flush() -> Res
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
     // The reopen below restores an existing installation, which requires both databases.
     let paths = crate::studio::paths::StudioPaths::from_home(temp.path().to_owned());
-    crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database())
+    pl_studio_statistics::ledger::calls::CallsStore::prepare(&paths.calls_database())
         .await?
         .close()
         .await?;
@@ -638,7 +638,7 @@ async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_chan
     let store = StudioStore::open(path.clone()).await?;
     // The reopen below reads an existing installation, which requires both databases.
     let paths = crate::studio::paths::StudioPaths::from_home(temp.path().to_owned());
-    crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database())
+    pl_studio_statistics::ledger::calls::CallsStore::prepare(&paths.calls_database())
         .await?
         .close()
         .await?;
@@ -698,7 +698,7 @@ async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_chan
     let resources = pl_studio_storage::resource_store::FileResourceStore::new(
         store.product().session_resources_dir(&child.id)?,
     );
-    let bytes = crate::studio::history_resources::read_material(
+    let bytes = pl_studio_storage::thread_writer::resources::read_material(
         &resources,
         &envelope["content"]["obligation"],
         None,

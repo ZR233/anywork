@@ -64,7 +64,8 @@ mod major_version_storage_tests {
             let paths = StudioPaths::from_home(temp.path().to_owned());
             let store = StudioStore::prepare_database(&paths.database()).await?;
             let calls =
-                crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database()).await?;
+                pl_studio_statistics::ledger::calls::CallsStore::prepare(&paths.calls_database())
+                    .await?;
             calls.close().await?;
             store.product().close().await?;
             let path = if missing_calls {
@@ -137,7 +138,7 @@ mod major_version_storage_tests {
         let store = StudioStore::open(paths.database()).await?;
         // The reopen below runs on an existing installation, which requires both databases;
         // keep the missing-catalog fault as the admission error under test.
-        crate::studio::storage::calls::CallsStore::prepare(&paths.calls_database())
+        pl_studio_statistics::ledger::calls::CallsStore::prepare(&paths.calls_database())
             .await?
             .close()
             .await?;

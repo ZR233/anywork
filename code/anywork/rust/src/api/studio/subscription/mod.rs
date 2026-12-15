@@ -2,7 +2,6 @@
 
 pub(crate) mod close_failures;
 pub(crate) mod error;
-pub(crate) mod factory;
 pub(crate) mod shutdown;
 pub(crate) mod startup;
 pub(crate) mod task;

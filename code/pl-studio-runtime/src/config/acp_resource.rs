@@ -1,21 +1,14 @@
-#[cfg(any(test, feature = "config-document-migration"))]
-use super::ConfigPaths;
-
 pub use pl_studio_config::acp_resource::{
     AcpDefinitionDiagnostic, AcpDefinitionEntry, AcpDefinitionError, AcpDefinitionsResource,
     AcpDefinitionsSnapshot,
 };
 
-#[cfg(any(test, feature = "config-document-migration"))]
-pub(crate) fn scan(paths: &ConfigPaths) -> AcpDefinitionsSnapshot {
-    pl_studio_config::acp_resource::scan(&paths.acp_dir(), paths.reads_user_configuration())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{
-        AcpLaunch, AcpServiceDefinition, ConfigRuntime, ConfigRuntimeError, ConfigStore,
+        AcpLaunch, AcpServiceDefinition, ConfigPaths, ConfigRuntime, ConfigRuntimeError,
+        ConfigStore,
     };
     use pl_studio_config::acp::validate_acp_account_id;
     use std::{collections::BTreeMap, fs};

@@ -12,9 +12,13 @@ pub(super) fn prepare_v3(
     root: &std::path::Path,
 ) -> Result<Option<AttachmentCatalog>> {
     use anyhow::{Context, ensure};
-    let mut table =
-        crate::toml_schema::parse(path, content, ENTITY, ATTACHMENT_CATALOG_SCHEMA_VERSION)?;
-    if crate::toml_schema::integer_header(&table, VERSION_KEY) != Some(3) {
+    let mut table = pl_studio_config::toml_schema::parse(
+        path,
+        content,
+        ENTITY,
+        ATTACHMENT_CATALOG_SCHEMA_VERSION,
+    )?;
+    if pl_studio_config::toml_schema::integer_header(&table, VERSION_KEY) != Some(3) {
         return Ok(None);
     }
     let mut archive_paths = std::collections::BTreeMap::new();
@@ -187,7 +191,7 @@ byteSize = {}
             .expect_err("must reject");
             assert!(error.chain().any(|cause| {
                 cause
-                    .downcast_ref::<crate::toml_schema::DocumentMigrationFailed>()
+                    .downcast_ref::<pl_studio_config::toml_schema::DocumentMigrationFailed>()
                     .is_some()
             }));
         }

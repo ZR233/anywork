@@ -71,6 +71,42 @@ impl OpenAiError {
         result.retry_hint = self.retry_hint;
         result
     }
+    /// Applies vendor-specific HTTP status tweaks and business-code classification on top of the
+    /// shared OpenAI envelope decoder, while preserving `terminal_kind` precedence.
+    pub fn into_classified(
+        self,
+        fallback: &ClassifiedProviderError,
+        classify_vendor: impl FnOnce(&Self) -> Option<(Kind, bool)>,
+    ) -> ClassifiedProviderError {
+        let (kind, retryable) = if let Some(kind) = self.terminal_kind {
+            (kind, false)
+        } else {
+            classify_vendor(&self).unwrap_or((fallback.kind, fallback.retryable))
+        };
+        self.classify(kind, retryable)
+    }
+}
+
+/// Decodes and classifies an OpenAI-family provider error using a shared HTTP status fallback
+/// skeleton and vendor-provided status/code classifiers.
+pub fn classify_openai_error(
+    input: &ProviderErrorInput<'_>,
+    fallback_on_http_status: bool,
+    adjust_status_fallback: impl FnOnce(Option<u16>, &mut ClassifiedProviderError),
+    classify_vendor: impl FnOnce(&OpenAiError, Option<u16>) -> Option<(Kind, bool)>,
+) -> Result<Option<ClassifiedProviderError>, ErrorDecodeError> {
+    let error = decode_openai_error(input)?;
+    let status = input.failure_status(error.as_ref().and_then(|error| error.http_status));
+    let mut fallback = ClassifiedProviderError::from_http_status(status);
+    adjust_status_fallback(status, &mut fallback);
+    let Some(error) = error else {
+        return Ok(
+            (fallback_on_http_status && status.is_some_and(|s| s >= 400)).then_some(fallback),
+        );
+    };
+    Ok(Some(error.into_classified(&fallback, |err| {
+        classify_vendor(err, status)
+    })))
 }
 
 pub fn decode_openai_error(

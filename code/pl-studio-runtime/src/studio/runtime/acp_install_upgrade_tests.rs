@@ -220,7 +220,7 @@ async fn wait_install_snapshot(
     predicate: impl Fn(&AcpInstallSnapshot) -> bool,
 ) -> Result<AcpInstallSnapshot> {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let updates = runtime.open_acp_install_observation(Default::default());
+        let updates = runtime.accounts().observe_acp_install(Default::default());
         loop {
             let snapshot = updates
                 .next()

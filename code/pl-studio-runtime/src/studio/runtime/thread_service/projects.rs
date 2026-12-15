@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::studio::records::WorkspaceRecord;
 use crate::studio::store::ProjectRow;
-use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord};
+use pl_studio_storage::studio_store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 
 use super::super::StudioRuntime;
 

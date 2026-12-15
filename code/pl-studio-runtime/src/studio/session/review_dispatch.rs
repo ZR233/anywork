@@ -154,7 +154,7 @@ async fn saved_review_delivery(
             && event.kind == crate::history::HistoryEventKind::ReviewDeliveryRecorded
             && event.message_id.as_deref() == Some(message_id)
             && event.source
-                == Some(crate::studio::history_delivery::source(
+                == Some(pl_studio_storage::thread_writer::delivery::source(
                     source,
                     "review_delivery",
                 )),
@@ -168,10 +168,13 @@ async fn saved_review_delivery(
     let resources = pl_studio_storage::resource_store::FileResourceStore::new(
         store.product().session_resources_dir(source)?,
     );
-    let bytes =
-        crate::studio::history_resources::read_material(&resources, &envelope["deliveryRef"], None)
-            .await?
-            .context("saved review delivery payload is missing")?;
+    let bytes = pl_studio_storage::thread_writer::resources::read_material(
+        &resources,
+        &envelope["deliveryRef"],
+        None,
+    )
+    .await?
+    .context("saved review delivery payload is missing")?;
     let payload: any_agent::context::OpaquePayload = serde_json::from_slice(&bytes)?;
     ensure!(
         payload.format() == "pl.studio.review-delivery" && payload.version() == 1,

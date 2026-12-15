@@ -22,7 +22,6 @@ pub mod desired;
 pub mod document_wire;
 pub mod error;
 pub mod fs_util;
-pub mod legacy_document;
 pub mod mcp;
 pub mod mcp_document;
 pub mod mcp_resource;

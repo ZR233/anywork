@@ -17,7 +17,8 @@ impl Fixture {
         let project = host.runtime.open_project(&workspace).await?;
         let bots = host.bots();
         host.runtime
-            .save_bot(SaveBotRequest {
+            .bots()
+            .save(SaveBotRequest {
                 operation_id: "archive-fixture-save".into(),
                 bot_id: Some("archive-fixture".into()),
                 expected_config_revision: 0,

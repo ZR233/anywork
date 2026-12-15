@@ -22,7 +22,8 @@ pub async fn studio_read_acp_agent_info(
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .read_acp_agent_info(target.into())
+        .acp()
+        .read_agent_info(target.into())
         .await
         .map(Into::into)
         .map_err(acp_business::runtime_error)

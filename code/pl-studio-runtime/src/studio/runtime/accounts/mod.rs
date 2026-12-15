@@ -31,26 +31,79 @@ impl super::AccountServices {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct StudioAccountsHandle<'a> {
+    pub(in crate::studio::runtime) runtime: &'a StudioRuntime,
+}
+
 impl StudioRuntime {
+    pub fn accounts(&self) -> StudioAccountsHandle<'_> {
+        StudioAccountsHandle { runtime: self }
+    }
+}
+
+impl StudioAccountsHandle<'_> {
     /// Opens one independent display demand. Registration precedes every possible baseline read.
     /// No query, read, open or resynchronization contacts a provider or mutates settings.
-    pub fn open_account_observation(
-        &self,
-        target: AccountObservationTarget,
-    ) -> Result<AccountObservation> {
+    pub fn open_observation(self, target: AccountObservationTarget) -> Result<AccountObservation> {
         observation::open(
-            self.lifecycle.observations.readers_cancellation(),
-            self.accounts.clone(),
+            self.runtime.lifecycle.observations.readers_cancellation(),
+            self.runtime.accounts.clone(),
             target,
         )
     }
 
     /// Reads precisely one domain/target. A stamp can only satisfy that domain's observation barrier.
-    pub fn read_account_domain(
-        &self,
-        target: &AccountObservationTarget,
-    ) -> Result<AccountDomainFrame> {
-        projection::read(&self.accounts, target)
+    pub fn read_domain(self, target: &AccountObservationTarget) -> Result<AccountDomainFrame> {
+        projection::read(&self.runtime.accounts, target)
+    }
+
+    pub fn observe_model_catalog(
+        self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> super::LatestObservation<crate::StudioModelCatalogStateSnapshot> {
+        crate::config::observation::observe_model_catalog(
+            &self.runtime.config_runtime,
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn observe_acp_auth(
+        self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> super::LatestObservation<crate::AcpAuthSnapshot> {
+        self.runtime.accounts.acp_accounts.observe_acp_auth(
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn observe_acp_install(
+        self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> super::LatestObservation<crate::AcpInstallSnapshot> {
+        self.runtime.accounts.acp_install.observe_acp_install(
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn observe_acp_local_detection(
+        self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> super::LatestObservation<crate::AcpLocalDetectionSnapshot> {
+        self.runtime
+            .accounts
+            .acp_detection
+            .observe_acp_local_detection(
+                self.runtime.owner_epoch(),
+                cancellation,
+                self.runtime.lifecycle.observations.readers_cancellation(),
+            )
     }
 }
 
@@ -83,19 +136,27 @@ mod tests {
             ..StudioRuntimeOptions::desktop()
         })
         .await?;
-        let baseline = runtime.read_account_domain(&AccountObservationTarget::Summaries)?;
-        let summaries = runtime.open_account_observation(AccountObservationTarget::Summaries)?;
+        let baseline = runtime
+            .accounts()
+            .read_domain(&AccountObservationTarget::Summaries)?;
+        let summaries = runtime
+            .accounts()
+            .open_observation(AccountObservationTarget::Summaries)?;
         assert_eq!(summaries.next().await?, Some(baseline.clone()));
-        let removed = runtime.open_account_observation(AccountObservationTarget::Detail {
-            identity: AccountIdentity::Acp {
-                account_id: "disabled".into(),
-            },
-        })?;
-        let kept = runtime.open_account_observation(AccountObservationTarget::Detail {
-            identity: AccountIdentity::Acp {
-                account_id: "enabled".into(),
-            },
-        })?;
+        let removed = runtime
+            .accounts()
+            .open_observation(AccountObservationTarget::Detail {
+                identity: AccountIdentity::Acp {
+                    account_id: "disabled".into(),
+                },
+            })?;
+        let kept = runtime
+            .accounts()
+            .open_observation(AccountObservationTarget::Detail {
+                identity: AccountIdentity::Acp {
+                    account_id: "enabled".into(),
+                },
+            })?;
         assert!(matches!(
             removed.next().await?,
             Some(AccountDomainFrame::Detail {
@@ -160,7 +221,9 @@ mod tests {
         std::fs::remove_file(definitions.join("bad.toml"))?;
         std::fs::remove_file(definitions.join("disabled.toml"))?;
         assert_eq!(
-            runtime.read_account_domain(&AccountObservationTarget::Summaries)?,
+            runtime
+                .accounts()
+                .read_domain(&AccountObservationTarget::Summaries)?,
             baseline
         );
         let committed = runtime.config_runtime.reload_acp_definitions()?;
@@ -213,16 +276,24 @@ mod tests {
         .await?;
         let config = runtime.config_runtime.read()?;
         let (id, _) = config.config.models.accounts.first_key_value().unwrap();
-        let summaries = runtime.open_account_observation(AccountObservationTarget::Summaries)?;
-        let detail = runtime.open_account_observation(AccountObservationTarget::Detail {
-            identity: AccountIdentity::Native {
+        let summaries = runtime
+            .accounts()
+            .open_observation(AccountObservationTarget::Summaries)?;
+        let detail = runtime
+            .accounts()
+            .open_observation(AccountObservationTarget::Detail {
+                identity: AccountIdentity::Native {
+                    account_id: id.to_string(),
+                },
+            })?;
+        let models = runtime
+            .accounts()
+            .open_observation(AccountObservationTarget::Models {
                 account_id: id.to_string(),
-            },
-        })?;
-        let models = runtime.open_account_observation(AccountObservationTarget::Models {
-            account_id: id.to_string(),
-        })?;
-        let independent = runtime.open_account_observation(AccountObservationTarget::Summaries)?;
+            })?;
+        let independent = runtime
+            .accounts()
+            .open_observation(AccountObservationTarget::Summaries)?;
         independent.close().await?;
         assert!(independent.next().await?.is_none());
         assert!(summaries.next().await?.is_some());
@@ -333,8 +404,9 @@ mod tests {
             ..StudioRuntimeOptions::desktop()
         })
         .await?;
-        let AccountDomainFrame::Summaries { accounts, .. } =
-            runtime.read_account_domain(&AccountObservationTarget::Summaries)?
+        let AccountDomainFrame::Summaries { accounts, .. } = runtime
+            .accounts()
+            .read_domain(&AccountObservationTarget::Summaries)?
         else {
             panic!("expected summaries");
         };

@@ -29,12 +29,15 @@ pub async fn start_acp_install(
     provider: BridgeAcpProvider,
 ) -> Result<BridgeAcpInstallCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
-    Ok(bridge_acp_install_reply(bridge.studio.start_acp_install(
-        StartAcpInstallRequest {
-            operation_id,
-            provider: protocol_acp_install_provider(provider),
-        },
-    )?))
+    Ok(bridge_acp_install_reply(
+        bridge
+            .studio
+            .accounts()
+            .start_acp_install(StartAcpInstallRequest {
+                operation_id,
+                provider: protocol_acp_install_provider(provider),
+            })?,
+    ))
 }
 
 /// 取消当前安装操作；`target_operation_id` 必须命中当前 operation 才生效。
@@ -44,13 +47,16 @@ pub async fn cancel_acp_install(
     target_operation_id: String,
 ) -> Result<BridgeAcpInstallCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
-    Ok(bridge_acp_install_reply(bridge.studio.cancel_acp_install(
-        CancelAcpInstallRequest {
-            operation_id,
-            provider: protocol_acp_install_provider(provider),
-            target_operation_id,
-        },
-    )?))
+    Ok(bridge_acp_install_reply(
+        bridge
+            .studio
+            .accounts()
+            .cancel_acp_install(CancelAcpInstallRequest {
+                operation_id,
+                provider: protocol_acp_install_provider(provider),
+                target_operation_id,
+            })?,
+    ))
 }
 
 /// 触发一次受管 server 新版本检查（仅支持 `1.x` 范围；同步受理后后台执行并推送到 Account Observation）。
@@ -62,6 +68,7 @@ pub async fn check_acp_install_update(
     Ok(bridge_acp_install_reply(
         bridge
             .studio
+            .accounts()
             .check_acp_install_update(CheckAcpInstallUpdateRequest {
                 operation_id,
                 provider: protocol_acp_install_provider(provider),

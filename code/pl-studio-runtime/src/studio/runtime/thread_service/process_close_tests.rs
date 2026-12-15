@@ -4,7 +4,6 @@ use super::{StudioRuntime, test_support};
 use crate::studio::{
     paths::{SqliteFileMode, sqlite_file_options},
     runtime::StudioSubmitPromptRequest,
-    storage::tool_task,
 };
 use any_agent::{
     context::{ContextContent, ResourceReader, ResourceReference},
@@ -19,6 +18,7 @@ use pl_model::model::{ModelDefinition, ModelTransportProfile};
 use pl_provider_fixture::{
     FixtureServer, Protocol, RealtimeToolCall, Reply, Step, responses_text, responses_tool_calls,
 };
+use pl_studio_storage::thread_writer::tool_task;
 use pl_tool::command::ProcessManagerLifecycle;
 use sea_orm::{ConnectionTrait, Database, Statement};
 use serde::Deserialize as _;

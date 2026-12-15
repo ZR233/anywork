@@ -43,11 +43,11 @@ pub(super) fn ensure_operation_id(operation_id: &str) -> Result<()> {
 }
 
 pub(super) fn acp_error(code: StudioErrorCode, message: &str, retryable: bool) -> anyhow::Error {
-    super::super::acp_ops::studio_error(code, message, retryable)
+    pl_acp_install::acp_ops::studio_error(code, message, retryable)
 }
 
-pub(super) fn ledger_rejection(error: super::super::acp_ops::LedgerError) -> anyhow::Error {
-    super::super::acp_ops::ledger_error(
+pub(super) fn ledger_rejection(error: pl_acp_install::acp_ops::LedgerError) -> anyhow::Error {
+    pl_acp_install::acp_ops::ledger_error(
         error,
         "该 operationId 已绑定另一个 ACP 认证意图",
         "已受理的 ACP 认证操作身份过多，请重启运行时后重试",
@@ -146,7 +146,7 @@ pub(super) fn map_auth_server(server: Option<pl_acp::auth::ServerInfo>) -> Optio
 }
 
 pub(super) fn map_auth_methods(methods: Vec<pl_acp::auth::AuthMethod>) -> Vec<AcpAuthMethod> {
-    super::super::acp_ops::map_auth_methods(methods)
+    pl_acp_install::acp_ops::map_auth_methods(methods)
 }
 
 /// 协议失败到产品失败状态的穷尽映射；消息由类别与阶段生成，不转发原始 RPC 文本。

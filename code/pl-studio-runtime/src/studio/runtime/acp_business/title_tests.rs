@@ -64,7 +64,7 @@ async fn composer_replacement_stops_old_scope_and_publishes_one_attachment_recei
         let mut activity = resources.session()?.activity_changes();
         tokio::fs::write(root.join("mode"), "prompt-hold").await?;
         let first = runtime
-            .acp_submit_composer(target.clone(), "first".into(), "old input".into(), vec![])
+            .acp().submit_composer(target.clone(), "first".into(), "old input".into(), vec![])
             .await?;
         timeout(DEADLINE, async {
             while !root.join("prompting").try_exists()? {
@@ -93,7 +93,7 @@ async fn composer_replacement_stops_old_scope_and_publishes_one_attachment_recei
         };
         assert_eq!(
             runtime
-                .acp_submit_composer_request(AcpSubmitComposerRequest {
+                .acp().submit_composer_request(AcpSubmitComposerRequest {
                     expected_active_run: None,
                     ..request("idle-only")
                 })
@@ -112,7 +112,7 @@ async fn composer_replacement_stops_old_scope_and_publishes_one_attachment_recei
             }],
             ..request("replacement")
         };
-        let replace = runtime.acp_submit_composer_request(submitted.clone());
+        let replace = runtime.acp().submit_composer_request(submitted.clone());
         let release = async {
             timeout(
                 DEADLINE,
@@ -120,9 +120,9 @@ async fn composer_replacement_stops_old_scope_and_publishes_one_attachment_recei
             )
             .await??;
             // The peer has not even read the cancel yet and cannot have replied.
-            assert_eq!(runtime.acp_session_snapshot(target.clone()).await?.active_run, Some(first.run));
+            assert_eq!(runtime.acp().session_snapshot(target.clone()).await?.active_run, Some(first.run));
             assert_eq!(
-                timeout(DEADLINE, runtime.acp_submit_composer_request(request("contender")))
+                timeout(DEADLINE, runtime.acp().submit_composer_request(request("contender")))
                     .await?
                     .unwrap_err()
                     .kind,
@@ -155,7 +155,7 @@ async fn composer_replacement_stops_old_scope_and_publishes_one_attachment_recei
             owner.submit_external(old_scope_program(), CancellationToken::new()).await,
             Err(ThreadError::Cancelled)
         ));
-        assert_eq!(runtime.acp_submit_composer_request(submitted).await?, receipt);
+        assert_eq!(runtime.acp().submit_composer_request(submitted).await?, receipt);
 
         let observer = open.observation.as_mut().context("original observation")?;
         let mut old_has_completed = false;
@@ -235,10 +235,10 @@ async fn cancelled_composer_replacement_rolls_back_and_can_retry_same_operation(
         let resources = composer_resources(runtime, &target)?;
         let mut activity = resources.session()?.activity_changes();
         let first = runtime
-            .acp_submit_composer(target.clone(), "A".into(), "first".into(), vec![])
+            .acp().submit_composer(target.clone(), "A".into(), "first".into(), vec![])
             .await?;
         let operation_id = "cancelled-B".to_owned();
-        let handle = runtime.prepare_acp_composer(target.clone(), operation_id.clone())?;
+        let handle = runtime.acp().prepare_composer(target.clone(), operation_id.clone())?;
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(1, 1).write_to(&mut png, image::ImageFormat::Png)?;
         let attachments = vec![ComposerAttachmentSource::Bytes {
@@ -260,7 +260,7 @@ async fn cancelled_composer_replacement_rolls_back_and_can_retry_same_operation(
         cancelled?;
         assert_eq!(result.unwrap_err().kind, AcpBusinessFailureKind::Cancelled);
         assert!(runtime.store.list_thread_attachments(&target.thread_id).await?.is_empty());
-        assert_eq!(runtime.acp_session_snapshot(target.clone()).await?.active_run, Some(first.run));
+        assert_eq!(runtime.acp().session_snapshot(target.clone()).await?.active_run, Some(first.run));
         tokio::fs::write(&release, b"").await?;
         let observation = open.observation.as_mut().context("original observation")?;
         timeout(DEADLINE, async {
@@ -281,7 +281,7 @@ async fn cancelled_composer_replacement_rolls_back_and_can_retry_same_operation(
         })
         .await??;
         let receipt = runtime
-            .acp_submit_composer_request(AcpSubmitComposerRequest {
+            .acp().submit_composer_request(AcpSubmitComposerRequest {
                 target,
                 operation_id,
                 text: "retryable".into(),
@@ -324,7 +324,11 @@ async fn acp_composer_handle_cancellation_releases_capacity_without_admitting_la
         let mut open = fixture.open().await?;
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
-        let prepare = |id: &str| runtime.prepare_acp_composer(open.target.clone(), id.into());
+        let prepare = |id: &str| {
+            runtime
+                .acp()
+                .prepare_composer(open.target.clone(), id.into())
+        };
         assert!(!runtime.cancel_composer_operation("not-registered"));
         let cancelled = prepare("cancelled")?;
         let unused = prepare("unused")?;
@@ -387,7 +391,7 @@ async fn acp_composer_handle_preserves_an_accepted_run_after_the_receipt_waiter_
         let target = open.target.clone();
         let resources = composer_resources(runtime, &target)?;
         let title_gate = resources.title_update_admission().await.context("hold publication receipt")?;
-        let handle = runtime.prepare_acp_composer(target.clone(), "accepted".into())?;
+        let handle = runtime.acp().prepare_composer(target.clone(), "accepted".into())?;
         let mut sending = Box::pin(handle.submit("original".into(), vec![]));
         let observer = open.observation.as_mut().context("ACP entry observation")?;
         let run = tokio::select! {
@@ -417,7 +421,7 @@ async fn acp_composer_handle_preserves_an_accepted_run_after_the_receipt_waiter_
             }
         }).await?;
         assert!(!runtime.cancel_composer_operation("accepted"));
-        let replay = runtime.prepare_acp_composer(target, "accepted".into())?;
+        let replay = runtime.acp().prepare_composer(target, "accepted".into())?;
         assert!(!replay.cancel());
         let receipt = replay.submit("original".into(), vec![]).await?;
         assert_eq!(receipt.run, run);
@@ -453,7 +457,7 @@ async fn acp_composer_can_cancel_before_fingerprinting() -> Result<()> {
             Ok::<_, anyhow::Error>(())
         };
         let (result, cancel) = tokio::join!(
-            runtime.acp_submit_composer(
+            runtime.acp().submit_composer(
                 target.clone(),
                 "cancel-before-fingerprint".into(),
                 "Discarded text".into(),
@@ -501,7 +505,9 @@ async fn acp_composer_rolls_back_only_its_records_and_reports_failed_restoration
             bytes: CLIP.into(),
         };
         let submit = |id: &str, attachment| {
-            runtime.acp_submit_composer(target.clone(), id.into(), id.into(), vec![attachment])
+            runtime
+                .acp()
+                .submit_composer(target.clone(), id.into(), id.into(), vec![attachment])
         };
         let receipt = submit("accepted", attachment.clone()).await?;
         assert_eq!(submit("accepted", attachment).await?, receipt);
@@ -636,7 +642,7 @@ async fn acp_composer_settles_a_catalog_failure_after_replace_before_releasing_f
         let resources = composer_resources(runtime, &target)?;
         let mut completion = resources.session()?.completion_changes();
         let submit = |id: &str| {
-            runtime.acp_submit_composer(
+            runtime.acp().submit_composer(
                 target.clone(),
                 id.into(),
                 id.into(),
@@ -739,7 +745,8 @@ async fn peer_turn(
     .await?;
     let run = fixture
         .runtime
-        .prompt_acp_session(open.target.clone(), vec![text(prompt)])
+        .acp()
+        .prompt_session(open.target.clone(), vec![text(prompt)])
         .await?;
     let observer = open.observation.as_mut().context("original ACP observer")?;
     timeout(DEADLINE, async {
@@ -850,7 +857,8 @@ async fn composer_archives_image_previews_independently_of_acp_delivery() -> Res
                     .collect()
             };
             let receipt = runtime
-                .acp_submit_composer(
+                .acp()
+                .submit_composer(
                     target.clone(),
                     "image-previews".into(),
                     "look".into(),
@@ -1009,7 +1017,8 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
         ];
         let expected_user_blocks = attachments.len() + 1;
         let receipt = runtime
-            .acp_submit_composer(
+            .acp()
+            .submit_composer(
                 target.clone(),
                 "composer-one".into(),
                 "User title".into(),
@@ -1086,7 +1095,8 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
         );
         assert_eq!(
             runtime
-                .acp_submit_composer(
+                .acp()
+                .submit_composer(
                     target.clone(),
                     "composer-one".into(),
                     "User title".into(),
@@ -1129,7 +1139,8 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
             anyhow::bail!("expected exactly one workflow context block, got {host_states:?}");
         };
         let retained_host_state = runtime
-            .read_acp_agent_info(target.clone())
+            .acp()
+            .read_agent_info(target.clone())
             .await?
             .latest_turn_host_state
             .context("Composer admission did not retain its host state")?;
@@ -1226,7 +1237,7 @@ async fn acp_catalog_write_allows_another_session_and_cancelled_input_never_reac
         b.completion.wait().await?;
         let (reached, release) = runtime.store.pause_attachment_write(&a.target.thread_id);
         let request = |target, id: &str| {
-            runtime.acp_submit_composer(
+            runtime.acp().submit_composer(
                 target,
                 id.into(),
                 id.into(),
@@ -1316,7 +1327,7 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
         )
         .await?;
         ensure!(next_title(&directory).await? == "Fix the documentation");
-        let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
+        let snapshot = runtime.acp().session_snapshot(target.clone()).await?;
         let remote_id = snapshot.acp_session_id.context("peer session ID")?;
         let cwd = &fixture.workspace.path;
         let listing = fixture.home.path().join("listed.json");
@@ -1329,7 +1340,8 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
         )
         .await?;
         runtime
-            .list_acp_sessions(target.clone(), ListSessionsRequest::new())
+            .acp()
+            .list_sessions(target.clone(), ListSessionsRequest::new())
             .await?;
         ensure!(current()?.display_title() == "Fix the documentation");
         ensure!(
@@ -1349,7 +1361,8 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
         .await?;
         ensure!(
             runtime
-                .list_acp_sessions(target.clone(), ListSessionsRequest::new())
+                .acp()
+                .list_sessions(target.clone(), ListSessionsRequest::new())
                 .await?
                 .sessions
                 .len()
@@ -1370,7 +1383,8 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
         .await?;
         ensure!(next_title(&directory).await? == "Server document title");
         runtime
-            .list_acp_sessions(target.clone(), ListSessionsRequest::new())
+            .acp()
+            .list_sessions(target.clone(), ListSessionsRequest::new())
             .await?;
         ensure!(current()?.display_title() == "Server document title");
 
@@ -1383,7 +1397,8 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
         .await?;
         ensure!(next_title(&directory).await? == "Fix the documentation");
         runtime
-            .list_acp_sessions(target.clone(), ListSessionsRequest::new())
+            .acp()
+            .list_sessions(target.clone(), ListSessionsRequest::new())
             .await?;
         ensure!(current()?.display_title() == "Fix the documentation");
 
@@ -1419,7 +1434,8 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
         ensure!(current()?.display_title() == "Fix the documentation");
         ensure!(
             runtime
-                .close_acp_session(target.clone())
+                .acp()
+                .close_session(target.clone())
                 .await?
                 .local_complete
         );
@@ -1436,7 +1452,8 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
         )
         .await?;
         let mut reopened = runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: "business-peer".into(),
                 expected_connection_revision: fixture.revision,
                 workspace_id: fixture.workspace.id.clone(),
@@ -1464,7 +1481,8 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
         ensure!(current()?.display_title() == "Fix the documentation");
         ensure!(
             runtime
-                .close_acp_session(reopened.target)
+                .acp()
+                .close_session(reopened.target)
                 .await?
                 .local_complete
         );
@@ -1509,7 +1527,8 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
         ensure!(next_title(&directory).await? == "New Session");
         ensure!(
             runtime
-                .prompt_acp_session(
+                .acp()
+                .prompt_session(
                     target.clone(),
                     vec![
                         text("not accepted"),
@@ -1536,7 +1555,7 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
             .directory_facts(thread)
             .context("published root")?;
         ensure!(session.display_title() == "Actual first input");
-        ensure!(runtime.close_acp_session(target).await?.local_complete);
+        ensure!(runtime.acp().close_session(target).await?.local_complete);
         directory.close().await?;
         ensure!(
             directory.next().await?.is_none(),
@@ -1548,7 +1567,8 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
         let attachment_directory = runtime.observe_thread(target.thread_id.clone())?;
         ensure!(next_title(&attachment_directory).await? == "New Session");
         runtime
-            .prompt_acp_session(
+            .acp()
+            .prompt_session(
                 target.clone(),
                 vec![ContentBlock::ResourceLink(ResourceLink::new(
                     "fixture",
@@ -1562,7 +1582,7 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
             .directory_facts(&target.thread_id)
             .context("attachment-only root")?;
         ensure!(session.display_title() == "New Session");
-        ensure!(runtime.close_acp_session(target).await?.local_complete);
+        ensure!(runtime.acp().close_session(target).await?.local_complete);
         attachment_directory.close().await?;
         ensure!(attachment_directory.next().await?.is_none());
         Ok::<_, anyhow::Error>(())

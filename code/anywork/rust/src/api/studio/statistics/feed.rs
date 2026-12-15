@@ -8,7 +8,7 @@ use super::types::{
     BridgeStatisticsScopeIdentity, BridgeStatisticsSummaryPage,
 };
 use crate::api::studio::bridge_runtime::active_bridge;
-use crate::api::studio::subscription::factory::BridgeObservationFactory;
+use crate::api::studio::observation::factory::BridgeObservationFactory;
 use crate::api::studio::types::BridgeError;
 use crate::pull_observation::{BridgePullObservation, PullObservationSource};
 use pl_studio_statistics::{StatisticsFeed, StatisticsReadScope};
@@ -27,7 +27,7 @@ impl BridgeObservationFactory {
                 &self.scope,
                 "statisticsFeeds",
                 "A statistics feed next read is already in flight",
-                move |_| async move { Ok(source.open_statistics_feed().await) },
+                move |_| async move { Ok(source.statistics().open_feed().await) },
             )
             .await?,
         })
@@ -165,7 +165,7 @@ mod tests {
     use pl_lifecycle::ScopeOwner;
     use std::time::Duration;
 
-    use crate::api::studio::subscription::factory::tests::Environment;
+    use crate::api::studio::observation::factory::tests::Environment;
 
     #[tokio::test]
     async fn closing_read_scope_keeps_feed_and_runtime_usable() -> Result<()> {

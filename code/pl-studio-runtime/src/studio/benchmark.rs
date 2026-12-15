@@ -17,15 +17,15 @@ use sha2::{Digest, Sha256};
 
 use super::StudioStore;
 use super::runtime::GlobalStatisticsProjection;
-use super::storage::calls::{
-    CallAgentKey, CallIdentity, CallRetention, CallStatus, CallsStore, SessionCostRollup,
-};
 use super::storage::thread_writer::benchmark::WriterFixture;
 use pl_studio_statistics::PerformanceSampleRow;
+use pl_studio_statistics::ledger::calls::{
+    CallAgentKey, CallIdentity, CallRetention, CallStatus, CallsStore, SessionCostRollup,
+};
 
 mod storage_io;
 
-pub use super::storage::calls::observation::ObservationSnapshot;
+pub use pl_studio_statistics::ledger::calls::observation::ObservationSnapshot;
 pub use storage_io::StorageIo;
 
 pub const SEED: u64 = 209;

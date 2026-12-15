@@ -1,6 +1,4 @@
-use super::{
-    DemoMode, ensure_flutter_dependencies, print_context, run_flutter, run_os_tool, run_tool,
-};
+use super::{ensure_flutter_dependencies, print_context, run_flutter, run_os_tool, run_tool};
 use anyhow::{Context, Result, bail};
 use pl_dev_support::paths;
 use std::collections::BTreeMap;
@@ -110,7 +108,7 @@ fn generate_gui_sources_from_existing_dependencies(
     workspace_root: &Path,
     app_dir: &Path,
 ) -> Result<()> {
-    run_flutter(workspace_root, app_dir, &["gen-l10n"], DemoMode::Native)?;
+    run_flutter(workspace_root, app_dir, &["gen-l10n"])?;
     ensure_frb_codegen_version()?;
     run_frb_codegen(workspace_root, app_dir)?;
     remove_orphaned_build_runner_outputs(&app_dir.join("lib"))?;

@@ -107,7 +107,7 @@ impl Driver {
             "acp-live-fixture-child-account",
         )
         .await?;
-        runtime.save_user_agent_profile(
+        runtime.settings().save_user_agent_profile(
             "acp-live-install-fixture-child-profile".into(),
             None,
             CHILD_PROFILE,
@@ -259,7 +259,8 @@ impl Driver {
         );
         let mut open = self
             .runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: self.config.account_id.clone(),
                 expected_connection_revision: self.account_revision,
                 workspace_id: workspace.id.clone(),
@@ -269,11 +270,17 @@ impl Driver {
             .await
             .map_err(|error| anyhow::anyhow!("open the ACP session: {error:?}"))?;
         if Instant::now() >= scenario_deadline {
-            self.runtime.close_acp_session(open.target.clone()).await?;
+            self.runtime
+                .acp()
+                .close_session(open.target.clone())
+                .await?;
             bail!("scenario deadline during session open");
         }
         let Some(mut observation) = open.observation.take() else {
-            self.runtime.close_acp_session(open.target.clone()).await?;
+            self.runtime
+                .acp()
+                .close_session(open.target.clone())
+                .await?;
             bail!("the ACP session exposes no observation");
         };
         let ready = tokio::time::timeout(
@@ -300,7 +307,7 @@ impl Driver {
         match ready {
             Ok(Ok(())) => {}
             result => {
-                if let Err(error) = self.runtime.close_acp_session(open.target.clone()).await {
+                if let Err(error) = self.runtime.acp().close_session(open.target.clone()).await {
                     eprintln!("acp_wait_live: cleanup after readiness failure: {error}");
                 }
                 match result {
@@ -316,7 +323,7 @@ impl Driver {
         }
         let run = match tokio::time::timeout_at(
             scenario_deadline.into(),
-            self.runtime.prompt_acp_session(
+            self.runtime.acp().prompt_session(
                 open.target.clone(),
                 vec![ContentBlock::Text(TextContent::new(prompt.as_str()))],
             ),
@@ -325,7 +332,7 @@ impl Driver {
         {
             Ok(Ok(run)) => run,
             result => {
-                if let Err(error) = self.runtime.close_acp_session(open.target.clone()).await {
+                if let Err(error) = self.runtime.acp().close_session(open.target.clone()).await {
                     eprintln!("acp_wait_live: cleanup after submission failure: {error}");
                 }
                 bail!("submit the scenario prompt failed or exceeded budget: {result:?}");
@@ -504,7 +511,9 @@ impl Driver {
                     if scenario.intent == Intent::CancelPark && !cancelled {
                         match tokio::time::timeout_at(
                             scenario_deadline.into(),
-                            self.runtime.interrupt_acp_session(open.target.clone(), run),
+                            self.runtime
+                                .acp()
+                                .interrupt_session(open.target.clone(), run),
                         )
                         .await
                         {
@@ -762,7 +771,8 @@ impl Driver {
         }
         // Capture and judge all task evidence while the original owner/session is still open.
         self.runtime
-            .close_acp_session(open.target.clone())
+            .acp()
+            .close_session(open.target.clone())
             .await
             .map_err(|error| anyhow::anyhow!("close the ACP session failed: {error:?}"))?;
         Ok(())
@@ -1250,7 +1260,8 @@ async fn register_fixture_account(
     let program = peer_root.join("peer.py");
     let isolated = peer_root.join("home");
     runtime
-        .save_acp_account(UpdateAcpAccountRequest {
+        .accounts()
+        .save_acp(UpdateAcpAccountRequest {
             operation_id: operation_id.to_string(),
             expected_document_revision: None,
             account: AcpAccountUpdate {
@@ -1298,7 +1309,8 @@ fn live_account_revision(runtime: &StudioRuntime, config: &LiveConfig) -> Result
 
 fn account_revision(runtime: &StudioRuntime, account_id: &str) -> Result<Option<u64>> {
     let settings = runtime
-        .read_settings()
+        .settings()
+        .read()
         .map_err(|error| anyhow::anyhow!("read the Studio settings: {error:?}"))?;
     Ok(settings
         .config

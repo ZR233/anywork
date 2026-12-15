@@ -319,7 +319,7 @@ impl StudioRuntime {
                 let store = StudioStore::prepare_database(&resolved.paths.database())
                     .await
                     .map_err(|error| StudioStartupError::input("prepare_storage", error))?;
-                match crate::studio::storage::calls::CallsStore::prepare(
+                match pl_studio_statistics::ledger::calls::CallsStore::prepare(
                     &resolved.paths.calls_database(),
                 )
                 .await
@@ -638,7 +638,7 @@ fn prefer_environment(first: StudioStartupError, second: StudioStartupError) -> 
 }
 
 async fn close_startup_resources(
-    calls: &crate::studio::storage::calls::CallsStore,
+    calls: &pl_studio_statistics::ledger::calls::CallsStore,
     store: &StudioStore,
     startup_error: StudioStartupError,
 ) -> StudioStartupError {

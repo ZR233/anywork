@@ -159,7 +159,7 @@ pub(in crate::studio) fn observe_persistence(
 
 pub(in crate::studio) fn observe_persistence_queue(
     coordinator: &ThreadPersistenceCoordinator,
-    calls: crate::studio::storage::calls::CallsStore,
+    calls: pl_studio_statistics::ledger::calls::CallsStore,
     owner_epoch: &str,
     cancellation: CancellationToken,
     runtime_cancellation: CancellationToken,
@@ -179,7 +179,7 @@ pub(in crate::studio) fn observe_persistence_queue(
 
 pub(in crate::studio) fn queue_state_if_changed(
     coordinator: &ThreadPersistenceCoordinator,
-    calls: &crate::studio::storage::calls::CallsStore,
+    calls: &pl_studio_statistics::ledger::calls::CallsStore,
     previous: Option<u64>,
 ) -> Option<crate::StudioPersistenceQueueStateSnapshot> {
     coordinator.queue_state_if_changed(

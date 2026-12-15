@@ -180,10 +180,13 @@ pub(crate) async fn history_parent_report(
         }
     };
     let document: serde_json::Value = serde_json::from_str(&event.payload_json)?;
-    let bytes =
-        crate::studio::history_resources::read_material(resources, &document["deliveryRef"], None)
-            .await?
-            .context("original report payload")?;
+    let bytes = pl_studio_storage::thread_writer::resources::read_material(
+        resources,
+        &document["deliveryRef"],
+        None,
+    )
+    .await?
+    .context("original report payload")?;
     reader.close().await;
     let payload: OpaquePayload = serde_json::from_slice(&bytes)?;
     Ok(Some(serde_json::from_str(payload.content())?))

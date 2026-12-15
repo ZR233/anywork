@@ -15,7 +15,8 @@ import 'package:anywork_client/studio_client.dart'
     show OperationId, StudioFailure;
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anywork/src/app/app_composition.dart';
+import '../../support/fake_studio/fake_app_graph.dart';
+
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/rust/api/studio/accounts/types.dart'
     as frb_accounts;
@@ -203,7 +204,7 @@ void main() {
     );
   });
   test('demo ports drive the real SDK domains without retaining account cards in general settings', () async {
-    final graph = createDemoAppGraph();
+    final graph = createFakeAppGraph();
     addTearDown(() => _close(graph));
     await graph.initialize();
     final demand = graph.accounts.observeSummaries();
@@ -380,8 +381,8 @@ void main() {
   );
 
   test('two AppGraphs use independent account canonical values and model directories', () async {
-    final first = createDemoAppGraph();
-    final second = createDemoAppGraph();
+    final first = createFakeAppGraph();
+    final second = createFakeAppGraph();
     addTearDown(() => _close(first));
     addTearDown(() => _close(second));
     await first.initialize();

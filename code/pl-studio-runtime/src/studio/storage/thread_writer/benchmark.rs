@@ -2,11 +2,11 @@
 //! No test module, substitute saver, or accounting reducer is compiled into this fixture.
 
 use super::*;
-use crate::studio::storage::calls::CallsStore;
-use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 use any_agent::thread::HistoryExport;
 use any_agent::thread::{ThreadSnapshot, history_sink::HistorySink};
 use pl_studio_session::thread_projection::LiveProjection;
+use pl_studio_statistics::ledger::calls::CallsStore;
+use pl_studio_storage::studio_store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 use std::{path::Path, time::Duration};
 
 struct ActiveThread {
@@ -96,7 +96,7 @@ impl WriterFixture {
         Ok(fixture)
     }
 
-    pub(crate) fn calls(&self) -> &super::super::calls::CallsStore {
+    pub(crate) fn calls(&self) -> &super::pl_studio_statistics::ledger::calls::CallsStore {
         &self.calls
     }
 
