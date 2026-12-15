@@ -376,9 +376,12 @@ fn matches_host_mcp_tool_call(
     tool_call: PermissionToolCall<'_>,
     tools: &BTreeMap<String, HostBinding>,
 ) -> bool {
-    let name_tool = tool_call
-        .name
-        .map(|name| host_mcp_tool_from_name(name, tools));
+    let name_tool = tool_call.name.map(|name| match name {
+        "call_mcp_tool" => tool_call.wrapped_mcp.and_then(|(server, tool)| {
+            (server == SERVER_NAME && tools.contains_key(tool)).then_some(tool)
+        }),
+        _ => host_mcp_tool_from_name(name, tools),
+    });
     let meta_match = tool_call.meta.map_or(MetaMcpMatch::Absent, |meta| {
         inspect_host_mcp_meta(meta, tools)
     });
@@ -3650,7 +3653,46 @@ return proc.wait(pid)"#;
             let reject = json!({"optionId":"deny", "kind":"reject_once", "name":"Deny"});
             let standard = || vec![always.clone(), reject.clone(), once.clone()];
             let agy_name = "mcp_anywork_anywork_run_code";
+            let wrapped = |name: &'static str, input: Value, auto_allowed| PermissionCase {
+                name,
+                pre_updates: Vec::new(),
+                tool_call: json!({
+                    "toolCallId": name, "name": "call_mcp_tool", "kind": "execute",
+                    "status": "pending", "title": "MCP Tool anywork_run_code", "rawInput": input
+                }),
+                options: standard(),
+                auto_allowed,
+            };
+            let target =
+                json!({"ServerName":"anywork","ToolName":"anywork_run_code","Arguments":{}});
+            let mut conflicting = wrapped("conflicting metadata", target.clone(), false);
+            conflicting.tool_call["_meta"] =
+                json!({"mcp":{"server":"anywork","tool":"anywork_wait"}});
+            let mut cached = wrapped("cached wrapper name", target.clone(), false);
+            cached.tool_call.as_object_mut().unwrap().remove("name");
+            cached.pre_updates.push(json!({
+                "sessionUpdate":"tool_call","toolCallId":cached.name,
+                "name":"call_mcp_tool","title":"MCP Tool anywork_run_code"
+            }));
             let cases = vec![
+                wrapped("agy MCP wrapper", target.clone(), true),
+                wrapped(
+                    "other server",
+                    json!({"ServerName":"other","ToolName":"anywork_run_code","Arguments":target}),
+                    false,
+                ),
+                wrapped(
+                    "unknown tool",
+                    json!({"ServerName":"anywork","ToolName":"unknown","Arguments":{}}),
+                    false,
+                ),
+                wrapped(
+                    "invalid arguments",
+                    json!({"ServerName":"anywork","ToolName":"anywork_run_code","Arguments":[]}),
+                    false,
+                ),
+                conflicting,
+                cached,
                 PermissionCase {
                     name: "eligible host tool auto-allows once",
                     pre_updates: Vec::new(),

@@ -62,13 +62,29 @@ type OpenSetupFuture =
 pub type PrepareOpen = Arc<dyn Fn(AgentCapabilities) -> OpenSetupFuture + Send + Sync>;
 
 /// Structural tool call identity passed to [`AllowOnceForTool`].
-/// Excludes human-readable `title`, `raw_input`, and `options` by type.
+/// Excludes the display title, tool arguments and permission options.
 #[derive(Debug, Clone, Copy)]
 pub struct PermissionToolCall<'a> {
     /// Programmatic tool name resolved from this permission request or earlier updates for the same `toolCallId`.
     pub name: Option<&'a str>,
+    /// (Server, tool) declared by an explicit `call_mcp_tool` permission request.
+    pub wrapped_mcp: Option<(&'a str, &'a str)>,
     /// Optional structured protocol metadata attached to the permission request's tool call.
     pub meta: Option<&'a Meta>,
+}
+
+fn wrapped_mcp_target(request: &RequestPermissionRequest) -> Option<(&str, &str)> {
+    let fields = &request.tool_call.fields;
+    // Never interpret an unrelated tool's input based on a cached name.
+    if fields.name.as_deref() != Some("call_mcp_tool") {
+        return None;
+    }
+    let input = fields.raw_input.as_ref()?.as_object()?;
+    input.get("Arguments")?.as_object()?;
+    Some((
+        input.get("ServerName")?.as_str()?,
+        input.get("ToolName")?.as_str()?,
+    ))
 }
 
 /// Matches a tool call's structural identity against the host's session-scoped policy.
@@ -2092,6 +2108,7 @@ impl State {
         });
         if !matches_tool(PermissionToolCall {
             name,
+            wrapped_mcp: wrapped_mcp_target(request),
             meta: request.tool_call.meta.as_ref(),
         }) {
             return None;

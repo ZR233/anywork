@@ -198,7 +198,14 @@ mod host_mcp_match {
         ];
         for (name, meta, expected, label) in cases {
             assert_eq!(
-                matches_host_mcp_tool_call(PermissionToolCall { name, meta }, &tools),
+                matches_host_mcp_tool_call(
+                    PermissionToolCall {
+                        name,
+                        meta,
+                        wrapped_mcp: None
+                    },
+                    &tools
+                ),
                 expected,
                 "{label}"
             );
