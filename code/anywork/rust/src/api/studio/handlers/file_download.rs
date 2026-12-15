@@ -66,7 +66,8 @@ impl DownloadResource {
         let task_cancel = cancel.clone();
         let task = tokio::spawn(async move {
             let result = studio
-                .download_display_file(request, control, task_cancel, |written, paused| {
+                .files()
+                .download_display(request, control, task_cancel, |written, paused| {
                     let phase = if paused {
                         BridgeFileDownloadPhase::Paused
                     } else {
@@ -230,6 +231,7 @@ pub async fn desktop_file(request: BridgeDesktopRequest) -> Result<BridgeDesktop
     };
     let file = bridge
         .studio
+        .files()
         .desktop_file(DesktopFileRequest {
             thread_id: request.thread_id,
             path: request.path,
@@ -267,11 +269,16 @@ pub async fn desktop_file(request: BridgeDesktopRequest) -> Result<BridgeDesktop
 }
 
 pub async fn desktop_mount_enabled() -> Result<bool, BridgeError> {
-    Ok(active_bridge().await?.studio.desktop_mount_enabled()?)
+    Ok(active_bridge()
+        .await?
+        .studio
+        .files()
+        .desktop_mount_enabled()?)
 }
 pub async fn set_desktop_mount_enabled(enabled: bool) -> Result<(), BridgeError> {
     Ok(active_bridge()
         .await?
         .studio
+        .files()
         .set_desktop_mount_enabled(enabled)?)
 }

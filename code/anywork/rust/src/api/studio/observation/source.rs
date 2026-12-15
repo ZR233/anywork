@@ -121,12 +121,12 @@ impl ObservationSource {
                 },
             ),
             Request::SettingsConfig => global(
-                runtime.open_settings_config_observation(shutdown),
+                runtime.settings().observe_config(shutdown),
                 "config.settings.v1",
                 |value| Value::SettingsConfig(Box::new(bridge_settings_config_state(value.state))),
             ),
             Request::ModelCatalog => global(
-                runtime.open_model_catalog_observation(shutdown),
+                runtime.accounts().observe_model_catalog(shutdown),
                 "config.model_catalog.v1",
                 |value| Value::ModelCatalog(Box::new(bridge_model_catalog_state(value.state))),
             ),
@@ -154,7 +154,7 @@ impl ObservationSource {
                 Value::Lsp(bridge_lsp_state(value.state))
             }),
             Request::Skills { workspace_id } => latest(
-                runtime.open_skills_observation(workspace_id, shutdown)?,
+                runtime.skills().observe(workspace_id, shutdown)?,
                 |value| resource_key(&["studio.skills.v1", &value.workspace_id]),
                 |value| Ok(Value::Skills(bridge_skills_state(value))),
             ),
@@ -203,7 +203,7 @@ impl ObservationSource {
                 |value| Value::PersistenceQueue(Box::new(bridge_persistence_queue_state(value))),
             ),
             Request::AgentProfiles => global(
-                runtime.open_agent_profiles_observation(shutdown),
+                runtime.settings().observe_agent_profiles(shutdown),
                 "config.agent_profiles.v1",
                 |value| {
                     Value::AgentProfiles(Box::new(BridgeAgentProfilesStateSnapshot {

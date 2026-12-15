@@ -9,27 +9,30 @@ use crate::{
 };
 use anyhow::Result;
 
-use super::StudioRuntime;
+use super::{StudioAccountsHandle, StudioRuntime};
 
-impl StudioRuntime {
+impl StudioAccountsHandle<'_> {
     /// 当前 canonical 安装快照；纯读取，不联网、不扫描、不启动。
-    pub fn read_acp_install_state(&self) -> AcpInstallSnapshot {
-        self.accounts.acp_install.read_state()
+    pub fn read_acp_install_state(self) -> AcpInstallSnapshot {
+        self.runtime.accounts.acp_install.read_state()
     }
 
     /// 受理一次官方 server 准备；不保存账号、不启动认证。
     pub fn start_acp_install(
-        &self,
+        self,
         request: StartAcpInstallRequest,
     ) -> Result<AcpInstallCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
-        let acceptance = self.accounts.acp_install.start(request)?;
+        let acceptance = self.runtime.accounts.acp_install.start(request)?;
         Ok(AcpInstallCommandReply {
-            receipt: self.command_receipt(
+            receipt: self.runtime.command_receipt(
                 operation_id,
                 acceptance.changed,
-                vec![self.resource_stamp("acp-install", acceptance.snapshot.revision)],
+                vec![
+                    self.runtime
+                        .resource_stamp("acp-install", acceptance.snapshot.revision),
+                ],
                 CommandEffectPoint::Immediate,
                 false,
             ),
@@ -39,17 +42,20 @@ impl StudioRuntime {
 
     /// 取消当前准备操作；终态仍由 owner 在资源收束后发布。
     pub fn cancel_acp_install(
-        &self,
+        self,
         request: CancelAcpInstallRequest,
     ) -> Result<AcpInstallCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
-        let acceptance = self.accounts.acp_install.cancel(request)?;
+        let acceptance = self.runtime.accounts.acp_install.cancel(request)?;
         Ok(AcpInstallCommandReply {
-            receipt: self.command_receipt(
+            receipt: self.runtime.command_receipt(
                 operation_id,
                 acceptance.changed,
-                vec![self.resource_stamp("acp-install", acceptance.snapshot.revision)],
+                vec![
+                    self.runtime
+                        .resource_stamp("acp-install", acceptance.snapshot.revision),
+                ],
                 CommandEffectPoint::Immediate,
                 false,
             ),
@@ -59,17 +65,20 @@ impl StudioRuntime {
 
     /// 显式检查受管 server 的大版本 `1` 新版；在后台执行并发布到 `acpInstall` topic。
     pub fn check_acp_install_update(
-        &self,
+        self,
         request: CheckAcpInstallUpdateRequest,
     ) -> Result<AcpInstallCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
-        let acceptance = self.accounts.acp_install.check_update(request)?;
+        let acceptance = self.runtime.accounts.acp_install.check_update(request)?;
         Ok(AcpInstallCommandReply {
-            receipt: self.command_receipt(
+            receipt: self.runtime.command_receipt(
                 operation_id,
                 acceptance.changed,
-                vec![self.resource_stamp("acp-install", acceptance.snapshot.revision)],
+                vec![
+                    self.runtime
+                        .resource_stamp("acp-install", acceptance.snapshot.revision),
+                ],
                 CommandEffectPoint::Immediate,
                 false,
             ),

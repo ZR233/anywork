@@ -1200,7 +1200,7 @@ async fn acp_cli_opens_when_native_discovery_cache_requires_removed_authenticati
         ..StudioRuntimeOptions::desktop()
     })
     .await?;
-    let updates = runtime.open_model_catalog_observation(Default::default());
+    let updates = runtime.accounts().observe_model_catalog(Default::default());
     let seeded = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let frame = updates

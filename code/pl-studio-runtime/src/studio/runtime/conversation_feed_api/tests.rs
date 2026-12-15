@@ -751,7 +751,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
 
     let saved = ColdConversation::new(ThreadWorkspaceMode::Worktree).await?;
     let runtime = StudioRuntime::initialize(options(&saved.home)).await?;
-    runtime.save_user_agent_profile(
+    runtime.settings().save_user_agent_profile(
         "save-recovery-fixture".into(),
         None,
         "recovery-fixture",

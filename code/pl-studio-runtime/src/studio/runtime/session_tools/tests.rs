@@ -176,7 +176,7 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
         let hot = call(&get, "hot", json!({"sessionId": id})).await?;
         assert_eq!(hot["current"]["status"], "idle");
         assert_eq!(hot["current"]["executionPresent"], true);
-        runtime.close_acp_session(target).await?;
+        runtime.acp().close_session(target).await?;
         drop(opened);
 
         tokio::fs::write(fixture.home.path().join("mode"), "session-tools-history").await?;
@@ -278,7 +278,7 @@ async fn running_send_preserves_origin_and_delivers_retained_attachment_once() -
         let resident = acp::resident(runtime.session_reads(), &row)?.context("ACP owner")?;
         let mut activity = resident.resources.session()?.activity_changes();
         tokio::fs::write(root.join("mode"), "prompt-hold").await?;
-        let first = runtime.acp_submit_composer(
+        let first = runtime.acp().submit_composer(
             target.clone(), "original".into(), "previous turn".into(), Vec::new()
         ).await?;
         timeout(DEADLINE, async {
@@ -302,7 +302,7 @@ async fn running_send_preserves_origin_and_delivers_retained_attachment_once() -
             result = &mut replace => anyhow::bail!("replacement settled before old Prompt: {result:?}"),
             result = until_cancel => { result??; },
         }
-        assert_eq!(runtime.acp_session_snapshot(target.clone()).await?.active_run, Some(first.run));
+        assert_eq!(runtime.acp().session_snapshot(target.clone()).await?.active_run, Some(first.run));
         tokio::fs::write(root.join("mode"), "composer-submit").await?;
         tokio::fs::write(root.join("release"), b"").await?;
         let receipt = replace.await?;
@@ -351,7 +351,7 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
         let target = opened.target.clone();
         let id = target.thread_id.clone();
         runtime
-            .acp_submit_composer(target.clone(), "input".into(), "start".into(), vec![])
+            .acp().submit_composer(target.clone(), "input".into(), "start".into(), vec![])
             .await?;
         let row = acp::directory_row(runtime.session_reads(), &id)?.context("ACP directory row")?;
         let resident = acp::resident(runtime.session_reads(), &row)?.context("ACP owner")?;
@@ -504,7 +504,7 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
                 .unwrap_err();
             assert!(format!("{conflict:#}").contains("conflict"));
         }
-        let snapshot = runtime.acp_session_snapshot(target).await?;
+        let snapshot = runtime.acp().session_snapshot(target).await?;
         assert_eq!(
             snapshot
                 .workflow_state
@@ -599,7 +599,8 @@ async fn hot_history_pages_full_text_and_chunked_search_leave_desktop_stream_liv
         .await?;
         assert!(
             runtime
-                .acp_session_snapshot(opened.target.clone())
+                .acp()
+                .session_snapshot(opened.target.clone())
                 .await?
                 .observation_gap
                 .is_none()
@@ -832,7 +833,7 @@ async fn protocol_approval_is_pending_in_both_reads_and_only_uses_once_options()
         ] {
             let raw_input = (attempt == "allow").then(|| json!({"path": "fixture.txt", "nested": [true, 7]}));
             prepare_permission(&fixture, options, raw_input.as_ref()).await?;
-            runtime.acp_submit_composer(opened.target.clone(), attempt.into(), attempt.into(), Vec::new()).await?;
+            runtime.acp().submit_composer(opened.target.clone(), attempt.into(), attempt.into(), Vec::new()).await?;
             wait_for_pending_permission(&fixture, &thread).await?;
             let card = call(&get, "get", json!({"sessionId": thread})).await?;
             assert_eq!(card["current"]["status"], "waitingInteraction");
@@ -888,19 +889,19 @@ async fn protocol_approval_is_pending_in_both_reads_and_only_uses_once_options()
         }
 
         let row = acp::directory_row(runtime.session_reads(), &thread)?.context("ACP member")?;
-        runtime.close_acp_session(opened.target.clone()).await?;
+        runtime.acp().close_session(opened.target.clone()).await?;
         drop(opened);
-        let mut reopened = runtime.open_acp_session(recover_request(&fixture, &row)?).await?;
+        let mut reopened = runtime.acp().open_session(recover_request(&fixture, &row)?).await?;
         Fixture::ready(&mut reopened).await?;
         prepare_permission(&fixture, &[("persist", "allow_always")], None).await?;
-        runtime.acp_submit_composer(reopened.target.clone(), "fresh".into(), "fresh".into(), Vec::new()).await?;
+        runtime.acp().submit_composer(reopened.target.clone(), "fresh".into(), "fresh".into(), Vec::new()).await?;
         wait_for_pending_permission(&fixture, &thread).await?;
         let stale = call(&decide, "stale", first.context("first permission")?).await.unwrap_err();
         assert!(format!("{stale:#}").contains("no longer pending in this instance"));
         let pending = call(&get, "fresh-pending", json!({"sessionId": thread})).await?;
         assert_eq!(pending["pending"].as_array().unwrap().len(), 1);
         let permission = runtime.session_reads().acp_pending_permissions(&reopened.target)?[0].id;
-        runtime.answer_acp_permission(reopened.target.clone(), crate::AcpPermissionId {
+        runtime.acp().answer_permission(reopened.target.clone(), crate::AcpPermissionId {
             instance: permission.instance, sequence: permission.sequence,
         }, Some("persist".into())).await?;
         let desktop_replay = call(&decide, "desktop-replay", json!({
@@ -910,10 +911,10 @@ async fn protocol_approval_is_pending_in_both_reads_and_only_uses_once_options()
         wait_for_acp_event(&mut reopened, |event| matches!(event, crate::AcpSessionEvent::Completed { .. })).await?;
 
         prepare_permission(&fixture, &[("once", "allow_once")], None).await?;
-        let running = runtime.acp_submit_composer(reopened.target.clone(), "interrupt".into(), "interrupt".into(), Vec::new()).await?;
+        let running = runtime.acp().submit_composer(reopened.target.clone(), "interrupt".into(), "interrupt".into(), Vec::new()).await?;
         wait_for_pending_permission(&fixture, &thread).await?;
         let pending = call(&get, "before-interrupt", json!({"sessionId": thread})).await?;
-        runtime.interrupt_acp_session(reopened.target.clone(), running.run).await?;
+        runtime.acp().interrupt_session(reopened.target.clone(), running.run).await?;
         let cancelled = call(&decide, "cancelled", json!({
             "sessionId": thread, "interactionId": pending["pending"][0]["interactionId"], "approve": false, "reason": "interrupt"
         })).await.unwrap_err();
@@ -947,7 +948,7 @@ async fn desktop_cancellation_and_wire_fallback_have_distinct_permission_receipt
             ("race-approve-first", &[("once", "allow_once")][..]),
         ] {
             prepare_permission(&fixture, options, None).await?;
-            runtime.acp_submit_composer(opened.target.clone(), attempt.into(), attempt.into(), vec![]).await?;
+            runtime.acp().submit_composer(opened.target.clone(), attempt.into(), attempt.into(), vec![]).await?;
             wait_for_pending_permission(&fixture, &thread).await?;
             let key = call(&get, attempt, json!({"sessionId": thread})).await?["pending"][0]["interactionId"].clone();
             let permission = runtime.session_reads().acp_pending_permissions(&opened.target)?[0].id;
@@ -957,11 +958,11 @@ async fn desktop_cancellation_and_wire_fallback_have_distinct_permission_receipt
             };
             let (cancelled, approved, reason, wire) = match attempt {
                 "desktop-cancel" => {
-                    runtime.answer_acp_permission(opened.target.clone(), permission, None).await?;
+                    runtime.acp().answer_permission(opened.target.clone(), permission, None).await?;
                     (true, false, None, json!({"outcome": "cancelled"}))
                 }
                 "desktop-reject" => {
-                    runtime.answer_acp_permission(opened.target.clone(), permission, Some("deny".into())).await?;
+                    runtime.acp().answer_permission(opened.target.clone(), permission, Some("deny".into())).await?;
                     (false, false, None, json!({"outcome": "selected", "optionId": "deny"}))
                 }
                 "bot-fallback" => {
@@ -970,7 +971,7 @@ async fn desktop_cancellation_and_wire_fallback_have_distinct_permission_receipt
                     (false, false, Some("deny once"), json!({"outcome": "cancelled"}))
                 }
                 _ => {
-                    let desktop = runtime.answer_acp_permission(opened.target.clone(), permission, None);
+                    let desktop = runtime.acp().answer_permission(opened.target.clone(), permission, None);
                     let bot = call(&decide, attempt, args(true, None));
                     let (desktop, bot) = if attempt == "race-cancel-first" {
                         tokio::join!(biased; desktop, bot)
@@ -1024,7 +1025,7 @@ async fn cold_send_loads_original_member_and_hands_parked_permission_to_desktop(
         let old = opened.target.clone();
         let row = acp::directory_row(runtime.session_reads(), &old.thread_id)?.context("ACP member")?;
         let request = recover_request(&fixture, &row)?;
-        runtime.close_acp_session(old.clone()).await?;
+        runtime.acp().close_session(old.clone()).await?;
         drop(opened);
         prepare_permission(&fixture, &[("once", "allow_once")], None).await?;
         let source = connector(&fixture);
@@ -1051,7 +1052,7 @@ async fn cold_send_loads_original_member_and_hands_parked_permission_to_desktop(
         assert!(prompts.contains("cold Bot input"));
         assert_eq!(prompts.lines().count(), 1);
 
-        let mut desktop = runtime.open_acp_session(request).await?;
+        let mut desktop = runtime.acp().open_session(request).await?;
         assert_eq!(desktop.target.thread_id, old.thread_id);
         assert_ne!(desktop.target.instance, old.instance);
         assert!(desktop.active_run.is_some());
@@ -1074,7 +1075,7 @@ async fn cold_send_loads_original_member_and_hands_parked_permission_to_desktop(
         }
 
         // Stop a later cold send without attaching a desktop.
-        let closed = runtime.close_acp_session(desktop.target.clone()).await?;
+        let closed = runtime.acp().close_session(desktop.target.clone()).await?;
         assert!(closed.local_complete && !closed.cleanup_timed_out, "{closed:?}");
         drop(desktop);
         prepare_permission(&fixture, &[("once", "allow_once")], None).await?;
@@ -1084,7 +1085,7 @@ async fn cold_send_loads_original_member_and_hands_parked_permission_to_desktop(
         wait_for_pending_permission(&fixture, &old.thread_id).await?;
         let current_row = acp::directory_row(runtime.session_reads(), &old.thread_id)?.context("ACP member")?;
         let resident = acp::resident(runtime.session_reads(), &current_row)?.context("retained ACP owner")?;
-        let closed = runtime.close_acp_session(resident.target.clone()).await?;
+        let closed = runtime.acp().close_session(resident.target.clone()).await?;
         assert!(closed.local_complete && !closed.cleanup_timed_out && closed.owner_failures.is_empty(), "{closed:?}");
         let outcome: Value = serde_json::from_slice(
             &tokio::fs::read(fixture.home.path().join("permission-outcome.json")).await?
@@ -1106,7 +1107,7 @@ async fn cold_send_reports_load_rejection_without_creating_or_prompting() -> Res
         let mut opened = fixture.open().await?;
         Fixture::ready(&mut opened).await?;
         let target = opened.target.clone();
-        runtime.close_acp_session(target.clone()).await?;
+        runtime.acp().close_session(target.clone()).await?;
         drop(opened);
         tokio::fs::write(
             fixture.home.path().join("mode"),

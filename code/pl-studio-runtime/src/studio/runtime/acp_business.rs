@@ -11,7 +11,7 @@ mod title_tests;
 mod workflow_plan;
 
 pub(crate) use api::AcpBusinessOwner;
-pub use api::{AcpSessionOpen, PreparedAcpComposer};
+pub use api::{AcpSessionOpen, PreparedAcpComposer, StudioAcpHandle};
 pub use observation::{AcpSessionCompletion, AcpSessionObservation};
 pub(in crate::studio::runtime) use resources::PermissionDecision;
 pub(crate) use resources::{AcpCloseOutcome, AcpResources, AcpUnsentPrompt};

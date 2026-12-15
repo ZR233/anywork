@@ -6,40 +6,48 @@ use crate::{
 };
 use anyhow::Result;
 
+#[derive(Clone, Copy)]
+pub struct StudioDelegationHandle<'a> {
+    runtime: &'a StudioRuntime,
+}
+
 impl StudioRuntime {
-    fn delegation_models(&self) -> crate::session::delegation_models::DelegationModels {
+    pub fn delegation(&self) -> StudioDelegationHandle<'_> {
+        StudioDelegationHandle { runtime: self }
+    }
+}
+
+impl StudioDelegationHandle<'_> {
+    fn models(self) -> crate::session::delegation_models::DelegationModels {
         crate::session::delegation_models::DelegationModels {
-            config: self.config_runtime.clone(),
-            store: self.store.clone(),
-            statistics: self.statistics.clone(),
+            config: self.runtime.config_runtime.clone(),
+            store: self.runtime.store.clone(),
+            statistics: self.runtime.statistics.clone(),
         }
     }
 
     /// Reads the complete qualified candidate inventory without network I/O or settings mutations.
-    pub async fn list_delegation_models(
-        &self,
+    pub async fn list_models(
+        self,
         request: ListDelegationModelsRequest,
     ) -> Result<DelegationModelList> {
-        self.delegation_models()
-            .list_delegation_models(request)
-            .await
+        self.models().list_delegation_models(request).await
     }
 
     /// Reads one exact current account member, including unavailability and recent evaluations.
-    pub async fn get_delegation_model(
-        &self,
+    pub async fn get_model(
+        self,
         request: GetDelegationModelRequest,
     ) -> Result<DelegationModelDetail> {
-        self.delegation_models().get_delegation_model(request).await
+        self.models().get_delegation_model(request).await
     }
+
     /// Reads candidate details and recent feedback together, preserving each item's failure.
-    pub async fn get_delegation_models(
-        &self,
+    pub async fn get_models(
+        self,
         request: GetDelegationModelsRequest,
     ) -> Result<DelegationModelDetails> {
-        self.delegation_models()
-            .get_delegation_models(request)
-            .await
+        self.models().get_delegation_models(request).await
     }
 }
 

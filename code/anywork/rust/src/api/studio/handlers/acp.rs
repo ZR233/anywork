@@ -30,7 +30,7 @@ fn bridge_acp_auth_reply(
 /// 读取 ACP 接入模板目录；纯读取默认值，不启动程序。
 pub fn load_acp_account_catalog() -> Result<BridgeAcpAccountCatalog, BridgeError> {
     Ok(bridge_acp_account_catalog(
-        installed_bridge()?.studio.load_acp_account_catalog(),
+        installed_bridge()?.studio.accounts().load_acp_catalog(),
     ))
 }
 
@@ -41,7 +41,7 @@ pub async fn save_acp_account(
     account: BridgeAcpAccountUpdate,
 ) -> Result<BridgeSettingsCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
-    Ok(settings_command_reply(bridge.studio.save_acp_account(
+    Ok(settings_command_reply(bridge.studio.accounts().save_acp(
         update_acp_account_request(operation_id, expected_document_revision, account)?,
     )?))
 }
@@ -53,13 +53,16 @@ pub async fn remove_acp_account(
     expected_document_revision: u64,
 ) -> Result<BridgeSettingsCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
-    Ok(settings_command_reply(bridge.studio.remove_acp_account(
-        RemoveAcpAccountRequest {
-            operation_id,
-            account_id,
-            expected_document_revision,
-        },
-    )?))
+    Ok(settings_command_reply(
+        bridge
+            .studio
+            .accounts()
+            .remove_acp(RemoveAcpAccountRequest {
+                operation_id,
+                account_id,
+                expected_document_revision,
+            })?,
+    ))
 }
 
 /// 受理一次 ACP 检查或登录操作。
@@ -70,14 +73,17 @@ pub async fn start_acp_auth(
     action: BridgeAcpAuthAction,
 ) -> Result<BridgeAcpAuthCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
-    Ok(bridge_acp_auth_reply(bridge.studio.start_acp_auth(
-        StartAcpAuthRequest {
-            operation_id,
-            account_id,
-            expected_connection_revision,
-            action: protocol_auth_action(action),
-        },
-    )?))
+    Ok(bridge_acp_auth_reply(
+        bridge
+            .studio
+            .accounts()
+            .start_acp_auth(StartAcpAuthRequest {
+                operation_id,
+                account_id,
+                expected_connection_revision,
+                action: protocol_auth_action(action),
+            })?,
+    ))
 }
 
 /// 在原连接上继续 ACP 登录。
@@ -89,15 +95,18 @@ pub async fn continue_acp_auth(
     method_id: String,
 ) -> Result<BridgeAcpAuthCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
-    Ok(bridge_acp_auth_reply(bridge.studio.continue_acp_auth(
-        ContinueAcpAuthRequest {
-            operation_id,
-            account_id,
-            expected_connection_revision,
-            target_operation_id,
-            method_id,
-        },
-    )?))
+    Ok(bridge_acp_auth_reply(
+        bridge
+            .studio
+            .accounts()
+            .continue_acp_auth(ContinueAcpAuthRequest {
+                operation_id,
+                account_id,
+                expected_connection_revision,
+                target_operation_id,
+                method_id,
+            })?,
+    ))
 }
 
 /// 取消当前 ACP 认证操作。
@@ -107,11 +116,14 @@ pub async fn cancel_acp_auth(
     target_operation_id: String,
 ) -> Result<BridgeAcpAuthCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
-    Ok(bridge_acp_auth_reply(bridge.studio.cancel_acp_auth(
-        CancelAcpAuthRequest {
-            operation_id,
-            account_id,
-            target_operation_id,
-        },
-    )?))
+    Ok(bridge_acp_auth_reply(
+        bridge
+            .studio
+            .accounts()
+            .cancel_acp_auth(CancelAcpAuthRequest {
+                operation_id,
+                account_id,
+                target_operation_id,
+            })?,
+    ))
 }

@@ -112,6 +112,7 @@ part 'studio_timeline.dart';
 part 'studio_presentation_converters.dart';
 part 'studio_frb_resources.dart';
 part 'studio_api_contract.dart';
+part 'studio_api_accounts.dart';
 part 'studio_api_integrations.dart';
 part 'studio_frb_observation.dart';
 part 'frb_runtime_owner.dart';

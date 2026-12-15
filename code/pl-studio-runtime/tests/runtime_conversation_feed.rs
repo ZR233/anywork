@@ -489,10 +489,11 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
         // This script uses OpenAI's connection-lifetime code. Select that policy and
         // a synthetic loopback credential through the isolated runtime's public API.
         env.runtime
-            .patch_account(pl_studio_runtime::PatchAccountRequest {
+            .accounts()
+            .patch(pl_studio_runtime::PatchAccountRequest {
                 enabled: None,
                 operation_id: "reconnect-openai-policy".into(),
-                expected_revision: env.runtime.read_settings()?.config.revision,
+                expected_revision: env.runtime.settings().read()?.config.revision,
                 account_id: "root-fixture".into(),
                 authentication: pl_studio_runtime::AccountAuthenticationIntent::ApiKey,
                 remote_compaction_policy: None,

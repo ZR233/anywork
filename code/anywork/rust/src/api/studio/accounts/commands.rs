@@ -24,7 +24,8 @@ pub async fn patch_account(
         active_bridge()
             .await?
             .studio
-            .patch_account(p::PatchAccountRequest {
+            .accounts()
+            .patch(p::PatchAccountRequest {
                 operation_id,
                 expected_revision: expected_settings_revision,
                 account_id,
@@ -53,7 +54,8 @@ pub async fn set_account_model_auto_compact(
         active_bridge()
             .await?
             .studio
-            .set_account_model_auto_compact(p::SetAccountModelAutoCompactRequest {
+            .accounts()
+            .set_model_auto_compact(p::SetAccountModelAutoCompactRequest {
                 operation_id,
                 expected_revision: expected_settings_revision,
                 account_id,
@@ -74,8 +76,11 @@ pub async fn set_account_model_connection(
     intent: BridgeModelConnectionIntent,
 ) -> Result<BridgeSettingsCommandReply, BridgeError> {
     Ok(settings_command_reply(
-        active_bridge().await?.studio.set_account_model_connection(
-            p::SetAccountModelConnectionRequest {
+        active_bridge()
+            .await?
+            .studio
+            .accounts()
+            .set_model_connection(p::SetAccountModelConnectionRequest {
                 operation_id,
                 expected_revision: expected_settings_revision,
                 account_id,
@@ -91,8 +96,7 @@ pub async fn set_account_model_connection(
                         })
                     }
                 },
-            },
-        )?,
+            })?,
     ))
 }
 
@@ -103,7 +107,8 @@ pub async fn sync_account_models(
     let reply = active_bridge()
         .await?
         .studio
-        .sync_account_models(p::SyncAccountModelsRequest {
+        .accounts()
+        .sync_models(p::SyncAccountModelsRequest {
             operation_id,
             account_id,
         })
@@ -120,10 +125,13 @@ pub async fn check_account_usage(
     account_id: String,
 ) -> Result<BridgeAccountDomainFrame, BridgeError> {
     let bridge = active_bridge().await?;
-    bridge.studio.check_account_usage(&account_id).await?;
-    Ok(convert::frame(bridge.studio.read_account_domain(
-        &p::AccountObservationTarget::Usage,
-    )?))
+    bridge.studio.accounts().check_usage(&account_id).await?;
+    Ok(convert::frame(
+        bridge
+            .studio
+            .accounts()
+            .read_domain(&p::AccountObservationTarget::Usage)?,
+    ))
 }
 
 fn text(value: BridgeAccountTextPatch) -> p::AccountTextPatch {

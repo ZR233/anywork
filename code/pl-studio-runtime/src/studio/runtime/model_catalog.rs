@@ -1,6 +1,5 @@
 //! Account-scoped discovery admission and durable ownership of active/retired probe tasks.
 
-use super::StudioRuntime;
 use crate::config::AccountId;
 use crate::{SyncAccountModelsReply, SyncAccountModelsRequest};
 use anyhow::{Context, Result, anyhow};
@@ -34,12 +33,16 @@ async fn wait_probe(task: &TaskCompletion<Result<()>>) -> Result<()> {
     business_task_result(task.join().await).context("model catalog task failed")
 }
 
-impl StudioRuntime {
-    pub async fn sync_account_models(
-        &self,
+impl super::StudioAccountsHandle<'_> {
+    pub async fn sync_models(
+        self,
         request: SyncAccountModelsRequest,
     ) -> Result<SyncAccountModelsReply> {
-        self.catalog.models.sync_account_models(request).await
+        self.runtime
+            .catalog
+            .models
+            .sync_account_models(request)
+            .await
     }
 }
 

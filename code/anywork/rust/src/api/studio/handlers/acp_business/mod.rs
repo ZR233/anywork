@@ -13,7 +13,8 @@ pub async fn open_acp_session(
     let bridge = active_bridge().await?;
     let opened = bridge
         .studio
-        .open_acp_session(runtime_request)
+        .acp()
+        .open_session(runtime_request)
         .await
         .map_err(convert::runtime_error)?;
     Ok(BridgeAcpSessionObservation::new(
@@ -33,7 +34,8 @@ pub async fn prompt_acp_session(
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .prompt_acp_session(request.target.into(), content)
+        .acp()
+        .prompt_session(request.target.into(), content)
         .await
         .map(Into::into)
         .map_err(convert::business_error)
@@ -45,7 +47,8 @@ pub async fn read_acp_composer_receipt(
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .read_acp_composer_receipt(&target.into(), &operation_id)
+        .acp()
+        .read_composer_receipt(&target.into(), &operation_id)
         .map(|receipt| receipt.map(composer_receipt))
         .map_err(convert::business_error)
 }
@@ -58,7 +61,8 @@ pub async fn prepare_acp_composer(
     let bridge = active_bridge().await?;
     let prepared = bridge
         .studio
-        .prepare_acp_composer(target.into(), operation_id)
+        .acp()
+        .prepare_composer(target.into(), operation_id)
         .map_err(convert::business_error)?;
     Ok(BridgeAcpPreparedComposer { prepared })
 }
@@ -168,7 +172,8 @@ pub async fn replace_acp_session(
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .replace_acp_session(request.target.into(), request.run.into(), content)
+        .acp()
+        .replace_session(request.target.into(), request.run.into(), content)
         .await
         .map(Into::into)
         .map_err(convert::business_error)
@@ -179,7 +184,8 @@ pub async fn interrupt_acp_session(
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .interrupt_acp_session(request.target.into(), request.run.into())
+        .acp()
+        .interrupt_session(request.target.into(), request.run.into())
         .await
         .map_err(convert::business_error)
 }
@@ -189,7 +195,8 @@ pub async fn configure_acp_session(
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .configure_acp_session(
+        .acp()
+        .configure_session(
             request.target.into(),
             request.config_id.value.into(),
             convert::protocol_config_value(request.value),
@@ -203,7 +210,8 @@ pub async fn set_acp_session_mode(
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .set_acp_session_mode(request.target.into(), request.mode_id.value.into())
+        .acp()
+        .set_session_mode(request.target.into(), request.mode_id.value.into())
         .await
         .map_err(convert::business_error)
 }
@@ -215,7 +223,8 @@ pub async fn set_acp_thread_mode(
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .set_acp_thread_mode(request.target.into(), mode_id)
+        .acp()
+        .set_thread_mode(request.target.into(), mode_id)
         .await
         .map(convert::workflow_state)
         .map_err(convert::business_error)
@@ -226,7 +235,8 @@ pub async fn answer_acp_permission(
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .answer_acp_permission(
+        .acp()
+        .answer_permission(
             request.target.into(),
             request.permission_id.into(),
             request.option_id.map(|id| id.value.into()),
@@ -240,7 +250,8 @@ pub async fn answer_acp_host_interaction(
     let bridge = active_bridge().await?;
     bridge
         .studio
-        .answer_acp_host_interaction(
+        .acp()
+        .answer_host_interaction(
             request.target.into(),
             request.interaction_id,
             convert::protocol_host_interaction_answer(request.answer),
@@ -256,7 +267,8 @@ pub async fn list_acp_sessions(
     convert::list(
         bridge
             .studio
-            .list_acp_sessions(target, request)
+            .acp()
+            .list_sessions(target, request)
             .await
             .map_err(convert::business_error)?,
     )
@@ -268,7 +280,8 @@ pub async fn acp_session_snapshot(
     convert::snapshot(
         bridge
             .studio
-            .acp_session_snapshot(target.into())
+            .acp()
+            .session_snapshot(target.into())
             .await
             .map_err(convert::business_error)?,
     )
@@ -281,7 +294,8 @@ pub async fn close_acp_session(
     convert::close(
         bridge
             .studio
-            .close_acp_session(target.into())
+            .acp()
+            .close_session(target.into())
             .await
             .map_err(convert::runtime_error)?,
     )

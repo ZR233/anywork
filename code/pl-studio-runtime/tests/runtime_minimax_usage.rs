@@ -71,7 +71,7 @@ async fn minimax_template_catalog_and_account_refresh_share_effective_endpoint_r
     }))
     .await?;
 
-    let catalog = runtime.load_account_catalog()?;
+    let catalog = runtime.accounts().load_catalog()?;
     for template_id in template_ids {
         let template = catalog
             .templates
@@ -81,7 +81,7 @@ async fn minimax_template_catalog_and_account_refresh_share_effective_endpoint_r
         assert_eq!(template.supports_usage_query, Some(true), "{template_id}");
         let account_id = format!("usage-{template_id}");
         let revision = capability(&runtime, &account_id, true)?;
-        runtime.check_account_usage(&account_id).await?;
+        runtime.accounts().check_usage(&account_id).await?;
         assert_observed(
             &runtime,
             &account_id,
@@ -104,10 +104,11 @@ async fn minimax_template_catalog_and_account_refresh_share_effective_endpoint_r
         ),
     ] {
         runtime
-            .patch_account(PatchAccountRequest {
+            .accounts()
+            .patch(PatchAccountRequest {
                 enabled: None,
                 operation_id: operation.into(),
-                expected_revision: runtime.read_settings()?.config.revision,
+                expected_revision: runtime.settings().read()?.config.revision,
                 account_id: account_id.into(),
                 authentication: AccountAuthenticationIntent::Keep,
                 remote_compaction_policy: None,
@@ -131,7 +132,7 @@ async fn minimax_template_catalog_and_account_refresh_share_effective_endpoint_r
         assert_ne!(next, revision, "{operation}");
         revision = next;
         assert_observed(&runtime, account_id, revision, AccountUsagePhase::Unchecked)?;
-        runtime.check_account_usage(account_id).await?;
+        runtime.accounts().check_usage(account_id).await?;
         assert_observed(
             &runtime,
             account_id,
@@ -152,8 +153,9 @@ async fn minimax_template_catalog_and_account_refresh_share_effective_endpoint_r
 }
 
 fn capability(runtime: &StudioRuntime, account_id: &str, expected: bool) -> Result<u64> {
-    let AccountDomainFrame::Summaries { accounts, .. } =
-        runtime.read_account_domain(&AccountObservationTarget::Summaries)?
+    let AccountDomainFrame::Summaries { accounts, .. } = runtime
+        .accounts()
+        .read_domain(&AccountObservationTarget::Summaries)?
     else {
         panic!("expected account summaries");
     };
@@ -178,8 +180,9 @@ fn assert_observed(
     revision: u64,
     phase: AccountUsagePhase,
 ) -> Result<()> {
-    let AccountDomainFrame::Usage { accounts, .. } =
-        runtime.read_account_domain(&AccountObservationTarget::Usage)?
+    let AccountDomainFrame::Usage { accounts, .. } = runtime
+        .accounts()
+        .read_domain(&AccountObservationTarget::Usage)?
     else {
         panic!("expected account usage snapshot");
     };

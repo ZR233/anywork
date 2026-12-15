@@ -115,7 +115,8 @@ async fn repair_stdio_history_reuses_one_physical_image_and_isolates_sessions() 
         assert!(
             fixture
                 .runtime
-                .close_acp_session(first.target)
+                .acp()
+                .close_session(first.target)
                 .await?
                 .local_complete
         );
@@ -134,14 +135,16 @@ async fn repair_stdio_history_reuses_one_physical_image_and_isolates_sessions() 
             assert!(
                 fixture
                     .runtime
-                    .close_acp_session(next.target)
+                    .acp()
+                    .close_session(next.target)
                     .await?
                     .local_complete
             );
         }
         fixture
             .runtime
-            .prompt_acp_session(
+            .acp()
+            .prompt_session(
                 anchor.target.clone(),
                 vec![pl_acp::session::schema::ContentBlock::Text(
                     pl_acp::session::schema::TextContent::new("anchor still owns its tools"),
@@ -186,7 +189,8 @@ async fn repair_stdio_history_reuses_one_physical_image_and_isolates_sessions() 
         assert!(
             fixture
                 .runtime
-                .close_acp_session(anchor.target)
+                .acp()
+                .close_session(anchor.target)
                 .await?
                 .local_complete
         );
@@ -224,7 +228,8 @@ async fn repair_retirement_releases_historical_owners_without_another_open() -> 
         for generation in 0..5 {
             let mut open = fixture
                 .runtime
-                .open_acp_session(OpenAcpSessionRequest {
+                .acp()
+                .open_session(OpenAcpSessionRequest {
                     account_id: "business-peer".into(),
                     expected_connection_revision: revision,
                     workspace_id: fixture.workspace.id.clone(),
@@ -474,12 +479,14 @@ async fn acp_account_reuses_check_and_business_sessions_and_retires_configuratio
         assert_ne!(
             fixture
                 .runtime
-                .acp_session_snapshot(first.target.clone())
+                .acp()
+                .session_snapshot(first.target.clone())
                 .await?
                 .acp_session_id,
             fixture
                 .runtime
-                .acp_session_snapshot(second.target.clone())
+                .acp()
+                .session_snapshot(second.target.clone())
                 .await?
                 .acp_session_id
         );
@@ -505,12 +512,15 @@ async fn acp_account_reuses_check_and_business_sessions_and_retires_configuratio
                 .connection_revision,
             fixture.revision
         );
-        fixture.runtime.start_acp_auth(StartAcpAuthRequest {
-            operation_id: "second-check".into(),
-            account_id: "business-peer".into(),
-            expected_connection_revision: fixture.revision,
-            action: AcpAuthAction::Check,
-        })?;
+        fixture
+            .runtime
+            .accounts()
+            .start_acp_auth(StartAcpAuthRequest {
+                operation_id: "second-check".into(),
+                account_id: "business-peer".into(),
+                expected_connection_revision: fixture.revision,
+                action: AcpAuthAction::Check,
+            })?;
         wait_account_state(&fixture.runtime, "business-peer", |account| {
             account.active_operation.is_none()
                 && matches!(account.state, AcpAuthState::Verified { .. })
@@ -521,6 +531,7 @@ async fn acp_account_reuses_check_and_business_sessions_and_retires_configuratio
         assert!(matches!(
             fixture
                 .runtime
+                .accounts()
                 .read_acp_initial_configuration("business-peer", fixture.revision, false)
                 .await?,
             crate::AcpConfigCacheState::Ready { .. }
@@ -529,14 +540,16 @@ async fn acp_account_reuses_check_and_business_sessions_and_retires_configuratio
         assert!(
             fixture
                 .runtime
-                .close_acp_session(first.target)
+                .acp()
+                .close_session(first.target)
                 .await?
                 .local_complete
         );
         assert!(std::path::Path::new(&format!("/proc/{pid}")).exists());
         fixture
             .runtime
-            .prompt_acp_session(
+            .acp()
+            .prompt_session(
                 second.target.clone(),
                 vec![pl_acp::session::schema::ContentBlock::Text(
                     pl_acp::session::schema::TextContent::new("only the second member"),
@@ -601,7 +614,8 @@ async fn acp_account_reuses_check_and_business_sessions_and_retires_configuratio
         assert!(
             fixture
                 .runtime
-                .prompt_acp_session(second.target, vec![])
+                .acp()
+                .prompt_session(second.target, vec![])
                 .await
                 .is_err()
         );
@@ -613,7 +627,8 @@ async fn acp_account_reuses_check_and_business_sessions_and_retires_configuratio
             .connection_revision;
         let mut replacement = fixture
             .runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: "business-peer".into(),
                 expected_connection_revision: revision,
                 workspace_id: fixture.workspace.id.clone(),
@@ -714,13 +729,16 @@ async fn acp_template_background_prepare_is_shared_nonblocking_and_never_autoaut
         );
         assert!(!calls.contains("authenticate") && !calls.contains("session/prompt"));
         let pid = fixture.pid("pid")?;
-        fixture.runtime.continue_acp_auth(ContinueAcpAuthRequest {
-            operation_id: "explicit-login".into(),
-            account_id: "business-peer".into(),
-            expected_connection_revision: required.connection_revision,
-            target_operation_id: required.active_operation.unwrap().operation_id,
-            method_id: "login".into(),
-        })?;
+        fixture
+            .runtime
+            .accounts()
+            .continue_acp_auth(ContinueAcpAuthRequest {
+                operation_id: "explicit-login".into(),
+                account_id: "business-peer".into(),
+                expected_connection_revision: required.connection_revision,
+                target_operation_id: required.active_operation.unwrap().operation_id,
+                method_id: "login".into(),
+            })?;
         wait_account_state(&fixture.runtime, "business-peer", |account| {
             account.active_operation.is_none()
                 && matches!(account.state, AcpAuthState::Verified { .. })
@@ -728,7 +746,8 @@ async fn acp_template_background_prepare_is_shared_nonblocking_and_never_autoaut
         .await;
         let mut business = fixture
             .runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: "business-peer".into(),
                 expected_connection_revision: required.connection_revision,
                 workspace_id: fixture.workspace.id.clone(),
@@ -738,12 +757,15 @@ async fn acp_template_background_prepare_is_shared_nonblocking_and_never_autoaut
             .await?;
         Fixture::ready(&mut business).await?;
         business.completion.wait().await?;
-        fixture.runtime.start_acp_auth(StartAcpAuthRequest {
-            operation_id: "explicit-usage".into(),
-            account_id: "business-peer".into(),
-            expected_connection_revision: required.connection_revision,
-            action: AcpAuthAction::QueryUsage,
-        })?;
+        fixture
+            .runtime
+            .accounts()
+            .start_acp_auth(StartAcpAuthRequest {
+                operation_id: "explicit-usage".into(),
+                account_id: "business-peer".into(),
+                expected_connection_revision: required.connection_revision,
+                action: AcpAuthAction::QueryUsage,
+            })?;
         wait_account_state(&fixture.runtime, "business-peer", |account| {
             account.active_operation.is_none() && account.usage.is_some()
         })
@@ -751,7 +773,8 @@ async fn acp_template_background_prepare_is_shared_nonblocking_and_never_autoaut
         assert!(
             fixture
                 .runtime
-                .acp_session_snapshot(business.target)
+                .acp()
+                .session_snapshot(business.target)
                 .await?
                 .ready
         );
@@ -861,7 +884,8 @@ async fn acp_different_accounts_keep_remote_ids_and_retirement_isolated() -> Res
             .connection_revision;
         let mut second = fixture
             .runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: "other-peer".into(),
                 expected_connection_revision: revision,
                 workspace_id: fixture.workspace.id.clone(),
@@ -874,12 +898,14 @@ async fn acp_different_accounts_keep_remote_ids_and_retirement_isolated() -> Res
         assert_eq!(
             fixture
                 .runtime
-                .acp_session_snapshot(first.target.clone())
+                .acp()
+                .session_snapshot(first.target.clone())
                 .await?
                 .acp_session_id,
             fixture
                 .runtime
-                .acp_session_snapshot(second.target.clone())
+                .acp()
+                .session_snapshot(second.target.clone())
                 .await?
                 .acp_session_id,
             "identical remote IDs belong to different connection scopes"
@@ -898,7 +924,8 @@ async fn acp_different_accounts_keep_remote_ids_and_retirement_isolated() -> Res
         assert!(std::path::Path::new(&format!("/proc/{second_pid}")).exists());
         fixture
             .runtime
-            .prompt_acp_session(
+            .acp()
+            .prompt_session(
                 second.target.clone(),
                 vec![pl_acp::session::schema::ContentBlock::Text(
                     pl_acp::session::schema::TextContent::new("other account still works"),
@@ -1004,7 +1031,8 @@ async fn generic_background_connection_restarts_without_replaying_sessions_or_pr
         assert!(
             fixture
                 .runtime
-                .prompt_acp_session(
+                .acp()
+                .prompt_session(
                     first.target,
                     vec![pl_acp::session::schema::ContentBlock::Text(
                         pl_acp::session::schema::TextContent::new("must not replay")
@@ -1231,7 +1259,7 @@ async fn exit_reclaims_demanded_acp_peer_with_unanswered_initialize() -> Result<
         let pid = fixture.pid("pid")?;
         let peer = PathBuf::from(format!("/proc/{pid}"));
         assert!(peer.exists(), "peer must be alive while holding initialize");
-        let auth = runtime.read_acp_auth_state();
+        let auth = runtime.accounts().read_acp_auth_state();
         assert_eq!(auth.accounts[0].connection, AcpConnectionState::Starting);
         assert!(auth.accounts[0].active_operation.is_some());
 
@@ -1246,7 +1274,7 @@ async fn exit_reclaims_demanded_acp_peer_with_unanswered_initialize() -> Result<
             "peer {pid} was not reaped when exit completed"
         );
         assert!(
-            runtime.read_acp_auth_state().accounts[0]
+            runtime.accounts().read_acp_auth_state().accounts[0]
                 .active_operation
                 .is_none()
         );
@@ -1347,12 +1375,15 @@ async fn query_usage_on_ready_verified_connection_keeps_verified_and_single_proc
         .await;
         let pid = fixture.pid("pid")?;
 
-        fixture.runtime.start_acp_auth(StartAcpAuthRequest {
-            operation_id: "usage-1".into(),
-            account_id: "business-peer".into(),
-            expected_connection_revision: ready.connection_revision,
-            action: AcpAuthAction::QueryUsage,
-        })?;
+        fixture
+            .runtime
+            .accounts()
+            .start_acp_auth(StartAcpAuthRequest {
+                operation_id: "usage-1".into(),
+                account_id: "business-peer".into(),
+                expected_connection_revision: ready.connection_revision,
+                action: AcpAuthAction::QueryUsage,
+            })?;
         let finished = wait_account_state(&fixture.runtime, "business-peer", |account| {
             account.active_operation.is_none() && account.usage.is_some()
         })
@@ -1368,12 +1399,15 @@ async fn query_usage_on_ready_verified_connection_keeps_verified_and_single_proc
 
         // Cancelling a held QueryUsage on Ready + Verified also preserves Verified & usage.
         std::fs::write(fixture.home.path().join("mode"), "prompt-hold")?;
-        fixture.runtime.start_acp_auth(StartAcpAuthRequest {
-            operation_id: "usage-cancel".into(),
-            account_id: "business-peer".into(),
-            expected_connection_revision: ready.connection_revision,
-            action: AcpAuthAction::QueryUsage,
-        })?;
+        fixture
+            .runtime
+            .accounts()
+            .start_acp_auth(StartAcpAuthRequest {
+                operation_id: "usage-cancel".into(),
+                account_id: "business-peer".into(),
+                expected_connection_revision: ready.connection_revision,
+                action: AcpAuthAction::QueryUsage,
+            })?;
         marker(&fixture.home.path().join("prompting")).await;
         let active = wait_account_state(&fixture.runtime, "business-peer", |account| {
             account.active_operation.is_some()
@@ -1384,11 +1418,14 @@ async fn query_usage_on_ready_verified_connection_keeps_verified_and_single_proc
             active.active_operation.unwrap().action,
             AcpAuthAction::QueryUsage
         );
-        fixture.runtime.cancel_acp_auth(CancelAcpAuthRequest {
-            operation_id: "cancel-usage-op".into(),
-            account_id: "business-peer".into(),
-            target_operation_id: "usage-cancel".into(),
-        })?;
+        fixture
+            .runtime
+            .accounts()
+            .cancel_acp_auth(CancelAcpAuthRequest {
+                operation_id: "cancel-usage-op".into(),
+                account_id: "business-peer".into(),
+                target_operation_id: "usage-cancel".into(),
+            })?;
         std::fs::write(fixture.home.path().join("release"), "continue")?;
         let after_cancel = wait_account_state(&fixture.runtime, "business-peer", |account| {
             account.active_operation.is_none()
@@ -1552,7 +1589,8 @@ async fn account_resumes_after_unobserved_program_close() -> Result<()> {
         let original_pid = fixture.pid("pid")?;
         fixture
             .runtime
-            .prompt_acp_session(
+            .acp()
+            .prompt_session(
                 target.clone(),
                 vec![pl_acp::session::schema::ContentBlock::Text(
                     pl_acp::session::schema::TextContent::new("a prompt with an unknown outcome"),
@@ -1576,7 +1614,7 @@ async fn account_resumes_after_unobserved_program_close() -> Result<()> {
         };
         let error = match tokio::time::timeout(
             Duration::from_secs(10),
-            fixture.runtime.open_acp_session(request.clone()),
+            fixture.runtime.acp().open_session(request.clone()),
         )
         .await
         .context("Recover did not stop observing at its close deadline")?
@@ -1607,7 +1645,7 @@ async fn account_resumes_after_unobserved_program_close() -> Result<()> {
         assert!(!member.has_obligations());
         assert_eq!(resource.releases.load(Ordering::Acquire), 1);
 
-        let mut reopened = fixture.runtime.open_acp_session(request).await?;
+        let mut reopened = fixture.runtime.acp().open_session(request).await?;
         Fixture::ready(&mut reopened).await?;
         assert_ne!(target.instance, reopened.target.instance);
         assert_eq!(
@@ -1686,7 +1724,7 @@ async fn recover_interleaved_with_session_close(already_admitted: bool) -> Resul
             thread_id: Some(target.thread_id.clone()),
             intent: AcpOpenIntent::Recover { session_id: "remote-one".into() },
         };
-        let mut recover = Box::pin(fixture.runtime.open_acp_session(request));
+        let mut recover = Box::pin(fixture.runtime.acp().open_session(request));
         let resume = if already_admitted {
             member.cancel();
             let (admitted, resume) = member.recover_retire_pause.arm(&target.thread_id);

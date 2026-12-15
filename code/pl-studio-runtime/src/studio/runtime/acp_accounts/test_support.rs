@@ -28,12 +28,14 @@ pub(in crate::studio::runtime) async fn test_runtime(
 #[cfg(target_os = "linux")]
 pub(super) async fn request_fixture_configuration(runtime: &StudioRuntime) -> Result<()> {
     let account = runtime
+        .accounts()
         .read_acp_auth_state()
         .accounts
         .into_iter()
         .find(|account| account.account_id == "business-peer")
         .expect("fixture account");
     runtime
+        .accounts()
         .read_acp_initial_configuration(&account.account_id, account.connection_revision, true)
         .await?;
     Ok(())
@@ -46,7 +48,7 @@ pub(super) async fn wait_account_state(
     predicate: impl Fn(&AcpAuthAccount) -> bool,
 ) -> AcpAuthAccount {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let updates = runtime.open_acp_auth_observation(Default::default());
+        let updates = runtime.accounts().observe_acp_auth(Default::default());
         loop {
             let snapshot = updates
                 .next()

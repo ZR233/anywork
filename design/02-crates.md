@@ -61,7 +61,7 @@ pl-studio-runtime → pl-remote-mount → pl-remote-helper
 
 以下约束定义 Studio 的目标依赖方向。上图记录现役依赖，随实际消费者迁移同步更新，不将临时重导出保留为公共入口。
 
-- `pl-studio-runtime` 只负责实例准入、依赖组装、恢复编排与有序关闭。FRB 和 CLI 经领域句柄（如 `sessions()`、`bots()`、`updater()`、`ssh()`、`mcp()`、`lsp()`、`modes()`、`statistics()`）访问业务，持续收束其余旧代理入口。
+- `pl-studio-runtime` 只负责实例准入、依赖组装、恢复编排与有序关闭。FRB 和 CLI 经完整领域句柄（`sessions()`、`accounts()`、`settings()`、`acp()`、`bots()`、`updater()`、`ssh()`、`mcp()`、`lsp()`、`modes()`、`statistics()`、`skills()`、`delegation()`、`files()`）访问业务，不经过逐方法代理。
 - `pl-studio-session` 持有会话业务与执行装配，依赖存储、配置、统计与既有执行基础设施，不依赖 Bot 或导出实现。`pl-studio-storage`、`pl-studio-config`、`pl-studio-statistics` 不依赖 session 或 Runtime；迁移和导出不反向依赖 Runtime。
 - `pl-studio-connectors` 定义它需要的会话、交互和附件端口。可靠导出由交付方拥有窄端口、`pl-studio-run-export` 实现，由 CLI 显式注入；桌面不依赖 exporter，不启用 Bot 的构建不编译 Bot 业务。协议 crate 不承载 IO 或具体服务。
 - 各事实所有者提供窄查询和最小作用域通知，不将可靠结果交给可合并通道。生命周期、存储、配置和呈现边界见各领域章节。

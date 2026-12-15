@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use crate::{StudioBootstrapSnapshot, StudioSkillsStateSnapshot};
+use crate::StudioBootstrapSnapshot;
 
 use super::StudioRuntime;
 
@@ -32,10 +32,5 @@ impl StudioRuntime {
             },
             persistence: self.read_persistence_state(),
         })
-    }
-
-    /// Reads a Project Skills owner snapshot without scanning the filesystem.
-    pub async fn read_skills_state(&self, workspace_id: &str) -> StudioSkillsStateSnapshot {
-        self.catalog.skills.read(workspace_id).await.into()
     }
 }

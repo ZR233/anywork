@@ -340,130 +340,154 @@ impl super::super::session_draft::FirstInputDriver {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct StudioAcpHandle<'a> {
+    pub(super) runtime: &'a StudioRuntime,
+}
+
 impl StudioRuntime {
+    pub fn acp(&self) -> StudioAcpHandle<'_> {
+        StudioAcpHandle { runtime: self }
+    }
+}
+
+impl StudioAcpHandle<'_> {
     /// Attach the display window of an already started ACP Thread.
-    pub async fn take_started_acp_observation(
-        &self,
+    pub async fn take_started_observation(
+        self,
         target: AcpSessionTarget,
     ) -> Result<AcpSessionObservation> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .take_started_acp_observation(target)
             .await
     }
 
-    pub async fn open_acp_session(&self, request: OpenAcpSessionRequest) -> Result<AcpSessionOpen> {
-        self.session_commands
+    pub async fn open_session(self, request: OpenAcpSessionRequest) -> Result<AcpSessionOpen> {
+        self.runtime
+            .session_commands
             .open_acp_session_with_observer(request, None)
             .await
     }
 
-    pub async fn prompt_acp_session(
-        &self,
+    pub async fn prompt_session(
+        self,
         target: AcpSessionTarget,
         content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .prompt_acp_session(target, content)
             .await
     }
 
-    pub async fn replace_acp_session(
-        &self,
+    pub async fn replace_session(
+        self,
         target: AcpSessionTarget,
         run: AcpRunId,
         content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .replace_acp_session(target, run, content)
             .await
     }
 
-    pub async fn interrupt_acp_session(
-        &self,
+    pub async fn interrupt_session(
+        self,
         target: AcpSessionTarget,
         run: AcpRunId,
     ) -> Result<(), AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .interrupt_acp_session(target, run)
             .await
     }
 
-    pub async fn configure_acp_session(
-        &self,
+    pub async fn configure_session(
+        self,
         target: AcpSessionTarget,
         id: SessionConfigId,
         value: SessionConfigOptionValue,
     ) -> Result<(), AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .configure_acp_session(target, id, value)
             .await
     }
 
-    pub async fn set_acp_session_mode(
-        &self,
+    pub async fn set_session_mode(
+        self,
         target: AcpSessionTarget,
         mode: SessionModeId,
     ) -> Result<(), AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .set_acp_session_mode(target, mode)
             .await
     }
 
-    pub async fn set_acp_thread_mode(
-        &self,
+    pub async fn set_thread_mode(
+        self,
         target: AcpSessionTarget,
         mode_id: crate::mode::ThreadModeId,
     ) -> Result<AcpWorkflowStateSnapshot, AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .set_acp_thread_mode(target, mode_id)
             .await
     }
 
-    pub async fn answer_acp_permission(
-        &self,
+    pub async fn answer_permission(
+        self,
         target: AcpSessionTarget,
         id: AcpPermissionId,
         option: Option<PermissionOptionId>,
     ) -> Result<(), AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .answer_acp_permission(target, id, option)
             .await
     }
 
-    pub async fn answer_acp_host_interaction(
-        &self,
+    pub async fn answer_host_interaction(
+        self,
         target: AcpSessionTarget,
         interaction_id: String,
         answer: AcpHostInteractionAnswer,
     ) -> Result<(), AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .answer_acp_host_interaction(target, interaction_id, answer)
             .await
     }
 
-    pub async fn list_acp_sessions(
-        &self,
+    pub async fn list_sessions(
+        self,
         target: AcpSessionTarget,
         request: ListSessionsRequest,
     ) -> Result<ListSessionsResponse, AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .list_acp_sessions(target, request)
             .await
     }
 
-    pub async fn acp_session_snapshot(
-        &self,
+    pub async fn session_snapshot(
+        self,
         target: AcpSessionTarget,
     ) -> Result<AcpBusinessSnapshot, AcpBusinessFailure> {
-        self.session_commands
+        self.runtime
+            .session_commands
             .reads
             .acp_session_snapshot(target)
             .await
     }
 
-    pub async fn close_acp_session(&self, target: AcpSessionTarget) -> Result<AcpBusinessClose> {
-        self.session_commands
-            .close_acp_session(target, &self.workspaces.workspace_recovery)
+    pub async fn close_session(self, target: AcpSessionTarget) -> Result<AcpBusinessClose> {
+        self.runtime
+            .session_commands
+            .close_acp_session(target, &self.runtime.workspaces.workspace_recovery)
             .await
     }
 }

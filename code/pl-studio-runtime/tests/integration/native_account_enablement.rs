@@ -32,9 +32,10 @@ fn patch(account: &str, enabled: bool, revision: u64) -> PatchAccountRequest {
 }
 
 async fn set_enabled(env: &Environment, account: &str, enabled: bool) -> Result<()> {
-    let revision = env.runtime.read_settings()?.config.revision;
+    let revision = env.runtime.settings().read()?.config.revision;
     env.runtime
-        .patch_account(patch(account, enabled, revision))
+        .accounts()
+        .patch(patch(account, enabled, revision))
         .await?;
     Ok(())
 }
@@ -65,7 +66,7 @@ async fn native_account_enablement_persists_and_restores_existing_route() -> Res
         let id = &started.thread.id;
         support::completed(&env, id, FIRST).await?;
         assert_eq!(env.root_provider.recorded().len(), 1);
-        let before = env.runtime.read_settings()?;
+        let before = env.runtime.settings().read()?;
         let previous_route = env
             .runtime
             .thread_snapshot(id)
@@ -74,7 +75,8 @@ async fn native_account_enablement_persists_and_restores_existing_route() -> Res
             .context("route before disable")?;
         let disabled = env
             .runtime
-            .patch_account(patch(ROOT, false, before.config.revision))
+            .accounts()
+            .patch(patch(ROOT, false, before.config.revision))
             .await?;
         assert!(disabled.snapshot.catalog.revision > before.catalog.revision);
         assert_eq!(
@@ -111,7 +113,8 @@ async fn native_account_enablement_persists_and_restores_existing_route() -> Res
         );
         let AccountDomainFrame::Summaries { accounts, .. } = env
             .runtime
-            .read_account_domain(&AccountObservationTarget::Summaries)?
+            .accounts()
+            .read_domain(&AccountObservationTarget::Summaries)?
         else {
             anyhow::bail!("expected the account summaries")
         };
@@ -131,7 +134,8 @@ async fn native_account_enablement_persists_and_restores_existing_route() -> Res
         assert_eq!(
             studio_error_from_anyhow(
                 env.runtime
-                    .patch_account(patch(ROOT, true, before.config.revision))
+                    .accounts()
+                    .patch(patch(ROOT, true, before.config.revision))
                     .await
                     .unwrap_err()
             )
@@ -143,7 +147,7 @@ async fn native_account_enablement_persists_and_restores_existing_route() -> Res
         rename.name = pl_studio_runtime::AccountTextPatch::Set {
             value: "Disabled, still editable".into(),
         };
-        let renamed = env.runtime.patch_account(rename).await?;
+        let renamed = env.runtime.accounts().patch(rename).await?;
         let edited = renamed
             .snapshot
             .config
@@ -161,7 +165,7 @@ async fn native_account_enablement_persists_and_restores_existing_route() -> Res
         for prompt in [BLOCKED, COLD_BLOCKED] {
             if prompt == COLD_BLOCKED {
                 env.restart().await?;
-                let settings = env.runtime.read_settings()?.config.settings;
+                let settings = env.runtime.settings().read()?.config.settings;
                 assert!(
                     !settings
                         .accounts
@@ -286,7 +290,8 @@ async fn native_account_enablement_rejects_exact_queries_and_direct_dispatch() -
     let result = async {
         set_enabled(&env, CHILD, false).await?;
         env.runtime
-            .set_account_model_enabled(SetAccountModelEnabledRequest {
+            .accounts()
+            .set_model_enabled(SetAccountModelEnabledRequest {
                 operation_id: "disable-root-model-for-query".into(),
                 account_id: ROOT.into(),
                 model_id: MODEL.into(),
@@ -294,12 +299,14 @@ async fn native_account_enablement_rejects_exact_queries_and_direct_dispatch() -
             })?;
         let list = env
             .runtime
-            .list_delegation_models(ListDelegationModelsRequest::default())
+            .delegation()
+            .list_models(ListDelegationModelsRequest::default())
             .await?;
         assert!(list.accounts.is_empty());
         let batch = env
             .runtime
-            .get_delegation_models(GetDelegationModelsRequest {
+            .delegation()
+            .get_models(GetDelegationModelsRequest {
                 models: vec![model(CHILD), model(ROOT)],
                 evaluation_page: None,
             })
@@ -323,7 +330,7 @@ async fn native_account_enablement_rejects_exact_queries_and_direct_dispatch() -
                 (error.code, error.reason()),
                 (StudioErrorCode::Unavailable, Some(reason))
             );
-            let management = env.runtime.get_delegation_model(model(account)).await?;
+            let management = env.runtime.delegation().get_model(model(account)).await?;
             assert!(!management.available);
             assert_eq!(management.descriptor.enabled, model_enabled);
             ensure!(
@@ -334,7 +341,8 @@ async fn native_account_enablement_rejects_exact_queries_and_direct_dispatch() -
             );
         }
         env.runtime
-            .set_account_model_enabled(SetAccountModelEnabledRequest {
+            .accounts()
+            .set_model_enabled(SetAccountModelEnabledRequest {
                 operation_id: "enable-root-model-for-dispatch".into(),
                 account_id: ROOT.into(),
                 model_id: MODEL.into(),

@@ -82,23 +82,45 @@ impl super::AccountServices {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct StudioSettingsHandle<'a> {
+    pub(super) runtime: &'a StudioRuntime,
+}
+
 impl StudioRuntime {
-    pub fn read_settings(&self) -> Result<SettingsStateResponse> {
-        self.accounts.read_settings()
+    pub fn settings(&self) -> StudioSettingsHandle<'_> {
+        StudioSettingsHandle { runtime: self }
+    }
+}
+
+impl StudioSettingsHandle<'_> {
+    pub fn observe_config(
+        self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> super::LatestObservation<crate::StudioSettingsConfigStateSnapshot> {
+        crate::config::observation::observe_settings_config(
+            &self.runtime.config_runtime,
+            self.runtime.accounts.acp_accounts.clone(),
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
     }
 
-    /// Reads the canonical built-in account and model catalog.
-    pub fn load_account_catalog(&self) -> Result<crate::AccountCatalogSnapshot> {
-        let mut snapshot = pl_model::config::builtin_account_catalog()?.snapshot()?;
-        for template in &mut snapshot.templates {
-            template.supports_usage_query =
-                Some(account_usage_query_kind(Some(template.id.as_str())).is_some());
-        }
-        // Keep the PL base revision in the hash input: it also covers transport profiles
-        // that are not represented by the catalog DTO itself.
-        let value = serde_json::to_value(&snapshot)?;
-        snapshot.revision = crate::hash::canonical_json_hash(&value);
-        Ok(snapshot)
+    pub fn observe_agent_profiles(
+        self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> super::LatestObservation<crate::StudioAgentProfilesStateSnapshot> {
+        crate::config::observation::observe_agent_profiles(
+            &self.runtime.config_runtime,
+            self.runtime.owner_epoch(),
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn read(self) -> Result<SettingsStateResponse> {
+        self.runtime.accounts.read_settings()
     }
 
     /// Applies one typed settings field/resource mutation.
@@ -107,13 +129,18 @@ impl StudioRuntime {
     /// so a command never carries an old sibling field back into the store.
     /// Route model and effort updates deliberately have separate variants; the
     /// unchanged half is resolved from the current canonical route.
-    pub async fn apply_settings_field(
-        &self,
+    pub async fn apply_field(
+        self,
         request: UpdateSettingsFieldRequest,
     ) -> Result<SettingsCommandReply> {
-        Self::validate_operation_id(&request.operation_id)?;
+        StudioRuntime::validate_operation_id(&request.operation_id)?;
         if let SettingsFieldUpdate::ProjectPinned { id, value: true } = &request.update {
-            let projects = self.workspaces.directory_state.project_snapshot().await;
+            let projects = self
+                .runtime
+                .workspaces
+                .directory_state
+                .project_snapshot()
+                .await;
             anyhow::ensure!(
                 !projects.iter().any(|project| {
                     project.kind == crate::WorkspaceKind::Standalone && id.trim() == project.id
@@ -140,72 +167,84 @@ impl StudioRuntime {
             | SettingsFieldUpdate::ProjectPinned { .. } => CommandEffectPoint::Immediate,
             _ => CommandEffectPoint::FutureSession,
         };
-        let (state, changed) = self.accounts.commit_settings_field(request.update)?;
+        let (state, changed) = self
+            .runtime
+            .accounts
+            .commit_settings_field(request.update)?;
         if mark_skills_stale {
-            self.catalog.skills.mark_all_stale().await;
+            self.runtime.catalog.skills.mark_all_stale().await;
         }
-        self.accounts
+        self.runtime
+            .accounts
             .settings_command_reply(request.operation_id, &state, changed, effect)
     }
 
-    pub fn save_permission_settings(
-        &self,
+    pub fn save_permission(
+        self,
         request: UpdatePermissionSettingsRequest,
     ) -> Result<SettingsCommandReply> {
-        self.accounts.save_permission_settings(request)
+        self.runtime.accounts.save_permission_settings(request)
     }
 
-    pub async fn reload_settings(&self, expected_revision: u64) -> Result<SettingsStateResponse> {
-        self.config_runtime.reload_from_disk(expected_revision)?;
-        if !self.desktop_mount_enabled()? {
-            self.workspaces.remote_mounts.stop_all();
+    pub async fn reload(self, expected_revision: u64) -> Result<SettingsStateResponse> {
+        self.runtime
+            .config_runtime
+            .reload_from_disk(expected_revision)?;
+        if !self.runtime.files().desktop_mount_enabled()? {
+            self.runtime.workspaces.remote_mounts.stop_all();
         }
-        self.catalog.skills.mark_all_stale().await;
-        self.read_settings()
+        self.runtime.catalog.skills.mark_all_stale().await;
+        self.read()
+    }
+}
+
+use super::super::StudioAccountsHandle;
+
+impl StudioAccountsHandle<'_> {
+    /// Reads the canonical built-in account and model catalog.
+    pub fn load_catalog(self) -> Result<crate::AccountCatalogSnapshot> {
+        let mut snapshot = pl_model::config::builtin_account_catalog()?.snapshot()?;
+        for template in &mut snapshot.templates {
+            template.supports_usage_query =
+                Some(account_usage_query_kind(Some(template.id.as_str())).is_some());
+        }
+        // Keep the PL base revision in the hash input: it also covers transport profiles
+        // that are not represented by the catalog DTO itself.
+        let value = serde_json::to_value(&snapshot)?;
+        snapshot.revision = crate::hash::canonical_json_hash(&value);
+        Ok(snapshot)
     }
 
-    pub async fn create_account(
-        &self,
-        request: CreateAccountRequest,
-    ) -> Result<SettingsCommandReply> {
-        self.accounts.create_account(request).await
+    pub async fn create(self, request: CreateAccountRequest) -> Result<SettingsCommandReply> {
+        self.runtime.accounts.create_account(request).await
     }
 
     /// Applies only the target model's enablement intent against the latest account.
-    pub fn set_account_model_enabled(
-        &self,
+    pub fn set_model_enabled(
+        self,
         request: SetAccountModelEnabledRequest,
     ) -> Result<SettingsCommandReply> {
-        self.accounts.set_account_model_enabled(request)
+        self.runtime.accounts.set_account_model_enabled(request)
     }
 
     /// `None` clears the override; explicit `Unknown` remains a distinct persisted intent.
-    pub fn set_account_billing_policy(
-        &self,
+    pub fn set_billing_policy(
+        self,
         request: SetAccountBillingPolicyRequest,
     ) -> Result<SettingsCommandReply> {
-        self.accounts.set_account_billing_policy(request)
+        self.runtime.accounts.set_account_billing_policy(request)
     }
 
-    pub fn set_default_account(
-        &self,
-        request: SetDefaultAccountRequest,
-    ) -> Result<SettingsCommandReply> {
-        self.accounts.set_default_account(request)
+    pub fn set_default(self, request: SetDefaultAccountRequest) -> Result<SettingsCommandReply> {
+        self.runtime.accounts.set_default_account(request)
     }
 
-    pub fn remove_account_model(
-        &self,
-        request: RemoveAccountModelRequest,
-    ) -> Result<SettingsCommandReply> {
-        self.accounts.remove_account_model(request)
+    pub fn remove_model(self, request: RemoveAccountModelRequest) -> Result<SettingsCommandReply> {
+        self.runtime.accounts.remove_account_model(request)
     }
 
-    pub async fn remove_account(
-        &self,
-        request: RemoveAccountRequest,
-    ) -> Result<SettingsCommandReply> {
-        self.accounts.remove_account(request).await
+    pub async fn remove(self, request: RemoveAccountRequest) -> Result<SettingsCommandReply> {
+        self.runtime.accounts.remove_account(request).await
     }
 }
 
@@ -841,7 +880,8 @@ mod tests {
             let previous = &state.extensions[MODEL_ROUTE_EXTENSION];
             let mut selector = model_route::decode(&previous.payload)?;
             let update = runtime
-                .apply_settings_field(UpdateSettingsFieldRequest {
+                .settings()
+                .apply_field(UpdateSettingsFieldRequest {
                     operation_id: "change-mode-default".into(),
                     update: SettingsFieldUpdate::ModeModel {
                         mode_id: crate::mode::ThreadModeId::auto().to_string(),
@@ -900,7 +940,7 @@ mod tests {
             assert!(!reply.mode_default_saved);
             assert!(reply.warning.is_none());
             assert_eq!(reply.settings.config, settings);
-            assert_eq!(runtime.read_settings()?.config, settings);
+            assert_eq!(runtime.settings().read()?.config, settings);
             let saved = model_route::saved(&thread.snapshot())?.context("restored route")?;
             assert_eq!(saved.route.model, selector.model);
             assert_eq!(saved.route.service_tier, None);
@@ -929,7 +969,7 @@ mod tests {
             ..StudioRuntimeOptions::desktop()
         };
         let runtime = StudioRuntime::initialize(options()).await?;
-        let mut before = runtime.read_settings()?.config;
+        let mut before = runtime.settings().read()?.config;
         assert_eq!(before.settings.general.language, StudioUiLanguage::System);
         for (index, language) in [
             StudioUiLanguage::Zh,
@@ -941,7 +981,8 @@ mod tests {
         .enumerate()
         {
             let reply = runtime
-                .apply_settings_field(UpdateSettingsFieldRequest {
+                .settings()
+                .apply_field(UpdateSettingsFieldRequest {
                     operation_id: format!("language-{index}"),
                     update: SettingsFieldUpdate::GeneralLanguage { value: language },
                 })
@@ -957,7 +998,8 @@ mod tests {
             before = reply.snapshot.config;
         }
         let reply = runtime
-            .apply_settings_field(UpdateSettingsFieldRequest {
+            .settings()
+            .apply_field(UpdateSettingsFieldRequest {
                 operation_id: "resize-sidebar".into(),
                 update: SettingsFieldUpdate::GeneralSidebarWidth { value: Some(380) },
             })
@@ -969,7 +1011,8 @@ mod tests {
         assert_eq!(store.load()?.ui.sidebar_width, Some(380));
         for (id, value) in [("one", true), ("two", true), ("one", false)] {
             runtime
-                .apply_settings_field(UpdateSettingsFieldRequest {
+                .settings()
+                .apply_field(UpdateSettingsFieldRequest {
                     operation_id: format!("pin-{id}-{value}"),
                     update: SettingsFieldUpdate::ThreadPinned {
                         id: id.into(),
@@ -979,10 +1022,10 @@ mod tests {
                 .await?;
         }
         assert_eq!(store.load()?.ui.pinned_thread_ids, ["two"]);
-        before = runtime.read_settings()?.config;
+        before = runtime.settings().read()?.config;
         runtime.shutdown_runtime().await?;
         let runtime = StudioRuntime::initialize(options()).await?;
-        assert_eq!(runtime.read_settings()?.config.settings, before.settings);
+        assert_eq!(runtime.settings().read()?.config.settings, before.settings);
         runtime.shutdown_runtime().await?;
         Ok(())
     }

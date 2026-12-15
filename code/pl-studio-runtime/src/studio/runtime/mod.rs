@@ -24,8 +24,10 @@ mod acp_tool_catalog;
 pub(in crate::studio) mod acp_workspace_tools;
 mod agent_info;
 mod catalog_sources;
+pub use accounts::StudioAccountsHandle;
 pub use acp_business::{
     AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
+    StudioAcpHandle,
 };
 mod acp_worker;
 mod background_task;
@@ -98,11 +100,15 @@ pub(crate) use account_usage::AccountUsageCacheMigrationError;
 pub(crate) use account_usage::AccountUsageRuntime;
 #[cfg(feature = "bot")]
 pub use bots_api::StudioBotsHandle;
+pub use delegation_models::StudioDelegationHandle;
+pub use file_display::StudioFilesHandle;
+pub use lifecycle::StudioSkillsHandle;
 pub use lsp::StudioLspHandle;
 pub use mcp_api::StudioMcpHandle;
 pub use mode_definitions::StudioModesHandle;
 pub(crate) use session_command::SessionCommandOwner;
 pub(crate) use session_read::SessionReadOwner;
+pub use settings_api::StudioSettingsHandle;
 pub(crate) use shutdown_progress::ShutdownProgressBus;
 pub(crate) use skill_catalog::SkillCatalogRuntime;
 pub use skill_catalog::{SkillSearchResult, SkillsStateSnapshot};
@@ -315,56 +321,6 @@ impl StudioRuntime {
         )
     }
 
-    pub fn open_settings_config_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<crate::StudioSettingsConfigStateSnapshot> {
-        crate::config::observation::observe_settings_config(
-            &self.config_runtime,
-            self.accounts.acp_accounts.clone(),
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub fn open_model_catalog_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<crate::StudioModelCatalogStateSnapshot> {
-        crate::config::observation::observe_model_catalog(
-            &self.config_runtime,
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub fn open_agent_profiles_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<crate::StudioAgentProfilesStateSnapshot> {
-        crate::config::observation::observe_agent_profiles(
-            &self.config_runtime,
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub fn open_skills_observation(
-        &self,
-        workspace_id: String,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> crate::StudioResult<LatestObservation<crate::StudioSkillsStateSnapshot>> {
-        self.catalog.skills.observe_skills(
-            workspace_id,
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
     pub fn open_agent_directory_observation(
         &self,
         cancellation: pl_lifecycle::CancellationToken,
@@ -412,39 +368,6 @@ impl StudioRuntime {
         cancellation: pl_lifecycle::CancellationToken,
     ) -> LatestObservation<crate::StudioProjectDirectoryState> {
         self.workspaces.directory_state.observe_project_directory(
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub fn open_acp_auth_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<crate::AcpAuthSnapshot> {
-        self.accounts.acp_accounts.observe_acp_auth(
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub fn open_acp_install_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<crate::AcpInstallSnapshot> {
-        self.accounts.acp_install.observe_acp_install(
-            self.owner_epoch(),
-            cancellation,
-            self.lifecycle.observations.readers_cancellation(),
-        )
-    }
-
-    pub fn open_acp_local_detection_observation(
-        &self,
-        cancellation: pl_lifecycle::CancellationToken,
-    ) -> LatestObservation<crate::AcpLocalDetectionSnapshot> {
-        self.accounts.acp_detection.observe_acp_local_detection(
             self.owner_epoch(),
             cancellation,
             self.lifecycle.observations.readers_cancellation(),

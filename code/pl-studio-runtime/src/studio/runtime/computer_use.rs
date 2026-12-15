@@ -138,19 +138,22 @@ async fn probe(command: &str, shutdown: &CancellationToken) -> Result<String> {
     checked
 }
 
-impl StudioRuntime {
+impl super::StudioFilesHandle<'_> {
     pub async fn detect_computer_use(
-        &self,
+        self,
         selected: Option<String>,
         automatic: bool,
     ) -> Result<ComputerUseDetection> {
         if !cfg!(any(windows, target_os = "macos")) {
             return Ok(ComputerUseDetection::Unsupported);
         }
-        self.detect_installed_computer_use(selected, automatic)
+        self.runtime
+            .detect_installed_computer_use(selected, automatic)
             .await
     }
+}
 
+impl StudioRuntime {
     async fn detect_installed_computer_use(
         &self,
         selected: Option<String>,
@@ -292,7 +295,7 @@ mod tests {
         let home = root.path().join("home");
         let runtime = StudioRuntime::initialize(options(&home)).await?;
         let ComputerUseDetection::Configured { command, version } =
-            runtime.detect_computer_use(None, true).await?
+            runtime.files().detect_computer_use(None, true).await?
         else {
             bail!("No installed dsh launcher found");
         };
@@ -303,7 +306,7 @@ mod tests {
         drop(runtime);
         let reopened = StudioRuntime::initialize(options(&home)).await?;
         assert_eq!(
-            reopened.detect_computer_use(None, true).await?,
+            reopened.files().detect_computer_use(None, true).await?,
             ComputerUseDetection::Disabled
         );
         reopened.shutdown_runtime().await?;

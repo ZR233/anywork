@@ -612,6 +612,7 @@ sys.stderr.flush()
 
         fn start(&self, id: &str) -> crate::AcpLocalDetectionCommandReply {
             self.runtime
+                .accounts()
                 .start_acp_local_detection(StartAcpLocalDetectionRequest {
                     operation_id: id.into(),
                 })
@@ -661,7 +662,11 @@ sys.stderr.flush()
                     .join()
                     .await
                     .expect("the original detection owner finishes");
-                let state = self.runtime.read_acp_local_detection_state().state;
+                let state = self
+                    .runtime
+                    .accounts()
+                    .read_acp_local_detection_state()
+                    .state;
                 assert!(!matches!(state, State::Checking | State::Cancelling));
                 state
             })
@@ -673,6 +678,7 @@ sys.stderr.flush()
             self.runtime.shutdown_runtime().await.unwrap();
             let stopped = self
                 .runtime
+                .accounts()
                 .start_acp_local_detection(StartAcpLocalDetectionRequest {
                     operation_id: "after-shutdown".into(),
                 })
@@ -761,7 +767,8 @@ sys.stderr.flush()
         let fixture = Fixture::new("available").await?;
         let observation = fixture
             .runtime
-            .open_acp_local_detection_observation(CancellationToken::new());
+            .accounts()
+            .observe_acp_local_detection(CancellationToken::new());
         let initial = observation.next().await?.context("detection baseline")?;
         assert_eq!(initial.value.state, State::Idle);
         assert!(fixture.calls().is_empty());
@@ -789,20 +796,23 @@ sys.stderr.flush()
         observation.close().await?;
         fixture.start("available");
         assert_eq!(fixture.calls().len(), 2, "same operation must not restart");
-        fixture.runtime.save_acp_account(UpdateAcpAccountRequest {
-            operation_id: "save-local-entry".into(),
-            expected_document_revision: None,
-            account: AcpAccountUpdate {
-                billing_policy: None,
-                account_id: "local-entry".into(),
-                name: "Local CLI".into(),
-                enabled: true,
-                command: Some("agy".into()),
-                args: Some(vec!["acp".into()]),
-                template: None,
-                env: Default::default(),
-            },
-        })?;
+        fixture
+            .runtime
+            .accounts()
+            .save_acp(UpdateAcpAccountRequest {
+                operation_id: "save-local-entry".into(),
+                expected_document_revision: None,
+                account: AcpAccountUpdate {
+                    billing_policy: None,
+                    account_id: "local-entry".into(),
+                    name: "Local CLI".into(),
+                    enabled: true,
+                    command: Some("agy".into()),
+                    args: Some(vec!["acp".into()]),
+                    template: None,
+                    env: Default::default(),
+                },
+            })?;
         let definitions = fixture.runtime.config_runtime.read_acp_definitions();
         assert!(matches!(
             &definitions.definitions["local-entry"].definition.launch,
@@ -931,6 +941,7 @@ sys.stderr.flush()
         assert_eq!(fixture.calls().len(), 2);
         let busy = fixture
             .runtime
+            .accounts()
             .start_acp_local_detection(StartAcpLocalDetectionRequest {
                 operation_id: "too-early".into(),
             })
@@ -939,13 +950,12 @@ sys.stderr.flush()
             busy.downcast_ref::<StudioError>().unwrap().code,
             StudioErrorCode::Busy
         );
-        let cancelling =
-            fixture
-                .runtime
-                .cancel_acp_local_detection(CancelAcpLocalDetectionRequest {
-                    operation_id: "cancel-old".into(),
-                    target_operation_id: "old".into(),
-                })?;
+        let cancelling = fixture.runtime.accounts().cancel_acp_local_detection(
+            CancelAcpLocalDetectionRequest {
+                operation_id: "cancel-old".into(),
+                target_operation_id: "old".into(),
+            },
+        )?;
         assert_eq!(cancelling.snapshot.state, State::Cancelling);
         assert_eq!(fixture.terminal().await, State::Cancelled);
         fixture.assert_reclaimed().await;
@@ -953,6 +963,7 @@ sys.stderr.flush()
         fixture.start("new");
         let stale = fixture
             .runtime
+            .accounts()
             .cancel_acp_local_detection(CancelAcpLocalDetectionRequest {
                 operation_id: "late-cancel".into(),
                 target_operation_id: "old".into(),
@@ -1045,6 +1056,7 @@ sys.stderr.flush()
         fixture.cleanup.pending.store(true, Ordering::Release);
         fixture
             .runtime
+            .accounts()
             .cancel_acp_local_detection(CancelAcpLocalDetectionRequest {
                 operation_id: "cancel-pending".into(),
                 target_operation_id: "pending".into(),
@@ -1057,6 +1069,7 @@ sys.stderr.flush()
         }
         let busy = fixture
             .runtime
+            .accounts()
             .start_acp_local_detection(StartAcpLocalDetectionRequest {
                 operation_id: "must-remain-busy".into(),
             })

@@ -71,17 +71,19 @@ fn can_launch(filename: &str) -> bool {
     )
 }
 
-impl StudioRuntime {
-    pub fn desktop_mount_enabled(&self) -> Result<bool> {
-        self.display_files().desktop_mount_enabled()
+impl super::StudioFilesHandle<'_> {
+    pub fn desktop_mount_enabled(self) -> Result<bool> {
+        self.runtime.display_files().desktop_mount_enabled()
     }
 
-    pub fn set_desktop_mount_enabled(&self, enabled: bool) -> Result<()> {
-        self.display_files().set_desktop_mount_enabled(enabled)
+    pub fn set_desktop_mount_enabled(self, enabled: bool) -> Result<()> {
+        self.runtime
+            .display_files()
+            .set_desktop_mount_enabled(enabled)
     }
 
-    pub async fn desktop_file(&self, request: DesktopFileRequest) -> Result<DesktopFileResult> {
-        self.display_files().desktop_file(request).await
+    pub async fn desktop_file(self, request: DesktopFileRequest) -> Result<DesktopFileResult> {
+        self.runtime.display_files().desktop_file(request).await
     }
 }
 

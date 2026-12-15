@@ -40,7 +40,8 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
             .context("workflow owner")?
             .clone();
         runtime
-            .prompt_acp_session(
+            .acp()
+            .prompt_session(
                 target.clone(),
                 vec![acp_schema::ContentBlock::Text(
                     acp_schema::TextContent::new("Hold this prompt"),
@@ -67,7 +68,8 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
             .into_parts()?;
         ensure!(pending["status"] == "pending");
         runtime
-            .answer_acp_host_interaction(
+            .acp()
+            .answer_host_interaction(
                 target.clone(),
                 id.into(),
                 AcpHostInteractionAnswer::Question {
@@ -144,7 +146,7 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
         ensure!(echo["rawOutput"] == super::REDACTED);
         ensure!(echo["status"] == "completed");
         check_structured_task_echo(|id| echoes.get(id))?;
-        ensure!(runtime.close_acp_session(target).await?.local_complete);
+        ensure!(runtime.acp().close_session(target).await?.local_complete);
         Ok::<_, anyhow::Error>(())
     }
     .await;

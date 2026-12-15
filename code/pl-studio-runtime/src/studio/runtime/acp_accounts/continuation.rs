@@ -207,24 +207,27 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         let crate::config::AcpLaunch::Command { command, args } = definition.launch else {
             unreachable!("generic fixture")
         };
-        runtime.save_acp_account(crate::UpdateAcpAccountRequest {
-            operation_id: "save-generic".into(),
-            expected_document_revision: None,
-            account: crate::AcpAccountUpdate {
-                billing_policy: None,
-                account_id: definition.id,
-                name: definition.display_name,
-                template: None,
-                command: Some(command),
-                args: Some(args),
-                env: definition.env,
-                enabled: true,
-            },
-        })?;
+        runtime
+            .accounts()
+            .save_acp(crate::UpdateAcpAccountRequest {
+                operation_id: "save-generic".into(),
+                expected_document_revision: None,
+                account: crate::AcpAccountUpdate {
+                    billing_policy: None,
+                    account_id: definition.id,
+                    name: definition.display_name,
+                    template: None,
+                    command: Some(command),
+                    args: Some(args),
+                    env: definition.env,
+                    enabled: true,
+                },
+            })?;
         let saved = runtime.config_runtime.read()?;
         let revision = saved.acp.definitions["generic"].connection_revision;
         assert!(!requests.exists(), "saving the account must remain idle");
         runtime
+            .accounts()
             .read_acp_initial_configuration("generic", revision, false)
             .await?;
         let error = runtime

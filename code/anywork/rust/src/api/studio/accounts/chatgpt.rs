@@ -15,6 +15,7 @@ pub async fn start_chatgpt_login(
     Ok(bridge_chatgpt_login_reply(
         bridge
             .studio
+            .accounts()
             .start_chatgpt_login(StartChatGptLoginRequest {
                 login_id,
                 editor_id,
@@ -34,6 +35,7 @@ pub async fn cancel_chatgpt_login(
     Ok(bridge_chatgpt_login_reply(
         bridge
             .studio
+            .accounts()
             .cancel_chatgpt_login(CancelChatGptLoginRequest {
                 login_id,
                 editor_id,

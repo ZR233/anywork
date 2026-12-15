@@ -336,7 +336,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
     let runtime =
         StudioRuntime::initialize(options(&home).with_run_export(archive.clone())).await?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
-        runtime.save_user_agent_profile(
+        runtime.settings().save_user_agent_profile(
             "save-terminal-fixture".into(),
             None,
             "terminal-fixture",

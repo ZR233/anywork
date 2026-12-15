@@ -708,7 +708,7 @@ async fn with_ssh_workspace(
         }
     }
     if let Some(target) = target {
-        match fixture.runtime.close_acp_session(target).await {
+        match fixture.runtime.acp().close_session(target).await {
             Ok(close) if close.local_complete => {}
             Ok(close) => cleanup = cleanup.and(Err(anyhow::anyhow!("ACP close: {close:?}"))),
             Err(error) => cleanup = cleanup.and(Err(error)),
@@ -1588,7 +1588,7 @@ async fn prompt_bound_workflow_stays_outside_the_program_catalog() -> Result<()>
         .close_program(crate::session::ClosePurpose::Preserve)
         .await?;
     service.close_tools().await?;
-    fixture.runtime.close_acp_session(target).await?;
+    fixture.runtime.acp().close_session(target).await?;
     fixture.runtime.shutdown_runtime().await?;
     result
 }
@@ -1629,7 +1629,8 @@ async fn public_acp_open_injects_advertised_http_mcp_and_joins_it_on_close() -> 
 
         let close = fixture
             .runtime
-            .close_acp_session(open.target.clone())
+            .acp()
+            .close_session(open.target.clone())
             .await?;
         ensure!(
             close.local_complete,
@@ -1642,7 +1643,7 @@ async fn public_acp_open_injects_advertised_http_mcp_and_joins_it_on_close() -> 
 
     let mut cleanup = Ok(());
     if let Some(target) = target {
-        match fixture.runtime.close_acp_session(target).await {
+        match fixture.runtime.acp().close_session(target).await {
             Ok(close) if close.local_complete => {}
             Ok(close) => {
                 cleanup = Err(anyhow::anyhow!(
@@ -1768,7 +1769,8 @@ async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<
             )?;
             let run = fixture
                 .runtime
-                .prompt_acp_session(
+                .acp()
+                .prompt_session(
                     open.target.clone(),
                     vec![ContentBlock::Text(TextContent::new(case))],
                 )
@@ -1782,7 +1784,8 @@ async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<
                             ensure!(!manual && request.tool_call.tool_call_id.0.as_ref() == case);
                             fixture
                                 .runtime
-                                .answer_acp_permission(open.target.clone(), id, None)
+                                .acp()
+                                .answer_permission(open.target.clone(), id, None)
                                 .await?;
                             manual = true;
                         }
@@ -1816,7 +1819,7 @@ async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<
             };
             assert_eq!(outcome, expected, "{case}");
         }
-        let close = fixture.runtime.close_acp_session(open.target).await?;
+        let close = fixture.runtime.acp().close_session(open.target).await?;
         ensure!(close.local_complete, "ACP close: {close:?}");
         Ok::<_, anyhow::Error>(())
     }

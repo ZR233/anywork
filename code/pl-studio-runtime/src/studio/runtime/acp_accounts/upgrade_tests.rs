@@ -67,7 +67,7 @@ async fn managed_upgrade_when_idle_retires_old_process_and_reconnects_cleanly() 
                 .acp_accounts
                 .connection(&definition)?,
         );
-        let settings_rev_before = fixture.runtime.read_settings()?.config.revision;
+        let settings_rev_before = fixture.runtime.settings().read()?.config.revision;
 
         // Upgrade installation on disk and notify accounts owner.
         seed_synthetic_install_version(
@@ -96,18 +96,21 @@ async fn managed_upgrade_when_idle_retires_old_process_and_reconnects_cleanly() 
         assert_ne!(old_pid, new_pid);
         assert!(!std::path::Path::new(&format!("/proc/{old_pid}")).exists());
         assert_eq!(
-            fixture.runtime.read_settings()?.config.revision,
+            fixture.runtime.settings().read()?.config.revision,
             settings_rev_before
         );
         assert_eq!(ready_v1.connection_revision, ready_v2.connection_revision);
 
         // Existing revision remains accepted cleanly for subsequent connection-scoped operations.
-        fixture.runtime.start_acp_auth(StartAcpAuthRequest {
-            operation_id: "usage-after-upgrade".into(),
-            account_id: "business-peer".into(),
-            expected_connection_revision: ready_v2.connection_revision,
-            action: AcpAuthAction::QueryUsage,
-        })?;
+        fixture
+            .runtime
+            .accounts()
+            .start_acp_auth(StartAcpAuthRequest {
+                operation_id: "usage-after-upgrade".into(),
+                account_id: "business-peer".into(),
+                expected_connection_revision: ready_v2.connection_revision,
+                action: AcpAuthAction::QueryUsage,
+            })?;
         wait_account_state(&fixture.runtime, "business-peer", |account| {
             account.active_operation.is_none()
                 && matches!(account.connection, AcpConnectionState::Ready)
@@ -169,7 +172,8 @@ async fn managed_upgrade_defers_while_active_session_runs_then_switches_on_close
         // Open active session on v1.5.2.
         let mut session = fixture
             .runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: "business-peer".into(),
                 expected_connection_revision: ready_v1.connection_revision,
                 workspace_id: fixture.workspace.id.clone(),
@@ -198,7 +202,8 @@ async fn managed_upgrade_defers_while_active_session_runs_then_switches_on_close
         // Existing session continues processing prompts without interruption.
         fixture
             .runtime
-            .prompt_acp_session(
+            .acp()
+            .prompt_session(
                 session.target.clone(),
                 vec![pl_acp::session::schema::ContentBlock::Text(
                     pl_acp::session::schema::TextContent::new("continue on 1.5.2"),
@@ -222,10 +227,12 @@ async fn managed_upgrade_defers_while_active_session_runs_then_switches_on_close
         // Observe the account’s cut as closing the active session releases the old connection.
         let updates = fixture
             .runtime
-            .open_acp_auth_observation(Default::default());
+            .accounts()
+            .observe_acp_auth(Default::default());
         fixture
             .runtime
-            .close_acp_session(session.target.clone())
+            .acp()
+            .close_session(session.target.clone())
             .await?;
 
         tokio::time::timeout(Duration::from_secs(20), async {

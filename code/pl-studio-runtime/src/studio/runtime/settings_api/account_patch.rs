@@ -10,30 +10,28 @@ use anyhow::Result;
 use pl_model::config::{AccountId, AccountModelCatalogConfig, builtin_account_catalog};
 use pl_model::protocol::ConnectionMode;
 
-use super::super::StudioRuntime;
 use super::account_edit::{account_configuration, invalid_settings_argument};
 
-impl StudioRuntime {
+impl super::super::StudioAccountsHandle<'_> {
     /// Resolves only changed fields inside the settings command lock; no stale whole-card retry.
-    pub async fn patch_account(
-        &self,
-        request: PatchAccountRequest,
-    ) -> Result<SettingsCommandReply> {
-        self.accounts.patch_account(request).await
+    pub async fn patch(self, request: PatchAccountRequest) -> Result<SettingsCommandReply> {
+        self.runtime.accounts.patch_account(request).await
     }
 
-    pub fn set_account_model_auto_compact(
-        &self,
+    pub fn set_model_auto_compact(
+        self,
         request: SetAccountModelAutoCompactRequest,
     ) -> Result<SettingsCommandReply> {
-        self.accounts.set_account_model_auto_compact(request)
+        self.runtime
+            .accounts
+            .set_account_model_auto_compact(request)
     }
 
-    pub fn set_account_model_connection(
-        &self,
+    pub fn set_model_connection(
+        self,
         request: SetAccountModelConnectionRequest,
     ) -> Result<SettingsCommandReply> {
-        self.accounts.set_account_model_connection(request)
+        self.runtime.accounts.set_account_model_connection(request)
     }
 }
 

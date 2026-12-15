@@ -14,6 +14,7 @@ pub async fn set_system_agent_enabled(
     Ok(settings_command_reply(
         bridge
             .studio
+            .settings()
             .set_system_agent_enabled(operation_id, &profile_id, enabled)?,
     ))
 }
@@ -48,7 +49,7 @@ pub async fn save_user_agent_profile(
         },
     };
     Ok(settings_command_reply(
-        bridge.studio.save_user_agent_profile(
+        bridge.studio.settings().save_user_agent_profile(
             operation_id,
             expected_document_revision.as_deref(),
             &profile_id,

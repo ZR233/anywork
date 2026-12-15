@@ -49,7 +49,16 @@ struct DisplayFiles<'a> {
     mounts: &'a pl_remote_mount::Mounts,
 }
 
+#[derive(Clone, Copy)]
+pub struct StudioFilesHandle<'a> {
+    pub(super) runtime: &'a StudioRuntime,
+}
+
 impl StudioRuntime {
+    pub fn files(&self) -> StudioFilesHandle<'_> {
+        StudioFilesHandle { runtime: self }
+    }
+
     fn display_files(&self) -> DisplayFiles<'_> {
         DisplayFiles {
             reads: &self.session_commands.reads,
@@ -57,28 +66,32 @@ impl StudioRuntime {
             mounts: &self.workspaces.remote_mounts,
         }
     }
+}
 
+impl StudioFilesHandle<'_> {
     /// Reads an authoritative host-persisted ACP file display receipt as JSON.
-    pub async fn read_acp_file_display(
-        &self,
+    pub async fn read_acp_display(
+        self,
         thread_id: String,
         display_id: String,
     ) -> Result<Option<String>> {
-        self.display_files()
+        self.runtime
+            .display_files()
             .read_acp_file_display(thread_id, display_id)
             .await
     }
 
     /// Saves one published item to an already confirmed device-local destination.
     /// The observer receives cumulative staged bytes and the acknowledged pause state.
-    pub async fn download_display_file(
-        &self,
+    pub async fn download_display(
+        self,
         request: DisplayDownloadRequest,
         pause: watch::Receiver<bool>,
         cancel: CancellationToken,
         progress: impl FnMut(u64, bool) + Send,
     ) -> Result<DisplayDownloadOutcome> {
-        self.display_files()
+        self.runtime
+            .display_files()
             .download_display_file(request, pause, cancel, progress)
             .await
     }

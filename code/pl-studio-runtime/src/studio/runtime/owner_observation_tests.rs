@@ -39,8 +39,8 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
         Ok(config)
     })?;
 
-    let settings = runtime.open_settings_config_observation(Default::default());
-    let catalogs = runtime.open_model_catalog_observation(Default::default());
+    let settings = runtime.settings().observe_config(Default::default());
+    let catalogs = runtime.accounts().observe_model_catalog(Default::default());
     let settings_baseline = settings.next().await?.context("settings baseline")?;
     assert_eq!(settings_baseline.stamp.revision, before.revision + 1);
     assert!(catalogs.next().await?.is_some());
@@ -67,12 +67,12 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
     assert!(futures::poll!(Box::pin(settings.next())).is_pending());
     assert!(futures::poll!(Box::pin(catalogs.next())).is_pending());
 
-    let reloaded = runtime.reload_settings(before.revision + 3).await?;
+    let reloaded = runtime.settings().reload(before.revision + 3).await?;
     let catalog = catalogs.next().await?.context("catalog reload")?;
     assert_eq!(catalog.value.state.value(), Some(&reloaded.catalog));
     assert!(futures::poll!(Box::pin(catalogs.next())).is_pending());
     let cancel = CancellationToken::new();
-    let reopened = runtime.open_model_catalog_observation(cancel.clone());
+    let reopened = runtime.accounts().observe_model_catalog(cancel.clone());
     let baseline = reopened.next().await?.context("fresh catalog baseline")?;
     assert_eq!(baseline.stamp.revision, owner.read_catalog()?.revision);
     cancel.cancel();

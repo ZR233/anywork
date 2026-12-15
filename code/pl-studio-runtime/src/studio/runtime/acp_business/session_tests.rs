@@ -34,7 +34,7 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         let spawn_log = fixture.home.path().join("spawns");
         let before = std::fs::read(&call_log)?;
         let before_spawns = std::fs::read(&spawn_log)?;
-        let ready = runtime.read_acp_agent_info(target.clone()).await?;
+        let ready = runtime.acp().read_agent_info(target.clone()).await?;
         let ready_json = serde_json::to_value(&ready)?;
         assert_eq!(std::fs::read(&call_log)?, before, "{profile}");
         assert_eq!(std::fs::read(&spawn_log)?, before_spawns, "{profile}");
@@ -103,7 +103,8 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
                 assert!(resources.latest_turn_host_state(1).is_some());
                 assert!(
                     runtime
-                        .read_acp_agent_info(target.clone())
+                        .acp()
+                        .read_agent_info(target.clone())
                         .await?
                         .latest_turn_host_state
                         .is_none()
@@ -198,7 +199,8 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         wrong.instance += 1;
         assert_eq!(
             runtime
-                .read_acp_agent_info(wrong)
+                .acp()
+                .read_agent_info(wrong)
                 .await
                 .unwrap_err()
                 .downcast_ref::<AcpBusinessFailure>()
@@ -215,7 +217,8 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         assert_eq!(native_error.code, StudioErrorCode::InvalidArgument);
         assert!(native_error.message.contains("ACP"));
         let run = runtime
-            .prompt_acp_session(target.clone(), vec!["test".into()])
+            .acp()
+            .prompt_session(target.clone(), vec!["test".into()])
             .await?;
         let observer = opened
             .observation
@@ -243,7 +246,7 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         };
         let setup = read_json("agent-info-system-prompt.json")?;
         let prompt = read_json("agent-info-prompt.json")?;
-        let sent = runtime.read_acp_agent_info(target.clone()).await?;
+        let sent = runtime.acp().read_agent_info(target.clone()).await?;
         let host_context_index = usize::from(!append);
         let instructions = if append {
             assert_eq!(setup["mode"], "append");
@@ -315,7 +318,7 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         assert_eq!(sent.completed_turns, Some(1));
         assert_eq!(sent.last_stop_reason.as_deref(), Some("endTurn"));
 
-        let closed = runtime.close_acp_session(target.clone()).await?;
+        let closed = runtime.acp().close_session(target.clone()).await?;
         assert!(closed.local_complete);
         let before = std::fs::read(&call_log)?;
         let before_spawns = std::fs::read(&spawn_log)?;
@@ -325,7 +328,7 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
             .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
             .join("acp-workflow.json");
         let workflow = std::fs::read(&workflow_path)?;
-        let cold = runtime.read_acp_agent_info(target).await?;
+        let cold = runtime.acp().read_agent_info(target).await?;
         assert_eq!(cold.connection_status, "cold");
         assert!(!cold.is_live);
         assert_eq!(
@@ -409,20 +412,23 @@ async fn public_launch_failures_distinguish_install_required_from_missing_execut
             Some(missing.to_string_lossy().into_owned()),
         ),
     ] {
-        fixture.runtime.save_acp_account(UpdateAcpAccountRequest {
-            operation_id: format!("save-{account_id}"),
-            expected_document_revision: None,
-            account: AcpAccountUpdate {
-                billing_policy: None,
-                account_id: account_id.into(),
-                name: account_id.into(),
-                enabled: true,
-                command,
-                args: None,
-                template,
-                env: std::collections::BTreeMap::new(),
-            },
-        })?;
+        fixture
+            .runtime
+            .accounts()
+            .save_acp(UpdateAcpAccountRequest {
+                operation_id: format!("save-{account_id}"),
+                expected_document_revision: None,
+                account: AcpAccountUpdate {
+                    billing_policy: None,
+                    account_id: account_id.into(),
+                    name: account_id.into(),
+                    enabled: true,
+                    command,
+                    args: None,
+                    template,
+                    env: std::collections::BTreeMap::new(),
+                },
+            })?;
     }
     for (account_id, expected) in [
         (
@@ -433,7 +439,8 @@ async fn public_launch_failures_distinguish_install_required_from_missing_execut
     ] {
         let revision = fixture
             .runtime
-            .read_settings()?
+            .settings()
+            .read()?
             .config
             .settings
             .acp_accounts
@@ -443,7 +450,8 @@ async fn public_launch_failures_distinguish_install_required_from_missing_execut
             .connection_revision;
         let error = match fixture
             .runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: account_id.into(),
                 expected_connection_revision: revision,
                 workspace_id: fixture.workspace.id.clone(),
@@ -548,7 +556,11 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
     let other_directory = fixture.home.path().join("other-project");
     std::fs::create_dir(&other_directory)?;
     let other = runtime.open_project(&other_directory).await?;
-    let configuration = || runtime.read_acp_initial_configuration(account, fixture.revision, false);
+    let configuration = || {
+        runtime
+            .accounts()
+            .read_acp_initial_configuration(account, fixture.revision, false)
+    };
     let first = tokio::try_join!(configuration(), configuration(), configuration())?;
     assert!(matches!(
         first.0,
@@ -666,7 +678,8 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
     })
     .await?;
     let restored_revision = restarted
-        .read_settings()?
+        .settings()
+        .read()?
         .config
         .settings
         .acp_accounts
@@ -675,6 +688,7 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
         .context("reloaded account")?
         .connection_revision;
     let state = restarted
+        .accounts()
         .read_acp_initial_configuration(account, restored_revision, false)
         .await?;
     let crate::AcpConfigCacheState::Ready { snapshot } = state else {
@@ -709,6 +723,7 @@ async fn configuration_probe_filters_its_history_without_retiring_a_running_acco
         loop {
             if matches!(
                 runtime
+                    .accounts()
                     .read_acp_initial_configuration("business-peer", fixture.revision, false)
                     .await?,
                 crate::AcpConfigCacheState::Ready { .. }
@@ -735,7 +750,8 @@ async fn configuration_probe_filters_its_history_without_retiring_a_running_acco
         ]))?,
     )?;
     let listed = runtime
-        .list_acp_sessions(open.target.clone(), ListSessionsRequest::new())
+        .acp()
+        .list_sessions(open.target.clone(), ListSessionsRequest::new())
         .await?;
     assert_eq!(listed.sessions.len(), 1);
     assert_eq!(listed.sessions[0].session_id.to_string(), "real-history");
@@ -748,7 +764,8 @@ async fn configuration_probe_filters_its_history_without_retiring_a_running_acco
     let calls = std::fs::read_to_string(fixture.home.path().join("probe-calls"))?;
     assert_eq!(calls.lines().collect::<Vec<_>>(), ["session/new"]);
     let run = runtime
-        .prompt_acp_session(open.target.clone(), vec!["still connected".into()])
+        .acp()
+        .prompt_session(open.target.clone(), vec!["still connected".into()])
         .await?;
     let observer = open.observation.as_mut().context("original observation")?;
     timeout(Duration::from_secs(15), async {
@@ -801,7 +818,10 @@ async fn wait_for_first_prompt(
     target: &AcpSessionTarget,
     receipt: &AcpComposerReceipt,
 ) -> Result<()> {
-    let mut observer = runtime.take_started_acp_observation(target.clone()).await?;
+    let mut observer = runtime
+        .acp()
+        .take_started_observation(target.clone())
+        .await?;
     timeout(Duration::from_secs(15), async {
         loop {
             if let AcpSessionEvent::Completed { completed } = observer
@@ -1058,7 +1078,8 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
         opened.completion.wait().await?;
         let target = opened.target.clone();
         let run = runtime
-            .prompt_acp_session(
+            .acp()
+            .prompt_session(
                 target.clone(),
                 vec![crate::acp_schema::ContentBlock::Text(
                     crate::acp_schema::TextContent::new("Run the first Host MCP Program"),
@@ -1110,7 +1131,8 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
         );
         assert!(
             runtime
-                .close_acp_session(target.clone())
+                .acp()
+                .close_session(target.clone())
                 .await?
                 .local_complete
         );
@@ -1124,7 +1146,8 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
     let restarted = restart_fixture(&fixture).await?;
     let after_restart = async {
         let mut reopened = restarted
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: "business-peer".into(),
                 expected_connection_revision: fixture.revision,
                 workspace_id: fixture.workspace.id.clone(),
@@ -1161,7 +1184,8 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
         assert_eq!(saved.output, live_delivery.output);
         assert!(
             restarted
-                .close_acp_session(reopened.target)
+                .acp()
+                .close_session(reopened.target)
                 .await?
                 .local_complete
         );
@@ -1241,7 +1265,7 @@ async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Resu
         .await?;
         let restarted = restart_fixture(&fixture).await?;
         if mode == "auth" {
-            restarted.start_acp_auth(StartAcpAuthRequest {
+            restarted.accounts().start_acp_auth(StartAcpAuthRequest {
                 operation_id: "check-before-retry".into(),
                 account_id: "business-peer".into(),
                 expected_connection_revision: fixture.revision,
@@ -1253,6 +1277,7 @@ async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Resu
                     timeout(Duration::from_secs(15), async {
                         loop {
                             let account = runtime
+                                .accounts()
                                 .read_acp_auth_state()
                                 .accounts
                                 .into_iter()
@@ -1272,16 +1297,18 @@ async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Resu
                 }
             };
             let required = wait(false).await?;
-            restarted.continue_acp_auth(ContinueAcpAuthRequest {
-                operation_id: "login-before-retry".into(),
-                account_id: "business-peer".into(),
-                expected_connection_revision: required.connection_revision,
-                target_operation_id: required
-                    .active_operation
-                    .context("active login")?
-                    .operation_id,
-                method_id: "login".into(),
-            })?;
+            restarted
+                .accounts()
+                .continue_acp_auth(ContinueAcpAuthRequest {
+                    operation_id: "login-before-retry".into(),
+                    account_id: "business-peer".into(),
+                    expected_connection_revision: required.connection_revision,
+                    target_operation_id: required
+                        .active_operation
+                        .context("active login")?
+                        .operation_id,
+                    method_id: "login".into(),
+                })?;
             wait(true).await?;
         }
         std::fs::write(fixture.home.path().join("mode"), "config")?;
@@ -1325,7 +1352,11 @@ async fn changed_formal_defaults_expire_only_the_observed_account_snapshot() -> 
     let fixture = Fixture::new("config").await?;
     let runtime = &fixture.runtime;
     let log = fixture.home.path().join("probe-calls");
-    let read = || runtime.read_acp_initial_configuration("business-peer", fixture.revision, false);
+    let read = || {
+        runtime
+            .accounts()
+            .read_acp_initial_configuration("business-peer", fixture.revision, false)
+    };
     let ready = || async {
         timeout(Duration::from_secs(15), async {
             loop {
@@ -2186,7 +2217,8 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
         b"attached on first input",
     );
     let mut recovered = restarted
-        .open_acp_session(OpenAcpSessionRequest {
+        .acp()
+        .open_session(OpenAcpSessionRequest {
             account_id: reference.account_id.clone(),
             expected_connection_revision: fixture.revision,
             workspace_id: fixture.workspace.id.clone(),
@@ -2213,7 +2245,8 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     Fixture::ready(&mut recovered).await?;
     drop(recovered.observation.take());
     let reattached = restarted
-        .open_acp_session(OpenAcpSessionRequest {
+        .acp()
+        .open_session(OpenAcpSessionRequest {
             account_id: reference.account_id,
             expected_connection_revision: fixture.revision,
             workspace_id: fixture.workspace.id.clone(),
@@ -2296,6 +2329,7 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
             .open_remote_project("anywork-709-loopback", remote_path)
             .await?;
         let revision = runtime
+            .accounts()
             .read_acp_auth_state()
             .accounts
             .into_iter()
@@ -2598,7 +2632,8 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     assert!(
         fixture
             .runtime
-            .acp_submit_composer(
+            .acp()
+            .submit_composer(
                 crate::AcpSessionTarget {
                     session_id: "missing".into(),
                     agent_id: "missing".into(),
@@ -2683,7 +2718,8 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     assert!(!native_paths.session_manifest().exists());
     let reused = fixture
         .runtime
-        .open_acp_session(OpenAcpSessionRequest {
+        .acp()
+        .open_session(OpenAcpSessionRequest {
             thread_id: Some(target.thread_id.clone()),
             intent: AcpOpenIntent::New,
             account_id: "business-peer".into(),
@@ -2695,13 +2731,15 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     assert!(reused.observation.is_none());
     let unavailable = fixture
         .runtime
-        .list_acp_sessions(target.clone(), ListSessionsRequest::new())
+        .acp()
+        .list_sessions(target.clone(), ListSessionsRequest::new())
         .await
         .unwrap_err();
     assert_eq!(unavailable.kind, AcpBusinessFailureKind::Unsupported);
     let run = fixture
         .runtime
-        .prompt_acp_session(
+        .acp()
+        .prompt_session(
             target.clone(),
             vec![pl_acp::session::schema::ContentBlock::Text(
                 pl_acp::session::schema::TextContent::new("hello"),
@@ -2732,18 +2770,20 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     assert!(
         fixture
             .runtime
-            .prompt_acp_session(target.clone(), vec![])
+            .acp()
+            .prompt_session(target.clone(), vec![])
             .await
             .is_err(),
         "disabled account must revoke existing business admission"
     );
     let pid = fixture.pid("pid")?;
-    let close = fixture.runtime.close_acp_session(target.clone()).await?;
+    let close = fixture.runtime.acp().close_session(target.clone()).await?;
     assert!(close.local_complete, "{close:?}");
     assert!(
         fixture
             .runtime
-            .acp_submit_composer(
+            .acp()
+            .submit_composer(
                 target.clone(),
                 "closed-composer-operation".into(),
                 "hello".into(),
@@ -2843,7 +2883,8 @@ async fn formal_prompt_keeps_host_prefix_on_wire_and_only_user_input_in_entries(
         ];
         let run = fixture
             .runtime
-            .prompt_acp_session(open.target.clone(), user.clone())
+            .acp()
+            .prompt_session(open.target.clone(), user.clone())
             .await?;
         let observer = open.observation.as_mut().context("formal observer")?;
         let mut local_user = Vec::new();
@@ -2918,7 +2959,8 @@ async fn formal_prompt_keeps_host_prefix_on_wire_and_only_user_input_in_entries(
         assert!(
             fixture
                 .runtime
-                .close_acp_session(open.target)
+                .acp()
+                .close_session(open.target)
                 .await?
                 .local_complete
         );
@@ -2950,7 +2992,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         std::fs::write(fixture.home.path().join("mode"), mode)?;
         let run = fixture
             .runtime
-            .prompt_acp_session(open.target.clone(), vec!["no tools needed".into()])
+            .acp()
+            .prompt_session(open.target.clone(), vec!["no tools needed".into()])
             .await?;
         timeout(Duration::from_secs(15), async {
             loop {
@@ -2983,7 +3026,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         let first = turn(&fixture, &mut open, "normal").await?;
         let initial = fixture
             .runtime
-            .read_acp_agent_info(target.clone())
+            .acp()
+            .read_agent_info(target.clone())
             .await?
             .latest_turn_host_state
             .context("initial injected state")?;
@@ -2991,7 +3035,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         turn(&fixture, &mut open, "normal").await?;
         let unchanged = fixture
             .runtime
-            .read_acp_agent_info(target.clone())
+            .acp()
+            .read_agent_info(target.clone())
             .await?
             .latest_turn_host_state
             .context("retained state")?;
@@ -3035,7 +3080,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         assert_eq!(
             fixture
                 .runtime
-                .read_acp_agent_info(target.clone())
+                .acp()
+                .read_agent_info(target.clone())
                 .await?
                 .latest_turn_host_state,
             Some(initial.clone()),
@@ -3044,7 +3090,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         let retry = turn(&fixture, &mut open, "normal").await?; // Failed RPC did not confirm.
         let changed = fixture
             .runtime
-            .read_acp_agent_info(target.clone())
+            .acp()
+            .read_agent_info(target.clone())
             .await?
             .latest_turn_host_state
             .context("changed injected state")?;
@@ -3076,7 +3123,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         assert_eq!(
             fixture
                 .runtime
-                .read_acp_agent_info(target.clone())
+                .acp()
+                .read_agent_info(target.clone())
                 .await?
                 .latest_turn_host_state,
             Some(changed.clone()),
@@ -3086,7 +3134,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         turn(&fixture, &mut open, "normal").await?; // Cancelled business response did confirm.
         let after_compaction = fixture
             .runtime
-            .read_acp_agent_info(target.clone())
+            .acp()
+            .read_agent_info(target.clone())
             .await?
             .latest_turn_host_state
             .context("confirmed after compaction")?;
@@ -3094,7 +3143,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         assert_eq!(
             fixture
                 .runtime
-                .read_acp_agent_info(target.clone())
+                .acp()
+                .read_agent_info(target.clone())
                 .await?
                 .latest_turn_host_state
                 .context("post-compaction state")?
@@ -3130,21 +3180,24 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         assert_eq!(states[6][0], after_compaction.content);
         let remote_sid = fixture
             .runtime
-            .acp_session_snapshot(target.clone())
+            .acp()
+            .session_snapshot(target.clone())
             .await?
             .acp_session_id
             .context("remote session")?;
         assert!(
             fixture
                 .runtime
-                .close_acp_session(target.clone())
+                .acp()
+                .close_session(target.clone())
                 .await?
                 .local_complete
         );
 
         let mut reopened = fixture
             .runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: "business-peer".into(),
                 expected_connection_revision: fixture.revision,
                 workspace_id: fixture.workspace.id.clone(),
@@ -3158,7 +3211,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         assert!(
             fixture
                 .runtime
-                .read_acp_agent_info(reopened.target.clone())
+                .acp()
+                .read_agent_info(reopened.target.clone())
                 .await?
                 .latest_turn_host_state
                 .is_none()
@@ -3166,7 +3220,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         let run = turn(&fixture, &mut reopened, "normal").await?;
         let reopened_state = fixture
             .runtime
-            .read_acp_agent_info(reopened.target.clone())
+            .acp()
+            .read_agent_info(reopened.target.clone())
             .await?
             .latest_turn_host_state
             .context("reopened state")?;
@@ -3178,7 +3233,8 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
         assert!(
             fixture
                 .runtime
-                .close_acp_session(reopened.target)
+                .acp()
+                .close_session(reopened.target)
                 .await?
                 .local_complete
         );
@@ -3202,7 +3258,8 @@ async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()>
     Fixture::ready(&mut open).await?;
     fixture
         .runtime
-        .prompt_acp_session(
+        .acp()
+        .prompt_session(
             open.target.clone(),
             vec![pl_acp::session::schema::ContentBlock::Text(
                 pl_acp::session::schema::TextContent::new("fail"),
@@ -3220,7 +3277,8 @@ async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()>
     assert!(
         fixture
             .runtime
-            .read_acp_agent_info(open.target.clone())
+            .acp()
+            .read_agent_info(open.target.clone())
             .await?
             .latest_turn_host_state
             .is_none(),
@@ -3229,7 +3287,8 @@ async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()>
     assert!(
         fixture
             .runtime
-            .acp_session_snapshot(open.target.clone())
+            .acp()
+            .session_snapshot(open.target.clone())
             .await?
             .ready
     );
@@ -3237,13 +3296,15 @@ async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()>
     assert!(
         fixture
             .runtime
-            .close_acp_session(open.target)
+            .acp()
+            .close_session(open.target)
             .await?
             .local_complete
     );
     let mut reopened = fixture
         .runtime
-        .open_acp_session(OpenAcpSessionRequest {
+        .acp()
+        .open_session(OpenAcpSessionRequest {
             account_id: "business-peer".into(),
             expected_connection_revision: fixture.revision,
             workspace_id: fixture.workspace.id.clone(),
@@ -3258,7 +3319,8 @@ async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()>
     assert_ne!(reopened.target.instance, original.instance);
     let stale = fixture
         .runtime
-        .interrupt_acp_session(
+        .acp()
+        .interrupt_session(
             original,
             AcpRunId {
                 instance: 1,
@@ -3271,7 +3333,8 @@ async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()>
     assert!(
         fixture
             .runtime
-            .close_acp_session(reopened.target)
+            .acp()
+            .close_session(reopened.target)
             .await?
             .local_complete
     );
@@ -3334,7 +3397,8 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
     assert_eq!(content, expected);
     let snapshot = fixture
         .runtime
-        .acp_session_snapshot(open.target.clone())
+        .acp()
+        .session_snapshot(open.target.clone())
         .await?;
     assert_eq!(snapshot.acp_session_id.as_deref(), Some("remote-one"));
     assert!(snapshot.ready);
@@ -3370,10 +3434,10 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
             ..request.clone()
         },
     ] {
-        assert!(fixture.runtime.open_acp_session(wrong).await.is_err());
+        assert!(fixture.runtime.acp().open_session(wrong).await.is_err());
     }
     drop(open.observation.take());
-    let mut recovered = fixture.runtime.open_acp_session(request.clone()).await?;
+    let mut recovered = fixture.runtime.acp().open_session(request.clone()).await?;
     assert_eq!(recovered.target, open.target);
     assert!(!recovered.history_incomplete && recovered.active_run.is_none());
     let observation = recovered.observation.as_mut().context("new observation")?;
@@ -3416,7 +3480,7 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
     })
     .await??;
     assert_eq!(replayed, expected);
-    let shared = fixture.runtime.open_acp_session(request).await?;
+    let shared = fixture.runtime.acp().open_session(request).await?;
     assert_eq!(shared.target, open.target);
     assert!(shared.observation.is_none());
     assert!(!shared.history_incomplete);
@@ -3435,7 +3499,8 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
     )?;
     let run = fixture
         .runtime
-        .prompt_acp_session(
+        .acp()
+        .prompt_session(
             recovered.target.clone(),
             vec![pl_acp::session::schema::ContentBlock::Text(
                 pl_acp::session::schema::TextContent::new("permission after replay"),
@@ -3456,13 +3521,15 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
                     assert_eq!(request.session_id.to_string(), "remote-one");
                     let invalid = fixture
                         .runtime
-                        .answer_acp_permission(recovered.target.clone(), id, Some("invalid".into()))
+                        .acp()
+                        .answer_permission(recovered.target.clone(), id, Some("invalid".into()))
                         .await
                         .unwrap_err();
                     assert_eq!(invalid.kind, AcpBusinessFailureKind::InvalidOption);
                     fixture
                         .runtime
-                        .answer_acp_permission(recovered.target.clone(), id, Some("allow".into()))
+                        .acp()
+                        .answer_permission(recovered.target.clone(), id, Some("allow".into()))
                         .await?;
                     permission_answered = true;
                 }
@@ -3492,7 +3559,8 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
     assert!(
         fixture
             .runtime
-            .close_acp_session(open.target)
+            .acp()
+            .close_session(open.target)
             .await?
             .local_complete
     );
@@ -3520,7 +3588,8 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
     let started = pl_provider_fixture::proc_start_ticks(pid).context("original ACP process")?;
     let run = fixture
         .runtime
-        .prompt_acp_session(
+        .acp()
+        .prompt_session(
             original.target.clone(),
             vec![acp_schema::ContentBlock::Text(
                 acp_schema::TextContent::new("unknown old prompt"),
@@ -3547,6 +3616,7 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
             if fixture.pid("pid")? != pid
                 && fixture
                     .runtime
+                    .accounts()
                     .read_acp_auth_state()
                     .accounts
                     .iter()
@@ -3599,14 +3669,14 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
     let (entered, resume) = old_resources
         .retirement_pause
         .arm(&original.target.thread_id);
-    let mut late = Box::pin(fixture.runtime.open_acp_session(request.clone()));
+    let mut late = Box::pin(fixture.runtime.acp().open_session(request.clone()));
     tokio::select! {
         result = &mut late => anyhow::bail!("Recover skipped the retired instance: {:?}", result.err()),
         reached = entered => reached?,
     }
     let (first, second) = tokio::join!(
-        fixture.runtime.open_acp_session(request.clone()),
-        fixture.runtime.open_acp_session(request),
+        fixture.runtime.acp().open_session(request.clone()),
+        fixture.runtime.acp().open_session(request),
     );
     let (mut first, mut second) = (first?, second?);
     assert_eq!(first.target, second.target);
@@ -3656,7 +3726,8 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
     );
     let stale = fixture
         .runtime
-        .acp_session_snapshot(original.target)
+        .acp()
+        .session_snapshot(original.target)
         .await
         .unwrap_err();
     assert_eq!(stale.kind, AcpBusinessFailureKind::Stale);
@@ -3694,7 +3765,7 @@ async fn cancelling_close_waiter_keeps_original_preparation_join_and_worker_tree
     let resources = owner.resident_acp(&open.target.thread_id)?.unwrap();
     let runtime = fixture.runtime.clone();
     let target = open.target.clone();
-    let waiter = tokio::spawn(async move { runtime.close_acp_session(target).await });
+    let waiter = tokio::spawn(async move { runtime.acp().close_session(target).await });
     timeout(Duration::from_secs(5), async {
         while owner.phase() == crate::session::SessionPhase::Open {
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -3768,7 +3839,8 @@ async fn catalog_write_failure_retains_original_successful_reference_for_cleanup
     assert!(
         fixture
             .runtime
-            .close_acp_session(open.target.clone())
+            .acp()
+            .close_session(open.target.clone())
             .await?
             .local_complete
     );
@@ -3804,7 +3876,8 @@ async fn cold_callers_share_original_publication_success_and_failure() -> Result
         original.completion.wait().await?;
         fixture
             .runtime
-            .close_acp_session(original.target.clone())
+            .acp()
+            .close_session(original.target.clone())
             .await?;
         std::fs::write(
             fixture.home.path().join("mode"),
@@ -3820,8 +3893,8 @@ async fn cold_callers_share_original_publication_success_and_failure() -> Result
             },
         };
         let (first, second) = tokio::join!(
-            fixture.runtime.open_acp_session(request.clone()),
-            fixture.runtime.open_acp_session(request),
+            fixture.runtime.acp().open_session(request.clone()),
+            fixture.runtime.acp().open_session(request),
         );
         let first = first?;
         let second = second?;
@@ -3892,7 +3965,8 @@ async fn cold_callers_share_original_publication_success_and_failure() -> Result
             assert!(
                 fixture
                     .runtime
-                    .close_acp_session(first.target.clone())
+                    .acp()
+                    .close_session(first.target.clone())
                     .await?
                     .local_complete
             );
@@ -4198,7 +4272,8 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
     Fixture::ready(&mut open).await?;
     fixture
         .runtime
-        .close_acp_session(open.target.clone())
+        .acp()
+        .close_session(open.target.clone())
         .await?;
     let root = fixture
         .runtime
@@ -4523,7 +4598,8 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             )]
         };
         let run = runtime
-            .prompt_acp_session(target.clone(), content())
+            .acp()
+            .prompt_session(target.clone(), content())
             .await?;
         activity(Some(Running)).await?;
 
@@ -4553,7 +4629,8 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         caller.cancel();
         drop(open.observation.take());
         let mut recovered = runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: "business-peer".into(),
                 expected_connection_revision: fixture.revision,
                 workspace_id: fixture.workspace.id.clone(),
@@ -4584,7 +4661,8 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         assert_eq!(receipt["interactionId"], "question");
         assert!(accepted.is_none());
         runtime
-            .answer_acp_host_interaction(
+            .acp()
+            .answer_host_interaction(
                 target.clone(),
                 "question".into(),
                 AcpHostInteractionAnswer::Cancel,
@@ -4637,7 +4715,8 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         tokio::fs::rename(&plan_file, &original).await?;
         tokio::fs::create_dir(&plan_file).await?;
         let failed = runtime
-            .answer_acp_host_interaction(
+            .acp()
+            .answer_host_interaction(
                 target.clone(),
                 "plan".into(),
                 AcpHostInteractionAnswer::RevisePlan {
@@ -4649,7 +4728,8 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         let error = failed.expect_err("blocked Plan write must fail");
         assert!(error.message.contains("persist ACP state"));
         let host = runtime
-            .acp_session_snapshot(target.clone())
+            .acp()
+            .session_snapshot(target.clone())
             .await?
             .workflow_state
             .context("ACP host state")?;
@@ -4662,12 +4742,12 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             crate::plan_tool::AgentSessionPlanPhase::AwaitingConfirmation
         );
         let (first, second) = tokio::join!(
-            runtime.answer_acp_host_interaction(
+            runtime.acp().answer_host_interaction(
                 target.clone(),
                 "plan".into(),
                 AcpHostInteractionAnswer::ApprovePlan
             ),
-            runtime.answer_acp_host_interaction(
+            runtime.acp().answer_host_interaction(
                 target.clone(),
                 "plan".into(),
                 AcpHostInteractionAnswer::ApprovePlan
@@ -4679,7 +4759,7 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
 
         let session = resources.session()?;
         let mut completions = session.completion_changes();
-        runtime.interrupt_acp_session(target.clone(), run).await?;
+        runtime.acp().interrupt_session(target.clone(), run).await?;
         activity(Some(Cancelling)).await?;
         let still_active = session.snapshot().await?;
         assert_eq!(
@@ -4718,7 +4798,7 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         let workflow = plan.snapshot();
         assert!(workflow.pending_interaction.is_none());
         assert_eq!(workflow.plan.context("approved Plan")?.revision, 2);
-        let closed = runtime.close_acp_session(target).await?;
+        let closed = runtime.acp().close_session(target).await?;
         assert!(closed.local_complete);
         let calls = tokio::fs::read_to_string(fixture.home.path().join("business-calls")).await?;
         assert_eq!(
@@ -4766,7 +4846,8 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
             .get()
             .context("ACP workflow owner")?;
         runtime
-            .prompt_acp_session(
+            .acp()
+            .prompt_session(
                 original.clone(),
                 vec![crate::acp_schema::ContentBlock::Text(
                     crate::acp_schema::TextContent::new("Hold the original ACP prompt"),
@@ -4793,7 +4874,8 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
                 .into_parts()?;
             assert_eq!(receipt["status"], "pending");
             runtime
-                .answer_acp_host_interaction(
+                .acp()
+                .answer_host_interaction(
                     original.clone(),
                     id.into(),
                     AcpHostInteractionAnswer::Cancel,
@@ -4807,12 +4889,13 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
                 assert!(plan.begin_interaction_wake(id).await?);
             }
         }
-        let (closed, ()) = tokio::try_join!(runtime.close_acp_session(original.clone()), async {
-            // Fence the old worker before allowing the original run to settle.
-            resources.cancellation.cancelled().await;
-            tokio::fs::write(&release, b"release").await?;
-            Ok::<_, anyhow::Error>(())
-        })?;
+        let (closed, ()) =
+            tokio::try_join!(runtime.acp().close_session(original.clone()), async {
+                // Fence the old worker before allowing the original run to settle.
+                resources.cancellation.cancelled().await;
+                tokio::fs::write(&release, b"release").await?;
+                Ok::<_, anyhow::Error>(())
+            })?;
         assert!(closed.local_complete);
         assert!(
             plan.answer_interaction("recovered-decision", AcpHostInteractionAnswer::Cancel)
@@ -4831,7 +4914,8 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
         );
 
         let mut reopened = runtime
-            .open_acp_session(OpenAcpSessionRequest {
+            .acp()
+            .open_session(OpenAcpSessionRequest {
                 account_id: "business-peer".into(),
                 expected_connection_revision: fixture.revision,
                 workspace_id: fixture.workspace.id.clone(),
@@ -4846,7 +4930,8 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
         reopened.completion.wait().await?;
         assert_eq!(
             runtime
-                .answer_acp_host_interaction(
+                .acp()
+                .answer_host_interaction(
                     original,
                     "recovered-decision".into(),
                     AcpHostInteractionAnswer::Cancel,
@@ -4896,7 +4981,8 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
         );
         assert!(
             runtime
-                .close_acp_session(reopened.target)
+                .acp()
+                .close_session(reopened.target)
                 .await?
                 .local_complete
         );
@@ -4939,14 +5025,16 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     open1.completion.wait().await?;
     let snap1 = fixture
         .runtime
-        .acp_session_snapshot(target1.clone())
+        .acp()
+        .session_snapshot(target1.clone())
         .await?;
     let remote_sid = snap1.acp_session_id.context("opened ACP session id")?;
 
     // Turn 1 initializes the auto workflow run at `triage`.
     fixture
         .runtime
-        .prompt_acp_session(
+        .acp()
+        .prompt_session(
             target1.clone(),
             vec![crate::acp_schema::ContentBlock::Text(
                 crate::acp_schema::TextContent::new("turn 1 before shutdown"),
@@ -5062,7 +5150,8 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
 
     // Reopen persisted ACP thread via Load and verify state restoration.
     let mut open2 = restarted
-        .open_acp_session(OpenAcpSessionRequest {
+        .acp()
+        .open_session(OpenAcpSessionRequest {
             account_id: "business-peer".into(),
             expected_connection_revision: account_rev,
             workspace_id,
@@ -5099,7 +5188,8 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
 
     // Turn 2 after restart preserves `planning` (does not reset to `triage`).
     restarted
-        .prompt_acp_session(
+        .acp()
+        .prompt_session(
             target2.clone(),
             vec![crate::acp_schema::ContentBlock::Text(
                 crate::acp_schema::TextContent::new("turn 2 after restart"),
@@ -5118,7 +5208,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     })
     .await??;
 
-    let snap2 = restarted.acp_session_snapshot(target2).await?;
+    let snap2 = restarted.acp().session_snapshot(target2).await?;
     let run_after_turn2 = snap2
         .workflow_state
         .context("post-restart snapshot workflow_state")?

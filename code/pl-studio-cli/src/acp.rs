@@ -237,7 +237,7 @@ async fn read_options<S: Future<Output = CancellationSignal>>(
                 report.signal = Some(caught);
                 return Ok(());
             }
-            state = runtime.read_acp_initial_configuration(account, revision, false) => {
+            state = runtime.accounts().read_acp_initial_configuration(account, revision, false) => {
                 state.map_err(Failure::environment)?
             }
         };
@@ -259,6 +259,7 @@ async fn read_options<S: Future<Output = CancellationSignal>>(
             AcpConfigCacheState::AuthenticationRequired => {
                 let mut message = String::from("ACP 账号需要登录");
                 if let Some(AcpAuthState::Required { methods, .. }) = runtime
+                    .accounts()
                     .read_acp_auth_state()
                     .accounts
                     .into_iter()
@@ -310,7 +311,7 @@ async fn run_session<S: Future<Output = CancellationSignal>>(
     mut signal: Pin<&mut S>,
     report: &mut AcpExecutionReport,
 ) -> std::result::Result<(), Failure> {
-    let settings = runtime.read_settings().map_err(Failure::environment)?;
+    let settings = runtime.settings().read().map_err(Failure::environment)?;
     let account = settings
         .config
         .settings
@@ -369,7 +370,8 @@ async fn run_session<S: Future<Output = CancellationSignal>>(
         _ => return Err(Failure::runtime("ACP 首次输入结果尚未确认")),
     };
     let mut observation = runtime
-        .take_started_acp_observation(target.clone())
+        .acp()
+        .take_started_observation(target.clone())
         .await
         .map_err(Failure::environment)?;
     report.run = Some(run);
@@ -446,7 +448,8 @@ async fn check_event(
         }
         AcpSessionEvent::Permission { id, .. } => {
             let rejected = runtime
-                .answer_acp_permission(target.clone(), id, None)
+                .acp()
+                .answer_permission(target.clone(), id, None)
                 .await;
             Err(Failure {
                 code: 3,
@@ -465,7 +468,8 @@ async fn snapshot(
     target: &AcpSessionTarget,
 ) -> std::result::Result<AcpBusinessSnapshot, Failure> {
     let snapshot = runtime
-        .acp_session_snapshot(target.clone())
+        .acp()
+        .session_snapshot(target.clone())
         .await
         .map_err(Failure::business)?;
     if snapshot.observation_gap.is_some()

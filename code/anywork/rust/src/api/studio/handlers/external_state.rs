@@ -147,6 +147,7 @@ pub async fn detect_computer_use(
     Ok(
         match bridge
             .studio
+            .files()
             .detect_computer_use(command, automatic)
             .await?
         {

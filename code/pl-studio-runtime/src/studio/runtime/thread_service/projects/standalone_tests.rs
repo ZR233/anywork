@@ -37,7 +37,8 @@ async fn standalone_prepare_is_concurrent_idempotent_and_rejects_project_operati
     assert!(runtime.archive_project(&project.id).await.is_err());
     assert!(
         runtime
-            .apply_settings_field(crate::UpdateSettingsFieldRequest {
+            .settings()
+            .apply_field(crate::UpdateSettingsFieldRequest {
                 operation_id: "pin-standalone".into(),
                 update: crate::SettingsFieldUpdate::ProjectPinned {
                     id: project.id.clone(),

@@ -607,7 +607,8 @@ mod tests {
             stop_idle_wakeup(&old).await?;
             let plan = old.workflow_plan.get().context("workflow owner")?;
             runtime
-                .prompt_acp_session(
+                .acp()
+                .prompt_session(
                     target.clone(),
                     vec![schema::ContentBlock::Text(schema::TextContent::new(
                         "Begin planning",
@@ -634,7 +635,7 @@ mod tests {
                 },
             };
             for _ in 0..2 {
-                let error = match runtime.open_acp_session(request.clone()).await {
+                let error = match runtime.acp().open_session(request.clone()).await {
                     Err(error) => crate::studio_error_from_anyhow(error),
                     Ok(_) => anyhow::bail!("unconfirmed workflow was treated as a completed close"),
                 };
@@ -645,7 +646,7 @@ mod tests {
             }
 
             plan.set_persistence_confirmation_blocked_for_test(false);
-            let mut recovered = runtime.open_acp_session(request).await?;
+            let mut recovered = runtime.acp().open_session(request).await?;
             Fixture::ready(&mut recovered).await?;
             assert_ne!(target.instance, recovered.target.instance);
             assert!(!old.has_obligations());
@@ -710,7 +711,7 @@ mod tests {
             let mut errors = resources.interaction_wakeup_errors();
             let mut snapshots = plan.subscribe();
             let run = runtime
-                .prompt_acp_session(
+                .acp().prompt_session(
                     target.clone(),
                     vec![schema::ContentBlock::Text(schema::TextContent::new("Start"))],
                 )
@@ -751,7 +752,7 @@ mod tests {
             plan.set_persistence_confirmation_blocked_for_test(true);
             plan.fail_next_install_confirmation();
             let error = runtime
-                .answer_acp_host_interaction(target.clone(), ID.into(), AcpHostInteractionAnswer::ApprovePlan)
+                .acp().answer_host_interaction(target.clone(), ID.into(), AcpHostInteractionAnswer::ApprovePlan)
                 .await
                 .expect_err("failure after replacement must be returned to the caller");
             assert!(error.message.contains("persist ACP state"));
@@ -806,7 +807,7 @@ mod tests {
                 assert!(reminder.result.is_ok());
                 2
             };
-            assert!(runtime.close_acp_session(target).await?.local_complete);
+            assert!(runtime.acp().close_session(target).await?.local_complete);
             let calls = tokio::fs::read_to_string(fixture.home.path().join("business-calls")).await?;
             assert_eq!(calls.lines().filter(|call| *call == "session/prompt").count(), expected_prompts);
             Ok::<_, anyhow::Error>(())
@@ -936,7 +937,7 @@ mod tests {
                 .await;
 
             let run = runtime
-                .prompt_acp_session(
+                .acp().prompt_session(
                     target.clone(),
                     vec![schema::ContentBlock::Text(schema::TextContent::new(
                         "Start",
@@ -962,7 +963,7 @@ mod tests {
                 .into_parts()?;
             assert_eq!(reply["interactionId"], "busy-repair");
             runtime
-                .answer_acp_host_interaction(
+                .acp().answer_host_interaction(
                     target.clone(),
                     "busy-repair".into(),
                     AcpHostInteractionAnswer::Cancel,
@@ -995,7 +996,7 @@ mod tests {
                 errors.wait_for(Option::is_none).await?;
                 resources.observe_started_close().await.require_complete()?;
                 assert!(!resources.has_obligations());
-                assert!(runtime.close_acp_session(target).await?.local_complete);
+                assert!(runtime.acp().close_session(target).await?.local_complete);
                 let calls =
                     tokio::fs::read_to_string(fixture.home.path().join("business-calls")).await?;
                 assert_eq!(
@@ -1017,7 +1018,7 @@ mod tests {
                 .context("reminder response")?;
             assert_eq!(completed.run.sequence, run.sequence + 2);
             assert!(completed.result.is_ok());
-            assert!(runtime.close_acp_session(target).await?.local_complete);
+            assert!(runtime.acp().close_session(target).await?.local_complete);
             let calls =
                 tokio::fs::read_to_string(fixture.home.path().join("business-calls")).await?;
             assert_eq!(
