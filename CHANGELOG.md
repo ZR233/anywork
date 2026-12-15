@@ -22,6 +22,21 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.96.0](https://github.com/ZR233/anywork/compare/v6.95.0...v6.96.0) (2026-12-15)
+
+
+### Features
+
+* **bench:** 按版本展示历史趋势并对比 Anywork 6.95.0 与 Codex CLI 0.177.4 ([#897](https://github.com/ZR233/anywork/issues/897)) ([e5c3e71](https://github.com/ZR233/anywork/commit/e5c3e71eaa6b1616151ffba259802229e76c046c))
+* **studio:** 优化平衡选模与 Lua 调用，更新 Wasm SIMD 基准对照 ([#899](https://github.com/ZR233/anywork/issues/899)) ([db62811](https://github.com/ZR233/anywork/commit/db628110b191b02c2ec7891e52c5c84869c2f419))
+* **studio:** 自动接入 DeepSeek 电脑操作并简化 MCP 配置 ([#896](https://github.com/ZR233/anywork/issues/896)) ([25ebd82](https://github.com/ZR233/anywork/commit/25ebd8254c5602328ba6a15281d605a504351419))
+
+
+### Bug Fixes
+
+* **model:** 移除模型回放的固定字节上限 ([#900](https://github.com/ZR233/anywork/issues/900)) ([e871fa7](https://github.com/ZR233/anywork/commit/e871fa7ee55725f47b30789c4ebe890a17164792))
+* **model:** 精简 Responses 历史请求并修复 WebSocket 误触发全量重传 ([#901](https://github.com/ZR233/anywork/issues/901)) ([9cd9590](https://github.com/ZR233/anywork/commit/9cd95903ea0f13283b7a2e02ae16ccdde38bb18a))
+
 ## [6.95.0](https://github.com/ZR233/anywork/compare/v6.94.0...v6.95.0) (2026-12-15)
 
 
