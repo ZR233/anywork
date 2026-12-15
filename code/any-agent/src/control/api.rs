@@ -131,6 +131,74 @@ fn invalid() -> ToolError {
     ToolError::new(super::ControlInputError::InvalidArgument)
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct MatchRank {
+    tier: u8,
+    unmatched_tokens: usize,
+    field_penalty: usize,
+}
+
+fn query_tokens(query: &str) -> Vec<&str> {
+    let mut seen = HashSet::new();
+    query
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '|' | '/' | '+'))
+        .filter(|token| !token.is_empty() && seen.insert(*token))
+        .collect()
+}
+
+fn match_query(query: &str, tokens: &[&str], entry: &ToolCatalogEntry) -> Option<MatchRank> {
+    let id = entry.declaration.tool_id.to_lowercase();
+    let name = entry.declaration.definition.name().to_lowercase();
+    let group = entry.group.to_lowercase();
+    let desc = summary(entry).to_lowercase();
+    let full_tier = if id == query || name == query {
+        Some(0)
+    } else if id.contains(query) || name.contains(query) {
+        Some(1)
+    } else if group.contains(query) {
+        Some(2)
+    } else if desc.contains(query) {
+        Some(3)
+    } else {
+        None
+    };
+    if let Some(tier) = full_tier {
+        return Some(MatchRank {
+            tier,
+            unmatched_tokens: 0,
+            field_penalty: 0,
+        });
+    }
+    if tokens.len() <= 1 {
+        return None;
+    }
+    let mut matched_tokens = 0usize;
+    let mut field_score = 0usize;
+    for &token in tokens {
+        let score = if id.contains(token) || name.contains(token) {
+            3
+        } else if group.contains(token) {
+            2
+        } else if desc.contains(token) {
+            1
+        } else {
+            0
+        };
+        if score > 0 {
+            matched_tokens += 1;
+            field_score += score;
+        }
+    }
+    if matched_tokens == 0 {
+        return None;
+    }
+    Some(MatchRank {
+        tier: 4,
+        unmatched_tokens: tokens.len() - matched_tokens,
+        field_penalty: matched_tokens * 3 - field_score,
+    })
+}
+
 pub(crate) fn discover(
     request: ApiInput,
     catalog: &[ToolCatalogEntry],
@@ -191,6 +259,7 @@ pub(crate) fn discover(
         }
         let limit = super::page_limit(limit, 20, 50)?;
         let query = query.map(|q| q.trim().to_lowercase());
+        let tokens = query.as_deref().map(query_tokens).unwrap_or_default();
         let mut groups = BTreeMap::new();
         let mut matches = Vec::new();
         for &entry in &entries {
@@ -201,26 +270,21 @@ pub(crate) fn discover(
             if group.as_deref().is_some_and(|g| g != entry.group.as_ref()) {
                 continue;
             }
-            let score = if let Some(q) = &query {
-                let id = entry.declaration.tool_id.to_lowercase();
-                let name = entry.declaration.definition.name().to_lowercase();
-                if id == *q || name == *q {
-                    0
-                } else if id.contains(q) || name.contains(q) {
-                    1
-                } else if entry.group.to_lowercase().contains(q) {
-                    2
-                } else if summary(entry).to_lowercase().contains(q) {
-                    3
-                } else {
+            let rank = if let Some(q) = &query {
+                let Some(rank) = match_query(q, &tokens, entry) else {
                     continue;
-                }
+                };
+                rank
             } else {
-                0
+                MatchRank {
+                    tier: 0,
+                    unmatched_tokens: 0,
+                    field_penalty: 0,
+                }
             };
-            matches.push((score, entry));
+            matches.push((rank, entry));
         }
-        matches.sort_by_key(|(score, _)| *score);
+        matches.sort_by_key(|(rank, _)| *rank);
         let index = group.is_none() && query.is_none();
         let count = if index { groups.len() } else { matches.len() };
         // Bind the cursor to this frozen, authorized view. A new instance must
