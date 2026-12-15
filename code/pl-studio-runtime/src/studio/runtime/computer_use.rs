@@ -252,11 +252,10 @@ impl StudioRuntime {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::studio::runtime::thread_service::test_support::options;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn computer_use_probe_checks_the_installation_before_starting_a_path_entry() -> Result<()> {
@@ -283,8 +282,36 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires a local DeepSeek Harness installation with cua-mcp"]
+    async fn computer_use_probes_installed_harness() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("home");
+        let runtime = StudioRuntime::initialize(options(&home)).await?;
+        let ComputerUseDetection::Configured { command, version } =
+            runtime.detect_computer_use(None, true).await?
+        else {
+            bail!("No installed dsh launcher found");
+        };
+        assert!(!version.is_empty());
+        assert!(Path::new(&command).is_file());
+        disable_and_recheck(&runtime, command).await?;
+        runtime.shutdown_runtime().await?;
+        drop(runtime);
+        let reopened = StudioRuntime::initialize(options(&home)).await?;
+        assert_eq!(
+            reopened.detect_computer_use(None, true).await?,
+            ComputerUseDetection::Disabled
+        );
+        reopened.shutdown_runtime().await?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn computer_use_probe_requires_a_provider_and_preserves_an_opt_out() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let runtime = StudioRuntime::initialize(options(&root.path().join("home"))).await?;
         let launcher = root.path().join("dsh");
@@ -336,6 +363,13 @@ for line in sys.stdin:
             detect().await?,
             ComputerUseDetection::Configured { .. }
         ));
+        disable_and_recheck(&runtime, launcher.display().to_string()).await?;
+        runtime.shutdown_runtime().await?;
+        Ok(())
+    }
+
+    async fn disable_and_recheck(runtime: &StudioRuntime, command: String) -> Result<()> {
+        let document = canonical_document_ref(&McpScope::Host, COMPUTER_USE_ID)?;
         let active = runtime.read_mcp_document(&document)?;
         assert!(active.raw_toml.contains("enabled = true"));
         runtime
@@ -350,12 +384,16 @@ for line in sys.stdin:
             runtime.detect_installed_computer_use(None, true).await?,
             ComputerUseDetection::Disabled
         );
-        detect().await?;
+        assert!(matches!(
+            runtime
+                .detect_installed_computer_use(Some(command), false)
+                .await?,
+            ComputerUseDetection::Configured { .. }
+        ));
         assert_eq!(
             runtime.read_mcp_document(&document)?.revision,
             disabled.revision
         );
-        runtime.shutdown_runtime().await?;
         Ok(())
     }
 }

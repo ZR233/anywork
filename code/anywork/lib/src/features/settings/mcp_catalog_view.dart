@@ -77,7 +77,7 @@ class _McpCatalogViewState extends State<McpCatalogView> {
     final custom = other.where((e) => !e.builtIn);
     final builtin = other.where((e) => e.builtIn);
     final invalid = widget.diagnostics.where(
-      (e) => matches('${e.document.relativePath} ${e.message}'),
+      (e) => matches('${e.document.relativePath} ${e.code}: ${e.message}'),
     );
     return SettingsPane(
       header: Column(
@@ -187,7 +187,7 @@ class _McpCatalogViewState extends State<McpCatalogView> {
               ],
               children: [
                 StudioDiagnosticText(
-                  issue.message,
+                  '${issue.code}: ${issue.message}',
                   copyable: true,
                   style: context.text.bodySmall?.copyWith(
                     color: context.colors.error,
@@ -345,6 +345,7 @@ class _McpCatalogViewState extends State<McpCatalogView> {
     final tombstone =
         entry.effectiveSource == McpEffectiveSource.sshDisabledTombstone;
     final missing = entry.configStatus == McpConfigStatusKind.missingPrereq;
+    final message = entry.message ?? (missing ? l.mcpMissing : '');
     final editable = !inherited && doc != null && doc.scope == widget.scope;
     final restore = entry.canRestoreInheritance;
     final summary = [
@@ -438,15 +439,19 @@ class _McpCatalogViewState extends State<McpCatalogView> {
             ),
           ),
         ),
-        if (missing)
+        if (message.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(left: 38, bottom: 10),
             child: StudioDiagnosticText(
-              entry.message ?? l.mcpMissing,
-              textKey: StudioDriverKeys.mcpServerError(entry.id),
-              copyable: true,
+              message,
+              textKey: missing
+                  ? StudioDriverKeys.mcpServerError(entry.id)
+                  : null,
+              copyable: missing,
               style: context.text.bodySmall?.copyWith(
-                color: context.colors.error,
+                color: missing
+                    ? context.colors.error
+                    : context.colors.onSurfaceVariant,
               ),
             ),
           ),
