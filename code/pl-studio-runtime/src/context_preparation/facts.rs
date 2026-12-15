@@ -26,17 +26,15 @@ pub(super) fn current_facts(
     request: &ContextPreparationRequest,
     mode: Option<&crate::mode::RegisteredThreadMode>,
     supports_function_calling: bool,
+    existing: impl Iterator<Item = any_agent::thread::RuntimeFact>,
 ) -> Result<Vec<any_agent::thread::RuntimeFact>, any_agent::model::ModelError> {
     use any_agent::thread::RuntimeFact;
-    let mut facts = request
-        .current_facts
-        .iter()
+    let mut facts = existing
         .filter(|fact| {
             fact.source_id != "studio.workspace"
                 && !fact.source_id.starts_with("studio.instructions:")
-                && !is_tool_sdk_source(&fact.source_id)
+                && fact.source_id != RESIDENT_SOURCE
         })
-        .cloned()
         .map(|fact| (fact.source_id.clone(), fact))
         .collect::<std::collections::BTreeMap<_, _>>();
     if supports_function_calling && let Some(fact) = resident_fact(request.program_catalog()) {

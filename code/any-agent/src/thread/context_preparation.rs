@@ -174,16 +174,23 @@ pub enum ContextPreparation {
     },
 }
 
+/// Host-owned parts of a compaction, refreshed before the owner appends concurrent history.
+pub struct CompactionCommit<'a> {
+    pub records: &'a mut Vec<ContextRecord>,
+    pub instruction_binding: &'a mut Option<extensions::InstructionRevisionBinding>,
+    pub mutations: &'a mut Vec<ExtensionMutation>,
+    pub excluded_tool_ids: &'a mut Vec<String>,
+    pub facts: &'a mut Vec<RuntimeFact>,
+}
+
 /// An optional context policy; implementation owns model protocols and its reduction algorithm.
 pub trait ContextPreparationHook: Send + Sync + fmt::Debug + 'static {
-    /// Reproject facts owned by live extensions after staging a compaction's writes.
-    /// Runs synchronously inside the owner's candidate transaction. Only derive facts
-    /// from the supplied state, without I/O. Frozen compaction inputs still require
-    /// revision checks and cannot be rebased here.
-    fn refresh_compaction_facts(
+    /// Rebuild local projections and writes from the latest extensions without I/O.
+    /// The owner has already merged concurrent fact changes into the candidate.
+    fn rebase_compaction(
         &self,
-        _extensions: &BTreeMap<String, ExtensionRecord>,
-        _facts: &mut Vec<RuntimeFact>,
+        _request: ContextPreparationRequest,
+        _commit: CompactionCommit<'_>,
     ) -> Result<(), ModelError> {
         Ok(())
     }
@@ -204,10 +211,10 @@ pub trait ContextPreparationHook: Send + Sync + fmt::Debug + 'static {
     ) -> impl Future<Output = ContextPreparation> + Send;
 }
 trait ErasedHook: Send + Sync + fmt::Debug {
-    fn refresh_compaction_facts(
+    fn rebase_compaction(
         &self,
-        extensions: &BTreeMap<String, ExtensionRecord>,
-        facts: &mut Vec<RuntimeFact>,
+        request: ContextPreparationRequest,
+        commit: CompactionCommit<'_>,
     ) -> Result<(), ModelError>;
 
     fn validate_program_facts(
@@ -222,12 +229,12 @@ trait ErasedHook: Send + Sync + fmt::Debug {
     ) -> futures::future::BoxFuture<'_, ContextPreparation>;
 }
 impl<T: ContextPreparationHook> ErasedHook for T {
-    fn refresh_compaction_facts(
+    fn rebase_compaction(
         &self,
-        extensions: &BTreeMap<String, ExtensionRecord>,
-        facts: &mut Vec<RuntimeFact>,
+        request: ContextPreparationRequest,
+        commit: CompactionCommit<'_>,
     ) -> Result<(), ModelError> {
-        ContextPreparationHook::refresh_compaction_facts(self, extensions, facts)
+        ContextPreparationHook::rebase_compaction(self, request, commit)
     }
 
     fn validate_program_facts(
@@ -258,7 +265,7 @@ impl ContextPreparer {
 
 pub(super) type PreparationWork = futures::future::BoxFuture<'static, PreparationCompletion>;
 pub(super) struct PreparationCompletion {
-    expected_context_revision: u64,
+    baseline: Box<ContextPreparationRequest>,
     hook: ContextPreparer,
     previous_phase: Option<ModelExecutionPhase>,
     result: Result<ContextPreparation, ThreadError>,
@@ -280,6 +287,21 @@ impl PreparationCompletion {
     }
 }
 
+// Runtime facts retain tombstones, so concurrent clears take precedence just like updates.
+fn merge_fact_changes(base: &[RuntimeFact], live: &[RuntimeFact], facts: &mut Vec<RuntimeFact>) {
+    if std::ptr::eq(base, live) {
+        return;
+    }
+    let initial: BTreeMap<_, _> = base.iter().map(|f| (&f.source_id, f)).collect();
+    let changes: BTreeMap<_, _> = live
+        .iter()
+        .filter(|f| initial.get(&f.source_id) != Some(f))
+        .map(|f| (&f.source_id, f))
+        .collect();
+    facts.retain(|f| !changes.contains_key(&f.source_id));
+    facts.extend(changes.into_values().cloned());
+}
+
 impl Owner {
     pub(super) fn start_context_preparation(
         &mut self,
@@ -295,7 +317,6 @@ impl Owner {
         };
         let previous_phase = self.state.model_execution;
         let preview = self.freeze_request_context(frozen_input)?;
-        let expected_context_revision = self.state.context.revision;
         let expected_extension_sequence = self.state.extension_sequence;
         let (compacting_sender, receiver) = tokio::sync::mpsc::channel(1);
         // The preview may borrow an old turn id for protocol replay during idle compaction.
@@ -377,6 +398,7 @@ impl Owner {
                 }),
             compacting_sender,
         };
+        let baseline = Box::new(request.clone());
         self.compaction_call = Some(CompactionCall {
             receiver,
             cancellation: input.cancellation.clone(),
@@ -406,7 +428,7 @@ impl Owner {
             })
             .and_then(|result| result);
             PreparationCompletion {
-                expected_context_revision,
+                baseline,
                 hook,
                 previous_phase,
                 result,
@@ -424,7 +446,7 @@ impl Owner {
     ) -> Result<bool, ThreadError> {
         let has_compaction_candidate = completion.has_compaction_candidate();
         let PreparationCompletion {
-            expected_context_revision,
+            baseline,
             hook,
             previous_phase,
             result,
@@ -525,40 +547,69 @@ impl Owner {
                 }
                 ContextPreparation::Prepared {
                     inputs,
-                    instruction_binding,
+                    mut instruction_binding,
                     rejected_mutations,
-                    replacement,
+                    mut replacement,
                     mut facts,
-                    mutations,
-                    excluded_tool_ids,
+                    mut mutations,
+                    mut excluded_tool_ids,
                 } => {
-                    if self.state.context.revision != expected_context_revision {
-                        self.commit_preparation_accounting(
-                            rejected_mutations,
-                            &mut preparation_storage_error,
-                        )?;
-                        return Err(ThreadError::ContextConflict {
-                            expected: expected_context_revision,
-                            actual: self.state.context.revision,
-                        });
-                    }
-                    let compacted = replacement.as_ref().is_some_and(|replacement| {
-                        replacement.reason == ContextReplacementReason::Compaction
-                    });
+                    let compacted = has_compaction_candidate;
                     let replaces_context = replacement.is_some();
                     let mut final_plan = plan.clone();
-                    final_plan.exclude_tools(&excluded_tool_ids);
                     let mut candidate = self.state.clone();
                     let staged = (|| {
-                        if compacted && compaction_applied {
-                            return Err(ThreadError::InvalidContext);
+                        let base = &baseline.committed_context;
+                        let live = &self.state.context;
+                        if !compacted && live.revision != base.revision {
+                            return Err(ThreadError::ContextConflict {
+                                expected: base.revision,
+                                actual: live.revision,
+                            });
                         }
+                        if let Some(summary) = replacement.as_mut().filter(|_| compacted) {
+                            if compaction_applied || summary.expected_revision != base.revision {
+                                return Err(ThreadError::InvalidContext);
+                            }
+                            // Only committed records belong to this prefix. Pending input was
+                            // visible to the preview and will be admitted separately.
+                            if !live.records.starts_with(&base.records) {
+                                return Err(ThreadError::ContextConflict {
+                                    expected: base.revision,
+                                    actual: live.revision,
+                                });
+                            }
+                            let prefix_len = base.records.len();
+                            merge_fact_changes(
+                                &baseline.current_facts,
+                                &self.state.runtime_facts,
+                                &mut facts,
+                            );
+                            if baseline.extension_sequence != self.state.extension_sequence {
+                                let mut request = *baseline;
+                                request.extensions = Arc::new(self.state.extensions.clone());
+                                request.extension_sequence = self.state.extension_sequence;
+                                request.current_facts = self.state.runtime_facts.clone();
+                                hook.0
+                                    .rebase_compaction(
+                                        request,
+                                        CompactionCommit {
+                                            records: &mut summary.records,
+                                            instruction_binding: &mut instruction_binding,
+                                            mutations: &mut mutations,
+                                            excluded_tool_ids: &mut excluded_tool_ids,
+                                            facts: &mut facts,
+                                        },
+                                    )
+                                    .map_err(|error| ThreadError::Model(Arc::new(error)))?;
+                            }
+                            summary
+                                .records
+                                .extend(live.records.iter().skip(prefix_len).cloned());
+                            summary.expected_revision = live.revision;
+                        }
+                        final_plan.exclude_tools(&excluded_tool_ids);
                         extensions::stage_extensions(&mut candidate, mutations)?;
-                        if compacted {
-                            hook.0
-                                .refresh_compaction_facts(&candidate.extensions, &mut facts)
-                                .map_err(|error| ThreadError::Model(Arc::new(error)))?;
-                        }
                         hook.0
                             .validate_program_facts(&final_plan.program_catalog(), &facts)?;
                         if let Some(mut replacement) = replacement {
@@ -588,7 +639,7 @@ impl Owner {
                         let changed = candidate.runtime_facts != self.state.runtime_facts
                             || candidate.context != self.state.context
                             || candidate.extensions != self.state.extensions;
-                        if replaces_context || changed {
+                        if !compacted && (replaces_context || changed) {
                             inputs.validate(&self.state.extensions)?;
                         }
                         // A real conflict consumes the existing refresh even if the refresh must
