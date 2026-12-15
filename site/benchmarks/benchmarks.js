@@ -14,7 +14,6 @@ const url = run => `./data/runs/${encodeURIComponent(run.runId)}.json`;
 const taskLabel = id => ({
   "snorkel-ai/posthog-feat-personhog-writer-add": "PostHog",
   "abundant/wasm-simd": "Wasm SIMD",
-  "abundant/ruby-rust-port": "RubyJournal",
 })[id] || id.split("/").at(-1);
 
 function duration(ms) {
@@ -138,8 +137,12 @@ async function selectTask(id) {
     const latest = groups.map(g => g.latest);
     renderTable($("#latest"), latest, "最近实测");
     const freshness = $("#freshness");
-    freshness.hidden = !latest.some(row => row.run.runId !== runs.at(-1).runId);
-    freshness.textContent = "各组显示各自最近一次实测，日期不同的结果不属于同轮对比。";
+    const newest = runs.at(-1);
+    const mixed = latest.some(row => row.run.runId !== newest.runId);
+    freshness.textContent = mixed
+      ? "各组显示各自最近一次实测，日期不同的结果不属于同轮对比。"
+      : newest.note || "";
+    freshness.hidden = !freshness.textContent;
     const filter = $("#filter");
     filter.innerHTML = '<option value="">全部评测组</option>' +
       groups.map(({ key }) => `<option value="${key}">${series[key].name}</option>`).join("");
@@ -166,6 +169,34 @@ function axisLabel(n) {
   return String(n);
 }
 
+// 一轮只有同次实测的横向对照。缺失值保留名称，不绘制零值柱。
+function comparisonOptions(groups, ratio) {
+  const names = groups.map(({ key, points }) =>
+    series[key].name + (points[0][1] === null ? "  —" : ""));
+  return {
+    animation: false,
+    grid: { left: 4, right: 88, top: 10, bottom: 8, containLabel: true },
+    xAxis: {
+      type: "value", min: 0, max: ratio ? 1 : undefined, splitNumber: 3,
+      axisLabel: { formatter: axisLabel, hideOverlap: true, color: "#665d54" },
+      splitLine: { lineStyle: { type: "dashed", color: "#dce1e5" } },
+    },
+    yAxis: {
+      type: "category", inverse: true, data: names, axisTick: { show: false },
+      axisLine: { show: false }, axisLabel: { color: "#54483e", fontWeight: 600 },
+    },
+    series: [{
+      type: "bar", barMaxWidth: 32,
+      data: groups.map(({ key, points: [[runId, value]] }) => ({
+        key, runId, value,
+        itemStyle: { color: series[key].color, borderRadius: [0, 4, 4, 0] },
+        label: { show: value !== null, position: "right", distance: 7,
+          formatter: () => format(metric, value), color: series[key].color, fontWeight: 600 },
+      })),
+    }],
+  };
+}
+
 function draw() {
   const groups = histories(rows, metric);
   const label = metrics[metric][0];
@@ -173,12 +204,13 @@ function draw() {
   if (!chart) {
     chart = echarts.init(target, null, { renderer: "svg" });
     new ResizeObserver(() => chart.resize()).observe(target);
-    chart.on("click", ({ value, seriesId }) => {
-      const row = rows.find(r => r.run.runId === value[0] && r.variant.variant === seriesId);
+    chart.on("click", ({ data, seriesId, seriesType }) => {
+      const [runId, key] = seriesType === "bar" ? [data.runId, data.key] : [data.value[0], seriesId];
+      const row = rows.find(r => r.run.runId === runId && r.variant.variant === key);
       if (!row) return;
       $("#filter").value = "";
       renderHistory();
-      const button = document.getElementById(`history-${row.run.runId}-${seriesId}`);
+      const button = document.getElementById(`history-${row.run.runId}-${key}`);
       button.click();
       button.focus({ preventScroll: true });
       button.scrollIntoView({ block: "center" });
@@ -220,7 +252,11 @@ function draw() {
         `<br>${badge(variant.variant)} ${esc(version(variant))}　<b>${esc(cellText(metric, stats))}</b>`
       ).join("") + "<br>点击实测点查看报告";
   };
-  chart.setOption({
+  const single = axis.length === 1;
+  const title = single ? "单轮对比" : "历史趋势";
+  $("#trend-title").textContent = title;
+  $("#axis").hidden = single;
+  chart.setOption(single && !noData ? comparisonOptions(groups, ratio) : {
     animation: false,
     textStyle: { fontFamily: getComputedStyle(target).fontFamily, color: "#54483e", fontSize: 12 },
     tooltip: { trigger: "axis", confine: true, formatter: tooltip, axisPointer: { type: "line" } },
@@ -265,12 +301,12 @@ function draw() {
       };
     }),
   }, true);
-  target.setAttribute("aria-label", `${label}历史趋势，${axis.length} 轮，详见下方历史记录`);
+  target.setAttribute("aria-label", `${label}${title}，${axis.length} 轮，详见下方历史记录`);
   const partial = metric === "cost" && rows.some(({ stats }) =>
     stats.costs.referenceUsd === null && stats.costs.knownReferenceUsd !== null);
   const ratesDiffer = metric === "cost" && new Set(runs.map(run => run.pricingTableVersion)).size > 1;
-  $("#hint").textContent = `${label} · 按实测时间排序，未测版本留空` +
-    (axis.length === 1 ? "。当前仅一轮，显示单点" : "") +
+  const context = single ? `${date(runs[0])} UTC · 点击横条查看详情` : "按实测时间排序，未测版本留空";
+  $("#hint").textContent = `${label} · ${noData ? "暂无完整数据" : context}` +
     (partial ? "。费用不完整的记录仅在表中列出已知部分" : "") +
     (ratesDiffer ? "。各轮参考价表不同，详见记录" : "");
 }

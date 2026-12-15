@@ -3,8 +3,8 @@
   "runId": "ba94d060-1551-4bfb-aa91-1918303f98e0",
   "recordedAt": "2026-12-15T05:44:18Z",
   "suite": "dev",
-  "taskSelection": "canonical",
-  "dataset": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2 + abundant/swe-marathon@2",
+  "taskSelection": "subset",
+  "dataset": "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2",
   "planHash": "42195f7404884bb9a832268b00ae1af346e0d539003cebd98969d1232e42ceaf",
   "harborCommit": "06d0e86a8cfbac213548e0caec533afc5d81ff31",
   "attempts": 1,
@@ -12,10 +12,9 @@
   "model": "openai/gpt-6.3-astra",
   "effort": "low",
   "pricingTableVersion": "2026-12-14",
-  "note": "仅测 B，Anywork 6.95.0 本地构建 2ed8fda51，双账号显式按量，按冻结价表估算。PostHog 主代理独立实施，行为用例 5/7。RubyJournal 并行派发 7 名 DeepSeek Flash high 执行者，发布二进制内的错误消息触发官方前置检查，功能测试未执行。两题奖励均为 0。部分输入缺少缓存明细。4 核、16 GiB，本地 Docker 分阶段运行，PostHog 裁判为 DeepSeek Flash。",
+  "note": "仅展示原始双题运行中的 PostHog 实测。保留原始编号和计划摘要，各组指标、费用和配对差值仅按本题重算。 平衡模式，双按量账户。",
   "taskIds": [
-    "snorkel-ai/posthog-feat-personhog-writer-add",
-    "abundant/ruby-rust-port"
+    "snorkel-ai/posthog-feat-personhog-writer-add"
   ],
   "variants": [
     {
@@ -25,9 +24,9 @@
       "gitCommit": "2ed8fda5126060364c10903dd76c5d5e2e2ded96",
       "mode": "mode.auto",
       "connectionMode": "profile",
-      "planned": 2,
-      "scheduled": 2,
-      "valid": 2,
+      "planned": 1,
+      "scheduled": 1,
+      "valid": 1,
       "invalid": 0,
       "successes": 0,
       "timeouts": 0,
@@ -39,12 +38,12 @@
         "p95": null
       },
       "tokens": {
-        "input": 30685429,
+        "input": 782783,
         "cachedInput": null,
         "cacheWrite": null,
-        "output": 554964,
+        "output": 7795,
         "reasoning": null,
-        "total": 31240393,
+        "total": 790578,
         "cacheHitRate": null
       },
       "costs": {
@@ -52,24 +51,24 @@
         "knownStandardUsd": null,
         "actualUsd": null,
         "knownActualUsd": null,
-        "referenceUsd": "7.438693692",
-        "knownReferenceUsd": "7.438693692",
+        "referenceUsd": "1.773448",
+        "knownReferenceUsd": "1.773448",
         "baselineReportedUsd": null
       },
       "diagnostics": {
-        "inferences": 405,
-        "toolCalls": 756,
-        "toolErrorCalls": 42,
-        "toolErrorRate": 0.05555555555555555,
-        "discoverToolsCalls": 9,
-        "discoverListCalls": 4,
-        "discoverDetailsCalls": 5,
+        "inferences": 28,
+        "toolCalls": 54,
+        "toolErrorCalls": 2,
+        "toolErrorRate": 0.037037037037037035,
+        "discoverToolsCalls": 2,
+        "discoverListCalls": 1,
+        "discoverDetailsCalls": 1,
         "redundantDiscoverCalls": 0,
-        "discoverOnlyInferences": 5,
-        "discoverOnlyInferenceRatio": 0.05952380952380952,
-        "discoverCostShare": 0.046523920527982925,
-        "discoverThenRunCodePairs": 5,
-        "runCodeCalls": 381,
+        "discoverOnlyInferences": 2,
+        "discoverOnlyInferenceRatio": 0.07142857142857142,
+        "discoverCostShare": 0.0595348721811973,
+        "discoverThenRunCodePairs": 2,
+        "runCodeCalls": 25,
         "compactionCount": 0
       },
       "tasks": [
@@ -114,50 +113,6 @@
             "discoverCostShare": 0.0595348721811973,
             "discoverThenRunCodePairs": 2,
             "runCodeCalls": 25,
-            "compactionCount": 0
-          }
-        },
-        {
-          "taskId": "abundant/ruby-rust-port",
-          "scheduled": 1,
-          "valid": 1,
-          "successes": 0,
-          "deliveryRate": 0.0,
-          "validRewardMean": 0.0,
-          "timeouts": 0,
-          "wallMsMean": 735313,
-          "tokens": {
-            "input": 29902646,
-            "cachedInput": null,
-            "cacheWrite": null,
-            "output": 547169,
-            "reasoning": null,
-            "total": 30449815,
-            "cacheHitRate": null
-          },
-          "costs": {
-            "standardUsd": null,
-            "knownStandardUsd": null,
-            "actualUsd": null,
-            "knownActualUsd": null,
-            "referenceUsd": "5.665245692",
-            "knownReferenceUsd": "5.665245692",
-            "baselineReportedUsd": null
-          },
-          "diagnostics": {
-            "inferences": 377,
-            "toolCalls": 702,
-            "toolErrorCalls": 40,
-            "toolErrorRate": 0.05698005698005698,
-            "discoverToolsCalls": 7,
-            "discoverListCalls": 3,
-            "discoverDetailsCalls": 4,
-            "redundantDiscoverCalls": 0,
-            "discoverOnlyInferences": 3,
-            "discoverOnlyInferenceRatio": 0.047619047619047616,
-            "discoverCostShare": 0.033512968874768546,
-            "discoverThenRunCodePairs": 3,
-            "runCodeCalls": 356,
             "compactionCount": 0
           }
         }

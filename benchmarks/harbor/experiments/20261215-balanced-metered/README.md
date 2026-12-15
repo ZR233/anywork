@@ -1,6 +1,6 @@
 # 平衡模式按量账号双题复测
 
-[本轮 B 报告](../../reports/2026/20261215054418-dev-b-ba94d060.json) · [上一轮 A/S/B 报告](../../reports/2026/20261215041705-dev-a-s-b-5378e139.json) · [上次逐题分析](../20261215-dev-asb/README.md)
+[本轮 B 报告](https://github.com/ZR233/anywork/blob/c38422abeafd45f52374d7803ee77efb997dc981/benchmarks/harbor/reports/2026/20261215054418-dev-b-ba94d060.json) · [上一轮 A/S/B 报告](https://github.com/ZR233/anywork/blob/c38422abeafd45f52374d7803ee77efb997dc981/benchmarks/harbor/reports/2026/20261215041705-dev-a-s-b-5378e139.json) · [上次逐题分析](../20261215-dev-asb/README.md)
 
 两题合计解题时间从 47 分 23 秒降到 17 分 14 秒，缩短 63.6%。通过数从 1/2 降到 0/2。PostHog 仍缺两项容错行为。RubyJournal 未通过发布产物检查，功能测试没有执行。每题每轮仅一次，无法从这次结果推断稳定的节省率或判断哪个模型更适合整题。
 
