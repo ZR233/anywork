@@ -236,7 +236,11 @@ impl State {
             }
             _ => None,
         };
-        self.reasoning_preview = self.latest_active_reasoning_preview().or(completed_preview);
+        // A terminal item can carry no text even after streaming a useful heading.
+        // Only a new preview or a work-group boundary should replace that heading.
+        if let Some(preview) = self.latest_active_reasoning_preview().or(completed_preview) {
+            self.reasoning_preview = Some(preview);
+        }
     }
 }
 

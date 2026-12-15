@@ -6,7 +6,8 @@ use any_agent::{
     model::{ModelError, ModelFailureKind},
     thread::{
         context_preparation::{
-            ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
+            CompactionCommit, ContextPreparation, ContextPreparationHook,
+            ContextPreparationRequest, ContextPreparer,
         },
         extensions::{ExtensionInputs, ExtensionMutation, ExtensionRecord},
     },
@@ -102,6 +103,48 @@ impl std::fmt::Debug for StudioCompaction {
 }
 
 impl ContextPreparationHook for StudioCompaction {
+    fn rebase_compaction(
+        &self,
+        mut request: ContextPreparationRequest,
+        commit: CompactionCommit<'_>,
+    ) -> Result<(), ModelError> {
+        // Recompute local writes, never replay an old mode, instruction or workflow
+        // payload against a newer revision. Only the completed inference is immutable.
+        request.committed_context.records = std::mem::take(commit.records).into();
+        request.model.context = request.committed_context.clone();
+        let LocalProjection {
+            mode,
+            excluded_tool_ids,
+            mut instruction_repair,
+        } = self.project_local(&mut request, Some(commit.mutations))?;
+        // Keep asynchronous capability observations. Only the resident declaration
+        // and extension-backed facts can be projected synchronously here.
+        *commit.facts = current_facts(
+            &request,
+            mode.as_deref(),
+            self.supports_function_calling,
+            std::mem::take(commit.facts).into_iter(),
+        )?;
+        *commit.records = request.committed_context.records.to_vec();
+        *commit.excluded_tool_ids = excluded_tool_ids;
+        if instruction_repair.binding.is_some() {
+            *commit.instruction_binding = instruction_repair.binding;
+        }
+        commit.mutations.retain(|mutation| match mutation {
+            ExtensionMutation::Put { id, .. } => id == LATEST_RECEIPT,
+            // A skill loaded again during inference belongs to the new window.
+            ExtensionMutation::Delete {
+                id,
+                expected_revision,
+            } => request.extensions.get(id).is_some_and(|entry| {
+                entry.revision == *expected_revision && entry.payload.format() == SKILL_VIEW_FORMAT
+            }),
+        });
+        instruction_repair.mutations.append(commit.mutations);
+        *commit.mutations = instruction_repair.mutations;
+        Ok(())
+    }
+
     fn validate_program_facts(
         &self,
         catalog: &[any_agent::tool::opaque::ProgramCatalogEntry],
@@ -133,29 +176,23 @@ impl ContextPreparationHook for StudioCompaction {
     }
 }
 
+struct LocalProjection {
+    mode: Option<Arc<crate::mode::RegisteredThreadMode>>,
+    excluded_tool_ids: Vec<String>,
+    instruction_repair: super::instructions::InstructionRepair,
+}
+
 impl StudioCompaction {
-    async fn prepare_step(
+    fn project_local(
         &self,
-        mut request: ContextPreparationRequest,
-    ) -> Result<ContextPreparation, ModelError> {
-        let frozen = request.extensions.clone();
-        let mut inputs = ExtensionInputs::capture(
-            &frozen,
-            &[
-                crate::studio::model_route::AGENT_PROFILE_EXTENSION,
-                crate::mode::MODE_EXTENSION,
-                crate::instruction::INSTRUCTIONS_EXTENSION,
-                "studio.instructions.binding",
-                crate::workflow_tool::WORKFLOW_EXTENSION,
-                crate::plan_tool::PLAN_EXTENSION,
-                "studio.workspace",
-            ],
-        );
+        request: &mut ContextPreparationRequest,
+        prepared: Option<&[ExtensionMutation]>,
+    ) -> Result<LocalProjection, ModelError> {
         let ModePreparation {
             mode,
             mutations: mode_mutations,
             new_turn,
-        } = freeze_mode_for_turn(&mut request, self.modes.as_ref())?;
+        } = freeze_mode_for_turn(request, self.modes.as_ref(), prepared)?;
         if mode.as_ref().is_some_and(|mode| mode.workflow().is_some())
             && !self.supports_function_calling
         {
@@ -172,10 +209,8 @@ impl StudioCompaction {
             Vec::new()
         };
         request.exclude_tools(&excluded_tool_ids);
-        // Source summarization must see the committed source instructions, not the target repair.
-        let mut source_context = request.committed_context.clone();
         let mut instruction_repair = restore_current_instructions(
-            &mut request,
+            request,
             &self.instructions,
             &self.base_instructions,
             self.wire_api,
@@ -184,17 +219,55 @@ impl StudioCompaction {
             mode_mutations,
         )?;
         if let Some(mode) = mode.as_deref().filter(|_| new_turn)
-            && let Some(mutation) = prepare_workflow(&mut request, mode)?
+            && let Some(mutation) = prepare_workflow(request, mode)?
         {
             instruction_repair.mutations.push(mutation);
         }
+        Ok(LocalProjection {
+            mode,
+            excluded_tool_ids,
+            instruction_repair,
+        })
+    }
+
+    async fn prepare_step(
+        &self,
+        mut request: ContextPreparationRequest,
+    ) -> Result<ContextPreparation, ModelError> {
+        let frozen = request.extensions.clone();
+        let mut inputs = ExtensionInputs::capture(
+            &frozen,
+            &[
+                crate::studio::model_route::AGENT_PROFILE_EXTENSION,
+                crate::mode::MODE_EXTENSION,
+                crate::instruction::INSTRUCTIONS_EXTENSION,
+                "studio.instructions.binding",
+                "studio.workspace",
+            ],
+        );
+        // Source summarization must see committed instructions before target repair.
+        let mut source_context = request.committed_context.clone();
+        let LocalProjection {
+            mode,
+            excluded_tool_ids,
+            mut instruction_repair,
+        } = self.project_local(&mut request, None)?;
         let repaired_instructions = !request
             .committed_context
             .records
             .ptr_eq(&source_context.records);
         let repaired_document =
             super::facts::reconcile_project_document(&mut request, &mut source_context);
-        let mut facts = current_facts(&request, mode.as_deref(), self.supports_function_calling)?;
+        let mut facts = current_facts(
+            &request,
+            mode.as_deref(),
+            self.supports_function_calling,
+            request
+                .current_facts
+                .iter()
+                .filter(|fact| !is_tool_sdk_source(&fact.source_id))
+                .cloned(),
+        )?;
         if self.supports_function_calling {
             super::targets::refresh(&request, &mut facts).await;
             super::capabilities::refresh(&request, &mut facts).await;
@@ -229,6 +302,9 @@ impl StudioCompaction {
                 == ThreadCompactionDecision::Keep
         };
         if keep {
+            // A normal preview uses the frozen projection. A compaction instead
+            // restores these facts from the owner's staged extensions at commit.
+            inputs.include_keys(&frozen, super::facts::PROGRESS_EXTENSIONS);
             // Only a non-compacting commit needs the repaired records as an owned candidate.
             let replacement = (repaired_instructions || repaired_document).then(|| {
                 any_agent::thread::ReplaceContext {
@@ -286,7 +362,6 @@ impl StudioCompaction {
         // activation extensions it consumed are cleared in the same candidate batch. The deletes
         // ride only on the successful replacement: an unreached, failed, cancelled or rejected
         // preparation keeps its activation set, and historical Skill Items stay durable.
-        inputs.include_format(&frozen, SKILL_VIEW_FORMAT);
         let skill_clears = skill_activation_clears(&request.extensions);
         let mut model_request = request.model.clone();
         model_request.context = if handoff.is_some() {
@@ -302,7 +377,8 @@ impl StudioCompaction {
                 // These facts are restored from their current owners after replacement.
                 // Their text cannot be reliably removed once paraphrased into a summary.
                 !matches!(&record.source, ContextSource::RuntimeFact { source_id }
-                    if is_tool_sdk_source(source_id) || matches!(source_id.as_str(), PROJECT_INSTRUCTIONS_SOURCE | PLATFORM_SOURCE | SESSION_FILES_SOURCE))
+                    if is_tool_sdk_source(source_id) || super::facts::is_progress_fact(source_id)
+                        || matches!(source_id.as_str(), PROJECT_INSTRUCTIONS_SOURCE | PLATFORM_SOURCE | SESSION_FILES_SOURCE))
             });
         model_request.attempt_id = call.inference_id.clone();
         model_request.members = Some(members);
@@ -565,12 +641,7 @@ fn failure_with_receipt(
     })
 }
 
-/// Clears every Skill activation record the runtime snapshot currently counts.
-///
-/// Identity is the observed record id and its exact revision, so the batch only commits while the
-/// prepared request is still current; a concurrent activation narrows the CAS and fails the
-/// preparation instead of deleting a newer load. Historical Skill and tool Items, the Skill
-/// catalog and call permissions are untouched, and later successful loads accumulate again.
+/// Only activations consumed by this summary are eligible for removal.
 fn skill_activation_clears(
     extensions: &BTreeMap<String, ExtensionRecord>,
 ) -> Vec<ExtensionMutation> {

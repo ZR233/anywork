@@ -36,6 +36,25 @@ Message _skill(String id) => Message.custom(
 );
 
 void main() {
+  testWidgets('compaction reports the recorded outcome', (tester) async {
+    for (final (outcome, label) in [
+      ('failed', '上下文压缩 · 失败'),
+      ('cancelled', '上下文压缩 · 已取消'),
+      ('completed', '已完成压缩'),
+    ]) {
+      await tester.pumpWidget(
+        _host(
+          ChatItemView(
+            item: TimelinePreviewFixtures.item(outcome, 'contextCompaction', {
+              'outcome': {'kind': outcome},
+            }),
+          ),
+        ),
+      );
+      expect(find.text(label), findsOneWidget);
+    }
+  });
+
   testWidgets(
     'Children prepend and final-page offset retain expanded member State',
     (tester) async {

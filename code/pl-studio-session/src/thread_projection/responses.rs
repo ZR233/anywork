@@ -588,12 +588,7 @@ fn project_presentation_items(
     let mut projected = Vec::new();
     let mut ids = BTreeSet::new();
     for item in presentation_items {
-        for part in item
-            .parts
-            .iter()
-            .map(Some)
-            .chain(item.parts.is_empty().then_some(None))
-        {
+        for part in item.row_parts() {
             let id = super::order::presentation_id(
                 attempt_id,
                 generation,
@@ -622,16 +617,16 @@ fn project_presentation_items(
                         lifecycle.clone(),
                     ))
                 }
-                (CompletionPresentationItemKind::Reasoning, None)
-                | (
+                (
                     CompletionPresentationItemKind::Reasoning,
                     Some(CompletionPresentationPart {
                         kind: CompletionPresentationPartKind::ReasoningText,
+                        text,
                         ..
                     }),
                 ) => ExecutionShape::Thinking(ThreadThinkingItem::new(
                     Vec::new(),
-                    part.map_or_else(Vec::new, |part| vec![part.text.clone()]),
+                    vec![text.clone()],
                     lifecycle.clone(),
                 )),
                 (
@@ -1057,6 +1052,67 @@ fn response_content(output: &ModelStepOutput) -> Result<ResponseContent, Project
         observation,
         cancelled_failure: None,
     })
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+
+    #[test]
+    fn reasoning_without_parts_has_no_row_but_indexed_parts_keep_their_identity()
+    -> anyhow::Result<()> {
+        let mut item = CompletionPresentationItem {
+            provider_item_id: "private".into(),
+            output_index: Some(0),
+            kind: CompletionPresentationItemKind::Reasoning,
+            parts: vec![],
+        };
+        let hidden = item.clone();
+        item.provider_item_id = "public".into();
+        item.output_index = Some(1);
+        item.parts.push(CompletionPresentationPart {
+            content_index: 2,
+            provider_part_id: None,
+            kind: CompletionPresentationPartKind::SummaryText,
+            text: "summary".into(),
+        });
+        item.parts.push(CompletionPresentationPart {
+            content_index: 0,
+            provider_part_id: None,
+            kind: CompletionPresentationPartKind::ReasoningText,
+            text: String::new(),
+        });
+        let message = CompletionPresentationItem {
+            provider_item_id: "message".into(),
+            output_index: Some(2),
+            kind: CompletionPresentationItemKind::Text(any_agent::model::ModelTextChannel::Final),
+            parts: vec![],
+        };
+        let items = [hidden, item, message];
+        let rows = project_presentation_items(
+            PresentationStamp {
+                thread_id: "thread",
+                turn_id: "turn",
+                attempt_id: "attempt",
+                ordinal: 1,
+                created_at: 1,
+                revision: 1,
+                updated_at: 2,
+                generation: 1,
+                lifecycle: &ThreadContentLifecycle::completed(2),
+            },
+            &items,
+        )?;
+        assert_eq!(rows.len(), 3);
+        assert!(
+            matches!(rows[0].state(), ExecutionShape::Thinking(t) if t.summary() == ["summary"])
+        );
+        assert!(matches!(rows[1].state(), ExecutionShape::Thinking(t) if t.content() == [""]));
+        assert!(matches!(rows[2].state(), ExecutionShape::Text(t) if t.text().is_empty()));
+        let ids = crate::thread_projection::order::presentation_ids("attempt", 1, &items);
+        assert!(ids.eq(rows.iter().map(|row| row.id.clone())));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
