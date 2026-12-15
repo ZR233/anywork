@@ -27,6 +27,8 @@ pub struct ReplayCollector {
     terminal: Option<Vec<Value>>,
     chat: Option<String>,
     gemini_parts: Vec<Value>,
+    // Responses output includes opaque state in addition to the separately bounded text.
+    responses_bytes: usize,
     bytes: usize,
 }
 
@@ -64,7 +66,8 @@ impl ReplayCollector {
         match update {
             ReplayUpdate::PendingItem { index, item } => {
                 let size = serde_json::to_vec(&item)?.len();
-                self.bytes = bounded(self.bytes.checked_add(size))?;
+                self.responses_bytes =
+                    bounded_responses(self.responses_bytes.saturating_add(size))?;
                 self.pending_items.push((index, item));
             }
             ReplayUpdate::Item { index, item } => {
@@ -101,7 +104,8 @@ impl ReplayCollector {
                     .filter(|(_, pending)| same_item(pending))
                     .map(|(_, pending)| serde_json::to_vec(pending).expect("JSON value").len())
                     .sum::<usize>();
-                let next = bounded((self.bytes - replaced).checked_add(size))?;
+                let next =
+                    bounded_responses((self.responses_bytes - replaced).saturating_add(size))?;
                 if let Some(index) = index {
                     self.positions.insert(index);
                 }
@@ -110,11 +114,11 @@ impl ReplayCollector {
                 }
                 self.pending_items
                     .retain(|(_, pending)| !same_item(pending));
-                self.bytes = next;
+                self.responses_bytes = next;
                 self.items.push((index, item));
             }
             ReplayUpdate::Output { items } => {
-                bounded(Some(serde_json::to_vec(&items)?.len()))?;
+                bounded_responses(serde_json::to_vec(&items)?.len())?;
                 self.terminal = Some(items);
             }
             ReplayUpdate::TextDelta(delta) => {
@@ -235,6 +239,19 @@ fn is_plain_gemini_text_part(part: &Value) -> bool {
     obj.keys()
         .all(|key| matches!(key.as_str(), "text" | "thought"))
         && obj.get("thought").is_none_or(Value::is_boolean)
+}
+
+// A terminal Responses event can contain the entire native output. Apply the same
+// budget to the streamed items even when the endpoint omits the terminal array.
+fn bounded_responses(bytes: usize) -> Result<usize> {
+    let limit = crate::transport::MAX_SSE_EVENT_BYTES;
+    if bytes > limit {
+        return Err(PureError::MemoryError(format!(
+            "Responses replay output exceeds {} MiB ({bytes} bytes)",
+            limit / (1024 * 1024)
+        )));
+    }
+    Ok(bytes)
 }
 
 fn bounded(size: Option<usize>) -> Result<usize> {

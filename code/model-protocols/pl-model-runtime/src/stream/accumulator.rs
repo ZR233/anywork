@@ -1408,11 +1408,46 @@ mod current_tests {
     }
 
     #[test]
+    fn responses_replays_opaque_state_larger_than_the_text_budget() {
+        let mut acc = StreamCompletionAccumulator::new(None);
+        let mut decoder =
+            OPENAI_WIRE_CODEC.new_stream_decoder(WireApi::Responses, &Default::default());
+        let reasoning = json!({
+            "id":"reasoning", "type":"reasoning", "summary":[],
+            "encrypted_content":"a".repeat(MAX_OUTPUT_BYTES)
+        });
+        let message = json!({
+            "id":"message", "type":"message", "role":"assistant",
+            "content":[{"type":"output_text","text":"ok"}]
+        });
+        for item in [&reasoning, &message] {
+            feed(
+                &mut acc,
+                &mut decoder,
+                json!({"type":"response.output_item.done","item":item}),
+            );
+        }
+        feed(
+            &mut acc,
+            &mut decoder,
+            json!({"type":"response.completed",
+            "response":{"id":"response","output":[reasoning,message]}}),
+        );
+
+        let response = acc.finish().unwrap();
+        assert_eq!(response.content.as_deref(), Some("ok"));
+        let Some(crate::completion::AssistantReplay::Responses { output }) = response.replay else {
+            panic!("expected Responses replay");
+        };
+        assert!(output == [reasoning, message]);
+    }
+
+    #[test]
     fn native_block_metadata_does_not_spend_presentation_budget_twice() {
         let mut acc = StreamCompletionAccumulator::new(None);
         let mut decoder =
             OPENAI_WIRE_CODEC.new_stream_decoder(WireApi::Responses, &Default::default());
-        // Native replay and completed presentation each already have their own 16 MiB ceiling.
+        // Native replay and completed presentation have independent ceilings.
         // Charging this raw item again as block metadata used to reject this valid response.
         let text = "s".repeat(MAX_OUTPUT_BYTES / 2 + 4096);
         feed(

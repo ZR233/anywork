@@ -9,6 +9,7 @@ use pl_protocol::{PureError, Result};
 use reqwest::header::{CONTENT_TYPE, HeaderMap};
 use std::sync::{Arc, Mutex};
 
+pub(crate) const MAX_SSE_EVENT_BYTES: usize = 64 * 1024 * 1024;
 pub const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 pub use super::provider_error::reqwest_error_to_pure;
