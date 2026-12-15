@@ -356,7 +356,9 @@ Host MCP 对外开放前，External AgentHost 将共用工作区作者（含 `ex
 
 序列化后不超过 8 KiB 的普通消息完整返回。超出单条预算的消息只返回有界预览并标记 `truncated`，客户端用 `messageRef` 和 `readEvent` 分页还原原始 payload、内容块和资源引用。确认批次后仍能按同一实例身份读取历史原件，缺失和存储故障明确报错。Program 终态及归属当前实例的嵌套子调用回执均可通过 `get`/`read` 读取原任务结果，进程运行期控制与流式读取仍以原 PID 通过 Lua `proc` 完成。每个 External 实例使用新的运行代次。关闭或崩溃后可查已保存的审计事实，新实例的普通查询不恢复旧实例的运行任务、键或游标。四个入口都以普通 MCP `tools/call` 返回；现代 Tasks 协商不会把 Program 回执转换成长轮询。标准 `tasks/get` 将硬超时、中断和执行失败投影为失败，保留类型化原状态及部分输出。取消维持标准取消状态。交互回执另循下文的业务协议。 宿主 MCP 的 `structuredContent` 直接使用 JSON 对象结果；数组、标量和显式 null 使用单字段 `result` 的对象载体。已声明输出 schema 随同一规则投影，作者引用范围沿用原有资源边界。
 
-Host MCP 注入成功时，Studio 以同一份实例目录提供 ACP 权限过滤。它仅检验对端提供的结构化工具身份：包括按常见 MCP 命名空间分隔符（`__`、`_`、`:`、`/`、`.`、`-`）解析 `mcp<sep>anywork<sep><tool>` 或 `anywork<sep><tool>` 中的程序化 `name`，以及结构化 `_meta.mcp`（要求 `server == "anywork"`、目录内精确 `tool`，且若存在 `is_mcp_tool_call` 则必须为 `true`）。仅当权限请求自身的 `name` 为 `call_mcp_tool` 时，允许从该请求 `rawInput` 顶层读取 `ServerName == "anywork"` 和目录内精确 `ToolName`，并要求 `Arguments` 为对象；不从缓存名称、历史参数或嵌套内容推断包装目标。包装不完整时即使有 `_meta.mcp` 也须人工确认。对端声明的目标不是实际调用凭据。当 `name`（含包装目标）与 `_meta.mcp` 同时存在时两者必须指向同一目录工具；显式非宿主 `name`、非法或冲突的 `_meta`、显示标题（`title`）、裸工具名、未知命名形式及目录外工具继续走待确认流程。自动答复只处理 ACP 对端的一次许可。实际 MCP 请求仍由实例凭据、原会话绑定和业务权限校验。
+Host MCP 已注入且实例仍有效时，Studio 按服务统一答复 ACP 权限请求。结构化 `_meta.mcp.server` 和本次权限请求显式 `name == "call_mcp_tool"` 时的 `rawInput.ServerName` 均按精确字符串 `anywork` 判断；不从历史参数、缓存名称或嵌套参数推断包装服务。服务声明须一致，`is_mcp_tool_call` 若存在须为 `true`。不核对工具名是否相同、是否在目录中或参数格式。此处信任对端声明，仅答复唯一的一次许可；实际调用仍由 Anywork 校验实例凭据、会话绑定、工具、参数和业务权限。
+
+缺少独立服务字段时，仅按程序化 `name` 的 `mcp<sep>anywork<sep><tool>` 或 `anywork<sep><tool>`（分隔符 `__`、`_`、`:`、`/`、`.`、`-`）与当前实例目录共同消歧。显示标题、裸工具名或相似前缀本身不能证明服务身份。显式非宿主名称、非法或冲突的服务声明仍走待确认流程。
 
 对端工具通知不必回显 HostResult。隔离验收需要核对原返回值时，按 [24](./24-testing.md) 使用原 handler 的定向 TRACE 诊断；它不新增执行通路或产品结果镜像，不修改 ACP 更新，不把宿主 call ID 伪装为 MCP／ACP ID，也不改变任务的受理、取消和关闭语义。普通会话不依赖或读取该日志。
 

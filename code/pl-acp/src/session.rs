@@ -67,24 +67,19 @@ pub type PrepareOpen = Arc<dyn Fn(AgentCapabilities) -> OpenSetupFuture + Send +
 pub struct PermissionToolCall<'a> {
     /// Programmatic tool name resolved from this permission request or earlier updates for the same `toolCallId`.
     pub name: Option<&'a str>,
-    /// (Server, tool) declared by an explicit `call_mcp_tool` permission request.
-    pub wrapped_mcp: Option<(&'a str, &'a str)>,
+    /// Top-level `ServerName` from an explicit `call_mcp_tool` request, including malformed values.
+    pub wrapped_mcp_server: Option<&'a serde_json::Value>,
     /// Optional structured protocol metadata attached to the permission request's tool call.
     pub meta: Option<&'a Meta>,
 }
 
-fn wrapped_mcp_target(request: &RequestPermissionRequest) -> Option<(&str, &str)> {
+fn wrapped_mcp_server(request: &RequestPermissionRequest) -> Option<&serde_json::Value> {
     let fields = &request.tool_call.fields;
     // Never interpret an unrelated tool's input based on a cached name.
     if fields.name.as_deref() != Some("call_mcp_tool") {
         return None;
     }
-    let input = fields.raw_input.as_ref()?.as_object()?;
-    input.get("Arguments")?.as_object()?;
-    Some((
-        input.get("ServerName")?.as_str()?,
-        input.get("ToolName")?.as_str()?,
-    ))
+    fields.raw_input.as_ref()?.get("ServerName")
 }
 
 /// Matches a tool call's structural identity against the host's session-scoped policy.
@@ -2108,7 +2103,7 @@ impl State {
         });
         if !matches_tool(PermissionToolCall {
             name,
-            wrapped_mcp: wrapped_mcp_target(request),
+            wrapped_mcp_server: wrapped_mcp_server(request),
             meta: request.tool_call.meta.as_ref(),
         }) {
             return None;

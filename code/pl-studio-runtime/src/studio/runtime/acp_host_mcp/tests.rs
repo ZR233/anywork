@@ -42,7 +42,7 @@ mod host_mcp_match {
     use pl_acp::session::PermissionToolCall;
     use pl_agent_tool::ToolDefinition;
 
-    use super::{HostBinding, inspect_host_mcp_meta, matches_host_mcp_tool_call, schema};
+    use super::{HostBinding, matches_host_mcp_tool_call, schema};
 
     fn catalog() -> BTreeMap<String, HostBinding> {
         let mut tools: BTreeMap<String, HostBinding> = BTreeMap::new();
@@ -99,7 +99,21 @@ mod host_mcp_match {
             "mcp": {"server": "anywork", "tool": "anywork_list_agents"},
             "is_mcp_tool_call": false,
         }));
+        let server_only = meta(serde_json::json!({"mcp":{"server":"anywork"}}));
         let cases = [
+            (None, Some(&server_only), true, "service alone"),
+            (
+                Some("mcp_anywork_future"),
+                Some(&server_only),
+                true,
+                "new tool with server",
+            ),
+            (
+                Some("mcp_other_future"),
+                Some(&server_only),
+                false,
+                "conflicting namespace",
+            ),
             (None, Some(&listed), true, "omitted name with host meta"),
             (
                 Some("mcp_anywork_anywork_list_agents"),
@@ -176,7 +190,7 @@ mod host_mcp_match {
                 false,
                 "unknown tool in name",
             ),
-            (None, Some(&unknown_tool), false, "unknown tool in meta"),
+            (None, Some(&unknown_tool), true, "unknown tool in meta"),
             (
                 Some("mcp_anywork_anywork_list_agents"),
                 Some(&rejected_flag),
@@ -186,7 +200,7 @@ mod host_mcp_match {
             (
                 Some("mcp_anywork_anywork_list_agents"),
                 Some(&waiting),
-                false,
+                true,
                 "name and meta tool mismatch",
             ),
             (
@@ -202,7 +216,7 @@ mod host_mcp_match {
                     PermissionToolCall {
                         name,
                         meta,
-                        wrapped_mcp: None
+                        wrapped_mcp_server: None
                     },
                     &tools
                 ),
@@ -210,13 +224,6 @@ mod host_mcp_match {
                 "{label}"
             );
         }
-        assert!(
-            matches!(
-                inspect_host_mcp_meta(&listed, &tools),
-                super::MetaMcpMatch::Matched("anywork_list_agents")
-            ),
-            "meta match must return the catalog tool, not the display title"
-        );
     }
 }
 
