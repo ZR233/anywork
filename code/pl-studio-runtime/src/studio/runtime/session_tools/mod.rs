@@ -822,14 +822,7 @@ impl SessionCommandOwner {
         if let Some(row) = self.interaction_target(source, args).await? {
             return acp::read_interaction(&self.reads, &row, args).await;
         }
-        let interaction = self
-            .reads
-            .thread_snapshot(&args.session_id)
-            .await?
-            .interactions
-            .into_iter()
-            .find(|interaction| interaction.interaction_id == args.interaction_id)
-            .with_context(|| format!("interaction `{}` is not pending", args.interaction_id))?;
+        let interaction = self.pending_native_interaction(args).await?;
         let detail = match &interaction.content {
             InteractionContent::UserInput(content) => {
                 serde_json::json!({"questions": content.questions()})
@@ -844,9 +837,19 @@ impl SessionCommandOwner {
         Ok(summary)
     }
 
-    /// Resolves another session's interaction through the desktop's canonical boundary.
-    /// Original questions/requests remain available after the pending snapshot evicts a terminal
-    /// interaction, so repeats can reach that boundary's idempotent receipt or explicit conflict.
+    async fn pending_native_interaction(
+        &self,
+        args: &InteractionInput,
+    ) -> Result<InteractionRequest> {
+        self.reads
+            .thread_snapshot(&args.session_id)
+            .await?
+            .interactions
+            .into_iter()
+            .find(|interaction| interaction.interaction_id == args.interaction_id)
+            .with_context(|| format!("interaction `{}` is not pending", args.interaction_id))
+    }
+
     async fn resolve_from_bot(
         &self,
         source: &str,
@@ -870,9 +873,7 @@ impl SessionCommandOwner {
                 status: status.as_str(),
             });
         }
-        let current = self
-            .current_interaction(&args.interaction_id)?
-            .with_context(|| format!("interaction `{}` not found", args.interaction_id))?;
+        let current = self.pending_native_interaction(&args).await?;
         let resolution = decision.native(&current)?;
         ensure!(
             !context.cancellation.is_cancelled(),
@@ -890,12 +891,17 @@ impl SessionCommandOwner {
             .interaction_host_thread(&current.scope.thread_id)
             .await?;
         let response = self
-            .resolve_interaction(
-                operation_id,
-                host_thread_id,
-                current.revision,
+            .domain
+            .resolve_native_interaction(
+                self,
                 args.interaction_id.clone(),
-                resolution,
+                pl_studio_protocol::ResolveInteractionRequest {
+                    operation_id,
+                    host_thread_id,
+                    expected_revision: current.revision,
+                    resolution,
+                },
+                Some(&context.cancellation),
             )
             .await?;
         output(&ResolutionReceipt {

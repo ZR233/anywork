@@ -32,7 +32,12 @@ async fn live_schema_tool_output_continues() -> Result<()> {
         .context("set ANYWORK_LIVE_ACCOUNT_ID to the installed account ID")?;
     let model_id = std::env::var("ANYWORK_LIVE_MODEL_ID")
         .context("set ANYWORK_LIVE_MODEL_ID to the requested model")?;
-    let config = pl_studio_runtime::ConfigStore::default_app()?.load()?;
+    let instructions = pl_studio_runtime::InstructionCatalog::load_from_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/instructions"),
+    )?;
+    let agents = pl_studio_runtime::BuiltinAgentCatalog::from_instructions(instructions.into())?;
+    let environment = pl_studio_runtime::config::config_environment(std::sync::Arc::new(agents));
+    let config = pl_studio_runtime::ConfigStore::default_app(environment)?.load()?;
     let account = config
         .models
         .accounts

@@ -48,14 +48,27 @@ impl<G: crate::SessionGeneration> crate::SessionService<G> {
     pub async fn resolve_native_interaction(
         &self,
         host: &impl NativeInteractionEffects,
-        operation_id: String,
-        host_thread_id: String,
-        expected_revision: u64,
         interaction_id: String,
-        resolution: InteractionResolution,
+        request: pl_studio_protocol::ResolveInteractionRequest,
+        cancellation: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<StudioResolveInteractionResponse> {
+        let pl_studio_protocol::ResolveInteractionRequest {
+            operation_id,
+            host_thread_id,
+            expected_revision,
+            resolution,
+        } = request;
         validate_operation_id(&operation_id)?;
-        let lifecycle_guard = self.wait_for_lifecycle().await;
+        // Cancellation only withdraws a queued decision. Never abandon a commit in progress.
+        let lifecycle_guard = if let Some(cancel) = cancellation {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => anyhow::bail!("session tool cancelled before resolution"),
+                guard = self.thread_lifecycle_admission() => guard?,
+            }
+        } else {
+            self.thread_lifecycle_admission().await?
+        };
         // Materialization restores Current once. All admission below uses that owner only.
         host.activate_owner(&interaction_id).await?;
         let interaction = host
