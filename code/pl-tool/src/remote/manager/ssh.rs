@@ -125,10 +125,20 @@ pub(super) async fn ssh_command(
         .args(["-o", "ConnectTimeout=15"]);
     let askpass_dir = match password.filter(|secret| !secret.is_empty()) {
         Some(secret) => {
-            let temp_dir = tempfile::tempdir().map_err(|error| {
-                SshError::Protocol(format!("failed to create ssh askpass directory: {error}"))
-            })?;
-            let script_path = write_ssh_askpass_script(temp_dir.path())?;
+            let secret = secret.to_owned();
+            // 临时目录与脚本写入在阻塞执行环境完成，不占用运行时 worker。调用方取消时
+            // 该任务仍会跑完并自行删除它创建的目录，不会遗留 askpass 脚本。
+            let (temp_dir, script_path) = tokio::task::spawn_blocking(move || {
+                let temp_dir = tempfile::tempdir().map_err(|error| {
+                    SshError::Protocol(format!("failed to create ssh askpass directory: {error}"))
+                })?;
+                let script_path = write_ssh_askpass_script(temp_dir.path())?;
+                Ok::<_, SshError>((temp_dir, script_path))
+            })
+            .await
+            .map_err(|error| {
+                SshError::Protocol(format!("failed to prepare ssh askpass directory: {error}"))
+            })??;
             command
                 .args([
                     "-o",

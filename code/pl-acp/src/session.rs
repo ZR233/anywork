@@ -6,21 +6,26 @@
 //! [`Session::close`] 只确认开始关闭；完整关闭事实从 driver join 的 [`Exit`] 读取。
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
 
 use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
-use agent_client_protocol::v1::{ConnectionTo, Responder};
+use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, JsonRpcMessage};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
+
+use crate::connection::{Connection, OpenRejection, Registration};
+use inbound::{Inbox, PermissionReply};
 
 /// 公开接口直接消费同一版本的官方协议类型。
 pub use agent_client_protocol::v1::schema;
 use schema::*;
 
 mod entries;
+pub(crate) mod inbound;
 mod observe;
 #[cfg(test)]
 mod tests;
@@ -73,19 +78,11 @@ impl PromptCommand {
     fn start(
         self,
         connection: &ConnectionTo<Agent>,
-        state: &Shared,
         owner: &mut State,
         origin: PromptOrigin,
         pending_statistics: &mut Vec<PendingStatistics>,
     ) {
-        let result = start_prompt(
-            connection,
-            state,
-            owner,
-            self.content,
-            origin,
-            pending_statistics,
-        );
+        let result = start_prompt(connection, owner, self.content, origin, pending_statistics);
         if let Ok(run) = &result {
             (self.admitted)(*run);
             owner.publish_activity();
@@ -732,22 +729,26 @@ impl Session {
 pub struct Driver {
     request: OpenRequest,
     commands: mpsc::Receiver<Command>,
+    inbound: mpsc::Receiver<inbound::Work>,
     state: Shared,
-    lifetime: Option<DriverLifetime>,
+    lifetime: Option<Arc<DriverLifetime>>,
     connection: Option<crate::connection::Connection>,
 }
 
 // Transferred from the unrun driver into run's outer future, so normal exit,
 // cancellation and dropping an unrun driver all close the original state's signals.
-struct DriverLifetime(Shared);
+struct DriverLifetime {
+    state: Shared,
+    lease: OnceLock<(Registration, OwnedSemaphorePermit)>,
+}
 
 impl Drop for DriverLifetime {
     fn drop(&mut self) {
         // Binding first releases the guard before the hook runs; an `if let`
         // temporary would keep it locked in the body.
-        let pending = lock(&self.0).finish_driver();
+        let pending = lock(&self.state).finish_driver();
         if let Some(pending) = pending {
-            pending.deliver();
+            let _ = catch_unwind(AssertUnwindSafe(|| pending.deliver()));
         }
     }
 }
@@ -783,6 +784,7 @@ fn make_channel<O>(
     (events, observer): (observe::Sender, O),
 ) -> (Session, O, Driver) {
     let (tx, commands) = mpsc::channel(16);
+    let (inbox, inbound) = Inbox::channel();
     let (opened, open_result) = watch::channel(None);
     let (completion_changes, completion_receiver) = watch::channel(0);
     let (title_changes, title_receiver) = watch::channel(None);
@@ -800,8 +802,12 @@ fn make_channel<O>(
         resumed_without_history: false,
         finished: false,
         opened,
+        open_sent: false,
         open_request: None,
-        open_rejection: None,
+        open_rejection: OpenRejection::default(),
+        inbox,
+        dispatch_error: None,
+        connection_lifetime: CancellationToken::new(),
         initialized: None,
         capabilities: AgentCapabilities::default(),
         config_options: None,
@@ -862,7 +868,11 @@ fn make_channel<O>(
         Driver {
             request,
             commands,
-            lifetime: Some(DriverLifetime(state.clone())),
+            inbound,
+            lifetime: Some(Arc::new(DriverLifetime {
+                state: state.clone(),
+                lease: OnceLock::new(),
+            })),
             connection: None,
             state,
         },
@@ -960,7 +970,7 @@ impl Active {
 struct Permission {
     pending: PendingPermission,
     run: RunId,
-    responder: Responder<RequestPermissionResponse>,
+    responder: PermissionReply,
     position: usize,
     _bytes: OwnedSemaphorePermit,
 }
@@ -975,8 +985,12 @@ pub(crate) struct State {
     // DriverLifetime settles pending open and closes completion/title/events even when
     // Session retains this original State after the driver exits or is cancelled.
     opened: watch::Sender<Option<OpenOutcome>>,
+    open_sent: bool,
     open_request: Option<agent_client_protocol::RawJsonRpcId>,
-    open_rejection: Option<agent_client_protocol::Error>,
+    open_rejection: OpenRejection,
+    inbox: Inbox,
+    dispatch_error: Option<Error>,
+    connection_lifetime: CancellationToken,
     initialized: Option<Result<InitializeResponse, agent_client_protocol::Error>>,
     capabilities: AgentCapabilities,
     config_options: Option<Vec<SessionConfigOption>>,
@@ -1061,20 +1075,17 @@ impl State {
         }
     }
 
-    /// 账户撤代的同步准入闸门；驱动随后发送自身取消并等待真实尾部，不排空其他成员。
-    pub(crate) fn revoke(&mut self) {
-        if self.finished {
+    fn fail_dispatch(&mut self, error: Error) {
+        if self.finished || self.dispatch_error.is_some() {
             return;
         }
         self.closing = true;
         self.reason.get_or_insert(ExitReason::Closed);
-        self.settle_open(Err(Error::Closed));
+        self.accepting_updates = false;
         self.cancel_prompt_input();
-        self.cancel_permissions();
-        if let Some(replacement) = self.replacement.take() {
-            replacement.reject(Error::Closed);
-        }
-        self.wake.notify_one();
+        self.settle_open(Err(error.clone()));
+        self.close_error = Some(error.clone());
+        self.dispatch_error = Some(error);
     }
 
     /// Settles the driver once. Returns the [`SessionClosed`] observation to
@@ -1084,13 +1095,17 @@ impl State {
             return None;
         }
         self.settle_open(Err(Error::Closed));
+        self.closing = true;
+        self.ready = false;
+        self.cancel_prompt_input();
+        self.cancel_permissions();
         let failure = self
             .opened
             .borrow()
             .as_ref()
             .and_then(OpenOutcome::error)
             .cloned();
-        if let Some(error) = failure {
+        if let Some(error) = self.dispatch_error.clone().or(failure) {
             self.emit(Event::Failed(error));
         }
         let closed = self.active.as_ref().map(|run| {
@@ -1114,10 +1129,6 @@ impl State {
             })
         });
         self.finished = true;
-        self.closing = true;
-        self.ready = false;
-        self.cancel_prompt_input();
-        self.cancel_permissions();
         if let Some(reply) = self.config_reply.take() {
             deliver(&reply, Err(Error::Closed));
         }
@@ -1145,40 +1156,18 @@ impl State {
     }
 
     fn settle_open(&self, result: Result<Arc<NewSessionResponse>, Error>) {
-        let result = match (result, &self.open_rejection) {
+        let rejection = self
+            .open_rejection
+            .lock()
+            .expect("ACP open rejection poisoned");
+        let result = match (result, rejection.as_ref()) {
             (Ok(response), _) => OpenOutcome::Opened(response),
             (Err(_), Some(error)) => OpenOutcome::ExplicitlyRejected(error.clone().into()),
             (Err(error), None) if self.open_request.is_some() => OpenOutcome::Unknown(error),
             (Err(error), None) => OpenOutcome::NotDispatched(error),
         };
-        self.opened.send_if_modified(|current| {
-            match (&*current, &result) {
-                (None, _)
-                | (
-                    Some(OpenOutcome::Unknown(_)),
-                    OpenOutcome::Opened(_) | OpenOutcome::ExplicitlyRejected(_),
-                ) => {}
-                _ => return false,
-            };
-            *current = Some(result);
-            true
-        });
-    }
-
-    pub(crate) fn observe_open_rejection(
-        &mut self,
-        id: &agent_client_protocol::RawJsonRpcId,
-        error: &agent_client_protocol::Error,
-    ) {
-        if self.open_request.as_ref() == Some(id) {
-            self.open_rejection = Some(error.clone());
-        }
-    }
-
-    pub(crate) fn observe_late_open(&self, response: &NewSessionResponse) {
-        if self.open_request.is_some() {
-            self.settle_open(Ok(Arc::new(response.clone())));
-        }
+        drop(rejection);
+        publish_open(&self.opened, result);
     }
 
     /// Builds the hook invocation for a fact observed under the lock and
@@ -1224,7 +1213,13 @@ impl State {
     }
 
     fn ready(&self) -> Result<SessionId, Error> {
-        if self.closing {
+        if let Some(error) = &self.dispatch_error {
+            return Err(error.clone());
+        }
+        if self.inbox.is_overloaded() {
+            return Err(inbound::overload_error());
+        }
+        if self.closing || self.connection_lifetime.is_cancelled() {
             return Err(Error::Closed);
         }
         if !self.ready {
@@ -1459,16 +1454,24 @@ impl State {
     }
 
     fn cancel_permissions(&mut self) {
+        let mut callback_panicked = false;
         for permission in self.permissions.drain(..) {
             self.events.retire_permission(permission.position);
-            if let Some(on_cancelled) = &self.on_permission_cancelled {
-                on_cancelled(permission.pending.id);
-            }
             if let Err(error) = permission.responder.respond(RequestPermissionResponse::new(
                 RequestPermissionOutcome::Cancelled,
             )) {
                 self.close_error.get_or_insert(error.into());
             }
+            if let Some(on_cancelled) = &self.on_permission_cancelled
+                && catch_unwind(AssertUnwindSafe(|| on_cancelled(permission.pending.id))).is_err()
+            {
+                self.on_permission_cancelled = None;
+                // Send every pending responder before recording the failed hook.
+                callback_panicked = true;
+            }
+        }
+        if callback_panicked {
+            self.fail_dispatch(inbound::callback_error());
         }
         self.publish_activity();
     }
@@ -1492,7 +1495,7 @@ impl State {
             .filter(|active| active.local_stop.is_none())
         {
             // Old interaction claims remain cancelled; a new window can admit input.
-            active.input_lifetime = CancellationToken::new();
+            active.input_lifetime = self.connection_lifetime.child_token();
         }
     }
 
@@ -1502,21 +1505,13 @@ impl State {
         }
     }
 
-    fn reply_permission(
-        &mut self,
-        responder: Responder<RequestPermissionResponse>,
-        outcome: RequestPermissionOutcome,
-    ) {
+    fn reply_permission(&mut self, responder: PermissionReply, outcome: RequestPermissionOutcome) {
         if let Err(error) = responder.respond(RequestPermissionResponse::new(outcome)) {
             self.close_error.get_or_insert(error.into());
         }
     }
 
-    fn cancel_manual_permission(
-        &mut self,
-        id: PermissionId,
-        responder: Responder<RequestPermissionResponse>,
-    ) {
+    fn cancel_manual_permission(&mut self, id: PermissionId, responder: PermissionReply) {
         if let Some(on_cancelled) = &self.on_permission_cancelled {
             on_cancelled(id);
         }
@@ -1557,7 +1552,7 @@ impl State {
     pub(crate) fn permission(
         &mut self,
         mut request: RequestPermissionRequest,
-        responder: Responder<RequestPermissionResponse>,
+        responder: PermissionReply,
     ) {
         if self.session_id.as_ref() == Some(&request.session_id)
             && let Some(run) = &mut self.active
@@ -1576,6 +1571,7 @@ impl State {
         let Some(run) = run.filter(|_| {
             observable
                 && !self.closing
+                && !self.connection_lifetime.is_cancelled()
                 && !self.finished
                 && self.session_id.as_ref() == Some(&request.session_id)
         }) else {
@@ -1630,7 +1626,7 @@ impl State {
             ToolCallUpdate::new(request.tool_call.tool_call_id.clone(), summary),
             request.options.clone(),
         );
-        let identity_bytes = match responder.raw_id() {
+        let identity_bytes = match responder.responder().raw_id() {
             agent_client_protocol::RawJsonRpcId::Str(id) => id.len(),
             _ => 0,
         };
@@ -1649,7 +1645,7 @@ impl State {
                             .capacity()
                             .saturating_mul(std::mem::size_of::<PermissionOption>()),
                     )
-                    .saturating_add(responder.method().len())
+                    .saturating_add(responder.responder().method().len())
                     .saturating_add(identity_bytes);
                 // Option IDs share their underlying storage with the summary.
                 let queued = size
@@ -1715,49 +1711,92 @@ fn message_size(message: &impl JsonRpcMessage) -> Result<usize, agent_client_pro
         .map(|value| value.params.to_string().len())
 }
 
+fn publish_open(opened: &watch::Sender<Option<OpenOutcome>>, result: OpenOutcome) {
+    opened.send_if_modified(|current| {
+        match (&*current, &result) {
+            (None, _)
+            | (
+                Some(OpenOutcome::Unknown(_)),
+                OpenOutcome::Opened(_) | OpenOutcome::ExplicitlyRejected(_),
+            ) => {}
+            _ => return false,
+        };
+        *current = Some(result);
+        true
+    });
+}
+
+/// New is the only open whose remote identity is assigned by the response.
+/// If local shutdown beats delivery, retain the confirmed side effect and
+/// close that exact remote session, without entering the retired State.
+struct NewResult {
+    result: Option<NewSessionResponse>,
+    account: Connection,
+    instance: u64,
+    opened: watch::Sender<Option<OpenOutcome>>,
+}
+
+impl NewResult {
+    fn take(&mut self) -> NewSessionResponse {
+        self.result.take().expect("unapplied new result")
+    }
+}
+
+impl Drop for NewResult {
+    fn drop(&mut self) {
+        if let Some(response) = self.result.take() {
+            self.opened.send_if_modified(|outcome| {
+                if !matches!(outcome, Some(OpenOutcome::Unknown(Error::Closed))) {
+                    return false;
+                }
+                *outcome = Some(OpenOutcome::Opened(Arc::new(response.clone())));
+                true
+            });
+            self.account
+                .close_late_new(self.instance, response.session_id);
+        }
+    }
+}
+
 impl Driver {
     /// 租用已登记的账户连接；只驱动自身 session，不排空共享 SDK。
     pub async fn run(mut self, shared: crate::connection::Connection) -> Exit {
-        let _lifetime = self.lifetime.take();
+        let lifetime = self.lifetime.take().expect("unrun session driver");
         let state = self.state.clone();
         self.connection = Some(shared.clone());
-        let (closing, mut deadline) = watch::channel(None);
         let drive = async {
             let ready = loop {
                 tokio::select! {
                     result = shared.ready() => break result?,
                     command = self.commands.recv() => {
                         match command {
-                            Some(Command::Close(reply)) => { let _ = reply.send(Ok(())); return Ok(()); }
-                            None => return Ok(()),
+                            Some(Command::Close(reply)) => { let _ = reply.send(Ok(())); return Ok(false); }
+                            None => return Ok(false),
                             Some(command) => reject_unready(command),
                         }
                     }
                 }
             };
-            let _lease = shared.lease()?;
-            let _registration = shared.register(state.clone())?;
-            lock(&state).initialized = Some(Ok(ready.initialize));
-            self.drive(ready.sdk, closing, shared.clone())
-                .await
-                .map_err(Error::from)
+            let lease = shared.lease()?;
+            let (instance, id, inbox) = {
+                let mut owner = lock(&state);
+                owner.connection_lifetime = shared.member_lifetime();
+                owner.initialized = Some(Ok(ready.initialize));
+                (
+                    owner.instance,
+                    owner.session_id.clone(),
+                    owner.inbox.clone(),
+                )
+            };
+            let registration = shared.register(instance, id, inbox.clone())?;
+            // A running callback retains this lease even if the future driving
+            // it is dropped. The last owner seals state before releasing it.
+            assert!(lifetime.lease.set((registration, lease)).is_ok());
+            Ok(self.drive(ready.sdk, &shared, inbox, &lifetime).await)
         };
-        tokio::pin!(drive);
-        let expires = async {
-            loop {
-                let value = *deadline.borrow_and_update();
-                if let Some(at) = value {
-                    tokio::time::sleep_until(at).await;
-                    return;
-                }
-                if deadline.changed().await.is_err() {
-                    std::future::pending::<()>().await;
-                }
-            }
-        };
-        let (cleanup_timed_out, failure) = tokio::select! {
-            result = &mut drive => (false, result.err()),
-            () = expires => (true, None),
+        let (cleanup_timed_out, failure) = match drive.await {
+            Ok(timed_out) => (timed_out, None),
+            Err(error) => (false, Some(error)),
         };
         let sdk_error = failure.as_ref().and_then(|error| match error {
             Error::Rpc(error) => Some(error.clone()),
@@ -1772,7 +1811,7 @@ impl Driver {
             }
         }
         let pending = state.finish_driver();
-        let exit = Exit {
+        let mut exit = Exit {
             reason: state.reason.clone().unwrap_or(ExitReason::IncomingClosed),
             close_error: state.close_error.clone(),
             sdk_error,
@@ -1788,24 +1827,77 @@ impl Driver {
             server_info: state.server_info.clone(),
         };
         drop(state);
-        if let Some(pending) = pending {
-            pending.deliver();
+        self.inbound.close();
+        while let Ok(work) = self.inbound.try_recv() {
+            drop(work);
+        }
+        if let Some(pending) = pending
+            && catch_unwind(AssertUnwindSafe(|| pending.deliver())).is_err()
+        {
+            exit.close_error.get_or_insert_with(inbound::callback_error);
         }
         exit
     }
 
     async fn drive(
-        mut self,
+        &mut self,
         connection: ConnectionTo<Agent>,
-        closing: watch::Sender<Option<tokio::time::Instant>>,
-        shared: crate::connection::Connection,
-    ) -> Result<(), agent_client_protocol::Error> {
+        shared: &Connection,
+        inbox: Inbox,
+        lifetime: &Arc<DriverLifetime>,
+    ) -> bool {
         let state = self.state.clone();
         let wake = lock(&state).wake.clone();
         let mut preparing: Option<OpenSetupFuture> = None;
         let mut cleaning_run: Option<RunCleanup> = None;
         let mut stop_deadline = None;
+        let mut close_deadline = None;
         loop {
+            if inbox.is_overloaded() {
+                lock(&state).fail_dispatch(inbound::overload_error());
+            }
+            if lock(&state).dispatch_error.is_some() {
+                // Retire the stream instead of applying an incoherent suffix.
+                // Dropping queued permission envelopes answers them Cancelled.
+                self.inbound.close();
+                while let Ok(work) = self.inbound.try_recv() {
+                    drop(work);
+                }
+                close_deadline = Some(self.request.cleanup.deadline());
+                let peer_close = {
+                    let mut owner = lock(&state);
+                    if let Some(run) = owner.active.as_ref().map(|run| run.id) {
+                        let _ = cancel_owned_run(&connection, &mut owner, run, LocalStop::Closing);
+                    }
+                    owner.cancel_permissions();
+                    if owner.open_sent
+                        && owner.session_id.is_some()
+                        && !owner.close_sent
+                        && owner.capabilities.session_capabilities.close.is_some()
+                    {
+                        owner.close_sent = true;
+                        owner.session_id.clone()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(id) = peer_close {
+                    // No business event can follow the broken stream. The
+                    // original budget still bounds this remote cleanup.
+                    let result = tokio::time::timeout_at(
+                        close_deadline.expect("dispatch failure starts cleanup"),
+                        connection
+                            .send_request(CloseSessionRequest::new(id))
+                            .block_task(),
+                    )
+                    .await;
+                    if result.is_err() {
+                        return true;
+                    }
+                    lock(&state).close_done = true;
+                }
+                break;
+            }
             let mut prepare_capabilities = None;
             let observation_lost;
             let mut replacement_cancellation = None;
@@ -1869,7 +1961,7 @@ impl Driver {
                     if preparing.take().is_some() || prepare_capabilities.take().is_some() {
                         owner.close_done = true;
                     }
-                    closing.send_replace(Some(self.request.cleanup.deadline()));
+                    close_deadline = Some(self.request.cleanup.deadline());
                     if let Some(run) = owner
                         .active
                         .as_ref()
@@ -1891,7 +1983,6 @@ impl Driver {
                         let replacement = owner.replacement.take().expect("pending replacement");
                         replacement.prompt.start(
                             &connection,
-                            &state,
                             &mut owner,
                             PromptOrigin::User(replacement.admission),
                             &mut pending_statistics,
@@ -1921,6 +2012,10 @@ impl Driver {
             let watch_observation = observation_lost.is_some();
             let watch_replacement_cancellation = replacement_cancellation.is_some();
             tokio::select! {
+                () = inbox.overloaded() => {}
+                () = async { tokio::time::sleep_until(close_deadline.expect("guarded close deadline")).await },
+                    if close_deadline.is_some() => return true,
+                Some(work) = self.inbound.recv() => inbound::apply(lifetime.clone(), work).await,
                 () = async { tokio::time::sleep_until(stop_deadline.expect("guarded stop deadline")).await },
                     if stop_deadline.is_some() => {
                     let mut owner = lock(&state);
@@ -1963,12 +2058,27 @@ impl Driver {
                 }
                 () = async { observation_lost.expect("guarded observation").await },
                     if watch_observation => {}
-                () = shared.cancelled(), if !lock(&state).closing => {
-                    begin_close(&connection, &mut lock(&state));
+                () = shared.cancelled(), if !lock(&state).closing && !connection.is_incoming_closed() => {
+                    // Account shutdown is also signalled on EOF. In that case
+                    // do not stamp an earlier queued result as locally stopped.
+                    if !connection.is_incoming_closed() {
+                        begin_close(&connection, &mut lock(&state));
+                    }
                 }
                 () = connection.incoming_closed() => {
+                    // SDK has passed all actual wire responses through their
+                    // ordering barriers before reporting EOF. Drain that prefix.
+                    self.inbound.close();
+                    while let Some(work) = self.inbound.recv().await {
+                        inbound::apply(lifetime.clone(), work).await;
+                    }
                     let mut owner = lock(&state);
-                    if !matches!(owner.reason, Some(ExitReason::OpenFailed(_))) {
+                    if owner.dispatch_error.is_none() && inbox.is_overloaded() {
+                        owner.fail_dispatch(inbound::overload_error());
+                    }
+                    if owner.dispatch_error.is_none()
+                        && !matches!(owner.reason, Some(ExitReason::OpenFailed(_)))
+                    {
                         owner.reason = Some(ExitReason::IncomingClosed);
                     }
                     break;
@@ -1997,18 +2107,15 @@ impl Driver {
             // Once we cancelled the old run, settle its host cleanup even if
             // the peer shuts down before replying. The driver's normal cleanup
             // deadline still bounds the wait, and no replacement can start here.
-            closing.send_if_modified(|deadline| {
-                if deadline.is_some() {
-                    return false;
+            match tokio::time::timeout_at(self.request.cleanup.deadline(), cleanup).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    lock(&state).close_error.get_or_insert(error);
                 }
-                *deadline = Some(self.request.cleanup.deadline());
-                true
-            });
-            if let Err(error) = cleanup.await {
-                lock(&state).close_error.get_or_insert(error);
+                Err(_) => return true,
             }
         }
-        Ok(())
+        false
     }
 
     fn open(&self, connection: &ConnectionTo<Agent>, owner: &mut State, setup: OpenSetup) {
@@ -2080,11 +2187,13 @@ impl Driver {
                     serde_json::json!({"systemPrompt": {"append": instructions.text.as_ref()}}),
                 )])
             });
-        let state = self.state.clone();
-        let account = self.connection.clone().expect("registered connection");
+        let inbox = owner.inbox.clone();
         let cwd = &self.request.cwd;
         let result = match &self.request.intent {
             Open::New => {
+                let account = self.connection.clone().expect("registered connection");
+                let instance = owner.instance;
+                let opened = owner.opened.clone();
                 let request = connection.prepare_request(
                     NewSessionRequest::new(cwd)
                         .mcp_servers(setup.mcp_servers)
@@ -2092,8 +2201,27 @@ impl Driver {
                         .meta(meta),
                 );
                 owner.open_request = Some(request.raw_id().clone());
+                account.register_new(
+                    instance,
+                    request.raw_id().clone(),
+                    owner.open_rejection.clone(),
+                );
                 let result = request.on_receiving_result(async move |result| {
-                    account.setup(&state, result);
+                    match result {
+                        Ok(response) => match account.bind_new(instance, &response.session_id) {
+                            Ok(()) => {
+                                let mut received = NewResult {
+                                    result: Some(response),
+                                    account,
+                                    instance,
+                                    opened,
+                                };
+                                inbox.control(move |owner| owner.setup(Ok(received.take())));
+                            }
+                            Err(error) => inbox.control(move |owner| owner.fail_open(error)),
+                        },
+                        Err(error) => inbox.control(move |owner| owner.setup(Err(error))),
+                    }
                     Ok(())
                 });
                 if result.is_err() {
@@ -2111,15 +2239,14 @@ impl Driver {
                             .system_prompt(system_prompt),
                     )
                     .on_receiving_result(async move |result| {
-                        account.setup(
-                            &state,
-                            result.map(|r| {
+                        inbox.control(move |owner| {
+                            owner.setup(result.map(|r| {
                                 NewSessionResponse::new(id)
                                     .config_options(r.config_options)
                                     .modes(r.modes)
                                     .meta(r.meta)
-                            }),
-                        );
+                            }))
+                        });
                         Ok(())
                     })
             }
@@ -2134,15 +2261,14 @@ impl Driver {
                             .system_prompt(system_prompt),
                     )
                     .on_receiving_result(async move |result| {
-                        account.setup(
-                            &state,
-                            result.map(|r| {
+                        inbox.control(move |owner| {
+                            owner.setup(result.map(|r| {
                                 NewSessionResponse::new(id)
                                     .config_options(r.config_options)
                                     .modes(r.modes)
                                     .meta(r.meta)
-                            }),
-                        );
+                            }))
+                        });
                         Ok(())
                     });
                 owner.resumed_without_history = result.is_ok();
@@ -2153,8 +2279,9 @@ impl Driver {
                 return;
             }
         };
-        if let Err(error) = result {
-            owner.fail_open(error.into());
+        match result {
+            Ok(()) => owner.open_sent = true,
+            Err(error) => owner.fail_open(error.into()),
         }
     }
 
@@ -2165,18 +2292,18 @@ impl Driver {
             owner.close_done = true;
             return;
         }
-        let state = self.state.clone();
+        let inbox = owner.inbox.clone();
         let result = connection
             .prepare_request(CloseSessionRequest::new(
                 owner.session_id.clone().expect("ready session"),
             ))
             .on_receiving_result(async move |result| {
-                let mut state = lock(&state);
-                if let Err(error) = result {
-                    state.close_error = Some(error.into());
-                }
-                state.close_done = true;
-                state.wake.notify_one();
+                inbox.control(move |owner| {
+                    if let Err(error) = result {
+                        owner.close_error = Some(error.into());
+                    }
+                    owner.close_done = true;
+                });
                 Ok(())
             });
         if let Err(error) = result {
@@ -2202,7 +2329,7 @@ impl Driver {
                 if owner.replacement.is_some() || cleaning_run.is_some() {
                     prompt.reject(Error::Busy);
                 } else {
-                    prompt.start(connection, &self.state, owner, origin, pending_statistics);
+                    prompt.start(connection, owner, origin, pending_statistics);
                 }
             }
             Command::Interrupt(run, cleanup, reply) => {
@@ -2279,7 +2406,6 @@ impl Driver {
                     Ok(true) => owner.replacement = Some(pending),
                     Ok(false) => pending.prompt.start(
                         connection,
-                        &self.state,
                         owner,
                         PromptOrigin::User(pending.admission),
                         pending_statistics,
@@ -2316,7 +2442,7 @@ impl Driver {
                     return;
                 }
                 owner.list_pending = true;
-                let state = self.state.clone();
+                let inbox = owner.inbox.clone();
                 let reply = Arc::new(Mutex::new(Some(reply)));
                 owner.list_reply = Some(reply.clone());
                 let callback_reply = reply.clone();
@@ -2324,16 +2450,10 @@ impl Driver {
                     connection
                         .prepare_request(request)
                         .on_receiving_result(async move |result| {
-                            let mut owner = lock(&state);
-                            owner.list_pending = false;
-                            deliver(
-                                &callback_reply,
-                                if owner.finished {
-                                    Err(Error::Closed)
-                                } else {
-                                    result.map_err(Error::from)
-                                },
-                            );
+                            inbox.control(move |owner| {
+                                owner.list_pending = false;
+                                deliver(&callback_reply, result.map_err(Error::from));
+                            });
                             Ok(())
                         });
                 if let Err(error) = result {
@@ -2366,7 +2486,6 @@ fn validate_content(
 
 fn start_prompt(
     connection: &ConnectionTo<Agent>,
-    state: &Shared,
     owner: &mut State,
     prompt: PromptContent,
     origin: PromptOrigin,
@@ -2447,7 +2566,7 @@ fn start_prompt(
     owner.active = Some(Active {
         id,
         host_prompt: matches!(origin, PromptOrigin::Host(_)),
-        input_lifetime: CancellationToken::new(),
+        input_lifetime: owner.connection_lifetime.child_token(),
         waiting_for_host_input: false,
         summary: String::new(),
         truncated: false,
@@ -2462,17 +2581,14 @@ fn start_prompt(
         tool_name_order: VecDeque::new(),
         tool_name_bytes: 0,
     });
-    let state = state.clone();
+    let inbox = owner.inbox.clone();
     let request = connection.prepare_request(PromptRequest::new(session_id, content));
     let send = || {
         request
             .on_receiving_result(async move |result| {
-                // The owner settles the completion under the lock; the statistics
-                // hook is only invoked after the guard is released.
-                let pending = {
-                    let mut owner = lock(&state);
-                    if owner.finished || owner.active.as_ref().map(|run| run.id) != Some(id) {
-                        return Ok(());
+                inbox.push(move |owner| {
+                    if owner.active.as_ref().map(|run| run.id) != Some(id) {
+                        return None;
                     }
                     // SDK callback registration can succeed even when publication
                     // fails. Only a business response confirms delivery; every
@@ -2490,6 +2606,22 @@ fn start_prompt(
                             received: result.is_ok(),
                         });
                     }
+                    owner.cancel_permissions();
+                    if owner.dispatch_error.is_some() {
+                        return None;
+                    }
+                    let active = owner.active.as_ref().expect("matched run");
+                    let success = result
+                        .as_ref()
+                        .ok()
+                        .is_some_and(|response| response.stop_reason == StopReason::EndTurn)
+                        && active.local_stop.is_none();
+                    let text_performance = success.then(|| active.text_performance()).flatten();
+                    if let (Some(report), Some(performance)) =
+                        (&owner.on_text_performance, text_performance)
+                    {
+                        report(id, performance, active.model.clone(), active.effort.clone());
+                    }
                     let active = owner.active.take().expect("matched run");
                     if result.is_ok() && recovery.is_some() && owner.recovery_prompt == recovery {
                         owner.recovery_prompt = None;
@@ -2501,12 +2633,6 @@ fn start_prompt(
                         owner.recovery_prompt = Some((id, result.is_ok()));
                     }
                     active.input_lifetime.cancel();
-                    owner.cancel_permissions();
-                    let success = result
-                        .as_ref()
-                        .ok()
-                        .is_some_and(|response| response.stop_reason == StopReason::EndTurn)
-                        && active.local_stop.is_none();
                     let completed_at = SystemTime::now();
                     let successful_prompt_window =
                         active
@@ -2517,12 +2643,6 @@ fn start_prompt(
                                 finished_at: completed_at,
                                 text,
                             });
-                    let text_performance = success.then(|| active.text_performance()).flatten();
-                    if let (Some(report), Some(performance)) =
-                        (&owner.on_text_performance, text_performance)
-                    {
-                        report(id, performance, active.model.clone(), active.effort.clone());
-                    }
                     let now = unix_seconds();
                     if let Some(performance) = text_performance {
                         owner.latest_text_performance = Some(TimedTextPerformance {
@@ -2577,15 +2697,13 @@ fn start_prompt(
                     owner.emit(Event::Completed(completed.clone()));
                     let sequence = completed.completion_sequence;
                     owner.last_completed = Some(completed);
+                    owner.publish_activity();
                     if let Some(changes) = &owner.completion_changes {
                         changes.send_replace(sequence);
                     }
                     owner.wake.notify_one();
                     pending
-                };
-                if let Some(pending) = pending {
-                    pending.deliver();
-                }
+                });
                 Ok(())
             })
             .map_err(Error::from)
@@ -2768,25 +2886,22 @@ impl Driver {
             }
         };
         owner.config_pending = true;
-        let state = self.state.clone();
+        let inbox = owner.inbox.clone();
         let reply = Arc::new(Mutex::new(Some(reply)));
         owner.config_reply = Some(reply.clone());
         let callback_reply = reply.clone();
         let result = connection
             .prepare_request(SetSessionConfigOptionRequest::new(session, id, value))
             .on_receiving_result(async move |result| {
-                let mut owner = lock(&state);
-                if owner.finished {
-                    deliver(&callback_reply, Err(Error::Closed));
-                    return Ok(());
-                }
-                owner.config_pending = false;
-                if let Ok(response) = &result {
-                    owner.config_options = Some(response.config_options.clone());
-                    owner.updated_at = Some(unix_seconds());
-                    owner.emit(Event::Configured(response.clone()));
-                }
-                deliver(&callback_reply, result.map(|_| ()).map_err(Error::from));
+                inbox.control(move |owner| {
+                    owner.config_pending = false;
+                    if let Ok(response) = &result {
+                        owner.config_options = Some(response.config_options.clone());
+                        owner.updated_at = Some(unix_seconds());
+                        owner.emit(Event::Configured(response.clone()));
+                    }
+                    deliver(&callback_reply, result.map(|_| ()).map_err(Error::from));
+                });
                 Ok(())
             });
         if let Err(error) = result {
@@ -2826,28 +2941,25 @@ impl Driver {
             }
         };
         owner.config_pending = true;
-        let state = self.state.clone();
+        let inbox = owner.inbox.clone();
         let reply = Arc::new(Mutex::new(Some(reply)));
         owner.config_reply = Some(reply.clone());
         let callback_reply = reply.clone();
         let result = connection
             .prepare_request(SetSessionModeRequest::new(session, id.clone()))
             .on_receiving_result(async move |result| {
-                let mut owner = lock(&state);
-                if owner.finished {
-                    deliver(&callback_reply, Err(Error::Closed));
-                    return Ok(());
-                }
-                owner.config_pending = false;
-                if result.is_ok()
-                    && owner.config_options.is_none()
-                    && let Some(modes) = &mut owner.modes
-                {
-                    modes.current_mode_id = id.clone();
-                    owner.updated_at = Some(unix_seconds());
-                    owner.emit(Event::ModeSet(id));
-                }
-                deliver(&callback_reply, result.map(|_| ()).map_err(Error::from));
+                inbox.control(move |owner| {
+                    owner.config_pending = false;
+                    if result.is_ok()
+                        && owner.config_options.is_none()
+                        && let Some(modes) = &mut owner.modes
+                    {
+                        modes.current_mode_id = id.clone();
+                        owner.updated_at = Some(unix_seconds());
+                        owner.emit(Event::ModeSet(id));
+                    }
+                    deliver(&callback_reply, result.map(|_| ()).map_err(Error::from));
+                });
                 Ok(())
             });
         if let Err(error) = result {

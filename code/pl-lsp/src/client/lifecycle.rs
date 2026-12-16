@@ -301,21 +301,12 @@ impl LspClient {
         }
 
         self.connection_generation.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut rpc) = self.rpc.write() {
-            rpc.take();
+        let rpc = self.rpc.write().ok().and_then(|mut slot| slot.take());
+        if let Some(rpc) = rpc {
+            rpc.fail_pending("LSP connection closed").await;
         }
-        if let Some(mut transport) = self.transport.lock().await.take() {
-            shutdown.transport_close = Some(tokio::task::spawn_blocking(move || transport.close()));
-        }
-        if let Some(close) = shutdown.transport_close.as_mut() {
-            if let Err(error) = close.await {
-                // The blocking task owned the transport. A failed join
-                // cannot prove that it reached the reader/writer joins.
-                shutdown.transport_unconfirmed = true;
-                shutdown.note("LSP transport close task failed", error);
-            }
-            shutdown.transport_close.take();
-        }
+        // After protocol shutdown, inherited stdout/stderr may never reach EOF.
+        // Retire the async consumers before joining their transport producers.
         let tasks = self
             .background
             .lock()
@@ -324,7 +315,10 @@ impl LspClient {
         for task in tasks {
             let mut task = task.lock().await;
             if let Some(handle) = task.as_mut() {
-                if let Err(error) = handle.await {
+                handle.abort();
+                if let Err(error) = handle.await
+                    && !error.is_cancelled()
+                {
                     shutdown.note("LSP background task failed", error);
                 }
                 task.take();
@@ -334,6 +328,37 @@ impl LspClient {
             .lock()
             .expect("LSP background task list is not poisoned")
             .clear();
+        if let Some(mut transport) = self.transport.lock().await.take() {
+            shutdown.transport_close = Some(tokio::task::spawn_blocking(move || {
+                let unconfirmed = transport.close();
+                (unconfirmed, transport)
+            }));
+        }
+        if let Some(close) = shutdown.transport_close.as_mut() {
+            match close.await {
+                Ok((unconfirmed, transport)) => {
+                    if unconfirmed.is_empty() {
+                        shutdown.transport_unconfirmed = false;
+                        drop(transport);
+                    } else {
+                        // A timed-out thread is not an exited thread: keep the transport
+                        // owner for a later retry and report the cleanup anomaly.
+                        shutdown.transport_unconfirmed = true;
+                        for timeout in unconfirmed {
+                            shutdown.note("LSP transport thread did not exit", timeout);
+                        }
+                        self.transport.lock().await.replace(transport);
+                    }
+                }
+                Err(error) => {
+                    // The blocking task owned the transport. A failed join
+                    // cannot prove that it reached the reader/writer joins.
+                    shutdown.transport_unconfirmed = true;
+                    shutdown.note("LSP transport close task failed", error);
+                }
+            }
+            shutdown.transport_close.take();
+        }
         self.opened_files.lock().await.clear();
         self.clear_progress().await;
 

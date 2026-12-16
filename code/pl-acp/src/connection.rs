@@ -5,16 +5,24 @@ use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::{ConnectionTo, Dispatch, Responder};
-use agent_client_protocol::{Agent, ByteStreams, Client, Handled};
+use agent_client_protocol::{Agent, ByteStreams, Client, Handled, RawJsonRpcId};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::{AsyncRead, AsyncWrite, CleanupBudget};
-use crate::session::{Error, Shared, lock, schema::*};
+use crate::session::inbound::{Inbox, PermissionReply};
+use crate::session::{Error, schema::*};
 
 const LEASES: u32 = u32::MAX >> 3;
-type Members = Arc<Mutex<BTreeMap<u64, Shared>>>;
+type Members = Arc<Mutex<BTreeMap<u64, Member>>>;
+pub(crate) type OpenRejection = Arc<Mutex<Option<agent_client_protocol::Error>>>;
+
+struct Member {
+    id: Option<SessionId>,
+    inbox: Inbox,
+    new_request: Option<(RawJsonRpcId, OpenRejection)>,
+}
 
 #[derive(Clone)]
 pub(crate) struct Ready {
@@ -67,16 +75,6 @@ pub fn channel(expected_version: Option<String>, cleanup: CleanupBudget) -> (Con
 impl Connection {
     pub fn cancel(&self) {
         self.cancellation.cancel();
-        let members: Vec<_> = self
-            .members
-            .lock()
-            .expect("ACP members poisoned")
-            .values()
-            .cloned()
-            .collect();
-        for state in members {
-            lock(&state).revoke();
-        }
     }
     pub fn is_closed(&self) -> bool {
         self.cancellation.is_cancelled()
@@ -122,88 +120,121 @@ impl Connection {
             .map_err(|_| Error::Busy)
     }
 
-    pub(crate) fn register(&self, state: Shared) -> Result<Registration, Error> {
-        if self.is_closed() {
-            return Err(Error::Closed);
-        }
+    pub(crate) fn register(
+        &self,
+        instance: u64,
+        id: Option<SessionId>,
+        inbox: Inbox,
+    ) -> Result<Registration, Error> {
         let mut members = self.members.lock().expect("ACP members poisoned");
         if self.is_closed() {
             return Err(Error::Closed);
         }
-        let id = lock(&state).session_id.clone();
-        if let Some(id) = id {
-            for existing in members.values() {
-                if lock(existing).session_id.as_ref() == Some(&id) {
-                    return Err(Error::Busy);
-                }
-            }
+        if let Some(id) = &id
+            && members
+                .values()
+                .any(|member| member.id.as_ref() == Some(id))
+        {
+            return Err(Error::Busy);
         }
-        let instance = lock(&state).instance;
-        members.insert(instance, state);
+        members.insert(
+            instance,
+            Member {
+                id,
+                inbox,
+                new_request: None,
+            },
+        );
         Ok(Registration {
             members: self.members.clone(),
             instance,
         })
     }
 
-    /// 新身份只由有序响应绑定；同一对端身份不能同时进入两个活动 State。
-    pub(crate) fn setup(
+    pub(crate) fn member_lifetime(&self) -> CancellationToken {
+        self.cancellation.child_token()
+    }
+
+    pub(crate) fn register_new(
         &self,
-        state: &Shared,
-        result: Result<NewSessionResponse, agent_client_protocol::Error>,
+        instance: u64,
+        request: RawJsonRpcId,
+        rejection: OpenRejection,
     ) {
-        let members = self.members.lock().expect("ACP members poisoned");
-        if let Ok(response) = &result {
-            let duplicate = members.values().any(|other| {
-                !Arc::ptr_eq(other, state)
-                    && lock(other).session_id.as_ref() == Some(&response.session_id)
-            });
-            if duplicate {
-                drop(members);
-                lock(state).fail_open(Error::Busy);
-                return;
-            }
+        if let Some(member) = self
+            .members
+            .lock()
+            .expect("ACP members poisoned")
+            .get_mut(&instance)
+        {
+            member.new_request = Some((request, rejection));
         }
-        let mut owner = lock(state);
-        if !owner.finished {
-            if let Ok(response) = &result {
-                owner.session_id = Some(response.session_id.clone());
-            }
-            drop(members);
-            owner.setup(result);
-        } else {
-            if let Ok(response) = &result {
-                owner.observe_late_open(response);
-            }
-            drop(owner);
-            drop(members);
-            if let Ok(response) = result
-                && let Some(Ok(ready)) = self.ready.borrow().clone()
-            {
-                if ready
-                    .initialize
-                    .agent_capabilities
-                    .session_capabilities
-                    .close
-                    .is_some()
-                {
-                    let retained = state.clone();
-                    let close = ready
-                        .sdk
-                        .prepare_request(CloseSessionRequest::new(response.session_id))
-                        .on_receiving_result(async move |result| {
-                            if let Err(error) = result {
-                                lock(&retained).close_error = Some(error.into());
-                            }
-                            Ok(())
-                        });
-                    if let Err(error) = close {
-                        lock(state).close_error = Some(error.into());
-                    }
-                } else {
-                    lock(state).close_error = Some(Error::Unsupported);
-                }
-            }
+    }
+
+    /// Bind the route in the SDK's receive order, before any subsequent frame
+    /// for this ID can be dispatched. The session driver commits Ready itself.
+    pub(crate) fn bind_new(&self, instance: u64, id: &SessionId) -> Result<(), Error> {
+        let mut members = self.members.lock().expect("ACP members poisoned");
+        if members
+            .iter()
+            .any(|(other, member)| *other != instance && member.id.as_ref() == Some(id))
+        {
+            return Err(Error::Busy);
+        }
+        if let Some(member) = members.get_mut(&instance) {
+            member.id = Some(id.clone());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn close_late_new(&self, instance: u64, id: SessionId) {
+        // A late result may name an ID already owned by a successor.
+        if self
+            .members
+            .lock()
+            .expect("ACP members poisoned")
+            .iter()
+            .any(|(other, member)| *other != instance && member.id.as_ref() == Some(&id))
+        {
+            return;
+        }
+        if let Some(Ok(ready)) = self.ready.borrow().clone()
+            && ready
+                .initialize
+                .agent_capabilities
+                .session_capabilities
+                .close
+                .is_some()
+        {
+            // This request has no live business owner. Its ordered handler
+            // consumes the SDK result without consulting any session state.
+            let _ = ready
+                .sdk
+                .prepare_request(CloseSessionRequest::new(id))
+                .on_receiving_result(async |_| Ok(()));
+        }
+    }
+
+    fn find(&self, id: &SessionId) -> Option<Inbox> {
+        self.members
+            .lock()
+            .expect("ACP members poisoned")
+            .values()
+            .find(|member| member.id.as_ref() == Some(id))
+            .map(|member| member.inbox.clone())
+    }
+
+    fn observe_open_rejection(&self, id: &RawJsonRpcId, error: &agent_client_protocol::Error) {
+        let rejection = self
+            .members
+            .lock()
+            .expect("ACP members poisoned")
+            .values()
+            .filter_map(|member| member.new_request.as_ref())
+            .find(|(request, _)| request == id)
+            .map(|(_, rejection)| rejection.clone());
+        if let Some(rejection) = rejection {
+            *rejection.lock().expect("ACP open rejection poisoned") = Some(error.clone());
         }
     }
 }
@@ -212,6 +243,7 @@ pub(crate) struct Registration {
     members: Members,
     instance: u64,
 }
+
 impl Drop for Registration {
     fn drop(&mut self) {
         self.members
@@ -219,19 +251,6 @@ impl Drop for Registration {
             .expect("ACP members poisoned")
             .remove(&self.instance);
     }
-}
-
-fn find(members: &Members, id: &SessionId) -> Option<Shared> {
-    // 克隆引用后释放集合锁，再进入单个会话；从不持集合锁调用 SDK。
-    let states: Vec<_> = members
-        .lock()
-        .expect("ACP members poisoned")
-        .values()
-        .cloned()
-        .collect();
-    states
-        .into_iter()
-        .find(|state| lock(state).session_id.as_ref() == Some(id))
 }
 
 impl Driver {
@@ -264,10 +283,7 @@ impl Driver {
                     if let Err(error) = &result
                         && router.method() == "session/new"
                     {
-                        let members = responses.members.lock().expect("ACP members poisoned");
-                        for member in members.values() {
-                            lock(member).observe_open_rejection(router.raw_id(), error);
-                        }
+                        responses.observe_open_rejection(router.raw_id(), error);
                     }
                     router.route_with_result(result)?;
                     Ok(Handled::Yes)
@@ -277,14 +293,9 @@ impl Driver {
             .on_receive_notification(
                 async move |notification: SessionNotification, _: ConnectionTo<Agent>| {
                     if !updates.is_closed()
-                        && let Some(state) = find(&updates.members, &notification.session_id)
+                        && let Some(inbox) = updates.find(&notification.session_id)
                     {
-                        // Binding first releases the guard before the hook runs;
-                        // an `if let` temporary would keep it locked in the body.
-                        let pending = lock(&state).update(notification);
-                        if let Some(pending) = pending {
-                            pending.deliver();
-                        }
+                        inbox.push(move |state| state.update(notification));
                     }
                     Ok(())
                 },
@@ -294,14 +305,11 @@ impl Driver {
                 async move |request: RequestPermissionRequest,
                             responder: Responder<RequestPermissionResponse>,
                             _: ConnectionTo<Agent>| {
+                    let reply = PermissionReply::new(responder);
                     if !permissions.is_closed()
-                        && let Some(state) = find(&permissions.members, &request.session_id)
+                        && let Some(inbox) = permissions.find(&request.session_id)
                     {
-                        lock(&state).permission(request, responder);
-                    } else {
-                        responder.respond(RequestPermissionResponse::new(
-                            RequestPermissionOutcome::Cancelled,
-                        ))?;
+                        inbox.control(move |state| state.permission(request, reply));
                     }
                     Ok(())
                 },
@@ -385,6 +393,9 @@ impl Driver {
         }
     }
 }
+
+#[cfg(test)]
+mod inbound_tests;
 
 #[cfg(test)]
 mod tests {

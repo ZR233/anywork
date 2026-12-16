@@ -155,17 +155,17 @@ impl DisplayFiles<'_> {
         let canonical_root = executor.fs().canonicalize(&root).await?;
         ensure!(canonical_root == root, "Workspace root changed");
         let active = binding.active.clone();
-        let mount = |retry: bool| async move {
+        let mount = || async move {
             ensure!(
                 remote && enabled && binding.full_root,
                 "Network drive unavailable for this workspace"
             );
             self.mounts
-                .mount(executor.clone(), canonical_root, id.clone(), active, retry)
+                .mount(executor.clone(), canonical_root, id.clone(), active)
                 .await
         };
         if request.action == Mount {
-            result.path = Some(mount(true).await?);
+            result.path = Some(mount().await?);
             return Ok(result);
         }
 
@@ -258,7 +258,7 @@ impl DisplayFiles<'_> {
             if request.action != Copy
                 && let Some(rel) = projected
             {
-                match mount(false).await {
+                match mount().await {
                     Ok(dir) => result.path = Some(dir.join(rel)),
                     Err(error) if request.action == Reveal => return Err(error),
                     Err(error) => result.copy_reason = Some(error.to_string()),

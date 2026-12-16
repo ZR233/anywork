@@ -3,7 +3,9 @@ use crate::{
     execution_domain::DomainStorageIdentity,
     workspace::{AgentWorkspace, SessionFiles, WorkspaceMutability},
 };
+use pl_remote_helper::{Executor, TargetPath};
 use std::{
+    collections::HashMap,
     fmt,
     sync::{Arc, OnceLock},
 };
@@ -118,8 +120,13 @@ impl ToolWorkspace {
 
     /// Acquires the workspace mutation lease shared by file backends for this root.
     pub async fn write_lock(&self) -> WorkspaceWriteGuard {
-        let key = self
-            .storage
+        workspace_write_locks()
+            .lock_for(self.storage_identity())
+            .await
+    }
+
+    fn storage_identity(&self) -> DomainStorageIdentity {
+        self.storage
             .clone()
             .unwrap_or_else(|| DomainStorageIdentity {
                 stable_endpoint: DomainStorageIdentity::LOCAL_ENDPOINT.into(),
@@ -127,8 +134,7 @@ impl ToolWorkspace {
                     .unwrap_or_else(|_| self.root().to_path_buf())
                     .to_string_lossy()
                     .into_owned(),
-            });
-        workspace_write_locks().lock_for(key).await
+            })
     }
 
     /// Wait for this workspace's write lease or the caller's cancellation.
@@ -146,6 +152,47 @@ impl ToolWorkspace {
     /// Returns the explicitly bound language-service capability for a file backend.
     pub fn lsp_runtime(&self) -> Option<pl_lsp::runtime::LspRuntimeRegistry> {
         self.lsp_runtime.clone()
+    }
+
+    /// Reserve each path in commit order, then release the write lease before
+    /// starting any I/O. A cancelled waiter leaves delivery with the spawned task.
+    pub(crate) async fn notify_patch(
+        &self,
+        changes: Vec<FileNotification>,
+        guard: Option<WorkspaceWriteGuard>,
+    ) {
+        let Some(runtime) = self.lsp_runtime() else {
+            return;
+        };
+        let endpoint = self.storage_identity().stable_endpoint;
+        let pending: Vec<_> = changes
+            .into_iter()
+            .map(|change| {
+                let ticket = NotificationTicket::reserve(endpoint.clone(), change.path.as_str());
+                (ticket, change)
+            })
+            .collect();
+        drop(guard);
+        let mut deliveries = Vec::with_capacity(pending.len());
+        for (ticket, change) in pending {
+            let runtime = runtime.clone();
+            deliveries.push(ticket.dispatch(async move {
+                if change.deleted {
+                    runtime
+                        .notify_executor_file_deleted(&change.executor, &change.path)
+                        .await;
+                } else {
+                    runtime
+                        .notify_executor_file_changed(&change.executor, &change.path)
+                        .await;
+                }
+            }));
+        }
+        for delivery in deliveries {
+            if let Err(error) = delivery.await {
+                tracing::warn!(%error, "LSP patch notification failed");
+            }
+        }
     }
 }
 
@@ -193,6 +240,77 @@ fn workspace_write_locks() -> &'static WorkspaceWriteLocks {
     LOCKS.get_or_init(WorkspaceWriteLocks::default)
 }
 
+/// One confirmed file mutation, recorded while the workspace write lease was held.
+#[derive(Debug, Clone)]
+pub(crate) struct FileNotification {
+    pub(crate) executor: Executor,
+    pub(crate) path: TargetPath,
+    pub(crate) deleted: bool,
+}
+
+type NotificationKey = (String, String);
+type Completion = tokio_util::sync::CancellationToken;
+type NotificationTails = std::sync::Mutex<HashMap<NotificationKey, std::sync::Weak<Completion>>>;
+
+fn tails() -> &'static NotificationTails {
+    static TAILS: OnceLock<NotificationTails> = OnceLock::new();
+    TAILS.get_or_init(Default::default)
+}
+
+/// Only the last pending delivery for a physical path is indexed. A successor
+/// waits for its predecessor, never for another file or a later patch.
+struct NotificationTicket {
+    key: NotificationKey,
+    previous: Option<Arc<Completion>>,
+    done: Arc<Completion>,
+}
+
+impl NotificationTicket {
+    fn reserve(endpoint: String, path: &str) -> Self {
+        let key = (endpoint, path.to_owned());
+        let done = Arc::new(Completion::new());
+        let previous = tails()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.clone(), Arc::downgrade(&done))
+            .and_then(|weak| weak.upgrade());
+        Self {
+            key,
+            previous,
+            done,
+        }
+    }
+
+    fn dispatch(
+        mut self,
+        send: impl Future<Output = ()> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            if let Some(previous) = self.previous.take() {
+                previous.cancelled().await;
+            }
+            send.await;
+            drop(self);
+        })
+    }
+}
+
+impl Drop for NotificationTicket {
+    fn drop(&mut self) {
+        let mut tails = tails()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tails
+            .get(&self.key)
+            .is_some_and(|tail| tail.ptr_eq(&Arc::downgrade(&self.done)))
+        {
+            tails.remove(&self.key);
+        }
+        drop(tails);
+        self.done.cancel();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +341,41 @@ mod tests {
         );
         drop(owner);
         assert!(futures::poll!(Box::pin(alias.write_lock()).as_mut()).is_ready());
+    }
+
+    #[tokio::test]
+    async fn cancelled_patch_waiter_preserves_path_order_without_blocking_other_files() {
+        let reserve = |path| NotificationTicket::reserve("test-endpoint".into(), path);
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let first = sent.clone();
+        drop(reserve("a").dispatch(async move {
+            blocked.await.unwrap();
+            first.send("deleted").unwrap();
+        }));
+        let second = sent.clone();
+        let recreate = reserve("a").dispatch(async move {
+            second.send("created").unwrap();
+        });
+        let independent = reserve("b").dispatch(async move {
+            sent.send("other").unwrap();
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), independent)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received.try_recv().unwrap(), "other");
+        assert!(received.try_recv().is_err());
+        release.send(()).unwrap();
+        recreate.await.unwrap();
+        assert_eq!(received.try_recv().unwrap(), "deleted");
+        assert_eq!(received.try_recv().unwrap(), "created");
+        assert!(
+            !tails()
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|(endpoint, _)| endpoint == "test-endpoint")
+        );
     }
 }

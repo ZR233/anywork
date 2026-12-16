@@ -1,5 +1,6 @@
 use super::*;
 use crate::execution_domain::{DomainAdmission, ExecutionDomainError};
+use crate::workspace::FileNotification;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum WorkspacePatchError {
@@ -16,6 +17,7 @@ impl ExecutorWorkspaceFileBackend {
         patch: &str,
         cancel: &tokio_util::sync::CancellationToken,
         admission: Option<&DomainAdmission>,
+        guard: Option<crate::workspace::WorkspaceWriteGuard>,
     ) -> std::result::Result<pl_patch::PatchReport, WorkspacePatchError> {
         let failed = |error: String| pl_patch::PatchFailure {
             diagnostic: error,
@@ -98,6 +100,10 @@ impl ExecutorWorkspaceFileBackend {
             Ok(report) => &mut report.changes,
             Err(failure) => &mut failure.applied_changes,
         };
+        // Notifications are recorded in write order while the caller's write lease is
+        // still held; the possibly blocking document sync runs after that lease is
+        // released, without letting a later mutation overtake an earlier one.
+        let mut notifications = Vec::new();
         for change in changes {
             use pl_patch::PatchChange;
             let (changed, deleted) = match change {
@@ -120,16 +126,19 @@ impl ExecutorWorkspaceFileBackend {
                     .await
                     && !self.has_parent_component(canonical.as_str())
                 {
-                    if removed {
-                        self.notify_deleted(&canonical).await;
-                    } else {
-                        self.notify_changed(&canonical).await;
-                    }
+                    notifications.push(FileNotification {
+                        executor: self.executor.clone(),
+                        path: canonical.clone(),
+                        deleted: removed,
+                    });
                     *path = self.display_path(&canonical);
                 } else {
                     *path = self.display_path(&target);
                 }
             }
+        }
+        if let Some(workspace) = &self.workspace {
+            workspace.notify_patch(notifications, guard).await;
         }
         result.map_err(Into::into)
     }

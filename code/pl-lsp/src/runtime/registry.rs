@@ -12,7 +12,7 @@ use pl_remote_helper::{Executor, ExecutorId};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock, broadcast};
+use tokio::sync::{Mutex, broadcast};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 /// A join handle is retained until the task has actually finished, even if a
@@ -32,7 +32,7 @@ pub(super) async fn join_task(task: &ManagedTask) -> Result<(), tokio::task::Joi
 #[derive(Clone)]
 pub struct LspRuntimeRegistry {
     pub(super) state: Arc<Mutex<LspRuntimeState>>,
-    pub(super) lifecycle: Arc<RwLock<()>>,
+    pub(super) lifecycle: Arc<Mutex<()>>,
     pub(super) updates: broadcast::Sender<()>,
     pub(super) directories: super::lease::DirectoryLeases,
     scopes: std::sync::Weak<std::sync::Mutex<ExecutionScopes>>,
@@ -69,7 +69,7 @@ impl LspRuntimeRegistry {
         let scopes = Arc::new(std::sync::Mutex::new(ExecutionScopes::default()));
         Self {
             state: Arc::new(Mutex::new(LspRuntimeState::default())),
-            lifecycle: Arc::new(RwLock::new(())),
+            lifecycle: Arc::new(Mutex::new(())),
             updates,
             directories: Default::default(),
             scopes: Arc::downgrade(&scopes),
@@ -165,7 +165,7 @@ impl LspRuntimeRegistry {
                 .cloned()
         });
         if let Some(partition) = partition {
-            let _lifecycle = partition.lifecycle.write().await;
+            let _lifecycle = partition.lifecycle.lock().await;
             let registered = partition
                 .directories
                 .lock()
@@ -226,7 +226,7 @@ impl LspRuntimeRegistry {
     }
 
     async fn shutdown_partition(&self, observed_close: bool) -> LspResult<()> {
-        let _guard = self.lifecycle.write().await;
+        let _guard = self.lifecycle.lock().await;
         let roots = {
             let mut state = self.state.lock().await;
             state.closed = true;

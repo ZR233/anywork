@@ -1,14 +1,12 @@
-//! Target-bound Git calls. Once admitted the blocking task owns its permit
-//! until libgit2 returns, even if the HTTP/2 stream is reset.
+//! Target-bound Git calls. Operations coordinate on the normalized common
+//! directory of their checkout, and once admitted the blocking task owns that
+//! admission until libgit2 returns, even if the HTTP/2 stream is reset.
+pub(crate) mod admission;
 pub(crate) mod receipts;
 use crate::{ExecutionError, Executor, TargetPath, executor::ExecutorBackend};
 pub use pl_git::{Failure, Operation};
 use serde::{Deserialize, Serialize};
-use std::{
-    path::Path,
-    sync::{Arc, LazyLock},
-};
-use tokio::sync::Semaphore;
+use std::path::Path;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
@@ -53,9 +51,15 @@ pub enum Response {
     Done,
 }
 
-// A conservative single writer across executor instances (including linked
-// worktrees sharing a common directory). Control traffic never takes this gate.
-static ADMISSION: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
+/// A repository may be replaced while an operation waits for its boundary.
+/// Each attempt re-resolves the boundary once admitted, so a switched identity
+/// never runs under the admission of the repository it replaced.
+const BOUNDARY_ATTEMPTS: usize = 3;
+
+enum Outcome {
+    Finished(Reply),
+    Switched(Request),
+}
 
 impl Executor {
     pub async fn git(&self, root: &TargetPath, operation: Action) -> Result<Reply, ExecutionError> {
@@ -90,21 +94,44 @@ impl Executor {
                 "Git requires an absolute target path".into(),
             ));
         }
-        let permit = tokio::select! {
-            _=self.inner.closing.cancelled()=>return Err(ExecutionError::Cancelled),
-            permit=ADMISSION.clone().acquire_owned()=>permit.map_err(|_|ExecutionError::Cancelled)?,
-        };
-        self.inner
-            .tasks
-            .spawn_blocking(move || {
-                let _permit = permit;
-                request
-                    .operation
-                    .run(Path::new(path.as_str()))
-                    .map_err(Failure::from)
-            })
-            .await
-            .map_err(|_| ExecutionError::Disconnected("Git outcome unknown".into()))
+        let access = request.operation.access();
+        let mut request = request;
+        for _ in 0..BOUNDARY_ATTEMPTS {
+            let root = path.as_str().to_owned();
+            let key = self
+                .inner
+                .tasks
+                .spawn_blocking(move || admission::boundary(Path::new(&root)))
+                .await
+                .map_err(|_| ExecutionError::Disconnected("Git outcome unknown".into()))?;
+            let admitted = tokio::select! {
+                _=self.inner.closing.cancelled()=>return Err(ExecutionError::Cancelled),
+                admitted=admission::admit(key.clone(), access)=>admitted,
+            };
+            let root = path.as_str().to_owned();
+            let outcome = self
+                .inner
+                .tasks
+                .spawn_blocking(move || {
+                    let _admission = admitted;
+                    if admission::boundary(Path::new(&root)) != key {
+                        return Outcome::Switched(request);
+                    }
+                    Outcome::Finished(
+                        request
+                            .operation
+                            .run(Path::new(&root))
+                            .map_err(Failure::from),
+                    )
+                })
+                .await
+                .map_err(|_| ExecutionError::Disconnected("Git outcome unknown".into()))?;
+            match outcome {
+                Outcome::Finished(reply) => return Ok(reply),
+                Outcome::Switched(returned) => request = returned,
+            }
+        }
+        Ok(Err(Failure::Changed))
     }
 }
 
@@ -166,6 +193,32 @@ fn check_nested(root: &Path) -> Result<(), Error> {
 }
 
 impl Action {
+    /// Safe reads share the boundary of their repository; everything which can
+    /// change a checkout, an index or a worktree registration excludes.
+    fn access(&self) -> admission::Access {
+        use admission::Access;
+        match self {
+            Self::Tool(Operation::Status(_) | Operation::Diff(_))
+            | Self::Root
+            | Self::Admin
+            | Self::Common
+            | Self::Head
+            | Self::Site
+            | Self::Status
+            | Self::List
+            | Self::Contains { .. } => Access::Shared,
+            Self::Tool(
+                Operation::Init(_)
+                | Operation::Add(_)
+                | Operation::Reset(_)
+                | Operation::Commit(_)
+                | Operation::Merge(_),
+            )
+            | Self::Create { .. }
+            | Self::Remove { .. } => Access::Exclusive,
+        }
+    }
+
     fn run(self, root: &Path) -> Result<Response, Error> {
         match self {
             Self::Tool(op) => op.run(root).map(Response::Tool),
@@ -237,5 +290,217 @@ impl Action {
                 Ok(Response::Done)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use admission::Access;
+    use pl_git::{Commit, Diff, Init, Merge, Paths, Status};
+    use std::time::Duration;
+
+    fn merge() -> Operation {
+        Operation::Merge(Merge {
+            commit: Some("base".into()),
+            ff_only: false,
+            no_ff: false,
+            no_commit: false,
+            no_edit: false,
+            message: None,
+            resume: false,
+            abort: false,
+        })
+    }
+
+    #[test]
+    fn only_operations_which_cannot_change_a_repository_share_its_boundary() {
+        let shared = [
+            Action::Tool(Operation::Status(Status { ignored: false })),
+            Action::Tool(Operation::Diff(Diff {
+                staged: false,
+                revisions: None,
+                pathspec: Vec::new(),
+            })),
+            Action::Root,
+            Action::Admin,
+            Action::Common,
+            Action::Head,
+            Action::Site,
+            Action::Status,
+            Action::List,
+            Action::Contains {
+                ancestor: "a".into(),
+                descendant: "b".into(),
+            },
+        ];
+        let exclusive = [
+            Action::Tool(Operation::Init(Init {
+                initial_branch: None,
+            })),
+            Action::Tool(Operation::Add(Paths {
+                pathspec: vec!["file".into()],
+            })),
+            Action::Tool(Operation::Reset(Paths {
+                pathspec: vec!["file".into()],
+            })),
+            Action::Tool(Operation::Commit(Commit {
+                message: "message".into(),
+                allow_empty: false,
+            })),
+            Action::Tool(merge()),
+            Action::Create {
+                target: "target".into(),
+                base: "base".into(),
+            },
+            Action::Remove {
+                target: "target".into(),
+                force: false,
+                expected_head: None,
+                expected_site: None,
+            },
+        ];
+        for action in shared {
+            assert_eq!(action.access(), Access::Shared, "{action:?}");
+        }
+        for action in exclusive {
+            assert_eq!(action.access(), Access::Exclusive, "{action:?}");
+        }
+    }
+
+    fn target(executor: &Executor, path: &Path) -> TargetPath {
+        executor.path(path.to_str().unwrap()).unwrap()
+    }
+
+    fn head(reply: Result<Reply, ExecutionError>) -> Response {
+        match reply.unwrap().unwrap() {
+            response @ Response::Head(Some(_)) => response,
+            other => panic!("expected a head, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_repository_does_not_wait_for_a_held_boundary() {
+        let directory = tempfile::tempdir().unwrap();
+        let held = directory.path().join("held");
+        let free = directory.path().join("free");
+        admission::repository(&held);
+        admission::repository(&free);
+        let executor = Executor::local().unwrap();
+        let boundary =
+            admission::admit(admission::boundary(&held), admission::Access::Exclusive).await;
+
+        head(
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                executor.git(&target(&executor, &free), Action::Head),
+            )
+            .await
+            .expect("an unrelated repository waited for a held boundary"),
+        );
+
+        let held_target = target(&executor, &held);
+        let mut waiting = Box::pin(executor.git(&held_target, Action::Head));
+        assert!(admission::is_pending(waiting.as_mut()));
+        drop(boundary);
+        head(
+            tokio::time::timeout(Duration::from_secs(10), waiting)
+                .await
+                .expect("the held boundary was not released"),
+        );
+        executor.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_linked_worktree_waits_for_the_boundary_of_its_repository() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let other = directory.path().join("other");
+        admission::repository(&root);
+        admission::repository(&other);
+        let base = Checkout::open(&root)
+            .unwrap()
+            .head_id()
+            .unwrap()
+            .unwrap()
+            .to_string();
+        let linked = root.join(".anywork/worktrees/session/child");
+        std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        Checkout::open(&root)
+            .unwrap()
+            .create_at("child", &linked, &base)
+            .unwrap();
+
+        let executor = Executor::local().unwrap();
+        let boundary =
+            admission::admit(admission::boundary(&root), admission::Access::Exclusive).await;
+        head(
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                executor.git(&target(&executor, &other), Action::Head),
+            )
+            .await
+            .expect("an unrelated repository waited for a held boundary"),
+        );
+        let linked_target = target(&executor, &linked);
+        let mut waiting = Box::pin(executor.git(&linked_target, Action::Head));
+        assert!(
+            admission::is_pending(waiting.as_mut()),
+            "a linked worktree left the boundary of its repository"
+        );
+        drop(boundary);
+        head(
+            tokio::time::timeout(Duration::from_secs(10), waiting)
+                .await
+                .expect("the held boundary was not released"),
+        );
+        executor.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_replaced_checkout_runs_under_the_boundary_it_now_belongs_to() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("switching");
+        let other = directory.path().join("other");
+        admission::repository(&path);
+        admission::repository(&other);
+        let executor = Executor::local().unwrap();
+        let target = target(&executor, &path);
+
+        let replaced =
+            admission::admit(admission::boundary(&path), admission::Access::Exclusive).await;
+        let mut operation = Box::pin(executor.git(&target, Action::Head));
+        assert!(admission::is_pending(operation.as_mut()));
+
+        // The checkout becomes a worktree of another repository while the
+        // operation still waits for the boundary it was admitted to.
+        std::fs::remove_dir_all(&path).unwrap();
+        let base = Checkout::open(&other)
+            .unwrap()
+            .head_id()
+            .unwrap()
+            .unwrap()
+            .to_string();
+        Checkout::open(&other)
+            .unwrap()
+            .create_at("switched", &path, &base)
+            .unwrap();
+        let current =
+            admission::admit(admission::boundary(&path), admission::Access::Exclusive).await;
+
+        drop(replaced);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), operation.as_mut())
+                .await
+                .is_err(),
+            "the operation ran under the boundary of the checkout it replaced"
+        );
+        drop(current);
+        head(
+            tokio::time::timeout(Duration::from_secs(10), operation)
+                .await
+                .expect("the operation never took the boundary of its new checkout"),
+        );
+        executor.close().await.unwrap();
     }
 }

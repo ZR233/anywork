@@ -1271,10 +1271,15 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         };
         assert!(search["nextCursor"].as_str().is_some());
         let candidates = search["tools"].as_array().unwrap();
-        assert_eq!(candidates.len(), 20);
+        assert_eq!(candidates.len(), 6);
+        assert_eq!(candidates[1]["summary"], description);
+        for brief in &candidates[2..] {
+            assert_eq!(brief["summary"], format!("{}…", "读".repeat(119)));
+            assert_eq!(brief["args"], "(hint?, n)");
+        }
         assert_eq!(
             candidates[0],
-            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":format!("{}…", "读".repeat(119)), "args":null, "call":r#"mcp.call("mcp__fixture__read", json_text)"#, "parallel":true})
+            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":description, "args":"(hint?, n)", "call":r#"mcp.call("mcp__fixture__read", json_text)"#, "parallel":true})
         );
         assert_eq!(selection["unavailableIds"], json!(["Fixture.read", "api"]));
         let tools = selection["tools"].as_array().unwrap();
