@@ -59,12 +59,11 @@ impl SshCommands<'_> {
     }
 
     async fn ensure_ssh_password_hydrated(&self, alias: &str) {
+        let config = self.config_runtime.clone();
         let _ = self
             .ssh_manager
-            .hydrate_server_password(alias, |alias| {
-                self.config_runtime
-                    .load_ssh_password(alias)
-                    .map_err(anyhow::Error::from)
+            .hydrate_server_password(alias, move |alias| {
+                config.load_ssh_password(alias).map_err(anyhow::Error::from)
             })
             .await;
     }
@@ -118,24 +117,25 @@ impl SshCommands<'_> {
             SshPasswordUpdate::Clear => Some(None),
         };
         if let Some(desired) = password_edit {
+            let config = self.config_runtime.clone();
+            let alias = profile.alias.clone();
+            let thread_factory = self.thread_factory.clone();
             self.ssh_manager
                 .update_server_password(
                     &profile,
                     desired,
-                    |desired| {
-                        let previous = self.config_runtime.load_ssh_password(&profile.alias)?;
+                    move |desired| {
+                        let previous = config.load_ssh_password(&alias)?;
                         if previous.as_deref() == desired {
                             return Ok::<_, anyhow::Error>(false);
                         }
                         match desired {
-                            Some(value) => self
-                                .config_runtime
-                                .save_ssh_password(&profile.alias, value)?,
-                            None => self.config_runtime.delete_ssh_password(&profile.alias)?,
+                            Some(value) => config.save_ssh_password(&alias, value)?,
+                            None => config.delete_ssh_password(&alias)?,
                         }
                         Ok(true)
                     },
-                    |alias| self.revoke_ssh_workspace(alias),
+                    move |alias| thread_factory.invalidate_ssh_bindings(alias),
                 )
                 .await?
                 .into_result()
@@ -152,17 +152,19 @@ impl SshCommands<'_> {
     }
 
     async fn delete_ssh_server(&self, alias: &str) -> Result<()> {
+        let config = self.config_runtime.clone();
+        let thread_factory = self.thread_factory.clone();
         self.ssh_manager
             .delete_server(
                 alias,
-                |alias| {
-                    let had_password = self.config_runtime.load_ssh_password(alias)?.is_some();
+                move |alias| {
+                    let had_password = config.load_ssh_password(alias)?.is_some();
                     if had_password {
-                        self.config_runtime.delete_ssh_password(alias)?;
+                        config.delete_ssh_password(alias)?;
                     }
                     Ok::<_, anyhow::Error>(had_password)
                 },
-                |alias| self.revoke_ssh_workspace(alias),
+                move |alias| thread_factory.invalidate_ssh_bindings(alias),
             )
             .await?
             .into_result()
@@ -192,11 +194,13 @@ impl SshCommands<'_> {
             .await?;
         match self.ssh_manager.test_connection(alias).await {
             Ok(snapshot) => {
+                let config = self.config_runtime.clone();
+                let alias = alias.to_owned();
                 let applied = self
                     .ssh_manager
-                    .persist_password_attempt(attempt, |password| {
+                    .persist_password_attempt(attempt, move |password| {
                         if remember_password {
-                            self.config_runtime.save_ssh_password(alias, password)?;
+                            config.save_ssh_password(&alias, password)?;
                         }
                         Ok::<_, anyhow::Error>(())
                     })

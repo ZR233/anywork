@@ -237,15 +237,16 @@ impl SshManager {
         }
     }
     /// Loads saved credentials only for a configured alias with an empty cache.
+    /// Once admitted, the blocking owner retains the alias lock even if the observer is dropped.
     pub async fn hydrate_server_password<E>(
         &self,
         alias: &str,
-        load: impl FnOnce(&str) -> Result<Option<String>, E> + Send,
+        load: impl FnOnce(&str) -> Result<Option<String>, E> + Send + 'static,
     ) -> Result<(), E>
     where
-        E: From<SshError>,
+        E: From<SshError> + Send + 'static,
     {
-        let _guard = self.control(alias).await.lock_owned().await;
+        let guard = self.control(alias).await.lock_owned().await;
         self.profile(alias).await?;
         if self
             .passwords
@@ -253,20 +254,21 @@ impl SshManager {
         {
             return Ok(());
         }
-        // 别名锁让同一别名的读取、替换与删除保持有序；共享密码表在钥匙串读取期间保持
-        // 未锁定，其他别名继续推进。读取与写入缓存之间没有 `.await`，调用方被取消时
-        // 迟到的读取结果不会在删除之后恢复密码。
-        run_blocking(|| {
-            let loaded = load(alias)?;
+        let alias = alias.to_owned();
+        let passwords = self.passwords.clone();
+        self.run_blocking(move || {
+            let _guard = guard;
+            let loaded = load(&alias)?;
             if let Some(password) = loaded.filter(|secret| !secret.is_empty()) {
-                self.passwords.with(|passwords| {
+                passwords.with(|passwords| {
                     passwords
-                        .entry(alias.to_owned())
+                        .entry(alias)
                         .or_insert_with(|| CachedPassword::Settled(Arc::new(password)));
                 });
             }
             Ok(())
         })
+        .await
     }
 
     /// Installs proposed credentials and records the exact update for conditional completion.
@@ -327,26 +329,43 @@ impl SshManager {
     pub async fn persist_password_attempt<E>(
         &self,
         attempt: SshPasswordAttempt,
-        persist: impl FnOnce(&str) -> Result<(), E> + Send,
-    ) -> Result<bool, E> {
-        let _guard = self.control(&attempt.alias).await.lock_owned().await;
-        let owned = self.passwords.with(|passwords| {
-            if !matches!(passwords.get(&attempt.alias), Some(CachedPassword::Attempt { installed, .. }) if Arc::ptr_eq(installed, &attempt.installed))
-            {
-                return false;
+        persist: impl FnOnce(&str) -> Result<(), E> + Send + 'static,
+    ) -> Result<bool, E>
+    where
+        E: From<SshError> + Send + 'static,
+    {
+        let guard = self.control(&attempt.alias).await.lock_owned().await;
+        let passwords = self.passwords.clone();
+        self.run_blocking(move || {
+            let _guard = guard;
+            let owned = passwords.with(|passwords| {
+                matches!(passwords.get(&attempt.alias), Some(CachedPassword::Attempt { installed, .. }) if Arc::ptr_eq(installed, &attempt.installed))
+            });
+            if !owned {
+                return Ok(false);
             }
-            passwords.insert(
-                attempt.alias.clone(),
-                CachedPassword::Settled(attempt.installed.clone()),
-            );
-            true
-        });
-        if !owned {
-            return Ok(false);
-        }
-        // 钥匙串写入在阻塞执行环境完成，期间不持有密码表锁。
-        run_blocking(|| persist(attempt.installed.as_str()))?;
-        Ok(true)
+            // No password table lock spans keychain I/O. The alias lock remains owned
+            // through persistence and settlement, including observer cancellation.
+            if let Err(error) = persist(attempt.installed.as_str()) {
+                passwords.with(|passwords| {
+                    let previous = passwords.get(&attempt.alias).and_then(CachedPassword::settled);
+                    match previous {
+                        Some(previous) => {
+                            passwords.insert(attempt.alias, CachedPassword::Settled(previous));
+                        }
+                        None => {
+                            passwords.remove(&attempt.alias);
+                        }
+                    }
+                });
+                return Err(error);
+            }
+            passwords.with(|passwords| {
+                passwords.insert(attempt.alias, CachedPassword::Settled(attempt.installed));
+            });
+            Ok(true)
+        })
+        .await
     }
 
     fn supersede_password_attempt(&self, alias: &str) {
@@ -366,53 +385,68 @@ impl SshManager {
 
     /// Persists a password update and retires the connection using the previous credentials.
     /// `persist` reports whether the stored password changed. `on_changed` runs before
-    /// disconnect while this alias still excludes new connections.
+    /// disconnect while this alias still excludes new connections. Once admitted, the
+    /// tracked owner completes the update even if the observer stops waiting.
     pub async fn update_server_password<E>(
         &self,
         expected: &SshServerProfile,
         password: Option<String>,
-        persist: impl FnOnce(Option<&str>) -> Result<bool, E> + Send,
-        on_changed: impl FnOnce(&str) + Send,
+        persist: impl FnOnce(Option<&str>) -> Result<bool, E> + Send + 'static,
+        on_changed: impl FnOnce(&str) + Send + 'static,
     ) -> Result<SshConfigCommit<()>, E>
     where
-        E: From<SshError>,
+        E: From<SshError> + Send + 'static,
     {
-        let alias = &expected.alias;
-        let _guard = self.control(alias).await.lock_owned().await;
-        if self.profile(alias).await? != *expected {
+        let guard = self.control(&expected.alias).await.lock_owned().await;
+        if self.profile(&expected.alias).await? != *expected {
             return Err(
                 SshError::Protocol("SSH profile changed before password update".into()).into(),
             );
         }
-        let password = password.filter(|secret| !secret.is_empty());
-        // 钥匙串写入在阻塞执行环境完成，期间不持有密码表锁。
-        let stored_changed = run_blocking(|| persist(password.as_deref()))?;
-        let cached_changed = self.passwords.with(|passwords| {
-            let changed = passwords
-                .get(alias)
-                .is_some_and(|previous| Some(previous.value()) != password.as_deref());
-            match password {
-                Some(password) => {
-                    passwords.insert(alias.clone(), CachedPassword::Settled(Arc::new(password)));
-                }
-                None => {
-                    passwords.remove(alias);
-                }
-            }
-            changed
+        let manager = self.clone();
+        let alias = expected.alias.clone();
+        // The owner, not the observer, holds admission through all side effects.
+        let operation = self.operations.spawn(async move {
+            let _guard = guard;
+            let passwords = manager.passwords.clone();
+            let cache_alias = alias.clone();
+            let password = password.filter(|secret| !secret.is_empty());
+            let changed = manager
+                .run_blocking(move || {
+                    let stored_changed = persist(password.as_deref())?;
+                    let cached_changed = passwords.with(|passwords| {
+                        let changed = passwords
+                            .get(&cache_alias)
+                            .is_some_and(|previous| Some(previous.value()) != password.as_deref());
+                        match password {
+                            Some(password) => {
+                                passwords.insert(
+                                    cache_alias,
+                                    CachedPassword::Settled(Arc::new(password)),
+                                );
+                            }
+                            None => {
+                                passwords.remove(&cache_alias);
+                            }
+                        }
+                        changed
+                    });
+                    Ok::<_, E>(stored_changed || cached_changed)
+                })
+                .await?;
+            let disconnect_error = if changed {
+                on_changed(&alias);
+                manager.disconnect_server_inner(&alias, None).await.err()
+            } else {
+                None
+            };
+            Ok(SshConfigCommit {
+                value: (),
+                changed,
+                disconnect_error,
+            })
         });
-        let changed = stored_changed || cached_changed;
-        let disconnect_error = if changed {
-            on_changed(alias);
-            self.disconnect_server_inner(alias, None).await.err()
-        } else {
-            None
-        };
-        Ok(SshConfigCommit {
-            value: (),
-            changed,
-            disconnect_error,
-        })
+        join_operation(operation).await
     }
 
     /// 读取当前进程内缓存的服务器 SSH 密码。
@@ -561,52 +595,61 @@ impl SshManager {
     /// Clears saved credentials before publishing removal of a managed SSH profile.
     /// `clear_password` reports whether saved credentials actually changed. After a change,
     /// `on_changed` runs once and the old connection is retired even if the config write fails.
+    /// Cancelling the observer does not interrupt this ordered revocation and removal.
     pub async fn delete_server<E>(
         &self,
         server_id: &str,
-        clear_password: impl FnOnce(&str) -> Result<bool, E> + Send,
-        on_changed: impl FnOnce(&str) + Send,
+        clear_password: impl FnOnce(&str) -> Result<bool, E> + Send + 'static,
+        on_changed: impl FnOnce(&str) + Send + 'static,
     ) -> Result<SshConfigCommit<()>, E>
     where
-        E: From<SshError>,
+        E: From<SshError> + Send + 'static,
     {
-        let _guard = self.control(server_id).await.lock_owned().await;
-        let removal = self.ssh_config.prepare_remove_managed(server_id).await?;
-        // 清除钥匙串与撤销缓存之间没有 `.await`，取消不会留下“凭据已清除但仍授权”的
-        // 缓存；密码表锁在钥匙串清除期间保持未锁定，其他别名继续推进。
-        let (stored_changed, cached_changed) = run_blocking(|| {
-            let stored_changed = clear_password(server_id)?;
-            let cached_changed = self
-                .passwords
-                .with(|passwords| passwords.remove(server_id).is_some());
-            Ok::<_, E>((stored_changed, cached_changed))
-        })?;
-        let credentials_changed = stored_changed || cached_changed;
-        let mut on_changed = Some(on_changed);
-        if credentials_changed && let Some(notify) = on_changed.take() {
-            notify(server_id);
-        }
-        if let Err(error) = removal.commit().await {
-            if credentials_changed
-                && let Err(cleanup) = self.disconnect_server_inner(server_id, None).await
-            {
-                tracing::warn!(alias = server_id, %cleanup, "SSH cleanup failed after clearing credentials");
+        let guard = self.control(server_id).await.lock_owned().await;
+        let manager = self.clone();
+        let alias = server_id.to_owned();
+        let operation = self.operations.spawn(async move {
+            let _guard = guard;
+            let removal = manager.ssh_config.prepare_remove_managed(&alias).await?;
+            let passwords = manager.passwords.clone();
+            let cache_alias = alias.clone();
+            // Cancellation of the observer must not stop revocation or publication
+            // after the keychain has already changed.
+            let credentials_changed = manager
+                .run_blocking(move || {
+                    let stored_changed = clear_password(&cache_alias)?;
+                    let cached_changed =
+                        passwords.with(|passwords| passwords.remove(&cache_alias).is_some());
+                    Ok::<_, E>(stored_changed || cached_changed)
+                })
+                .await?;
+            let mut on_changed = Some(on_changed);
+            if credentials_changed && let Some(notify) = on_changed.take() {
+                notify(&alias);
             }
-            return Err(error.into());
-        }
-        if let Some(notify) = on_changed {
-            notify(server_id);
-        }
-        let disconnect_error = self.disconnect_server_inner(server_id, None).await.err();
-        self.servers.write().await.remove(server_id);
-        if disconnect_error.is_none() {
-            self.states.write().await.remove(server_id);
-        }
-        Ok(SshConfigCommit {
-            value: (),
-            changed: true,
-            disconnect_error,
-        })
+            if let Err(error) = removal.commit().await {
+                if credentials_changed
+                    && let Err(cleanup) = manager.disconnect_server_inner(&alias, None).await
+                {
+                    tracing::warn!(alias, %cleanup, "SSH cleanup failed after clearing credentials");
+                }
+                return Err(error.into());
+            }
+            if let Some(notify) = on_changed {
+                notify(&alias);
+            }
+            let disconnect_error = manager.disconnect_server_inner(&alias, None).await.err();
+            manager.servers.write().await.remove(&alias);
+            if disconnect_error.is_none() {
+                manager.states.write().await.remove(&alias);
+            }
+            Ok(SshConfigCommit {
+                value: (),
+                changed: true,
+                disconnect_error,
+            })
+        });
+        join_operation(operation).await
     }
 
     /// 读取服务器的 canonical 连接状态。
@@ -1092,23 +1135,26 @@ impl SshManager {
         self.ensure_state(alias).await.send_replace(state);
     }
 }
-/// 在阻塞执行环境完成钥匙串等同步 I/O，运行时继续服务其他任务。
-///
-/// 调用方传入的是借用型闭包，无法满足 `spawn_blocking` 的 `'static` 要求；多线程运行时
-/// 下用 `block_in_place` 让出当前 worker，单线程运行时没有其他任务需要保护，直接执行。
-/// 闭包内没有 `.await`，因此调用方取消不会打断“凭据副作用 + 缓存更新”这一整体。
-fn run_blocking<T>(work: impl FnOnce() -> T) -> T {
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle)
-            if matches!(
-                handle.runtime_flavor(),
-                tokio::runtime::RuntimeFlavor::MultiThread
-            ) =>
-        {
-            tokio::task::block_in_place(work)
-        }
-        _ => work(),
+impl SshManager {
+    /// The tracked blocking task owns its captures until actual completion.
+    async fn run_blocking<T, E>(
+        &self,
+        work: impl FnOnce() -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<SshError> + Send + 'static,
+    {
+        join_operation(self.operations.spawn_blocking(work)).await
     }
+}
+
+async fn join_operation<T, E>(task: tokio::task::JoinHandle<Result<T, E>>) -> Result<T, E>
+where
+    E: From<SshError>,
+{
+    task.await
+        .map_err(|error| E::from(SshError::from(std::io::Error::other(error))))?
 }
 
 fn execution_environment(
@@ -1246,7 +1292,7 @@ mod tests {
         assert!(!unchanged.changed && !old.is_closed());
         unchanged.into_result()?;
 
-        let invalidated = AtomicBool::new(false);
+        let invalidated = Arc::new(AtomicBool::new(false));
         let changed = SshServerProfile {
             port: 23,
             ..profile
@@ -1278,20 +1324,24 @@ mod tests {
         assert!(!manager.has_server_password(&changed.alias).await);
 
         invalidated.store(false, Ordering::Relaxed);
-        let persisted = AtomicBool::new(false);
+        let persisted = Arc::new(AtomicBool::new(false));
+        let persist_flag = persisted.clone();
+        let notify_persisted = persisted.clone();
+        let notify_old = old.clone();
+        let notify_invalidated = invalidated.clone();
         let credentials = manager
             .update_server_password(
                 &changed,
                 Some("fixture-only".into()),
-                |value| {
+                move |value| {
                     assert_eq!(value, Some("fixture-only"));
-                    persisted.store(true, Ordering::Relaxed);
+                    persist_flag.store(true, Ordering::Relaxed);
                     Ok::<_, SshError>(true)
                 },
-                |_| {
-                    assert!(persisted.load(Ordering::Relaxed));
-                    assert!(!old.is_closed());
-                    invalidated.store(true, Ordering::Relaxed);
+                move |_| {
+                    assert!(notify_persisted.load(Ordering::Relaxed));
+                    assert!(!notify_old.is_closed());
+                    notify_invalidated.store(true, Ordering::Relaxed);
                 },
             )
             .await?;
@@ -1300,15 +1350,18 @@ mod tests {
         assert!(manager.has_server_password(&changed.alias).await);
 
         let old = failing_connection(&manager, &changed).await?;
-        let notifications = AtomicUsize::new(0);
+        let notifications = Arc::new(AtomicUsize::new(0));
+        let notify_count = notifications.clone();
+        let notify_old = old.clone();
+        let notify_alias = changed.alias.clone();
         let deleted = manager
             .delete_server(
                 &changed.alias,
                 |_| Ok::<_, SshError>(true),
-                |alias| {
-                    assert_eq!(alias, changed.alias);
-                    assert!(!old.is_closed());
-                    notifications.fetch_add(1, Ordering::Relaxed);
+                move |alias| {
+                    assert_eq!(alias, notify_alias);
+                    assert!(!notify_old.is_closed());
+                    notify_count.fetch_add(1, Ordering::Relaxed);
                 },
             )
             .await?;
@@ -1351,10 +1404,11 @@ mod tests {
         assert!(rejected.unwrap_err().to_string().contains("hand-written"));
 
         let old = failing_connection(&manager, &profile).await?;
-        let persisted = std::sync::Mutex::new(Some("synthetic-password".to_owned()));
+        let persisted = Arc::new(std::sync::Mutex::new(Some("synthetic-password".to_owned())));
+        let hydrate_store = persisted.clone();
         manager
-            .hydrate_server_password(&profile.alias, |_| {
-                Ok::<_, SshError>(persisted.lock().unwrap().clone())
+            .hydrate_server_password(&profile.alias, move |_| {
+                Ok::<_, SshError>(hydrate_store.lock().unwrap().clone())
             })
             .await?;
         let original = std::fs::read(config.path())?;
@@ -1372,19 +1426,24 @@ mod tests {
         assert!(!old.is_closed() && manager.has_server_password(&profile.alias).await);
         assert!(persisted.lock().unwrap().is_some());
 
-        let notifications = AtomicUsize::new(0);
+        let notifications = Arc::new(AtomicUsize::new(0));
         let saved_config = dir.path().join("saved-config");
+        let clear_config = config.clone();
+        let clear_saved_config = saved_config.clone();
+        let clear_store = persisted.clone();
+        let notify_old = old.clone();
+        let notify_count = notifications.clone();
         let failed = manager
             .delete_server(
                 &profile.alias,
-                |_| {
-                    std::fs::rename(config.path(), &saved_config)?;
-                    std::fs::create_dir(config.path())?;
-                    Ok::<_, SshError>(persisted.lock().unwrap().take().is_some())
+                move |_| {
+                    std::fs::rename(clear_config.path(), &clear_saved_config)?;
+                    std::fs::create_dir(clear_config.path())?;
+                    Ok::<_, SshError>(clear_store.lock().unwrap().take().is_some())
                 },
-                |_| {
-                    assert!(!old.is_closed());
-                    notifications.fetch_add(1, Ordering::Relaxed);
+                move |_| {
+                    assert!(!notify_old.is_closed());
+                    notify_count.fetch_add(1, Ordering::Relaxed);
                 },
             )
             .await
@@ -1438,6 +1497,21 @@ mod tests {
             Some("original")
         );
 
+        let failed = manager
+            .begin_password_attempt(alias, "rejected".into())
+            .await?;
+        let error = manager
+            .persist_password_attempt(failed, |_| {
+                Err(SshError::Protocol("keychain write rejected".into()))
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("keychain write rejected"));
+        assert_eq!(
+            manager.server_password(alias).await.as_deref(),
+            Some("original")
+        );
+
         let stale = manager.begin_password_attempt(alias, "old".into()).await?;
         manager
             .update_server_password(
@@ -1473,7 +1547,7 @@ mod tests {
     }
 
     /// 一个别名卡在钥匙串读取时，另一个别名的凭据读写仍可完成。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "current_thread")]
     async fn credential_read_for_one_alias_does_not_block_another_alias() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let manager = SshManager::new(None, None)
@@ -1491,12 +1565,18 @@ mod tests {
             slow_manager
                 .hydrate_server_password("slow", move |_| {
                     let _ = entered_tx.send(());
-                    let _ = release_rx.recv();
+                    release_rx
+                        .recv_timeout(std::time::Duration::from_secs(10))
+                        .expect("blocked credential read was not released");
                     Ok::<_, SshError>(Some("slow-secret".into()))
                 })
                 .await
         });
         entered_rx.await?;
+        assert!(
+            !slow.is_finished(),
+            "credential read blocked the single-thread runtime"
+        );
         // 读取仍在钥匙串内阻塞；此时另一个别名必须能独立完成。
         let fast = tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -1518,8 +1598,8 @@ mod tests {
         Ok(())
     }
 
-    /// 同别名有序：删除等待迟到的读取，且迟到的读取不能恢复已删除的密码。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// Cancelled observers must not release admission while a keychain read is in flight.
+    #[tokio::test(flavor = "current_thread")]
     async fn late_credential_read_cannot_restore_a_deleted_password() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let manager = SshManager::new(None, None)
@@ -1529,77 +1609,201 @@ mod tests {
             .await?
             .into_result()?;
         let store = Arc::new(std::sync::Mutex::new(Some("stored".to_owned())));
-        let events = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let (cleared_tx, cleared_rx) = std::sync::mpsc::channel::<()>();
-
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let hydrate_manager = manager.clone();
         let hydrate_store = store.clone();
-        let hydrate_events = events.clone();
         let hydrate = tokio::spawn(async move {
             hydrate_manager
                 .hydrate_server_password("ordered", move |_| {
-                    let loaded = hydrate_store
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
-                    hydrate_events
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push("read-start");
+                    let loaded = hydrate_store.lock().unwrap().clone();
                     let _ = entered_tx.send(());
-                    // 正确实现下删除必须等本别名锁，信号不会到达；限时等待只是失败兜底。
-                    let _ = cleared_rx.recv_timeout(std::time::Duration::from_millis(500));
-                    hydrate_events
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push("read-return");
-                    Ok::<_, SshError>(loaded)
+                    release_rx.recv_timeout(std::time::Duration::from_secs(10))?;
+                    Ok::<_, anyhow::Error>(loaded)
                 })
                 .await
         });
         entered_rx.await?;
+        hydrate.abort();
+        assert!(hydrate.await.unwrap_err().is_cancelled());
+        {
+            let blocked = manager.begin_password_attempt("ordered", "probe".into());
+            tokio::pin!(blocked);
+            assert!(futures::poll!(&mut blocked).is_pending());
+        }
 
-        let delete_manager = manager.clone();
         let delete_store = store.clone();
-        let delete_events = events.clone();
-        let delete = tokio::spawn(async move {
+        let delete = manager.delete_server(
+            "ordered",
+            move |_| Ok::<_, SshError>(delete_store.lock().unwrap().take().is_some()),
+            |_| {},
+        );
+        tokio::pin!(delete);
+        let pending = futures::poll!(&mut delete).is_pending();
+        release_tx.send(())?;
+        delete.await?.into_result()?;
+        assert!(pending, "deletion passed the in-flight credential read");
+        assert!(!manager.has_server_password("ordered").await);
+        assert!(store.lock().unwrap().is_none());
+        assert!(manager.list_servers().await.is_empty());
+        manager.shutdown().await?;
+        Ok(())
+    }
+
+    /// Both password write paths retain their lock after cancellation, so a newer
+    /// update cannot be overwritten by the older blocking write or cache publication.
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_password_writes_finish_before_a_newer_update() -> anyhow::Result<()> {
+        for authenticated in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let manager = SshManager::new(None, None)
+                .with_ssh_config(SshConfigFile::at(dir.path().join("config")));
+            let profile = ordered_profile("write");
+            manager
+                .save_server(profile.clone(), |_| {})
+                .await?
+                .into_result()?;
+            let store = Arc::new(std::sync::Mutex::new(None::<String>));
+            let notifications = Arc::new(AtomicUsize::new(0));
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let write_manager = manager.clone();
+            let write_profile = profile.clone();
+            let write_store = store.clone();
+            let notify_count = notifications.clone();
+            let attempt = if authenticated {
+                Some(
+                    manager
+                        .begin_password_attempt("write", "older".into())
+                        .await?,
+                )
+            } else {
+                None
+            };
+            let observer = tokio::spawn(async move {
+                let write = move |value: &str| {
+                    let _ = entered_tx.send(());
+                    release_rx.recv_timeout(std::time::Duration::from_secs(10))?;
+                    *write_store.lock().unwrap() = Some(value.to_owned());
+                    Ok::<_, anyhow::Error>(())
+                };
+                if let Some(attempt) = attempt {
+                    assert!(
+                        write_manager
+                            .persist_password_attempt(attempt, write)
+                            .await?
+                    );
+                } else {
+                    write_manager
+                        .update_server_password(
+                            &write_profile,
+                            Some("older".into()),
+                            move |value| {
+                                write(value.unwrap())?;
+                                Ok::<_, anyhow::Error>(true)
+                            },
+                            move |_| {
+                                notify_count.fetch_add(1, Ordering::Relaxed);
+                            },
+                        )
+                        .await?
+                        .into_result()?;
+                }
+                Ok::<_, anyhow::Error>(())
+            });
+            entered_rx.await?;
+            observer.abort();
+            assert!(observer.await.unwrap_err().is_cancelled());
+            {
+                let blocked = manager.begin_password_attempt("write", "probe".into());
+                tokio::pin!(blocked);
+                assert!(futures::poll!(&mut blocked).is_pending());
+            }
+
+            let next_store = store.clone();
+            let next = manager.update_server_password(
+                &profile,
+                Some("newer".into()),
+                move |value| {
+                    *next_store.lock().unwrap() = value.map(str::to_owned);
+                    Ok::<_, anyhow::Error>(true)
+                },
+                |_| {},
+            );
+            tokio::pin!(next);
+            assert!(futures::poll!(&mut next).is_pending());
+            release_tx.send(())?;
+            next.await?.into_result()?;
+            assert_eq!(store.lock().unwrap().as_deref(), Some("newer"));
+            assert_eq!(
+                manager.server_password("write").await.as_deref(),
+                Some("newer")
+            );
+            assert_eq!(
+                notifications.load(Ordering::Relaxed),
+                usize::from(!authenticated)
+            );
+            manager.shutdown().await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_deletion_still_revokes_and_publishes_removal() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = SshConfigFile::at(dir.path().join("config"));
+        let manager = SshManager::new(None, None).with_ssh_config(config.clone());
+        let profile = ordered_profile("delete");
+        manager
+            .save_server(profile.clone(), |_| {})
+            .await?
+            .into_result()?;
+        manager
+            .hydrate_server_password("delete", |_| Ok::<_, SshError>(Some("secret".into())))
+            .await?;
+        let old = failing_connection(&manager, &profile).await?;
+        let notifications = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let delete_manager = manager.clone();
+        let notify_count = notifications.clone();
+        let observer = tokio::spawn(async move {
             delete_manager
                 .delete_server(
-                    "ordered",
+                    "delete",
                     move |_| {
-                        delete_events
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push("clear");
-                        let _ = cleared_tx.send(());
-                        let had = delete_store
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .take()
-                            .is_some();
-                        Ok::<_, SshError>(had)
+                        let _ = entered_tx.send(());
+                        release_rx.recv_timeout(std::time::Duration::from_secs(10))?;
+                        Ok::<_, anyhow::Error>(true)
                     },
-                    |_| {},
+                    move |_| {
+                        notify_count.fetch_add(1, Ordering::Relaxed);
+                    },
                 )
                 .await
         });
+        entered_rx.await?;
+        observer.abort();
+        assert!(observer.await.unwrap_err().is_cancelled());
+        {
+            let blocked = manager.begin_password_attempt("delete", "probe".into());
+            tokio::pin!(blocked);
+            assert!(futures::poll!(&mut blocked).is_pending());
+        }
 
-        hydrate.await??;
-        delete.await??.into_result()?;
-        assert_eq!(
-            *events
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            vec!["read-start", "read-return", "clear"]
-        );
-        assert!(!manager.has_server_password("ordered").await);
-        assert!(
-            store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none()
-        );
+        let hydrate =
+            manager.hydrate_server_password("delete", |_| panic!("removed alias reached keychain"));
+        tokio::pin!(hydrate);
+        assert!(futures::poll!(&mut hydrate).is_pending());
+        release_tx.send(())?;
+        let result: Result<(), SshError> = hydrate.await;
+        assert!(matches!(result, Err(SshError::Protocol(_))));
+        assert_eq!(notifications.load(Ordering::Relaxed), 1);
+        assert!(old.is_closed());
+        assert!(!manager.has_server_password("delete").await);
+        assert!(manager.list_servers().await.is_empty());
+        assert!(config.read().await?.is_empty());
+        manager.shutdown().await?;
         Ok(())
     }
 
