@@ -495,6 +495,25 @@ def summarize(source: Path, output: Path):
                 f"{r.get('timing', {}).get('harborAgentMs')} | {peak} | {tokens.get('input')} | "
                 f"{tokens.get('cachedInput')} | {roles} |"
             )
+        text.extend([
+            "", "## 验证效率", "",
+            "| 任务 | 组 | 检查 / 构建 / 测试 | 重复构建 | 锁等待 | 验收报告 / 要求返修 | 共享执行者检查人数 / 检查次数 / 测试次数 | 主代理重复验收 |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for r in records:
+            stats = (r.get("collaboration") or {}).get("validation") or {}
+            values = [
+                " / ".join(str(stats.get(key, "—")) for key in group)
+                for group in (
+                    ("checkCalls", "buildCalls", "testCalls"),
+                    ("repeatedBuildCalls",), ("buildLockWaitCalls",),
+                    ("reviewReports", "needsChangesReports"),
+                    ("sharedCheckingExecutors", "sharedExecutorCheckCalls", "sharedExecutorTestCalls"),
+                    ("rootRepeatedReviewerCalls",),
+                )
+            ]
+            text.append(f"| {r['taskId']} | {r['variant']} | " + " | ".join(values) + " |")
+        text.extend(["", "按可识别的命令回执计数。重复参数可能对应不同版本，不能据此认定浪费。缺少原生统计时显示 —。"])
     text.extend(
         [
             "",

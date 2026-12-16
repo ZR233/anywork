@@ -8,11 +8,11 @@
       "workspace": "/repo/posthog",
       "cargoManifest": "rust/Cargo.toml"
     },
-    "abundant/wasm-simd": {
+    "abundant/kubernetes-rust-rewrite": {
       "dataset": "abundant/swe-marathon@2",
-      "ref": "sha256:38776dfca08199ebd82f73e3c5bad33edb0b66e9ac1f7fa23a19b11f5faf99ab",
+      "ref": "sha256:50e26d6df74c065b03cbdbff3a270408161ef957ef86e1d0ac0a370083a8e21a",
       "workspace": "/app",
-      "cargoManifest": "interpreter/Cargo.toml"
+      "cargoManifest": "Cargo.toml"
     }
   },
   "attempts": 1,

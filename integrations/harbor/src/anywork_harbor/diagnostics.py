@@ -12,6 +12,7 @@ from pathlib import Path
 from .artifacts import RunArtifacts, read_json
 from .costs import assessment_usd, decimal_text, sum_decimal
 from .pricing import PricingTable
+from .validation import ValidationMetrics
 
 EXECUTOR_ROLES = frozenset({"executor", "worktree_executor"})
 PREFIX_RESET_REASONS = frozenset(
@@ -359,6 +360,7 @@ def extract_native_metrics(
     once_times = defaultdict(list)
     exec_times = defaultdict(list)
     executor_commands = []
+    validation = ValidationMetrics()
     discover_calls = 0
     discover_list_calls = 0
     discover_details_calls = 0
@@ -398,6 +400,13 @@ def extract_native_metrics(
         }:
             continue
         calls.add(key)
+        member = members.get(thread_id, {})
+        validation.observe(
+            artifacts, original, tool_name,
+            "root" if thread_id == root_thread_id else member.get("role"),
+            thread_id, member.get("workspaceId"), call_starts.get(key, atom.get("startedAt")),
+            atom.get("finishedAt"), state,
+        )
         thread_counts[state + "Calls"] += 1
         if atom.get("wait") or tool_name == "agent_once":
             once = tool_name == "agent_once"
@@ -521,6 +530,7 @@ def extract_native_metrics(
             "parallelExecutorExecMs": _activity_ms(executor_commands)[2],
             "estimatedParallelExecutorResponseMs": _activity_ms(executor_responses)[2],
             "commandsAcrossThreads": sum(n > 1 for n in exec_frequencies.values()),
+            "validation": validation.summary(),
             "threads": threads,
         },
         "diagnostics": {

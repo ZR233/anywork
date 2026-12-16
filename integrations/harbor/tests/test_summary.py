@@ -71,6 +71,7 @@ def test_trial_report_preserves_independent_completeness_and_exact_artifacts(
     )
     source, output = tmp_path / "source", tmp_path / "report"
     source.mkdir()
+    plan["suite"] = "dev"
     record.update(variant="B", taskId="test")
     atomic_json(source / "plan.json", plan)
     atomic_json(source / "checkpoint.json", {"planHash": "test", "slots": {"trial": record}})
@@ -81,7 +82,10 @@ def test_trial_report_preserves_independent_completeness_and_exact_artifacts(
     assert report["costUsd"] == record["costUsd"]
     assert report["actualCostUsd"] == record["actualCostUsd"]
     assert "actualCostUsd" in (output / "trials.csv").read_text()
-    assert "实际费用 USD" in (output / "report.md").read_text()
+    markdown = (output / "report.md").read_text()
+    assert "实际费用 USD" in markdown
+    assert "## 验证效率" in markdown
+    assert persisted["trials"][0]["collaboration"]["validation"]["reviewReports"] == 0
 
 
 def test_unclassified_baseline_cost_is_diagnostic_not_standard_or_actual(tmp_path):
