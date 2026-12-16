@@ -9,6 +9,56 @@ use pl_model::{
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 
+#[test]
+fn openai_gateway_defaults_follow_the_wire_api_and_respect_explicit_opt_out() {
+    use pl_model::config::{AccountConfig, AccountTemplateId};
+    use pl_model::protocol::providers::openai;
+
+    let url = "https://gateway.invalid/v1";
+    for (template, endpoint) in [
+        ("openai", openai::endpoint(Some(url.into()))),
+        (
+            "openai-compatible",
+            openai::compatible_endpoint("gateway", url),
+        ),
+    ] {
+        let mut account = AccountConfig::from_explicit_models(endpoint.clone(), vec![])
+            .with_template(AccountTemplateId::new(template).unwrap());
+        let mut resolved = endpoint;
+        resolved.service_capabilities = account.service_capabilities().unwrap();
+        let mut model = ModelDefinition::compatible("gateway-model");
+        for (transport, expected) in [
+            (ModelTransportProfile::responses_http(), true),
+            (ModelTransportProfile::responses_websocket(), true),
+            (ModelTransportProfile::chat_completions_http(), false),
+        ] {
+            model.extra.binding.set_transport(transport);
+            assert_eq!(
+                resolved
+                    .effective_prompt_cache_policy(&model)
+                    .uses_prompt_cache_key(),
+                expected,
+                "{template}"
+            );
+        }
+        account.template = None;
+        assert_eq!(
+            account.service_capabilities().unwrap().prompt_cache.dialect,
+            PromptCacheDialect::ExplicitKey
+        );
+        for declaration in [
+            serde_json::json!({"source": "explicit"}),
+            serde_json::json!({"source": "explicit", "prompt_cache": {"dialect": "none"}}),
+        ] {
+            account.capabilities = serde_json::from_value(declaration).unwrap();
+            assert_eq!(
+                account.service_capabilities().unwrap().prompt_cache.dialect,
+                PromptCacheDialect::None
+            );
+        }
+    }
+}
+
 fn request() -> CompletionRequest {
     CompletionRequest::builder()
         .messages(vec![Message {
@@ -46,93 +96,30 @@ fn persisted_route_identity_is_unchanged_by_the_wire_key_format() {
 #[tokio::test]
 async fn cache_scopes_isolate_agents_accounts_models_and_auxiliary_work_on_the_wire() {
     let cases = [
-        (
-            "account-a",
-            "model-a",
-            "root-a",
-            None,
-            false,
-            PromptCacheDialect::ExplicitKey,
-        ),
-        (
-            "account-a",
-            "model-a",
-            "root-a",
-            None,
-            true,
-            PromptCacheDialect::ExplicitKey,
-        ),
-        (
-            "account-a",
-            "model-a",
-            "child-a",
-            None,
-            false,
-            PromptCacheDialect::ExplicitKey,
-        ),
-        (
-            "account-a",
-            "model-a",
-            "child-b",
-            None,
-            false,
-            PromptCacheDialect::ExplicitKey,
-        ),
-        (
-            "account-a",
-            "model-a",
-            "root-b",
-            None,
-            false,
-            PromptCacheDialect::ExplicitKey,
-        ),
-        (
-            "account-b",
-            "model-a",
-            "root-a",
-            None,
-            false,
-            PromptCacheDialect::ExplicitKey,
-        ),
-        (
-            "account-a",
-            "model-b",
-            "root-a",
-            None,
-            false,
-            PromptCacheDialect::ExplicitKey,
-        ),
-        (
-            "account-a",
-            "model-a",
-            "root-a",
-            Some("title"),
-            false,
-            PromptCacheDialect::ExplicitKey,
-        ),
+        ("account-a", "model-a", "root-a", None, false, None),
+        ("account-a", "model-a", "root-a", None, true, None),
+        ("account-a", "model-a", "child-a", None, false, None),
+        ("account-a", "model-a", "child-b", None, false, None),
+        ("account-a", "model-a", "root-b", None, false, None),
+        ("account-b", "model-a", "root-a", None, false, None),
+        ("account-a", "model-b", "root-a", None, false, None),
+        ("account-a", "model-a", "root-a", Some("title"), false, None),
         (
             "account-a",
             "model-a",
             "root-a",
             Some("tool-review"),
             false,
-            PromptCacheDialect::ExplicitKey,
+            None,
         ),
-        (
-            "account-a",
-            "model-a",
-            "root-a",
-            Some("title"),
-            true,
-            PromptCacheDialect::ExplicitKey,
-        ),
+        ("account-a", "model-a", "root-a", Some("title"), true, None),
         (
             "account-a",
             "model-a",
             "root-a",
             None,
             false,
-            PromptCacheDialect::None,
+            Some(PromptCacheDialect::None),
         ),
         (
             "account-a",
@@ -140,7 +127,7 @@ async fn cache_scopes_isolate_agents_accounts_models_and_auxiliary_work_on_the_w
             "root-a",
             None,
             true,
-            PromptCacheDialect::ImplicitPrefix,
+            Some(PromptCacheDialect::ImplicitPrefix),
         ),
     ];
     let fixture = FixtureServer::start(
@@ -178,7 +165,9 @@ async fn cache_scopes_isolate_agents_accounts_models_and_auxiliary_work_on_the_w
             format!("display-{index}"),
             fixture.base_url(),
         );
-        endpoint.service_capabilities.prompt_cache.dialect = dialect;
+        if let Some(dialect) = dialect {
+            endpoint.service_capabilities.prompt_cache.dialect = dialect;
+        }
         let mut info = ModelDefinition::compatible(model);
         info.extra.binding.set_transport(if websocket {
             ModelTransportProfile::responses_websocket()

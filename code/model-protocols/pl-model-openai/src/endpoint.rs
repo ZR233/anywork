@@ -33,7 +33,14 @@ pub fn compatible_endpoint(
     name: impl Into<String>,
     base_url: impl Into<String>,
 ) -> ProtocolEndpoint {
-    ProtocolEndpoint::new(COMPATIBLE_ID, name, base_url)
+    let mut endpoint = ProtocolEndpoint::new(COMPATIBLE_ID, name, base_url);
+    gateway_defaults(&mut endpoint.service_capabilities);
+    endpoint
+}
+
+pub(crate) fn gateway_defaults(capabilities: &mut ProtocolServiceCapabilities) {
+    // The wire policy only emits this hint for Responses, never Chat Completions.
+    capabilities.prompt_cache.dialect = PromptCacheDialect::ExplicitKey;
 }
 
 pub const SEARCH_DIALECT: StandaloneWebSearchDialect =
