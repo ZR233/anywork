@@ -1000,9 +1000,23 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
         .thread_persistence()
         .current_writer(&root.id, host.root().to_path_buf())
         .await?;
-    let current_file = host.context_database();
-    tokio::fs::rename(&current_file, current_file.with_extension("json.saved")).await?;
-    tokio::fs::create_dir(&current_file).await?;
+    // The live writer can recreate context.sqlite between rename and mkdir.
+    // Reject checkpoint publication in place, keeping the last durable state readable.
+    let db = sea_orm::Database::connect(
+        crate::studio::paths::sqlite_file_options(
+            &host.context_database(),
+            crate::studio::paths::SqliteFileMode::ReadWrite,
+            |options| options,
+        )
+        .await?,
+    )
+    .await?;
+    db.execute_unprepared(
+        "CREATE TRIGGER reject_current_save BEFORE INSERT ON checkpoint
+         BEGIN SELECT RAISE(ABORT, 'reject live checkpoint before deletion'); END",
+    )
+    .await?;
+    db.close().await?;
     owner
         .mutate_extensions(vec![ExtensionMutation::Put {
             id: "delete-fault".into(),
@@ -1017,7 +1031,7 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
     .await?
     .expect_err("the live Current writer must expose its real save failure");
     ensure!(
-        format!("{save_error:#}").contains("context.sqlite"),
+        format!("{save_error:#}").contains("reject live checkpoint before deletion"),
         "{save_error:#}"
     );
     let failed_current = current_writer
