@@ -4953,6 +4953,10 @@ async fn deepseek_responses_replaces_instruction_prefix_instead_of_appending() {
     call.execute().await.unwrap();
     session.close().await.unwrap();
     let records = fixture.finish().await.unwrap();
+    assert!(
+        records[0].body.get("prompt_cache_key").is_none(),
+        "DeepSeek uses implicit prefix caching even with a conversation scope"
+    );
     let input = records[0].body["input"].as_array().unwrap();
     // Safe ReplacePrefix keeps only the latest authority in the leading system message.
     assert!(input[0].to_string().contains(updated));
