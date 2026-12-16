@@ -216,8 +216,11 @@ impl StudioStorage {
 }
 
 /// A FIFO batch of concrete directory deltas and typed persisted worktree leases.
-/// SQLite work shares one transaction (and the same deletion fence reads); TOML replays
-/// remain idempotent in original order.
+/// Product-object writes still use SQLite transactions, while directory TOML
+/// replays are committed independently. Directory deltas are idempotent and
+/// already have their own FIFO retry boundary; keeping their fsync outside a
+/// product transaction prevents a slow filesystem from holding the shared
+/// SQLite connection.
 pub enum DirectoryWrite<'a, Lease> {
     Directory(&'a directory::DirectoryDelta),
     WorktreeLease {
@@ -231,23 +234,36 @@ impl StudioStorage {
         &self,
         batch: &[DirectoryWrite<'a, Lease>],
     ) -> Result<()> {
-        let transaction = self.database().begin().await?;
-        for item in batch {
-            match item {
+        let mut index = 0;
+        while index < batch.len() {
+            match &batch[index] {
                 DirectoryWrite::Directory(delta) => {
-                    self.persist_directory_summaries_on(delta, &transaction)
-                        .await?;
+                    // The directory owner has its own idempotent write boundary.
+                    // Do not keep the product SQLite connection checked out while
+                    // workspace/session manifests and TOML stores fsync.
+                    self.persist_directory_summaries(delta).await?;
+                    index += 1;
                 }
-                DirectoryWrite::WorktreeLease {
-                    owner_thread_id,
-                    lease,
-                } => {
-                    put_object(&transaction, owner_thread_id, *lease, crate::unix_seconds())
-                        .await?;
+                DirectoryWrite::WorktreeLease { .. } => {
+                    // Preserve the original FIFO/atomic boundary for contiguous
+                    // lease entries, but never let a directory fsync sit inside it.
+                    let transaction = self.database().begin().await?;
+                    while index < batch.len() {
+                        let DirectoryWrite::WorktreeLease {
+                            owner_thread_id,
+                            lease,
+                        } = &batch[index]
+                        else {
+                            break;
+                        };
+                        put_object(&transaction, owner_thread_id, *lease, crate::unix_seconds())
+                            .await?;
+                        index += 1;
+                    }
+                    transaction.commit().await?;
                 }
             }
         }
-        transaction.commit().await?;
         Ok(())
     }
 

@@ -82,7 +82,7 @@ impl HistoryStore {
         }
         validate_limits(limits)?;
         let path = path.as_ref();
-        if !path.try_exists()? {
+        if !tokio::fs::try_exists(path).await? {
             return Err(HistoryError::NotFound(path.display().to_string()));
         }
         let reader = schema::connect(path, true, false).await?;
@@ -123,8 +123,16 @@ impl HistoryStore {
         {
             tokio::fs::create_dir_all(parent).await?;
         }
-        let lease = WriterLease::acquire(path)?;
-        let existed = path.try_exists()?;
+        let (lease, existed) = {
+            let path = path.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let lease = WriterLease::acquire(&path)?;
+                let existed = path.try_exists()?;
+                Ok::<_, HistoryError>((lease, existed))
+            })
+            .await
+            .map_err(|error| HistoryError::Storage(error.into()))??
+        };
         let writer = schema::connect(path, false, !existed).await?;
         if (!existed || schema::is_empty(&writer).await?)
             && let Err(error) = schema::initialize(&writer, thread_id).await
