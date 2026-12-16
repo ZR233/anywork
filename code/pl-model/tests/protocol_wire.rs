@@ -4953,6 +4953,10 @@ async fn deepseek_responses_replaces_instruction_prefix_instead_of_appending() {
     call.execute().await.unwrap();
     session.close().await.unwrap();
     let records = fixture.finish().await.unwrap();
+    assert!(
+        records[0].body.get("prompt_cache_key").is_none(),
+        "DeepSeek uses implicit prefix caching even with a conversation scope"
+    );
     let input = records[0].body["input"].as_array().unwrap();
     // Safe ReplacePrefix keeps only the latest authority in the leading system message.
     assert!(input[0].to_string().contains(updated));
@@ -5214,9 +5218,8 @@ async fn stable_cache_hint_keeps_diagnostics_separate_from_changed_instructions(
     ])
     .await
     .unwrap();
-    let mut endpoint =
+    let endpoint =
         pl_model::protocol::providers::openai::compatible_endpoint("cache", fixture.base_url());
-    endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::ExplicitKey;
     let factory = ModelFactory::new(ThreadModel::new(
         pl_model::runtime::new_with_account_id(
             "fixture",

@@ -50,7 +50,7 @@ pub enum AccountModelCatalogConfig {
 ///
 /// template 实例通常继承 registry 默认能力；显式配置可覆盖任意兼容 endpoint。
 ///
-/// 当前 wire 值只有 `source = "template_defaults"`；旧 `preset_defaults` 只在配置
+/// 当前支持 `template_defaults` 和 `explicit`。旧 `preset_defaults` 只在配置
 /// 22→23 迁移边界转换，正常读取不接受。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "source", rename_all = "snake_case")]
@@ -363,36 +363,40 @@ impl AccountConfig {
         registry: crate::protocol::ProtocolRegistry<'_>,
     ) -> Result<ProtocolServiceCapabilities> {
         let override_policy = registry.resolve(&self.protocol)?.on_base_url_override;
-        match &self.capabilities {
-            AccountCapabilitySelection::Explicit(capabilities) => Ok(capabilities.clone()),
-            AccountCapabilitySelection::TemplateDefaults => match self.template_id() {
-                Some(template_id) => super::builtin_account_catalog()?
-                    .templates
-                    .into_iter()
-                    .find(|template| &template.id == template_id)
-                    .map(|template| {
-                        let mut capabilities = template.service_capabilities;
-                        if self.base_url.trim_end_matches('/')
-                            != template.account.base_url.trim_end_matches('/')
-                        {
-                            capabilities.remote_compaction = false;
-                            capabilities.history_instruction_role = Default::default();
-                            capabilities.files = Default::default();
-                            capabilities.responses_tools = Default::default();
-                            capabilities.web_search.hosted_responses = false;
-                            capabilities.prompt_cache = Default::default();
-                            if let Some(restrict) = override_policy {
-                                restrict(&mut capabilities);
-                            }
-                        }
-                        capabilities
-                    })
-                    .ok_or_else(|| {
-                        PureError::ConfigError(format!("unknown account template: {template_id}"))
-                    }),
-                None => Ok(ProtocolServiceCapabilities::default()),
-            },
+        if let AccountCapabilitySelection::Explicit(capabilities) = &self.capabilities {
+            return Ok(capabilities.clone());
         }
+
+        // A template-less account also uses a custom endpoint. Only canonical
+        // template URLs can inherit all service capabilities unchanged.
+        let mut capabilities = if let Some(template_id) = self.template_id() {
+            let template = super::builtin_account_catalog()?
+                .templates
+                .into_iter()
+                .find(|template| &template.id == template_id)
+                .ok_or_else(|| {
+                    PureError::ConfigError(format!("unknown account template: {template_id}"))
+                })?;
+            if self.base_url.trim_end_matches('/')
+                == template.account.base_url.trim_end_matches('/')
+            {
+                return Ok(template.service_capabilities);
+            }
+            let mut capabilities = template.service_capabilities;
+            capabilities.remote_compaction = false;
+            capabilities.history_instruction_role = Default::default();
+            capabilities.files = Default::default();
+            capabilities.responses_tools = Default::default();
+            capabilities.web_search.hosted_responses = false;
+            capabilities.prompt_cache = Default::default();
+            capabilities
+        } else {
+            ProtocolServiceCapabilities::default()
+        };
+        if let Some(apply_defaults) = override_policy {
+            apply_defaults(&mut capabilities);
+        }
+        Ok(capabilities)
     }
 
     /// 返回该 account 的图像生成服务及其可用模型；未声明能力时返回 `None`。

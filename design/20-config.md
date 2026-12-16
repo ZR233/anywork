@@ -209,7 +209,9 @@ MiniMax 的按量模板 `minimax`／`minimax-cn` 与订阅模板 `minimax-m-plan
 
 MiniMax 账号用量按模板和地区分派：按量读同区官方 `/account/query_balance` 的余额快照，订阅读 `/v1/token_plan/remains` 的额度窗口，不读取控制台 Cookie、交易明细或跨区探测。用量查询只发送到官方端点，不经自定义网关或重定向转交凭据。返回的可用金额、已用比例和重置时间各按原契约映射；无可验证的币种、计数或无限窗口不伪造为普通读数。多模型共享的窗口不累计两次，查询身份变更不复用另一账号、地区或凭据代次的观测。
 
-账号端点服务能力与单模型能力严格区分：账号服务能力表征服务端点是否支持 Responses 托管工具（hosted tools）、托管或独立联网搜索（携带 `OpenAIResponses` 或 `DeepSeekResponses` 方言）以及图像生成（携带 `Images` 方言与生图模型前缀）；模型能力则表征当前模型自身是否支持原生搜索、函数调用或多模态输入。官方 OpenAI 端点默认开启 Responses 托管工具，若用户覆盖为自定义 `base_url` 则默认关闭；xAI 权威端点默认继承 `prompt_cache_key` 缓存方言，若覆盖为非权威 `base_url` 则由 `TemplateDefaults` 自动撤销该缓存方言。自定义 Responses 服务确认支持缓存键后，可通过现有 `capabilities.source = "explicit"` 与 `capabilities.prompt_cache.dialect = "open_ai_prompt_cache_key"` 声明；这不启用其他未声明的服务能力。每个智能体的缓存归属由运行时按 Thread 生成，用户配置、模型固定 body 和参数映射不提供原始键覆盖入口。
+账号端点服务能力与单模型能力严格区分：账号服务能力表征服务端点是否支持 Responses 托管工具（hosted tools）、托管或独立联网搜索（携带 `OpenAIResponses` 或 `DeepSeekResponses` 方言）以及图像生成（携带 `Images` 方言与生图模型前缀）；模型能力则表征当前模型自身是否支持原生搜索、函数调用或多模态输入。官方 OpenAI 端点默认开启 Responses 托管工具，若用户覆盖为自定义 `base_url` 则默认关闭；xAI 权威端点默认继承 `prompt_cache_key` 缓存方言，若覆盖为非权威 `base_url` 则由 `TemplateDefaults` 自动撤销该缓存方言。
+
+使用默认能力的 `open_ai` 和 `open_ai_compatible` 账号会在 Responses 请求中发送 `prompt_cache_key`，包括更换 `base_url` 和没有模板的账号。Chat Completions 不发送此字段。若网关拒绝该字段，可在 `capabilities.source = "explicit"` 下设置 `capabilities.prompt_cache.dialect = "none"`。显式能力整体替换默认值，须保留其他需要的能力。已有显式配置保持原样，未声明缓存方言时也不发键，可设为 `open_ai_prompt_cache_key` 开启。每个智能体的缓存归属由运行时按 Thread 生成，用户配置、模型固定 body 和参数映射不提供原始键覆盖入口。
 
 内置、在线和手填模型统一解析为 `ModelDefinition`。账号配置中的手填条目以 `base.slug` 为身份，可按需声明 Codex 基础字段与项目扩展字段。项目能力声明补充可发送的模态、来源、编码与体积限制，纯文本路由只需账号连接信息与模型标识。完整字段与合成顺序见[模型定义](./06-model.md#67-模型目录启用资格与远程压缩)。
 
