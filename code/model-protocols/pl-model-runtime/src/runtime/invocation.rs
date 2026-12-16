@@ -1170,6 +1170,7 @@ pub(in crate::runtime) mod chatgpt_tests {
         let mut session = model.open_session().await.unwrap();
         let prepared = session
             .prepare(ModelRequest {
+                cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("t"),
                 thread_id: "t".into(),
                 turn_id: "turn".into(),
                 attempt_id: "a".into(),

@@ -2040,6 +2040,7 @@ async fn compaction_keeps_recent_execution_proof_without_reexecuting_the_tool() 
     let compacted = source
         .compact(
             ModelRequest {
+                cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("proof-thread"),
                 thread_id: "proof-thread".into(),
                 turn_id: "proof-task".into(),
                 attempt_id: "proof-compaction".into(),
@@ -2263,6 +2264,7 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
     let mut endpoint =
         pl_model::protocol::providers::openai::compatible_endpoint("capacity", fixture.base_url());
     endpoint.service_capabilities.remote_compaction = true;
+    endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::ExplicitKey;
     let mut info = model("capacity-model", ModelTransportProfile::responses_http());
     info.extra
         .capabilities
@@ -2290,6 +2292,7 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
         .await
         .unwrap();
     let mut request = ModelRequest {
+        cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("capacity-thread"),
         thread_id: "capacity-thread".into(),
         turn_id: "old-turn".into(),
         attempt_id: "old-attempt".into(),
@@ -2319,9 +2322,11 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
     let call = session.prepare(request.clone()).await.unwrap();
     call.execute().await.unwrap();
     session.close().await.unwrap();
+    let mut compact_request = request.clone();
+    compact_request.thread_id = "branch-compacting".into();
     let mut compacted = source
         .compact(
-            request.clone(),
+            compact_request,
             pl_model::runtime::ThreadCompactionOptions {
                 strategy: pl_model::runtime::ThreadCompactionStrategy::PreferNative,
                 instructions: "compact".into(),
@@ -2467,5 +2472,144 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
             .unwrap()
             .is_none()
     );
-    fixture.finish().await.unwrap();
+    let requests = fixture.finish().await.unwrap();
+    let key = requests[0].body["prompt_cache_key"].as_str().unwrap();
+    assert_eq!(requests[1].body["prompt_cache_key"], key);
+}
+
+#[tokio::test]
+async fn conversation_fork_inherits_only_history_and_selected_cache_affinity() {
+    use any_agent::thread::context_preparation::{
+        ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
+    };
+    use any_agent::{AgentState, ForkCachePolicy};
+    #[derive(Debug)]
+    struct ObserveScope(Arc<std::sync::OnceLock<(String, any_agent::model::CacheScopeId)>>);
+    impl ContextPreparationHook for ObserveScope {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            self.0
+                .set((request.model.thread_id, request.model.cache_scope_id))
+                .unwrap();
+            ContextPreparation::Unchanged
+        }
+    }
+    let fixture = FixtureServer::start(
+        ["parent", "shared", "resumed", "grandchild", "independent"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, prompt)| {
+                Step::prompt(
+                    Protocol::ResponsesHttp,
+                    prompt,
+                    index,
+                    Reply::Sse(responses_text(
+                        "answer",
+                        &format!("response-{index}"),
+                        "fixture-model",
+                    )),
+                )
+            })
+            .collect(),
+    )
+    .await
+    .unwrap();
+    let mut endpoint =
+        pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url());
+    endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::ExplicitKey;
+    let runtime = pl_model::runtime::new_with_account_id(
+        "fixture",
+        endpoint,
+        model("fixture-model", ModelTransportProfile::responses_http()),
+    )
+    .unwrap();
+    let factory = ModelFactory::new(pl_model::runtime::ThreadModel::new(runtime, None));
+    let parent =
+        crate::support::start_current("root".into(), Some(factory.open_session().await.unwrap()))
+            .await
+            .unwrap();
+    parent
+        .run_turn(replay_turn("parent", CancellationToken::new()))
+        .await
+        .unwrap();
+    let saved = parent.export_state().await.unwrap();
+    parent.close().await.unwrap();
+    let original = saved.clone().into_current();
+    assert!(!original.state.context.records.is_empty());
+    assert!(
+        saved
+            .fork_conversation("root".into(), ForkCachePolicy::Inherit)
+            .is_err()
+    );
+    let shared = saved
+        .fork_conversation("branch".into(), ForkCachePolicy::Inherit)
+        .unwrap();
+    let branch = shared.clone().into_current();
+    assert_eq!(branch.state.context, original.state.context);
+    assert!(branch.state.last_attempt_usage.is_none());
+    assert!(branch.state.private_context.is_none());
+    let run = async |state: AgentState, prompt: &str| {
+        let bytes = serde_json::to_vec(&state).unwrap();
+        let current = AgentState::from_json(&bytes, state.id())
+            .unwrap()
+            .into_current();
+        let expected = (state.id().to_owned(), current.cache_scope_id());
+        let host =
+            crate::support::restore_current(current, Some(factory.open_session().await.unwrap()))
+                .await
+                .unwrap();
+        let observed = Arc::new(std::sync::OnceLock::new());
+        host.set_context_preparation(Some(ContextPreparer::new(ObserveScope(observed.clone()))))
+            .await
+            .unwrap();
+        let turn = replay_turn(prompt, CancellationToken::new());
+        host.submit_input(
+            ThreadInput {
+                id: format!("input-{prompt}"),
+                purpose: InputPurpose::Message,
+                payload: OpaquePayload::text(prompt),
+                context: turn.content,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let result = host
+            .resume_current(turn.turn_id, turn.max_model_steps, turn.cancellation)
+            .await
+            .unwrap();
+        assert_eq!(result.outcome, TurnOutcome::Completed);
+        assert_eq!(observed.get(), Some(&expected));
+        let after = host.export_state().await.unwrap();
+        assert_eq!(after.id(), state.id());
+        host.close().await.unwrap();
+        after
+    };
+    let after = run(shared, "shared").await;
+    let grandchild = after
+        .fork_conversation("leaf".into(), ForkCachePolicy::Inherit)
+        .unwrap();
+    run(after, "resumed").await;
+    run(grandchild, "grandchild").await;
+    run(
+        saved
+            .fork_conversation("separate".into(), ForkCachePolicy::Independent)
+            .unwrap(),
+        "independent",
+    )
+    .await;
+    let requests = fixture.finish().await.unwrap();
+    assert_eq!(requests.len(), 5);
+    let key = requests[0].body["prompt_cache_key"].as_str().unwrap();
+    for request in &requests[1..4] {
+        assert_eq!(request.body["prompt_cache_key"], key);
+    }
+    assert_ne!(requests[4].body["prompt_cache_key"].as_str().unwrap(), key);
+    let inputs = |i: usize| requests[i].body["input"].as_array().unwrap();
+    assert!(inputs(1).starts_with(inputs(0)));
+    assert_eq!(
+        inputs(1)[..inputs(1).len() - 1],
+        inputs(4)[..inputs(4).len() - 1]
+    );
+    assert!(inputs(2).starts_with(inputs(1)));
+    assert!(inputs(3).starts_with(inputs(1)));
 }

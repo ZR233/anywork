@@ -611,6 +611,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
         tool_calls: vec![],
     });
     let request = ModelRequest {
+        cache_scope_id: pl_model::runtime::CacheScopeId::for_thread("usage-handoff"),
         thread_id: "usage-handoff".into(),
         turn_id: "target-turn".into(),
         attempt_id: "target-turn:0".into(),

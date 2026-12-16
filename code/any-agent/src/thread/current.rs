@@ -21,7 +21,7 @@ use super::{
 use crate::context::{
     ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload,
 };
-use crate::model::{ModelError, ModelToolDeclaration, ToolCallMode};
+use crate::model::{CacheScopeId, ModelError, ModelToolDeclaration, ToolCallMode};
 
 mod capture;
 mod process_observation;
@@ -115,6 +115,10 @@ impl<'de> Deserialize<'de> for RuntimeEpoch {
 pub struct ThreadCurrent {
     pub schema_version: u32,
     pub thread_id: String,
+    /// Only full-history branches can inherit a different conversation scope.
+    /// Absence means local ownership, including checkpoints predating forks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) inherited_cache_scope: Option<CacheScopeId>,
     pub saved_runtime_epoch: RuntimeEpoch,
     pub snapshot_revision: u64,
     pub saved_at: i64,
@@ -493,7 +497,45 @@ impl ThreadCurrentState {
     }
 }
 
+/// Which conversation cache a host-authorized full-history branch uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForkCachePolicy {
+    Inherit,
+    Independent,
+}
+
 impl ThreadCurrent {
+    pub fn cache_scope_id(&self) -> CacheScopeId {
+        self.inherited_cache_scope
+            .clone()
+            .unwrap_or_else(|| CacheScopeId::for_thread(&self.thread_id))
+    }
+
+    /// Branch the complete committed conversation, never an in-flight tool batch or private
+    /// transport state. The host authorizes access to the history and its resource references,
+    /// allocates a fresh thread ID and binds the new owner's resources independently.
+    pub fn fork_conversation(
+        &self,
+        thread_id: String,
+        policy: ForkCachePolicy,
+    ) -> Result<Self, CurrentError> {
+        self.validate(&self.thread_id)?;
+        let source = self.cache_scope_id();
+        if thread_id.trim().is_empty()
+            || thread_id == self.thread_id
+            || thread_id == source.as_str()
+        {
+            return Err(CurrentError::InvalidIdentity);
+        }
+        self.state.context.validate_complete()?;
+        let mut branch = Self::new(thread_id, RuntimeEpoch::new());
+        branch.state.context = self.state.context.clone();
+        if policy == ForkCachePolicy::Inherit {
+            branch.inherited_cache_scope = Some(source);
+        }
+        Ok(branch)
+    }
+
     pub fn from_json(bytes: &[u8], thread_id: &str) -> Result<Self, CurrentError> {
         let mut current: Self = serde_json::from_slice(bytes)?;
         // Older saves can contain previews after their tasks left Current.
@@ -515,6 +557,7 @@ impl ThreadCurrent {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             thread_id,
+            inherited_cache_scope: None,
             saved_runtime_epoch: epoch,
             snapshot_revision: 0,
             saved_at: 0,
@@ -529,6 +572,13 @@ impl ThreadCurrent {
         }
         if thread_id.is_empty() || self.thread_id != thread_id {
             return Err(CurrentError::ThreadIdentity(thread_id.into()));
+        }
+        if self
+            .inherited_cache_scope
+            .as_ref()
+            .is_some_and(|scope| scope.as_str().trim().is_empty() || scope.as_str() == thread_id)
+        {
+            return Err(CurrentError::InvalidIdentity);
         }
         if self.state.continuation_operations.len() > 64 {
             return Err(CurrentError::InvalidIdentity);

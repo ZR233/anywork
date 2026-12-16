@@ -1009,6 +1009,7 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
     {
         let output = session
             .prepare(ModelRequest {
+                cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("gemini-thread"),
                 thread_id: "gemini-thread".into(),
                 turn_id: "turn".into(),
                 attempt_id: attempt.into(),

@@ -219,6 +219,7 @@ impl AgentHost {
         let wake_registry = Arc::new(super::super::wake::WakeRegistry::default());
         let announced_inbox_sequence = state.inbox_sequence;
         let mut owner = Owner {
+            cache_scope_id: current.cache_scope_id(),
             driver_mode,
             validated_context: None,
             active: None,

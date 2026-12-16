@@ -165,6 +165,7 @@ async fn context_preview_includes_frozen_hosted_solo_tools_and_pending_input() {
         },
     )]);
     let mut request = ModelRequest {
+        cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("preview-thread"),
         thread_id: "preview-thread".into(),
         turn_id: "pending-turn".into(),
         attempt_id: "preview-attempt".into(),
@@ -2124,6 +2125,7 @@ async fn apply_patch_freeform_declares_custom_grammar_for_native_responses() {
         .unwrap();
     let prepared = session
         .prepare(ModelRequest {
+            cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("patch-thread"),
             thread_id: "patch-thread".into(),
             turn_id: "patch-turn".into(),
             attempt_id: "patch-attempt".into(),
@@ -2462,7 +2464,7 @@ async fn xai_responses_preserves_effort_cache_scope_and_function_schema() {
                 }))
                 .build(),
             ModelInvocationContext::new(Default::default())
-                .with_prompt_cache_scope(PromptCacheScope::thread("xai-session")),
+                .with_prompt_cache_scope(PromptCacheScope::conversation(pl_model::runtime::CacheScopeId::for_thread("xai-session"))),
         )
         .await
         .unwrap();
@@ -2652,6 +2654,9 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
         {
             let output = session
                 .prepare(ModelRequest {
+                    cache_scope_id: pl_model_types::model::CacheScopeId::for_thread(
+                        "identity-thread",
+                    ),
                     thread_id: "identity-thread".into(),
                     turn_id: "turn".into(),
                     attempt_id: (*attempt).into(),
@@ -2822,6 +2827,9 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
                     };
                 }
                 let invalid = ModelRequest {
+                    cache_scope_id: pl_model_types::model::CacheScopeId::for_thread(
+                        "identity-thread",
+                    ),
                     thread_id: "identity-thread".into(),
                     turn_id: "turn".into(),
                     attempt_id: "next-identity-check".into(),
@@ -3597,8 +3605,11 @@ async fn openai_image_is_replayable_and_records_cache_usage_without_write_price(
     let result = runtime
         .complete(
             image_request("describe", bytes.clone()),
-            ModelInvocationContext::new(Default::default())
-                .with_prompt_cache_scope(PromptCacheScope::thread("stable-key")),
+            ModelInvocationContext::new(Default::default()).with_prompt_cache_scope(
+                PromptCacheScope::conversation(pl_model::runtime::CacheScopeId::for_thread(
+                    "stable-key",
+                )),
+            ),
         )
         .await
         .unwrap();
@@ -3827,8 +3838,11 @@ async fn native_compaction_returns_checkpoint_and_retains_reported_usage() {
     runtime
         .complete(
             prefix.clone(),
-            ModelInvocationContext::new(Default::default())
-                .with_prompt_cache_scope(PromptCacheScope::thread("compact-thread")),
+            ModelInvocationContext::new(Default::default()).with_prompt_cache_scope(
+                PromptCacheScope::conversation(pl_model::runtime::CacheScopeId::for_thread(
+                    "compact-thread",
+                )),
+            ),
         )
         .await
         .unwrap();
@@ -3837,8 +3851,11 @@ async fn native_compaction_returns_checkpoint_and_retains_reported_usage() {
         .unwrap()
         .checkpoint(
             prefix,
-            ModelInvocationContext::new(Default::default())
-                .with_prompt_cache_scope(PromptCacheScope::thread("compact-thread")),
+            ModelInvocationContext::new(Default::default()).with_prompt_cache_scope(
+                PromptCacheScope::conversation(pl_model::runtime::CacheScopeId::for_thread(
+                    "compact-thread",
+                )),
+            ),
         )
         .await
         .unwrap();
@@ -4005,6 +4022,7 @@ async fn disabled_policy_uses_text_summary_even_when_service_declares_native_sup
     let result = model
         .compact(
             ModelRequest {
+                cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("disabled-thread"),
                 thread_id: "disabled-thread".into(),
                 turn_id: "disabled-turn".into(),
                 attempt_id: "disabled-attempt".into(),
@@ -4176,6 +4194,7 @@ async fn codex_oauth_auto_native_checkpoint_replays_after_policy_is_disabled() {
     }];
     let make_request = |revision, records: Vec<ContextRecord>, attempt: &str| {
         ModelRequest {
+        cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("codex-thread"),
         thread_id: "codex-thread".into(),
         turn_id: "codex-turn".into(),
         attempt_id: attempt.into(),
@@ -4441,6 +4460,7 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
     let result = source
         .compact(
             ModelRequest {
+                cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("origin-thread"),
                 thread_id: "origin-thread".into(),
                 turn_id: "origin-turn".into(),
                 attempt_id: "origin-attempt".into(),
@@ -4536,6 +4556,7 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
     source
         .estimate_input(
             &ModelRequest {
+                cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("origin-thread"),
                 thread_id: "origin-thread".into(),
                 turn_id: "origin-turn".into(),
                 attempt_id: "replay-attempt".into(),
@@ -4708,6 +4729,7 @@ async fn instruction_snapshot_revision_and_hash_are_validated_before_admission()
     };
     let hash = pl_model_types::context::content_hash(b"current authority");
     let request = |records: Vec<ContextRecord>| ModelRequest {
+        cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("snapshot-thread"),
         thread_id: "snapshot-thread".into(),
         turn_id: "turn".into(),
         attempt_id: "attempt".into(),
@@ -4773,6 +4795,7 @@ async fn appended_full_snapshot_keeps_tool_scheduling_rules_and_stable_prefix() 
     let updated = "new complete authority";
     let call = session
         .prepare(ModelRequest {
+            cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("snapshot-thread"),
             thread_id: "snapshot-thread".into(),
             turn_id: "turn".into(),
             attempt_id: "attempt".into(),
@@ -4872,6 +4895,7 @@ async fn deepseek_responses_replaces_instruction_prefix_instead_of_appending() {
     let updated = "new complete authority";
     let call = session
         .prepare(ModelRequest {
+            cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("deepseek-thread"),
             thread_id: "deepseek-thread".into(),
             turn_id: "turn".into(),
             attempt_id: "attempt".into(),
@@ -5207,6 +5231,7 @@ async fn stable_cache_hint_keeps_diagnostics_separate_from_changed_instructions(
     for index in 0..2 {
         let call = session
             .prepare(ModelRequest {
+                cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("stable-thread"),
                 thread_id: "stable-thread".into(),
                 turn_id: format!("turn-{index}"),
                 attempt_id: format!("attempt-{index}"),

@@ -3,31 +3,24 @@ use crate::{
     model::ModelDefinition,
     protocol::{ProtocolEndpoint, WireApi},
 };
+use pl_model_types::model::CacheScopeId;
 use sha2::{Digest, Sha256};
 
-/// Host-owned cache affinity, independent of transport, trace IDs and prefix diagnostics.
-///
-/// Each agent supplies its own stable Thread ID. Auxiliary work remains bound to that Thread,
-/// but uses a separate purpose so title/review traffic does not compete with its conversation.
+/// Conversations can share a lineage. Auxiliary traffic always belongs to the actual thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptCacheScope {
-    thread_id: String,
+    id: CacheScopeId,
     purpose: Option<String>,
 }
 
 impl PromptCacheScope {
-    /// Conversation and compaction for the same Thread share this scope.
-    pub fn thread(thread_id: impl Into<String>) -> Self {
-        Self {
-            thread_id: thread_id.into(),
-            purpose: None,
-        }
+    pub fn conversation(id: CacheScopeId) -> Self {
+        Self { id, purpose: None }
     }
 
-    /// A stable auxiliary purpose within the owning Thread, such as `title` or `tool-review`.
-    pub fn auxiliary(thread_id: impl Into<String>, purpose: impl Into<String>) -> Self {
+    pub fn auxiliary(thread_id: &str, purpose: impl Into<String>) -> Self {
         Self {
-            thread_id: thread_id.into(),
+            id: CacheScopeId::for_thread(thread_id),
             purpose: Some(purpose.into()),
         }
     }
@@ -38,11 +31,11 @@ impl PromptCacheScope {
         endpoint: &ProtocolEndpoint,
         model: &ModelDefinition,
     ) -> pl_protocol::Result<Option<String>> {
-        if self.thread_id.trim().is_empty()
+        if self.id.as_str().trim().is_empty()
             || self.purpose.as_ref().is_some_and(|p| p.trim().is_empty())
         {
             return Err(pl_protocol::PureError::ConfigError(
-                "prompt cache scope requires a nonempty Thread ID and auxiliary purpose".into(),
+                "prompt cache scope requires a nonempty scope ID and auxiliary purpose".into(),
             ));
         }
         if !endpoint
@@ -52,64 +45,51 @@ impl PromptCacheScope {
             return Ok(None);
         }
         let isolation = binding_cache_namespace(account_id, endpoint);
-        let key = match &self.purpose {
-            None => cache_digest(
-                &isolation,
-                &self.thread_id,
-                &model.base.slug,
-                model.extra.binding.transport.protocol,
-            ),
-            Some(purpose) => {
-                let mut hash = Sha256::new();
-                for part in [
-                    "pl-model/auxiliary-cache-key/v1",
-                    &isolation,
-                    &self.thread_id,
-                    purpose,
-                    &model.base.slug,
-                    match model.extra.binding.transport.protocol {
-                        WireApi::Responses => "responses",
-                        WireApi::ChatCompletions => "chatCompletions",
-                        WireApi::GeminiGenerateContent => "geminiGenerateContent",
-                    },
-                ] {
-                    hash.update((part.len() as u64).to_le_bytes());
-                    hash.update(part.as_bytes());
-                }
-                hex::encode(hash.finalize())
-            }
-        };
-        Ok(Some(key))
+        Ok(Some(cache_digest(
+            &isolation,
+            self.id.as_str(),
+            self.purpose.as_deref(),
+            &model.base.slug,
+            model.extra.binding.transport.protocol,
+        )))
     }
 }
 
-/// Derives a deterministic cache hint from stable model input identity and host isolation.
-/// The isolation value must represent an account/deployment boundary and contain no credentials.
-/// Appended dynamic context, timestamps, scope labels and diagnostic generations do not rotate it.
-pub fn derive_prompt_cache_key(
+/// Persisted route provenance uses the original domain and binding label, never a fork ID.
+pub(super) fn route_identity(
     isolation: &str,
-    thread_id: &str,
+    binding: &str,
     model: &str,
     protocol: WireApi,
 ) -> String {
-    // This representation is also persisted as route provenance. Keep it unchanged when
-    // shortening the actual provider hint to a 64-character digest.
-    format!("pl:{}", cache_digest(isolation, thread_id, model, protocol))
+    format!(
+        "pl:{}",
+        cache_digest(isolation, binding, None, model, protocol)
+    )
 }
 
-fn cache_digest(isolation: &str, thread_id: &str, model: &str, protocol: WireApi) -> String {
+fn cache_digest(
+    isolation: &str,
+    scope: &str,
+    purpose: Option<&str>,
+    model: &str,
+    protocol: WireApi,
+) -> String {
+    let domain = match purpose {
+        Some(_) => "pl-model/auxiliary-cache-key/v1",
+        None => "pl-model/cache-key/v2",
+    };
+    let wire = match protocol {
+        WireApi::Responses => "responses",
+        WireApi::ChatCompletions => "chatCompletions",
+        WireApi::GeminiGenerateContent => "geminiGenerateContent",
+    };
     let mut hash = Sha256::new();
-    for part in [
-        "pl-model/cache-key/v2",
-        isolation,
-        thread_id,
-        model,
-        match protocol {
-            WireApi::Responses => "responses",
-            WireApi::ChatCompletions => "chatCompletions",
-            WireApi::GeminiGenerateContent => "geminiGenerateContent",
-        },
-    ] {
+    for part in [domain, isolation, scope]
+        .into_iter()
+        .chain(purpose)
+        .chain([model, wire])
+    {
         hash.update((part.len() as u64).to_le_bytes());
         hash.update(part.as_bytes());
     }

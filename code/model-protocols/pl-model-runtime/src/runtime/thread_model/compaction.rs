@@ -234,7 +234,9 @@ impl ThreadModel {
             .with_cancellation(Some(request.cancellation.clone()))
             .with_members(request.members.clone())
             .with_billing_purpose("compaction".into())
-            .with_prompt_cache_scope(crate::runtime::PromptCacheScope::thread(&request.thread_id))
+            .with_prompt_cache_scope(crate::runtime::PromptCacheScope::conversation(
+                request.cache_scope_id.clone(),
+            ))
             .with_trace_metadata(crate::completion::CompletionTraceContext {
                 session_id: request.thread_id.clone(),
                 turn_id: request.turn_id.clone(),

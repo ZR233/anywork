@@ -750,6 +750,7 @@ async fn assistant_request_reconstruction_requires_explicit_producer_preparation
     raw["receipt"]["response"]["content"] = json!("frozen answer");
     let payload = OpaquePayload::new("pl.model.assistant", 2, raw.to_string()).unwrap();
     let request = |payload: OpaquePayload| ModelRequest {
+        cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("thread"),
         thread_id: "thread".into(),
         turn_id: "turn".into(),
         attempt_id: "request".into(),

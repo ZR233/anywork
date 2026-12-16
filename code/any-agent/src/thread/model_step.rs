@@ -651,6 +651,7 @@ impl Owner {
             solo_tool_ids: plan.solo_tool_ids(),
             progress: Some(progress),
             members: Some(members),
+            cache_scope_id: self.cache_scope_id.clone(),
             thread_id: self.id.clone(),
             turn_id: input.turn_id.clone(),
             attempt_id: input.attempt_id.clone(),

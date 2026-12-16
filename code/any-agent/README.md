@@ -40,4 +40,6 @@ async fn answer(api_key: String) -> Result<(), Box<dyn std::error::Error>> {
 
 `export_state()` 捕获逻辑状态。调用方可序列化和保存 `AgentState`，并用 `Agent::restore` 或 `Agent::restore_without_model` 恢复为暂停态。运行服务由宿主显式安装，History 交接和 Current 保存分别确认。使用 `close()` 等待执行和资源释放。
 
+需要从已提交的对话继续探索时，宿主可调用 `saved.fork_conversation(new_id, ForkCachePolicy::Inherit)?`，再用 `Agent::restore` 打开独立分支。选择 `Independent` 可单独计算缓存键。仅在有权复用整个上下文和相关资源时分支，空白任务或摘录交接直接新建 Agent。分支保留当前对话窗口，不接管原线程的任务、权限或用量。自定义模型适配器应使用 `ModelRequest.cache_scope_id` 确定缓存归属，使用 `thread_id` 记录实际执行者。
+
 从 `pl-core` 升级的宿主应分别迁移执行句柄、模型端口及历史查询。Studio 和 Mai 的旧库需走对应的离线迁移入口。保存与恢复约定见 [会话状态和历史](../../design/15-session-storage.md)，宿主与工具扩展见 [Agent SDK 契约](../../design/16-core-contracts.md)。
