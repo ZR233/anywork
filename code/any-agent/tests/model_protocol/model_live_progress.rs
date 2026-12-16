@@ -1821,6 +1821,50 @@ async fn quota_thread(steps: Vec<Step>, limit: u64) -> QuotaRun {
     }
 }
 
+#[tokio::test]
+async fn opaque_reasoning_does_not_crowd_out_the_answer() {
+    let mut output: Vec<_> = (0..64)
+        .map(|index| {
+            json!({"id":format!("r-{index}"),"type":"reasoning","summary":[],
+            "encrypted_content":format!("opaque-{index}")})
+        })
+        .collect();
+    output.push(json!({"id":"answer","type":"message","role":"assistant",
+        "content":[{"type":"output_text","text":"done"}]}));
+    let mut events = vec![json!({"type":"response.created",
+        "response":{"id":"response","model":"live-fixture"}})];
+    events.extend(output.iter().enumerate().map(|(index, item)| {
+        json!({"type":"response.output_item.done","output_index":index,"item":item})
+    }));
+    events.push(json!({"type":"response.completed",
+        "response":{"id":"response","model":"live-fixture","output":output}}));
+    let QuotaRun {
+        fixture, thread, ..
+    } = quota_thread(
+        vec![Step::prompt(
+            Protocol::ResponsesHttp,
+            "budget prompt",
+            0,
+            Reply::Sse(events),
+        )],
+        32 * 1024,
+    )
+    .await;
+    let result = thread.run_turn(user_turn("budget prompt")).await;
+    let effects = thread.effects().await.unwrap();
+    thread.close().await.unwrap();
+    assert_eq!(fixture.finish().await.unwrap().len(), 1);
+    result.unwrap();
+    assert_eq!(
+        effects
+            .iter()
+            .flat_map(|effect| effect.model_members.iter())
+            .map(|member| member.member_id.as_str())
+            .collect::<Vec<_>>(),
+        ["answer"]
+    );
+}
+
 async fn measure_retry_prefix_cost(failed_body: &str) -> (u64, u64, u64) {
     use tokio_util::sync::CancellationToken;
     let first_reached = CancellationToken::new();

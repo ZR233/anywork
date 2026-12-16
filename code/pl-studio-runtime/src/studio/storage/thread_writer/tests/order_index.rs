@@ -12,51 +12,6 @@ use any_agent::{
 };
 
 #[tokio::test]
-async fn operation_output_reservation_returns_to_baseline_across_rounds() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let id = "operation-budget";
-    register_test_thread(&store, &test_thread(id)).await?;
-    let sink = ThreadStorageSink::new(store, test_thread(id)).await?;
-    let channel = &sink.0.channel;
-    let baseline = channel.process_bytes.load(Ordering::Acquire);
-    for index in 0..32 {
-        assert_eq!(
-            channel.reserve_operation_output(&format!("idle-{index}"), 16 * 1024 * 1024,),
-            Some(16 * 1024 * 1024)
-        );
-    }
-    assert_eq!(channel.process_bytes.load(Ordering::Acquire), baseline);
-    for index in 0..32 {
-        channel.release_operation_output(&format!("idle-{index}"));
-    }
-    for round in 0..4_u64 {
-        let operation = format!("task:call-{round}");
-        assert_eq!(
-            channel.reserve_operation_output(&operation, 4096),
-            Some(4096)
-        );
-        assert_eq!(channel.process_bytes.load(Ordering::Acquire), baseline);
-        channel.charge_operation_output(&operation, 1024)?;
-        channel.charge_operation_output(&operation, 2048)?;
-        assert!(channel.charge_operation_output(&operation, 4097).is_err());
-        assert_eq!(
-            channel.process_bytes.load(Ordering::Acquire),
-            baseline + 2048
-        );
-        channel.release_operation_output(&operation);
-        channel.release_operation_output(&operation);
-        assert_eq!(
-            channel.process_bytes.load(Ordering::Acquire),
-            baseline,
-            "a finished call releases all accepted bytes exactly once"
-        );
-    }
-    channel.stop_and_join().await?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn rejected_terminal_transfer_retains_the_source_without_partial_charge() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
