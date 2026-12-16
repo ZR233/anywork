@@ -5,7 +5,7 @@ use crate::{
 };
 use pl_remote_helper::{Executor, TargetPath};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     fmt,
     sync::{Arc, OnceLock},
 };
@@ -154,47 +154,45 @@ impl ToolWorkspace {
         self.lsp_runtime.clone()
     }
 
-    /// Records confirmed mutations in write order while the write lease is still held.
-    /// Delivery happens after the lease is released, so a slow document sync never
-    /// blocks other writers of the same workspace.
-    pub(crate) fn record_file_notifications(&self, notifications: Vec<FileNotification>) {
-        if notifications.is_empty() || self.lsp_runtime.is_none() {
-            return;
-        }
-        file_notification_queues()
-            .for_key(self.storage_identity())
-            .record(notifications);
-    }
-
-    /// Delivers recorded notifications in recorded order. Concurrent flushes serialize,
-    /// so a later mutation can never overtake an earlier one for the same document.
-    pub(crate) async fn flush_file_notifications(&self) {
-        let Some(runtime) = self.lsp_runtime.clone() else {
+    /// Reserve each path in commit order, then release the write lease before
+    /// starting any I/O. A cancelled waiter leaves delivery with the spawned task.
+    pub(crate) async fn notify_patch(
+        &self,
+        changes: Vec<FileNotification>,
+        guard: Option<WorkspaceWriteGuard>,
+    ) {
+        let Some(runtime) = self.lsp_runtime() else {
             return;
         };
-        file_notification_queues()
-            .for_key(self.storage_identity())
-            .deliver(|notification| {
-                let runtime = runtime.clone();
-                async move {
-                    if notification.deleted {
-                        runtime
-                            .notify_executor_file_deleted(
-                                &notification.executor,
-                                &notification.path,
-                            )
-                            .await;
-                    } else {
-                        runtime
-                            .notify_executor_file_changed(
-                                &notification.executor,
-                                &notification.path,
-                            )
-                            .await;
-                    }
-                }
+        let endpoint = self.storage_identity().stable_endpoint;
+        let pending: Vec<_> = changes
+            .into_iter()
+            .map(|change| {
+                let ticket = NotificationTicket::reserve(endpoint.clone(), change.path.as_str());
+                (ticket, change)
             })
-            .await;
+            .collect();
+        drop(guard);
+        let mut deliveries = Vec::with_capacity(pending.len());
+        for (ticket, change) in pending {
+            let runtime = runtime.clone();
+            deliveries.push(ticket.dispatch(async move {
+                if change.deleted {
+                    runtime
+                        .notify_executor_file_deleted(&change.executor, &change.path)
+                        .await;
+                } else {
+                    runtime
+                        .notify_executor_file_changed(&change.executor, &change.path)
+                        .await;
+                }
+            }));
+        }
+        for delivery in deliveries {
+            if let Err(error) = delivery.await {
+                tracing::warn!(%error, "LSP patch notification failed");
+            }
+        }
     }
 }
 
@@ -250,73 +248,67 @@ pub(crate) struct FileNotification {
     pub(crate) deleted: bool,
 }
 
-#[derive(Default)]
-struct FileNotificationQueue {
-    pending: std::sync::Mutex<VecDeque<FileNotification>>,
-    /// Serializes delivery so recorded order survives concurrent flushes.
-    delivering: Mutex<()>,
+type NotificationKey = (String, String);
+type Completion = tokio_util::sync::CancellationToken;
+type NotificationTails = std::sync::Mutex<HashMap<NotificationKey, std::sync::Weak<Completion>>>;
+
+fn tails() -> &'static NotificationTails {
+    static TAILS: OnceLock<NotificationTails> = OnceLock::new();
+    TAILS.get_or_init(Default::default)
 }
 
-impl FileNotificationQueue {
-    fn record(&self, notifications: impl IntoIterator<Item = FileNotification>) {
-        self.pending
+/// Only the last pending delivery for a physical path is indexed. A successor
+/// waits for its predecessor, never for another file or a later patch.
+struct NotificationTicket {
+    key: NotificationKey,
+    previous: Option<Arc<Completion>>,
+    done: Arc<Completion>,
+}
+
+impl NotificationTicket {
+    fn reserve(endpoint: String, path: &str) -> Self {
+        let key = (endpoint, path.to_owned());
+        let done = Arc::new(Completion::new());
+        let previous = tails()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(notifications);
-    }
-
-    /// Delivers queued notifications in recorded order. An entry stays queued until its
-    /// delivery finished, so a cancelled flush neither drops nor reorders it.
-    async fn deliver<F, Fut>(&self, deliver: F)
-    where
-        F: Fn(FileNotification) -> Fut,
-        Fut: std::future::Future<Output = ()>,
-    {
-        let _delivering = self.delivering.lock().await;
-        loop {
-            let next = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .front()
-                .cloned();
-            let Some(notification) = next else {
-                return;
-            };
-            deliver(notification).await;
-            self.pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .pop_front();
+            .insert(key.clone(), Arc::downgrade(&done))
+            .and_then(|weak| weak.upgrade());
+        Self {
+            key,
+            previous,
+            done,
         }
     }
+
+    fn dispatch(
+        mut self,
+        send: impl Future<Output = ()> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            if let Some(previous) = self.previous.take() {
+                previous.cancelled().await;
+            }
+            send.await;
+            drop(self);
+        })
+    }
 }
 
-#[derive(Default)]
-struct FileNotificationQueues {
-    queues:
-        std::sync::Mutex<HashMap<DomainStorageIdentity, std::sync::Weak<FileNotificationQueue>>>,
-}
-
-impl FileNotificationQueues {
-    fn for_key(&self, key: DomainStorageIdentity) -> Arc<FileNotificationQueue> {
-        let mut queues = self
-            .queues
+impl Drop for NotificationTicket {
+    fn drop(&mut self) {
+        let mut tails = tails()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        queues.retain(|_, queue| queue.strong_count() > 0);
-        if let Some(queue) = queues.get(&key).and_then(std::sync::Weak::upgrade) {
-            return queue;
+        if tails
+            .get(&self.key)
+            .is_some_and(|tail| tail.ptr_eq(&Arc::downgrade(&self.done)))
+        {
+            tails.remove(&self.key);
         }
-        let queue = Arc::new(FileNotificationQueue::default());
-        queues.insert(key, Arc::downgrade(&queue));
-        queue
+        drop(tails);
+        self.done.cancel();
     }
-}
-
-fn file_notification_queues() -> &'static FileNotificationQueues {
-    static QUEUES: OnceLock<FileNotificationQueues> = OnceLock::new();
-    QUEUES.get_or_init(FileNotificationQueues::default)
 }
 
 #[cfg(test)]
@@ -352,86 +344,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recorded_notifications_keep_write_order_across_concurrent_flushes() {
-        let executor = Executor::local().expect("local executor");
-        let notification = |name: &str| FileNotification {
-            executor: executor.clone(),
-            path: executor
-                .path(format!("/workspace/{name}"))
-                .expect("target path"),
-            deleted: false,
-        };
-        let queue = Arc::new(FileNotificationQueue::default());
-        queue.record([notification("first"), notification("second")]);
-
-        let observed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let gate = Arc::new(tokio::sync::Notify::new());
-
-        let flushing = {
-            let queue = queue.clone();
-            let observed = observed.clone();
-            let entered = entered.clone();
-            let gate = gate.clone();
-            tokio::spawn(async move {
-                queue
-                    .deliver(|notification| {
-                        let observed = observed.clone();
-                        let entered = entered.clone();
-                        let gate = gate.clone();
-                        async move {
-                            let first = observed.lock().expect("observed").is_empty();
-                            if first {
-                                entered.notify_one();
-                                gate.notified().await;
-                            }
-                            observed
-                                .lock()
-                                .expect("observed")
-                                .push(notification.path.as_str().to_string());
-                        }
-                    })
-                    .await;
-            })
-        };
-        entered.notified().await;
-
-        // A later mutation recorded while an earlier delivery is still blocked must
-        // not overtake it, even from its own flush.
-        queue.record([notification("third")]);
-        let second_flush = {
-            let queue = queue.clone();
-            let observed = observed.clone();
-            tokio::spawn(async move {
-                queue
-                    .deliver(|notification| {
-                        let observed = observed.clone();
-                        async move {
-                            observed
-                                .lock()
-                                .expect("observed")
-                                .push(notification.path.as_str().to_string());
-                        }
-                    })
-                    .await;
-            })
-        };
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    async fn cancelled_patch_waiter_preserves_path_order_without_blocking_other_files() {
+        let reserve = |path| NotificationTicket::reserve("test-endpoint".into(), path);
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let first = sent.clone();
+        drop(reserve("a").dispatch(async move {
+            blocked.await.unwrap();
+            first.send("deleted").unwrap();
+        }));
+        let second = sent.clone();
+        let recreate = reserve("a").dispatch(async move {
+            second.send("created").unwrap();
+        });
+        let independent = reserve("b").dispatch(async move {
+            sent.send("other").unwrap();
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), independent)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received.try_recv().unwrap(), "other");
+        assert!(received.try_recv().is_err());
+        release.send(()).unwrap();
+        recreate.await.unwrap();
+        assert_eq!(received.try_recv().unwrap(), "deleted");
+        assert_eq!(received.try_recv().unwrap(), "created");
         assert!(
-            observed.lock().expect("observed").is_empty(),
-            "a later flush must not overtake a blocked earlier delivery"
-        );
-
-        gate.notify_one();
-        flushing.await.expect("first flush joins");
-        second_flush.await.expect("second flush joins");
-        assert_eq!(
-            *observed.lock().expect("observed"),
-            [
-                "/workspace/first".to_string(),
-                "/workspace/second".to_string(),
-                "/workspace/third".to_string()
-            ]
+            !tails()
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|(endpoint, _)| endpoint == "test-endpoint")
         );
     }
 }

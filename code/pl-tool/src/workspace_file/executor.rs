@@ -337,13 +337,9 @@ impl WorkspaceFileBackend for ExecutorWorkspaceFileBackend {
                 patch,
                 &tokio_util::sync::CancellationToken::new(),
                 None,
+                None,
             )
             .await;
-        // This entry point holds no write lease, so it delivers the notifications the
-        // patch recorded in write order.
-        if let Some(workspace) = &self.workspace {
-            workspace.flush_file_notifications().await;
-        }
         result.map_err(|error| match error {
             WorkspacePatchError::Patch(failure) => failure,
             WorkspacePatchError::Target(_) => unreachable!("patch used no execution lease"),

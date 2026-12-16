@@ -89,13 +89,14 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadWorkspaceFileTool<B> {
             .as_ref()
             .expect("patch domain has a default directory");
         let result = backend
-            .execute_patch(cwd.clone(), &patch, &context.cancellation, Some(&admission))
+            .execute_patch(
+                cwd.clone(),
+                &patch,
+                &context.cancellation,
+                Some(&admission),
+                Some(guard),
+            )
             .await;
-        // The target operation settled and its confirmed changes are recorded in write
-        // order. Release the cooperative write lease before the possibly blocking
-        // language-service sync, which still delivers those records in order.
-        drop(guard);
-        workspace.flush_file_notifications().await;
         match result {
             Ok(report) => {
                 let files = patch_file_summary(&patch, &report.changes);

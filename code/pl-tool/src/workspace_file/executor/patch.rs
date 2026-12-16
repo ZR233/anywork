@@ -17,6 +17,7 @@ impl ExecutorWorkspaceFileBackend {
         patch: &str,
         cancel: &tokio_util::sync::CancellationToken,
         admission: Option<&DomainAdmission>,
+        guard: Option<crate::workspace::WorkspaceWriteGuard>,
     ) -> std::result::Result<pl_patch::PatchReport, WorkspacePatchError> {
         let failed = |error: String| pl_patch::PatchFailure {
             diagnostic: error,
@@ -137,7 +138,7 @@ impl ExecutorWorkspaceFileBackend {
             }
         }
         if let Some(workspace) = &self.workspace {
-            workspace.record_file_notifications(notifications);
+            workspace.notify_patch(notifications, guard).await;
         }
         result.map_err(Into::into)
     }
