@@ -15,6 +15,7 @@ class AccountListItem extends StatelessWidget {
     required this.value,
     required this.layout,
     this.selected = false,
+    this.onEnabledChanged,
     super.key,
     required this.onOpen,
     required this.onAction,
@@ -23,6 +24,7 @@ class AccountListItem extends StatelessWidget {
   final AccountRowPresentation value;
   final AccountItemLayout layout;
   final bool selected;
+  final ValueChanged<bool>? onEnabledChanged;
   final VoidCallback onOpen;
   final ValueChanged<AccountRowAction> onAction;
 
@@ -67,13 +69,6 @@ class AccountListItem extends StatelessWidget {
     );
 
     final statusBadge = switch (value.content) {
-      NativeAccountRowContent(enabled: false) => AccountStatusBadge(
-        label: l10n.settingsStateDisabled,
-        foreground: scheme.onSurfaceVariant,
-        background: scheme.surfaceContainerHighest,
-        indicator: scheme.onSurfaceVariant,
-        labelLayout: AccountStatusLabelLayout.singleLine,
-      ),
       NativeAccountRowContent(:final billing) => AccountBillingBadge(
         billing: billing,
         labelLayout: AccountStatusLabelLayout.singleLine,
@@ -200,12 +195,32 @@ class AccountListItem extends StatelessWidget {
                             const SizedBox(height: 8),
                             Padding(
                               padding: const EdgeInsets.only(left: 4),
-                              child: statusBadge,
+                              child: Wrap(
+                                spacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  statusBadge,
+                                  if (value.enabled == false)
+                                    Text(
+                                      l10n.settingsStateDisabled,
+                                      style: theme.textTheme.labelMedium,
+                                    ),
+                                ],
+                              ),
                             ),
                           ],
                         ),
                 ),
                 const SizedBox(width: 8),
+                if (value.enabled case final enabled?)
+                  AccountEnabledSwitch(
+                    name: value.name,
+                    enabled: enabled,
+                    showLabel: layout == AccountItemLayout.columns,
+                    onChanged: value.actions.contains(AccountRowAction.edit)
+                        ? onEnabledChanged
+                        : null,
+                  ),
                 menu,
               ],
             ),

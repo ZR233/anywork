@@ -12159,11 +12159,17 @@ abstract class AppLocalizations {
   /// **'Add environment variable'**
   String get acpAddEnvironment;
 
-  /// No description provided for @accountsEnableNativeAccount.
+  /// No description provided for @accountsDisableAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable account'**
+  String get accountsDisableAccount;
+
+  /// No description provided for @accountsEnableAccount.
   ///
   /// In en, this message translates to:
   /// **'Enable account'**
-  String get accountsEnableNativeAccount;
+  String get accountsEnableAccount;
 
   /// No description provided for @acpAccountEnabled.
   ///

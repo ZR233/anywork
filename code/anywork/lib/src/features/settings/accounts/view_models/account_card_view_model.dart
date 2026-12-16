@@ -450,9 +450,9 @@ class AccountCardViewModel extends _$AccountCardViewModel {
       name: account.name,
       iconKey: account.brandKey,
       isDefault: account.isDefault,
+      enabled: account.nativeEnabled ?? account.acpEnabled,
       content: _key.kind == AccountKind.native
           ? AccountRowContent.native(
-              enabled: account.nativeEnabled != false,
               billing: displayBilling(account.billingKind),
               displayEndpoint: account.displayEndpoint,
               accountLabel:

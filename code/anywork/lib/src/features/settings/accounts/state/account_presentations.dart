@@ -325,7 +325,6 @@ abstract class AcpCardUpgradePresentation with _$AcpCardUpgradePresentation {
 sealed class AccountRowContent with _$AccountRowContent {
   const factory AccountRowContent.native({
     required AccountBilling billing,
-    @Default(true) bool enabled,
     required AccountUsagePresentation usage,
     String? displayEndpoint,
     String? accountLabel,
@@ -346,6 +345,7 @@ abstract class AccountRowPresentation with _$AccountRowPresentation {
     required AccountDisplayKey key,
     required String name,
     required AccountRowContent content,
+    bool? enabled,
     String? iconKey,
     @Default(false) bool isDefault,
     String? operationError,
@@ -536,7 +536,6 @@ abstract class NativeAccountDetailsPresentation
     with _$NativeAccountDetailsPresentation {
   const factory NativeAccountDetailsPresentation({
     required AccountAuthenticationMethod authentication,
-    bool? enabled,
     required bool credentialReady,
     required AccountBillingPresentation billing,
     required AccountCatalogPresentation catalog,
@@ -614,6 +613,7 @@ abstract class AccountDetailsPresentation with _$AccountDetailsPresentation {
     required AccountDisplayKey key,
     required String name,
     required AccountDetailsContent content,
+    bool? enabled,
     String? iconKey,
     String? endpoint,
     @Default(false) bool canEdit,

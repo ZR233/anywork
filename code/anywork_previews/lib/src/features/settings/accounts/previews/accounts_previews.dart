@@ -353,6 +353,7 @@ Widget accountUsageFirstFailurePreview() => accountPreviewHost(
 )
 Widget accountDetailsAcpPreview() => accountDetailsPreviewHost(
   AccountDetailsPresentation(
+    enabled: false,
     key: AccountPreviewFixtures.acpKey,
     name: '官方 ACP 接入',
     content: const AccountDetailsContent.acp(AccountPreviewFixtures.acp),

@@ -11,12 +11,14 @@ class AccountDetailsHeader extends StatelessWidget {
   const AccountDetailsHeader({
     required this.value,
     required this.onEdit,
+    this.onEnabledChanged,
     required this.onDelete,
     required this.onSetDefault,
     super.key,
   });
   final AccountDetailsPresentation value;
   final VoidCallback onEdit;
+  final ValueChanged<bool>? onEnabledChanged;
   final VoidCallback onDelete;
   final VoidCallback onSetDefault;
 
@@ -43,6 +45,12 @@ class AccountDetailsHeader extends StatelessWidget {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        if (value.enabled case final enabled?)
+          AccountEnabledSwitch(
+            name: value.name,
+            enabled: enabled,
+            onChanged: value.canEdit ? onEnabledChanged : null,
+          ),
         if (value.canSetDefault)
           TextButton.icon(
             key: const ValueKey<String>('account-details-set-default'),
@@ -70,7 +78,7 @@ class AccountDetailsHeader extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) =>
           constraints.maxWidth >=
-              760 * MediaQuery.textScalerOf(context).scale(1)
+              940 * MediaQuery.textScalerOf(context).scale(1)
           ? Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [

@@ -6443,7 +6443,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpAddEnvironment => '添加环境变量';
 
   @override
-  String get accountsEnableNativeAccount => '启用账号';
+  String get accountsDisableAccount => '禁用账号';
+
+  @override
+  String get accountsEnableAccount => '启用账号';
 
   @override
   String get acpAccountEnabled => '启用账户';

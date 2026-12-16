@@ -3236,10 +3236,10 @@ return acp(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AccountBilling billing,  bool enabled,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent() when native != null:
-return native(_that.billing,_that.enabled,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
+return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
 return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
   return orElse();
 
@@ -3258,10 +3258,10 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AccountBilling billing,  bool enabled,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)  native,required TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)  acp,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)  native,required TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)  acp,}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent():
-return native(_that.billing,_that.enabled,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent():
+return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent():
 return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -3276,10 +3276,10 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AccountBilling billing,  bool enabled,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult? Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult? Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent() when native != null:
-return native(_that.billing,_that.enabled,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
+return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
 return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
   return null;
 
@@ -3292,11 +3292,10 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 
 
 class NativeAccountRowContent implements AccountRowContent {
-  const NativeAccountRowContent({required this.billing, this.enabled = true, required this.usage, this.displayEndpoint, this.accountLabel});
+  const NativeAccountRowContent({required this.billing, required this.usage, this.displayEndpoint, this.accountLabel});
 
 
  final  AccountBilling billing;
-@JsonKey() final  bool enabled;
 @override final  AccountUsagePresentation usage;
  final  String? displayEndpoint;
  final  String? accountLabel;
@@ -3311,18 +3310,18 @@ $NativeAccountRowContentCopyWith<NativeAccountRowContent> get copyWith => _$Nati
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountRowContent&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.enabled, enabled) || other.enabled == enabled)&&(identical(other.usage, usage) || other.usage == usage)&&(identical(other.displayEndpoint, displayEndpoint) || other.displayEndpoint == displayEndpoint)&&(identical(other.accountLabel, accountLabel) || other.accountLabel == accountLabel));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountRowContent&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.usage, usage) || other.usage == usage)&&(identical(other.displayEndpoint, displayEndpoint) || other.displayEndpoint == displayEndpoint)&&(identical(other.accountLabel, accountLabel) || other.accountLabel == accountLabel));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,billing,enabled,usage,displayEndpoint,accountLabel);
+    return Object.hash(runtimeType,billing,usage,displayEndpoint,accountLabel);
 }
 
 @override
 String toString() {
-    return 'AccountRowContent.native(billing: $billing, enabled: $enabled, usage: $usage, displayEndpoint: $displayEndpoint, accountLabel: $accountLabel)';
+    return 'AccountRowContent.native(billing: $billing, usage: $usage, displayEndpoint: $displayEndpoint, accountLabel: $accountLabel)';
 }
 
 
@@ -3333,7 +3332,7 @@ abstract mixin class $NativeAccountRowContentCopyWith<$Res> implements $AccountR
   factory $NativeAccountRowContentCopyWith(NativeAccountRowContent value, $Res Function(NativeAccountRowContent) _then) = _$NativeAccountRowContentCopyWithImpl;
 @useResult
 $Res call({
- AccountBilling billing, bool enabled, AccountUsagePresentation usage, String? displayEndpoint, String? accountLabel
+ AccountBilling billing, AccountUsagePresentation usage, String? displayEndpoint, String? accountLabel
 });
 
 
@@ -3350,11 +3349,10 @@ class _$NativeAccountRowContentCopyWithImpl<$Res>
 
 /// Create a copy of AccountRowContent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? billing = null,Object? enabled = null,Object? usage = null,Object? displayEndpoint = freezed,Object? accountLabel = freezed,}) {
+@pragma('vm:prefer-inline') $Res call({Object? billing = null,Object? usage = null,Object? displayEndpoint = freezed,Object? accountLabel = freezed,}) {
   return _then(NativeAccountRowContent(
 billing: null == billing ? _self.billing : billing // ignore: cast_nullable_to_non_nullable
-as AccountBilling,enabled: null == enabled ? _self.enabled : enabled // ignore: cast_nullable_to_non_nullable
-as bool,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
+as AccountBilling,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
 as AccountUsagePresentation,displayEndpoint: freezed == displayEndpoint ? _self.displayEndpoint : displayEndpoint // ignore: cast_nullable_to_non_nullable
 as String?,accountLabel: freezed == accountLabel ? _self.accountLabel : accountLabel // ignore: cast_nullable_to_non_nullable
 as String?,
@@ -3478,7 +3476,7 @@ $AcpUsagePresentationCopyWith<$Res>? get usage {
 /// @nodoc
 mixin _$AccountRowPresentation {
 
- AccountDisplayKey get key; String get name; AccountRowContent get content; String? get iconKey; bool get isDefault; String? get operationError; List<AccountRowAction> get actions;
+ AccountDisplayKey get key; String get name; AccountRowContent get content; bool? get enabled; String? get iconKey; bool get isDefault; String? get operationError; List<AccountRowAction> get actions;
 /// Create a copy of AccountRowPresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -3490,20 +3488,20 @@ $AccountRowPresentationCopyWith<AccountRowPresentation> get copyWith => _$Accoun
 @override
 bool operator ==(Object other) {
   final _this = this as AccountRowPresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountRowPresentation&&(identical(other.key, _this.key) || other.key == _this.key)&&(identical(other.name, _this.name) || other.name == _this.name)&&(identical(other.content, _this.content) || other.content == _this.content)&&(identical(other.iconKey, _this.iconKey) || other.iconKey == _this.iconKey)&&(identical(other.isDefault, _this.isDefault) || other.isDefault == _this.isDefault)&&(identical(other.operationError, _this.operationError) || other.operationError == _this.operationError)&&const DeepCollectionEquality().equals(other.actions, _this.actions));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountRowPresentation&&(identical(other.key, _this.key) || other.key == _this.key)&&(identical(other.name, _this.name) || other.name == _this.name)&&(identical(other.content, _this.content) || other.content == _this.content)&&(identical(other.enabled, _this.enabled) || other.enabled == _this.enabled)&&(identical(other.iconKey, _this.iconKey) || other.iconKey == _this.iconKey)&&(identical(other.isDefault, _this.isDefault) || other.isDefault == _this.isDefault)&&(identical(other.operationError, _this.operationError) || other.operationError == _this.operationError)&&const DeepCollectionEquality().equals(other.actions, _this.actions));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AccountRowPresentation;
-  return Object.hash(runtimeType,_this.key,_this.name,_this.content,_this.iconKey,_this.isDefault,_this.operationError,const DeepCollectionEquality().hash(_this.actions));
+  return Object.hash(runtimeType,_this.key,_this.name,_this.content,_this.enabled,_this.iconKey,_this.isDefault,_this.operationError,const DeepCollectionEquality().hash(_this.actions));
 }
 
 @override
 String toString() {
   final _this = this as AccountRowPresentation;
-  return 'AccountRowPresentation(key: ${_this.key}, name: ${_this.name}, content: ${_this.content}, iconKey: ${_this.iconKey}, isDefault: ${_this.isDefault}, operationError: ${_this.operationError}, actions: ${_this.actions})';
+  return 'AccountRowPresentation(key: ${_this.key}, name: ${_this.name}, content: ${_this.content}, enabled: ${_this.enabled}, iconKey: ${_this.iconKey}, isDefault: ${_this.isDefault}, operationError: ${_this.operationError}, actions: ${_this.actions})';
 }
 
 
@@ -3514,7 +3512,7 @@ abstract mixin class $AccountRowPresentationCopyWith<$Res>  {
   factory $AccountRowPresentationCopyWith(AccountRowPresentation value, $Res Function(AccountRowPresentation) _then) = _$AccountRowPresentationCopyWithImpl;
 @useResult
 $Res call({
- AccountDisplayKey key, String name, AccountRowContent content, String? iconKey, bool isDefault, String? operationError, List<AccountRowAction> actions
+ AccountDisplayKey key, String name, AccountRowContent content, bool? enabled, String? iconKey, bool isDefault, String? operationError, List<AccountRowAction> actions
 });
 
 
@@ -3531,12 +3529,13 @@ class _$AccountRowPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AccountRowPresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? key = null,Object? name = null,Object? content = null,Object? iconKey = freezed,Object? isDefault = null,Object? operationError = freezed,Object? actions = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? key = null,Object? name = null,Object? content = null,Object? enabled = freezed,Object? iconKey = freezed,Object? isDefault = null,Object? operationError = freezed,Object? actions = null,}) {
   return _then(AccountRowPresentation(
 key: null == key ? _self.key : key // ignore: cast_nullable_to_non_nullable
 as AccountDisplayKey,name: null == name ? _self.name : name // ignore: cast_nullable_to_non_nullable
 as String,content: null == content ? _self.content : content // ignore: cast_nullable_to_non_nullable
-as AccountRowContent,iconKey: freezed == iconKey ? _self.iconKey : iconKey // ignore: cast_nullable_to_non_nullable
+as AccountRowContent,enabled: freezed == enabled ? _self.enabled : enabled // ignore: cast_nullable_to_non_nullable
+as bool?,iconKey: freezed == iconKey ? _self.iconKey : iconKey // ignore: cast_nullable_to_non_nullable
 as String?,isDefault: null == isDefault ? _self.isDefault : isDefault // ignore: cast_nullable_to_non_nullable
 as bool,operationError: freezed == operationError ? _self.operationError : operationError // ignore: cast_nullable_to_non_nullable
 as String?,actions: null == actions ? _self.actions : actions // ignore: cast_nullable_to_non_nullable
@@ -3643,10 +3642,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountDisplayKey key,  String name,  AccountRowContent content,  String? iconKey,  bool isDefault,  String? operationError,  List<AccountRowAction> actions)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountDisplayKey key,  String name,  AccountRowContent content,  bool? enabled,  String? iconKey,  bool isDefault,  String? operationError,  List<AccountRowAction> actions)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AccountRowPresentation() when $default != null:
-return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.isDefault,_that.operationError,_that.actions);case _:
+return $default(_that.key,_that.name,_that.content,_that.enabled,_that.iconKey,_that.isDefault,_that.operationError,_that.actions);case _:
   return orElse();
 
 }
@@ -3664,10 +3663,10 @@ return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.isDefault
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountDisplayKey key,  String name,  AccountRowContent content,  String? iconKey,  bool isDefault,  String? operationError,  List<AccountRowAction> actions)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountDisplayKey key,  String name,  AccountRowContent content,  bool? enabled,  String? iconKey,  bool isDefault,  String? operationError,  List<AccountRowAction> actions)  $default,) {final _that = this;
 switch (_that) {
 case _AccountRowPresentation():
-return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.isDefault,_that.operationError,_that.actions);case _:
+return $default(_that.key,_that.name,_that.content,_that.enabled,_that.iconKey,_that.isDefault,_that.operationError,_that.actions);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -3684,10 +3683,10 @@ return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.isDefault
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountDisplayKey key,  String name,  AccountRowContent content,  String? iconKey,  bool isDefault,  String? operationError,  List<AccountRowAction> actions)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountDisplayKey key,  String name,  AccountRowContent content,  bool? enabled,  String? iconKey,  bool isDefault,  String? operationError,  List<AccountRowAction> actions)?  $default,) {final _that = this;
 switch (_that) {
 case _AccountRowPresentation() when $default != null:
-return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.isDefault,_that.operationError,_that.actions);case _:
+return $default(_that.key,_that.name,_that.content,_that.enabled,_that.iconKey,_that.isDefault,_that.operationError,_that.actions);case _:
   return null;
 
 }
@@ -3699,12 +3698,13 @@ return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.isDefault
 
 
 class _AccountRowPresentation implements AccountRowPresentation {
-  const _AccountRowPresentation({required this.key, required this.name, required this.content, this.iconKey, this.isDefault = false, this.operationError,  List<AccountRowAction> actions = const <AccountRowAction>[]}): _actions = actions;
+  const _AccountRowPresentation({required this.key, required this.name, required this.content, this.enabled, this.iconKey, this.isDefault = false, this.operationError,  List<AccountRowAction> actions = const <AccountRowAction>[]}): _actions = actions;
 
 
 @override final  AccountDisplayKey key;
 @override final  String name;
 @override final  AccountRowContent content;
+@override final  bool? enabled;
 @override final  String? iconKey;
 @override@JsonKey() final  bool isDefault;
 @override final  String? operationError;
@@ -3726,18 +3726,18 @@ _$AccountRowPresentationCopyWith<_AccountRowPresentation> get copyWith => __$Acc
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AccountRowPresentation&&(identical(other.key, key) || other.key == key)&&(identical(other.name, name) || other.name == name)&&(identical(other.content, content) || other.content == content)&&(identical(other.iconKey, iconKey) || other.iconKey == iconKey)&&(identical(other.isDefault, isDefault) || other.isDefault == isDefault)&&(identical(other.operationError, operationError) || other.operationError == operationError)&&const DeepCollectionEquality().equals(other.actions, _actions));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AccountRowPresentation&&(identical(other.key, key) || other.key == key)&&(identical(other.name, name) || other.name == name)&&(identical(other.content, content) || other.content == content)&&(identical(other.enabled, enabled) || other.enabled == enabled)&&(identical(other.iconKey, iconKey) || other.iconKey == iconKey)&&(identical(other.isDefault, isDefault) || other.isDefault == isDefault)&&(identical(other.operationError, operationError) || other.operationError == operationError)&&const DeepCollectionEquality().equals(other.actions, _actions));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,key,name,content,iconKey,isDefault,operationError,const DeepCollectionEquality().hash(_actions));
+    return Object.hash(runtimeType,key,name,content,enabled,iconKey,isDefault,operationError,const DeepCollectionEquality().hash(_actions));
 }
 
 @override
 String toString() {
-    return 'AccountRowPresentation(key: $key, name: $name, content: $content, iconKey: $iconKey, isDefault: $isDefault, operationError: $operationError, actions: $actions)';
+    return 'AccountRowPresentation(key: $key, name: $name, content: $content, enabled: $enabled, iconKey: $iconKey, isDefault: $isDefault, operationError: $operationError, actions: $actions)';
 }
 
 
@@ -3748,7 +3748,7 @@ abstract mixin class _$AccountRowPresentationCopyWith<$Res> implements $AccountR
   factory _$AccountRowPresentationCopyWith(_AccountRowPresentation value, $Res Function(_AccountRowPresentation) _then) = __$AccountRowPresentationCopyWithImpl;
 @override @useResult
 $Res call({
- AccountDisplayKey key, String name, AccountRowContent content, String? iconKey, bool isDefault, String? operationError, List<AccountRowAction> actions
+ AccountDisplayKey key, String name, AccountRowContent content, bool? enabled, String? iconKey, bool isDefault, String? operationError, List<AccountRowAction> actions
 });
 
 
@@ -3765,12 +3765,13 @@ class __$AccountRowPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AccountRowPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? key = null,Object? name = null,Object? content = null,Object? iconKey = freezed,Object? isDefault = null,Object? operationError = freezed,Object? actions = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? key = null,Object? name = null,Object? content = null,Object? enabled = freezed,Object? iconKey = freezed,Object? isDefault = null,Object? operationError = freezed,Object? actions = null,}) {
   return _then(_AccountRowPresentation(
 key: null == key ? _self.key : key // ignore: cast_nullable_to_non_nullable
 as AccountDisplayKey,name: null == name ? _self.name : name // ignore: cast_nullable_to_non_nullable
 as String,content: null == content ? _self.content : content // ignore: cast_nullable_to_non_nullable
-as AccountRowContent,iconKey: freezed == iconKey ? _self.iconKey : iconKey // ignore: cast_nullable_to_non_nullable
+as AccountRowContent,enabled: freezed == enabled ? _self.enabled : enabled // ignore: cast_nullable_to_non_nullable
+as bool?,iconKey: freezed == iconKey ? _self.iconKey : iconKey // ignore: cast_nullable_to_non_nullable
 as String?,isDefault: null == isDefault ? _self.isDefault : isDefault // ignore: cast_nullable_to_non_nullable
 as bool,operationError: freezed == operationError ? _self.operationError : operationError // ignore: cast_nullable_to_non_nullable
 as String?,actions: null == actions ? _self._actions : actions // ignore: cast_nullable_to_non_nullable
@@ -7423,7 +7424,7 @@ as String?,
 /// @nodoc
 mixin _$NativeAccountDetailsPresentation {
 
- AccountAuthenticationMethod get authentication; bool? get enabled; bool get credentialReady; AccountBillingPresentation get billing; AccountCatalogPresentation get catalog; AccountUsagePresentation get usage; List<AccountDisplayFact> get advanced; String? get identityLabel;
+ AccountAuthenticationMethod get authentication; bool get credentialReady; AccountBillingPresentation get billing; AccountCatalogPresentation get catalog; AccountUsagePresentation get usage; List<AccountDisplayFact> get advanced; String? get identityLabel;
 /// Create a copy of NativeAccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -7435,20 +7436,20 @@ $NativeAccountDetailsPresentationCopyWith<NativeAccountDetailsPresentation> get 
 @override
 bool operator ==(Object other) {
   final _this = this as NativeAccountDetailsPresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountDetailsPresentation&&(identical(other.authentication, _this.authentication) || other.authentication == _this.authentication)&&(identical(other.enabled, _this.enabled) || other.enabled == _this.enabled)&&(identical(other.credentialReady, _this.credentialReady) || other.credentialReady == _this.credentialReady)&&(identical(other.billing, _this.billing) || other.billing == _this.billing)&&(identical(other.catalog, _this.catalog) || other.catalog == _this.catalog)&&(identical(other.usage, _this.usage) || other.usage == _this.usage)&&const DeepCollectionEquality().equals(other.advanced, _this.advanced)&&(identical(other.identityLabel, _this.identityLabel) || other.identityLabel == _this.identityLabel));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountDetailsPresentation&&(identical(other.authentication, _this.authentication) || other.authentication == _this.authentication)&&(identical(other.credentialReady, _this.credentialReady) || other.credentialReady == _this.credentialReady)&&(identical(other.billing, _this.billing) || other.billing == _this.billing)&&(identical(other.catalog, _this.catalog) || other.catalog == _this.catalog)&&(identical(other.usage, _this.usage) || other.usage == _this.usage)&&const DeepCollectionEquality().equals(other.advanced, _this.advanced)&&(identical(other.identityLabel, _this.identityLabel) || other.identityLabel == _this.identityLabel));
 }
 
 
 @override
 int get hashCode {
   final _this = this as NativeAccountDetailsPresentation;
-  return Object.hash(runtimeType,_this.authentication,_this.enabled,_this.credentialReady,_this.billing,_this.catalog,_this.usage,const DeepCollectionEquality().hash(_this.advanced),_this.identityLabel);
+  return Object.hash(runtimeType,_this.authentication,_this.credentialReady,_this.billing,_this.catalog,_this.usage,const DeepCollectionEquality().hash(_this.advanced),_this.identityLabel);
 }
 
 @override
 String toString() {
   final _this = this as NativeAccountDetailsPresentation;
-  return 'NativeAccountDetailsPresentation(authentication: ${_this.authentication}, enabled: ${_this.enabled}, credentialReady: ${_this.credentialReady}, billing: ${_this.billing}, catalog: ${_this.catalog}, usage: ${_this.usage}, advanced: ${_this.advanced}, identityLabel: ${_this.identityLabel})';
+  return 'NativeAccountDetailsPresentation(authentication: ${_this.authentication}, credentialReady: ${_this.credentialReady}, billing: ${_this.billing}, catalog: ${_this.catalog}, usage: ${_this.usage}, advanced: ${_this.advanced}, identityLabel: ${_this.identityLabel})';
 }
 
 
@@ -7459,7 +7460,7 @@ abstract mixin class $NativeAccountDetailsPresentationCopyWith<$Res>  {
   factory $NativeAccountDetailsPresentationCopyWith(NativeAccountDetailsPresentation value, $Res Function(NativeAccountDetailsPresentation) _then) = _$NativeAccountDetailsPresentationCopyWithImpl;
 @useResult
 $Res call({
- AccountAuthenticationMethod authentication, bool? enabled, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel
+ AccountAuthenticationMethod authentication, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel
 });
 
 
@@ -7476,11 +7477,10 @@ class _$NativeAccountDetailsPresentationCopyWithImpl<$Res>
 
 /// Create a copy of NativeAccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? authentication = null,Object? enabled = freezed,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? authentication = null,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,}) {
   return _then(NativeAccountDetailsPresentation(
 authentication: null == authentication ? _self.authentication : authentication // ignore: cast_nullable_to_non_nullable
-as AccountAuthenticationMethod,enabled: freezed == enabled ? _self.enabled : enabled // ignore: cast_nullable_to_non_nullable
-as bool?,credentialReady: null == credentialReady ? _self.credentialReady : credentialReady // ignore: cast_nullable_to_non_nullable
+as AccountAuthenticationMethod,credentialReady: null == credentialReady ? _self.credentialReady : credentialReady // ignore: cast_nullable_to_non_nullable
 as bool,billing: null == billing ? _self.billing : billing // ignore: cast_nullable_to_non_nullable
 as AccountBillingPresentation,catalog: null == catalog ? _self.catalog : catalog // ignore: cast_nullable_to_non_nullable
 as AccountCatalogPresentation,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
@@ -7598,10 +7598,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool? enabled,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _NativeAccountDetailsPresentation() when $default != null:
-return $default(_that.authentication,_that.enabled,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
+return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
   return orElse();
 
 }
@@ -7619,10 +7619,10 @@ return $default(_that.authentication,_that.enabled,_that.credentialReady,_that.b
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool? enabled,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)  $default,) {final _that = this;
 switch (_that) {
 case _NativeAccountDetailsPresentation():
-return $default(_that.authentication,_that.enabled,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
+return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -7639,10 +7639,10 @@ return $default(_that.authentication,_that.enabled,_that.credentialReady,_that.b
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountAuthenticationMethod authentication,  bool? enabled,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)?  $default,) {final _that = this;
 switch (_that) {
 case _NativeAccountDetailsPresentation() when $default != null:
-return $default(_that.authentication,_that.enabled,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
+return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
   return null;
 
 }
@@ -7654,11 +7654,10 @@ return $default(_that.authentication,_that.enabled,_that.credentialReady,_that.b
 
 
 class _NativeAccountDetailsPresentation implements NativeAccountDetailsPresentation {
-  const _NativeAccountDetailsPresentation({required this.authentication, this.enabled, required this.credentialReady, required this.billing, required this.catalog, required this.usage,  List<AccountDisplayFact> advanced = const <AccountDisplayFact>[], this.identityLabel}): _advanced = advanced;
+  const _NativeAccountDetailsPresentation({required this.authentication, required this.credentialReady, required this.billing, required this.catalog, required this.usage,  List<AccountDisplayFact> advanced = const <AccountDisplayFact>[], this.identityLabel}): _advanced = advanced;
 
 
 @override final  AccountAuthenticationMethod authentication;
-@override final  bool? enabled;
 @override final  bool credentialReady;
 @override final  AccountBillingPresentation billing;
 @override final  AccountCatalogPresentation catalog;
@@ -7682,18 +7681,18 @@ _$NativeAccountDetailsPresentationCopyWith<_NativeAccountDetailsPresentation> ge
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _NativeAccountDetailsPresentation&&(identical(other.authentication, authentication) || other.authentication == authentication)&&(identical(other.enabled, enabled) || other.enabled == enabled)&&(identical(other.credentialReady, credentialReady) || other.credentialReady == credentialReady)&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.catalog, catalog) || other.catalog == catalog)&&(identical(other.usage, usage) || other.usage == usage)&&const DeepCollectionEquality().equals(other.advanced, _advanced)&&(identical(other.identityLabel, identityLabel) || other.identityLabel == identityLabel));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _NativeAccountDetailsPresentation&&(identical(other.authentication, authentication) || other.authentication == authentication)&&(identical(other.credentialReady, credentialReady) || other.credentialReady == credentialReady)&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.catalog, catalog) || other.catalog == catalog)&&(identical(other.usage, usage) || other.usage == usage)&&const DeepCollectionEquality().equals(other.advanced, _advanced)&&(identical(other.identityLabel, identityLabel) || other.identityLabel == identityLabel));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,authentication,enabled,credentialReady,billing,catalog,usage,const DeepCollectionEquality().hash(_advanced),identityLabel);
+    return Object.hash(runtimeType,authentication,credentialReady,billing,catalog,usage,const DeepCollectionEquality().hash(_advanced),identityLabel);
 }
 
 @override
 String toString() {
-    return 'NativeAccountDetailsPresentation(authentication: $authentication, enabled: $enabled, credentialReady: $credentialReady, billing: $billing, catalog: $catalog, usage: $usage, advanced: $advanced, identityLabel: $identityLabel)';
+    return 'NativeAccountDetailsPresentation(authentication: $authentication, credentialReady: $credentialReady, billing: $billing, catalog: $catalog, usage: $usage, advanced: $advanced, identityLabel: $identityLabel)';
 }
 
 
@@ -7704,7 +7703,7 @@ abstract mixin class _$NativeAccountDetailsPresentationCopyWith<$Res> implements
   factory _$NativeAccountDetailsPresentationCopyWith(_NativeAccountDetailsPresentation value, $Res Function(_NativeAccountDetailsPresentation) _then) = __$NativeAccountDetailsPresentationCopyWithImpl;
 @override @useResult
 $Res call({
- AccountAuthenticationMethod authentication, bool? enabled, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel
+ AccountAuthenticationMethod authentication, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel
 });
 
 
@@ -7721,11 +7720,10 @@ class __$NativeAccountDetailsPresentationCopyWithImpl<$Res>
 
 /// Create a copy of NativeAccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? authentication = null,Object? enabled = freezed,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? authentication = null,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,}) {
   return _then(_NativeAccountDetailsPresentation(
 authentication: null == authentication ? _self.authentication : authentication // ignore: cast_nullable_to_non_nullable
-as AccountAuthenticationMethod,enabled: freezed == enabled ? _self.enabled : enabled // ignore: cast_nullable_to_non_nullable
-as bool?,credentialReady: null == credentialReady ? _self.credentialReady : credentialReady // ignore: cast_nullable_to_non_nullable
+as AccountAuthenticationMethod,credentialReady: null == credentialReady ? _self.credentialReady : credentialReady // ignore: cast_nullable_to_non_nullable
 as bool,billing: null == billing ? _self.billing : billing // ignore: cast_nullable_to_non_nullable
 as AccountBillingPresentation,catalog: null == catalog ? _self.catalog : catalog // ignore: cast_nullable_to_non_nullable
 as AccountCatalogPresentation,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
@@ -8736,7 +8734,7 @@ $AcpAccountPresentationCopyWith<$Res> get value {
 /// @nodoc
 mixin _$AccountDetailsPresentation {
 
- AccountDisplayKey get key; String get name; AccountDetailsContent get content; String? get iconKey; String? get endpoint; bool get canEdit; bool get canDelete; bool get canSetDefault; bool get loading; String? get error;
+ AccountDisplayKey get key; String get name; AccountDetailsContent get content; bool? get enabled; String? get iconKey; String? get endpoint; bool get canEdit; bool get canDelete; bool get canSetDefault; bool get loading; String? get error;
 /// Create a copy of AccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -8748,20 +8746,20 @@ $AccountDetailsPresentationCopyWith<AccountDetailsPresentation> get copyWith => 
 @override
 bool operator ==(Object other) {
   final _this = this as AccountDetailsPresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountDetailsPresentation&&(identical(other.key, _this.key) || other.key == _this.key)&&(identical(other.name, _this.name) || other.name == _this.name)&&(identical(other.content, _this.content) || other.content == _this.content)&&(identical(other.iconKey, _this.iconKey) || other.iconKey == _this.iconKey)&&(identical(other.endpoint, _this.endpoint) || other.endpoint == _this.endpoint)&&(identical(other.canEdit, _this.canEdit) || other.canEdit == _this.canEdit)&&(identical(other.canDelete, _this.canDelete) || other.canDelete == _this.canDelete)&&(identical(other.canSetDefault, _this.canSetDefault) || other.canSetDefault == _this.canSetDefault)&&(identical(other.loading, _this.loading) || other.loading == _this.loading)&&(identical(other.error, _this.error) || other.error == _this.error));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AccountDetailsPresentation&&(identical(other.key, _this.key) || other.key == _this.key)&&(identical(other.name, _this.name) || other.name == _this.name)&&(identical(other.content, _this.content) || other.content == _this.content)&&(identical(other.enabled, _this.enabled) || other.enabled == _this.enabled)&&(identical(other.iconKey, _this.iconKey) || other.iconKey == _this.iconKey)&&(identical(other.endpoint, _this.endpoint) || other.endpoint == _this.endpoint)&&(identical(other.canEdit, _this.canEdit) || other.canEdit == _this.canEdit)&&(identical(other.canDelete, _this.canDelete) || other.canDelete == _this.canDelete)&&(identical(other.canSetDefault, _this.canSetDefault) || other.canSetDefault == _this.canSetDefault)&&(identical(other.loading, _this.loading) || other.loading == _this.loading)&&(identical(other.error, _this.error) || other.error == _this.error));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AccountDetailsPresentation;
-  return Object.hash(runtimeType,_this.key,_this.name,_this.content,_this.iconKey,_this.endpoint,_this.canEdit,_this.canDelete,_this.canSetDefault,_this.loading,_this.error);
+  return Object.hash(runtimeType,_this.key,_this.name,_this.content,_this.enabled,_this.iconKey,_this.endpoint,_this.canEdit,_this.canDelete,_this.canSetDefault,_this.loading,_this.error);
 }
 
 @override
 String toString() {
   final _this = this as AccountDetailsPresentation;
-  return 'AccountDetailsPresentation(key: ${_this.key}, name: ${_this.name}, content: ${_this.content}, iconKey: ${_this.iconKey}, endpoint: ${_this.endpoint}, canEdit: ${_this.canEdit}, canDelete: ${_this.canDelete}, canSetDefault: ${_this.canSetDefault}, loading: ${_this.loading}, error: ${_this.error})';
+  return 'AccountDetailsPresentation(key: ${_this.key}, name: ${_this.name}, content: ${_this.content}, enabled: ${_this.enabled}, iconKey: ${_this.iconKey}, endpoint: ${_this.endpoint}, canEdit: ${_this.canEdit}, canDelete: ${_this.canDelete}, canSetDefault: ${_this.canSetDefault}, loading: ${_this.loading}, error: ${_this.error})';
 }
 
 
@@ -8772,7 +8770,7 @@ abstract mixin class $AccountDetailsPresentationCopyWith<$Res>  {
   factory $AccountDetailsPresentationCopyWith(AccountDetailsPresentation value, $Res Function(AccountDetailsPresentation) _then) = _$AccountDetailsPresentationCopyWithImpl;
 @useResult
 $Res call({
- AccountDisplayKey key, String name, AccountDetailsContent content, String? iconKey, String? endpoint, bool canEdit, bool canDelete, bool canSetDefault, bool loading, String? error
+ AccountDisplayKey key, String name, AccountDetailsContent content, bool? enabled, String? iconKey, String? endpoint, bool canEdit, bool canDelete, bool canSetDefault, bool loading, String? error
 });
 
 
@@ -8789,12 +8787,13 @@ class _$AccountDetailsPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? key = null,Object? name = null,Object? content = null,Object? iconKey = freezed,Object? endpoint = freezed,Object? canEdit = null,Object? canDelete = null,Object? canSetDefault = null,Object? loading = null,Object? error = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? key = null,Object? name = null,Object? content = null,Object? enabled = freezed,Object? iconKey = freezed,Object? endpoint = freezed,Object? canEdit = null,Object? canDelete = null,Object? canSetDefault = null,Object? loading = null,Object? error = freezed,}) {
   return _then(AccountDetailsPresentation(
 key: null == key ? _self.key : key // ignore: cast_nullable_to_non_nullable
 as AccountDisplayKey,name: null == name ? _self.name : name // ignore: cast_nullable_to_non_nullable
 as String,content: null == content ? _self.content : content // ignore: cast_nullable_to_non_nullable
-as AccountDetailsContent,iconKey: freezed == iconKey ? _self.iconKey : iconKey // ignore: cast_nullable_to_non_nullable
+as AccountDetailsContent,enabled: freezed == enabled ? _self.enabled : enabled // ignore: cast_nullable_to_non_nullable
+as bool?,iconKey: freezed == iconKey ? _self.iconKey : iconKey // ignore: cast_nullable_to_non_nullable
 as String?,endpoint: freezed == endpoint ? _self.endpoint : endpoint // ignore: cast_nullable_to_non_nullable
 as String?,canEdit: null == canEdit ? _self.canEdit : canEdit // ignore: cast_nullable_to_non_nullable
 as bool,canDelete: null == canDelete ? _self.canDelete : canDelete // ignore: cast_nullable_to_non_nullable
@@ -8904,10 +8903,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountDisplayKey key,  String name,  AccountDetailsContent content,  String? iconKey,  String? endpoint,  bool canEdit,  bool canDelete,  bool canSetDefault,  bool loading,  String? error)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountDisplayKey key,  String name,  AccountDetailsContent content,  bool? enabled,  String? iconKey,  String? endpoint,  bool canEdit,  bool canDelete,  bool canSetDefault,  bool loading,  String? error)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AccountDetailsPresentation() when $default != null:
-return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.endpoint,_that.canEdit,_that.canDelete,_that.canSetDefault,_that.loading,_that.error);case _:
+return $default(_that.key,_that.name,_that.content,_that.enabled,_that.iconKey,_that.endpoint,_that.canEdit,_that.canDelete,_that.canSetDefault,_that.loading,_that.error);case _:
   return orElse();
 
 }
@@ -8925,10 +8924,10 @@ return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.endpoint,
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountDisplayKey key,  String name,  AccountDetailsContent content,  String? iconKey,  String? endpoint,  bool canEdit,  bool canDelete,  bool canSetDefault,  bool loading,  String? error)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountDisplayKey key,  String name,  AccountDetailsContent content,  bool? enabled,  String? iconKey,  String? endpoint,  bool canEdit,  bool canDelete,  bool canSetDefault,  bool loading,  String? error)  $default,) {final _that = this;
 switch (_that) {
 case _AccountDetailsPresentation():
-return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.endpoint,_that.canEdit,_that.canDelete,_that.canSetDefault,_that.loading,_that.error);case _:
+return $default(_that.key,_that.name,_that.content,_that.enabled,_that.iconKey,_that.endpoint,_that.canEdit,_that.canDelete,_that.canSetDefault,_that.loading,_that.error);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -8945,10 +8944,10 @@ return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.endpoint,
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountDisplayKey key,  String name,  AccountDetailsContent content,  String? iconKey,  String? endpoint,  bool canEdit,  bool canDelete,  bool canSetDefault,  bool loading,  String? error)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountDisplayKey key,  String name,  AccountDetailsContent content,  bool? enabled,  String? iconKey,  String? endpoint,  bool canEdit,  bool canDelete,  bool canSetDefault,  bool loading,  String? error)?  $default,) {final _that = this;
 switch (_that) {
 case _AccountDetailsPresentation() when $default != null:
-return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.endpoint,_that.canEdit,_that.canDelete,_that.canSetDefault,_that.loading,_that.error);case _:
+return $default(_that.key,_that.name,_that.content,_that.enabled,_that.iconKey,_that.endpoint,_that.canEdit,_that.canDelete,_that.canSetDefault,_that.loading,_that.error);case _:
   return null;
 
 }
@@ -8960,12 +8959,13 @@ return $default(_that.key,_that.name,_that.content,_that.iconKey,_that.endpoint,
 
 
 class _AccountDetailsPresentation implements AccountDetailsPresentation {
-  const _AccountDetailsPresentation({required this.key, required this.name, required this.content, this.iconKey, this.endpoint, this.canEdit = false, this.canDelete = false, this.canSetDefault = false, this.loading = false, this.error});
+  const _AccountDetailsPresentation({required this.key, required this.name, required this.content, this.enabled, this.iconKey, this.endpoint, this.canEdit = false, this.canDelete = false, this.canSetDefault = false, this.loading = false, this.error});
 
 
 @override final  AccountDisplayKey key;
 @override final  String name;
 @override final  AccountDetailsContent content;
+@override final  bool? enabled;
 @override final  String? iconKey;
 @override final  String? endpoint;
 @override@JsonKey() final  bool canEdit;
@@ -8984,18 +8984,18 @@ _$AccountDetailsPresentationCopyWith<_AccountDetailsPresentation> get copyWith =
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AccountDetailsPresentation&&(identical(other.key, key) || other.key == key)&&(identical(other.name, name) || other.name == name)&&(identical(other.content, content) || other.content == content)&&(identical(other.iconKey, iconKey) || other.iconKey == iconKey)&&(identical(other.endpoint, endpoint) || other.endpoint == endpoint)&&(identical(other.canEdit, canEdit) || other.canEdit == canEdit)&&(identical(other.canDelete, canDelete) || other.canDelete == canDelete)&&(identical(other.canSetDefault, canSetDefault) || other.canSetDefault == canSetDefault)&&(identical(other.loading, loading) || other.loading == loading)&&(identical(other.error, error) || other.error == error));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AccountDetailsPresentation&&(identical(other.key, key) || other.key == key)&&(identical(other.name, name) || other.name == name)&&(identical(other.content, content) || other.content == content)&&(identical(other.enabled, enabled) || other.enabled == enabled)&&(identical(other.iconKey, iconKey) || other.iconKey == iconKey)&&(identical(other.endpoint, endpoint) || other.endpoint == endpoint)&&(identical(other.canEdit, canEdit) || other.canEdit == canEdit)&&(identical(other.canDelete, canDelete) || other.canDelete == canDelete)&&(identical(other.canSetDefault, canSetDefault) || other.canSetDefault == canSetDefault)&&(identical(other.loading, loading) || other.loading == loading)&&(identical(other.error, error) || other.error == error));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,key,name,content,iconKey,endpoint,canEdit,canDelete,canSetDefault,loading,error);
+    return Object.hash(runtimeType,key,name,content,enabled,iconKey,endpoint,canEdit,canDelete,canSetDefault,loading,error);
 }
 
 @override
 String toString() {
-    return 'AccountDetailsPresentation(key: $key, name: $name, content: $content, iconKey: $iconKey, endpoint: $endpoint, canEdit: $canEdit, canDelete: $canDelete, canSetDefault: $canSetDefault, loading: $loading, error: $error)';
+    return 'AccountDetailsPresentation(key: $key, name: $name, content: $content, enabled: $enabled, iconKey: $iconKey, endpoint: $endpoint, canEdit: $canEdit, canDelete: $canDelete, canSetDefault: $canSetDefault, loading: $loading, error: $error)';
 }
 
 
@@ -9006,7 +9006,7 @@ abstract mixin class _$AccountDetailsPresentationCopyWith<$Res> implements $Acco
   factory _$AccountDetailsPresentationCopyWith(_AccountDetailsPresentation value, $Res Function(_AccountDetailsPresentation) _then) = __$AccountDetailsPresentationCopyWithImpl;
 @override @useResult
 $Res call({
- AccountDisplayKey key, String name, AccountDetailsContent content, String? iconKey, String? endpoint, bool canEdit, bool canDelete, bool canSetDefault, bool loading, String? error
+ AccountDisplayKey key, String name, AccountDetailsContent content, bool? enabled, String? iconKey, String? endpoint, bool canEdit, bool canDelete, bool canSetDefault, bool loading, String? error
 });
 
 
@@ -9023,12 +9023,13 @@ class __$AccountDetailsPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? key = null,Object? name = null,Object? content = null,Object? iconKey = freezed,Object? endpoint = freezed,Object? canEdit = null,Object? canDelete = null,Object? canSetDefault = null,Object? loading = null,Object? error = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? key = null,Object? name = null,Object? content = null,Object? enabled = freezed,Object? iconKey = freezed,Object? endpoint = freezed,Object? canEdit = null,Object? canDelete = null,Object? canSetDefault = null,Object? loading = null,Object? error = freezed,}) {
   return _then(_AccountDetailsPresentation(
 key: null == key ? _self.key : key // ignore: cast_nullable_to_non_nullable
 as AccountDisplayKey,name: null == name ? _self.name : name // ignore: cast_nullable_to_non_nullable
 as String,content: null == content ? _self.content : content // ignore: cast_nullable_to_non_nullable
-as AccountDetailsContent,iconKey: freezed == iconKey ? _self.iconKey : iconKey // ignore: cast_nullable_to_non_nullable
+as AccountDetailsContent,enabled: freezed == enabled ? _self.enabled : enabled // ignore: cast_nullable_to_non_nullable
+as bool?,iconKey: freezed == iconKey ? _self.iconKey : iconKey // ignore: cast_nullable_to_non_nullable
 as String?,endpoint: freezed == endpoint ? _self.endpoint : endpoint // ignore: cast_nullable_to_non_nullable
 as String?,canEdit: null == canEdit ? _self.canEdit : canEdit // ignore: cast_nullable_to_non_nullable
 as bool,canDelete: null == canDelete ? _self.canDelete : canDelete // ignore: cast_nullable_to_non_nullable

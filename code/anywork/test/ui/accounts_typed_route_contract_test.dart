@@ -17,6 +17,7 @@ import 'package:anywork/src/features/settings/accounts/view_models/accounts_view
 import 'package:anywork/src/features/settings/accounts/views/account_dialogs.dart';
 import 'package:anywork/src/features/settings/accounts/views/account_details_view.dart';
 import 'package:anywork/src/features/settings/accounts/views/native_account_editor_view.dart';
+import 'package:anywork/src/features/settings/accounts/widgets/account_identity.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_template_selector.dart';
 import 'package:anywork/src/features/settings/settings_section.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
@@ -57,15 +58,16 @@ void main() {
       );
       h.router.go(route.location);
       await _at(tester, h.router, route.location);
-      final toggle = find.byKey(
-        const ValueKey<String>('native-account-enabled'),
+      final toggle = find.descendant(
+        of: find.byType(AccountEnabledSwitch),
+        matching: find.byType(Switch),
       );
       await pumpClientUntil(
         tester,
         () => toggle.evaluate().isNotEmpty,
         'account switch',
       );
-      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      expect(tester.widget<Switch>(toggle).value, isTrue);
       expect(
         modelSelectionAccounts(
           h.accounts.state.value,
@@ -76,7 +78,7 @@ void main() {
 
       final completion = Completer<OperationState>();
       h.accounts.patchWrite = () => completion.future;
-      await tester.ensureVisible(toggle);
+      expect(toggle.hitTestable(), findsOneWidget);
       await tester.tap(toggle);
       await pumpClientUntil(
         tester,
@@ -89,8 +91,8 @@ void main() {
       expect(intent.name, isA<AccountTextKeep>());
       expect(intent.customModels, isA<AccountModelsKeep>());
       await tester.pump();
-      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
-      expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      expect(tester.widget<Switch>(toggle).onChanged, isNull);
 
       final stamp = ResourceStamp(
         resourceKey: vmStamp.resourceKey,
@@ -109,8 +111,8 @@ void main() {
       );
       completion.complete(savedVmOperation('disable-native-account'));
       await tester.pumpAndSettle();
-      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
-      expect(tester.widget<SwitchListTile>(toggle).onChanged, isNotNull);
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      expect(tester.widget<Switch>(toggle).onChanged, isNotNull);
       expect(
         modelSelectionAccounts(
           h.accounts.state.value,
@@ -127,6 +129,13 @@ void main() {
       h.router.go(settings.location);
       await _at(tester, h.router, settings.location);
       expect(find.text('Disabled'), findsOneWidget);
+      h.accounts.patchWrite = null;
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(h.accounts.patches.last.identity, identity);
+      expect(h.accounts.patches.last.enabled, isTrue);
+      expect(find.byType(AccountDetailsView), findsNothing);
+      expect(tester.widget<Switch>(toggle).value, isFalse);
     } catch (error, stack) {
       caseFailure = error;
       caseStack = stack;
@@ -135,6 +144,61 @@ void main() {
       await _closeAfterCase(h.close, caseFailure, caseStack);
     }
   });
+
+  testWidgets(
+    'ACP list and header switches share confirmed state and recover after rejection',
+    (tester) async {
+      final h = await _mountRouter(tester);
+      Object? caseFailure;
+      StackTrace? caseStack;
+      try {
+        const identity = AcpAccountIdentity('acp');
+        final acp = h.container.read(acpServiceProvider) as VmAcp;
+        h.accounts.put(AcpAccountDetails(vmAcpAccount));
+        h.accounts.state.publish(
+          AccountsState(stamp: vmStamp, accounts: [vmSummary(identity)]),
+        );
+        const settings = SettingsRoute(section: SettingsSection.accounts);
+        h.router.go(settings.location);
+        await _at(tester, h.router, settings.location);
+        final toggle = find.descendant(
+          of: find.byType(AccountEnabledSwitch),
+          matching: find.byType(Switch),
+        );
+        acp.write = () async => failedVmOperation(
+          OperationPhase.rejected,
+          id: 'acp-toggle-rejected',
+          error: StateError('rejected'),
+        );
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(acp.saves.single.enabled, isFalse);
+        expect(tester.widget<Switch>(toggle).value, isTrue);
+        expect(tester.widget<Switch>(toggle).onChanged, isNotNull);
+        expect(h.router.state.uri.toString(), settings.location);
+
+        const route = AccountDetailsRoute(
+          kind: AccountKind.acp,
+          accountId: 'acp',
+        );
+        h.router.go(route.location);
+        await _at(tester, h.router, route.location);
+        acp.write = null;
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(acp.saves, hasLength(2));
+        expect(acp.saves.last.enabled, isFalse);
+        expect(h.accounts.patches, isEmpty);
+        expect(h.router.state.uri.toString(), route.location);
+      } catch (error, stack) {
+        caseFailure = error;
+        caseStack = stack;
+        rethrow;
+      } finally {
+        await _closeAfterCase(h.close, caseFailure, caseStack);
+      }
+    },
+  );
 
   testWidgets(
     'Responses compaction control preserves and saves per-account policy intent',
