@@ -1475,7 +1475,7 @@ async fn live_wait_rechecks_the_current_route_lease_after_preparation() -> anyho
 }
 
 async fn wait_with_revoked_domain(revoke_original: bool) -> anyhow::Result<()> {
-    use any_agent::thread::current::ProcessObservationPersistence;
+    use any_agent::thread::current::ExecutionPersistence;
 
     let root = tempfile::tempdir()?;
     let archive = Archive(root.path().join("archive"));
@@ -1525,10 +1525,13 @@ async fn wait_with_revoked_domain(revoke_original: bool) -> anyhow::Result<()> {
         .await;
     let (writes, mut requests) = mpsc::unbounded_channel();
     thread
-        .attach_process_observation_persistence(ProcessObservationPersistence::new(move |save| {
-            writes.send(save).unwrap();
-            std::future::pending()
-        }))
+        .attach_execution_persistence(ExecutionPersistence::new(
+            |_| async { Ok(()) },
+            move |save| {
+                writes.send(save).unwrap();
+                std::future::pending()
+            },
+        ))
         .await?;
     let mut turn = Box::pin(run(&thread, "wait-domain"));
     let pid = tokio::time::timeout(TEST_TIMEOUT, async {
@@ -1806,7 +1809,7 @@ async fn exercise_manual_wait_frame(
     close: bool,
     sealed: bool,
 ) -> anyhow::Result<()> {
-    use any_agent::thread::current::{ProcessObservationPersistence, ThreadCurrent};
+    use any_agent::thread::current::{ExecutionPersistence, ThreadCurrent};
     use pl_tool::workspace::write_file_atomically;
 
     let root = tempfile::tempdir()?;
@@ -1849,10 +1852,13 @@ async fn exercise_manual_wait_frame(
         .await;
     let (sender, mut writes) = mpsc::unbounded_channel();
     thread
-        .attach_process_observation_persistence(ProcessObservationPersistence::new(move |save| {
-            sender.send(save).unwrap();
-            std::future::pending()
-        }))
+        .attach_execution_persistence(ExecutionPersistence::new(
+            |_| async { Ok(()) },
+            move |save| {
+                sender.send(save).unwrap();
+                std::future::pending()
+            },
+        ))
         .await?;
     let driver = thread.clone();
     let turn = tokio::spawn(async move { run(&driver, id).await });
@@ -1989,7 +1995,7 @@ async fn exercise_manual_wait_frame(
 
 #[tokio::test]
 async fn closing_a_running_process_wait_releases_only_its_own_registration() -> anyhow::Result<()> {
-    use any_agent::thread::current::ProcessObservationPersistence;
+    use any_agent::thread::current::ExecutionPersistence;
 
     let observer = r#"
         -- The test must observe the effect of closing the frame before any GC cycle.
@@ -2053,7 +2059,8 @@ async fn closing_a_running_process_wait_releases_only_its_own_registration() -> 
         let thread = processes.start(id, model, []).await;
         let (writer, mut saves) = mpsc::unbounded_channel();
         thread
-            .attach_process_observation_persistence(ProcessObservationPersistence::new(
+            .attach_execution_persistence(ExecutionPersistence::new(
+                |_| async { Ok(()) },
                 move |save| {
                     writer.send(save).unwrap();
                     std::future::pending()

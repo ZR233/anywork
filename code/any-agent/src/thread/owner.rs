@@ -103,6 +103,7 @@ pub(super) struct Owner {
     pub(super) program_clocks: std::collections::BTreeMap<String, super::background::ProgramClock>,
     pub(super) ephemeral_wake_timer: Option<super::wake::WakeTimer>,
     pub(super) wake_registry: Arc<super::wake::WakeRegistry>,
+    pub(super) execution_persistence: Option<super::current::ExecutionPersistence>,
     pub(super) process_delivery: super::process_delivery::ProcessDelivery,
     pub(super) nested_plans: std::collections::BTreeMap<String, NestedScope>,
     pub(super) executions:
@@ -630,7 +631,7 @@ impl Owner {
                         let progress = receiver.borrow().clone();
                         self.progress_tracker.observe(attempt_id, &progress, &self.event_bus);
                     }
-                    // The draft publisher already advanced the recovery revision.
+                    // Live model progress never advances the recovery revision.
                     self.publish_observation();
                 } else {
                     if let Some((attempt_id, receiver)) = &self.model_progress {
@@ -648,7 +649,7 @@ impl Owner {
                 let refusal = self.output_refusal_rx.borrow_and_update().clone();
                 if let Some(refusal) = refusal && self.operation_budgets.contains_key(&refusal.operation_id) { self.latch_output_budget_fault(&refusal.operation_id, refusal.accepted, refusal.limit); }
             },
-            () = self.tools.next_cleanup(), if self.tools.has_cleanup() => self.publish_snapshot(),
+            () = self.tools.next_cleanup(), if self.tools.has_cleanup() => self.publish_observation(),
             // A sibling can free the last bytes needed to resume after our own writer
             // has drained. Only stalled owners wait on this process-wide signal.
             changed = async { match io.capacity_updates.as_mut() {
@@ -658,13 +659,13 @@ impl Owner {
                 if !changed { io.capacity_updates = None; }
                 self.admit_cold();
                 self.refresh_storage_pressure();
-                if !self.storage_pressure_paused() { self.publish_snapshot(); }
+                if !self.storage_pressure_paused() { self.publish_observation(); }
             },
             changed = async { match io.pressure_updates.as_mut() { Some(updates) => updates.changed().await.is_ok(), None => std::future::pending::<bool>().await } } => {
                 if !changed { io.pressure_updates = None; self.pressure_watch_closed = true; }
                 self.admit_cold(); self.refresh_storage_pressure();
                 if self.cold_error.is_some() { self.state.persistence.resume_required = true; }
-                self.publish_snapshot();
+                self.publish_observation();
             },
         }
     }
@@ -1046,8 +1047,8 @@ impl Owner {
             } => {
                 self.observe_process_terminal(&caller, executor, observation, reply);
             }
-            LoopEvent::AttachProcessObservationPersistence { persistence, reply } => {
-                let _ = reply.send(self.attach_process_observation_persistence(persistence));
+            LoopEvent::AttachExecutionPersistence { persistence, reply } => {
+                let _ = reply.send(self.attach_execution_persistence(persistence));
             }
             LoopEvent::CommitProcessObservation(commit) => self.commit_process_observation(commit),
             LoopEvent::AdmitProcessObservationSave { save, reply } => {
@@ -1416,7 +1417,7 @@ impl Owner {
         self.publish_observation();
     }
 
-    fn publish_observation(&self) {
+    pub(super) fn publish_observation(&self) {
         // A reliable Inbox fact is now visible to every observer, so the delivery frontier
         // moves. A publication that carries no new fact never moves it.
         let announced = self.announced_inbox_sequence.get();

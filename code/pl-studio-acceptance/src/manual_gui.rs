@@ -5227,7 +5227,14 @@ fn run_plan_recovery_scenario(
                 let head = u64::try_from(watermark.history_seq)?;
                 history_before_cold = Some(head);
                 evidence.insert("historyBeforeCold".into(), head.into());
-                fs::write(&checkpoint.path, &checkpoint.bytes)?;
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(pl_studio_storage::current_file::rewind_fixture(
+                        checkpoint.path.parent().context("session directory")?,
+                        &checkpoint.bytes,
+                        &checkpoint.thread_id,
+                    ))?;
             } else {
                 evidence.insert(
                     "interruptedPlan".into(),
@@ -5320,8 +5327,8 @@ impl SuspendedPlanCheckpoint {
     fn capture(home: &Path) -> Result<Self> {
         use any_agent::thread::{interactions::InteractionState, task::TaskKind};
         let thread_id = history_owner_thread(home)?;
-        let path = history_lock_database(home)?.with_file_name("current.json");
-        let bytes = fs::read(&path)?;
+        let path = history_lock_database(home)?.with_file_name("context.sqlite");
+        let bytes = read_saved_head(&path)?;
         let current = restore_saved_current(&path, &bytes, &thread_id)?;
         let plan = current
             .state
@@ -5383,7 +5390,8 @@ impl SuspendedPlanCheckpoint {
         use any_agent::context::{ContextContent, ContextSource};
         use pl_studio_runtime::history::{HistoryLimits, HistoryStore};
 
-        let current = restore_saved_current(&self.path, &fs::read(&self.path)?, &self.thread_id)?;
+        let current =
+            restore_saved_current(&self.path, &read_saved_head(&self.path)?, &self.thread_id)?;
         ensure!(
             current.saved_runtime_epoch != self.owner_epoch,
             "the original Plan checkpoint was never activated by a new owner"
@@ -5589,7 +5597,7 @@ mod plan_recovery_history_tests {
             "sha256:d6733e122fe334d1eb739a2b06aef04e00c8b91dc2858e3f838db158c32f0f45";
         let directory = tempfile::tempdir()?;
         let checkpoint = SuspendedPlanCheckpoint {
-            path: directory.path().join("current.json"),
+            path: directory.path().join("context.sqlite"),
             bytes: Vec::new(),
             thread_id: "thread".into(),
             turn_id: "original-turn".into(),
@@ -6125,10 +6133,19 @@ fn read_saved_current(
     thread_id: &str,
 ) -> Result<any_agent::thread::current::ThreadCurrent> {
     let database = history_lock_database(home)?;
-    let path = database.with_file_name("current.json");
-    let bytes =
-        fs::read(&path).with_context(|| format!("read saved Current {}", path.display()))?;
+    let path = database.with_file_name("context.sqlite");
+    let bytes = read_saved_head(&path)?;
     restore_saved_current(&path, &bytes, thread_id)
+}
+
+fn read_saved_head(path: &Path) -> Result<Vec<u8>> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(pl_studio_storage::current_file::read_head(
+            path.parent().context("session directory")?,
+        ))?
+        .context("missing committed checkpoint")
 }
 
 fn restore_saved_current(

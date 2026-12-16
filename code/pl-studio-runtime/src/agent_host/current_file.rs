@@ -78,10 +78,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(directory.path().join(CURRENT_FILE_NAME))?
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o077, 0, "new current files are private");
+            assert!(!directory.path().join(CURRENT_FILE_NAME).exists());
             assert_eq!(
                 std::fs::metadata(directory.path().join("context.sqlite"))?
                     .permissions()
@@ -104,8 +101,8 @@ mod tests {
         assert_eq!(std::fs::read(history)?, b"not a SQLite database");
         assert_eq!(
             std::fs::read_dir(directory.path())?.count(),
-            3,
-            "only the checkpoint, journal and existing history"
+            2,
+            "only the journal and existing history"
         );
         Ok(())
     }
@@ -191,7 +188,7 @@ mod tests {
             .await?
             .read_to_end(&mut actual_content)?;
         assert_eq!(actual_content, original_content.as_slice());
-        let path = directory.path().join("current.json");
+        let path = directory.path().join("context.sqlite");
         let original = std::fs::read(&path)?;
         let asset = directory.path().join("resources").join(
             reference

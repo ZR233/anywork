@@ -1511,7 +1511,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
         let first_turn_id = first_child_turn[0].id.as_str();
         let report_saved = tokio::time::timeout(support::integration_test_deadline()?, async {
             loop {
-                if let Some(saved) = support::find_saved(&env.home, &root.thread.id)?
+                if let Some(saved) = support::find_saved(&env.home, &root.thread.id).await?
                     && saved.current.state.inbox.iter().any(|row| {
                     row.sequence > saved.current.state.consumed_messages
                         && row.message.source_id == report_source
@@ -2282,9 +2282,12 @@ async fn automatic_dispatch_can_join_the_report_or_continue_independent_work() -
                             env.root_provider.recorded().len() == 1,
                             "parent requested a receipt-only step"
                         );
-                        if support::find_saved(&env.home, &root.thread.id)?.is_some_and(|s| {
-                            s.current.state.inbox.iter().any(|r| r.is_task_completion())
-                        }) {
+                        if support::find_saved(&env.home, &root.thread.id)
+                            .await?
+                            .is_some_and(|s| {
+                                s.current.state.inbox.iter().any(|r| r.is_task_completion())
+                            })
+                        {
                             break;
                         }
                         tokio::time::sleep(Duration::from_millis(20)).await;

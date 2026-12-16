@@ -25,7 +25,7 @@ pub struct StudioThreadSpec {
     pub route: ResolvedModelRoute,
     /// The preflighted configuration; Core opens and installs it with the tools and host facts.
     pub model: Option<any_agent::thread::RuntimeModel>,
-    /// Complete current facts restored from `current.json`. New Threads start with no value.
+    /// Complete current facts restored from `context.sqlite`. New Threads start with no value.
     ///
     /// The assembler hands this exact object to Core, preserving saved model-call, tool-preview and
     /// context facts; it never converts through a legacy checkpoint.

@@ -629,7 +629,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
         env.restart().await?;
         let saved = support::saved(&env.home, id).await?;
         ensure!(saved.current.saved_runtime_epoch.to_string() == owner);
-        let current_bytes = std::fs::read(saved.root.join("current.json"))?;
+        let current_bytes = std::fs::read(saved.root.join("context.sqlite"))?;
         let provider_requests = env.root_provider.recorded().len();
         ensure!(
             provider_requests == 2,
@@ -675,8 +675,8 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
         restored_history.close().await;
         paused.close().await;
         ensure!(
-            std::fs::read(saved.root.join("current.json"))? == current_bytes,
-            "cold Current/History reads rewrote current.json"
+            std::fs::read(saved.root.join("context.sqlite"))? == current_bytes,
+            "cold Current/History reads rewrote context.sqlite"
         );
         ensure!(
             env.root_provider.recorded().len() == provider_requests,

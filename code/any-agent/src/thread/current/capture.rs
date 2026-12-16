@@ -39,10 +39,27 @@ impl AgentHost {
         self.current_dirty.clone()
     }
 
-    /// The revision is sampled first so a concurrent publication can never be acknowledged early.
+    /// Inspect the live draft in memory. Persistence uses only committed execution state.
     pub async fn capture_current(
         &self,
         cancellation: CancellationToken,
+    ) -> Result<ThreadCurrent, CurrentError> {
+        self.read_publication(cancellation, true)
+    }
+
+    /// A running attempt keeps its admitted input and preparation metadata. Its open
+    /// stream is volatile until the producer settles or hands off on orderly shutdown.
+    pub fn execution_checkpoint(
+        &self,
+        cancellation: CancellationToken,
+    ) -> Result<ThreadCurrent, CurrentError> {
+        self.read_publication(cancellation, false)
+    }
+
+    fn read_publication(
+        &self,
+        cancellation: CancellationToken,
+        include_draft: bool,
     ) -> Result<ThreadCurrent, CurrentError> {
         if cancellation.is_cancelled() {
             return Err(CurrentError::Cancelled);
@@ -56,7 +73,12 @@ impl AgentHost {
             .borrow()
             .clone()
             .map_err(CurrentError::Final)?;
-        cut.materialize(revision)
+        if include_draft {
+            return cut.materialize(revision);
+        }
+        let mut checkpoint = cut.checkpoint.clone();
+        checkpoint.snapshot_revision = revision;
+        Ok(checkpoint)
     }
 }
 
@@ -220,17 +242,13 @@ impl Owner {
 
     fn execution_cut(&self) -> Result<PublishedCurrent, CurrentError> {
         let model_call = self.current_call.clone();
-        let draft = if self.current_model_running {
-            Some(
-                self.model_draft
-                    .clone()
-                    .ok_or(CurrentError::MissingStream)?,
-            )
-        } else if self.current_snapshot_missing {
+        if self.current_snapshot_missing && !self.current_model_running {
             return Err(CurrentError::MissingStream);
-        } else {
-            None
-        };
+        }
+        let draft = self
+            .model_draft
+            .clone()
+            .filter(|_| self.current_model_running);
         let mut state = ThreadCurrentState::from_live(
             &self.state,
             self.runtime_epoch,

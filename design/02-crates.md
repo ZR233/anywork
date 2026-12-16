@@ -147,7 +147,7 @@ SSH 远程开发场景中，技能发现与目录选择的过滤、排序由宿�
 
 活动线程的内存状态是执行期的唯一事实源：
 - **`any-agent` 存储契约**：默认纯内存运行，提供完整 Current、可替换状态快照与有界 effect window。effect window 保存尚未交给产品 History 的 original observation cut；它不分配产品 event seq、不拥有 Work/Single 分组或 GUI 历史缓存。历史写入和 Current 保存由宿主分别确认。旧 SQLite 只在显式离线迁移入口读取。
-- **Studio 产品层投影与持久化**：Current assembler 拥有当前业务投影和有界正文/集合引用；History classifier 把可靠 effect 转成 当前 History schema 的事件与不可变 body。Current writer 周期保存完整 `current.json`，带 original observation cut 的 effect 交给独立 HistoryChannel；二者不共同提交。Cold read 不激活模型、工具或执行 owner；展示合同见 [26](./26-timeline-content.md)。
+- **Studio 产品层投影与持久化**：Current assembler 拥有当前业务投影和有界正文/集合引用；History classifier 把可靠 effect 转成 当前 History schema 的事件与不可变 body。Current writer 按业务变更提交 `context.sqlite` 中的新增消息和执行检查点，带 original observation cut 的 effect 交给独立 HistoryChannel；二者不共同提交。Cold read 不激活模型、工具或执行 owner；展示合同见 [26](./26-timeline-content.md)。
 - **统计与跨层类型导入**：可丢弃的调用统计由全局 `calls.sqlite` 的唯一 writer 独立写入。Native 模型回执、通用 ACP 协议事实与 AGY 私有日志测量都经 Runtime 装配的唯一统计服务绑定到 Agent 身份的写端受理，统一规范化后按 `(session_id, agent_id)` 身份落库；按 Agent 的快照、费用与历史查询以及全局性能投影只由该服务发布，GUI、CLI 与其他业务不自行解析数据、差分速度或累计费用（合同见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)）。Studio 通过通用的扩展 CAS 接口保存业务状态并提交模型上下文投影，桌面界面仅消费规范的产品 DTO。账号模型契约、工具契约与 Studio 产品协议分别从 `pl-model`、`pl-tool` 与 `pl-studio-runtime` 导入；跨同级 crate 的共享基础原语归 `pl-protocol`，不经由 `any-agent` 镜像中转。
 
 

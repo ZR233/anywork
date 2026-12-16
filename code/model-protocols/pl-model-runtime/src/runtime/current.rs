@@ -89,10 +89,6 @@ impl CurrentProducer {
         self.publish_frozen();
     }
 
-    pub(crate) fn mark_dirty(&self) {
-        self.publisher.mark_dirty();
-    }
-
     // Release the stream guard before replacing the reader. A reader can still be
     // finishing the previous view, and must finish before the accumulator is drained.
     pub(crate) fn freeze_shared(&mut self, stream: &Mutex<StreamCompletionAccumulator>) {

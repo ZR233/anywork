@@ -36,9 +36,9 @@ fn node_id(parent: Option<&str>, digest: &str) -> String {
 }
 
 async fn connect(directory: &std::path::Path, mode: SqliteFileMode) -> Result<DatabaseConnection> {
-    let path = directory.join("context.sqlite");
+    let path = directory.join(JOURNAL_NAME);
     if let Ok(metadata) = tokio::fs::symlink_metadata(&path).await {
-        ensure!(metadata.is_file(), "invalid context journal file");
+        ensure!(metadata.is_file(), "invalid context.sqlite journal file");
     }
     #[cfg(unix)]
     if matches!(mode, SqliteFileMode::Create) {
@@ -57,12 +57,71 @@ async fn connect(directory: &std::path::Path, mode: SqliteFileMode) -> Result<Da
     Ok(Database::connect(options).await?)
 }
 
+struct Addition {
+    id: String,
+    parent: Option<String>,
+    digest: String,
+    payload: Vec<u8>,
+}
+
+pub(super) struct Candidate<'a> {
+    index: tokio::sync::MutexGuard<'a, PathIndex>,
+    next: PathIndex,
+    additions: Vec<Addition>,
+    bytes: Arc<Vec<u8>>,
+}
+
+/// Read the published head during cold recovery or offline inspection.
+/// A pre-journal JSON checkpoint can coexist with a format-5 records-only database.
+pub async fn read_head(directory: &std::path::Path) -> Result<Option<Vec<u8>>> {
+    let path = directory.join(JOURNAL_NAME);
+    if !tokio::fs::try_exists(&path).await? {
+        return Ok(None);
+    }
+    let db = connect(directory, SqliteFileMode::ReadOnly).await?;
+    let exists = db
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Sqlite,
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='checkpoint'",
+        ))
+        .await?
+        .is_some();
+    let head = if exists {
+        let row = db
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT head FROM checkpoint WHERE id=1",
+            ))
+            .await?
+            .context("missing context checkpoint")?;
+        let bytes: Vec<u8> = row.try_get_by_index(0)?;
+        ensure!(is_head(&bytes), "invalid context.sqlite checkpoint format");
+        Some(bytes)
+    } else {
+        // Only an uncommitted new file or a legacy records-only journal can lack a head.
+        ensure!(
+            tokio::fs::metadata(&path).await?.len() == 0
+                || tokio::fs::try_exists(directory.join(CURRENT_FILE_NAME)).await?,
+            "missing context.sqlite checkpoint"
+        );
+        None
+    };
+    db.close().await?;
+    Ok(head)
+}
+
 impl CurrentFile {
-    pub(super) async fn encode_head(&self, current: Arc<ThreadCurrent>) -> Result<Vec<u8>> {
-        let mut index = self.index.lock().await;
+    pub(super) async fn prepare(&self, current: Arc<ThreadCurrent>) -> Result<Candidate<'_>> {
+        let index = self.index.lock().await;
         let previous = index.clone();
         let (bytes, next, additions) = tokio::task::spawn_blocking(move || -> Result<_> {
             let mut checkpoint = Arc::unwrap_or_clone(current);
+            // Display text is available to live observers only. Keep the execution
+            // metadata needed to identify the process when a tool is interrupted.
+            checkpoint.state.tool_previews.retain(|_, preview| {
+                preview.parts.clear();
+                preview.execution.is_some()
+            });
             let records = std::mem::take(&mut checkpoint.state.context.records);
             let (mut leaf, start) = if records.starts_with(&previous.records) {
                 (previous.leaf, previous.records.len())
@@ -74,7 +133,12 @@ impl CurrentFile {
                 let payload = serde_json::to_vec(record)?;
                 let digest = key(&payload);
                 let id = node_id(leaf.as_deref(), &digest);
-                additions.push((id.clone(), leaf, digest, payload));
+                additions.push(Addition {
+                    id: id.clone(),
+                    parent: leaf,
+                    digest,
+                    payload,
+                });
                 leaf = Some(id);
             }
             let head = Head {
@@ -94,13 +158,42 @@ impl CurrentFile {
             ))
         })
         .await??;
-        if !additions.is_empty() {
+        Ok(Candidate {
+            index,
+            next,
+            additions,
+            bytes: Arc::new(bytes),
+        })
+    }
+
+    pub(super) async fn publish(&self, candidate: Candidate<'_>) -> Result<()> {
+        let Candidate {
+            mut index,
+            next,
+            additions,
+            bytes,
+        } = candidate;
+        #[cfg(test)]
+        if let Some(write) = &self.write {
+            let write = write.clone();
+            let path = self.directory.join(JOURNAL_NAME);
+            tokio::task::spawn_blocking(move || write(&path, &bytes)).await??;
+            return Ok(());
+        }
+        {
             tokio::fs::create_dir_all(&self.directory).await?;
             let db = connect(&self.directory, SqliteFileMode::Create).await?;
             let tx = db.begin().await?;
             tx.execute_unprepared("CREATE TABLE IF NOT EXISTS records (digest TEXT PRIMARY KEY, payload BLOB NOT NULL) WITHOUT ROWID").await?;
             tx.execute_unprepared("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, parent TEXT REFERENCES nodes(id), digest TEXT NOT NULL REFERENCES records(digest)) WITHOUT ROWID").await?;
-            for (id, parent, digest, payload) in additions {
+            tx.execute_unprepared("CREATE TABLE IF NOT EXISTS checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), head BLOB NOT NULL)").await?;
+            for Addition {
+                id,
+                parent,
+                digest,
+                payload,
+            } in additions
+            {
                 tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
                     "INSERT INTO records(digest,payload) VALUES (?,?) ON CONFLICT(digest) DO NOTHING",
                     [digest.clone().into(), payload.into()])).await?;
@@ -111,13 +204,26 @@ impl CurrentFile {
                 ))
                 .await?;
             }
-            tx.commit().await?;
-            db.close().await?;
+            tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
+                "INSERT INTO checkpoint(id,head) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET head=excluded.head",
+                [bytes.as_slice().into()])).await?;
+            #[cfg(any(test, feature = "test-support"))]
+            self.commit_hook(false, &bytes).await?;
+            tx.commit().await.context(CommitUncertain)?;
+            #[cfg(any(test, feature = "test-support"))]
+            self.commit_hook(true, &bytes)
+                .await
+                .context(CommitUncertain)?;
+            db.close().await.context(CommitUncertain)?;
         }
         *index = next;
-        Ok(bytes)
+        Ok(())
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("context.sqlite commit outcome unknown")]
+pub(crate) struct CommitUncertain;
 
 pub(super) fn is_head(bytes: &[u8]) -> bool {
     #[derive(Deserialize)]
@@ -126,6 +232,38 @@ pub(super) fn is_head(bytes: &[u8]) -> bool {
         schema_version: u32,
     }
     serde_json::from_slice::<Header>(bytes).is_ok_and(|h| h.schema_version == VERSION)
+}
+
+/// Rewind an isolated, closed acceptance fixture to a previously pinned branch.
+#[cfg(feature = "test-support")]
+pub async fn rewind_fixture(
+    directory: &std::path::Path,
+    bytes: &[u8],
+    thread_id: &str,
+) -> Result<()> {
+    restore_head(directory, bytes, thread_id).await?;
+    let db = connect(directory, SqliteFileMode::ReadWrite).await?;
+    let result = db
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            "UPDATE checkpoint SET head=? WHERE id=1",
+            [bytes.into()],
+        ))
+        .await?;
+    ensure!(result.rows_affected() == 1, "missing fixture checkpoint");
+    db.close().await?;
+    Ok(())
+}
+
+/// Restore the committed journal without opening History or a model.
+pub async fn load_checkpoint(
+    directory: &std::path::Path,
+    thread_id: &str,
+) -> Result<ThreadCurrent> {
+    let head = read_head(directory)
+        .await?
+        .context("no committed context checkpoint")?;
+    restore_head(directory, &head, thread_id).await
 }
 
 /// Resolve one pinned head during cold recovery. No live request consults the journal.
@@ -147,7 +285,9 @@ pub(super) async fn restore_head(
 ) -> Result<ThreadCurrent> {
     let mut head: Head = serde_json::from_slice(bytes)?;
     ensure!(
-        head.checkpoint.thread_id == thread_id && head.checkpoint.state.context.records.is_empty(),
+        head.schema_version == VERSION
+            && head.checkpoint.thread_id == thread_id
+            && head.checkpoint.state.context.records.is_empty(),
         "invalid context head"
     );
     ensure!(

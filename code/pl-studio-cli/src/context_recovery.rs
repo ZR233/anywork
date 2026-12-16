@@ -84,14 +84,11 @@ async fn live_context_compaction_and_reopen() -> Result<()> {
         .session_paths(&project.id, &thread)?;
     for compacted in [false, true] {
         // Check the branch actually selected by the published head before reopening.
-        let bytes = std::fs::read(
-            paths
-                .root()
-                .join(pl_studio_storage::current_file::CURRENT_FILE_NAME),
-        )?;
-        let saved =
-            pl_studio_storage::current_file::restore_checkpoint(paths.root(), &bytes, &thread)
-                .await?;
+        ensure!(
+            !paths.root().join("current.json").exists(),
+            "legacy checkpoint created"
+        );
+        let saved = pl_studio_storage::current_file::load_checkpoint(paths.root(), &thread).await?;
         let records = serde_json::to_value(&saved.state.context.records)?;
         let summary = records
             .as_array()

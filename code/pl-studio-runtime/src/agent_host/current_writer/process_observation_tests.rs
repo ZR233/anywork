@@ -103,29 +103,24 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
     let (at_write, mut arrived) = tokio::sync::mpsc::unbounded_channel();
     let (resume, wait) = std::sync::mpsc::channel();
     let gate = std::sync::Mutex::new(Some(wait));
-    let file = current_file(directory.path().into(), id.into()).with_write_for_test(Arc::new(
-        move |path, bytes| {
+    let file = current_file(directory.path().into(), id.into()).with_commit_hook_for_test(
+        Arc::new(move |committed, bytes| {
             let candidate: serde_json::Value = serde_json::from_slice(bytes)?;
             let notice = &candidate["checkpoint"]["state"]["pendingProcessNotices"][0];
-            let wait = if notice.is_object() && notice["receivedBy"].is_object() == installed {
-                gate.lock().unwrap().take()
-            } else {
-                None
-            };
-            if let Some(wait) = &wait {
-                at_write.send(notice.clone()).unwrap();
-                wait.recv_timeout(Duration::from_secs(12))
-                    .map_err(std::io::Error::other)?;
-            }
-            pl_tool::workspace::write_file_atomically(path, bytes)?;
-            if let Some(wait) = wait {
-                at_write.send(notice.clone()).unwrap();
-                wait.recv_timeout(Duration::from_secs(12))
-                    .map_err(std::io::Error::other)?;
+            if notice.is_object() && notice["receivedBy"].is_object() == installed {
+                let mut gate = gate.lock().unwrap();
+                if let Some(wait) = gate.as_ref() {
+                    at_write.send(notice.clone()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(12))
+                        .map_err(std::io::Error::other)?;
+                    if committed {
+                        gate.take();
+                    }
+                }
             }
             Ok(())
-        },
-    ));
+        }),
+    );
     let writer = CurrentWriter::with_saved_hook(file.clone(), || {}, |_| {});
     let epoch = thread.runtime_epoch();
     writer
@@ -307,7 +302,7 @@ async fn process_observation_is_saved_before_returning_to_the_live_program() -> 
 }
 
 #[tokio::test]
-async fn process_observation_confirms_the_exact_file_after_a_replacement_error() -> Result<()> {
+async fn process_observation_recommits_the_sealed_notice_after_an_ambiguous_commit() -> Result<()> {
     observe_process(ReplacementFault::Write).await
 }
 
@@ -379,8 +374,14 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
         let confirmation_fault = Arc::new(AtomicBool::new(false));
         let file = if fault_mode != ReplacementFault::None {
             let fault = write_fault.clone();
-            file.with_write_for_test(Arc::new(move |path, bytes| {
-                pl_tool::workspace::write_file_atomically(path, bytes)?;
+            let retry = confirmation_fault.clone();
+            file.with_commit_hook_for_test(Arc::new(move |committed, bytes| {
+                if !committed {
+                    if retry.load(Ordering::SeqCst) && !fault.load(Ordering::SeqCst) {
+                        return Err(std::io::Error::other("confirmation sync failure"));
+                    }
+                    return Ok(());
+                }
                 let current: serde_json::Value = serde_json::from_slice(bytes)?;
                 let consumed = current["checkpoint"]["state"]["pendingProcessNotices"][0]["receivedBy"].is_object();
                 if consumed == consume_unconfirmed && fault.swap(false, Ordering::SeqCst) {
@@ -388,17 +389,6 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
                 }
                 Ok(())
             }))
-        } else {
-            file
-        };
-        let file = if prepare_unconfirmed || consume_unconfirmed {
-            let fault = confirmation_fault.clone();
-            file.with_confirmation_sync_fault_for_test(move || {
-                if fault.load(Ordering::SeqCst) {
-                    return Err(std::io::Error::other("confirmation sync failure"));
-                }
-                Ok(())
-            })
         } else {
             file
         };
@@ -552,7 +542,7 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
                 // completes its scheduled retry. The Core transaction remains writer-owned.
                 writer
                     .subscribe_for_test()
-                    .wait_for(|state| !state.is_replacement_unconfirmed_for_test())
+                    .wait_for(|state| !state.is_commit_unconfirmed_for_test())
                     .await?;
                 Ok::<_, anyhow::Error>(())
             })

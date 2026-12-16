@@ -11,7 +11,7 @@ any-agent = { workspace = true }
 pl-model = { workspace = true }
 pl-provider-fixture = { workspace = true }
 pl-studio-runtime = { workspace = true, features = ["full-migration", "bot"] }
-pl-studio-storage = { workspace = true }
+pl-studio-storage = { workspace = true, features = ["test-support"] }
 pl-tool = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }

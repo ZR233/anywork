@@ -28,7 +28,7 @@ mod process_observation;
 mod serde_views;
 pub(crate) use capture::CurrentPublication;
 pub(super) use process_observation::ProcessReceiver;
-pub use process_observation::{ProcessObservationPersistence, ProcessObservationSave};
+pub use process_observation::{ExecutionPersistence, ProcessObservationSave};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 

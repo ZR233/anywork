@@ -293,6 +293,7 @@ impl AgentHost {
             program_clocks: Default::default(),
             ephemeral_wake_timer: None,
             wake_registry: Arc::clone(&wake_registry),
+            execution_persistence: None,
             process_delivery: Default::default(),
             nested_plans: Default::default(),
             background: Default::default(),

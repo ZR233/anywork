@@ -689,7 +689,7 @@ async fn direct_step_input_survives_preparation_and_admits_once_then_stream_capt
 }
 
 #[tokio::test]
-async fn opaque_only_changes_mark_current_dirty_without_a_display_preview() {
+async fn opaque_only_changes_stay_in_memory_without_advancing_the_checkpoint() {
     let session = ProducerSession::new();
     session.prepare_release.notify_one();
     let thread = crate::support::start("thread".into(), DynModelSession::new(session.clone()))
@@ -713,21 +713,27 @@ async fn opaque_only_changes_mark_current_dirty_without_a_display_preview() {
     let mut dirty = thread.subscribe_current_dirty();
     dirty.borrow_and_update();
     session.change.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(1), dirty.changed())
-        .await
-        .unwrap()
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            let live = thread.capture_current(CancellationToken::new()).await.unwrap();
+            if matches!(live.model_call.unwrap().phase, SavedModelPhase::Streaming { stream } if stream.content() == "changed opaque-only state") { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    assert!(!dirty.has_changed().unwrap());
+    let checkpoint = thread
+        .execution_checkpoint(CancellationToken::new())
         .unwrap();
+    assert!(matches!(
+        checkpoint.model_call.unwrap().phase,
+        SavedModelPhase::Preparing {
+            pending_step_input: None
+        }
+    ));
     assert_eq!(
         thread.snapshot().observation_revision,
         before,
         "opaque dirty notification must not publish a UI snapshot"
-    );
-    let current = thread
-        .capture_current(CancellationToken::new())
-        .await
-        .unwrap();
-    assert!(
-        matches!(current.model_call.unwrap().phase, SavedModelPhase::Streaming { stream } if stream.content() == "changed opaque-only state")
     );
     thread.close().await.unwrap();
     assert!(run.await.unwrap().is_err());

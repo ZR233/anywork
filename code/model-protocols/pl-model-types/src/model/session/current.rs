@@ -1,8 +1,7 @@
 //! One published draft per attempt. Reading it never polls or wakes the network future.
 use super::{ModelError, ModelStepOutput};
 use crate::context::OpaquePayload;
-use std::sync::{Arc, OnceLock, RwLock};
-use tokio::sync::watch;
+use std::sync::{Arc, RwLock};
 
 #[derive(Debug)]
 pub struct ModelCallExit {
@@ -15,7 +14,6 @@ type ReadDraft = dyn Fn() -> Result<OpaquePayload, ModelError> + Send + Sync;
 struct Published {
     attempt: String,
     read: RwLock<Box<ReadDraft>>,
-    dirty: OnceLock<watch::Sender<u64>>,
 }
 
 #[derive(Clone)]
@@ -33,16 +31,8 @@ impl ModelDraft {
         let shared = Arc::new(Published {
             attempt: attempt.to_owned(),
             read: RwLock::new(Box::new(move || Ok(initial.clone()))),
-            dirty: OnceLock::new(),
         });
         (Self(shared.clone()), DraftPublisher(shared))
-    }
-
-    pub fn bind_dirty(&self, dirty: watch::Sender<u64>) {
-        self.0
-            .dirty
-            .set(dirty)
-            .expect("draft belongs to one model invocation");
     }
 
     pub fn read(&self, attempt: &str) -> Result<OpaquePayload, ModelError> {
@@ -79,14 +69,5 @@ impl DraftPublisher {
             .read
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Box::new(read);
-        self.mark_dirty();
-    }
-
-    pub fn mark_dirty(&self) {
-        if let Some(dirty) = self.0.dirty.get() {
-            dirty.send_modify(|revision| {
-                *revision = revision.checked_add(1).expect("draft revision exhausted")
-            });
-        }
     }
 }

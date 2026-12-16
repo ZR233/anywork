@@ -545,7 +545,7 @@ async fn archive_setup_failure_before_observer_retains_original_current_until_sa
     let current_file = store
         .product()
         .registered_session_paths(&protocol.id)?
-        .current_file();
+        .context_database();
     tokio::fs::create_dir_all(&current_file).await?;
     let sink = ThreadStorageSink::new(store.clone(), protocol.clone()).await?;
     let projection = spawn_live_projection_for_thread(store.clone(), &protocol.id);

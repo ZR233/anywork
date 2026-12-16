@@ -100,7 +100,8 @@ impl CorruptCurrentAfterLoad {
             },
         });
         current.validate(id)?;
-        let path = paths.current_file();
+        tokio::fs::remove_file(paths.context_database()).await?;
+        let path = paths.legacy_current_file();
         tokio::fs::write(&path, serde_json::to_vec(&current)?).await?;
         Ok(Self { native, path })
     }

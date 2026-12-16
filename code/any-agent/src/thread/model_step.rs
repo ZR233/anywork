@@ -714,9 +714,6 @@ impl Owner {
             call.prepared_parameters = request_metadata.clone();
         }
         self.model_draft = prepared.draft().cloned();
-        if let Some(capture) = &self.model_draft {
-            capture.bind_dirty(self.current_dirty.clone());
-        }
         // Capacity and storage admission happen before dispatch; they are waits on the host, not on
         // the model implementation.
         self.enter_model_execution(ModelExecutionPhase::Admitting);

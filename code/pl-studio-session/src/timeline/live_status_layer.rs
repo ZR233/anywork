@@ -1,6 +1,6 @@
 //! Pure RAM Live Status state machine (`Idle` / `Working` / `StreamingText` / `Compacting` / `Reconnecting` / `Stopping`).
 //!
-//! Never reads SQLite or `current.json`. Reuses `HistoryTimelineRole` semantics:
+//! Never reads SQLite. Reuses `HistoryTimelineRole` semantics:
 //! - `Hidden` controls lifecycle (`TurnStarted` -> `Working`, `TurnEnded`/`RunEnded` -> `Idle`).
 //! - `Work` and ephemeral reasoning/tool progress accumulate in the current `Working` container.
 //! - `Boundary` and ephemeral display transitions (`TextStream*`, `CompactionStarted`,

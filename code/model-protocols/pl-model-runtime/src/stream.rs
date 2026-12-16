@@ -202,9 +202,6 @@ pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
                         });
                     (started, available, completed)
                 };
-                if let Some(current) = current.as_deref_mut() {
-                    current.mark_dirty();
-                }
                 for identity in started {
                     if let Some(sender) = members.as_ref() {
                         let admission = sender.start(generation, identity, cancellation.as_ref());

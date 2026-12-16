@@ -419,7 +419,7 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
         .store
         .product()
         .registered_session_paths(&old.id)?
-        .current_file();
+        .context_database();
     host.runtime
         .bots()
         .save(crate::SaveBotRequest {
