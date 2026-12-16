@@ -795,18 +795,27 @@ class AccountsViewModel extends _$AccountsViewModel {
         }
       }
     }
-    final filtered = source.accounts.where((account) {
+    final enabled = <AccountDisplayKey>[];
+    final disabled = <AccountDisplayKey>[];
+    final query = _search.trim().toLowerCase();
+    for (final account in source.accounts) {
       final matchesCategory = switch (_category) {
         AccountListCategory.all => true,
         AccountListCategory.acp => account.identity is AcpAccountIdentity,
         AccountListCategory.native => account.identity is NativeAccountIdentity,
       };
-      if (!matchesCategory) return false;
-      final query = _search.trim().toLowerCase();
-      return query.isEmpty ||
-          account.name.toLowerCase().contains(query) ||
-          account.identity.accountId.toLowerCase().contains(query);
-    });
+      if (!matchesCategory) continue;
+      if (query.isNotEmpty &&
+          !account.name.toLowerCase().contains(query) &&
+          !account.identity.accountId.toLowerCase().contains(query)) {
+        continue;
+      }
+      final target = (account.nativeEnabled ?? account.acpEnabled) == false
+          ? disabled
+          : enabled;
+      target.add(displayIdentity(account.identity));
+    }
+    final members = [...enabled, ...disabled];
     return AccountsViewState(
       actions: {
         for (final entry in _errors.entries)
@@ -837,7 +846,7 @@ class AccountsViewModel extends _$AccountsViewModel {
             : AccountListPhase.ready,
         search: _search,
         searchHasNoResults:
-            filtered.isEmpty &&
+            members.isEmpty &&
             (_search.trim().isNotEmpty || _category != AccountListCategory.all),
         category: _category,
         totalCount: source.accounts.length,
@@ -848,9 +857,7 @@ class AccountsViewModel extends _$AccountsViewModel {
         canAdd: source.loaded,
         canRefresh: source.loaded,
         error: source.stale ? _strings['stale'] : source.failure?.message,
-        members: [
-          for (final account in filtered) displayIdentity(account.identity),
-        ],
+        members: members,
       ),
     );
   }

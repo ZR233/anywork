@@ -1956,6 +1956,45 @@ void main() {
     );
   });
   test(
+    'Disabled accounts follow enabled matches in source order across filters',
+    () async {
+      final h = AccountsVmHarness();
+      addTearDown(h.dispose);
+      void publish(bool enabled) => h.accounts.state.publish(
+        AccountsState(
+          stamp: vmStamp,
+          accounts: [
+            vmSummary(const AcpAccountIdentity('team-z'), acpEnabled: enabled),
+            vmSummary(const NativeAccountIdentity('team-b')),
+            vmSummary(
+              const NativeAccountIdentity('team-a'),
+              nativeEnabled: false,
+            ),
+            vmSummary(const AcpAccountIdentity('team-c')),
+            vmSummary(const NativeAccountIdentity('other')),
+          ],
+        ),
+      );
+      publish(false);
+      final owner = await h.listOwner(visible: false);
+      List<String> ids() => h.container
+          .read(accountsViewModelProvider)
+          .requireValue
+          .list
+          .members
+          .map((key) => key.id)
+          .toList();
+      expect(ids(), ['team-b', 'team-c', 'other', 'team-z', 'team-a']);
+      owner.search('team');
+      expect(ids(), ['team-b', 'team-c', 'team-z', 'team-a']);
+      owner.selectCategory(AccountListCategory.acp);
+      expect(ids(), ['team-c', 'team-z']);
+      publish(true);
+      expect(ids(), ['team-z', 'team-c']);
+    },
+  );
+
+  test(
     'ACP switch preserves launch settings and uses the observed revision',
     () async {
       for (final account in [

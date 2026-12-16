@@ -130,12 +130,18 @@ void main() {
       await _at(tester, h.router, settings.location);
       expect(find.text('Disabled'), findsOneWidget);
       h.accounts.patchWrite = null;
-      await tester.tap(toggle);
+      expect(toggle, findsNothing);
+      await tester.tap(
+        find.byKey(ValueKey(AccountViewKeyValues.rowMenu('native', 'native'))),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Disable account'), findsNothing);
+      await tester.tap(find.text('Enable account'));
       await tester.pumpAndSettle();
       expect(h.accounts.patches.last.identity, identity);
       expect(h.accounts.patches.last.enabled, isTrue);
       expect(find.byType(AccountDetailsView), findsNothing);
-      expect(tester.widget<Switch>(toggle).value, isFalse);
+      expect(find.text('Disabled'), findsOneWidget);
     } catch (error, stack) {
       caseFailure = error;
       caseStack = stack;
@@ -146,7 +152,7 @@ void main() {
   });
 
   testWidgets(
-    'ACP list and header switches share confirmed state and recover after rejection',
+    'ACP menu and header switch share confirmed state and recover after rejection',
     (tester) async {
       final h = await _mountRouter(tester);
       Object? caseFailure;
@@ -170,11 +176,21 @@ void main() {
           id: 'acp-toggle-rejected',
           error: StateError('rejected'),
         );
-        await tester.tap(toggle);
+        expect(toggle, findsNothing);
+        final menu = find.byKey(
+          ValueKey(AccountViewKeyValues.rowMenu('acp', 'acp')),
+        );
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        expect(find.text('Enable account'), findsNothing);
+        await tester.tap(find.text('Disable account'));
         await tester.pumpAndSettle();
         expect(acp.saves.single.enabled, isFalse);
-        expect(tester.widget<Switch>(toggle).value, isTrue);
-        expect(tester.widget<Switch>(toggle).onChanged, isNotNull);
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        expect(find.text('Disable account'), findsOneWidget);
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
         expect(h.router.state.uri.toString(), settings.location);
 
         const route = AccountDetailsRoute(

@@ -524,7 +524,7 @@ abstract final class AccountPreviewFixtures {
   );
   static final listWithManagedAcp = AccountListPreviewData(
     canRefresh: true,
-    rows: [acpManagedUpdateRow, acpLocalRow, ...list.rows],
+    rows: [acpManagedUpdateRow, ...list.rows, acpLocalRow],
   );
   static final acpDetailsManagedUpdate = AccountDetailsPresentation(
     enabled: true,
@@ -577,21 +577,12 @@ abstract final class AccountPreviewFixtures {
           usage: normalBalance,
           displayEndpoint: 'https://api.example.test:8443',
         ),
-        actions: AccountRowAction.values,
-      ),
-      const AccountRowPresentation(
-        key: AccountDisplayKey(
-          kind: AccountKind.native,
-          id: 'synthetic-openai',
-        ),
-        name: 'OpenAI',
-        iconKey: 'openai',
-        enabled: false,
-        content: AccountRowContent.native(
-          billing: AccountBilling.metered,
-          usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
-        ),
-        actions: [AccountRowAction.edit, AccountRowAction.delete],
+        actions: [
+          AccountRowAction.refresh,
+          AccountRowAction.setDefault,
+          AccountRowAction.edit,
+          AccountRowAction.delete,
+        ],
       ),
       const AccountRowPresentation(
         key: AccountDisplayKey(kind: AccountKind.native, id: 'synthetic-xai'),
@@ -614,7 +605,11 @@ abstract final class AccountPreviewFixtures {
           billing: AccountBilling.subscription,
           usage: subscription,
         ),
-        actions: AccountRowAction.values,
+        actions: [
+          AccountRowAction.refresh,
+          AccountRowAction.edit,
+          AccountRowAction.delete,
+        ],
       ),
       const AccountRowPresentation(
         key: AccountDisplayKey(kind: AccountKind.native, id: 'synthetic-local'),
@@ -622,6 +617,20 @@ abstract final class AccountPreviewFixtures {
         enabled: true,
         content: AccountRowContent.native(
           billing: AccountBilling.noCharge,
+          usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
+        ),
+        actions: [AccountRowAction.edit, AccountRowAction.delete],
+      ),
+      const AccountRowPresentation(
+        key: AccountDisplayKey(
+          kind: AccountKind.native,
+          id: 'synthetic-openai',
+        ),
+        name: 'OpenAI',
+        iconKey: 'openai',
+        enabled: false,
+        content: AccountRowContent.native(
+          billing: AccountBilling.metered,
           usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
         ),
         actions: [AccountRowAction.edit, AccountRowAction.delete],

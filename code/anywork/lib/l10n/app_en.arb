@@ -3262,6 +3262,7 @@
   "acpEnvironmentKey": "Key",
   "acpEnvironmentValue": "Value",
   "acpAddEnvironment": "Add environment variable",
+  "accountsDisabled": "Disabled",
   "accountsDisableAccount": "Disable account",
   "accountsEnableAccount": "Enable account",
   "acpAccountEnabled": "Enable account",

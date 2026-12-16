@@ -103,13 +103,11 @@ class AccountEnabledSwitch extends StatelessWidget {
     required this.name,
     required this.enabled,
     required this.onChanged,
-    this.showLabel = true,
     super.key,
   });
 
   final String name;
   final bool enabled;
-  final bool showLabel;
   final ValueChanged<bool>? onChanged;
 
   @override
@@ -121,15 +119,11 @@ class AccountEnabledSwitch extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (showLabel) ...[
-          Text(
-            enabled
-                ? l10n.settingsCapabilityEnabled
-                : l10n.settingsStateDisabled,
-            style: Theme.of(context).textTheme.labelMedium,
-          ),
-          const SizedBox(width: 8),
-        ],
+        Text(
+          enabled ? l10n.settingsCapabilityEnabled : l10n.accountsDisabled,
+          style: Theme.of(context).textTheme.labelMedium,
+        ),
+        const SizedBox(width: 8),
         Tooltip(
           message: label,
           excludeFromSemantics: true,

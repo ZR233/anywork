@@ -6800,6 +6800,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpAddEnvironment => 'Add environment variable';
 
   @override
+  String get accountsDisabled => 'Disabled';
+
+  @override
   String get accountsDisableAccount => 'Disable account';
 
   @override
