@@ -161,6 +161,9 @@ class _AccountCardConnector extends ConsumerWidget {
             ? const SizedBox.shrink()
             : AccountListItem(
                 value: value,
+                onEnabledChanged: (enabled) => ref
+                    .read(accountsViewModelProvider.notifier)
+                    .setEnabled(account, enabled),
                 layout: layout,
                 onOpen: onOpen,
                 onAction: onAction,

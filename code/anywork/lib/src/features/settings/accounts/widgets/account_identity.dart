@@ -97,3 +97,42 @@ class AccountIdentity extends StatelessWidget {
     );
   }
 }
+
+class AccountEnabledSwitch extends StatelessWidget {
+  const AccountEnabledSwitch({
+    required this.name,
+    required this.enabled,
+    required this.onChanged,
+    super.key,
+  });
+
+  final String name;
+  final bool enabled;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final label = enabled
+        ? l10n.accountsDisableAccount
+        : l10n.accountsEnableAccount;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          enabled ? l10n.settingsCapabilityEnabled : l10n.accountsDisabled,
+          style: Theme.of(context).textTheme.labelMedium,
+        ),
+        const SizedBox(width: 8),
+        Tooltip(
+          message: label,
+          excludeFromSemantics: true,
+          child: Semantics(
+            label: '${l10n.accountsEnableAccount} · $name',
+            child: Switch(value: enabled, onChanged: onChanged),
+          ),
+        ),
+      ],
+    );
+  }
+}

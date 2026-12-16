@@ -111,12 +111,15 @@ final class _ListAttempt {
   OperationId? operationId;
   OperationState? removalOutcome;
   Completer<bool>? removalCompletion;
+  Completer<void>? detailReady;
   void Function()? closeRetention;
   bool waiting = true;
   bool terminal = false;
   bool retired = false;
 
   void closeLocal() {
+    final ready = detailReady;
+    if (ready != null && !ready.isCompleted) ready.complete();
     for (final observation in observations.toList()) {
       observation.cancel();
     }
@@ -415,7 +418,7 @@ class AccountsViewModel extends _$AccountsViewModel {
     }
     return _command(
       key,
-      () => key.kind == AccountKind.native
+      (_) => key.kind == AccountKind.native
           ? _accounts.remove(
               NativeAccountIdentity(key.id),
               replacement: replacement == null
@@ -429,28 +432,96 @@ class AccountsViewModel extends _$AccountsViewModel {
 
   Future<bool> setDefault(AccountDisplayKey key) =>
       key.kind == AccountKind.native
-      ? _command(key, () => _accounts.setDefault(NativeAccountIdentity(key.id)))
+      ? _command(
+          key,
+          (_) => _accounts.setDefault(NativeAccountIdentity(key.id)),
+        )
       : Future.value(false);
 
   Future<bool> setEnabled(AccountDisplayKey key, bool enabled) {
     final identity = domainIdentity(key);
     final source = _accounts.state.value;
-    if (identity is! NativeAccountIdentity ||
-        source.stale ||
-        source.account(identity)?.capabilities.edit != true) {
+    if (!source.loaded || source.account(identity)?.capabilities.edit != true) {
       return Future.value(false);
     }
     return _command(
       key,
-      () => _accounts.patch(
-        PatchAccountCommand(identity: identity, enabled: enabled),
-      ),
+      (attempt) => switch (identity) {
+        NativeAccountIdentity() => _accounts.patch(
+          PatchAccountCommand(identity: identity, enabled: enabled),
+        ),
+        AcpAccountIdentity() => _saveAcpEnabled(
+          attempt,
+          identity,
+          enabled,
+          source.stamp!.revision,
+        ),
+      },
     );
+  }
+
+  // ACP saves a versioned definition. Acquire it only for this click, never
+  // for every card, and stop waiting if the account or connection is replaced.
+  Future<OperationState> _saveAcpEnabled(
+    _ListAttempt attempt,
+    AcpAccountIdentity identity,
+    bool enabled,
+    int summaryRevision,
+  ) async {
+    final demand = _accounts.observeDetails(identity);
+    try {
+      final details = _accounts.details(identity);
+      final ready = attempt.detailReady = Completer<void>();
+      final observation = details.watch((resource) {
+        // Summaries and details share the settings revision. A previously
+        // opened detail can still be cached from before the latest edit.
+        final current =
+            resource.loaded &&
+            resource.stamp!.ownerEpoch == attempt.ownerEpoch &&
+            resource.stamp!.revision >= summaryRevision;
+        if (!ready.isCompleted && (current || resource.failure != null)) {
+          ready.complete();
+        }
+      }, fireImmediately: true);
+      try {
+        if (_owns(attempt)) await ready.future;
+      } finally {
+        observation.cancel();
+        attempt.detailReady = null;
+      }
+      final resource = details.value;
+      final detail = resource.value;
+      if (resource.failure case final failure?) throw failure;
+      if (!_owns(attempt) ||
+          !resource.loaded ||
+          resource.stamp?.ownerEpoch != attempt.ownerEpoch ||
+          detail is! AcpAccountDetails ||
+          detail.identity != identity ||
+          detail.account.connectionRevision != attempt.acpRevision ||
+          _accounts.state.value.account(identity)?.capabilities.edit != true) {
+        throw StateError('ACP account changed before save');
+      }
+      final account = detail.account;
+      return await _acp.save(
+        AcpAccountUpdateView(
+          accountId: identity.accountId,
+          name: account.name,
+          template: account.template,
+          command: account.template == null ? account.command : null,
+          args: account.template == null ? account.args : null,
+          env: account.env,
+          enabled: enabled,
+        ),
+        expectedDocumentRevision: account.documentRevision,
+      );
+    } finally {
+      releaseAccountDemand(demand);
+    }
   }
 
   Future<bool> _command(
     AccountDisplayKey key,
-    Future<OperationState> Function() action, {
+    Future<OperationState> Function(_ListAttempt) action, {
     bool removing = false,
   }) async {
     final source = _accounts.state.value;
@@ -486,7 +557,7 @@ class AccountsViewModel extends _$AccountsViewModel {
     _publish();
     try {
       if (!_owns(attempt)) return false;
-      final result = await action();
+      final result = await action(attempt);
       attempt.operationId = result.id;
       if (!_owns(attempt)) return false;
       void apply(OperationState operation) {
@@ -724,18 +795,27 @@ class AccountsViewModel extends _$AccountsViewModel {
         }
       }
     }
-    final filtered = source.accounts.where((account) {
+    final enabled = <AccountDisplayKey>[];
+    final disabled = <AccountDisplayKey>[];
+    final query = _search.trim().toLowerCase();
+    for (final account in source.accounts) {
       final matchesCategory = switch (_category) {
         AccountListCategory.all => true,
         AccountListCategory.acp => account.identity is AcpAccountIdentity,
         AccountListCategory.native => account.identity is NativeAccountIdentity,
       };
-      if (!matchesCategory) return false;
-      final query = _search.trim().toLowerCase();
-      return query.isEmpty ||
-          account.name.toLowerCase().contains(query) ||
-          account.identity.accountId.toLowerCase().contains(query);
-    });
+      if (!matchesCategory) continue;
+      if (query.isNotEmpty &&
+          !account.name.toLowerCase().contains(query) &&
+          !account.identity.accountId.toLowerCase().contains(query)) {
+        continue;
+      }
+      final target = (account.nativeEnabled ?? account.acpEnabled) == false
+          ? disabled
+          : enabled;
+      target.add(displayIdentity(account.identity));
+    }
+    final members = [...enabled, ...disabled];
     return AccountsViewState(
       actions: {
         for (final entry in _errors.entries)
@@ -766,7 +846,7 @@ class AccountsViewModel extends _$AccountsViewModel {
             : AccountListPhase.ready,
         search: _search,
         searchHasNoResults:
-            filtered.isEmpty &&
+            members.isEmpty &&
             (_search.trim().isNotEmpty || _category != AccountListCategory.all),
         category: _category,
         totalCount: source.accounts.length,
@@ -777,9 +857,7 @@ class AccountsViewModel extends _$AccountsViewModel {
         canAdd: source.loaded,
         canRefresh: source.loaded,
         error: source.stale ? _strings['stale'] : source.failure?.message,
-        members: [
-          for (final account in filtered) displayIdentity(account.identity),
-        ],
+        members: members,
       ),
     );
   }

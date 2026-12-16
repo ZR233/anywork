@@ -237,6 +237,7 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
         key: _key,
         name: summary?.name ?? native?.name ?? acp?.account.name ?? _key.id,
         iconKey: summary?.brandKey,
+        enabled: native?.enabled ?? acp?.account.enabled,
         endpoint: native?.baseUrl,
         canEdit:
             resource.loaded &&
@@ -268,7 +269,6 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
         content: _key.kind == AccountKind.native
             ? AccountDetailsContent.native(
                 NativeAccountDetailsPresentation(
-                  enabled: native?.enabled,
                   identityLabel:
                       native?.chatgptAccount?.email ??
                       native?.chatgptAccount?.codex?.accountId,

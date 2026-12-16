@@ -700,6 +700,7 @@ class VmAcp implements AcpService {
   bool holdUsageRefreshRequests = false;
   void Function(VmAcpUsageRefreshRequest)? onUsageRefreshRequest;
   final saves = <AcpAccountUpdateView>[];
+  final saveRevisions = <BigInt?>[];
   final removals = <AcpAccountIdentity>[];
   Future<OperationState> Function()? removeWrite;
   Future<AcpSaveAndConnectResult> Function(AcpAccountUpdateView command)?
@@ -805,6 +806,7 @@ class VmAcp implements AcpService {
     DraftStamp? draft,
   }) {
     saves.add(account);
+    saveRevisions.add(expectedDocumentRevision);
     return write?.call() ?? Future.value(savedVmOperation());
   }
 
@@ -1953,6 +1955,156 @@ void main() {
       isEmpty,
     );
   });
+  test(
+    'Disabled accounts follow enabled matches in source order across filters',
+    () async {
+      final h = AccountsVmHarness();
+      addTearDown(h.dispose);
+      void publish(bool enabled) => h.accounts.state.publish(
+        AccountsState(
+          stamp: vmStamp,
+          accounts: [
+            vmSummary(const AcpAccountIdentity('team-z'), acpEnabled: enabled),
+            vmSummary(const NativeAccountIdentity('team-b')),
+            vmSummary(
+              const NativeAccountIdentity('team-a'),
+              nativeEnabled: false,
+            ),
+            vmSummary(const AcpAccountIdentity('team-c')),
+            vmSummary(const NativeAccountIdentity('other')),
+          ],
+        ),
+      );
+      publish(false);
+      final owner = await h.listOwner(visible: false);
+      List<String> ids() => h.container
+          .read(accountsViewModelProvider)
+          .requireValue
+          .list
+          .members
+          .map((key) => key.id)
+          .toList();
+      expect(ids(), ['team-b', 'team-c', 'other', 'team-z', 'team-a']);
+      owner.search('team');
+      expect(ids(), ['team-b', 'team-c', 'team-z', 'team-a']);
+      owner.selectCategory(AccountListCategory.acp);
+      expect(ids(), ['team-c', 'team-z']);
+      publish(true);
+      expect(ids(), ['team-z', 'team-c']);
+    },
+  );
+
+  test(
+    'ACP switch preserves launch settings and uses the observed revision',
+    () async {
+      for (final account in [
+        vmAcpAccount,
+        AcpAccountSettingsView(
+          accountId: 'acp',
+          name: 'Local',
+          enabled: false,
+          command: '/opt/agent',
+          args: const ['--acp'],
+          env: const {'LANG': 'C'},
+          documentRevision: BigInt.from(42),
+          connectionRevision: 3,
+        ),
+      ]) {
+        final h = AccountsVmHarness();
+        addTearDown(h.dispose);
+        publishVmAcp(
+          h,
+          const AcpVerifiedState(checkedAt: 1, server: null),
+          account: account,
+        );
+        final owner = await h.listOwner();
+        expect(h.accounts.detailDemands, isEmpty);
+        final pending = Completer<OperationState>();
+        h.acp.write = () => pending.future;
+        final saving = owner.setEnabled(vmAcpKey.target, !account.enabled);
+        expect(
+          await owner.setEnabled(vmAcpKey.target, !account.enabled),
+          isFalse,
+        );
+        pending.complete(savedVmOperation());
+        expect(await saving, isTrue);
+        expect(h.accounts.detailDemands.single.releases, 1);
+        expect(h.acp.saveRevisions.single, account.documentRevision);
+        expect(
+          h.acp.saves.single,
+          AcpAccountUpdateView(
+            accountId: account.accountId,
+            name: account.name,
+            template: account.template,
+            command: account.command,
+            args: account.template == null ? account.args : null,
+            env: account.env,
+            enabled: !account.enabled,
+          ),
+        );
+        expect(h.accounts.patches, isEmpty);
+      }
+    },
+  );
+
+  test(
+    'ACP switch waits for details matching the displayed settings revision',
+    () async {
+      final h = AccountsVmHarness();
+      addTearDown(h.dispose);
+      publishVmAcp(h, const AcpVerifiedState(checkedAt: 1, server: null));
+      const stamp = ResourceStamp(
+        resourceKey: 'test',
+        ownerEpoch: 'owner',
+        revision: 2,
+      );
+      h.accounts.state.publish(
+        AccountsState(stamp: stamp, accounts: h.accounts.state.value.accounts),
+      );
+      final owner = await h.listOwner();
+      final saving = owner.setEnabled(vmAcpKey.target, false);
+      await Future<void>.delayed(Duration.zero);
+      expect(h.acp.saves, isEmpty);
+      h.accounts.slots[const AcpAccountIdentity('acp')]!.publish(
+        AccountResource(
+          stamp: stamp,
+          value: AcpAccountDetails(
+            vmAcpAccount.copyWith(
+              name: 'Updated',
+              documentRevision: BigInt.two,
+            ),
+          ),
+        ),
+      );
+      expect(await saving, isTrue);
+      expect(h.acp.saves.single.name, 'Updated');
+      expect(h.acp.saveRevisions.single, BigInt.two);
+    },
+  );
+
+  test(
+    'ACP switch abandons a pending read when its connection changes',
+    () async {
+      final h = AccountsVmHarness();
+      addTearDown(h.dispose);
+      const auth = AcpVerifiedState(checkedAt: 1, server: null);
+      publishVmAcp(h, auth);
+      h.accounts.slots[const AcpAccountIdentity('acp')]!.publish(
+        const AccountResource(),
+      );
+      final owner = await h.listOwner();
+      final saving = owner.setEnabled(vmAcpKey.target, false);
+      publishVmAcp(
+        h,
+        auth,
+        account: vmAcpAccount.copyWith(connectionRevision: 2),
+      );
+      expect(await saving, isFalse);
+      expect(h.acp.saves, isEmpty);
+      expect(h.accounts.detailDemands.single.releases, 1);
+    },
+  );
+
   test(
     'current ACP detail keeps deletion feedback independent of Verified auth',
     () async {

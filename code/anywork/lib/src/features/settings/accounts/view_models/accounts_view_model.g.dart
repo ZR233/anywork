@@ -39,7 +39,7 @@ final class AccountsViewModelProvider
   AccountsViewModel create() => AccountsViewModel();
 }
 
-String _$accountsViewModelHash() => r'3bd8c22d784dce4b1ca356ba3e1b5873cbbcdfc2';
+String _$accountsViewModelHash() => r'b9ed224802a7a167d74e7f04513c6cabeadf8e6d';
 
 /// Summary-only list and actions. Page location and finite editor resources
 /// belong to the Router and editor session, never this owner.

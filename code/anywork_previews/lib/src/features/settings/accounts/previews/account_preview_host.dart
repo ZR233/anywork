@@ -61,6 +61,7 @@ Widget accountDetailsPreviewHost(
     onBack: () => record('back'),
     onEdit: () => record('edit'),
     onDelete: () => record('delete'),
+    onEnabledChanged: (enabled) => record('enabled: $enabled'),
     onSetDefault: () => record('set default'),
     onAddModel: () => record('add manual model'),
     onRefreshUsage: () => record('refresh usage'),
@@ -212,6 +213,7 @@ class _ListScenarioState extends State<_ListScenario> {
           widget.record('${key.kind.name}/${key.id}: ${action.name}'),
       onRetry: () => widget.record('retry list'),
       cardBuilder: (context, key, layout, onOpen, onAction) => AccountListItem(
+        onEnabledChanged: (enabled) => widget.record('${key.id}: $enabled'),
         value: rows.singleWhere((row) => row.key == key),
         layout: layout,
         onOpen: onOpen,

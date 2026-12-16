@@ -15,6 +15,7 @@ class AccountListItem extends StatelessWidget {
     required this.value,
     required this.layout,
     this.selected = false,
+    this.onEnabledChanged,
     super.key,
     required this.onOpen,
     required this.onAction,
@@ -23,6 +24,7 @@ class AccountListItem extends StatelessWidget {
   final AccountRowPresentation value;
   final AccountItemLayout layout;
   final bool selected;
+  final ValueChanged<bool>? onEnabledChanged;
   final VoidCallback onOpen;
   final ValueChanged<AccountRowAction> onAction;
 
@@ -66,56 +68,93 @@ class AccountListItem extends StatelessWidget {
       ),
     );
 
-    final statusBadge = switch (value.content) {
-      NativeAccountRowContent(enabled: false) => AccountStatusBadge(
-        label: l10n.settingsStateDisabled,
-        foreground: scheme.onSurfaceVariant,
-        background: scheme.surfaceContainerHighest,
-        indicator: scheme.onSurfaceVariant,
-        labelLayout: AccountStatusLabelLayout.singleLine,
-      ),
-      NativeAccountRowContent(:final billing) => AccountBillingBadge(
-        billing: billing,
-        labelLayout: AccountStatusLabelLayout.singleLine,
-      ),
-      AcpAccountRowContent(:final status, :final phase) => () {
-        final style = acpPhaseStyle(context, phase);
-        return AccountStatusBadge(
-          label: status,
-          foreground: style.accent,
-          background: style.background,
-          indicator: style.accent,
-          labelLayout: AccountStatusLabelLayout.singleLine,
+    final statusBadge = value.enabled == false
+        ? AccountStatusBadge(
+            label: l10n.accountsDisabled,
+            background: scheme.surfaceContainerHighest,
+            indicator: scheme.onSurfaceVariant,
+          )
+        : switch (value.content) {
+            NativeAccountRowContent(:final billing) => AccountBillingBadge(
+              billing: billing,
+              labelLayout: AccountStatusLabelLayout.singleLine,
+            ),
+            AcpAccountRowContent(:final status, :final phase) => () {
+              final style = acpPhaseStyle(context, phase);
+              return AccountStatusBadge(
+                label: status,
+                foreground: style.accent,
+                background: style.background,
+                indicator: style.accent,
+                labelLayout: AccountStatusLabelLayout.singleLine,
+              );
+            }(),
+          };
+
+    final actions = value.actions;
+    final canToggle =
+        actions.contains(AccountRowAction.edit) && onEnabledChanged != null;
+    MenuItemButton item(IconData icon, String label, VoidCallback onPressed) =>
+        MenuItemButton(
+          leadingIcon: Icon(icon, size: 18),
+          onPressed: onPressed,
+          child: Text(label),
         );
-      }(),
-    };
 
-    final menuActions = [
-      for (final action in value.actions)
-        if (action != AccountRowAction.upgrade &&
-            action != AccountRowAction.cancelUpgrade)
-          action,
-    ];
-
-    // Menu is a sibling of the detail target: opening/actions never bubble to it.
+    // The menu is a sibling of the detail target so actions never navigate.
     final menu = AccountMenuButton(
       buttonKey: ValueKey<String>(
         AccountViewKeyValues.rowMenu(value.key.kind.name, value.key.id),
       ),
       tooltip: l10n.settingsAccountActions,
       menuChildren: [
-        for (final action in menuActions)
-          MenuItemButton(
-            onPressed: () => onAction(action),
-            child: Text(switch (action) {
-              AccountRowAction.refresh => l10n.settingsRefreshUsage,
-              AccountRowAction.checkUpdate => l10n.acpUpgradeCheck,
-              AccountRowAction.setDefault => l10n.settingsSetAsDefaultAccount,
-              AccountRowAction.edit => l10n.settingsEditAccount,
-              AccountRowAction.delete => l10n.settingsDeleteAccount,
-              AccountRowAction.upgrade => l10n.acpUpgradeActionGeneric,
-              AccountRowAction.cancelUpgrade => l10n.acpInstallCancel,
-            }),
+        if (value.enabled == false && canToggle)
+          item(
+            Icons.play_arrow_outlined,
+            l10n.accountsEnableAccount,
+            () => onEnabledChanged!(true),
+          ),
+        if (value.enabled != false) ...[
+          if (actions.contains(AccountRowAction.refresh))
+            item(
+              Icons.refresh,
+              l10n.settingsRefreshUsage,
+              () => onAction(AccountRowAction.refresh),
+            ),
+          if (actions.contains(AccountRowAction.checkUpdate))
+            item(
+              Icons.system_update_alt,
+              l10n.acpUpgradeCheck,
+              () => onAction(AccountRowAction.checkUpdate),
+            ),
+          if (actions.contains(AccountRowAction.setDefault))
+            item(
+              Icons.star_outline,
+              l10n.settingsSetAsDefaultAccount,
+              () => onAction(AccountRowAction.setDefault),
+            ),
+        ],
+        if (actions.contains(AccountRowAction.edit))
+          item(
+            Icons.edit_outlined,
+            l10n.settingsEditAccount,
+            () => onAction(AccountRowAction.edit),
+          ),
+        if ((value.enabled == true && canToggle ||
+                actions.contains(AccountRowAction.delete)) &&
+            actions.contains(AccountRowAction.edit))
+          const Divider(),
+        if (value.enabled == true && canToggle)
+          item(
+            Icons.pause_outlined,
+            l10n.accountsDisableAccount,
+            () => onEnabledChanged!(false),
+          ),
+        if (actions.contains(AccountRowAction.delete))
+          item(
+            Icons.delete_outline,
+            l10n.settingsDeleteAccount,
+            () => onAction(AccountRowAction.delete),
           ),
       ],
     );

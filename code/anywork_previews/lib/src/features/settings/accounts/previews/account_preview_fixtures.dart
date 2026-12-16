@@ -250,6 +250,7 @@ abstract final class AccountPreviewFixtures {
     ],
   );
   static final details = AccountDetailsPresentation(
+    enabled: true,
     key: nativeKey,
     name: 'DeepSeek',
     iconKey: 'deepseek',
@@ -378,6 +379,7 @@ abstract final class AccountPreviewFixtures {
     key: acpManagedKey,
     name: 'Antigravity (受管)',
     iconKey: 'antigravity',
+    enabled: true,
     content: AccountRowContent.acp(
       status: '已连接',
       phase: AcpPresentationPhase.connected,
@@ -405,6 +407,7 @@ abstract final class AccountPreviewFixtures {
     key: acpManagedKey,
     name: 'Antigravity (受管)',
     iconKey: 'antigravity',
+    enabled: true,
     content: AccountRowContent.acp(
       status: '已连接',
       phase: AcpPresentationPhase.connected,
@@ -432,6 +435,7 @@ abstract final class AccountPreviewFixtures {
     key: acpManagedKey,
     name: 'Antigravity (受管)',
     iconKey: 'antigravity',
+    enabled: true,
     content: AccountRowContent.acp(
       status: '已连接',
       phase: AcpPresentationPhase.connected,
@@ -457,6 +461,7 @@ abstract final class AccountPreviewFixtures {
     key: acpManagedKey,
     name: 'Antigravity (受管)',
     iconKey: 'antigravity',
+    enabled: true,
     content: AccountRowContent.acp(
       status: '已连接',
       phase: AcpPresentationPhase.connected,
@@ -482,6 +487,7 @@ abstract final class AccountPreviewFixtures {
     key: acpManagedKey,
     name: 'Antigravity (受管)',
     iconKey: 'antigravity',
+    enabled: true,
     content: AccountRowContent.acp(
       status: '已连接',
       phase: AcpPresentationPhase.connected,
@@ -507,6 +513,7 @@ abstract final class AccountPreviewFixtures {
     key: AccountDisplayKey(kind: AccountKind.acp, id: 'synthetic-agy-local'),
     name: '本机 agy CLI',
     iconKey: 'antigravity',
+    enabled: false,
     content: AccountRowContent.acp(
       status: '需要登录',
       phase: AcpPresentationPhase.needsLogin,
@@ -517,9 +524,10 @@ abstract final class AccountPreviewFixtures {
   );
   static final listWithManagedAcp = AccountListPreviewData(
     canRefresh: true,
-    rows: [acpManagedUpdateRow, acpLocalRow, ...list.rows],
+    rows: [acpManagedUpdateRow, ...list.rows, acpLocalRow],
   );
   static final acpDetailsManagedUpdate = AccountDetailsPresentation(
+    enabled: true,
     key: acpManagedKey,
     name: 'Antigravity (受管)',
     iconKey: 'antigravity',
@@ -563,30 +571,24 @@ abstract final class AccountPreviewFixtures {
         key: nativeKey,
         name: 'DeepSeek',
         iconKey: 'deepseek',
+        enabled: true,
         content: AccountRowContent.native(
           billing: AccountBilling.metered,
           usage: normalBalance,
           displayEndpoint: 'https://api.example.test:8443',
         ),
-        actions: AccountRowAction.values,
-      ),
-      const AccountRowPresentation(
-        key: AccountDisplayKey(
-          kind: AccountKind.native,
-          id: 'synthetic-openai',
-        ),
-        name: 'OpenAI',
-        iconKey: 'openai',
-        content: AccountRowContent.native(
-          billing: AccountBilling.metered,
-          usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
-        ),
-        actions: [AccountRowAction.edit, AccountRowAction.delete],
+        actions: [
+          AccountRowAction.refresh,
+          AccountRowAction.setDefault,
+          AccountRowAction.edit,
+          AccountRowAction.delete,
+        ],
       ),
       const AccountRowPresentation(
         key: AccountDisplayKey(kind: AccountKind.native, id: 'synthetic-xai'),
         name: 'xAI',
         iconKey: 'xai',
+        enabled: true,
         content: AccountRowContent.native(
           billing: AccountBilling.metered,
           usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
@@ -598,17 +600,37 @@ abstract final class AccountPreviewFixtures {
         name: 'Zhipu Coding Plan',
         iconKey: 'zhipu',
         isDefault: true,
+        enabled: true,
         content: AccountRowContent.native(
           billing: AccountBilling.subscription,
           usage: subscription,
         ),
-        actions: AccountRowAction.values,
+        actions: [
+          AccountRowAction.refresh,
+          AccountRowAction.edit,
+          AccountRowAction.delete,
+        ],
       ),
       const AccountRowPresentation(
         key: AccountDisplayKey(kind: AccountKind.native, id: 'synthetic-local'),
         name: '本地服务',
+        enabled: true,
         content: AccountRowContent.native(
           billing: AccountBilling.noCharge,
+          usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
+        ),
+        actions: [AccountRowAction.edit, AccountRowAction.delete],
+      ),
+      const AccountRowPresentation(
+        key: AccountDisplayKey(
+          kind: AccountKind.native,
+          id: 'synthetic-openai',
+        ),
+        name: 'OpenAI',
+        iconKey: 'openai',
+        enabled: false,
+        content: AccountRowContent.native(
+          billing: AccountBilling.metered,
           usage: AccountUsagePresentation(phase: AccountQueryPhase.unsupported),
         ),
         actions: [AccountRowAction.edit, AccountRowAction.delete],
