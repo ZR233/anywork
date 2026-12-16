@@ -248,10 +248,13 @@ async fn standalone_openai_search_sends_the_current_gpt_model_or_luna() {
         let thread = AgentHost::start(
             model_id.into(),
             DynModelSession::new(host::Calls {
-                calls: [program_call(
-                    "return tools.web_search(args).output",
-                    json!({"weather":[{"location":"济南"}]}),
-                )]
+                calls: [
+                    ("api".into(), json!({"query":"weather"}).to_string()),
+                    program_call(
+                        "return tools.web_search(args).output",
+                        json!({"weather":[{"location":"济南"}]}),
+                    ),
+                ]
                 .into(),
                 requests: Default::default(),
             }),
@@ -264,6 +267,15 @@ async fn standalone_openai_search_sends_the_current_gpt_model_or_luna() {
         thread.run_turn(host::turn("weather")).await.unwrap();
         let effects = thread.effects().await.unwrap();
         thread.close().await.unwrap();
+        let discovery = effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .find(|delivery| delivery.tool_id == "api")
+            .expect("weather discovery");
+        assert_eq!(
+            discovery.output.data().unwrap()["tools"][0]["id"],
+            "web_search"
+        );
         let program = effects
             .iter()
             .flat_map(|effect| effect.deliveries.iter())

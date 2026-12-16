@@ -163,6 +163,8 @@ semver = "1"
 url = "2"
 oauth2 = { version = "5.0.0", default-features = false, features = ["timing-resistant-secret-traits"] }
 openidconnect = { version = "4.1.0", default-features = false }
+icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+unicode-normalization = "0.1.26"
 uuid = { version = "1.29.2", features = ["v4"] }
 jiff = "0.2.46"
 minisign-verify = "0.3.0"

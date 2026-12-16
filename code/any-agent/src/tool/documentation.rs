@@ -199,6 +199,47 @@ pub(crate) fn signature(definition: &ToolDefinition) -> Option<String> {
     .filter(|s| s.len() <= BLOCK_BYTES)
 }
 
+/// Keep the most relevant hits actionable without expanding every declaration.
+pub(crate) fn search_signature(
+    definition: &ToolDefinition,
+    detailed: bool,
+) -> (Option<String>, Option<String>) {
+    let returns = detailed
+        .then(|| definition.output_schema())
+        .flatten()
+        .and_then(Value::as_object)
+        .and_then(|schema| value_signature(schema).or_else(|| object_signature(schema, false)))
+        .filter(|s| s.len() <= BLOCK_BYTES);
+    let InputFormat::JsonSchema(input) = definition.input() else {
+        return (signature(definition), returns);
+    };
+    if detailed && let Some(args) = signature(definition) {
+        return (Some(args), returns);
+    }
+    let args = input
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|fields| {
+            let required = input.get("required").and_then(Value::as_array);
+            // Keep brief and typed signatures stable with or without serde_json/preserve_order.
+            let mut keys = fields.keys().collect::<Vec<_>>();
+            keys.sort_unstable();
+            let names = keys
+                .into_iter()
+                .map(|name| {
+                    if required.is_some_and(|keys| keys.iter().any(|key| key == name)) {
+                        name.clone()
+                    } else {
+                        format!("{name}?")
+                    }
+                })
+                .collect::<Vec<_>>();
+            format!("({})", names.join(", "))
+        })
+        .filter(|s| s.len() <= BLOCK_BYTES);
+    (args, returns)
+}
+
 fn object_signature(schema: &Map<String, Value>, descriptions: bool) -> Option<String> {
     if schema.get("type")?.as_str()? != "object"
         || !schema.keys().all(|key| {
