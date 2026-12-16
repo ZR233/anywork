@@ -419,6 +419,7 @@ Studio home 的 `lsp/host/<server-id>.toml` 是本地默认配置，格式相同
 
 - access、refresh、ID token、granted scopes 和到期信息只存于 Rust 受保护记录，复用系统凭据库与 `account:<id>` 关联，不写入配置、数据库、DTO 或日志。耐久保存和进程凭据租约必须可区分，不能把 lease 回读当持久化成功。
 - 每次请求由所选账号的共享凭据所有者解析有效 token，临近到期时串行刷新。轮换记录整体耐久提交并回读后才发布新 token，遵循 `earliest_refresh_at`；不确定刷新保留在途标记并要求重新登录，不跨重启重放旧 refresh。账号替换／删除撤销旧所有者，迟到刷新不得覆盖新连接；跨进程使用同一锁和严格回读。
+- 同一账号重叠的令牌解析由凭据所有者合并执行。取消某个回合仅撤销该回合的等待，不中断已启动的轮换。文件锁与凭据存储操作不占用异步执行线程；独立请求仍严格回读，不依赖进程内缓存判断账号是否已替换。
 - 订阅继续走唯一模型运行时。Codex 使用绑定资源的 `/responses` HTTP 流及 `/models?client_version=…`，Authorization 与 `chatgpt-account-id` 都来自同一账号，自定义头不能覆盖。已有 SIWC 使用自身 `/v1/responses` 与目录。工具和请求限制见 [6.4](./06-model.md#chatgpt-订阅的-responses-http-方言)，不推定 Files、Images、独立搜索或其他传输能力。目录成功不证明推理成功。
 - Codex 额度由该共享会话执行一次 `GET https://chatgpt.com/backend-api/wham/usage`，携带同一 bearer 和 workspace ID，复用刷新、查询去重和撤代规则。可选响应 account ID 不符则拒绝。保留主／次窗口、附加额度组、已用百分比、窗口长度、实际 reset 时间及套餐；空窗口显示未报告限额，不解释为无限额度。HTTP、认证或解析失败可见，不自动登录或重发。已有 SIWC 没有该额度能力，可通过官方重新登录转换。
 - 用量发布已有共享 `subscription` 形态，列表与详情复用额度进度和重置组件。当前 Runtime、FRB、Client 的 `zhipuCodingPlan` 命名替换为 `subscription`；历史存档仍只在原迁移边界解码。百分比不伪造货币余额，用户仍可在 [ChatGPT 用量设置](https://chatgpt.com/settings/usage) 管理套餐。
