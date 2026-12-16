@@ -236,13 +236,13 @@ POSTHOG = "snorkel-ai/posthog-feat-personhog-writer-add"
 POSTHOG_REF = "sha256:71d4206f6238f103aa08577e5f7b0156efcf581346ec85449def1721c787e9fa"
 
 
-WASM = "abundant/wasm-simd"
-WASM_REF = "sha256:38776dfca08199ebd82f73e3c5bad33edb0b66e9ac1f7fa23a19b11f5faf99ab"
+KUBERNETES = "abundant/kubernetes-rust-rewrite"
+KUBERNETES_REF = "sha256:50e26d6df74c065b03cbdbff3a270408161ef957ef86e1d0ac0a370083a8e21a"
 
 
 @pytest.mark.parametrize("name,ref,workspace,cargo,timeout,verifier", [
     (POSTHOG, POSTHOG_REF, "/repo/posthog", "rust/Cargo.toml", 7200, 1800),
-    (WASM, WASM_REF, "/app", "interpreter/Cargo.toml", 18000, 1200),
+    (KUBERNETES, KUBERNETES_REF, "/app", "Cargo.toml", 36000, 1800),
 ])
 def test_dev_preserves_package_prompt_and_limits_for_both_agents(
     tmp_path, monkeypatch, name, ref, workspace, cargo, timeout, verifier
@@ -258,8 +258,8 @@ def test_dev_preserves_package_prompt_and_limits_for_both_agents(
 
     async def resolve(dataset):
         if dataset.name == "abundant/swe-marathon":
-            assert dataset.version == "2" and dataset.task_names == [WASM]
-            return [TaskConfig(name=WASM, ref=WASM_REF)]
+            assert dataset.version == "2" and dataset.task_names == [KUBERNETES]
+            return [TaskConfig(name=KUBERNETES, ref=KUBERNETES_REF)]
         assert dataset.name == "snorkel-ai/senior-swe-bench-v2026.06"
         assert dataset.version == "v2026.06.2" and dataset.task_names == [POSTHOG]
         return [TaskConfig(name=POSTHOG, ref=POSTHOG_REF)]
@@ -328,7 +328,7 @@ async def test_full_keeps_all_terminal_bench_packages_in_stable_order(monkeypatc
 
 def test_dev_freezes_both_datasets_and_changes_only_dispatch(tmp_path, monkeypatch):
     sources = {}
-    for task, digest in [(POSTHOG, POSTHOG_REF), (WASM, WASM_REF)]:
+    for task, digest in [(POSTHOG, POSTHOG_REF), (KUBERNETES, KUBERNETES_REF)]:
         source = tmp_path / task
         shutil.copytree(ROOT / "fixtures/tasks/file-task", source)
         (source / "task.toml").write_text(f'[task]\nname = "{task}"\n')
@@ -336,7 +336,7 @@ def test_dev_freezes_both_datasets_and_changes_only_dispatch(tmp_path, monkeypat
 
     async def resolve(dataset):
         name, = dataset.task_names
-        return [TaskConfig(name=name, ref={POSTHOG: POSTHOG_REF, WASM: WASM_REF}[name])]
+        return [TaskConfig(name=name, ref={POSTHOG: POSTHOG_REF, KUBERNETES: KUBERNETES_REF}[name])]
 
     monkeypatch.setattr(DatasetConfig, "get_task_configs", resolve)
     monkeypatch.setattr("anywork_harbor.benchmark.JobPlan.cache_tasks", AsyncMock(return_value=sources))
@@ -364,7 +364,7 @@ def test_dev_freezes_both_datasets_and_changes_only_dispatch(tmp_path, monkeypat
     assert [task["dataset"] for task in plan["tasks"]] == [
         "snorkel-ai/senior-swe-bench-v2026.06@v2026.06.2", "abundant/swe-marathon@2"
     ]
-    assert [s["taskId"] for s in plan["slots"]] == [POSTHOG, POSTHOG, WASM, WASM]
+    assert [s["taskId"] for s in plan["slots"]] == [POSTHOG, POSTHOG, KUBERNETES, KUBERNETES]
     assert (output / "profile-S.toml").read_bytes() == (output / "profile-B.toml").read_bytes()
     profile = load_profile(output / "profile-B.toml")
     assert profile["delegation"]["mode"] == "automatic"
