@@ -292,7 +292,9 @@ impl CommonCommand {
                             "the endpoint does not support an explicit prompt-cache key".into()
                         );
                     }
-                    context = context.with_prompt_cache_scope(PromptCacheScope::thread(scope));
+                    context = context.with_prompt_cache_scope(PromptCacheScope::conversation(
+                        crate::runtime::CacheScopeId::for_thread(&scope),
+                    ));
                 }
                 let live_output = stream.then(|| {
                     Arc::new(Mutex::new(StreamText::new(

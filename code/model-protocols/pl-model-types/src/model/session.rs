@@ -125,6 +125,22 @@ pub enum ToolCallMode {
     Parallel,
 }
 
+/// Logical conversation affinity. It never identifies an execution or grants access to history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CacheScopeId(Arc<str>);
+
+impl CacheScopeId {
+    /// Root conversations and independent branches keep the existing thread-derived namespace.
+    pub fn for_thread(id: &str) -> Self {
+        Self(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Immutable preparation input. Cancellation remains live while the content stays frozen.
 #[derive(Debug, Clone)]
 pub struct ModelRequest {
@@ -133,6 +149,8 @@ pub struct ModelRequest {
     /// Reliable, independently ended members of this call; never a progress snapshot.
     pub members: Option<ModelMemberSender>,
     pub thread_id: String,
+    /// Frozen by the owner, including for context preparation and retries.
+    pub cache_scope_id: CacheScopeId,
     pub turn_id: String,
     pub attempt_id: String,
     pub context: ContextSnapshot,

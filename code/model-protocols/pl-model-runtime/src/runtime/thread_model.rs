@@ -312,7 +312,9 @@ impl CoreModelSession for ThreadModelSession {
             .with_members(request.members.clone())
             .with_billing_purpose(binding.purpose.clone())
             .with_billing_prompt(prompt)
-            .with_prompt_cache_scope(super::PromptCacheScope::thread(&request.thread_id));
+            .with_prompt_cache_scope(super::PromptCacheScope::conversation(
+                request.cache_scope_id.clone(),
+            ));
         let invocation = invocation.bind_call_port();
         let (capture, current) = super::current::CurrentInvocation::channel(&request.attempt_id);
         let invocation = invocation.with_current(current.clone());
@@ -471,6 +473,7 @@ mod contract_tests {
             None,
         );
         let request = || ModelRequest {
+            cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("tier-thread"),
             thread_id: "tier-thread".into(),
             turn_id: "tier-turn".into(),
             attempt_id: "tier-attempt".into(),
@@ -554,6 +557,7 @@ mod contract_tests {
             .expect("open isolated model session");
         let prepared = session
             .prepare(ModelRequest {
+                cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("contract-thread"),
                 thread_id: "contract-thread".into(),
                 turn_id: "contract-turn".into(),
                 attempt_id: "contract-attempt".into(),

@@ -415,10 +415,11 @@ support, so selecting an OpenAI model catalog alone does not enable the field.
 explicit cache hint; neither value promises that server-side caching is disabled.
 The cache-key dialect currently applies to Responses, not Chat Completions.
 
-The runtime derives independent keys for each agent's stable Thread, account and
-model. Conversation and compaction share the Thread scope; title generation and
-tool review use separate purposes within it. Retries and reopening the same Thread
-preserve affinity. Do not put `prompt_cache_key` into a model's fixed request body
+Conversation and compaction share one stable cache scope across retries and
+restarts. Ordinary delegation and excerpt handoffs start independent scopes.
+A full conversation fork can inherit its source scope. Account, deployment,
+model and wire protocol still partition keys. Title generation and tool review
+use separate purposes on the actual thread. Do not put `prompt_cache_key` into a model's fixed request body
 or parameter wire: conflicts with the runtime-owned field fail before network I/O.
 Keys cannot replace matching prompt prefixes or isolate permissions and history.
 

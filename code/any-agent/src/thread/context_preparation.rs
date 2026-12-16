@@ -356,6 +356,7 @@ impl Owner {
             model: ModelRequest {
                 tool_call_mode: plan.call_mode(),
                 solo_tool_ids: plan.solo_tool_ids(),
+                cache_scope_id: self.cache_scope_id.clone(),
                 thread_id: self.id.clone(),
                 turn_id: input.turn_id.clone(),
                 attempt_id: input.attempt_id.clone(),

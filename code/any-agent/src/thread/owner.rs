@@ -117,6 +117,7 @@ pub(super) struct Owner {
         std::collections::BTreeMap<String, oneshot::Sender<Result<ToolCompletion, ThreadError>>>,
     pub(super) interrupt: cancellation::InterruptHandle,
     pub(super) id: String,
+    pub(super) cache_scope_id: crate::model::CacheScopeId,
     pub(super) model: Option<DynModelSession>,
     /// Availability while prepare temporarily borrows the session out of `model`.
     /// Cleared before publishing its result, so poison/close still comes from the session.

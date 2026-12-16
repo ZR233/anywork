@@ -17,6 +17,7 @@ use std::{sync::Arc, time::Duration};
 
 fn request(attempt_id: &str, cancellation: CancellationToken) -> ModelRequest {
     ModelRequest {
+        cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("current-thread"),
         thread_id: "current-thread".into(),
         turn_id: "current-turn".into(),
         attempt_id: attempt_id.into(),

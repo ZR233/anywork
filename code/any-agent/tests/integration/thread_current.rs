@@ -319,6 +319,38 @@ fn full_tool_baseline_preserves_identity_version_text_without_old_lineage() {
 }
 
 #[test]
+fn conversation_fork_rejects_partial_tools_and_invalid_saved_scope() {
+    use any_agent::ForkCachePolicy;
+    let mut current = ThreadCurrent::new("root".into(), RuntimeEpoch::new());
+    let mut saved = serde_json::to_value(&current).unwrap();
+    assert!(saved.get("inheritedCacheScope").is_none());
+    let local = ThreadCurrent::from_json(&serde_json::to_vec(&saved).unwrap(), "root").unwrap();
+    assert_eq!(local.cache_scope_id().as_str(), "root");
+    for bad in [" ", "root"] {
+        saved["inheritedCacheScope"] = bad.into();
+        assert!(matches!(
+            ThreadCurrent::from_json(&serde_json::to_vec(&saved).unwrap(), "root"),
+            Err(CurrentError::InvalidIdentity)
+        ));
+    }
+    current.state.context.records = vec![ContextRecord {
+        id: "pending".into(),
+        turn_id: Some("turn".into()),
+        source: ContextSource::Assistant,
+        content: vec![],
+        tool_data: Default::default(),
+        tool_calls: vec![call("pending")],
+    }]
+    .into();
+    assert!(matches!(
+        current.fork_conversation("branch".into(), ForkCachePolicy::Inherit),
+        Err(CurrentError::Context(
+            any_agent::context::ContextError::PendingCalls
+        ))
+    ));
+}
+
+#[test]
 fn plan_tail_restores_originals_atomically_and_only_once() {
     use any_agent::thread::cold::DurableToolTask;
 
@@ -1117,6 +1149,13 @@ async fn a_pending_permission_cannot_be_granted_after_its_task_is_interrupted_by
             state: PermissionState::Pending,
         },
     );
+    let branch = saved
+        .fork_conversation("branch".into(), any_agent::ForkCachePolicy::Inherit)
+        .unwrap();
+    assert!(branch.state.tasks.is_empty());
+    assert!(branch.state.permissions.is_empty());
+    assert!(branch.model_call.is_none());
+    assert_ne!(branch.saved_runtime_epoch, saved.saved_runtime_epoch);
     let thread = crate::support::restore_current(saved, None).await.unwrap();
     let snapshot = thread.snapshot();
     assert!(

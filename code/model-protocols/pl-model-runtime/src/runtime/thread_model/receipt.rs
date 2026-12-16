@@ -53,7 +53,7 @@ impl ModelCallBinding {
         let label = super::migration::historical_protocol_identity_label(&self.protocol)
             .map(str::to_owned)
             .unwrap_or_else(|| format!("protocol-id:{}", self.protocol));
-        crate::runtime::derive_prompt_cache_key(
+        crate::runtime::cache_key::route_identity(
             &self.isolation,
             &format!("{}:{label}", self.account_id),
             &self.model_id,

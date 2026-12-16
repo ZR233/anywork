@@ -273,6 +273,8 @@ impl Owner {
         let current = ThreadCurrent {
             schema_version: CURRENT_SCHEMA_VERSION,
             thread_id: self.id.clone(),
+            inherited_cache_scope: (self.cache_scope_id.as_str() != self.id)
+                .then(|| self.cache_scope_id.clone()),
             saved_runtime_epoch: self.runtime_epoch,
             snapshot_revision: *self.current_dirty.borrow(),
             saved_at: wall_clock_ms()?,

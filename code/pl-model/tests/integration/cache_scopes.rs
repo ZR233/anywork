@@ -211,7 +211,7 @@ async fn cache_scopes_isolate_agents_accounts_models_and_auxiliary_work_on_the_w
         };
         let runtime = pl_model::runtime::from_route(&route).unwrap();
         let scope = purpose.map_or_else(
-            || PromptCacheScope::thread(thread),
+            || PromptCacheScope::conversation(pl_model::runtime::CacheScopeId::for_thread(thread)),
             |purpose| PromptCacheScope::auxiliary(thread, purpose),
         );
         let physical = ModelSession::default();

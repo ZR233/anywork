@@ -364,6 +364,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         tool_data: Default::default(),
     };
     let request = |attempt: &str, turn: &str, context: ContextSnapshot| ModelRequest {
+        cache_scope_id: pl_model::runtime::CacheScopeId::for_thread("migration-fixture"),
         thread_id: "migration-fixture".into(),
         turn_id: turn.into(),
         attempt_id: attempt.into(),

@@ -138,6 +138,7 @@ async fn a_provider_failure_withdraws_the_live_pair_before_the_attempt_returns()
     let request = ModelRequest {
         progress: Some(sender.clone()),
         members: None,
+        cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("failed-thread"),
         thread_id: "failed-thread".into(),
         turn_id: "failed-turn".into(),
         attempt_id: "failed-attempt".into(),
