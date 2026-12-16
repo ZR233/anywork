@@ -149,13 +149,7 @@ impl SessionRuntime {
                     self.close_native_core(&id, &thread, purpose).await?;
                 } else {
                     // This is cleanup of the original attempt, not a new storage attachment.
-                    let binding = self.retained_close_storage_binding(&id);
-                    close_storage::wait_with_confirmed_current(
-                        binding.as_deref(),
-                        &thread,
-                        thread.close(),
-                    )
-                    .await??;
+                    thread.close().await?;
                 }
                 let purpose = self.operation_close_purpose(&id, purpose);
                 self.drain_observation_for_purpose(&id, purpose).await?;

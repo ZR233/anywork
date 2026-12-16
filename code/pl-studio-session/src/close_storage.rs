@@ -410,24 +410,6 @@ pub fn require_activation_checkpoint_ready(
         .map_err(preparation_storage_error)
 }
 
-pub async fn wait_with_confirmed_current<T>(
-    binding: Option<&ProjectionBinding>,
-    thread: &AgentHost,
-    operation: impl Future<Output = T>,
-) -> Result<T, ThreadAssemblyError> {
-    match binding {
-        Some(binding) => binding
-            .conversation
-            .wait_with_confirmed_current(thread, operation)
-            .await
-            .map_err(|source| ThreadAssemblyError::Resource {
-                operation: "confirm Current replacement",
-                source: Box::new(source),
-            }),
-        None => Ok(operation.await),
-    }
-}
-
 /// What the durable record already holds for this request when its join begins.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Settlement {

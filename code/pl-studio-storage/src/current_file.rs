@@ -1,6 +1,5 @@
 //! Atomic execution checkpoint and immutable model context journal.
 mod journal;
-pub(crate) use journal::CommitUncertain;
 #[cfg(test)]
 pub(crate) use journal::Head;
 #[cfg(feature = "test-support")]

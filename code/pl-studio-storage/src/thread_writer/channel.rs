@@ -1255,11 +1255,15 @@ impl HistoryChannel {
     }
 
     pub fn is_clean(&self) -> bool {
+        self.with_clean_status(std::convert::identity)
+    }
+
+    pub(crate) fn with_clean_status<T>(&self, inspect: impl FnOnce(bool) -> T) -> T {
         let progress = self
             .progress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        progress.effects.is_empty() && progress.error.is_none()
+        inspect(progress.effects.is_empty() && progress.error.is_none())
     }
 
     /// Called only after the producer stopped and the observation's handoff became durable.

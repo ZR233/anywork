@@ -11,7 +11,7 @@ use futures::{
 use pl_studio_storage::{
     ClosePurpose,
     coordinator::ThreadPersistenceCoordinator,
-    current_writer::{CurrentFailure, CurrentLifecycle, CurrentSource, CurrentWriter},
+    current_writer::{CurrentLifecycle, CurrentSource, CurrentWriter},
     history::HistoryStore,
     thread_writer::{HistoryChannel, ThreadStorageSink},
 };
@@ -258,22 +258,6 @@ impl ConversationStore {
         epoch: any_agent::thread::current::RuntimeEpoch,
     ) -> Option<Arc<CurrentWriter>> {
         self.state.lock().await.registered_current_writer_for(epoch)
-    }
-
-    pub async fn wait_with_confirmed_current<T>(
-        &self,
-        handle: &any_agent::thread::AgentHost,
-        operation: impl Future<Output = T>,
-    ) -> Result<T, CurrentFailure> {
-        let writer = self.state.lock().await.registered_current_writer();
-        match writer {
-            Some(writer) => {
-                writer
-                    .wait_with_confirmed_current(handle.runtime_epoch(), operation)
-                    .await
-            }
-            None => Ok(operation.await),
-        }
     }
 
     pub async fn flush_current(

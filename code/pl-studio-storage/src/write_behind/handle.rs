@@ -99,6 +99,7 @@ impl Drop for PendingFlushRequest<'_> {
 pub struct ThreadWriteBehindWriter {
     shared: Arc<WriterShared>,
     task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    join: Arc<tokio::sync::Mutex<()>>,
     pending_commits: Arc<AtomicUsize>,
 }
 
@@ -120,6 +121,7 @@ impl ThreadWriteBehindWriter {
                 flush_waiters: AtomicUsize::new(0),
             }),
             task: Arc::new(Mutex::new(None)),
+            join: Arc::default(),
             pending_commits: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -294,19 +296,6 @@ impl ThreadWriteBehindWriter {
         if target == 0 || *self.shared.durable_ticket.borrow() >= target {
             return Ok(());
         }
-        if let Err(error) = self.blocked_result() {
-            return (self.saved_watermark() >= target)
-                .then_some(())
-                .ok_or(error);
-        }
-        if self.shared.stopping.load(Ordering::Acquire) {
-            return self.await_stopping_drain(target).await;
-        }
-        if self.task_is_none() {
-            return Err(store_error(format!(
-                "write-behind writer is not running for ticket {target}"
-            )));
-        }
         // 显式固定 ticket 等待：登记请求并唤醒 writer，让它跳过空闲批量去抖立即取批。
         let _request = self.request_flush();
         // Durability alone cannot end this wait: a terminal `Blocked` health transition keeps the
@@ -326,13 +315,16 @@ impl ThreadWriteBehindWriter {
                     .then_some(())
                     .ok_or(error);
             }
-            if self.shared.stopping.load(Ordering::Acquire) {
-                return self.await_stopping_drain(target).await;
-            }
+            // The pending count drops before the last acknowledgement. Only
+            // a joined worker proves there will be no more progress.
             if self.task_is_none() {
-                return Err(store_error(format!(
-                    "write-behind writer stopped before ticket {target}"
-                )));
+                return (self.saved_watermark() >= target)
+                    .then_some(())
+                    .ok_or_else(|| {
+                        store_error(format!(
+                            "write-behind writer stopped before ticket {target}"
+                        ))
+                    });
             }
             tokio::select! {
                 changed = progress.changed() => {
@@ -362,11 +354,21 @@ impl ThreadWriteBehindWriter {
         self.shared.stopping.store(true, Ordering::Release);
         self.shared.work_notify.notify_one();
         self.shared.retry_notify.notify_one();
-        let task = self.task.lock().expect("writer task lock").take();
-        if let Some(task) = task {
-            task.await
-                .map_err(|error| store_error(format!("write-behind supervisor failed: {error}")))?;
-        }
+        // One waiter polls the handle in place. A cancelled shutdown transfers
+        // neither ownership nor a false "stopped" verdict to concurrent flushes.
+        let _join = self.join.lock().await;
+        let outcome = std::future::poll_fn(|cx| {
+            let mut slot = self.task.lock().expect("writer task lock");
+            let Some(task) = slot.as_mut() else {
+                return std::task::Poll::Ready(Ok(()));
+            };
+            let result = std::task::ready!(std::pin::Pin::new(task).poll(cx));
+            *slot = None;
+            std::task::Poll::Ready(result)
+        })
+        .await;
+        self.shared.state.send_modify(|_| {});
+        outcome.map_err(|error| store_error(format!("write-behind supervisor failed: {error}")))?;
         self.blocked_result()?;
         if self.pending_commit_count() != 0 {
             return Err(store_error(format!(
@@ -375,39 +377,6 @@ impl ThreadWriteBehindWriter {
             )));
         }
         Ok(())
-    }
-
-    async fn await_stopping_drain(&self, target: u64) -> Result<(), PureError> {
-        let mut progress = self.shared.state.subscribe();
-        let mut durability = self.shared.durable_ticket.subscribe();
-        loop {
-            if *durability.borrow_and_update() >= target {
-                return Ok(());
-            }
-            if let Err(error) = self.blocked_result() {
-                return (self.saved_watermark() >= target)
-                    .then_some(())
-                    .ok_or(error);
-            }
-            if self.pending_commit_count() == 0 {
-                return Err(store_error(format!(
-                    "write-behind writer stopped before ticket {target}"
-                )));
-            }
-            if self.task_is_none() {
-                return Err(store_error(
-                    "write-behind writer is stopping with unsaved facts",
-                ));
-            }
-            tokio::select! {
-                changed = progress.changed() => {
-                    changed.map_err(|_| store_error("write-behind shutdown progress channel closed"))?;
-                }
-                changed = durability.changed() => {
-                    changed.map_err(|_| store_error("write-behind shutdown durability channel closed"))?;
-                }
-            }
-        }
     }
 
     fn lock_queue_shared(&self) -> std::sync::MutexGuard<'_, DirectoryQueue> {

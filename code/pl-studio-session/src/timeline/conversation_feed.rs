@@ -155,6 +155,14 @@ impl Drop for FeedInner {
 }
 
 impl FeedInner {
+    async fn lock_timeline(&self) -> Result<tokio::sync::MutexGuard<'_, TimelineDataLayer>> {
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => Err(stale_feed_error()),
+            timeline = self.timeline.lock() => Ok(timeline),
+        }
+    }
+
     fn reader(&self) -> std::sync::MutexGuard<'_, Option<HistoryReader>> {
         self.reader
             .lock()
@@ -359,8 +367,7 @@ impl ConversationFeed {
     }
 
     pub async fn load_older(&self, cursor: String, limit: u32) -> Result<TimelinePatch> {
-        self.ensure_active()?;
-        let mut tl = self.inner.timeline.lock().await;
+        let mut tl = self.inner.lock_timeline().await?;
         let reader = self.history_reader()?;
         let patch = tl.load_older(&reader, cursor, limit).await?;
         self.ensure_active()?;
@@ -440,13 +447,25 @@ impl ConversationFeed {
     pub async fn reset_to_latest(&self, limit: u32) -> Result<TimelinePatch> {
         self.ensure_active()?;
         // Keep the rebuilt cut and its first patch in the same ordering as live appends.
-        let mut timeline = self.inner.timeline.lock().await;
+        let mut timeline = self.inner.lock_timeline().await?;
+        // The caller may be the only consumer. Fail before changing the cut
+        // when no slot is available for the corresponding reset event.
+        let permit = self
+            .inner
+            .events_tx
+            .try_reserve()
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => anyhow::Error::from(StudioError::new(
+                    StudioErrorCode::Busy,
+                    "conversation event queue is full",
+                    true,
+                )),
+                mpsc::error::TrySendError::Closed(_) => stale_feed_error(),
+            })?;
         let reader = self.history_reader()?;
         let patch = timeline.load_initial_page(&reader, limit).await?;
         self.ensure_active()?;
-        if !send_event(&self.inner, ConversationEvent::Timeline(patch.clone())).await {
-            return Err(stale_feed_error());
-        }
+        permit.send(ConversationEvent::Timeline(patch.clone()));
         Ok(patch)
     }
 
@@ -472,15 +491,6 @@ async fn send_event(inner: &FeedInner, event: ConversationEvent) -> bool {
     }
 }
 
-async fn emit_events(inner: &FeedInner, events: Vec<ConversationEvent>) -> bool {
-    for ev in events {
-        if !send_event(inner, ev).await {
-            return false;
-        }
-    }
-    true
-}
-
 fn stage_live_status(inner: &FeedInner, mut snapshot: LiveStatusSnapshot) -> ConversationEvent {
     let mut current = inner
         .live_status
@@ -494,19 +504,18 @@ fn stage_live_status(inner: &FeedInner, mut snapshot: LiveStatusSnapshot) -> Con
 async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
     const PAGE_ROWS: usize = 256;
 
-    let mut timeline = tokio::select! {
-        biased;
-        () = inner.cancel.cancelled() => return Ok(false),
-        timeline = inner.timeline.lock() => timeline,
-    };
-    if timeline.cut_seq() >= through {
-        return Ok(true);
-    }
     let Some(reader) = inner.reader().clone() else {
         return Ok(false);
     };
-    while timeline.cut_seq() < through {
+    loop {
+        let Ok(timeline) = inner.lock_timeline().await else {
+            return Ok(false);
+        };
         let after = timeline.cut_seq();
+        drop(timeline);
+        if after >= through {
+            return Ok(true);
+        }
         let records = reader
             .committed_events_after(after, through, PAGE_ROWS)
             .await?;
@@ -517,28 +526,47 @@ async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
             "committed history is missing a row after sequence {after}"
         );
         for record in records {
-            anyhow::ensure!(
-                record.seq == timeline.cut_seq() + 1,
-                "committed history has a gap before sequence {}",
-                record.seq
-            );
             let input_id = match &record.source {
                 Some(crate::ChatSourceId::Input { input_id }) => Some(input_id.as_str()),
                 _ => None,
             };
             let recovery_covered =
                 super::timeline_layer::covers_model_recovery(&reader, &record).await?;
-            if !emit_events(
-                inner,
-                timeline.on_history_record(&record, input_id, recovery_covered),
-            )
-            .await
-            {
+            // A boundary emits one append and possibly an input acknowledgement.
+            // Reserve before taking the timeline lock. A reset may advance the cut
+            // during this wait, so discard already covered rows under the lock.
+            let count = if record.timeline_role == crate::history::HistoryTimelineRole::Boundary {
+                1 + usize::from(input_id.is_some())
+            } else {
+                0
+            };
+            let mut permits = tokio::select! {
+                biased;
+                () = inner.cancel.cancelled() => return Ok(false),
+                result = inner.events_tx.reserve_many(count) => match result {
+                    Ok(permits) => permits,
+                    Err(_) => return Ok(false),
+                }
+            };
+            let Ok(mut timeline) = inner.lock_timeline().await else {
                 return Ok(false);
+            };
+            if record.seq <= timeline.cut_seq() {
+                continue;
+            }
+            anyhow::ensure!(
+                record.seq == timeline.cut_seq() + 1,
+                "committed history has a gap before sequence {}",
+                record.seq
+            );
+            for event in timeline.on_history_record(&record, input_id, recovery_covered) {
+                permits
+                    .next()
+                    .expect("reserved every timeline event")
+                    .send(event);
             }
         }
     }
-    Ok(true)
 }
 
 async fn drain_or_report(inner: &FeedInner, through: u64) -> bool {
@@ -1067,6 +1095,13 @@ mod tests {
             .is_ok()
         {}
         assert_eq!(feed.inner.events_tx.capacity(), 0);
+        let reset = tokio::time::timeout(Duration::from_secs(2), feed.reset_to_latest(64)).await?;
+        let error = reset.expect_err("reset cannot publish to a full queue");
+        let error = error
+            .downcast_ref::<StudioError>()
+            .expect("typed feed error");
+        assert_eq!(error.code, StudioErrorCode::Busy);
+        assert!(error.retryable);
         let mut updated = meta;
         updated.revision = 7;
         bus.update_session_meta(updated);

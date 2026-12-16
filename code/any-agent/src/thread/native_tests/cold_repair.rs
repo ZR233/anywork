@@ -198,7 +198,7 @@ impl Tool for FailedProcessArchive {
 }
 
 #[tokio::test]
-async fn evicted_delivery_uses_history_for_repair_and_original_program_queries() {
+async fn evicted_delivery_repairs_in_memory_and_only_explicit_queries_read_history() {
     // Complete enough already admitted siblings during the pause to evict both old deliveries.
     const SIBLINGS: usize = 257;
     let (thread, mut steps) = model_thread();
@@ -324,20 +324,6 @@ async fn evicted_delivery_uses_history_for_repair_and_original_program_queries()
             .any(|delivery| delivery.call_id == process_original.call_id)
     }));
     history.fail_next_read.store(true, Ordering::SeqCst);
-    let error = thread.retry_output_storage().await.unwrap_err();
-    assert!(matches!(&error, ThreadError::Storage(_)));
-    assert!(
-        error.to_string().contains("cold lookup unavailable"),
-        "{error}"
-    );
-    assert!(history.repairs().is_empty());
-    assert!(!thread.snapshot().persistence.resume_ready);
-    assert!(matches!(
-        thread
-            .resume_storage(fault.persistence.fault_generation)
-            .await,
-        Err(ThreadError::StorageRecoveryUnverified { .. })
-    ));
     thread.retry_output_storage().await.unwrap();
     thread.retry_output_storage().await.unwrap();
     assert_eq!(archive_attempts.load(Ordering::SeqCst), 1);
@@ -345,10 +331,8 @@ async fn evicted_delivery_uses_history_for_repair_and_original_program_queries()
     assert_eq!(repairs.len(), 1);
     assert_eq!(repairs[0].call_id, process_original.call_id);
     assert_eq!(repairs[0].reference.id(), "pl.test.resource:cold-repair");
-    assert_eq!(
-        history.reads.lock().unwrap().as_slice(),
-        [process_id.as_str(), process_id.as_str()]
-    );
+    assert!(history.reads.lock().unwrap().is_empty());
+    assert!(history.fail_next_read.swap(false, Ordering::SeqCst));
     assert!(
         !thread
             .snapshot()
@@ -404,10 +388,7 @@ async fn evicted_delivery_uses_history_for_repair_and_original_program_queries()
         page["content"],
         serde_json::to_string(expected.output.result()).unwrap()
     );
-    assert_eq!(
-        history.reads.lock().unwrap().as_slice(),
-        [process_id.as_str(), process_id.as_str(), old, old]
-    );
+    assert_eq!(history.reads.lock().unwrap().as_slice(), [old, old]);
     queried.respond.send(Vec::new()).unwrap();
     complete(running).await;
     thread.close().await.unwrap();

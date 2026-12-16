@@ -35,7 +35,7 @@ pub(super) enum PrimaryCompletion {
         step: StepWork,
         exit: crate::model::ModelCallExit,
     },
-    DispatchSaved(Result<(), ThreadError>),
+
     InlineTool(super::tool_execution::ToolExecutionCompletion),
     ExecutionsJoined(
         crate::tool::task::ExecutionTasks<super::tool_execution::ToolExecutionCompletion>,
@@ -290,15 +290,6 @@ pub(super) enum MaintenanceCompletion {
         result: Result<(), ModelError>,
     },
     RetireAuxiliaryModel(String),
-    ProcessFrameReady {
-        save: current::ProcessObservationSave,
-        guard: tokio::sync::OwnedRwLockReadGuard<bool>,
-        reply: oneshot::Sender<Result<bool, ThreadError>>,
-    },
-    ProcessObservationCallback {
-        save: current::ProcessObservationSave,
-        result: Result<(), Arc<cold::ColdStoreError>>,
-    },
     OutputRetry(cold::OutputRetryCompletion),
 }
 
@@ -314,12 +305,6 @@ impl Owner {
             MaintenanceCompletion::OutputRetry(completion) => self.finish_output_retry(completion),
             MaintenanceCompletion::RetireAuxiliaryModel(attempt) => {
                 self.auxiliary_model_calls.remove(&attempt);
-            }
-            MaintenanceCompletion::ProcessFrameReady { save, guard, reply } => {
-                self.seal_process_observation(&save, Some(guard), reply);
-            }
-            MaintenanceCompletion::ProcessObservationCallback { save, result } => {
-                self.finish_process_observation_callback(&save, result);
             }
         }
     }
@@ -570,30 +555,6 @@ impl Owner {
             return Ok(DispatchSummary::default());
         }
 
-        // The assistant record already names every call in order. A single receipt
-        // covers the whole batch, including inline calls. Keep servicing the owner
-        // while the writer is busy, including process receipt acknowledgements.
-        if let Some(port) = &self.execution_persistence {
-            let save = port.before_dispatch(*self.current_dirty.borrow());
-            let cancel = self
-                .active
-                .as_ref()
-                .expect("dispatch owns a run")
-                .turn_cancel
-                .clone();
-            self.primary = Some(PrimaryWork::new(false, async move {
-                PrimaryCompletion::DispatchSaved(tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => Err(ThreadError::Cancelled),
-                    result = save => result.map_err(ThreadError::Storage),
-                })
-            }));
-            let PrimaryCompletion::DispatchSaved(result) = self.wait_primary(io).await else {
-                unreachable!("dispatch owns the checkpoint wait")
-            };
-            result?;
-        }
-
         let operation = format!("batch-receipts:{}", output.attempt_id);
         let bytes = output.tool_calls.iter().try_fold(0_u64, |total, call| {
             let bytes = 2_048 + (call.call_id.len() as u64) * 8 + (call.tool_id.len() as u64) * 4;
@@ -781,9 +742,6 @@ impl Owner {
         });
         let deleting = purpose == owner::ClosePurpose::Delete || self.interrupt.is_deleting();
         let _ = self.apply_execution_stop(StopScope::Shutdown { deleting });
-        // A queued writer request cannot block final handoff. A sealed write still owns its
-        // verdict, and the writer must finish it before it requests the Owner's final Current.
-        self.abandon_unsealed_process_observations();
         if deleting {
             self.publish_snapshot();
         } else if let Err(error) = self.publish() {

@@ -3845,7 +3845,7 @@ async fn recovered_interrupted_program_surfaces_admitted_child_summary() {
     restored.close().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn nested_failure_summary_survives_completed_ledger_eviction() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

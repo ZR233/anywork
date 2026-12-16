@@ -571,24 +571,27 @@ impl ThreadPersistenceCoordinator {
         thread_id: &str,
         forget_projection: impl FnOnce(),
     ) -> anyhow::Result<()> {
-        {
+        // Reporting holds progress before entering the registry. Pin the candidate
+        // outside the registry, then validate its identity under that same lock order.
+        let candidate = self.retained_history_channel(thread_id);
+        let remove = |clean: bool| -> anyhow::Result<()> {
             let mut threads = self
                 .0
                 .threads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             anyhow::ensure!(
-                threads
-                    .entries
-                    .get(thread_id)
-                    .is_none_or(|status| status.current.is_none()
-                        && status
-                            .incarnations
-                            .values()
-                            .all(|incarnation| !incarnation.is_live()
-                                && (incarnation.settled() || status.channel.deletion_joined()))
-                        && (status.channel.is_clean() || status.channel.deletion_joined())
-                        && !status.channel.has_delivery_bytes()),
+                threads.entries.get(thread_id).is_none_or(|status| candidate
+                    .as_ref()
+                    .is_some_and(|channel| Arc::ptr_eq(channel, &status.channel))
+                    && status.current.is_none()
+                    && status
+                        .incarnations
+                        .values()
+                        .all(|incarnation| !incarnation.is_live()
+                            && (incarnation.settled() || status.channel.deletion_joined()))
+                    && (clean || status.channel.deletion_joined())
+                    && !status.channel.has_delivery_bytes()),
                 "deleted Thread still has a live writer or reliable delivery responsibility"
             );
             if threads
@@ -598,6 +601,11 @@ impl ThreadPersistenceCoordinator {
             {
                 threads.queue_changed();
             }
+            Ok(())
+        };
+        match &candidate {
+            Some(channel) => channel.with_clean_status(remove)?,
+            None => remove(false)?,
         }
         forget_projection();
         self.0

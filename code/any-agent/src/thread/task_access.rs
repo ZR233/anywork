@@ -141,15 +141,10 @@ impl TaskReader {
             .get(id)
     }
 
-    pub(crate) async fn durable<F: std::future::Future<Output = Result<(), ThreadError>>>(
-        &self,
-        id: &str,
-        cancellation: &CancellationToken,
-        validate: impl FnOnce() -> F,
-    ) -> Result<Option<cold::DurableToolTask>, ThreadError> {
+    fn resident_terminal(&self, id: &str) -> Option<cold::DurableToolTask> {
         let cached = self.completed(id);
         if cached.as_ref().is_some_and(|fact| fact.delivery.is_some()) {
-            return Ok(cached);
+            return cached;
         }
         {
             let snapshot = self.snapshots.borrow();
@@ -163,10 +158,10 @@ impl TaskReader {
                     .iter()
                     .find(|delivery| delivery.call_id == task.call_id)
             {
-                return Ok(Some(cold::DurableToolTask {
+                return Some(cold::DurableToolTask {
                     task: task.clone(),
                     delivery: Some(delivery.clone()),
-                }));
+                });
             }
         }
         if let Some(fact) = recent_effect_fact(&self.effect_window, |effect| {
@@ -183,7 +178,20 @@ impl TaskReader {
                 delivery: Some(delivery.clone()),
             })
         }) {
-            return Ok(Some(fact));
+            return Some(fact);
+        }
+        cached
+    }
+
+    pub(crate) async fn durable<F: std::future::Future<Output = Result<(), ThreadError>>>(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+        validate: impl FnOnce() -> F,
+    ) -> Result<Option<cold::DurableToolTask>, ThreadError> {
+        let cached = self.resident_terminal(id);
+        if cached.as_ref().is_some_and(|fact| fact.delivery.is_some()) {
+            return Ok(cached);
         }
         let Some(storage) = self.storage.as_ref().and_then(Weak::upgrade) else {
             return Ok(cached);
@@ -302,34 +310,6 @@ impl TaskAccess {
         let slot = Arc::new(Mutex::new(Some(bootstrap)));
         self.process_bootstrap = Some(Arc::clone(&slot));
         ProcessBootstrapGuard(slot)
-    }
-
-    pub(crate) async fn wait_process_durable(&self, fence: u64) -> Result<(), ThreadError> {
-        if self.reader.storage.is_none() {
-            return Ok(());
-        }
-        let mut snapshots = self.reader.snapshots.clone();
-        loop {
-            let (durable, failed) = {
-                let snapshot = snapshots.borrow_and_update();
-                self.ensure_running(&snapshot)?;
-                (
-                    snapshot.persistence.durable_sequence >= fence,
-                    snapshot.persistence.error.is_some(),
-                )
-            };
-            if failed {
-                self.validate_execution().await?;
-            }
-            if durable {
-                return Ok(());
-            }
-            tokio::select! {
-                biased;
-                () = self.cancellation.cancelled() => return Err(ThreadError::Cancelled),
-                changed = snapshots.changed() => changed.map_err(|_| ThreadError::Closed)?,
-            }
-        }
     }
 
     pub(crate) fn with_nested_plan(
@@ -967,10 +947,9 @@ impl TaskAccess {
             .map_err(|_| ThreadError::Closed)?;
         let observation = match response.await.map_err(|_| ThreadError::Closed)? {
             Ok(observation) => Some(observation),
-            Err(ThreadError::TaskNotFound { .. }) => {
-                self.process(id, domain).await?;
-                None
-            }
+            // An explicit lookup of an older PID can use the archive. A
+            // registered live wait never falls through to the history reader.
+            Err(ThreadError::TaskNotFound { .. }) => None,
             Err(error) => return Err(error),
         };
         let mut snapshots = self.reader.snapshots.clone();
@@ -992,11 +971,22 @@ impl TaskAccess {
                     return Ok(ProcessWait::TimedOut(Box::new(record)));
                 }
             } else {
-                let fact = self
-                    .durable(id)
-                    .await?
-                    .filter(|fact| fact.task.id == id)
-                    .ok_or(ThreadError::TaskNotAvailable)?;
+                let fact = if observation.is_some() {
+                    self.reader
+                        .resident_terminal(id)
+                        .ok_or(ThreadError::TaskNotAvailable)?
+                } else {
+                    self.durable(id)
+                        .await?
+                        .ok_or_else(|| ThreadError::TaskNotFound {
+                            task_id: id.to_owned(),
+                        })?
+                };
+                if fact.task.id != id {
+                    return Err(ThreadError::TaskNotFound {
+                        task_id: id.to_owned(),
+                    });
+                }
                 self.authorize_process(&fact.task.tool_id).await?;
                 super::process_delivery::validate_target(&fact.task, domain)?;
                 let delivery = fact.delivery.ok_or(ThreadError::TaskNotAvailable)?;
@@ -1081,94 +1071,19 @@ impl ProcessObservation {
         });
     }
 
-    /// Confirms that the result is ready to return to Lua.
-    ///
-    /// The Owner revalidates the binding and, with a Current writer attached, waits for the
-    /// writer to commit a recoverable copy before offering the verdict. Only the successful
-    /// receiver consumes the pending notice for subsequent Current saves.
+    /// Receive the result in the live frame, without waiting for a storage verdict.
     pub async fn observed(self) -> Result<(), ThreadError> {
-        self.observed_with_handoff(None).await
-    }
-
-    /// The Lua runner keeps its installed return frame alive through the selected
-    /// wait's irreversible write, even if cancellation stops evaluation.
-    pub async fn observed_with_handoff(
-        self,
-        handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
-    ) -> Result<(), ThreadError> {
-        self.observe_installed(handoffs, None).await
-    }
-
-    /// The VM holds this Program's write guard during each poll. The writer holds
-    /// a read guard from the exact wait's seal through its definitive outcome.
-    pub async fn observed_in_frame(
-        self,
-        handoffs: &Arc<tokio::sync::RwLock<()>>,
-        running: &Arc<tokio::sync::RwLock<bool>>,
-    ) -> Result<(), ThreadError> {
-        self.observe_installed(Some(handoffs), Some(running)).await
-    }
-
-    async fn observe_installed(
-        self,
-        handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
-        running: Option<&Arc<tokio::sync::RwLock<bool>>>,
-    ) -> Result<(), ThreadError> {
-        use super::process_delivery::{CommitOutcome, CommitResult, CommitWait};
-        let wait = |mut done: watch::Receiver<CommitResult>| async move {
-            let result = done
-                .wait_for(Option::is_some)
-                .await
-                .map_err(|_| ThreadError::Closed)?;
-            result
-                .as_ref()
-                .expect("confirmed verdict")
-                .clone()
-                .map_err(ThreadError::Storage)
-        };
-        loop {
-            let commit = tokio::select! {
-                biased;
-                () = self.access.cancellation.cancelled() => return Err(ThreadError::Cancelled),
-                result = self.confirm_observed(handoffs, running) => result?,
-            };
-            match commit {
-                None => return Ok(()),
-                Some(CommitWait::Receiver(done)) => {
-                    return match wait(done).await? {
-                        CommitOutcome::Saved => Ok(()),
-                        CommitOutcome::Abandoned => Err(ThreadError::Cancelled),
-                    };
-                }
-                Some(CommitWait::Other(done, authorization)) => {
-                    let outcome = tokio::select! {
-                        biased;
-                        () = self.access.cancellation.cancelled() => return Err(ThreadError::Cancelled),
-                        result = wait(done) => result?,
-                    };
-                    if authorization.is_some_and(|grant| !grant.is_active()) {
-                        return Err(ThreadError::ToolPermissionRevoked);
-                    }
-                    self.validate_receiver()?;
-                    if matches!(outcome, CommitOutcome::Saved) {
-                        return Ok(());
-                    }
-                    // The previous candidate lost its frame before seal. Compete
-                    // for the original notice again with this wait's own identity.
-                }
-            }
+        tokio::select! {
+            biased;
+            () = self.access.cancellation.cancelled() => Err(ThreadError::Cancelled),
+            result = self.confirm_observed() => result,
         }
     }
 
-    async fn confirm_observed(
-        &self,
-        handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
-        running: Option<&Arc<tokio::sync::RwLock<bool>>>,
-    ) -> Result<Option<super::process_delivery::CommitWait>, ThreadError> {
+    async fn confirm_observed(&self) -> Result<(), ThreadError> {
         let Some(observation) = self.observation else {
             self.access.authorize_process(&self.task.tool_id).await?;
-            self.validate_receiver()?;
-            return Ok(None);
+            return self.validate_receiver();
         };
         let commands = self.access.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
@@ -1182,22 +1097,7 @@ impl ProcessObservation {
             .await
             .map_err(|_| ThreadError::Closed)?;
         let receipt = response.await.map_err(|_| ThreadError::Closed)??;
-        // The Current receipt names the original call. A live terminal cache hit
-        // can precede History's commit of that call. Wait outside the PID lock.
-        if let Some(fence) = receipt.original_fence {
-            self.access.wait_process_durable(fence).await?;
-        }
-        let permit = commands.reserve().await.map_err(|_| ThreadError::Closed)?;
-        receipt.receive(
-            self,
-            current::ProcessReceiver {
-                program: self.access.caller.clone(),
-                wait: observation,
-            },
-            permit,
-            handoffs,
-            running,
-        )
+        receipt.receive(self)
     }
 
     pub(super) fn validate_receiver(&self) -> Result<(), ThreadError> {

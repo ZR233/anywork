@@ -639,15 +639,9 @@ impl<H> GenerationRegistry<H> {
         let Some((incarnation, thread)) = candidate else {
             return Ok(true);
         };
-        let binding = self.retained_close_storage_binding(id);
         let closing = thread.snapshot().lifecycle != ThreadLifecycle::Open;
         if !closing
-            && !crate::close_storage::wait_with_confirmed_current(
-                binding.as_deref(),
-                &thread,
-                thread.close_if_idle(),
-            )
-            .await??
+            && !thread.close_if_idle().await?
             && thread.snapshot().lifecycle == ThreadLifecycle::Open
         {
             let mut state = self.state();

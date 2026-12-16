@@ -103,7 +103,7 @@ pub(super) struct Owner {
     pub(super) program_clocks: std::collections::BTreeMap<String, super::background::ProgramClock>,
     pub(super) ephemeral_wake_timer: Option<super::wake::WakeTimer>,
     pub(super) wake_registry: Arc<super::wake::WakeRegistry>,
-    pub(super) execution_persistence: Option<super::current::ExecutionPersistence>,
+
     pub(super) process_delivery: super::process_delivery::ProcessDelivery,
     pub(super) nested_plans: std::collections::BTreeMap<String, NestedScope>,
     pub(super) executions:
@@ -172,6 +172,8 @@ pub(super) struct Owner {
     >,
     /// The attached backend cannot be replaced; never reopen its known-closed notification source.
     pub(super) pressure_watch_closed: bool,
+    /// Delivery IDs retained until recovery when a repair can outlive the terminal ledger.
+    pub(super) repair_deliveries: std::collections::BTreeSet<String>,
     /// Repaired resource references whose committed result is not resident yet, keyed by call id.
     ///
     /// A producer can report its failed archive the moment it happens, so the user may retry before
@@ -1048,20 +1050,6 @@ impl Owner {
             } => {
                 self.observe_process_terminal(&caller, executor, observation, reply);
             }
-            LoopEvent::AttachExecutionPersistence { persistence, reply } => {
-                let _ = reply.send(self.attach_execution_persistence(persistence));
-            }
-            LoopEvent::CommitProcessObservation(commit) => self.commit_process_observation(commit),
-            LoopEvent::AdmitProcessObservationSave { save, reply } => {
-                self.admit_process_observation_save(&save, reply);
-            }
-            LoopEvent::FinishProcessObservationSave {
-                save,
-                result,
-                reply,
-            } => {
-                let _ = reply.send(self.finish_process_observation_save(&save, result));
-            }
             LoopEvent::CancelProcess {
                 caller,
                 executor,
@@ -1649,6 +1637,14 @@ impl Owner {
                     ledger.record(task.clone(), delivery);
                 }
             }
+        }
+        if !self.output_obligations.is_empty() {
+            self.repair_deliveries.extend(
+                effect
+                    .deliveries
+                    .iter()
+                    .map(|delivery| delivery.call_id.clone()),
+            );
         }
         let mut history_state = self.state.clone();
         history_state.tool_progress = history_progress;

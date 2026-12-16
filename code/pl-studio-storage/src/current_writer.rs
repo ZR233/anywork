@@ -7,9 +7,8 @@ use std::{
 };
 
 use any_agent::thread::{
-    AgentHost, ThreadError, ThreadLifecycle,
-    cold::ColdStoreError,
-    current::{ExecutionPersistence, ProcessObservationSave, RuntimeEpoch, ThreadCurrent},
+    AgentHost,
+    current::{RuntimeEpoch, ThreadCurrent},
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use futures::future::BoxFuture;
@@ -182,7 +181,7 @@ pub struct CurrentSaveState {
     /// A retained subscription task, including a completed one until its real join.
     pub observer_registered: bool,
     pub error: Option<CurrentFailure>,
-    commit_unconfirmed: bool,
+
     pub receipt: Option<CurrentSaveReceipt>,
     pub last_successful_save_at: Option<i64>,
     pub last_successful_capture_at: Option<i64>,
@@ -191,11 +190,6 @@ pub struct CurrentSaveState {
 pub type CurrentHealth = (u64, Option<i64>, Option<CurrentFailure>);
 
 impl CurrentSaveState {
-    #[cfg(feature = "test-support")]
-    pub fn is_commit_unconfirmed_for_test(&self) -> bool {
-        self.commit_unconfirmed
-    }
-
     pub fn health(&self) -> CurrentHealth {
         (
             self.failure_revision,
@@ -343,18 +337,6 @@ enum Command {
         reuse_receipt: bool,
         reply: oneshot::Sender<Result<CurrentSaveReceipt>>,
     },
-    ProcessObservation {
-        save: ProcessObservationSave,
-        reply: oneshot::Sender<ProcessSaveResult>,
-    },
-}
-
-type ProcessSaveResult = Result<(), Arc<ColdStoreError>>;
-
-fn execution_save_error(error: anyhow::Error) -> Arc<ColdStoreError> {
-    Arc::new(ColdStoreError {
-        source: error.into(),
-    })
 }
 
 /// The coordinator's existing Thread slot retains this owner until close has actually joined it.
@@ -400,7 +382,7 @@ impl CurrentWriter {
             observed_revision: None,
             observer_registered: false,
             error: None,
-            commit_unconfirmed: false,
+
             receipt: None,
             last_successful_save_at: None,
             last_successful_capture_at: None,
@@ -425,12 +407,7 @@ impl CurrentWriter {
         });
         // This queue holds control requests, never tokens or snapshots. Dirty is a single bit.
         let (commands, receiver) = mpsc::channel(16);
-        let task = tokio::spawn(run(
-            file.clone(),
-            shared.clone(),
-            receiver,
-            commands.downgrade(),
-        ));
+        let task = tokio::spawn(run(file.clone(), shared.clone(), receiver));
         Arc::new(Self {
             file,
             shared,
@@ -492,24 +469,6 @@ impl CurrentWriter {
 
     pub fn snapshot(&self) -> CurrentSaveState {
         self.shared.read(|s| s.view.clone())
-    }
-
-    /// Keep the writer's verdict pending while allowing an individual waiter to retry.
-    /// The operation may drop its receipt waiter. The serialized writer still owns the save.
-    pub async fn wait_with_confirmed_current<T>(
-        &self,
-        epoch: RuntimeEpoch,
-        operation: impl Future<Output = T>,
-    ) -> Result<T, CurrentFailure> {
-        let mut changed = self.shared.changed.subscribe();
-        tokio::select! {
-            biased;
-            failure = changed.wait_for(|state| {
-                state.runtime_epoch == Some(epoch) && state.commit_unconfirmed
-            }) => Err(failure.expect("Current writer owns the watch sender")
-                .error.clone().expect("unconfirmed Current has a failure")),
-            result = operation => Ok(result),
-        }
     }
 
     /// Compare-and-replace admission prevents a delayed old owner's offer from reviving its epoch.
@@ -613,9 +572,7 @@ impl CurrentWriter {
         }
         let mut changed = self.shared.changed.subscribe();
         let failure = changed
-            .wait_for(|state| {
-                state.lifecycle == CurrentLifecycle::Closed || state.commit_unconfirmed
-            })
+            .wait_for(|state| state.lifecycle == CurrentLifecycle::Closed)
             .await
             .expect("Current writer owns the watch sender")
             .error
@@ -646,22 +603,19 @@ impl CurrentWriter {
         minimum_revision: Option<u64>,
         reuse_receipt: bool,
     ) -> Result<CurrentSaveReceipt> {
-        self.wait_with_confirmed_current(epoch, async {
-            let (reply, result) = oneshot::channel();
-            self.commands
-                .send(Command::Flush {
-                    epoch,
-                    minimum_revision,
-                    reuse_receipt,
-                    reply,
-                })
-                .await
-                .context("current writer stopped")?;
-            result
-                .await
-                .context("current writer stopped before flush receipt")?
-        })
-        .await?
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .send(Command::Flush {
+                epoch,
+                minimum_revision,
+                reuse_receipt,
+                reply,
+            })
+            .await
+            .context("current writer stopped")?;
+        result
+            .await
+            .context("current writer stopped before flush receipt")?
     }
 
     /// Closing is writer-owned, including when a caller drops its waiting future. The join handle
@@ -691,8 +645,7 @@ impl CurrentWriter {
             Ok(())
         })?;
         self.shared.close.notify_one();
-        self.wait_with_confirmed_current(epoch, self.join_after_close())
-            .await?
+        self.join_after_close().await
     }
 
     async fn join_after_close(&self) -> Result<()> {
@@ -735,7 +688,7 @@ impl CurrentWriter {
                     state.view.lifecycle = CurrentLifecycle::Closed;
                     state.view.in_flight = false;
                     state.view.error = Some(failure.clone());
-                    state.view.commit_unconfirmed = false;
+
                     state.close_result = Some(Err(failure));
                     state.final_current = None;
                 }
@@ -834,66 +787,10 @@ async fn activate_source(
     previous: Option<RuntimeEpoch>,
     epoch: RuntimeEpoch,
     source: CurrentSource,
-    commands: &mpsc::WeakSender<Command>,
 ) -> Result<()> {
     shared.read(|state| validate_admission(state, previous, epoch))?;
     if let Some(handle) = &source.observations {
         validate_owner(handle, epoch)?;
-        let commands = commands.clone();
-        let dispatch = commands.clone();
-        let registered = handle
-            .attach_execution_persistence(ExecutionPersistence::new(
-                move |revision| {
-                    let commands = dispatch.clone();
-                    async move {
-                        let (reply, result) = oneshot::channel();
-                        commands
-                            .upgrade()
-                            .context("current writer stopped")
-                            .map_err(execution_save_error)?
-                            .send(Command::Flush {
-                                epoch,
-                                minimum_revision: Some(revision),
-                                reuse_receipt: true,
-                                reply,
-                            })
-                            .await
-                            .map_err(|_| execution_save_error(anyhow!("current writer stopped")))?;
-                        result
-                            .await
-                            .context("writer stopped before tool dispatch")
-                            .map_err(execution_save_error)?
-                            .map(|_| ())
-                            .map_err(execution_save_error)
-                    }
-                },
-                move |save| {
-                    let commands = commands.clone();
-                    async move {
-                        let sender = commands
-                            .upgrade()
-                            .context("current writer stopped")
-                            .map_err(execution_save_error)?;
-                        let (reply, result) = oneshot::channel();
-                        sender
-                            .send(Command::ProcessObservation { save, reply })
-                            .await
-                            .map_err(|_| execution_save_error(anyhow!("current writer stopped")))?;
-                        drop(sender);
-                        result
-                            .await
-                            .context("current writer stopped before saving process observation")
-                            .map_err(execution_save_error)?
-                    }
-                },
-            ))
-            .await;
-        match registered {
-            Ok(()) => {}
-            // Initialization recovery can bind a closed producer for its final handoff.
-            Err(ThreadError::Closed) if handle.snapshot().lifecycle == ThreadLifecycle::Closed => {}
-            Err(error) => return Err(error.into()),
-        }
     }
     if let Some(owner) = active.as_mut() {
         owner.stop_observer(shared).await?;
@@ -937,12 +834,7 @@ async fn activate_source(
     Ok(())
 }
 
-async fn run(
-    file: CurrentFile,
-    shared: Arc<Shared>,
-    mut commands: mpsc::Receiver<Command>,
-    sender: mpsc::WeakSender<Command>,
-) {
+async fn run(file: CurrentFile, shared: Arc<Shared>, mut commands: mpsc::Receiver<Command>) {
     let mut changes = shared.changed.subscribe();
     let mut active: Option<Active> = None;
     loop {
@@ -990,7 +882,7 @@ async fn run(
                 let Some(command) = command else { break; };
                 match command {
                     Command::Activate { previous, epoch, source, reply } => {
-                        let result = activate_source(&shared, &mut active, previous, epoch, *source, &sender).await;
+                        let result = activate_source(&shared, &mut active, previous, epoch, *source).await;
                         let _ = reply.send(result);
                     }
                     Command::Flush { epoch, minimum_revision, reuse_receipt, reply } => {
@@ -1002,7 +894,7 @@ async fn run(
                         let result = if let Some(saved) = saved {
                             Ok(saved)
                         } else if admitted {
-                            save(&file, &shared, active.as_mut().expect("open writer source"), minimum_revision, None).await
+                            save(&file, &shared, active.as_mut().expect("open writer source"), minimum_revision).await
                         } else if reuse_receipt {
                             Err(CurrentWriteTargetError::StaleEpoch.into())
                         } else {
@@ -1010,22 +902,15 @@ async fn run(
                         };
                         let _ = reply.send(result);
                     }
-                    Command::ProcessObservation { save: observation, reply } => {
-                        let result = match active.as_mut().filter(|owner| owner.epoch == observation.epoch()) {
-                            Some(owner) => save_process_observation(&file, &shared, owner, observation).await,
-                            None => Err(execution_save_error(anyhow!("stale current runtime epoch or closing writer"))),
-                        };
-                        let _ = reply.send(result);
-                    }
                 }
             }
             _ = retry_ready(retry_at) => {
-                if let Some(owner) = &mut active { let _ = save(&file, &shared, owner, None, None).await; }
+                if let Some(owner) = &mut active { let _ = save(&file, &shared, owner, None).await; }
             }
             _ = changes.changed() => {}
             _ = std::future::ready(()), if dirty && retry_at.is_none() && active.is_some() => {
                 let ready = shared.read(|s| s.view.dirty && s.retry_at.is_none() && s.view.lifecycle == CurrentLifecycle::Open);
-                if ready && let Some(owner) = &mut active { let _ = save(&file, &shared, owner, None, None).await; }
+                if ready && let Some(owner) = &mut active { let _ = save(&file, &shared, owner, None).await; }
             }
         }
     }
@@ -1067,41 +952,6 @@ async fn retry_ready(deadline: Option<Instant>) {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("process observation was withdrawn before persistence")]
-struct ProcessObservationWithdrawn;
-
-async fn save_process_observation(
-    file: &CurrentFile,
-    shared: &Shared,
-    owner: &mut Active,
-    observation: ProcessObservationSave,
-) -> ProcessSaveResult {
-    let handle = owner
-        .source
-        .observations
-        .clone()
-        .context("process observation has no Core source")
-        .map_err(execution_save_error)?;
-    let result = save(
-        file,
-        shared,
-        owner,
-        Some(observation.revision()),
-        Some(&observation),
-    )
-    .await
-    .map(|_| ())
-    .map_err(execution_save_error);
-    // Settle this token before the serialized writer can capture another Current.
-    handle
-        .finish_process_observation_save(observation, result.clone())
-        .await
-        .context("settle persisted process observation")
-        .map_err(execution_save_error)?;
-    result
-}
-
 fn current_covering_receipt(
     state: &State,
     epoch: RuntimeEpoch,
@@ -1127,7 +977,6 @@ async fn save(
     shared: &Shared,
     owner: &mut Active,
     minimum_revision: Option<u64>,
-    observation: Option<&ProcessObservationSave>,
 ) -> Result<CurrentSaveReceipt> {
     let cancellation = CancellationToken::new();
     let started_revision = shared.update(|state| -> Result<Option<u64>> {
@@ -1176,21 +1025,7 @@ async fn save(
             )
             .await?;
             ensure!(!cancellation.is_cancelled(), "current capture cancelled");
-            if let Some(observation) = observation {
-                let handle = owner
-                    .source
-                    .observations
-                    .as_ref()
-                    .context("process observation has no Core source")?;
-                current.apply_process_observation_save(observation)?;
-                if !handle
-                    .admit_process_observation_save(observation.clone())
-                    .await?
-                {
-                    return Err(ProcessObservationWithdrawn.into());
-                }
-            }
-            publish(file, shared, Arc::new(current), observation.is_some()).await
+            publish(file, shared, Arc::new(current)).await
         }
         .await;
         tracing::debug!(target: "current_work",
@@ -1202,17 +1037,6 @@ async fn save(
         result
     }
     .await;
-    if result
-        .as_ref()
-        .is_err_and(|error| error.is::<ProcessObservationWithdrawn>())
-    {
-        shared.update(|state| {
-            state.capture = None;
-            state.view.in_flight = false;
-            state.view.dirty = true;
-        });
-        return result;
-    }
     complete_attempt(shared, result)
 }
 
@@ -1268,7 +1092,7 @@ async fn save_final(
         file.validate(&current, Some(&epoch))?;
         file.verify_resources(&current, resources, CancellationToken::new())
             .await?;
-        publish(file, shared, current, false).await
+        publish(file, shared, current).await
     }
     .await;
     complete_attempt(shared, result)
@@ -1278,7 +1102,6 @@ async fn publish(
     file: &CurrentFile,
     shared: &Shared,
     current: Arc<ThreadCurrent>,
-    confirm_observation: bool,
 ) -> Result<CurrentSaveReceipt> {
     let receipt = CurrentSaveReceipt {
         runtime_epoch: current.saved_runtime_epoch,
@@ -1295,37 +1118,7 @@ async fn publish(
         "current capture regressed its saved revision"
     );
     let thread_id = current.thread_id.clone();
-    let includes_new_observation =
-        current
-            .last_process_observation_revision()
-            .is_some_and(|revision| {
-                shared.read(|state| {
-                    state.view.receipt.as_ref().is_none_or(|saved| {
-                        saved.runtime_epoch != current.saved_runtime_epoch
-                            || saved.snapshot_revision < revision
-                    })
-                })
-            });
-    // A failed COMMIT can be ambiguous. Re-submit the same sealed state while
-    // retaining the writer lease. Content-addressed inserts and the singleton
-    // head upsert are idempotent. No live path reads the journal for a verdict.
-    let sealed = (confirm_observation || includes_new_observation).then(|| current.clone());
-    if let Err(error) = file.save(current).await {
-        let Some(sealed) = sealed.filter(|_| error.is::<crate::current_file::CommitUncertain>())
-        else {
-            return Err(error);
-        };
-        while let Err(retry) = file.save(sealed.clone()).await {
-            let failure = CurrentFailure(Arc::new(retry.context(format!(
-                "retry sealed checkpoint after uncertain commit: {error:#}"
-            ))));
-            shared.update(|state| {
-                state.view.commit_unconfirmed = true;
-                state.view.error = Some(failure);
-            });
-            tokio::time::sleep(RETRY_DELAY).await;
-        }
-    }
+    file.save(current).await?;
     tracing::debug!(target: "current_work",
         thread_id = file.thread_id(),
         current_snapshot_age_ms = utc_millis().saturating_sub(captured_at).max(0),
@@ -1337,7 +1130,7 @@ async fn publish(
         state.view.last_successful_capture_at = Some(captured_at);
         state.view.last_successful_save_at = Some(utc_millis());
         state.view.error = None;
-        state.view.commit_unconfirmed = false;
+
         state.retry_at = None;
     });
     Ok(receipt)
@@ -1351,7 +1144,7 @@ fn complete_attempt(
     shared.update(|state| {
         state.capture = None;
         state.view.in_flight = false;
-        state.view.commit_unconfirmed = false;
+
         if let Err(error) = &result {
             state.view.dirty = true;
             state.view.error = Some(error.clone());

@@ -165,6 +165,7 @@ mod write_target_tests {
         ));
 
         let waiting = tokio::spawn({
+            let tail = tail.clone();
             let writer = writer.clone();
             async move { writer.flush_write_target(&tail).await }
         });
@@ -187,6 +188,10 @@ mod write_target_tests {
                 .collect::<Vec<_>>(),
             ["prefix", "tail"]
         );
+        let mut shutdown = std::pin::pin!(writer.shutdown());
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        let mut flush = std::pin::pin!(writer.flush_through(tail.ticket()));
+        let before_ack = futures::poll!(&mut flush);
         release_tail
             .send(())
             .map_err(|()| anyhow::anyhow!("tail gate closed"))?;
@@ -194,6 +199,9 @@ mod write_target_tests {
             tokio::time::timeout(limit, waiting).await???.through_ticket,
             2
         );
+        assert!(before_ack.is_pending(), "{before_ack:?}");
+        shutdown.await?;
+        flush.await?;
         assert_eq!(writer.flush_write_target(&prefix).await?, prefix_saved);
         writer.shutdown().await?;
         store.close().await?;

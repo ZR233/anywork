@@ -333,17 +333,15 @@ mod tests {
         assert_eq!(store.load_current().await?.unwrap().snapshot_revision, 7);
         coordinator.forget_deleted("state-test", || {})?;
         let mut next = state_store(directory.path().into(), "state-test");
-        next.attach_current(coordinator.clone(), None, RuntimeEpoch::new(), source)
+        let next_epoch = RuntimeEpoch::new();
+        next.attach_current(coordinator.clone(), None, next_epoch, source)
             .await?;
         assert!(!Arc::ptr_eq(
             &first,
-            &next.registered_current_writer().unwrap()
+            &next.registered_current_writer_for(next_epoch).unwrap()
         ));
-        next.close_current(
-            next.current_save_state()?.runtime_epoch.unwrap(),
-            crate::session::ClosePurpose::Preserve,
-        )
-        .await?;
+        next.close_current(next_epoch, crate::session::ClosePurpose::Preserve)
+            .await?;
         Ok(())
     }
 

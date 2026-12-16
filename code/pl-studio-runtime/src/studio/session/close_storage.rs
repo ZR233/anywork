@@ -1,7 +1,7 @@
 //! A cold owner's exact storage binding and one retained AttachCold operation.
 
 use super::{ClosePurpose, EntryPurpose, SessionRuntime, ThreadAssemblyError};
-pub(crate) use pl_studio_session::close_storage::wait_with_confirmed_current;
+
 #[cfg(test)]
 pub(crate) use pl_studio_session::close_storage::{
     CloseStorage, NativeStorageAttachment, StorageAttachment,
