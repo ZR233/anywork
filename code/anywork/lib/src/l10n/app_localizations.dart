@@ -15411,6 +15411,18 @@ abstract class AppLocalizations {
   /// **'Visited'**
   String get workflowGraphStateVisited;
 
+  /// No description provided for @workflowGraphStateNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next'**
+  String get workflowGraphStateNext;
+
+  /// No description provided for @workflowGraphStateRework.
+  ///
+  /// In en, this message translates to:
+  /// **'Rework'**
+  String get workflowGraphStateRework;
+
   /// No description provided for @workflowGraphStateForced.
   ///
   /// In en, this message translates to:
@@ -15422,6 +15434,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Final'**
   String get workflowGraphStateFinal;
+
+  /// No description provided for @workflowGraphFocusCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Center on current stage'**
+  String get workflowGraphFocusCurrent;
+
+  /// No description provided for @workflowGraphShowAllEdges.
+  ///
+  /// In en, this message translates to:
+  /// **'Show all paths'**
+  String get workflowGraphShowAllEdges;
+
+  /// No description provided for @workflowGraphFocusKeyEdges.
+  ///
+  /// In en, this message translates to:
+  /// **'Focus key paths'**
+  String get workflowGraphFocusKeyEdges;
+
+  /// No description provided for @workflowGraphNextRoutesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Available routes'**
+  String get workflowGraphNextRoutesTitle;
+
+  /// No description provided for @workflowGraphRouteKindForward.
+  ///
+  /// In en, this message translates to:
+  /// **'Forward'**
+  String get workflowGraphRouteKindForward;
+
+  /// No description provided for @workflowGraphRouteKindRework.
+  ///
+  /// In en, this message translates to:
+  /// **'Rework'**
+  String get workflowGraphRouteKindRework;
+
+  /// No description provided for @workflowGraphRouteKindAbort.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get workflowGraphRouteKindAbort;
+
+  /// No description provided for @workflowGraphTransitionCondition.
+  ///
+  /// In en, this message translates to:
+  /// **'Condition'**
+  String get workflowGraphTransitionCondition;
 
   /// No description provided for @timelineToolNamePlanTransition.
   ///

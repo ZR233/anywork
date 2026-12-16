@@ -8197,10 +8197,40 @@ class AppLocalizationsZh extends AppLocalizations {
   String get workflowGraphStateVisited => '已走过';
 
   @override
+  String get workflowGraphStateNext => '下一步';
+
+  @override
+  String get workflowGraphStateRework => '可返工';
+
+  @override
   String get workflowGraphStateForced => '强制切换';
 
   @override
   String get workflowGraphStateFinal => '终态';
+
+  @override
+  String get workflowGraphFocusCurrent => '定位当前阶段';
+
+  @override
+  String get workflowGraphShowAllEdges => '显示全部路径';
+
+  @override
+  String get workflowGraphFocusKeyEdges => '聚焦关键路径';
+
+  @override
+  String get workflowGraphNextRoutesTitle => '可选路线';
+
+  @override
+  String get workflowGraphRouteKindForward => '推进';
+
+  @override
+  String get workflowGraphRouteKindRework => '返工';
+
+  @override
+  String get workflowGraphRouteKindAbort => '中止';
+
+  @override
+  String get workflowGraphTransitionCondition => '转换条件';
 
   @override
   String get timelineToolNamePlanTransition => '切换计划状态';
