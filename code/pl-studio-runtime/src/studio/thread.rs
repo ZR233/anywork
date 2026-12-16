@@ -89,7 +89,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "working",
         title: "执行实现",
-        instructions: "在授权与既定方案内按任务收益直接实施或委派执行者，开发阶段只做受影响范围的快速静态/编译检查与必要关键逻辑验证。既有设计内的常规调整直接处理；若实施中发现必须改动设计或超出授权，暂停受影响改动并退回 planning；局部问题用询问用户工具。需要同步设计文档时进入 editing_documents。",
+        instructions: "在授权与既定方案内按任务收益直接实施或委派执行者，按角色分工自检，共享目录的构建和测试由验收者在整合后统一执行。既有设计内的常规调整直接处理；若实施中发现必须改动设计或超出授权，暂停受影响改动并退回 planning；局部问题用询问用户工具。需要同步设计文档时进入 editing_documents。",
         completion_criteria: &[
             "实施和局部验证已完成，改动归属及实际版本清晰；或已保留现场并进入适用返工阶段。",
         ],
