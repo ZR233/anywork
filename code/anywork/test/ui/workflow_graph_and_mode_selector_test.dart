@@ -38,6 +38,7 @@ WorkflowRuntimeGraphSnapshotView _autoGraph() =>
           id: 'planning',
           title: '规划',
           kind: WorkflowStateKind.atomic,
+          instructions: '核实现状与验收边界，确认方案后进入实施。',
         ),
         WorkflowRuntimeGraphStateView(
           id: 'working',
@@ -248,7 +249,8 @@ void main() {
     expect(find.byKey(const ValueKey('workflow-graph-panel')), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('workflow-status-pill')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.byKey(const ValueKey('todo-side-panel')), findsNothing);
     expect(find.byKey(const ValueKey('workflow-graph-panel')), findsOneWidget);
@@ -264,8 +266,13 @@ void main() {
       find.byKey(const ValueKey('workflow-graph-current-planning')),
       findsOneWidget,
     );
+    expect(
+      find.byKey(const ValueKey('workflow-graph-next-working')),
+      findsOneWidget,
+    );
     expect(find.text('强制切换'), findsOneWidget);
     expect(find.text('已走过'), findsNWidgets(2));
+    expect(find.text('下一步'), findsOneWidget);
     // Verify triage is rendered vertically above planning.
     expect(
       tester
@@ -283,6 +290,158 @@ void main() {
     await tester.tap(find.byKey(StudioDriverKeys.rightSidebarCollapse));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('workflow-graph-panel')), findsNothing);
+  });
+
+  testWidgets('WorkflowGraphPanel 点击阶段展开详情浮卡，支持切换全部路径及减弱动态效果静态降级', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(440, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final graph = WorkflowRuntimeGraphSnapshotView(
+      modeId: 'mode.auto',
+      modeDisplayName: '自动',
+      modeDeleted: false,
+      initialStateId: 'triage',
+      states: [
+        ..._autoGraph().states,
+        const WorkflowRuntimeGraphStateView(
+          id: 'stopped',
+          title: '已停止',
+          kind: WorkflowStateKind.finalState,
+        ),
+      ],
+      edges: [
+        ..._autoGraph().edges,
+        const WorkflowRuntimeGraphEdgeView(
+          id: 'working->planning',
+          sourceStateId: 'working',
+          targetStateId: 'planning',
+          guard: '发现设计缺口需退回规划',
+        ),
+        const WorkflowRuntimeGraphEdgeView(
+          id: 'working->stopped',
+          sourceStateId: 'working',
+          targetStateId: 'stopped',
+          guard: '任务中止',
+        ),
+      ],
+    );
+    final run = WorkflowRunView(
+      lineageId: 'lin-2',
+      runId: 'run-2',
+      modeId: 'mode.auto',
+      graphRevision: 3,
+      graphHash: 'hash-2',
+      currentStateId: 'working',
+      currentStateTitle: '实施',
+      modeDisplayName: '自动',
+      visitedStateIds: const ['triage', 'planning', 'working'],
+      lastTransitionForced: false,
+      terminal: false,
+      startedAt: DateTime.utc(2026),
+      updatedAt: DateTime.utc(2026),
+    );
+
+    await tester.pumpWidget(
+      acpTestApp(
+        Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: true),
+            child: WorkflowGraphPanel(graph: graph, run: run),
+          ),
+        ),
+      ),
+    );
+    // With disableAnimations: true, repeating edge/node animations stay static
+    // and pumpAndSettle completes cleanly.
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('workflow-graph-current-working')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('workflow-graph-next-completed')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('workflow-graph-rework-planning')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('workflow-graph-focus-current')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('workflow-graph-zoom-in')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('workflow-graph-zoom-out')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('workflow-graph-fit-view')),
+      findsOneWidget,
+    );
+
+    // Tap planning node to inspect stage instructions and outgoing routes.
+    await tester.tap(
+      find.byKey(const ValueKey('workflow-graph-node-planning')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('workflow-graph-detail-sheet')),
+      findsOneWidget,
+    );
+    expect(find.text('核实现状与验收边界，确认方案后进入实施。'), findsOneWidget);
+    expect(find.text('规划完成开始实施'), findsOneWidget);
+
+    // Tap the route item to switch to edge detail, then close the sheet.
+    await tester.tap(find.text('规划完成开始实施'));
+    await tester.pumpAndSettle();
+    expect(find.text('规划 → 实施'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('workflow-graph-detail-close')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('workflow-graph-detail-sheet')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('WorkflowGraphPanel 终态不展示下一步徽标且可稳定收敛', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(440, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final run = WorkflowRunView(
+      lineageId: 'lin-3',
+      runId: 'run-3',
+      modeId: 'mode.auto',
+      graphRevision: 4,
+      graphHash: 'hash-3',
+      currentStateId: 'completed',
+      currentStateTitle: '已完成',
+      modeDisplayName: '自动',
+      visitedStateIds: const ['triage', 'simple', 'completed'],
+      terminal: true,
+      startedAt: DateTime.utc(2026),
+      updatedAt: DateTime.utc(2026),
+    );
+
+    await tester.pumpWidget(
+      acpTestApp(WorkflowGraphPanel(graph: _autoGraph(), run: run)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('workflow-graph-current-completed')),
+      findsOneWidget,
+    );
+    expect(find.text('下一步'), findsNothing);
+    expect(find.text('可返工'), findsNothing);
   });
 
   testWidgets('ACP 起始页与对话 Composer 底栏首项展示模式选择器', (tester) async {
