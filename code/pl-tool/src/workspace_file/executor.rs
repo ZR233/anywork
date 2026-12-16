@@ -331,14 +331,20 @@ impl WorkspaceFileBackend for ExecutorWorkspaceFileBackend {
         cwd: String,
         patch: &str,
     ) -> std::result::Result<pl_patch::PatchReport, pl_patch::PatchFailure> {
-        self.execute_patch(
-            cwd,
-            patch,
-            &tokio_util::sync::CancellationToken::new(),
-            None,
-        )
-        .await
-        .map_err(|error| match error {
+        let result = self
+            .execute_patch(
+                cwd,
+                patch,
+                &tokio_util::sync::CancellationToken::new(),
+                None,
+            )
+            .await;
+        // This entry point holds no write lease, so it delivers the notifications the
+        // patch recorded in write order.
+        if let Some(workspace) = &self.workspace {
+            workspace.flush_file_notifications().await;
+        }
+        result.map_err(|error| match error {
             WorkspacePatchError::Patch(failure) => failure,
             WorkspacePatchError::Target(_) => unreachable!("patch used no execution lease"),
         })

@@ -305,14 +305,32 @@ impl LspClient {
             rpc.take();
         }
         if let Some(mut transport) = self.transport.lock().await.take() {
-            shutdown.transport_close = Some(tokio::task::spawn_blocking(move || transport.close()));
+            shutdown.transport_close = Some(tokio::task::spawn_blocking(move || {
+                let unconfirmed = transport.close();
+                (unconfirmed, transport)
+            }));
         }
         if let Some(close) = shutdown.transport_close.as_mut() {
-            if let Err(error) = close.await {
-                // The blocking task owned the transport. A failed join
-                // cannot prove that it reached the reader/writer joins.
-                shutdown.transport_unconfirmed = true;
-                shutdown.note("LSP transport close task failed", error);
+            match close.await {
+                Ok((unconfirmed, transport)) => {
+                    if unconfirmed.is_empty() {
+                        drop(transport);
+                    } else {
+                        // A timed-out thread is not an exited thread: keep the transport
+                        // owner for a later retry and report the cleanup anomaly.
+                        shutdown.transport_unconfirmed = true;
+                        for timeout in unconfirmed {
+                            shutdown.note("LSP transport thread did not exit", timeout);
+                        }
+                        self.transport.lock().await.replace(transport);
+                    }
+                }
+                Err(error) => {
+                    // The blocking task owned the transport. A failed join
+                    // cannot prove that it reached the reader/writer joins.
+                    shutdown.transport_unconfirmed = true;
+                    shutdown.note("LSP transport close task failed", error);
+                }
             }
             shutdown.transport_close.take();
         }

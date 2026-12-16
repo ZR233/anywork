@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::auth::{AsyncRead, AsyncWrite, CleanupBudget};
+use agent_client_protocol::v1::Responder;
 use agent_client_protocol::{ByteStreams, Client};
 use sha2::{Digest, Sha256};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
@@ -1370,7 +1371,6 @@ async fn host_instructions_retry_after_real_sdk_publication_failure() {
         let mut owner = lock(&harness.session.state);
         start_prompt(
             &closing,
-            &harness.session.state,
             &mut owner,
             PromptContent {
                 user: input("not enqueued"),

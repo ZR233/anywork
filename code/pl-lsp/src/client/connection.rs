@@ -14,7 +14,7 @@ use super::documents::{DocumentSync, OpenDocument};
 use super::retry::is_content_modified_error;
 use super::rpc::RpcClient;
 use super::status::LspClientStatus;
-use super::transport::LspTransport;
+use super::transport::{LspTransport, TransportThreadTimeout};
 type ClientTask = Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>;
 use crate::driver::LspServerDriver;
 use crate::host::{LspHostBackend, LspHostProcess};
@@ -26,7 +26,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) struct ClientShutdown {
     pub(super) released: bool,
     pub(super) issues: Vec<Arc<LspRuntimeError>>,
-    pub(super) transport_close: Option<tokio::task::JoinHandle<()>>,
+    /// The blocking close returns the transport so an unconfirmed thread keeps its owner.
+    pub(super) transport_close:
+        Option<tokio::task::JoinHandle<(Vec<TransportThreadTimeout>, LspTransport)>>,
     pub(super) transport_unconfirmed: bool,
 }
 
@@ -38,7 +40,10 @@ pub(crate) struct LspClient {
     pub(super) transport: Mutex<Option<LspTransport>>,
     pub(super) rpc: RwLock<Option<RpcClient>>,
     pub(super) opened_files: Mutex<HashMap<PathBuf, OpenDocument>>,
-    pub(super) document_sync: Mutex<()>,
+    /// One lock per document path. A slow disk or remote read and its outbound
+    /// notifications only hold that document's lock, so no whole-instance lock
+    /// serializes reads of unrelated documents.
+    pub(super) document_locks: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     pub(super) negotiated_document_sync: RwLock<DocumentSync>,
     pub(super) initialized: Arc<AtomicBool>,
     pub(super) connection_alive: Arc<AtomicBool>,
@@ -114,7 +119,7 @@ impl LspClient {
             transport: Mutex::new(None),
             rpc: RwLock::new(None),
             opened_files: Mutex::new(HashMap::new()),
-            document_sync: Mutex::new(()),
+            document_locks: std::sync::Mutex::new(HashMap::new()),
             negotiated_document_sync: RwLock::new(DocumentSync::default()),
             initialized: Arc::new(AtomicBool::new(false)),
             connection_alive: Arc::new(AtomicBool::new(false)),

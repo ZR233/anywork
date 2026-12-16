@@ -164,14 +164,13 @@ impl Mounts {
         }
     }
     /// The caller qualifies a complete, non-confined root on the original connection.
-    /// A retry drops only the failed entry for that key.
+    /// Concurrent callers share one attempt. A later request can retry a failed mount.
     pub async fn mount(
         &self,
         executor: Executor,
         root: TargetPath,
         owner: String,
         authorized: Authority,
-        retry: bool,
     ) -> Result<PathBuf> {
         ensure!(
             !executor.is_local() && !executor.is_closed() && authorized(),
@@ -181,14 +180,10 @@ impl Mounts {
         let (mut state, stop) = {
             let mut entries = self.entries.lock().unwrap();
             ensure!(!self.closing.is_cancelled(), "Closing");
-            entries.retain(|_, v| live(&v.owners));
-            if retry
-                && entries
-                    .get(&key)
-                    .is_some_and(|v| matches!(*v.state.borrow(), State::Failed(_)))
-            {
-                entries.remove(&key);
-            }
+            // Existing waiters own their receiver, so retiring a failed attempt cannot
+            // redirect them to the next attempt or erase their failure reason.
+            entries
+                .retain(|_, v| !matches!(*v.state.borrow(), State::Failed(_)) && live(&v.owners));
             if !entries.contains_key(&key) {
                 ensure!(
                     entries.values().filter(|v| !v.stop.is_cancelled()).count() < 4,
@@ -212,6 +207,14 @@ impl Mounts {
                     },
                 );
                 self.tasks.spawn(async move {
+                    #[cfg(unix)]
+                    if let Err(error) = tokio::fs::DirBuilder::new().mode(0o700).create(&path).await
+                    {
+                        tracing::warn!(%error, "Cannot create mount directory");
+                        stop.cancel();
+                        publish.send_replace(State::Failed("Cannot create mount directory"));
+                        return;
+                    }
                     let access: Authority = Arc::new(move || live(&owners));
                     let result = run(&executor, root, &path, access, &stop, &publish).await;
                     stop.cancel();
@@ -255,13 +258,11 @@ fn reserve(entries: &HashMap<Key, Volume>) -> Result<PathBuf> {
 
 #[cfg(unix)]
 fn reserve(entries: &HashMap<Key, Volume>) -> Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
     let path = std::env::temp_dir().join(format!("anywork-{}", uuid::Uuid::new_v4()));
     ensure!(
         entries.values().all(|v| v.path != path),
         "Mount point in use"
     );
-    std::fs::DirBuilder::new().mode(0o700).create(&path)?;
     Ok(path)
 }
 

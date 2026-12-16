@@ -71,7 +71,7 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadWorkspaceFileTool<B> {
             .patch(requested.as_deref())
             .map_err(|error| reject_domain(error, None))?;
         context.report_execution_metadata(execution.clone()).await?;
-        let _guard = match workspace
+        let guard = match workspace
             .write_lock_until_cancelled(&context.cancellation)
             .await
         {
@@ -88,10 +88,15 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadWorkspaceFileTool<B> {
             .resolved_cwd
             .as_ref()
             .expect("patch domain has a default directory");
-        match backend
+        let result = backend
             .execute_patch(cwd.clone(), &patch, &context.cancellation, Some(&admission))
-            .await
-        {
+            .await;
+        // The target operation settled and its confirmed changes are recorded in write
+        // order. Release the cooperative write lease before the possibly blocking
+        // language-service sync, which still delivers those records in order.
+        drop(guard);
+        workspace.flush_file_notifications().await;
+        match result {
             Ok(report) => {
                 let files = patch_file_summary(&patch, &report.changes);
                 let mut data =

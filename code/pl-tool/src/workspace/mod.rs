@@ -32,4 +32,5 @@ mod capabilities;
 pub use capabilities::ToolCapabilityConfig;
 
 mod runtime;
+pub(crate) use runtime::FileNotification;
 pub use runtime::{ToolWorkspace, WorkspaceWriteGuard};

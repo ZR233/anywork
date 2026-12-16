@@ -175,7 +175,9 @@ impl LspWorkspaceLease {
         host: Option<Arc<dyn LspHostBackend>>,
         defaults_directory: Option<PathBuf>,
     ) -> LspResult<()> {
-        let _lifecycle = self.0.registry.lifecycle.read().await;
+        // Waiting for this directory's gate deliberately holds no partition lifecycle
+        // lock, so a slow reclamation here cannot stall unrelated directories or a
+        // partition shutdown queued behind it. Closed state is re-verified below.
         let _gate = self.0.directory.gate.lock().await;
         if self.is_closed() {
             return Err(LspRuntimeError::Unavailable(
@@ -195,7 +197,6 @@ impl LspWorkspaceLease {
 
     /// Keep the latest explicit probe result for this active executor and root.
     pub async fn retain_probe_result(&self) -> LspResult<()> {
-        let _lifecycle = self.0.registry.lifecycle.read().await;
         let _gate = self.0.directory.gate.lock().await;
         if self.is_closed() {
             return Err(LspRuntimeError::Unavailable(
@@ -358,12 +359,6 @@ impl LspRuntimeRegistry {
         defaults_directory: Option<PathBuf>,
     ) -> LspResult<LspWorkspaceLease> {
         let root = root.as_ref().to_owned();
-        let _lifecycle = self.lifecycle.read().await;
-        if self.state.lock().await.closed {
-            return Err(LspRuntimeError::Unavailable(
-                "LSP runtime is stopped".into(),
-            ));
-        }
         let runtime = tokio::runtime::Handle::current();
         loop {
             if self.execution_closed() {
@@ -378,7 +373,12 @@ impl LspRuntimeRegistry {
                 .entry(root.clone())
                 .or_default()
                 .clone();
+            // Neither this directory's gate nor its release is awaited while holding the
+            // partition lifecycle lock: one slow reclamation must not block unrelated
+            // directories in this partition, nor a shutdown queued behind it.
             let gate = directory.gate.lock().await;
+            // Re-admission: the registered directory may have been replaced or removed,
+            // and the partition may have stopped, while this caller waited.
             if !self
                 .directories
                 .lock()
@@ -386,14 +386,20 @@ impl LspRuntimeRegistry {
                 .get(&root)
                 .is_some_and(|entry| Arc::ptr_eq(entry, &directory))
             {
+                drop(gate);
                 continue;
+            }
+            if self.state.lock().await.closed {
+                return Err(LspRuntimeError::Unavailable(
+                    "LSP runtime is stopped".into(),
+                ));
             }
             let pending = {
                 let mut members = directory
                     .members
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if members.closing {
+                if members.closed || members.closing {
                     Some(start_release(
                         self,
                         &root,
@@ -418,13 +424,22 @@ impl LspRuntimeRegistry {
                 root: root.clone(),
                 directory: directory.clone(),
                 closed: AtomicBool::new(false),
-                runtime,
+                runtime: runtime.clone(),
             }));
             // Binding compares the live execution identity, not just the directory
             // path. Equivalent handles preserve healthy servers; a genuinely replaced
             // SSH workspace must not keep using the previous host.
             self.bind_workspace(&root, host, BTreeMap::new(), defaults_directory)
                 .await;
+            // A partition shutdown may have started while this directory was admitted.
+            // Dropping the lease releases the user again instead of handing out a
+            // directory that is already being reclaimed.
+            if self.state.lock().await.closed {
+                drop(lease);
+                return Err(LspRuntimeError::Unavailable(
+                    "LSP runtime is stopped".into(),
+                ));
+            }
             return Ok(lease);
         }
     }
@@ -522,5 +537,49 @@ impl LspRuntimeRegistry {
             );
         }
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pl_remote_helper::Executor;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn admission_does_not_wait_behind_a_queued_partition_shutdown()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = LspRuntimeRegistry::new();
+        let executor = Executor::local()?;
+        let partition = registry.execution_scope_for(&executor)?;
+        let root = Path::new(&executor.target_info().initial_directory);
+
+        // A partition writer queued behind another directory's slow release must not
+        // stall admission of an unrelated directory.
+        let writer = partition.lifecycle.write().await;
+        let lease = tokio::time::timeout(
+            Duration::from_secs(5),
+            partition.acquire_workspace(root, None, None),
+        )
+        .await??;
+        drop(writer);
+        lease.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admission_reverifies_a_stopped_partition() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = LspRuntimeRegistry::new();
+        let executor = Executor::local()?;
+        let partition = registry.execution_scope_for(&executor)?;
+        let root = Path::new(&executor.target_info().initial_directory);
+
+        partition.state.lock().await.closed = true;
+        let error = partition
+            .acquire_workspace(root, None, None)
+            .await
+            .expect_err("a stopped partition must not admit a new directory user");
+        assert!(error.to_string().contains("stopped"), "{error}");
+        Ok(())
     }
 }

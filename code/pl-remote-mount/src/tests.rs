@@ -132,14 +132,8 @@ async fn system_volume_shares_reads_and_retires_on_revocation() -> anyhow::Resul
         Arc::new(move || granted.load(Ordering::Acquire))
     };
     let (a, b) = tokio::try_join!(
-        mounts.mount(
-            executor.clone(),
-            root.clone(),
-            "a".into(),
-            active.clone(),
-            true
-        ),
-        mounts.mount(executor.clone(), root.clone(), "b".into(), active, true)
+        mounts.mount(executor.clone(), root.clone(), "a".into(), active.clone()),
+        mounts.mount(executor.clone(), root.clone(), "b".into(), active)
     )?;
     assert_eq!(a, b);
     assert_eq!(tokio::fs::read(a.join(name)).await?, b"from helper");
@@ -160,6 +154,83 @@ async fn system_volume_shares_reads_and_retires_on_revocation() -> anyhow::Resul
     );
     executor.close().await?;
     drop(executor);
+    timeout(Duration::from_secs(5), helper).await???;
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_attempt_is_shared_only_by_its_waiters() -> anyhow::Result<()> {
+    let (client, server) = tokio::io::duplex(128 * 1024);
+    let helper = tokio::spawn(pl_remote_helper::serve_connection(server));
+    let executor = Executor::remote(client).await?;
+    let tmp = tempfile::tempdir()?;
+    let root = executor.path(tmp.path().to_str().unwrap())?;
+    let key = (executor.id(), root.as_str().to_owned());
+    let mounts = Mounts::default();
+    let active: Authority = Arc::new(|| true);
+    let (publish, state) = watch::channel(State::Starting);
+    let owners: Owners = Default::default();
+    owners
+        .lock()
+        .unwrap()
+        .insert("first".into(), active.clone());
+    mounts.entries.lock().unwrap().insert(
+        key.clone(),
+        Volume {
+            stop: CancellationToken::new(),
+            owners,
+            state,
+            path: tmp.path().to_owned(),
+        },
+    );
+    let request =
+        |owner: &str| mounts.mount(executor.clone(), root.clone(), owner.into(), active.clone());
+    let mut sibling = std::pin::pin!(request("second"));
+    assert!(futures::poll!(&mut sibling).is_pending());
+    publish.send_replace(State::Failed("first attempt failed"));
+
+    // Admit the next owner before the original waiter observes the failure.
+    // This current-thread test does not yield to the actual mount task.
+    let mut next = std::pin::pin!(request("third"));
+    assert!(futures::poll!(&mut next).is_pending());
+    let mut shared = std::pin::pin!(request("fourth"));
+    assert!(futures::poll!(&mut shared).is_pending());
+    assert_eq!(
+        sibling.await.unwrap_err().to_string(),
+        "first attempt failed"
+    );
+    let reserved = {
+        let entries = mounts.entries.lock().unwrap();
+        assert_eq!(entries[&key].owners.lock().unwrap().len(), 2);
+        entries[&key].path.clone()
+    };
+    assert_ne!(reserved, tmp.path());
+    #[cfg(unix)]
+    assert!(
+        !reserved.exists(),
+        "admission must not create the mount directory"
+    );
+    // The two new waiters consume one slot, leaving three other roots available.
+    for i in 1..=4 {
+        let other = executor.path(tmp.path().join(i.to_string()).to_str().unwrap())?;
+        let attempt = mounts.mount(executor.clone(), other, "other".into(), active.clone());
+        let mut attempt = std::pin::pin!(attempt);
+        if i < 4 {
+            assert!(futures::poll!(&mut attempt).is_pending());
+        } else {
+            assert_eq!(
+                attempt.await.unwrap_err().to_string(),
+                "Network drive limit reached"
+            );
+        }
+    }
+    mounts.close();
+    mounts.drained().await;
+    assert!(next.await.is_err());
+    assert!(shared.await.is_err());
+    #[cfg(unix)]
+    assert!(!reserved.exists());
+    executor.close().await?;
     timeout(Duration::from_secs(5), helper).await???;
     Ok(())
 }
