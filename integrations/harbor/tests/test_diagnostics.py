@@ -206,3 +206,76 @@ def test_executor_overlap_uses_request_times_and_excludes_auxiliary_calls(archiv
     assert first["firstCachedInputTokens"] == 0
     del root["billing"]["timing"]
     assert metrics()["estimatedParallelExecutorResponseMs"] is None
+
+
+def test_validation_metrics_use_terminal_calls_roles_and_review_verdicts(archive):
+    artifacts = read_and_validate_run_artifacts(archive)
+    root = "thread-root"
+    for event in artifacts.events:
+        if event["type"] == "agentRegistered" and event["threadId"] == root:
+            event["data"]["workspaceId"] = "shared"
+    for thread, role in [
+        ("worker", "executor"),
+        ("review", "reviewer"),
+        ("tree", "worktree_executor"),
+    ]:
+        artifacts.events.append(
+            {
+                "type": "agentRegistered",
+                "threadId": thread,
+                "data": {"role": role, "parentThreadId": root, "workspaceId": "shared"},
+            }
+        )
+
+    def tool(thread, name="exec", state="succeeded", call=None, **fields):
+        seq = len(artifacts.events) + 1
+        key = call or f"nested:{seq}"
+        atom = {
+            "tool": {"name": name, "callId": key},
+            "startedAt": seq * 10,
+            "finishedAt": seq * 10 + 1,
+        }
+        artifacts.events.append(
+            {"eventSeq": seq, "threadId": thread, "type": "completion", "data": {"atom": atom}}
+        )
+        payload = {"type": "tool", "data": {"state": {"kind": state}}, **fields}
+        artifacts.originals[seq] = CompletionOriginal(payload, {})
+
+    tool("worker", command="cargo test", state="denied")
+    tool("worker", command="cd tmp && X=1 cargo test -p a", state="failed")
+    tool("tree", command="cargo test")
+    tool("review", command="cargo build", state="backgroundStarted", call="nested:x")
+    tool(
+        "review",
+        command="cargo build > first.log",
+        call="nested:x",
+        stderrRef="Blocking waiting for file lock on build directory",
+    )
+    tool("review", command="cargo build", call="nested:x")
+    tool("review", command="cat > verdict <<'EOF'\ncargo build\nEOF\necho 'cargo test'")
+    tool(
+        "review", "submit_report", state="failed", arguments='{"review":{"disposition":"approved"}}'
+    )
+    tool("review", "submit_report", arguments='{"review":{"disposition":"needsChanges"}}')
+    tool("review", command="cargo build > second.log && cargo test -p b")
+    tool(root, command="cargo test -p b")
+    tool("review", "submit_report", arguments='{"review":{"disposition":"approved"}}')
+    tool(root, command=["go", "test", "./..."])
+    tool("review", command="go test ./...")
+    # Completion delivery order does not imply execution order.
+    artifacts.events[-2]["data"]["atom"]["startedAt"] += 40
+    artifacts.events[-2]["data"]["atom"]["finishedAt"] += 40
+    tool("tree", command="npm run build && python3 -m pytest")
+    tool("worker", command="pnpm run check")
+    result = extract_native_metrics(artifacts)["collaboration"]
+    stats = result["validation"]
+    assert stats["buildCalls"] == 3
+    assert stats["testCalls"] == 7
+    assert stats["checkCalls"] == 1
+    assert stats["repeatedBuildCalls"] == 1
+    assert stats["buildLockWaitCalls"] == 1
+    assert stats["sharedExecutorTestCalls"] == 1
+    assert stats["rootRepeatedReviewerCalls"] == 2
+    assert stats["reviewReports"] == 2
+    assert stats["needsChangesReports"] == 1
+    assert "second.log" not in json.dumps(result)

@@ -83,8 +83,10 @@ uv run --project integrations/harbor anywk-bench prepare \
   --cost-stop-usd 20 --output /evaluation/dev-plan
 uv run --project integrations/harbor anywk-bench run \
   --plan /evaluation/dev-plan/plan.json --output /evaluation/dev-run \
-  --cost-stop-usd 20 --wall-budget-sec 18000
+  --cost-stop-usd 20
 ```
+
+`--cost-stop-usd` 在每个 trial 启动前检查累计费用，单次运行可能超过阈值。可选的 `--wall-budget-sec` 限制本次调度的总时间，剩余时间不足以覆盖下一次 trial 的全部时限时停止投放。Kubernetes 单次需预留 40,140 秒，包含环境构建 1,800 秒、解题 36,000 秒、验题 1,800 秒和准备清理 540 秒。多组比较还需计入前面已用的时间。
 
 ### 直连参数模式与独立测 Codex
 
@@ -149,7 +151,7 @@ uv run --project integrations/harbor anywk-bench-summary \
 | `snorkel-ai/posthog-feat-personhog-writer-add` | Senior SWE-Bench v2026.06.2 | 7200 / 1800 | `/repo/posthog/rust/Cargo.toml` |
 | `abundant/kubernetes-rust-rewrite` | SWE-Marathon 修订 2 | 36000 / 1800 | `/app/Cargo.toml` |
 
-Kubernetes Rust 重写在 `/app` 的 10 个 crate 中实现 API 服务、调度器和控制器等组件，使用 4 CPU、16 GiB 内存。适合观察多人共用构建目录时的重复检查、等待和整合成本。最终成绩由原题验题器给出。预算中止时单列未验收状态。历史 Wasm SIMD 成绩仍按原题展示。
+Kubernetes Rust 重写在 `/app` 的 10 个 crate 中实现 API 服务、调度器和控制器等组件，使用 4 CPU、16 GiB 内存。适合观察多人共用构建目录时的重复检查、等待和整合成本。最终成绩由原题验题器给出。预算不足而未调度的样本不计为验题失败。历史 Wasm SIMD 成绩仍按原题展示。
 
 S 额外传入 `--no-subagents` 并核对只有一个根线程。B 可自行选择直接实现、只读探索、并行实施或审查。两者使用相同的主模型、技能和工具环境，题面没有分工提示。可选的 `--max-inferences N` 和 `--max-output-tokens N` 对所有原生组的后续请求生效。
 
@@ -169,6 +171,21 @@ uv run --project integrations/harbor anywk-bench prepare \
 计划内保留参考表副本与摘要。以项目默认表为例，Astra 6.3 使用标准短上下文、30 分钟缓存写入的参考价。固定比较价不追踪长上下文、时段和缓存保留期变化。需要不同口径时通过 `--pricing-file` 指定，重建计划后执行。
 
 `prepare` 只冻结计划。按上面的 `run` 与摘要命令执行。无可靠价格时费用保留未知，批量执行会暂停后续投放。提前中止的探索实验单列。按题比较原始奖励、解题时长和全树用量，同时检查 `collaboration.threads` 的主线程峰值输入、非辅助调用路由、提示前缀代次及 LSP 工具调用。工具成功不保证语义结果非空，多个线程存在也不能证明并行写入。
+
+### 验证效率
+
+`dev` 的 `report.md` 逐题显示验证效率，`summary.json` 中各原生 trial 通过 `collaboration.validation` 保留计数。无原生轨迹的组显示为 —。只统计可观察到的行为，不能据此推断全部子进程、实际耗时或测试成功。
+
+| 字段 | 计数口径 |
+| --- | --- |
+| `checkCalls`、`buildCalls`、`testCalls` | 每次 exec 的终态回执按类别各计至多一次，排除拒绝执行和后台移交。失败尝试也计入。 |
+| `repeatedBuildCalls` | 同一工作区、记录的工作目录和相同构建参数再次出现的调用。 |
+| `buildLockWaitCalls` | 可识别的验证命令输出中出现 Cargo 文件锁等待提示的调用。 |
+| `reviewReports`、`needsChangesReports` | reviewer 成功提交的结构化审查报告数，其中要求返修的报告数。后者不保证已返修。 |
+| `sharedExecutorTestCalls` | 共享目录 executor 发起测试的调用，包含临时项目，排除独立工作树和 reviewer。 |
+| `rootRepeatedReviewerCalls` | 主代理在 reviewer 结束后以相同工作区、记录目录和参数再次发起验证的调用。没有足够时间证据的调用不计入。 |
+
+识别常见的直接 Cargo、pytest、Go、Dart、Flutter、.NET 和 JavaScript 包管理器命令。统计不执行脚本，不能展开别名、变量或任意 shell 逻辑。命令中临时切换的目录、环境、重定向和源码变化可能影响结果；重复次数只用于定位需要核查的记录。输出截断或间接调用可能漏计。报告不输出命令正文。
 
 原始工具事件按调用身份合并，后台移交不计作新调用或失败。单次记录的 `collaboration.threads` 提供角色、用量、显式等待和命令执行等分项，嵌套调用与模型直调分开统计。各项时长可能重叠，不能相加作为总耗时。`parallelExecutorExecMs` 只统计至少两个不同执行者的命令同时在途的时长，不含主线程，可能包含编译锁等待。
 
