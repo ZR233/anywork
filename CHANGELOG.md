@@ -22,6 +22,23 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.100.0](https://github.com/ZR233/anywork/compare/v6.99.0...v6.100.0) (2026-12-16)
+
+
+### Features
+
+* **studio:** 优化运行时右侧栏工作流图视觉层级与下一步动效 ([#928](https://github.com/ZR233/anywork/issues/928)) ([cbf9ae2](https://github.com/ZR233/anywork/commit/cbf9ae2e01aee601d5c6509447140fa1006cfdd4))
+* **studio:** 支持从列表菜单和详情启停账号，已停用账号置底 ([#925](https://github.com/ZR233/anywork/issues/925)) ([c6fbb01](https://github.com/ZR233/anywork/commit/c6fbb010e901b742597ad2cabca7d7d598a9e696))
+
+
+### Bug Fixes
+
+* **model:** 避免无公开片段的推理项耗尽模型输出缓冲区 ([#929](https://github.com/ZR233/anywork/issues/929)) ([57ef013](https://github.com/ZR233/anywork/commit/57ef013c6380535df48ca802c5ae8329ed62544c))
+* **studio:** 优化智谱内置 MCP 在账号不可用时的灰态与会话过滤 ([#924](https://github.com/ZR233/anywork/issues/924)) ([7246a2d](https://github.com/ZR233/anywork/commit/7246a2d6c938120a5d6300ca6026c0098daf4705))
+* **studio:** 修复关闭时机器人裁决死锁并减少跨会话存储阻塞 ([#927](https://github.com/ZR233/anywork/issues/927)) ([bb1684f](https://github.com/ZR233/anywork/commit/bb1684fd448f3d6d3445ea203c3814bdf6901a69))
+* **studio:** 共享目录集中验收，并将 Kubernetes Rust 重写纳入 dev 基准 ([#922](https://github.com/ZR233/anywork/issues/922)) ([c0db1c8](https://github.com/ZR233/anywork/commit/c0db1c83720d4eeb14b8db8266286746d86927bb))
+* **studio:** 解除工具执行对保存回执的等待并修复会话删除卡死 ([#923](https://github.com/ZR233/anywork/issues/923)) ([2bb3d51](https://github.com/ZR233/anywork/commit/2bb3d511c81a047c0abcb24d8dbd5ade3430da7c))
+
 ## [6.99.0](https://github.com/ZR233/anywork/compare/v6.98.0...v6.99.0) (2026-12-16)
 
 
