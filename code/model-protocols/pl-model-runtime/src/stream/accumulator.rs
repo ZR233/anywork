@@ -475,7 +475,10 @@ impl StreamCompletionAccumulator {
                 {
                     return Err(PureError::LlmError("conflicting model member state".into()));
                 }
-                let duplicate = self.presentation_indexes.contains_key(&id);
+                // Match progress reservations. Opaque reasoning stays in the receipt
+                // and replay, but has no row to complete in reliable history.
+                let publish = item.row_parts().next().is_some()
+                    && !self.presentation_indexes.contains_key(&id);
                 self.record_presentation_item(item)?;
                 if let Some(indexes) = self.block_indexes.get(&id) {
                     for &index in indexes {
@@ -486,7 +489,7 @@ impl StreamCompletionAccumulator {
                     }
                 }
                 self.presentation_states.insert(id.clone(), state);
-                if !duplicate {
+                if publish {
                     self.completed_member = Some((
                         *self.presentation_indexes.get(&id).expect("recorded item"),
                         state,
@@ -1412,11 +1415,17 @@ mod current_tests {
             "id":"message", "type":"message", "role":"assistant",
             "content":[{"type":"output_text","text":"ok"}]
         });
-        for item in [&reasoning, &message] {
+        for (item, expected_member) in [(&reasoning, None), (&message, Some("message"))] {
             feed(
                 &mut acc,
                 &mut decoder,
                 json!({"type":"response.output_item.done","item":item}),
+            );
+            assert_eq!(
+                acc.take_completed_member()
+                    .map(|(item, _)| item.provider_item_id.as_str()),
+                expected_member,
+                "opaque reasoning must not consume a reliable history member"
             );
         }
         feed(
