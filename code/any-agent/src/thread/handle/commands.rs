@@ -221,10 +221,6 @@ impl UserCommand {
 /// Tier 2 general runtime/tool/context events processed after ready Tier 1 user commands.
 #[derive(Debug)]
 pub(in crate::thread) enum LoopEvent {
-    ReadCurrent {
-        captured: Option<current::CapturedStream>,
-        reply: oneshot::Sender<Result<current::CurrentRead, current::CurrentError>>,
-    },
     ReadResume(
         ResumeRequest,
         oneshot::Sender<Result<ContinuationRead, ThreadError>>,
@@ -440,9 +436,6 @@ impl LoopEvent {
             let _ = reply.send(Err(ThreadError::Closed));
         }
         match self {
-            Self::ReadCurrent { reply, .. } => {
-                let _ = reply.send(Err(current::CurrentError::Closed));
-            }
             Self::OpenAuxiliaryModel { reply, .. } => {
                 let _ = reply.send(Err(crate::model::ModelMemberError::Closed));
             }

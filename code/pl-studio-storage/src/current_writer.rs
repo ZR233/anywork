@@ -26,7 +26,6 @@ use pl_studio_protocol::CurrentPersistenceSnapshot;
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
-const CAPTURE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Thin adapters to the existing Core owner. Capture must not hold a business lock across await.
 /// Finish stops admission, cancels and joins producers, and returns their complete final handoff;
@@ -93,9 +92,9 @@ impl CurrentSource {
                     // The Session may already have joined this physical owner. In either case,
                     // only Core's actual final_current proves a successful handoff; a closed
                     // mailbox or lifecycle snapshot alone cannot stand in for it.
-                    tokio::time::timeout(CAPTURE_TIMEOUT, handle.capture_current(cancellation))
+                    handle
+                        .capture_current(cancellation)
                         .await
-                        .context("final Core current handoff exceeded one second")?
                         .context("read final Core current handoff")
                 })
             },
@@ -891,21 +890,10 @@ async fn run(
     mut commands: mpsc::Receiver<Command>,
     sender: mpsc::WeakSender<Command>,
 ) {
-    let mut next_tick = Instant::now() + SAVE_INTERVAL;
+    let mut changes = shared.changed.subscribe();
+    let mut save_at = None;
     let mut active: Option<Active> = None;
     loop {
-        // Ticks which arrived during an operation are skipped, not replayed immediately when it
-        // finishes between ticks. Keep the original two-second cadence without a second task.
-        let now = Instant::now();
-        if next_tick < now {
-            let remainder = now.duration_since(next_tick).as_nanos() % SAVE_INTERVAL.as_nanos();
-            next_tick = now
-                + if remainder == 0 {
-                    Duration::ZERO
-                } else {
-                    Duration::from_nanos((SAVE_INTERVAL.as_nanos() - remainder) as u64)
-                };
-        }
         if shared.read(|s| s.view.lifecycle == CurrentLifecycle::Closing) {
             // Reject queued saves before joining the source. Its owner may still be
             // waiting for a queued process observation to receive a verdict.
@@ -939,7 +927,13 @@ async fn run(
             record_close(&shared, result);
             break;
         }
+        // Arm once on the first dirty revision. Continuous updates cannot starve a save.
         let retry_at = shared.read(|s| s.retry_at);
+        if changes.borrow_and_update().dirty && retry_at.is_none() && active.is_some() {
+            save_at.get_or_insert_with(|| Instant::now() + SAVE_INTERVAL);
+        } else {
+            save_at = None;
+        }
         tokio::select! {
             biased;
             _ = shared.close.notified() => {}
@@ -979,8 +973,9 @@ async fn run(
             _ = retry_ready(retry_at) => {
                 if let Some(owner) = &mut active { let _ = save(&file, &shared, owner, None, None).await; }
             }
-            _ = tokio::time::sleep_until(next_tick) => {
-                next_tick += SAVE_INTERVAL;
+            _ = changes.changed() => {}
+            _ = retry_ready(save_at) => {
+                save_at = None;
                 let ready = shared.read(|s| s.view.dirty && s.retry_at.is_none() && s.view.lifecycle == CurrentLifecycle::Open);
                 if ready && let Some(owner) = &mut active { let _ = save(&file, &shared, owner, None, None).await; }
             }
@@ -1103,12 +1098,12 @@ async fn save(
         let mut current = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(anyhow!("current capture cancelled")),
-            result = tokio::time::timeout(CAPTURE_TIMEOUT, (owner.source.capture)(owner.epoch, cancellation.clone())) => {
-                result.context("current capture exceeded one second")??
-            }
+            result = (owner.source.capture)(owner.epoch, cancellation.clone()) => result?,
         };
-        ensure!(minimum_revision.is_none_or(|revision| current.snapshot_revision >= revision),
-            "current capture predates the required dispatch intent");
+        ensure!(
+            minimum_revision.is_none_or(|revision| current.snapshot_revision >= revision),
+            "current capture predates the required dispatch intent"
+        );
         // A producer can accept a newer delta after returning its captured stream but before the
         // owner reads the dirty sequence. A successful save only acknowledges the sequence that
         // was observed before capture began; later notifications still require another save.
@@ -1117,7 +1112,8 @@ async fn save(
         }
         if let Some(minimum_revision) = minimum_revision {
             shared.update(|state| {
-                state.view.observed_revision = state.view.observed_revision.max(Some(minimum_revision));
+                state.view.observed_revision =
+                    state.view.observed_revision.max(Some(minimum_revision));
             });
         }
         // This denotes completed capture, not a prediction of successful writing.
@@ -1126,17 +1122,30 @@ async fn save(
         let result = async {
             ensure!(!cancellation.is_cancelled(), "current capture cancelled");
             file.validate(&current, Some(&owner.epoch))?;
-            file.verify_resources(&current, &mut owner.verified_resources, cancellation.clone()).await?;
+            file.verify_resources(
+                &current,
+                &mut owner.verified_resources,
+                cancellation.clone(),
+            )
+            .await?;
             ensure!(!cancellation.is_cancelled(), "current capture cancelled");
             if let Some(observation) = observation {
-                let handle = owner.source.observations.as_ref().context("process observation has no Core source")?;
+                let handle = owner
+                    .source
+                    .observations
+                    .as_ref()
+                    .context("process observation has no Core source")?;
                 current.apply_process_observation_save(observation)?;
-                if !handle.admit_process_observation_save(observation.clone()).await? {
+                if !handle
+                    .admit_process_observation_save(observation.clone())
+                    .await?
+                {
                     return Err(ProcessObservationWithdrawn.into());
                 }
             }
             publish(file, shared, Arc::new(current), observation.is_some()).await
-        }.await;
+        }
+        .await;
         tracing::debug!(target: "current_work",
             thread_id = file.thread_id(),
             current_save_ms = captured.elapsed().as_secs_f64() * 1000.0,
@@ -1144,7 +1153,8 @@ async fn save(
             "current save finished"
         );
         result
-    }.await;
+    }
+    .await;
     if result
         .as_ref()
         .is_err_and(|error| error.is::<ProcessObservationWithdrawn>())
@@ -1250,11 +1260,13 @@ async fn publish(
                 })
             });
     if confirm_observation || includes_new_observation {
-        if let Err(error) = file.save(current.clone()).await {
+        // Journal failure precedes publication, so there is no ambiguous replacement to verify.
+        let candidate = file.prepare(current.clone()).await?;
+        if let Err(error) = file.publish(candidate.clone()).await {
             // The candidate may already be installed. Keep the original sealed observation,
             // candidate and writer lease until we can tell Core which outcome happened.
             loop {
-                match file.confirm_replacement(current.clone()).await {
+                match file.confirm_replacement(candidate.clone()).await {
                     Ok(true) => break,
                     Ok(false) => return Err(error),
                     Err(verification) => {

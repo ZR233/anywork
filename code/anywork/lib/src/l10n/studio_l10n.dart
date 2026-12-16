@@ -251,6 +251,8 @@ extension StudioLocalizationsX on BuildContext {
   /// 文本当成原因分类。
   String composerBlockerLabel(ComposerBlocker blocker) {
     return switch (blocker) {
+      ComposerStorageBlocker(readyToResume: true) =>
+        l10n.conversationActivityResumeReady,
       ComposerStorageBlocker() => l10n.composerBlockedStorage,
       ComposerModelBlocker(accountDisabled: true) =>
         l10n.composerBlockedAccountDisabled,

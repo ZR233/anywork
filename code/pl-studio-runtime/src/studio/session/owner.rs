@@ -557,22 +557,17 @@ mod tests {
         ) -> Result<PreparedModelCall, ModelError> {
             let first = std::mem::replace(&mut self.first, false);
             let entered = self.entered.clone();
-            let (capture, mut captures) = any_agent::model::CurrentCaptureHandle::channel();
+            let (capture, _publisher) = any_agent::model::ModelDraft::channel(
+                &request.attempt_id,
+                OpaquePayload::text("saved answer"),
+            );
             Ok(PreparedModelCall::new_with_current(async move {
                 let accepted = OpaquePayload::text("saved answer");
                 if !first {
                     if let Some(entered) = entered.lock().unwrap().take() {
                         let _ = entered.send(());
                     }
-                    loop {
-                        tokio::select! {
-                            () = request.cancellation.cancelled() => break,
-                            capture = captures.recv() => {
-                                let Some(capture) = capture else { break; };
-                                let _ = capture.reply.send(Ok(accepted.clone()));
-                            }
-                        }
-                    }
+                    request.cancellation.cancelled().await;
                 }
                 any_agent::model::ModelCallExit {
                     result: Ok(ModelStepOutput {
@@ -589,7 +584,7 @@ mod tests {
                     current: Some(accepted),
                 }
             })
-            .with_current_capture(capture))
+            .with_draft(capture))
         }
         async fn close(&mut self) -> Result<(), ModelError> {
             Ok(())

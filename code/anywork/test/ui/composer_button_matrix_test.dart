@@ -537,6 +537,20 @@ void main() {
       isNotNull,
       reason: '阻塞只禁用继续与提交，停止仍然可点',
     );
+    await composer.transport.publishWorkspace(
+      composer.workspace.copyWith(
+        storage: const ThreadStorageStateView(
+          resumeRequired: true,
+          canResume: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Saved, waiting to resume'), findsOneWidget);
+    expect(
+      find.text('Saving has not finished yet, so continuing is unavailable.'),
+      findsNothing,
+    );
     await _close(tester, composer);
   });
 

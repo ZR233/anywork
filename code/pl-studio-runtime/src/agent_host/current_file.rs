@@ -82,6 +82,13 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o077, 0, "new current files are private");
+            assert_eq!(
+                std::fs::metadata(directory.path().join("context.sqlite"))?
+                    .permissions()
+                    .mode()
+                    & 0o077,
+                0
+            );
         }
         let smaller = ThreadCurrent::new("file-test".into(), epoch);
         file.save(smaller.clone()).await?;
@@ -97,8 +104,8 @@ mod tests {
         assert_eq!(std::fs::read(history)?, b"not a SQLite database");
         assert_eq!(
             std::fs::read_dir(directory.path())?.count(),
-            2,
-            "no blob/manifest/history artifacts"
+            3,
+            "only the checkpoint, journal and existing history"
         );
         Ok(())
     }

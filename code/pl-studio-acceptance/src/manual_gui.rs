@@ -5322,7 +5322,7 @@ impl SuspendedPlanCheckpoint {
         let thread_id = history_owner_thread(home)?;
         let path = history_lock_database(home)?.with_file_name("current.json");
         let bytes = fs::read(&path)?;
-        let current = any_agent::thread::current::ThreadCurrent::from_json(&bytes, &thread_id)?;
+        let current = restore_saved_current(&path, &bytes, &thread_id)?;
         let plan = current
             .state
             .extensions
@@ -5383,10 +5383,7 @@ impl SuspendedPlanCheckpoint {
         use any_agent::context::{ContextContent, ContextSource};
         use pl_studio_runtime::history::{HistoryLimits, HistoryStore};
 
-        let current = any_agent::thread::current::ThreadCurrent::from_json(
-            &fs::read(&self.path)?,
-            &self.thread_id,
-        )?;
+        let current = restore_saved_current(&self.path, &fs::read(&self.path)?, &self.thread_id)?;
         ensure!(
             current.saved_runtime_epoch != self.owner_epoch,
             "the original Plan checkpoint was never activated by a new owner"
@@ -6131,9 +6128,22 @@ fn read_saved_current(
     let path = database.with_file_name("current.json");
     let bytes =
         fs::read(&path).with_context(|| format!("read saved Current {}", path.display()))?;
-    Ok(any_agent::thread::current::ThreadCurrent::from_json(
-        &bytes, thread_id,
-    )?)
+    restore_saved_current(&path, &bytes, thread_id)
+}
+
+fn restore_saved_current(
+    path: &Path,
+    bytes: &[u8],
+    thread_id: &str,
+) -> Result<any_agent::thread::current::ThreadCurrent> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(pl_studio_storage::current_file::restore_checkpoint(
+            path.parent().context("missing session directory")?,
+            bytes,
+            thread_id,
+        ))
 }
 
 /// Reads the durable history watermarks through a read-only connection.

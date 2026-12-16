@@ -125,7 +125,7 @@ async fn stopping_a_current_observer_releases_its_watch_receiver_before_ack() ->
 }
 
 #[tokio::test(start_paused = true)]
-async fn two_second_tick_coalesces_changes_and_skips_in_flight_ticks() -> Result<()> {
+async fn dirty_notification_coalesces_changes_and_rearms_after_io() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let epoch = RuntimeEpoch::new();
     let revision = Arc::new(AtomicU64::new(1));
@@ -177,7 +177,7 @@ async fn two_second_tick_coalesces_changes_and_skips_in_flight_ticks() -> Result
         1,
         "missed t=4/6 ticks are not replayed"
     );
-    tokio::time::advance(Duration::from_millis(999)).await;
+    tokio::time::advance(Duration::from_millis(1999)).await;
     assert_eq!(captures.load(Ordering::SeqCst), 1);
     tokio::time::advance(Duration::from_millis(1)).await;
     observed(&writer, |s| {
@@ -386,7 +386,7 @@ async fn epoch_handoff_waits_old_io_and_rejects_old_offers_and_flushes() -> Resu
     let written = epochs.clone();
     let writer = CurrentWriter::new(
         test_file(directory.path()).with_write_for_test(Arc::new(move |_, bytes| {
-            let current: ThreadCurrent = serde_json::from_slice(bytes)?;
+            let current = serde_json::from_slice::<crate::current_file::Head>(bytes)?.checkpoint;
             if let Some((started, released)) = gate.lock().unwrap().take() {
                 let _ = started.send(());
                 released.recv().unwrap();
@@ -468,10 +468,11 @@ async fn close_cancels_capture_and_saves_final_handoff_without_recapture() -> Re
     let output = saved.clone();
     let writer = CurrentWriter::new(
         test_file(directory.path()).with_write_for_test(Arc::new(move |_, bytes| {
-            output
-                .lock()
-                .unwrap()
-                .push(serde_json::from_slice::<ThreadCurrent>(bytes)?.snapshot_revision);
+            output.lock().unwrap().push(
+                serde_json::from_slice::<crate::current_file::Head>(bytes)?
+                    .checkpoint
+                    .snapshot_revision,
+            );
             Ok(())
         })),
         || {},
@@ -500,7 +501,7 @@ async fn close_cancels_capture_and_saves_final_handoff_without_recapture() -> Re
 }
 
 #[tokio::test(start_paused = true)]
-async fn capture_timeout_keeps_dirty_without_entering_file_stage() -> Result<()> {
+async fn slow_capture_remains_cancellable_without_a_spurious_fault() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let (started, waiting) = oneshot::channel();
     let started = Mutex::new(Some(started));
@@ -526,9 +527,9 @@ async fn capture_timeout_keeps_dirty_without_entering_file_stage() -> Result<()>
     writer.activate(None, epoch, source).await?;
     tokio::time::advance(SAVE_INTERVAL).await;
     let token = waiting.await?;
-    tokio::time::advance(CAPTURE_TIMEOUT).await;
-    observed(&writer, |s| s.error.is_some() && !s.in_flight).await;
-    assert!(token.is_cancelled());
+    tokio::time::advance(Duration::from_secs(5)).await;
+    assert!(writer.snapshot().in_flight && writer.snapshot().error.is_none());
+    assert!(!token.is_cancelled());
     assert!(writer.snapshot().dirty);
     assert_eq!(writes.load(Ordering::SeqCst), 0);
     writer.close(epoch, ClosePurpose::Preserve).await?;
@@ -631,7 +632,9 @@ async fn failed_replacement_keeps_the_last_complete_current_and_can_retry() -> R
         assert!(format!("{error:#}").contains("injected"));
         let bytes = std::fs::read(&path)?;
         assert_eq!(
-            serde_json::from_slice::<ThreadCurrent>(&bytes)?.snapshot_revision,
+            serde_json::from_slice::<crate::current_file::Head>(&bytes)?
+                .checkpoint
+                .snapshot_revision,
             1
         );
         let state = writer.snapshot();
@@ -650,7 +653,9 @@ async fn failed_replacement_keeps_the_last_complete_current_and_can_retry() -> R
     revision.store(4, Ordering::SeqCst);
     assert_eq!(writer.flush(epoch).await?.snapshot_revision, 4);
     assert_eq!(
-        serde_json::from_slice::<ThreadCurrent>(&std::fs::read(&path)?)?.snapshot_revision,
+        serde_json::from_slice::<crate::current_file::Head>(&std::fs::read(&path)?)?
+            .checkpoint
+            .snapshot_revision,
         4
     );
     writer.close(epoch, ClosePurpose::Preserve).await?;
@@ -682,7 +687,7 @@ async fn failed_final_write_retries_retained_data_without_recapturing_the_produc
     writer.close(epoch, ClosePurpose::Preserve).await?;
     assert!(writer.is_joined());
     assert_eq!(finishes.load(Ordering::Acquire), 1);
-    let saved = ThreadCurrent::from_json(&std::fs::read(path)?, "current-test")?;
+    let saved = test_file(directory.path()).load().await?.unwrap();
     assert_eq!(saved.saved_runtime_epoch, epoch);
     assert_eq!(saved.snapshot_revision, 2);
     let closed = writer.snapshot();
@@ -893,5 +898,72 @@ async fn coordinator_flush_admitted_current_preserves_independent_commit_and_fai
             .is_err()
     );
     assert!(unbound.joined_without_source());
+    Ok(())
+}
+
+#[tokio::test]
+async fn journal_pins_old_paths_across_compaction_and_failed_publication() -> Result<()> {
+    use crate::current_file::restore_checkpoint;
+    use any_agent::context::{ContextRecord, ContextSource};
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let file = test_file(root);
+    let path = root.join(CURRENT_FILE_NAME);
+    let epoch = RuntimeEpoch::new();
+    let snapshot = |ids: &[&str]| {
+        let mut state = current(epoch, 1);
+        state.state.context.records = ids
+            .iter()
+            .map(|id| ContextRecord {
+                id: id.to_string(),
+                turn_id: None,
+                source: ContextSource::User,
+                content: vec![ContextContent::Text {
+                    text: format!("message-{id}").into(),
+                }],
+                tool_calls: vec![],
+                tool_data: Default::default(),
+            })
+            .collect::<Vec<_>>()
+            .into();
+        state
+    };
+    let original = snapshot(&["first"]);
+    std::fs::write(&path, serde_json::to_vec(&original)?)?;
+    assert_eq!(
+        file.load().await?.unwrap().state.context.records,
+        original.state.context.records
+    );
+    file.save(original).await?;
+    let both = snapshot(&["first", "tail"]);
+    file.save(both.clone()).await?;
+    let old = std::fs::read(&path)?;
+    assert!(!std::str::from_utf8(&old)?.contains("message-first"));
+    let compacted = snapshot(&["summary", "tail"]);
+    let failed = file.clone().with_write_for_test(Arc::new(|_, _| {
+        Err(io::Error::other("interrupted publication"))
+    }));
+    assert!(failed.save(compacted.clone()).await.is_err());
+    assert_eq!(std::fs::read(&path)?, old);
+    assert_eq!(
+        file.load().await?.unwrap().state.context.records,
+        both.state.context.records
+    );
+    file.save(compacted.clone()).await?;
+    assert_eq!(
+        test_file(root).load().await?.unwrap().state.context.records,
+        compacted.state.context.records
+    );
+    assert_eq!(
+        restore_checkpoint(root, &old, "current-test")
+            .await?
+            .state
+            .context
+            .records,
+        both.state.context.records
+    );
+    std::fs::rename(root.join("context.sqlite"), root.join("missing.sqlite"))?;
+    assert!(file.load().await.is_err());
+    assert!(!root.join("context.sqlite").exists());
     Ok(())
 }

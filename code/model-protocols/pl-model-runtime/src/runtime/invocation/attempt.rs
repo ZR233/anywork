@@ -113,11 +113,7 @@ impl ModelRuntime {
                 None => (opening.await, false),
             }
         };
-        let (opened, opening_cancelled) = if let Some(current) = current.as_deref_mut() {
-            current.wait(open, None).await
-        } else {
-            open.await
-        };
+        let (opened, opening_cancelled) = open.await;
         let started = dispatch.started();
         if started && let Some(current) = current.as_deref_mut() {
             current.begin_generation(generation);

@@ -1,25 +1,31 @@
-//! Two-phase owner reads. Producer capture is awaited by the caller, not inside dispatch_mailbox.
-
+//! A published execution cut pins its own draft. No actor request, provider round trip or disk read.
 use super::*;
-use crate::model::CurrentCaptureHandle;
 use crate::thread::{AgentHost, Owner, StepInput, ThreadError, TurnInput};
 
 #[derive(Debug)]
-pub(crate) struct CapturedStream {
-    pub epoch: RuntimeEpoch,
-    pub attempt_id: String,
-    pub handle: CurrentCaptureHandle,
-    pub stream: Result<OpaquePayload, Arc<ModelError>>,
+pub(crate) struct PublishedCurrent {
+    checkpoint: ThreadCurrent,
+    draft: Option<crate::model::ModelDraft>,
 }
 
-#[derive(Debug)]
-pub(crate) enum CurrentRead {
-    Complete(Box<ThreadCurrent>),
-    Capture {
-        epoch: RuntimeEpoch,
-        attempt_id: String,
-        handle: CurrentCaptureHandle,
-    },
+pub(crate) type CurrentPublication = Result<Arc<PublishedCurrent>, Arc<CurrentError>>;
+
+impl PublishedCurrent {
+    fn materialize(&self, revision: u64) -> Result<ThreadCurrent, CurrentError> {
+        let mut current = self.checkpoint.clone();
+        current.snapshot_revision = revision;
+        if let Some(draft) = &self.draft {
+            let call = current
+                .model_call
+                .as_mut()
+                .ok_or(CurrentError::MissingStream)?;
+            let stream = draft
+                .read(&call.source_attempt_id)
+                .map_err(|error| CurrentError::Model(Arc::new(error)))?;
+            call.phase = SavedModelPhase::Streaming { stream };
+        }
+        Ok(current)
+    }
 }
 
 impl AgentHost {
@@ -33,86 +39,24 @@ impl AgentHost {
         self.current_dirty.clone()
     }
 
-    /// Clones a coherent logical current, with a complete producer snapshot if streaming.
-    /// Revalidates epoch/attempt/phase after capture; stale responses never enter a current object.
-    /// This operation has no persistence or history dependency.
+    /// The revision is sampled first so a concurrent publication can never be acknowledged early.
     pub async fn capture_current(
         &self,
         cancellation: CancellationToken,
     ) -> Result<ThreadCurrent, CurrentError> {
-        let started = std::time::Instant::now();
-        let mut producer_captures = 0usize;
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            self.capture_current_within_deadline(cancellation, &mut producer_captures),
-        )
-        .await
-        .map_err(|_| CurrentError::CaptureTimedOut)
-        .and_then(std::convert::identity);
-        tracing::debug!(
-            target: "current_work",
-            runtime_epoch = %self.runtime_epoch,
-            current_capture_ms = started.elapsed().as_secs_f64() * 1000.0,
-            current_capture_producer_requests = producer_captures,
-            current_capture_stale_retries = producer_captures.saturating_sub(1),
-            success = result.is_ok(),
-            "current capture finished"
-        );
-        result
-    }
-
-    async fn capture_current_within_deadline(
-        &self,
-        cancellation: CancellationToken,
-        producer_captures: &mut usize,
-    ) -> Result<ThreadCurrent, CurrentError> {
-        let mut captured = None;
-        loop {
-            if cancellation.is_cancelled() {
-                return Err(CurrentError::Cancelled);
-            }
-            if let Some(result) = self.final_current.borrow().as_ref() {
-                return result.clone().map_err(CurrentError::Final);
-            }
-            let (reply, response) = tokio::sync::oneshot::channel();
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => return Err(CurrentError::Cancelled),
-                result = self.events.send(crate::thread::handle::LoopEvent::ReadCurrent { captured: captured.take(), reply }) => {
-                    if result.is_err() {
-                        return self.final_current.borrow().as_ref().cloned()
-                            .ok_or(CurrentError::Closed)?.map_err(CurrentError::Final);
-                    }
-                }
-            }
-            let read = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => return Err(CurrentError::Cancelled),
-                result = response => result.map_err(|_| CurrentError::Closed)??,
-            };
-            match read {
-                CurrentRead::Complete(current) => return Ok(*current),
-                CurrentRead::Capture {
-                    epoch,
-                    attempt_id,
-                    handle,
-                } => {
-                    *producer_captures += 1;
-                    // The owner continues polling prepared.execute while this handle waits. In
-                    // particular, mailbox dispatch never blocks the producer that must answer it.
-                    let stream = handle
-                        .capture(&attempt_id, cancellation.clone())
-                        .await
-                        .map_err(Arc::new);
-                    captured = Some(CapturedStream {
-                        epoch,
-                        attempt_id,
-                        handle,
-                        stream,
-                    });
-                }
-            }
+        if cancellation.is_cancelled() {
+            return Err(CurrentError::Cancelled);
         }
+        if let Some(result) = self.final_current.borrow().as_ref() {
+            return result.clone().map_err(CurrentError::Final);
+        }
+        let revision = *self.current_dirty.borrow();
+        let cut = self
+            .published_current
+            .borrow()
+            .clone()
+            .map_err(CurrentError::Final)?;
+        cut.materialize(revision)
     }
 }
 
@@ -183,9 +127,8 @@ impl Owner {
         {
             return Err(CurrentError::InvalidIdentity);
         }
-        let CurrentRead::Complete(mut current) = self.read_current(None)? else {
-            return Err(CurrentError::NotPaused);
-        };
+        self.retire_received_process_notices();
+        let mut current = self.execution_cut()?.checkpoint;
         // Reserve the successor before restoring mutable business state. The
         // same active token then owns the Turn; seal cannot reject between the
         // restoration and its already admitted execution.
@@ -264,49 +207,36 @@ impl Owner {
             prepared_parameters: None,
             phase: SavedModelPhase::Preparing { pending_step_input },
         });
-        self.current_capture = None;
+        self.model_draft = None;
         self.current_model_running = false;
         self.current_snapshot_missing = false;
         self.publish_snapshot();
     }
 
-    pub(in crate::thread) fn read_current(
-        &mut self,
-        captured: Option<CapturedStream>,
-    ) -> Result<CurrentRead, CurrentError> {
-        let mut model_call = self.current_call.clone();
-        if self.current_model_running {
-            let call = model_call.as_mut().ok_or(CurrentError::MissingStream)?;
-            let matching = captured.filter(|captured| {
-                captured.epoch == self.runtime_epoch
-                    && captured.attempt_id == call.source_attempt_id
-                    && self
-                        .current_capture
-                        .as_ref()
-                        .is_some_and(|handle| handle.same_endpoint(&captured.handle))
-            });
-            if let Some(captured) = matching {
-                call.phase = SavedModelPhase::Streaming {
-                    stream: captured.stream.map_err(CurrentError::Model)?,
-                };
-            } else {
-                return Ok(CurrentRead::Capture {
-                    epoch: self.runtime_epoch,
-                    attempt_id: call.source_attempt_id.clone(),
-                    handle: self
-                        .current_capture
-                        .clone()
-                        .ok_or(CurrentError::MissingStream)?,
-                });
-            }
+    pub(in crate::thread) fn publish_current(&self) {
+        let cut = self.execution_cut().map(Arc::new).map_err(Arc::new);
+        let _ = self.published_current.send_replace(cut);
+    }
+
+    fn execution_cut(&self) -> Result<PublishedCurrent, CurrentError> {
+        let model_call = self.current_call.clone();
+        let draft = if self.current_model_running {
+            Some(
+                self.model_draft
+                    .clone()
+                    .ok_or(CurrentError::MissingStream)?,
+            )
         } else if self.current_snapshot_missing {
             return Err(CurrentError::MissingStream);
-        }
-        self.retire_received_process_notices();
-        let mut state = ThreadCurrentState::from_snapshot(&self.state, self.runtime_epoch)?;
-        state.tasks = self.state.tasks.clone();
+        } else {
+            None
+        };
+        let mut state = ThreadCurrentState::from_live(
+            &self.state,
+            self.runtime_epoch,
+            self.current_task_start_ordinal,
+        )?;
         self.attach_active_program_nested_facts(&mut state);
-        state.task_start_ordinal = self.current_task_start_ordinal;
         state.pending_process_notices = self.process_delivery.pending_notices();
         state.process_observation_saves = self.process_delivery.observation_saves();
         state.last_process_observation_revision = self.process_delivery.last_received_revision;
@@ -331,7 +261,10 @@ impl Owner {
             state,
             model_call,
         };
-        Ok(CurrentRead::Complete(Box::new(current)))
+        Ok(PublishedCurrent {
+            checkpoint: current,
+            draft,
+        })
     }
 
     fn attach_active_program_nested_facts(&self, state: &mut ThreadCurrentState) {
@@ -436,11 +369,16 @@ impl Owner {
     }
 
     pub(in crate::thread) fn handoff_final_current(&mut self) {
-        let result = match self.read_current(None) {
-            Ok(CurrentRead::Complete(current)) => Ok(*current),
-            Ok(CurrentRead::Capture { .. }) => Err(Arc::new(CurrentError::MissingStream)),
-            Err(error) => Err(Arc::new(error)),
-        };
+        self.retire_received_process_notices();
+        let result = self
+            .execution_cut()
+            .and_then(|cut| {
+                if cut.draft.is_some() {
+                    return Err(CurrentError::MissingStream);
+                }
+                Ok(cut.checkpoint)
+            })
+            .map_err(Arc::new);
         self.final_current.send_replace(Some(result));
     }
 }

@@ -122,8 +122,12 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
             !resume.is_cancelled(),
             "the scoped statistics read must still be blocked"
         );
-        let saved =
-            any_agent::thread::current::ThreadCurrent::from_json(&std::fs::read(path)?, id)?;
+        let saved = pl_studio_storage::current_file::restore_checkpoint(
+            path.parent().unwrap(),
+            &std::fs::read(&path)?,
+            id,
+        )
+        .await?;
         assert_eq!(saved.state.lifecycle, ThreadLifecycle::Closed);
         assert!(saved.state.execution.is_none());
         assert!(current_writer.is_joined());
@@ -234,11 +238,16 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
             .product()
             .registered_session_paths(id)?
             .current_file();
-        let saved = std::fs::read_to_string(path)?;
-        let current = any_agent::thread::current::ThreadCurrent::from_json(saved.as_bytes(), id)?;
+        let saved = std::fs::read_to_string(&path)?;
+        let current = pl_studio_storage::current_file::restore_checkpoint(
+            path.parent().unwrap(),
+            saved.as_bytes(),
+            id,
+        )
+        .await?;
         assert_eq!(current.saved_runtime_epoch, epoch);
         assert!(current.state.execution.is_none());
-        assert!(saved.contains("saved first response"));
+        assert!(serde_json::to_string(&current.state.context)?.contains("saved first response"));
 
         let error = runtime
             .open_conversation_feed(id, 8)

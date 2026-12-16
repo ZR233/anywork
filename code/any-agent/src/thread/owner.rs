@@ -47,7 +47,8 @@ pub(super) struct Owner {
     pub(super) drain_waiters: Vec<oneshot::Sender<Result<(), ThreadError>>>,
     pub(super) runtime_epoch: current::RuntimeEpoch,
     pub(super) current_call: Option<current::CurrentModelCall>,
-    pub(super) current_capture: Option<crate::model::CurrentCaptureHandle>,
+    pub(super) model_draft: Option<crate::model::ModelDraft>,
+    pub(super) published_current: watch::Sender<current::CurrentPublication>,
     pub(super) current_dirty: watch::Sender<u64>,
     pub(super) current_model_running: bool,
     pub(super) current_snapshot_missing: bool,
@@ -629,7 +630,8 @@ impl Owner {
                         let progress = receiver.borrow().clone();
                         self.progress_tracker.observe(attempt_id, &progress, &self.event_bus);
                     }
-                    self.publish_snapshot();
+                    // The draft publisher already advanced the recovery revision.
+                    self.publish_observation();
                 } else {
                     if let Some((attempt_id, receiver)) = &self.model_progress {
                         let progress = receiver.borrow().clone();
@@ -972,9 +974,6 @@ impl Owner {
             return;
         }
         match event {
-            LoopEvent::ReadCurrent { captured, reply } => {
-                let _ = reply.send(self.read_current(captured));
-            }
             LoopEvent::ReadResume(request, reply) => {
                 let _ = reply.send(self.read_resume(&request));
             }
@@ -1413,6 +1412,11 @@ impl Owner {
     }
 
     pub(super) fn publish_snapshot(&self) {
+        self.mark_current_dirty();
+        self.publish_observation();
+    }
+
+    fn publish_observation(&self) {
         // A reliable Inbox fact is now visible to every observer, so the delivery frontier
         // moves. A publication that carries no new fact never moves it.
         let announced = self.announced_inbox_sequence.get();
@@ -1514,10 +1518,10 @@ impl Owner {
                 snapshot,
                 binding: self.runtime_binding.clone(),
             });
-        self.mark_current_dirty();
     }
 
     pub(super) fn mark_current_dirty(&self) {
+        self.publish_current();
         self.current_dirty.send_modify(|revision| {
             *revision = revision
                 .checked_add(1)
@@ -1653,18 +1657,13 @@ impl Owner {
                     attempt_id: id.clone(),
                     progress: receiver.borrow().clone(),
                 });
-        let mut export =
-            HistoryExport::new(effect, history_state, self.pending_output_claim.take());
-        if let Some(budget) = export
-            .output_claim
-            .as_ref()
-            .and_then(|operation| self.operation_budgets.get(operation))
-            .filter(|budget| budget.tracks_member_claims())
-            && export
-                .encoded_effect_bytes()
-                .is_none_or(|bytes| budget.register_output_claim(bytes).is_err())
+        let export = HistoryExport::new(effect, history_state, self.pending_output_claim.take());
+        if let Some(attempt) = &export.effect.attempt
+            && matches!(attempt.outcome, super::AttemptOutcome::Running)
+            && let Some(budget) = self.operation_budgets.get(&attempt.attempt_id)
+            && let Some(bytes) = export.encoded_effect_bytes()
         {
-            export.output_claim = None;
+            budget.observe_input(bytes);
         }
         let export = Arc::new(export);
         self.retain_live_facts()?;

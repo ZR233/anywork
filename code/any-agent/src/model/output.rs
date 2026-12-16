@@ -86,11 +86,13 @@ pub(crate) struct OutputBudget {
 
 #[derive(Debug, Default)]
 struct OutputCharges {
+    running_bytes: u64,
     producer: u64,
     members: u64,
-    /// Complete encoding of every claim published for a member-capable operation, including
-    /// claims created before its first member. None leaves non-member producer accounting alone.
-    claims: Option<u64>,
+    // Only member effects still waiting for acceptance by the history queue.
+    pending: u64,
+    transferred: u64,
+    local_failure: Option<super::ModelFailureKind>,
     high_water: u64,
 }
 
@@ -162,6 +164,31 @@ impl OutputBudget {
         })
     }
 
+    pub(crate) fn for_model(
+        store: Option<StorageHandle>,
+        thread: &str,
+        operation: &str,
+        limit: u64,
+    ) -> Result<Self, crate::thread::cold::ColdStoreError> {
+        // Do not reserve the sum of the component ceilings. A fixed-capacity store
+        // must still be able to admit receipts and tools alongside this operation.
+        Self::reserve(store, thread, operation, limit, None)
+    }
+
+    pub(crate) fn observe_input(&self, bytes: u64) {
+        self.charged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .running_bytes = bytes;
+    }
+
+    pub(crate) fn local_failure(&self) -> Option<super::ModelFailureKind> {
+        self.charged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .local_failure
+    }
+
     /// Grants the producer's view of this quota.
     pub(crate) fn limit(&self) -> u64 {
         self.limit
@@ -184,39 +211,69 @@ impl OutputBudget {
         if accepted_bytes <= charged.producer {
             return Ok(());
         }
-        let claims = if charged.members > 0 {
-            charged.claims.unwrap_or_default()
-        } else {
-            0
-        };
-        let total = accepted_bytes
-            .saturating_add(charged.members)
-            .saturating_add(claims);
-        self.charge_total(&mut charged, total)?;
+        let members = charged.members;
+        let pending = charged.pending;
+        self.reserve_resident(&mut charged, accepted_bytes, members, pending)?;
         charged.producer = accepted_bytes;
         Ok(())
     }
 
-    fn charge_total(
+    fn reserve_resident(
         &self,
         charged: &mut OutputCharges,
-        total: u64,
+        producer: u64,
+        members: u64,
+        pending: u64,
     ) -> Result<(), crate::thread::cold::ColdStoreError> {
-        if total <= charged.high_water {
-            return Ok(());
-        }
-        if total > self.limit {
-            self.note_refusal(charged.high_water);
-            return Err(self.budget_error(charged.high_water, total - charged.high_water));
-        }
-        if let Some(store) = &self.store
-            && let Err(error) =
-                store.charge_operation_output(&self.thread_id, &self.operation_id, total)
+        let total = producer
+            .saturating_add(members)
+            .saturating_add(pending)
+            .saturating_add(charged.transferred);
+        let failure = if producer > self.limit {
+            Some((
+                super::ModelFailureKind::LocalOutputLimit,
+                self.budget_error(charged.producer, producer - charged.producer),
+            ))
+        } else if members > self.limit || pending > self.limit {
+            Some((
+                super::ModelFailureKind::LocalCapacity,
+                crate::thread::cold::ColdStoreError {
+                    source: Box::new(std::io::Error::other(
+                        "local model member or pending history capacity exceeded",
+                    )),
+                },
+            ))
+        } else if total > charged.high_water
+            && let Some(store) = &self.store
         {
-            self.note_refusal(charged.high_water);
+            store
+                .charge_operation_output(&self.thread_id, &self.operation_id, total)
+                .err()
+                .map(|error| (super::ModelFailureKind::LocalCapacity, error))
+        } else {
+            None
+        };
+        if let Some((kind, error)) = failure {
+            if charged.local_failure.is_none() {
+                let stage = if producer != charged.producer {
+                    "stream"
+                } else if members != charged.members {
+                    "registry"
+                } else {
+                    "history"
+                };
+                tracing::warn!(operation = %self.operation_id, ?kind, stage, producer, members, pending,
+                    running_bytes = charged.running_bytes, claimed = charged.transferred.saturating_add(charged.pending),
+                    transferred = charged.transferred, high_water = charged.high_water, limit = self.limit,
+                    "local output admission refused");
+                charged.local_failure = Some(kind);
+            }
+            if self.refusal.is_some() {
+                self.note_refusal(charged.producer);
+            }
             return Err(error);
         }
-        charged.high_water = total;
+        charged.high_water = charged.high_water.max(total);
         Ok(())
     }
 
@@ -228,19 +285,10 @@ impl OutputBudget {
             .charged
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let claims = charged.claims.unwrap_or_default();
-        if charged.members == 0 && bytes > 0 {
-            // Settle all earlier claims before admitting the first resident member. A refused
-            // Running write may still be pending and can draw from this operation on its retry.
-            let preceding = charged.producer.saturating_add(claims);
-            self.charge_total(&mut charged, preceding)?;
-        }
         let members = charged.members.saturating_add(bytes);
-        let total = charged
-            .producer
-            .saturating_add(members)
-            .saturating_add(claims);
-        self.charge_total(&mut charged, total)?;
+        let producer = charged.producer;
+        let pending = charged.pending;
+        self.reserve_resident(&mut charged, producer, members, pending)?;
         charged.members = members;
         Ok(member::MemberCharge {
             budget: self.clone(),
@@ -256,54 +304,22 @@ impl OutputBudget {
             .charged
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Reserve the next member claim before publishing it. The owner records that claim exactly
-        // once when it creates the actual ThreadWrite; retrying admission never records it again.
-        let claims = charged.claims.unwrap_or_default().saturating_add(encoded);
-        let total = charged
-            .producer
-            .saturating_add(charged.members)
-            .saturating_add(claims);
-        self.charge_total(&mut charged, total)?;
+        let pending = charged.pending.saturating_add(encoded);
+        let producer = charged.producer;
+        let members = charged.members;
+        self.reserve_resident(&mut charged, producer, members, pending)?;
+        charged.pending = pending;
         Ok(())
     }
 
-    pub(crate) fn track_member_claims(&self) {
-        self.charged
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .claims
-            .get_or_insert(0);
-    }
-
-    pub(crate) fn tracks_member_claims(&self) -> bool {
-        self.charged
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .claims
-            .is_some()
-    }
-
-    pub(crate) fn register_output_claim(
-        &self,
-        encoded: u64,
-    ) -> Result<(), crate::thread::cold::ColdStoreError> {
+    pub(crate) fn handoff_member(&self, bytes: u64) {
         let mut charged = self
             .charged
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(previous) = charged.claims else {
-            return Ok(());
-        };
-        let claims = previous.saturating_add(encoded);
-        if charged.members > 0 {
-            let total = charged
-                .producer
-                .saturating_add(charged.members)
-                .saturating_add(claims);
-            self.charge_total(&mut charged, total)?;
-        }
-        charged.claims = Some(claims);
-        Ok(())
+        let released = charged.pending.min(bytes);
+        charged.pending -= released;
+        charged.transferred += released;
     }
 
     pub(crate) fn release_member(&self, bytes: u64) {
@@ -353,5 +369,49 @@ impl OutputBudget {
                 self.limit,
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ModelFailureKind;
+
+    #[test]
+    fn handoff_releases_only_pending_effects_and_never_charges_input() {
+        let budget = Arc::new(OutputBudget::for_model(None, "t", "a", 4096).unwrap());
+        budget.observe_input(16 * 1024 * 1024);
+        let mut registry = Vec::new();
+        for i in 1..=128 {
+            budget.charge(i * 32).unwrap();
+            registry.push(budget.retain_member(32).unwrap());
+            budget.fund_member_effect(1024).unwrap();
+            budget.handoff_member(1024);
+        }
+        assert_eq!(budget.member_bytes(), 4096);
+        assert!(budget.charge(4097).is_err());
+        assert_eq!(
+            budget.local_failure(),
+            Some(ModelFailureKind::LocalOutputLimit)
+        );
+        assert_eq!(budget.charged.lock().unwrap().producer, 4096);
+        drop(registry);
+        assert_eq!(budget.member_bytes(), 0);
+    }
+
+    #[test]
+    fn delayed_handoff_is_bounded_and_distinct_from_generation_limit() {
+        let budget = OutputBudget::for_model(None, "t", "a", 4096).unwrap();
+        budget.charge(1).unwrap();
+        budget.fund_member_effect(4096).unwrap();
+        assert!(budget.fund_member_effect(1).is_err());
+        assert_eq!(
+            budget.local_failure(),
+            Some(ModelFailureKind::LocalCapacity)
+        );
+        assert_eq!(budget.charged.lock().unwrap().pending, 4096);
+        budget.handoff_member(1024);
+        budget.fund_member_effect(1024).unwrap();
+        assert_eq!(budget.charged.lock().unwrap().pending, 4096);
     }
 }

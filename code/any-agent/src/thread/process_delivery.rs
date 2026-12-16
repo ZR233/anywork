@@ -250,6 +250,7 @@ impl Owner {
         if self.process_delivery.pending.len() != previous {
             self.mark_current_dirty();
             self.process_delivery.last_received_revision = Some(*self.current_dirty.borrow());
+            self.publish_current();
         }
     }
 
@@ -480,6 +481,7 @@ impl Owner {
                 _finished: finished.clone().drop_guard(),
             },
         );
+        self.publish_current();
         self.maintenance.push(Box::pin(async move {
             let result = tokio::select! {
                 biased;
@@ -663,7 +665,10 @@ impl Owner {
                     NoticeDisposition::Pending
                 };
             }
+            self.publish_current();
             commit.done.send_replace(Some(result));
+        } else {
+            self.publish_current();
         }
         if matches!(verdict, ObservationVerdict::Saved)
             && let Some(pending) = self.process_delivery.pending.get_mut(pid)

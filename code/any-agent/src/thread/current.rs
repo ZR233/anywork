@@ -26,7 +26,7 @@ use crate::model::{ModelError, ModelToolDeclaration, ToolCallMode};
 mod capture;
 mod process_observation;
 mod serde_views;
-pub(crate) use capture::{CapturedStream, CurrentRead};
+pub(crate) use capture::CurrentPublication;
 pub(super) use process_observation::ProcessReceiver;
 pub use process_observation::{ProcessObservationPersistence, ProcessObservationSave};
 
@@ -312,12 +312,10 @@ pub enum CurrentError {
     MissingStream,
     #[error("current owner has closed")]
     Closed,
-    #[error("final current handoff failed: {0}")]
+    #[error("current publication failed: {0}")]
     Final(#[source] Arc<CurrentError>),
     #[error("current operation cancelled")]
     Cancelled,
-    #[error("current capture exceeded its one-second deadline")]
-    CaptureTimedOut,
     #[error("current is paused waiting for an interaction response")]
     PendingInteraction,
     #[error("current is paused waiting for a permission response")]
@@ -418,17 +416,25 @@ impl ThreadCurrentState {
         state: &ThreadSnapshot,
         epoch: RuntimeEpoch,
     ) -> Result<Self, CurrentError> {
-        let mut tasks = state.tasks.clone();
-        let mut ordered = tasks.values_mut().collect::<Vec<_>>();
+        let mut current = Self::from_live(state, epoch, state.tasks.len() as u64)?;
+        let mut ordered = current.tasks.values_mut().collect::<Vec<_>>();
         ordered.sort_by(|left, right| {
             left.started_sequence
                 .cmp(&right.started_sequence)
                 .then_with(|| left.id.cmp(&right.id))
         });
-        let task_start_ordinal = ordered.len() as u64;
         for (index, task) in ordered.into_iter().enumerate() {
             task.started_sequence = Some(index as u64 + 1);
         }
+        Ok(current)
+    }
+
+    fn from_live(
+        state: &ThreadSnapshot,
+        epoch: RuntimeEpoch,
+        task_start_ordinal: u64,
+    ) -> Result<Self, CurrentError> {
+        let tasks = state.tasks.clone();
         let mut tool_previews = BTreeMap::new();
         for (id, task) in &tasks {
             let Some(progress) = state.tool_progress.get(id) else {

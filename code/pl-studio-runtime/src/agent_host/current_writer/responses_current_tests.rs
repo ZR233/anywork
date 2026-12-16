@@ -155,7 +155,8 @@ async fn read_current(path: &Path) -> Result<ThreadCurrent> {
     let bytes = tokio::fs::read(path)
         .await
         .context("read independent current JSON")?;
-    serde_json::from_slice(&bytes).context("decode complete current JSON")
+    pl_studio_storage::current_file::restore_checkpoint(path.parent().unwrap(), &bytes, THREAD)
+        .await
 }
 
 fn has_prefix(stream: &ModelStreamCurrent, commentary: &str) -> bool {

@@ -213,6 +213,8 @@ impl AgentHost {
         effect_window.release_through(state.commit_sequence);
         let runtime_epoch = current.saved_runtime_epoch;
         let (final_current, final_current_rx) = watch::channel(None);
+        let (published_current, published_current_rx) =
+            watch::channel(Err(Arc::new(current::CurrentError::Closed)));
         let (current_dirty, current_dirty_rx) = watch::channel(0);
         let authorization_dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let call_events = super::super::model_calls::CallEvents::default();
@@ -227,7 +229,8 @@ impl AgentHost {
             drain_waiters: Vec::new(),
             runtime_epoch,
             current_call: current.model_call,
-            current_capture: None,
+            model_draft: None,
+            published_current,
             current_dirty,
             current_model_running: false,
             current_snapshot_missing: false,
@@ -342,6 +345,7 @@ impl AgentHost {
         Ok(Self {
             runtime_epoch,
             final_current: final_current_rx,
+            published_current: published_current_rx,
             current_dirty: current_dirty_rx,
             _lifetime: lifetime,
             user_commands,

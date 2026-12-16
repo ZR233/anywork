@@ -108,7 +108,6 @@ final class ComposerProjections {
           : ref.watch(sessionAgentsProvider(rootSessionId))?.value?.values ??
                 const [],
     );
-    final storage = session.storage;
     return ComposerDockViewState(
       row: row,
       hasSnapshot: session.hasSnapshot,
@@ -120,8 +119,7 @@ final class ComposerProjections {
       continuation: session.runtime?.continuation,
       stopCommand: stopCommand,
       continueCommand: continueCommand,
-      saveBlocked:
-          storage != null && (storage.hasFault || storage.resumeRequired),
+      storage: session.storage,
       recoveryIssue: recoveryBlocker,
       // 永久关闭由当前目录身份判定；会话快照属于另一版本域，
       // 不能用其旧的 Core 资源关闭状态否决目录中仍可执行的会话。

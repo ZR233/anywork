@@ -1,8 +1,8 @@
 //! Admission on the original serial owner, while its prepared call is still running.
 use super::*;
 use crate::model::{
-    AdmittedPart, MemberFact, MemberRegistry, ModelMemberAdmission, ModelMemberError,
-    ObservedPartIdentity, StartedKey, same_started_identity,
+    AdmittedPart, MemberFact, MemberRegistry, ModelFailureKind, ModelMemberAdmission,
+    ModelMemberError, ModelUsage, ObservedPartIdentity, StartedKey, same_started_identity,
 };
 
 /// The member facts carried by one ordinary owner publication.
@@ -13,6 +13,35 @@ pub(super) struct MemberEffects {
     pub(super) content_available: Vec<crate::model::ModelContentAvailableMember>,
     pub(super) connections: Arc<[crate::model::ModelConnectionEvent]>,
     pub(super) auxiliary_settlements: Arc<[crate::model::ApiCallEvent]>,
+}
+
+/// Shared by ordinary calls and compaction. An internal refusal can cancel the
+/// transport, but the original partial receipt and accounting still belong to this call.
+pub(super) struct MemberFailure {
+    kind: Option<ModelFailureKind>,
+    source: Option<Arc<ThreadError>>,
+}
+
+impl MemberFailure {
+    pub(super) fn annotate(&self, mut error: ModelError) -> ModelError {
+        if let Some(kind) = self.kind {
+            error.kind = kind;
+        } else if error.kind == ModelFailureKind::Cancelled {
+            error.kind = ModelFailureKind::InvalidResponse;
+        }
+        error.context_recovery = None;
+        error
+    }
+
+    pub(super) fn rejected(&self, usage: ModelUsage) -> ModelError {
+        ModelError {
+            kind: self.kind.unwrap_or(ModelFailureKind::InvalidResponse),
+            usage: Box::new(usage),
+            source: self.source.clone().map(|error| Box::new(error) as _),
+            context_recovery: None,
+            details: None,
+        }
+    }
 }
 
 pub(super) struct MemberCall {
@@ -200,8 +229,8 @@ impl Owner {
                 source: Box::new(error),
             })
             .and_then(|encoded| match charge.as_mut() {
-                Some(charge) => charge.fund_effect(encoded),
-                None => Ok(()),
+                Some(charge) if self.cold.is_some() => charge.fund_effect(encoded),
+                _ => Ok(()),
             });
         if let Err(error) = funded {
             let error = Arc::new(ThreadError::Storage(Arc::new(error)));
@@ -277,7 +306,7 @@ impl Owner {
         let _ = reply.send(Ok(()));
     }
 
-    pub(super) fn finish_model_members(&mut self) -> Option<Arc<ThreadError>> {
+    pub(super) fn finish_model_members(&mut self, operation: &str) -> Option<MemberFailure> {
         if let Some(call) = self.model_members.as_mut() {
             call.receiver.close();
         }
@@ -290,8 +319,14 @@ impl Owner {
         {
             self.admit_model_member(admission);
         }
-        self.model_members
+        let source = self
+            .model_members
             .as_ref()
-            .and_then(|call| call.error.clone())
+            .and_then(|call| call.error.clone());
+        let kind = self
+            .operation_budgets
+            .get(operation)
+            .and_then(|budget| budget.local_failure());
+        (source.is_some() || kind.is_some()).then_some(MemberFailure { kind, source })
     }
 }

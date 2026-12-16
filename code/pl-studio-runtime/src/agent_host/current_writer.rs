@@ -12,8 +12,8 @@ mod tests {
     use any_agent::{
         context::{ContextContent, OpaquePayload},
         model::{
-            CurrentCaptureHandle, DynModelSession, ModelCallExit, ModelError, ModelFailureKind,
-            ModelRequest, ModelSession, PreparedModelCall,
+            DynModelSession, ModelCallExit, ModelDraft, ModelError, ModelFailureKind, ModelRequest,
+            ModelSession, PreparedModelCall,
         },
         thread::{
             AgentHost, ModelExecutionPhase, RuntimeFact, StepInput, ThreadLifecycle,
@@ -123,7 +123,10 @@ mod tests {
                 .expect("one prepared call in this fixture");
             let started = self.started.take().expect("start receipt");
             let captures = self.captures.clone();
-            let (capture, mut receiver) = CurrentCaptureHandle::channel();
+            let (capture, receiver) = ModelDraft::channel(
+                &request.attempt_id,
+                OpaquePayload::text("initial complete producer state"),
+            );
             Ok(PreparedModelCall::new_with_current(async move {
                 let mut accepted = OpaquePayload::text("initial complete producer state");
                 let _ = started.send(());
@@ -141,21 +144,13 @@ mod tests {
                             accepted = OpaquePayload::text(text);
                             // No UI progress preview or effect commit: this producer-only change
                             // reaches the writer through the owner's small dirty watch.
-                            receiver.mark_dirty();
+                            receiver.publish(accepted.clone());
+                            captures.fetch_add(1, Ordering::Relaxed);
                             let _ = reply.send(());
                         },
-                        request = receiver.recv() => {
-                            let Some(request) = request else {
-                                return ModelCallExit { result: Err(model_cancelled()), current: Some(accepted) };
-                            };
-                            if !request.cancellation.is_cancelled() {
-                                captures.fetch_add(1, Ordering::Relaxed);
-                                let _ = request.reply.send(Ok(accepted.clone()));
-                            }
-                        }
                     }
                 }
-            }).with_current_capture(capture).with_request_metadata(OpaquePayload::text("frozen current test options")))
+            }).with_draft(capture).with_request_metadata(OpaquePayload::text("frozen current test options")))
         }
 
         async fn close(&mut self) -> std::result::Result<(), ModelError> {
@@ -303,7 +298,7 @@ mod tests {
         );
         let bytes: serde_json::Value =
             serde_json::from_slice(&std::fs::read(directory.path().join(CURRENT_FILE_NAME))?)?;
-        assert_eq!(bytes["savedRuntimeEpoch"], epoch.to_string());
+        assert_eq!(bytes["checkpoint"]["savedRuntimeEpoch"], epoch.to_string());
         assert!(store.flush_current(epoch).await.is_err());
         assert_eq!(std::fs::read(&history)?, b"unreadable independent history");
 

@@ -93,7 +93,7 @@ abstract class ComposerDockViewState with _$ComposerDockViewState {
     required ContinuationView? continuation,
     required CommandStatus? stopCommand,
     required CommandStatus? continueCommand,
-    required bool saveBlocked,
+    required ThreadStorageStateView? storage,
 
     /// 同一 Client 目标规则选出的最高优先级执行恢复阻塞。
     required StudioRecoveryIssue? recoveryIssue,
@@ -161,7 +161,12 @@ abstract class ComposerDockViewState with _$ComposerDockViewState {
   }
 
   ComposerBlocker? get canonicalBlocker {
-    if (saveBlocked) return const ComposerStorageBlocker();
+    final current = storage;
+    if (current != null && (current.hasFault || current.resumeRequired)) {
+      return ComposerStorageBlocker(
+        readyToResume: current.resumeRequired && current.canResume,
+      );
+    }
     if (recoveryIssue case final issue?) return ComposerRecoveryBlocker(issue);
     if (modelUnavailable) {
       final accountId = displayRoute?.accountId;

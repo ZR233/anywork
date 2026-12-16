@@ -235,6 +235,21 @@ fn failure(snapshot: &ThreadSnapshot, turn_id: &str, description: &str) -> crate
 }
 
 pub(super) fn model_failure(error: &any_agent::model::ModelError) -> crate::TurnFailure {
+    match error.kind {
+        any_agent::model::ModelFailureKind::LocalOutputLimit => {
+            return crate::TurnFailure::permanent(
+                crate::TurnFailureCategory::Validation,
+                "已达到本地单次模型输出上限，已接收的内容已保留。",
+            );
+        }
+        any_agent::model::ModelFailureKind::LocalCapacity => {
+            return crate::TurnFailure::permanent(
+                crate::TurnFailureCategory::Internal,
+                "本地模型输出缓冲区已满，已接收的内容已保留。",
+            );
+        }
+        _ => {}
+    }
     let description = error.to_string();
     match pl_model::runtime::model_failure_receipt(error) {
         Ok(Some(receipt)) => {

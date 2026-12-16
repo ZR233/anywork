@@ -133,7 +133,12 @@ impl ColdConversation {
         runtime.shutdown_runtime().await?;
         drop(runtime);
         let current_path = paths.current_file();
-        let current = ThreadCurrent::from_json(&tokio::fs::read(&current_path).await?, &thread_id)?;
+        let current = pl_studio_storage::current_file::restore_checkpoint(
+            current_path.parent().unwrap(),
+            &tokio::fs::read(&current_path).await?,
+            &thread_id,
+        )
+        .await?;
         let history_path = paths.history_database();
         assert_eq!(
             pl_studio_migration::history::inspect_history(&history_path, &thread_id, paths.root())
