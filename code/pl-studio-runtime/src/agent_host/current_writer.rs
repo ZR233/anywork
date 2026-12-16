@@ -21,12 +21,9 @@ mod tests {
         },
     };
     use anyhow::{Context, Result};
-    use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
-        time::Duration,
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     };
     use tokio::sync::{mpsc, oneshot};
     use tokio_util::sync::CancellationToken;
@@ -171,7 +168,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn real_core_producer_dirty_saves_json_and_close_uses_final_handoff_then_restores_paused()
     -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -256,7 +253,6 @@ mod tests {
                     .is_some_and(|revision| revision > baseline)
         })
         .await;
-        tokio::time::advance(Duration::from_secs(2)).await;
         observed(&writer, |state| {
             !state.dirty
                 && !state.in_flight
@@ -333,7 +329,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn real_core_observer_replacement_joins_old_subscription_and_close_rejects_new_admission()
     -> Result<()> {
         let directory = tempfile::tempdir()?;

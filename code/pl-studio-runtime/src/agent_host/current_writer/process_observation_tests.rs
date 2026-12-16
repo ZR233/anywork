@@ -450,7 +450,7 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
         let before = file.read(CurrentRead::Strict).await?.context("pre-observation Current")?;
         let before_json = serde_json::to_value(&before)?;
         assert_eq!(
-            before_json["checkpoint"]["state"]["pendingProcessNotices"]
+            before_json["state"]["pendingProcessNotices"]
                 .as_array()
                 .map(Vec::len),
             Some(1)
@@ -481,7 +481,7 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
                 .capture_current(tokio_util::sync::CancellationToken::new())
                 .await?;
             assert_eq!(
-                serde_json::to_value(live)?["checkpoint"]["state"]["pendingProcessNotices"]
+                serde_json::to_value(live)?["state"]["pendingProcessNotices"]
                     .as_array()
                     .map(Vec::len),
                 Some(1),
@@ -493,13 +493,13 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
         let after = file.read(CurrentRead::Strict).await?.context("post-observation Current")?;
         assert!(after.snapshot_revision > before.snapshot_revision);
         let after_json = serde_json::to_value(&after)?;
-        let original = &before_json["checkpoint"]["state"]["pendingProcessNotices"][0];
+        let original = &before_json["state"]["pendingProcessNotices"][0];
         assert_recovered_notice(after.clone(), original, prepare_unconfirmed)?;
         if prepare_unconfirmed {
-            assert_eq!(after_json["checkpoint"]["state"]["pendingProcessNotices"], before_json["checkpoint"]["state"]["pendingProcessNotices"]);
+            assert_eq!(after_json["state"]["pendingProcessNotices"], before_json["state"]["pendingProcessNotices"]);
             assert_eq!(after.state.consumed_messages, before.state.consumed_messages);
         } else {
-            let received = &after_json["checkpoint"]["state"]["pendingProcessNotices"][0];
+            let received = &after_json["state"]["pendingProcessNotices"][0];
             assert_eq!(received["task"], original["task"]);
             assert_eq!(received["context"], original["context"]);
             assert_eq!(received["receivedBy"]["program"], original["task"]["originProgramId"]);

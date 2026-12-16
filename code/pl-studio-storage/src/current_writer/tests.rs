@@ -530,7 +530,7 @@ async fn slow_capture_remains_cancellable_without_a_spurious_fault() -> Result<(
     tokio::time::advance(Duration::from_secs(5)).await;
     assert!(writer.snapshot().in_flight && writer.snapshot().error.is_none());
     assert!(!token.is_cancelled());
-    assert!(writer.snapshot().dirty);
+    assert!(writer.snapshot().receipt.is_none());
     assert_eq!(writes.load(Ordering::SeqCst), 0);
     writer.close(epoch, ClosePurpose::Preserve).await?;
     assert_eq!(writes.load(Ordering::SeqCst), 1);

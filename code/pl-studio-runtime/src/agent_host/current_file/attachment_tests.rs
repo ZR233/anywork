@@ -572,7 +572,7 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
     use crate::agent_host::current_writer::CurrentSource;
     use crate::studio::storage::{coordinator::new_storage_coordinator, state::state_store};
