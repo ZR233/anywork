@@ -283,7 +283,7 @@ async fn current_capture_during_first_byte_and_next_frame_keeps_one_request_and_
             .prepare(request("actual-attempt", cancellation.clone()))
             .await
             .unwrap();
-        let capture = prepared.current_capture().unwrap().clone();
+        let capture = prepared.draft().unwrap().clone();
 
         let execution = tokio::spawn(prepared.execute_with_current());
         reached.cancelled().await;
@@ -292,13 +292,8 @@ async fn current_capture_during_first_byte_and_next_frame_keeps_one_request_and_
         if !empty {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
             loop {
-                let view = ModelStreamCurrent::decode(
-                    &capture
-                        .capture("actual-attempt", CancellationToken::new())
-                        .await
-                        .unwrap(),
-                )
-                .unwrap();
+                let view =
+                    ModelStreamCurrent::decode(&capture.read("actual-attempt").unwrap()).unwrap();
                 if !view.tool_inputs.is_empty() {
                     break;
                 }
@@ -309,16 +304,8 @@ async fn current_capture_during_first_byte_and_next_frame_keeps_one_request_and_
                 tokio::task::yield_now().await;
             }
         }
-        assert!(
-            capture
-                .capture("wrong-attempt", CancellationToken::new())
-                .await
-                .is_err()
-        );
-        let snapshot = capture
-            .capture("actual-attempt", CancellationToken::new())
-            .await
-            .unwrap();
+        assert!(capture.read("wrong-attempt").is_err());
+        let snapshot = capture.read("actual-attempt").unwrap();
         let view = ModelStreamCurrent::decode(&snapshot).unwrap();
         assert_eq!(view.state, ModelStreamCurrentState::Open);
         if empty {
@@ -384,16 +371,10 @@ async fn current_capture_while_opening_http_response_does_not_redial() {
         .prepare(request("opening-source", cancellation.clone()))
         .await
         .unwrap();
-    let capture = prepared.current_capture().unwrap().clone();
+    let capture = prepared.draft().unwrap().clone();
     let execution = tokio::spawn(prepared.execute_with_current());
     reached.cancelled().await;
-    let view = ModelStreamCurrent::decode(
-        &capture
-            .capture("opening-source", CancellationToken::new())
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    let view = ModelStreamCurrent::decode(&capture.read("opening-source").unwrap()).unwrap();
     assert_eq!(view.state, ModelStreamCurrentState::Open);
     assert!(view.content_parts.is_empty());
     cancellation.cancel();
@@ -522,19 +503,13 @@ async fn current_retry_keeps_failed_generations_separate_from_the_successful_res
         .prepare(request("retry-source", CancellationToken::new()))
         .await
         .unwrap();
-    let capture = prepared.current_capture().unwrap().clone();
+    let capture = prepared.draft().unwrap().clone();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut execution = tokio::spawn(prepared.execute_with_current());
 
     first.cancelled().await;
     loop {
-        let view = ModelStreamCurrent::decode(
-            &capture
-                .capture("retry-source", CancellationToken::new())
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let view = ModelStreamCurrent::decode(&capture.read("retry-source").unwrap()).unwrap();
         if view
             .content_parts
             .iter()
@@ -550,10 +525,7 @@ async fn current_retry_keeps_failed_generations_separate_from_the_successful_res
     }
     release_first.cancel();
     loop {
-        let payload = match capture
-            .capture("retry-source", CancellationToken::new())
-            .await
-        {
+        let payload = match capture.read("retry-source") {
             Ok(payload) => payload,
             Err(error) => {
                 release_second.cancel();
@@ -587,13 +559,7 @@ async fn current_retry_keeps_failed_generations_separate_from_the_successful_res
         .await
         .unwrap();
     loop {
-        let view = ModelStreamCurrent::decode(
-            &capture
-                .capture("retry-source", CancellationToken::new())
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let view = ModelStreamCurrent::decode(&capture.read("retry-source").unwrap()).unwrap();
         if view
             .content_parts
             .iter()

@@ -1,7 +1,5 @@
 use super::*;
-use crate::thread::current::{
-    ProcessObservationPersistence, ProcessObservationSave, ThreadCurrent,
-};
+use crate::thread::current::{ExecutionPersistence, ProcessObservationSave, ThreadCurrent};
 use crate::tool::opaque::ToolAuthorization;
 
 struct ObservationScenario {
@@ -20,7 +18,8 @@ impl ObservationScenario {
         let (thread, mut steps) = model_thread();
         let (requests, writes) = mpsc::unbounded_channel();
         thread
-            .attach_process_observation_persistence(ProcessObservationPersistence::new(
+            .attach_execution_persistence(ExecutionPersistence::new(
+                |_| async { Ok(()) },
                 move |save| {
                     requests.send(save).unwrap();
                     std::future::pending()
@@ -664,4 +663,65 @@ async fn a_waiter_already_waiting_for_an_abandoned_receiver_can_take_its_place()
     scenario.commit_installed_return().await;
     within(second).await.unwrap().unwrap();
     scenario.finish_program(0).await;
+}
+
+#[tokio::test]
+async fn failed_batch_checkpoint_prevents_dispatch_and_leaves_no_replayable_call() {
+    let (thread, mut steps) = model_thread();
+    let (submitted, mut requests) = mpsc::unbounded_channel();
+    thread
+        .attach_execution_persistence(ExecutionPersistence::new(
+            move |revision| {
+                let (reply, wait) = oneshot::channel();
+                submitted.send((revision, reply)).unwrap();
+                async move { wait.await.unwrap() }
+            },
+            |_| async { panic!("no process should start") },
+        ))
+        .await
+        .unwrap();
+    let executed = CancellationToken::new();
+    let signal = executed.clone();
+    install(
+        &thread,
+        move |_, _| {
+            signal.cancel();
+            async { Ok(ToolOutput::json(json!({}))) }
+        },
+        vec![],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "batch-tool",
+            "run_code",
+            json!({"code":"return 42"}),
+        )])
+        .unwrap();
+    let (revision, reply) = within(requests.recv()).await.unwrap();
+    let mut checkpoint = thread.execution_checkpoint(Default::default()).unwrap();
+    assert!(checkpoint.snapshot_revision >= revision);
+    assert_eq!(
+        checkpoint.state.context.pending_calls().unwrap()[0].call_id,
+        "batch-tool"
+    );
+    checkpoint
+        .normalize_unpaired_old_calls_as_unknown()
+        .unwrap();
+    assert!(checkpoint.state.context.pending_calls().unwrap().is_empty());
+    assert!(!executed.is_cancelled());
+    reply
+        .send(Err(Arc::new(cold::ColdStoreError {
+            source: Box::new(std::io::Error::other("batch commit failed")),
+        })))
+        .unwrap();
+    assert!(matches!(
+        within(running).await.unwrap(),
+        Err(ThreadError::Storage(_))
+    ));
+    assert!(!executed.is_cancelled());
+    thread.close().await.unwrap();
 }

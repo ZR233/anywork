@@ -12,8 +12,8 @@ mod tests {
     use any_agent::{
         context::{ContextContent, OpaquePayload},
         model::{
-            CurrentCaptureHandle, DynModelSession, ModelCallExit, ModelError, ModelFailureKind,
-            ModelRequest, ModelSession, PreparedModelCall,
+            DynModelSession, ModelCallExit, ModelDraft, ModelError, ModelFailureKind, ModelRequest,
+            ModelSession, PreparedModelCall,
         },
         thread::{
             AgentHost, ModelExecutionPhase, RuntimeFact, StepInput, ThreadLifecycle,
@@ -21,12 +21,9 @@ mod tests {
         },
     };
     use anyhow::{Context, Result};
-    use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
-        time::Duration,
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     };
     use tokio::sync::{mpsc, oneshot};
     use tokio_util::sync::CancellationToken;
@@ -123,7 +120,10 @@ mod tests {
                 .expect("one prepared call in this fixture");
             let started = self.started.take().expect("start receipt");
             let captures = self.captures.clone();
-            let (capture, mut receiver) = CurrentCaptureHandle::channel();
+            let (capture, receiver) = ModelDraft::channel(
+                &request.attempt_id,
+                OpaquePayload::text("initial complete producer state"),
+            );
             Ok(PreparedModelCall::new_with_current(async move {
                 let mut accepted = OpaquePayload::text("initial complete producer state");
                 let _ = started.send(());
@@ -139,23 +139,14 @@ mod tests {
                                 return ModelCallExit { result: Err(model_cancelled()), current: Some(accepted) };
                             };
                             accepted = OpaquePayload::text(text);
-                            // No UI progress preview or effect commit: this producer-only change
-                            // reaches the writer through the owner's small dirty watch.
-                            receiver.mark_dirty();
+                            // The open draft stays in memory.
+                            receiver.publish(accepted.clone());
+                            captures.fetch_add(1, Ordering::Relaxed);
                             let _ = reply.send(());
                         },
-                        request = receiver.recv() => {
-                            let Some(request) = request else {
-                                return ModelCallExit { result: Err(model_cancelled()), current: Some(accepted) };
-                            };
-                            if !request.cancellation.is_cancelled() {
-                                captures.fetch_add(1, Ordering::Relaxed);
-                                let _ = request.reply.send(Ok(accepted.clone()));
-                            }
-                        }
                     }
                 }
-            }).with_current_capture(capture).with_request_metadata(OpaquePayload::text("frozen current test options")))
+            }).with_draft(capture).with_request_metadata(OpaquePayload::text("frozen current test options")))
         }
 
         async fn close(&mut self) -> std::result::Result<(), ModelError> {
@@ -176,8 +167,8 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn real_core_producer_dirty_saves_json_and_close_uses_final_handoff_then_restores_paused()
+    #[tokio::test]
+    async fn open_drafts_stay_volatile_and_close_saves_final_handoff_then_restores_paused()
     -> Result<()> {
         let directory = tempfile::tempdir()?;
         let history = directory.path().join("history.sqlite");
@@ -246,33 +237,33 @@ mod tests {
         .await;
         store.flush_current(epoch).await?;
         assert!(!store.current_save_state()?.dirty);
-        assert_eq!(
-            saved_stream(&store.load_current().await?.unwrap()),
-            "initial complete producer state"
-        );
+        let before = pl_studio_storage::current_file::read_head(directory.path())
+            .await?
+            .unwrap();
+        assert!(!directory.path().join(CURRENT_FILE_NAME).exists());
         let changed = "完整生产者流正文".repeat(12_000);
         let (reply, accepted) = oneshot::channel();
         updates.send((changed.clone(), reply))?;
         accepted.await?;
-        observed(&writer, |state| {
-            state.dirty
-                && state
-                    .observed_revision
-                    .is_some_and(|revision| revision > baseline)
-        })
-        .await;
-        tokio::time::advance(Duration::from_secs(2)).await;
-        observed(&writer, |state| {
-            !state.dirty
-                && !state.in_flight
-                && state
-                    .receipt
-                    .as_ref()
-                    .is_some_and(|receipt| receipt.snapshot_revision > baseline)
-        })
-        .await;
+        assert_eq!(*handle.subscribe_current_dirty().borrow(), baseline);
+        assert_eq!(
+            saved_stream(&handle.capture_current(Default::default()).await?),
+            changed
+        );
+        assert_eq!(
+            pl_studio_storage::current_file::read_head(directory.path())
+                .await?
+                .unwrap(),
+            before
+        );
+        store.flush_current(epoch).await?;
         let saved = store.load_current().await?.unwrap();
-        assert_eq!(saved_stream(&saved), changed);
+        assert!(matches!(
+            saved.model_call.unwrap().phase,
+            SavedModelPhase::Preparing {
+                pending_step_input: None
+            }
+        ));
         assert!(saved.state.context.records.iter().any(|record| {
             record.content.iter().any(|content| {
                 matches!(content,
@@ -301,9 +292,12 @@ mod tests {
             saved_stream(&final_current),
             "final producer handoff before accumulator drop"
         );
-        let bytes: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(directory.path().join(CURRENT_FILE_NAME))?)?;
-        assert_eq!(bytes["savedRuntimeEpoch"], epoch.to_string());
+        let bytes: serde_json::Value = serde_json::from_slice(
+            &pl_studio_storage::current_file::read_head(directory.path())
+                .await?
+                .unwrap(),
+        )?;
+        assert_eq!(bytes["checkpoint"]["savedRuntimeEpoch"], epoch.to_string());
         assert!(store.flush_current(epoch).await.is_err());
         assert_eq!(std::fs::read(&history)?, b"unreadable independent history");
 
@@ -338,7 +332,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn real_core_observer_replacement_joins_old_subscription_and_close_rejects_new_admission()
     -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -395,7 +389,16 @@ mod tests {
             }],
         }])
         .await?;
-        observed(&writer, |state| state.dirty).await;
+        let revision = *new.subscribe_current_dirty().borrow();
+        observed(&writer, |state| {
+            state.receipt.as_ref().is_some_and(|receipt| {
+                receipt.runtime_epoch == new.runtime_epoch()
+                    && receipt.snapshot_revision >= revision
+            })
+        })
+        .await;
+        let saved = store.load_current().await?.unwrap();
+        assert_eq!(saved.state.runtime_facts[0].source_id, "new-fact");
         store
             .close_current(new.runtime_epoch(), crate::session::ClosePurpose::Preserve)
             .await?;

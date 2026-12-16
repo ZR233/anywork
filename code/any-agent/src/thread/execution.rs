@@ -35,6 +35,7 @@ pub(super) enum PrimaryCompletion {
         step: StepWork,
         exit: crate::model::ModelCallExit,
     },
+    DispatchSaved(Result<(), ThreadError>),
     InlineTool(super::tool_execution::ToolExecutionCompletion),
     ExecutionsJoined(
         crate::tool::task::ExecutionTasks<super::tool_execution::ToolExecutionCompletion>,
@@ -567,6 +568,30 @@ impl Owner {
     ) -> Result<DispatchSummary, ThreadError> {
         if output.tool_calls.is_empty() {
             return Ok(DispatchSummary::default());
+        }
+
+        // The assistant record already names every call in order. A single receipt
+        // covers the whole batch, including inline calls. Keep servicing the owner
+        // while the writer is busy, including process receipt acknowledgements.
+        if let Some(port) = &self.execution_persistence {
+            let save = port.before_dispatch(*self.current_dirty.borrow());
+            let cancel = self
+                .active
+                .as_ref()
+                .expect("dispatch owns a run")
+                .turn_cancel
+                .clone();
+            self.primary = Some(PrimaryWork::new(false, async move {
+                PrimaryCompletion::DispatchSaved(tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(ThreadError::Cancelled),
+                    result = save => result.map_err(ThreadError::Storage),
+                })
+            }));
+            let PrimaryCompletion::DispatchSaved(result) = self.wait_primary(io).await else {
+                unreachable!("dispatch owns the checkpoint wait")
+            };
+            result?;
         }
 
         let operation = format!("batch-receipts:{}", output.attempt_id);

@@ -19,7 +19,7 @@ async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source
     super::storage_fault_tests::register_test_thread(&store, &thread).await?;
     let session = store.product().registered_session_paths(&thread.id)?;
     std::fs::create_dir_all(session.root())?;
-    let path = session.current_file();
+    let path = session.legacy_current_file();
     let backups = session.root().join("migration-backups");
     let backup = backups.join("current-tool-declaration-v2/current.original.json");
     std::fs::write(&path, original)?;
@@ -106,9 +106,9 @@ async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() ->
         .root()
         .join("migration-backups/current-tool-result-v1/current.original.json");
     std::fs::create_dir_all(session.root())?;
-    std::fs::write(session.current_file(), &original)?;
+    std::fs::write(session.legacy_current_file(), &original)?;
     assert!(store.load_current_read_only(&thread).await.is_err());
-    assert_eq!(std::fs::read(session.current_file())?, original);
+    assert_eq!(std::fs::read(session.legacy_current_file())?, original);
     assert!(!backup.exists());
 
     let recovered = load_current_for_recovery(&store, &thread)
@@ -119,10 +119,10 @@ async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() ->
     assert_eq!(recovered.saved_runtime_epoch, before.saved_runtime_epoch);
     assert_eq!(recovered.state.context, before.state.context);
     assert_eq!(recovered.state.discovered_tools[0].definition.name(), "old");
-    let published = std::fs::read(session.current_file())?;
+    let published = std::fs::read(session.legacy_current_file())?;
     assert_eq!(std::fs::read(&backup)?, original);
     assert!(load_current_for_recovery(&store, &thread).await?.is_some());
-    assert_eq!(std::fs::read(session.current_file())?, published);
+    assert_eq!(std::fs::read(session.legacy_current_file())?, published);
     assert_eq!(std::fs::read(backup)?, original);
     assert!(!session.history_database().exists());
     assert!(
@@ -454,13 +454,13 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
             .pricing
             .add_costs(&crate::test_support::estimated_usd("0.25"));
         let bytes = serde_json::to_vec(&saved)?;
-        tokio::fs::write(paths.current_file(), &bytes).await?;
+        tokio::fs::write(paths.legacy_current_file(), &bytes).await?;
         let loaded =
             crate::studio::thread_factory::recovery::load_current_for_recovery(&store, &thread)
                 .await?
                 .context("saved current")?;
         assert!(!paths.history_database().try_exists()?);
-        assert_eq!(tokio::fs::read(paths.current_file()).await?, bytes);
+        assert_eq!(tokio::fs::read(paths.legacy_current_file()).await?, bytes);
         assert_eq!(loaded.state.usage_summary.totals.inference_count, 4);
         assert_eq!(
             loaded.state.usage_summary.pricing.standard.estimated_costs[0]
@@ -498,26 +498,29 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         records[1].id = "missing-provenance".into();
         saved.state.context.records = records.into();
         let unknown = serde_json::to_vec(&saved)?;
-        tokio::fs::write(paths.current_file(), &unknown).await?;
+        tokio::fs::write(paths.legacy_current_file(), &unknown).await?;
         assert!(
             crate::studio::thread_factory::recovery::load_current_for_recovery(&store, &thread)
                 .await
                 .is_err()
         );
-        assert_eq!(tokio::fs::read(paths.current_file()).await?, unknown);
+        assert_eq!(tokio::fs::read(paths.legacy_current_file()).await?, unknown);
         let mut records = saved.state.context.records.to_vec();
         records[1].id = "source:output".into();
         records[1].tool_calls[0].arguments =
             OpaquePayload::new("application/json", 1, r#"{"q":2}"#)?;
         saved.state.context.records = records.into();
         let conflict = serde_json::to_vec(&saved)?;
-        tokio::fs::write(paths.current_file(), &conflict).await?;
+        tokio::fs::write(paths.legacy_current_file(), &conflict).await?;
         assert!(
             crate::studio::thread_factory::recovery::load_current_for_recovery(&store, &thread)
                 .await
                 .is_err()
         );
-        assert_eq!(tokio::fs::read(paths.current_file()).await?, conflict);
+        assert_eq!(
+            tokio::fs::read(paths.legacy_current_file()).await?,
+            conflict
+        );
         assert_eq!(provider.recorded().len(), before);
     }
     let sent = provider.finish().await?;

@@ -44,7 +44,7 @@ async fn cold_session_meta_reports_corrupt_history_but_accepts_absence() -> Resu
     drop(owner);
     drop(runtime);
 
-    let current = tokio::fs::read(paths.current_file())
+    let current = tokio::fs::read(paths.context_database())
         .await
         .context("saved fixture Current")?;
     tokio::fs::write(paths.history_database(), b"invalid history database").await?;
@@ -62,7 +62,7 @@ async fn cold_session_meta_reports_corrupt_history_but_accepts_absence() -> Resu
         tokio::fs::read(paths.history_database()).await?,
         b"invalid history database"
     );
-    assert_eq!(tokio::fs::read(paths.current_file()).await?, current);
+    assert_eq!(tokio::fs::read(paths.context_database()).await?, current);
     assert!(!paths.root().join("migration-backups").exists());
     assert!(
         runtime
@@ -132,8 +132,12 @@ impl ColdConversation {
             .registered_session_paths(&thread_id)?;
         runtime.shutdown_runtime().await?;
         drop(runtime);
-        let current_path = paths.current_file();
-        let current = ThreadCurrent::from_json(&tokio::fs::read(&current_path).await?, &thread_id)?;
+        let current =
+            pl_studio_storage::current_file::load_checkpoint(paths.root(), &thread_id).await?;
+        // These corruption and migration cases explicitly inject legacy JSON into a closed fixture.
+        let current_path = paths.legacy_current_file();
+        tokio::fs::remove_file(paths.context_database()).await?;
+        tokio::fs::write(&current_path, serde_json::to_vec(&current)?).await?;
         let history_path = paths.history_database();
         assert_eq!(
             pl_studio_migration::history::inspect_history(&history_path, &thread_id, paths.root())
@@ -807,7 +811,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
     history_owner.close().await?;
     drop(history_owner);
     assert!(owner.observed_thread(id).is_none());
-    let current = tokio::fs::read(paths.current_file()).await?;
+    let current = tokio::fs::read(paths.context_database()).await?;
     let history = tokio::fs::read(paths.history_database()).await?;
     let request_count = saved.endpoint.recorded().len();
     let send = |input_id: &str| {
@@ -820,14 +824,15 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
             },
         )
     };
-    tokio::fs::write(paths.current_file(), b"{").await?;
+    tokio::fs::write(paths.context_database(), b"{").await?;
     let error = send("bad-child-current")
         .await
         .expect_err("invalid child Current must refuse the message");
     let error = anyhow::Error::new(error);
     let diagnostic = format!("{error:#}");
     assert!(
-        diagnostic.contains("load the saved conversation checkpoint") && diagnostic.contains("EOF"),
+        diagnostic.contains("load the saved conversation checkpoint")
+            && diagnostic.contains("missing context.sqlite checkpoint"),
         "{diagnostic}"
     );
     assert_rejected_before_publication(&runtime, id);
@@ -835,13 +840,13 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
         crate::studio_error_from_anyhow(error).code,
         StudioErrorCode::Storage
     );
-    assert_eq!(tokio::fs::read(paths.current_file()).await?, b"{");
+    assert_eq!(tokio::fs::read(paths.context_database()).await?, b"{");
     assert!(
         tokio::fs::read(paths.history_database()).await? == history,
         "child data rejection changed the saved history bytes"
     );
 
-    tokio::fs::write(paths.current_file(), &current).await?;
+    tokio::fs::write(paths.context_database(), &current).await?;
     let original = PathBuf::from(lease.path);
     let moved = original.with_extension("unavailable-fixture");
     tokio::fs::rename(&original, &moved).await?;
@@ -870,7 +875,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
     );
     assert!(owner.observed_thread(id).is_none());
     assert_eq!(saved.endpoint.recorded().len(), request_count);
-    assert_eq!(tokio::fs::read(paths.current_file()).await?, current);
+    assert_eq!(tokio::fs::read(paths.context_database()).await?, current);
     assert!(
         tokio::fs::read(paths.history_database()).await? == history,
         "child workspace rejection changed the saved history bytes"

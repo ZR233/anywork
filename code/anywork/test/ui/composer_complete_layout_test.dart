@@ -294,7 +294,7 @@ Widget completeComposerFixture({
       continuation: null,
       stopCommand: null,
       continueCommand: null,
-      saveBlocked: false,
+      storage: null,
       recoveryIssue: null,
       executionClosed: false,
       childInteractions: const [],

@@ -301,7 +301,7 @@ async fn cold_restore_rebinds_guidance_to_the_discoverable_tools() -> Result<()>
         original.instructions.base_override = "Frozen explicit base fixture.".into();
         original.instructions.user = "Frozen user fixture.".into();
         std::fs::write(env.repo.join("AGENTS.md"), "Frozen project fixture.")?;
-        env.restart_after_shutdown(|| {
+        env.restart_after_shutdown(async || {
             store.save(&original)?;
             Ok(())
         })
@@ -313,7 +313,7 @@ async fn cold_restore_rebinds_guidance_to_the_discoverable_tools() -> Result<()>
             .id;
         support::completed(&env, &thread, START).await?;
 
-        env.restart_after_shutdown(|| {
+        env.restart_after_shutdown(async || {
             let mut disabled = original.clone();
             disabled.skills.enabled = false;
             disabled.disabled_system_agents =
@@ -330,7 +330,7 @@ async fn cold_restore_rebinds_guidance_to_the_discoverable_tools() -> Result<()>
         .await?;
         support::submit(&env, &thread, DISABLED).await?;
 
-        env.restart_after_shutdown(|| {
+        env.restart_after_shutdown(async || {
             store.save(&original)?;
             Ok(())
         })

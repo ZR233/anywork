@@ -1569,11 +1569,7 @@ fn model_failure(message: String) -> any_agent::model::ModelError {
     }
 }
 
-/// Streaming output past the reserved reliable budget cancels the call with a typed fault.
-///
-/// The reservation is the admission gate: it is what makes "the next chunk would not fit" a fact
-/// the call can act on *before* the bytes become resident. The refusal is latched as the typed
-/// storage fault and new model/tool work is held until an explicit resume names the generation.
+/// Local truncation is a failed model attempt, not a failed write.
 #[tokio::test]
 async fn streaming_output_over_the_reliable_budget_cancels_with_a_typed_fault() {
     let store = GatedStore::new(Failure::Admission);
@@ -1596,24 +1592,16 @@ async fn streaming_output_over_the_reliable_budget_cancels_with_a_typed_fault() 
         .unwrap();
 
     // The call is cancelled once the second chunk cannot be retained; the refusal reached it.
-    let _ = within(thread.run_turn(turn("budget"))).await;
+    let error = within(thread.run_turn(turn("budget"))).await.unwrap_err();
     assert!(*refused.lock().unwrap());
-    let snapshot = thread.snapshot();
     assert!(
-        snapshot.persistence.resume_required,
-        "a truncated operation must owe an explicit resume"
+        matches!(error, ThreadError::Model(ref error) if error.kind == any_agent::model::ModelFailureKind::LocalOutputLimit),
+        "{error:?}"
     );
-    assert_eq!(
-        snapshot.persistence.fault,
-        Some(any_agent::thread::cold::StorageFaultKind::QueueFull),
-        "the truncation must travel as a typed storage fault, not error text"
-    );
-    let generation = snapshot.persistence.fault_generation;
-
-    // Only after the accepted partial result is durable may the explicit continue release it.
+    let snapshot = thread.snapshot();
+    assert!(!snapshot.persistence.resume_required);
+    assert_eq!(snapshot.persistence.fault, None);
     store.commit_durable();
-    within(thread.resume_storage(generation)).await.unwrap();
-    assert!(!thread.snapshot().persistence.resume_required);
     within(thread.close()).await.unwrap();
 }
 

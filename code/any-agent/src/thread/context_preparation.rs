@@ -1,9 +1,6 @@
 //! Optional host-owned context transformation before an ordinary model request is admitted.
 use super::*;
-use crate::{
-    model::{ModelFailureKind, ModelMemberSender},
-    tool::opaque::ProgramCatalogEntry,
-};
+use crate::{model::ModelMemberSender, tool::opaque::ProgramCatalogEntry};
 use extensions::{ExtensionMutation, ExtensionRecord};
 use std::{collections::BTreeMap, fmt, future::Future};
 
@@ -470,7 +467,7 @@ impl Owner {
             .take()
             .expect("preparation owns its admission");
         let member_error = if let Some((inference_id, _)) = call.model {
-            let error = self.finish_model_members();
+            let error = self.finish_model_members(&inference_id);
             self.model_members = None;
             self.settle_operation_output(&inference_id);
             error
@@ -495,28 +492,14 @@ impl Owner {
                 return Err(ThreadError::Cancelled);
             }
             let preparation = match (result?, &member_error) {
-                (
+                (ContextPreparation::Failed { error, mutations }, Some(failure)) => {
                     ContextPreparation::Failed {
-                        mut error,
+                        error: failure.annotate(error),
                         mutations,
-                    },
-                    Some(_),
-                ) => {
-                    // Internal member refusal may cancel the auxiliary network call.
-                    if error.kind == ModelFailureKind::Cancelled {
-                        error.kind = ModelFailureKind::InvalidResponse;
                     }
-                    error.context_recovery = None;
-                    ContextPreparation::Failed { error, mutations }
                 }
-                (preparation, Some(error)) => ContextPreparation::Failed {
-                    error: ModelError {
-                        kind: ModelFailureKind::InvalidResponse,
-                        context_recovery: None,
-                        details: None,
-                        usage: Default::default(),
-                        source: Some(Box::new(Arc::clone(error))),
-                    },
+                (preparation, Some(failure)) => ContextPreparation::Failed {
+                    error: failure.rejected(Default::default()),
                     mutations: match preparation {
                         ContextPreparation::Prepared {
                             rejected_mutations, ..

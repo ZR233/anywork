@@ -81,8 +81,9 @@ impl ChildFixture {
                     item_id: id,
                     call_id: id,
                     name: "api",
-                    // A real read-only tool call with a small, deterministic response.
-                    arguments: r#"{"query":"no-such-long-run-fixture-tool"}"#.into(),
+                    // Group matching is exact. Keyword ranking can match ordinary words
+                    // in a synthetic name and inflate the replayed tool output.
+                    arguments: r#"{"group":"__long_run_empty_group__"}"#.into(),
                 })
                 .collect();
             let reply = usage(responses_tool_calls(&base, MODEL, &calls));

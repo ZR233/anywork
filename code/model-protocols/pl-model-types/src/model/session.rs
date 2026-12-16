@@ -21,10 +21,7 @@ mod call_port;
 mod current;
 pub use call_port::{ApiCallEventSink, ModelCallPort};
 mod member;
-pub use current::{
-    CurrentCaptureError, CurrentCaptureHandle, CurrentCaptureReceiver, ModelCallExit,
-    ModelCurrentCaptureRequest,
-};
+pub use current::{DraftPublisher, ModelCallExit, ModelDraft};
 pub use member::{
     ApiCallEvent, ModelCompletedMember, ModelConnectionEvent, ModelConnectionEventKind,
     ModelConnectionFact, ModelConnectionReasonKind, ModelContentAvailableMember, ModelMemberError,
@@ -2056,6 +2053,8 @@ pub struct ModelUsage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelFailureKind {
+    LocalOutputLimit,
+    LocalCapacity,
     Cancelled,
     UnsupportedContent,
     IncompatibleContext,
@@ -2296,7 +2295,7 @@ pub struct PreparedModelCall {
     tool_projection: Option<OpaquePayload>,
     session_health: Option<Arc<SessionHealth>>,
     input_estimate: Option<TokenEstimate>,
-    current_capture: Option<CurrentCaptureHandle>,
+    draft: Option<ModelDraft>,
     future: BoxFuture<'static, ModelCallExit>,
 }
 
@@ -2323,18 +2322,18 @@ impl PreparedModelCall {
             session_health: None,
             tool_projection: None,
             request_metadata: None,
-            current_capture: None,
+            draft: None,
         }
     }
 
     /// Installs the single revocable capture endpoint serviced by this invocation's producer.
-    pub fn with_current_capture(mut self, capture: CurrentCaptureHandle) -> Self {
-        self.current_capture = Some(capture);
+    pub fn with_draft(mut self, capture: ModelDraft) -> Self {
+        self.draft = Some(capture);
         self
     }
 
-    pub fn current_capture(&self) -> Option<&CurrentCaptureHandle> {
-        self.current_capture.as_ref()
+    pub fn draft(&self) -> Option<&ModelDraft> {
+        self.draft.as_ref()
     }
 
     /// Freezes adapter-owned request provenance without exposing provider types to core.

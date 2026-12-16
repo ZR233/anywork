@@ -274,9 +274,13 @@ impl SessionPaths {
         self.root.join(HISTORY_FILE_NAME)
     }
 
-    /// Complete recovery state, independent of the session history database.
+    pub fn context_database(&self) -> PathBuf {
+        self.root.join(crate::current_file::JOURNAL_NAME)
+    }
+
+    /// Legacy checkpoint fixtures only.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn current_file(&self) -> PathBuf {
+    pub fn legacy_current_file(&self) -> PathBuf {
         self.root.join(CURRENT_FILE_NAME)
     }
 

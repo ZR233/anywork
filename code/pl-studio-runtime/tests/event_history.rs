@@ -12,7 +12,6 @@ use pl_studio_runtime::timeline::{
     ConversationEvent, ConversationFeed, LiveStatusPhase, TimelineItem, TimelinePatch,
 };
 use pl_studio_runtime::{ThreadWorkspaceMode, TurnState};
-use std::path::Path;
 use support::{Environment, pending_interaction, prompt_step, reached};
 
 fn demand() -> HistoryDemand {
@@ -63,7 +62,7 @@ async fn cold_recovery_interrupts_a_suspended_plan_without_replaying_its_program
             .runtime
             .open_persistence_queue_observation(Default::default());
         let suspended = loop {
-            if let Some(saved) = support::find_saved(&env.home, &id)?
+            if let Some(saved) = support::find_saved(&env.home, &id).await?
                 && saved.current.state.interactions.values().any(|record| {
                     record.request.turn_id == original.id
                         && record.state == InteractionState::Pending
@@ -84,8 +83,13 @@ async fn cold_recovery_interrupts_a_suspended_plan_without_replaying_its_program
         drop(persistence);
         // Reopen the last live checkpoint after resources have been released, as if the
         // process had stopped before the normal shutdown checkpoint could replace it.
-        env.restart_after_shutdown(|| {
-            std::fs::write(suspended.root.join("current.json"), suspended.current_bytes)?;
+        env.restart_after_shutdown(async || {
+            pl_studio_storage::current_file::rewind_fixture(
+                &suspended.root,
+                &suspended.current_bytes,
+                &id,
+            )
+            .await?;
             Ok(())
         })
         .await?;
@@ -501,24 +505,6 @@ return {first, second}"#});
     env.finish(result).await
 }
 
-fn saved_streaming_prefix(home: &Path, id: &str, head: &str) -> Result<Option<support::Saved>> {
-    let Some(saved) = support::find_saved(home, id)? else {
-        return Ok(None);
-    };
-    let Some(call) = saved.current.model_call.as_ref() else {
-        return Ok(None);
-    };
-    let any_agent::thread::current::SavedModelPhase::Streaming { stream } = &call.phase else {
-        return Ok(None);
-    };
-    let stream = pl_model::completion::ModelStreamCurrent::decode(stream)?;
-    Ok(stream
-        .content_parts
-        .iter()
-        .any(|part| part.text == head)
-        .then_some(saved))
-}
-
 async fn wait_for_streaming_text(feed: &ConversationFeed, expected: &str) -> Result<()> {
     loop {
         match feed.next_event().await {
@@ -533,8 +519,7 @@ async fn wait_for_streaming_text(feed: &ConversationFeed, expected: &str) -> Res
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_history()
--> Result<()> {
+async fn live_deltas_stay_out_of_checkpoint_and_immutable_history() -> Result<()> {
     use pl_provider_fixture::ReplyStage;
 
     let _tracing = tracing::subscriber::set_default(
@@ -596,22 +581,27 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         };
 
         // Subscribe before checking disk so a save between the read and recv is visible.
-        checkpoint.set("read the independently saved Current prefix");
+        checkpoint.set("read admitted model input");
         let persistence = env
             .runtime
             .open_persistence_queue_observation(Default::default());
         let saved_stream = loop {
-            if let Some(saved) = saved_streaming_prefix(&env.home, &id, &head)? {
+            if let Some(saved) = support::find_saved(&env.home, &id).await?
+                && saved.current.model_call.is_some()
+                && serde_json::to_string(&saved.current.state.context.records)?
+                    .contains("current-history")
+            {
+                ensure!(!serde_json::to_string(&saved.current)?.contains(&head));
                 break saved;
             }
             persistence
                 .next()
                 .await?
-                .context("persistence queue ended before current.json saved the prefix")?;
+                .context("persistence queue ended before saving the admitted input")?;
         };
         drop(persistence);
         ensure!(saved_stream.current.saved_runtime_epoch.to_string() == owner_epoch);
-        let current_path = saved_stream.root.join("current.json");
+        let current_path = saved_stream.root.join("context.sqlite");
 
         checkpoint.set("establish the initial durable History cut");
         env.runtime.synchronize_thread_observation(&id).await?;
@@ -637,6 +627,8 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
             "pure stream deltas entered immutable History"
         );
         archive.close().await;
+        let checkpoint_after = support::saved(&env.home, &id).await?;
+        ensure!(!serde_json::to_string(&checkpoint_after.current)?.contains(&head));
         let released = std::time::Instant::now();
         terminal_stage.release();
         checkpoint.set("read the committed final assistant body");
@@ -702,8 +694,9 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
 
         // Inject only while closed. The independent History API must work without Current.
         checkpoint.set("read cold History with a broken Current file");
-        env.restart_after_shutdown(|| {
-            std::fs::write(&current_path, b"broken current JSON")?;
+        env.restart_after_shutdown(async || {
+            std::fs::rename(&current_path, current_path.with_extension("original"))?;
+            std::fs::write(&current_path, b"broken checkpoint")?;
             Ok(())
         })
         .await?;
@@ -752,9 +745,16 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         );
         history.close().await;
 
-        checkpoint.set("reopen the saved prefix without activating execution");
-        env.restart_after_shutdown(|| {
-            std::fs::write(&current_path, &saved_stream.current_bytes)?;
+        checkpoint.set("reopen the admitted input without activating execution");
+        env.restart_after_shutdown(async || {
+            std::fs::remove_file(&current_path)?;
+            std::fs::rename(current_path.with_extension("original"), &current_path)?;
+            pl_studio_storage::current_file::rewind_fixture(
+                &saved_stream.root,
+                &saved_stream.current_bytes,
+                &id,
+            )
+            .await?;
             Ok(())
         })
         .await?;
@@ -797,7 +797,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
 }
 
 #[tokio::test]
-async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_saved_json()
+async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_saved_journal()
 -> Result<()> {
     use pl_provider_fixture::{Reply, ReplyStage};
     use pl_studio_runtime::{StudioPromptInput, SubmitPromptRequest, ThreadWorkspaceMode};
@@ -961,9 +961,9 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
         );
         second_stage.release();
         support::completed_prompt(&env.runtime, id, "restart-r2").await?;
-        // Direct overwrite can make the saved JSON unreadable. A directory holds that
-        // condition deterministically even if the periodic writer runs during admission.
-        let path = saved.root.join("current.json");
+        // The live owner must not read the journal. A directory holds that
+        // condition deterministically even if the event writer runs during admission.
+        let path = saved.root.join("context.sqlite");
         let bytes = std::fs::read(&path)?;
         std::fs::remove_file(&path)?;
         std::fs::create_dir(&path)?;

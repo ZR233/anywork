@@ -217,17 +217,12 @@ impl ModelInvocationContext {
     pub(super) async fn admit_connection(
         &self,
         fact: pl_model_types::model::ModelConnectionFact,
-        current: Option<&mut super::current::CurrentProducer>,
     ) -> std::result::Result<(), pl_model_types::model::ModelMemberError> {
         let Some(members) = self.members.as_ref() else {
             return Ok(());
         };
         let admission = members.connection(fact, self.cancellation.as_ref());
-        if let Some(current) = current {
-            current.wait(admission, None).await
-        } else {
-            admission.await
-        }
+        admission.await
     }
 
     pub(super) fn current_generation(&self) -> u32 {

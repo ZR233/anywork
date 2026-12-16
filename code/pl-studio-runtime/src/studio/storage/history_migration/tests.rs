@@ -72,7 +72,7 @@ async fn product_conversation_open_prepares_history_from_6_52() -> anyhow::Resul
         )).await?;
         db.close().await?;
         #[cfg(feature = "history-migration")]
-        let current = std::fs::read(paths.current_file())?;
+        let current = std::fs::read(paths.context_database())?;
         #[cfg(not(feature = "history-migration"))]
         let original_history = std::fs::read(&path)?;
         let backups = paths
@@ -93,8 +93,9 @@ async fn product_conversation_open_prepares_history_from_6_52() -> anyhow::Resul
 
         #[cfg(not(feature = "history-migration"))]
         {
-            let current_path = paths.current_file();
-            let mut old_current: serde_json::Value = serde_json::from_slice(&std::fs::read(&current_path)?)?;
+            let current_path = paths.legacy_current_file();
+            let mut old_current = serde_json::to_value(pl_studio_storage::current_file::load_checkpoint(paths.root(), &thread.id).await?)?;
+            std::fs::remove_file(paths.context_database())?;
             old_current["schemaVersion"] = 1.into();
             let old_current = serde_json::to_vec(&old_current)?;
             std::fs::write(&current_path, &old_current)?;
@@ -143,7 +144,7 @@ async fn product_conversation_open_prepares_history_from_6_52() -> anyhow::Resul
             let original: String = backup.query_one_raw(statement("SELECT payload_json FROM history_events WHERE event_id='detail'", vec![])).await?.unwrap().try_get_by_index(0)?;
             assert_eq!(original, detail);
             backup.close().await?;
-            assert_eq!(std::fs::read(paths.current_file())?, current);
+            assert_eq!(std::fs::read(paths.context_database())?, current);
         }
         assert!(env.root_provider.recorded().is_empty());
         Ok(())

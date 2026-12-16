@@ -5,25 +5,34 @@ use std::{fmt, future::Future, sync::Arc};
 use tokio::sync::oneshot;
 
 /// Host port to the serialized Current writer. The callback should capture a weak writer handle.
-/// The owner polls the returned future independently of any individual Process waiter.
+/// The first callback must acknowledge the published call batch before dispatch.
+/// The second handles process receipts independently of any individual Process waiter.
 /// The writer reports the definitive outcome through `AgentHost::finish_process_observation_save`
 /// before starting another write. The callback can be dropped once the owner has that outcome.
 #[derive(Clone)]
-pub struct ProcessObservationPersistence {
-    save: Arc<dyn Fn(ProcessObservationSave) -> ProcessObservationSaveFuture + Send + Sync>,
+pub struct ExecutionPersistence {
+    dispatch: Arc<dyn Fn(u64) -> SaveFuture + Send + Sync>,
+    save: Arc<dyn Fn(ProcessObservationSave) -> SaveFuture + Send + Sync>,
 }
 
-type ProcessObservationSaveFuture = BoxFuture<'static, Result<(), Arc<ColdStoreError>>>;
+type SaveFuture = BoxFuture<'static, Result<(), Arc<ColdStoreError>>>;
 
-impl ProcessObservationPersistence {
-    pub fn new<F, Fut>(callback: F) -> Self
+impl ExecutionPersistence {
+    pub fn new<F, Fut, D, Ack>(dispatch: D, callback: F) -> Self
     where
+        D: Fn(u64) -> Ack + Send + Sync + 'static,
+        Ack: Future<Output = Result<(), Arc<ColdStoreError>>> + Send + 'static,
         F: Fn(ProcessObservationSave) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), Arc<ColdStoreError>>> + Send + 'static,
     {
         Self {
+            dispatch: Arc::new(move |revision| Box::pin(dispatch(revision))),
             save: Arc::new(move |save| Box::pin(callback(save))),
         }
+    }
+
+    pub(in crate::thread) fn before_dispatch(&self, revision: u64) -> SaveFuture {
+        (self.dispatch)(revision)
     }
 
     pub(in crate::thread) async fn save(
@@ -34,9 +43,9 @@ impl ProcessObservationPersistence {
     }
 }
 
-impl fmt::Debug for ProcessObservationPersistence {
+impl fmt::Debug for ExecutionPersistence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProcessObservationPersistence")
+        f.debug_struct("ExecutionPersistence")
             .finish_non_exhaustive()
     }
 }
@@ -128,13 +137,13 @@ impl ThreadCurrent {
 impl AgentHost {
     /// Installs the Current writer port once for this physical owner.
     /// Attach before starting Programs so their observations use the writer.
-    pub async fn attach_process_observation_persistence(
+    pub async fn attach_execution_persistence(
         &self,
-        persistence: ProcessObservationPersistence,
+        persistence: ExecutionPersistence,
     ) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
         self.events
-            .send(LoopEvent::AttachProcessObservationPersistence { persistence, reply })
+            .send(LoopEvent::AttachExecutionPersistence { persistence, reply })
             .await
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?

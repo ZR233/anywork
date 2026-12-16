@@ -425,11 +425,6 @@ fn current_error(error: &any_agent::thread::current::CurrentError) -> StudioErro
             "Current observation is closed",
             false,
         ),
-        Current::CaptureTimedOut => StudioError::new(
-            StudioErrorCode::Busy,
-            "Current capture did not complete in time",
-            true,
-        ),
         Current::PendingInteraction | Current::PendingPermission | Current::NotPaused => {
             StudioError::new(
                 StudioErrorCode::Conflict,
@@ -823,12 +818,6 @@ mod conversation_read_tests {
                 ))),
                 StudioErrorCode::Storage,
                 false,
-                None,
-            ),
-            (
-                anyhow::Error::new(CurrentError::CaptureTimedOut),
-                StudioErrorCode::Busy,
-                true,
                 None,
             ),
             (

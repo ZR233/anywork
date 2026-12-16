@@ -1000,7 +1000,7 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
         .thread_persistence()
         .current_writer(&root.id, host.root().to_path_buf())
         .await?;
-    let current_file = host.current_file();
+    let current_file = host.context_database();
     tokio::fs::rename(&current_file, current_file.with_extension("json.saved")).await?;
     tokio::fs::create_dir(&current_file).await?;
     owner
@@ -1017,7 +1017,7 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
     .await?
     .expect_err("the live Current writer must expose its real save failure");
     ensure!(
-        format!("{save_error:#}").contains("current.json"),
+        format!("{save_error:#}").contains("context.sqlite"),
         "{save_error:#}"
     );
     let failed_current = current_writer
@@ -2661,7 +2661,7 @@ mod required {
             .store
             .product()
             .registered_session_paths(id)?
-            .current_file();
+            .context_database();
         tokio::fs::create_dir_all(&current_file).await?;
         let projection = spawn_live_projection_for_thread(runtime.store.clone(), id);
         let mut spec =
@@ -2704,7 +2704,7 @@ mod required {
         .await?
         .expect_err("the private owner must retain its real Current failure");
         ensure!(
-            format!("{save_error:#}").contains("current.json"),
+            format!("{save_error:#}").contains("context.sqlite"),
             "{save_error:#}"
         );
         let record = runtime

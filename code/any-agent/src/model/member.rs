@@ -296,7 +296,6 @@ impl MemberAdmissionSender {
     }
 
     pub(crate) fn with_output(mut self, output: Arc<super::OutputBudget>) -> Self {
-        output.track_member_claims();
         self.output = Some(output);
         self
     }

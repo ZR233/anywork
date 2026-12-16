@@ -64,7 +64,7 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
             .store
             .product()
             .registered_session_paths(id)?
-            .current_file();
+            .context_database();
         let current_writer = runtime
             .store
             .product()
@@ -123,7 +123,7 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
             "the scoped statistics read must still be blocked"
         );
         let saved =
-            any_agent::thread::current::ThreadCurrent::from_json(&std::fs::read(path)?, id)?;
+            pl_studio_storage::current_file::load_checkpoint(path.parent().unwrap(), id).await?;
         assert_eq!(saved.state.lifecycle, ThreadLifecycle::Closed);
         assert!(saved.state.execution.is_none());
         assert!(current_writer.is_joined());
@@ -233,12 +233,12 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
             .store
             .product()
             .registered_session_paths(id)?
-            .current_file();
-        let saved = std::fs::read_to_string(path)?;
-        let current = any_agent::thread::current::ThreadCurrent::from_json(saved.as_bytes(), id)?;
+            .context_database();
+        let current =
+            pl_studio_storage::current_file::load_checkpoint(path.parent().unwrap(), id).await?;
         assert_eq!(current.saved_runtime_epoch, epoch);
         assert!(current.state.execution.is_none());
-        assert!(saved.contains("saved first response"));
+        assert!(serde_json::to_string(&current.state.context)?.contains("saved first response"));
 
         let error = runtime
             .open_conversation_feed(id, 8)
@@ -742,11 +742,13 @@ async fn source_selection_follows_a_replaced_observation_without_reading_current
             .store
             .product()
             .registered_session_paths(&thread.id)?
-            .current_file();
+            .context_database();
+        let original = tokio::fs::read(&path).await?;
         tokio::fs::write(&path, b"invalid current after replacement is ready").await?;
         resume.cancel();
 
         let opened = opening.await;
+        tokio::fs::write(&path, original).await?;
         let result = match opened {
             Ok(feed) => {
                 let actual = feed.session_meta_snapshot().owner_epoch;

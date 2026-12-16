@@ -357,7 +357,7 @@ impl CoreModelSession for ThreadModelSession {
             let current = current.take_final();
             pl_model_types::model::ModelCallExit { result, current }
         })
-        .with_current_capture(capture);
+        .with_draft(capture);
         let call = call
             .with_tool_projection(tool_projection)
             .with_request_metadata(request_metadata)
@@ -586,6 +586,6 @@ mod contract_tests {
             })
             .await
             .expect("prepare isolated model request");
-        assert!(prepared.current_capture().is_some());
+        assert!(prepared.draft().is_some());
     }
 }

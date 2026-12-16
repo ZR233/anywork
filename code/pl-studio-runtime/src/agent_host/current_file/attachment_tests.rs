@@ -451,7 +451,7 @@ async fn opaque_attachments_require_retained_bytes_in_all_recovery_contents() ->
             expected,
             "{slot:?}: intact attachment must round-trip"
         );
-        let path = directory.path().join(CURRENT_FILE_NAME);
+        let path = directory.path().join("context.sqlite");
         let original = std::fs::read(&path)?;
         std::fs::remove_file(asset_path(directory.path(), &reference))?;
         assert!(
@@ -461,7 +461,7 @@ async fn opaque_attachments_require_retained_bytes_in_all_recovery_contents() ->
         assert_eq!(
             std::fs::read(&path)?,
             original,
-            "{slot:?}: failed load must preserve the original JSON"
+            "{slot:?}: failed load must preserve the journal"
         );
     }
     Ok(())
@@ -493,7 +493,7 @@ async fn opaque_attachment_load_rejects_wrong_length_missing_identity_and_trunca
             RuntimeEpoch::new(),
         ))
         .await?;
-        let path = directory.path().join(CURRENT_FILE_NAME);
+        let path = directory.path().join("context.sqlite");
         let original = std::fs::read(&path)?;
         assert!(file.read(CurrentRead::Strict).await.is_err());
         assert_eq!(std::fs::read(path)?, original);
@@ -504,7 +504,7 @@ async fn opaque_attachment_load_rejects_wrong_length_missing_identity_and_trunca
         RuntimeEpoch::new(),
     ))
     .await?;
-    let path = directory.path().join(CURRENT_FILE_NAME);
+    let path = directory.path().join("context.sqlite");
     let original = std::fs::read(&path)?;
     // An externally truncated resource must not restore the saved Current.
     std::fs::write(
@@ -539,7 +539,7 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
             RuntimeEpoch::new(),
         ))
         .await?;
-        let path = directory.path().join(CURRENT_FILE_NAME);
+        let path = directory.path().join("context.sqlite");
         let original = std::fs::read(&path)?;
         assert!(
             file.read(CurrentRead::Strict).await.is_err(),
@@ -572,7 +572,7 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
     use crate::agent_host::current_writer::CurrentSource;
     use crate::studio::storage::{coordinator::new_storage_coordinator, state::state_store};
@@ -619,7 +619,7 @@ async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
         .attach_current(new_storage_coordinator(), None, epoch, source)
         .await?;
     let receipt = store.flush_current(epoch).await?;
-    let path = directory.path().join(CURRENT_FILE_NAME);
+    let path = directory.path().join("context.sqlite");
     // Reusing the completed save receipt does not reopen the resource; a cold load does.
     let good_path = asset_path(directory.path(), &good);
     std::fs::remove_file(&good_path)?;

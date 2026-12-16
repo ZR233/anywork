@@ -283,7 +283,7 @@ impl Store {
             .operations
             .get_mut(operation_id)
             .expect("registered operation");
-        if bytes > operation.limit {
+        if bytes.saturating_sub(operation.transferred) > operation.limit {
             return Err(ColdStoreError {
                 source: Box::new(std::io::Error::other("operation limit")),
             });
@@ -329,6 +329,7 @@ impl Store {
 #[derive(Clone, Copy)]
 enum Ending {
     Complete,
+    ShortMembers,
     DuplicateAllocation,
     Cancel,
     Closing,
@@ -358,7 +359,17 @@ impl ModelSession for MemberModel {
         Ok(PreparedModelCall::new(async move {
             let sender = request.members.as_ref().unwrap();
             *held_sender.lock().unwrap() = Some(sender.clone());
-            if matches!(ending, Ending::Queued) {
+            if matches!(ending, Ending::ShortMembers) {
+                for index in 0..128 {
+                    let id = format!("short-{index}");
+                    for _ in 0..2 {
+                        sender
+                            .submit(0, id.clone(), payload.clone(), None)
+                            .await
+                            .map_err(model_error)?;
+                    }
+                }
+            } else if matches!(ending, Ending::Queued) {
                 // Exercise owner draining even if execute becomes ready in the same poll as send.
                 use futures::FutureExt;
                 assert!(
@@ -1017,11 +1028,11 @@ async fn exercise(ending: Ending) {
         assert_eq!(
             store.charges.lock().unwrap().len(),
             if matches!(ending, Ending::DuplicateAllocation) {
-                4
-            } else {
                 3
+            } else {
+                2
             },
-            "the preceding claim, resident envelope and member effect are charged; only a real duplicate allocation adds another charge"
+            "only the resident envelope and member effect are charged; only a real duplicate allocation adds another charge"
         );
     }
     let closing = if matches!(ending, Ending::Closing) {
@@ -1125,6 +1136,13 @@ async fn ready_execute_drains_the_slot_without_waiting_for_sender_eof() {
 #[tokio::test]
 async fn durable_member_effect_keeps_exact_dedup_body_funded_until_call_release() {
     durable_member_funding(false, vec![]).await;
+    durable_member_funding(
+        false,
+        vec![ContextContent::Text {
+            text: "x".repeat(16 * 1024 * 1024).into(),
+        }],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1142,7 +1160,9 @@ async fn delayed_running_claim_cannot_spend_the_exact_registry_resident_charge()
 async fn durable_member_funding(reject_first_running: bool, content: Vec<ContextContent>) {
     let admitted = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let body = "opaque allocation without progress".repeat(512);
+    let large_input =
+        matches!(content.first(), Some(ContextContent::Text {text}) if text.len() >= 16*1024*1024);
+    let body = "x".repeat(if large_input { 1024 } else { 16 * 1024 });
     let body_bytes = body.len() as u64;
     let store = Arc::new(Store {
         durable_on_admit: true,
@@ -1177,7 +1197,7 @@ async fn durable_member_funding(reject_first_running: bool, content: Vec<Context
                 .await
         })
     };
-    tokio::time::timeout(Duration::from_secs(5), admitted.notified())
+    tokio::time::timeout(Duration::from_secs(30), admitted.notified())
         .await
         .unwrap();
     assert_eq!(
@@ -1201,6 +1221,9 @@ async fn durable_member_funding(reject_first_running: bool, content: Vec<Context
     );
     {
         let account = store.accounting.lock().unwrap();
+        if large_input {
+            assert!(account.running_effect_bytes.unwrap() > 16 * 1024 * 1024);
+        }
         let member_sequence = account.member_sequence.expect("member actually admitted");
         assert!(account.durable >= member_sequence);
         assert_eq!(account.effect_bytes(), 0);
@@ -1214,16 +1237,8 @@ async fn durable_member_funding(reject_first_running: bool, content: Vec<Context
             "strong call-local opaque body needs resident funds after effect durability: {} < {body_bytes}",
             operation.retained()
         );
-        // With no progress, the backend first funds the complete preceding claim E, then receives
-        // the full opaque+registry resident R as a distinct increment. Measure R from that grant,
-        // not a guessed struct size or a lower bound on its body.
         let charges = store.charges.lock().unwrap();
-        let preceding = account.running_effect_bytes.unwrap();
-        assert_eq!(
-            charges[0], preceding,
-            "the complete preceding claim is funded first"
-        );
-        let resident = charges[1] - charges[0];
+        let resident = charges[0];
         assert!(
             resident > body_bytes,
             "R includes the registry metadata obligation"
@@ -1245,21 +1260,17 @@ async fn durable_member_funding(reject_first_running: bool, content: Vec<Context
                 );
             }
         }
-        if reject_first_running {
-            assert_eq!(
-                account.transfers.len(),
-                2,
-                "Running precedes the member in the same pending queue"
-            );
-            assert!(account.transfers[0].sequence < account.transfers[1].sequence);
-            assert_eq!(account.transfers[0].taken, preceding);
-            assert_eq!(account.transfers[1].taken, account.transfers[1].bytes);
-        }
+        assert_eq!(
+            account.transfers.len(),
+            1,
+            "input history cannot draw on the model reservation"
+        );
+        assert_eq!(account.transfers[0].taken, account.transfers[0].bytes);
         assert_eq!(account.releases, 0);
     }
     assert!(!store.flushed.load(Ordering::SeqCst));
     release.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), task)
+    tokio::time::timeout(Duration::from_secs(30), task)
         .await
         .unwrap()
         .unwrap()
@@ -1267,7 +1278,7 @@ async fn durable_member_funding(reject_first_running: bool, content: Vec<Context
     {
         let account = store.accounting.lock().unwrap();
         let charges = store.charges.lock().unwrap();
-        let resident = charges[1] - charges[0];
+        let resident = charges[0];
         assert!(
             account.terminal_member_retained.unwrap() >= resident,
             "terminal claim must not consume the live dedup body's resident funding"
@@ -1281,16 +1292,22 @@ async fn durable_member_funding(reject_first_running: bool, content: Vec<Context
 }
 
 #[tokio::test]
-async fn synchronous_cold_refusal_keeps_member_in_the_original_pending_obligation() {
+async fn short_members_are_published_once_with_immediate_or_delayed_handoff() {
+    for delayed in [false, true] {
+        check_short_members(delayed).await;
+    }
+}
+
+async fn check_short_members(delayed: bool) {
     let admitted = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let store = Arc::new(Store::default());
-    store.reject_member.store(true, Ordering::SeqCst);
+    store.reject_member.store(delayed, Ordering::SeqCst);
     let model = MemberModel {
         admitted: admitted.clone(),
         release: release.clone(),
         held_sender: Default::default(),
-        ending: Ending::Complete,
+        ending: Ending::ShortMembers,
         body: "pending member".into(),
     };
     let thread = crate::support::start("members".into(), DynModelSession::new(model))
@@ -1317,6 +1334,17 @@ async fn synchronous_cold_refusal_keeps_member_in_the_original_pending_obligatio
     tokio::time::timeout(Duration::from_secs(5), admitted.notified())
         .await
         .unwrap();
+    let published = || {
+        store
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|write| write.effect.model_members.iter())
+            .map(|member| member.member_id.clone())
+            .collect::<Vec<_>>()
+    };
+    let expected: Vec<_> = (0..128).map(|index| format!("short-{index}")).collect();
     assert_eq!(
         thread
             .effects()
@@ -1325,16 +1353,15 @@ async fn synchronous_cold_refusal_keeps_member_in_the_original_pending_obligatio
             .iter()
             .map(|e| e.model_members.len())
             .sum::<usize>(),
-        1
+        128
     );
-    assert!(
-        store
-            .writes
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|w| w.effect.model_members.is_empty())
-    );
+    if delayed {
+        assert!(published().is_empty());
+        assert!(store.accounting.lock().unwrap().transfers.is_empty());
+    } else {
+        assert_eq!(published(), expected);
+        assert_eq!(store.accounting.lock().unwrap().transfers.len(), 128);
+    }
     assert!(!store.released.load(Ordering::SeqCst));
     assert!(!store.flushed.load(Ordering::SeqCst));
     store.reject_member.store(false, Ordering::SeqCst);
@@ -1344,16 +1371,7 @@ async fn synchronous_cold_refusal_keeps_member_in_the_original_pending_obligatio
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(
-        store
-            .writes
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|w| w.effect.model_members.len())
-            .sum::<usize>(),
-        1
-    );
+    assert_eq!(published(), expected);
     assert!(store.released.load(Ordering::SeqCst));
     thread.close().await.unwrap();
 }

@@ -5,7 +5,7 @@ use any_agent::context::{
     ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload,
 };
 use any_agent::model::{
-    CancellationToken, CurrentCaptureHandle, DynModelSession, ModelCallExit, ModelContextRecovery,
+    CancellationToken, DynModelSession, ModelCallExit, ModelContextRecovery, ModelDraft,
     ModelError, ModelFailureKind, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
     ModelToolDeclaration, ModelUsage, PreparedModelCall, ToolCallMode, ToolProgress,
     ToolProgressUpdate,
@@ -596,7 +596,6 @@ struct ProducerSession {
     prepare_release: Arc<Notify>,
     finish: Arc<Notify>,
     change: Arc<Notify>,
-    finish_on_capture: bool,
 }
 
 impl ProducerSession {
@@ -606,7 +605,6 @@ impl ProducerSession {
             prepare_release: Arc::new(Notify::new()),
             finish: Arc::new(Notify::new()),
             change: Arc::new(Notify::new()),
-            finish_on_capture: false,
         }
     }
 }
@@ -618,13 +616,15 @@ impl ModelSession for ProducerSession {
             () = self.prepare_release.notified() => {},
             () = request.cancellation.cancelled() => return Err(ModelError { context_recovery: None, details: None, kind: ModelFailureKind::Cancelled, usage: Box::default(), source: None }),
         }
-        let (capture, mut receiver) = CurrentCaptureHandle::channel();
+        let (capture, receiver) = ModelDraft::channel(
+            &request.attempt_id,
+            OpaquePayload::text("full current while network is pending"),
+        );
         let finish = self.finish.clone();
         let change = self.change.clone();
-        let finish_on_capture = self.finish_on_capture;
         let prepared = PreparedModelCall::new_with_current(async move {
             let final_stream = OpaquePayload::text("last complete accepted stream");
-            let mut current_text = OpaquePayload::text("full current while network is pending");
+
             loop {
                 tokio::select! {
                     () = request.cancellation.cancelled() => return ModelCallExit {
@@ -635,19 +635,11 @@ impl ModelSession for ProducerSession {
                         result: Ok(output(&request.attempt_id, request.context.revision)), current: Some(final_stream),
                     },
                     () = change.notified() => {
-                        current_text = OpaquePayload::text("changed opaque-only state");
-                        receiver.mark_dirty();
-                    },
-                    Some(capture) = receiver.recv() => {
-                        assert_eq!(capture.attempt_id, request.attempt_id);
-                        if finish_on_capture {
-                            return ModelCallExit { result: Ok(output(&request.attempt_id, request.context.revision)), current: Some(final_stream) };
-                        }
-                        if !capture.cancellation.is_cancelled() { let _ = capture.reply.send(Ok(current_text.clone())); }
+                        receiver.publish(OpaquePayload::text("changed opaque-only state"));
                     }
                 }
             }
-        }).with_current_capture(capture).with_request_metadata(OpaquePayload::text("frozen options"));
+        }).with_draft(capture).with_request_metadata(OpaquePayload::text("frozen options"));
         Ok(prepared)
     }
 
@@ -729,7 +721,7 @@ async fn direct_step_input_survives_preparation_and_admits_once_then_stream_capt
 }
 
 #[tokio::test]
-async fn opaque_only_changes_mark_current_dirty_without_a_display_preview() {
+async fn opaque_only_changes_stay_in_memory_without_advancing_the_checkpoint() {
     let session = ProducerSession::new();
     session.prepare_release.notify_one();
     let thread = crate::support::start("thread".into(), DynModelSession::new(session.clone()))
@@ -753,21 +745,27 @@ async fn opaque_only_changes_mark_current_dirty_without_a_display_preview() {
     let mut dirty = thread.subscribe_current_dirty();
     dirty.borrow_and_update();
     session.change.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(1), dirty.changed())
-        .await
-        .unwrap()
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            let live = thread.capture_current(CancellationToken::new()).await.unwrap();
+            if matches!(live.model_call.unwrap().phase, SavedModelPhase::Streaming { stream } if stream.content() == "changed opaque-only state") { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    assert!(!dirty.has_changed().unwrap());
+    let checkpoint = thread
+        .execution_checkpoint(CancellationToken::new())
         .unwrap();
+    assert!(matches!(
+        checkpoint.model_call.unwrap().phase,
+        SavedModelPhase::Preparing {
+            pending_step_input: None
+        }
+    ));
     assert_eq!(
         thread.snapshot().observation_revision,
         before,
         "opaque dirty notification must not publish a UI snapshot"
-    );
-    let current = thread
-        .capture_current(CancellationToken::new())
-        .await
-        .unwrap();
-    assert!(
-        matches!(current.model_call.unwrap().phase, SavedModelPhase::Streaming { stream } if stream.content() == "changed opaque-only state")
     );
     thread.close().await.unwrap();
     assert!(run.await.unwrap().is_err());
@@ -775,33 +773,22 @@ async fn opaque_only_changes_mark_current_dirty_without_a_display_preview() {
 
 #[derive(Debug, Clone, Default)]
 struct GatedCaptureSession {
-    entered: Arc<Notify>,
-    release: Arc<Notify>,
     finish: Arc<Notify>,
-    captures: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ModelSession for GatedCaptureSession {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
-        let (capture, mut receiver) = CurrentCaptureHandle::channel();
+        let (draft, _publisher) =
+            ModelDraft::channel(&request.attempt_id, OpaquePayload::text("complete stream"));
         let session = self.clone();
         Ok(PreparedModelCall::new_with_current(async move {
-            loop {
-                tokio::select! {
-                    () = session.finish.notified() => return ModelCallExit {
-                        result: Ok(output(&request.attempt_id, request.context.revision)),
-                        current: Some(OpaquePayload::text("final stream")),
-                    },
-                    Some(capture) = receiver.recv() => {
-                        session.captures.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        session.entered.notify_one();
-                        session.release.notified().await;
-                        let _ = capture.reply.send(Ok(OpaquePayload::text("complete stream")));
-                    }
-                }
+            session.finish.notified().await;
+            ModelCallExit {
+                result: Ok(output(&request.attempt_id, request.context.revision)),
+                current: Some(OpaquePayload::text("final stream")),
             }
         })
-        .with_current_capture(capture))
+        .with_draft(draft))
     }
 
     async fn close(&mut self) -> Result<(), ModelError> {
@@ -833,11 +820,6 @@ async fn current_capture_accepts_inbox_changes_without_recapturing_stream() {
         }
     });
     wait_running(&thread).await;
-    let capture = tokio::spawn({
-        let thread = thread.clone();
-        async move { thread.capture_current(CancellationToken::new()).await }
-    });
-    session.entered.notified().await;
     thread
         .send_message(any_agent::thread::inbox::ThreadMessage {
             id: "arrived".into(),
@@ -848,15 +830,13 @@ async fn current_capture_accepts_inbox_changes_without_recapturing_stream() {
         })
         .await
         .unwrap();
-    session.release.notify_one();
-    let current = capture.await.unwrap().unwrap();
+    let current = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(current.state.inbox.len(), 1);
     assert!(
         matches!(current.model_call.unwrap().phase, SavedModelPhase::Streaming { stream } if stream.content() == "complete stream")
-    );
-    assert_eq!(
-        session.captures.load(std::sync::atomic::Ordering::SeqCst),
-        1
     );
     session.finish.notify_one();
     run.await.unwrap().unwrap();
@@ -864,12 +844,7 @@ async fn current_capture_accepts_inbox_changes_without_recapturing_stream() {
 }
 
 struct SwitchingCaptureSession {
-    first_capture: Option<
-        tokio::sync::oneshot::Sender<(
-            any_agent::model::ModelCurrentCaptureRequest,
-            any_agent::model::CurrentCaptureReceiver,
-        )>,
-    >,
+    first_capture: Option<tokio::sync::oneshot::Sender<(String, any_agent::model::DraftPublisher)>>,
     transition: Arc<Notify>,
     second_ready: Arc<Notify>,
     finish: Arc<Notify>,
@@ -881,10 +856,11 @@ impl ModelSession for SwitchingCaptureSession {
         let transition = self.transition.clone();
         let second_ready = self.second_ready.clone();
         let finish = self.finish.clone();
-        let (capture, mut receiver) = CurrentCaptureHandle::channel();
+        let (capture, receiver) =
+            ModelDraft::channel(&request.attempt_id, OpaquePayload::text("second stream"));
         Ok(PreparedModelCall::new_with_current(async move {
             if let Some(first_capture) = first_capture {
-                let captured = receiver.recv().await.unwrap();
+                let captured = request.attempt_id.clone();
                 let _ = first_capture.send((captured, receiver));
                 transition.notified().await;
                 let mut result = output(&request.attempt_id, request.context.revision);
@@ -895,19 +871,19 @@ impl ModelSession for SwitchingCaptureSession {
                     presentation_contract: None,
                     rejection: None,
                 }];
-                return ModelCallExit { result: Ok(result), current: Some(OpaquePayload::text("first final")) };
+                return ModelCallExit {
+                    result: Ok(result),
+                    current: Some(OpaquePayload::text("first final")),
+                };
             }
             second_ready.notify_one();
-            loop {
-                tokio::select! {
-                    Some(captured) = receiver.recv() => { let _ = captured.reply.send(Ok(OpaquePayload::text("second stream"))); },
-                    () = finish.notified() => return ModelCallExit {
-                        result: Ok(output(&request.attempt_id, request.context.revision)),
-                        current: Some(OpaquePayload::text("second final")),
-                    },
-                }
+            finish.notified().await;
+            ModelCallExit {
+                result: Ok(output(&request.attempt_id, request.context.revision)),
+                current: Some(OpaquePayload::text("second final")),
             }
-        }).with_current_capture(capture))
+        })
+        .with_draft(capture))
     }
     async fn close(&mut self) -> Result<(), ModelError> {
         Ok(())
@@ -915,7 +891,7 @@ impl ModelSession for SwitchingCaptureSession {
 }
 
 #[tokio::test]
-async fn stale_capture_is_retried_for_the_new_attempt() {
+async fn stale_draft_cannot_replace_the_new_attempt() {
     let (first_capture, captured) = tokio::sync::oneshot::channel();
     let transition = Arc::new(Notify::new());
     let second_ready = Arc::new(Notify::new());
@@ -946,21 +922,16 @@ async fn stale_capture_is_retried_for_the_new_attempt() {
         }
     });
     wait_running(&thread).await;
-    let capture = tokio::spawn({
-        let thread = thread.clone();
-        async move { thread.capture_current(CancellationToken::new()).await }
-    });
-    let (old_capture, old_receiver) = captured.await.unwrap();
-    let old_attempt = old_capture.attempt_id.clone();
+    let (old_attempt, old_receiver) = captured.await.unwrap();
     transition.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(5), second_ready.notified())
         .await
         .unwrap();
-    old_capture
-        .reply
-        .send(Ok(OpaquePayload::text("stale stream")))
+    old_receiver.publish(OpaquePayload::text("stale stream"));
+    let current = thread
+        .capture_current(CancellationToken::new())
+        .await
         .unwrap();
-    let current = capture.await.unwrap().unwrap();
     let call = current.model_call.unwrap();
     assert_ne!(call.source_attempt_id, old_attempt);
     assert!(
@@ -968,39 +939,6 @@ async fn stale_capture_is_retried_for_the_new_attempt() {
     );
     drop(old_receiver);
     finish.notify_one();
-    run.await.unwrap().unwrap();
-    thread.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn capture_rechecks_terminal_state_even_when_producer_closed_its_pending_reply() {
-    let mut session = ProducerSession::new();
-    session.finish_on_capture = true;
-    session.prepare_release.notify_one();
-    let thread = crate::support::start("thread".into(), DynModelSession::new(session))
-        .await
-        .unwrap();
-    let run = tokio::spawn({
-        let thread = thread.clone();
-        async move {
-            thread
-                .step(StepInput {
-                    turn_id: "turn".into(),
-                    attempt_id: "attempt".into(),
-                    content: vec![],
-                    cancellation: CancellationToken::new(),
-                })
-                .await
-        }
-    });
-    wait_running(&thread).await;
-    let current = thread
-        .capture_current(CancellationToken::new())
-        .await
-        .unwrap();
-    assert!(current.model_call.is_none());
-    assert_eq!(current.state.context.records.len(), 1);
-    assert_eq!(current.state.context.records[0].id, "attempt:output");
     run.await.unwrap().unwrap();
     thread.close().await.unwrap();
 }

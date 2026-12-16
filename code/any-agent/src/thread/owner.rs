@@ -47,7 +47,8 @@ pub(super) struct Owner {
     pub(super) drain_waiters: Vec<oneshot::Sender<Result<(), ThreadError>>>,
     pub(super) runtime_epoch: current::RuntimeEpoch,
     pub(super) current_call: Option<current::CurrentModelCall>,
-    pub(super) current_capture: Option<crate::model::CurrentCaptureHandle>,
+    pub(super) model_draft: Option<crate::model::ModelDraft>,
+    pub(super) published_current: watch::Sender<current::CurrentPublication>,
     pub(super) current_dirty: watch::Sender<u64>,
     pub(super) current_model_running: bool,
     pub(super) current_snapshot_missing: bool,
@@ -102,6 +103,7 @@ pub(super) struct Owner {
     pub(super) program_clocks: std::collections::BTreeMap<String, super::background::ProgramClock>,
     pub(super) ephemeral_wake_timer: Option<super::wake::WakeTimer>,
     pub(super) wake_registry: Arc<super::wake::WakeRegistry>,
+    pub(super) execution_persistence: Option<super::current::ExecutionPersistence>,
     pub(super) process_delivery: super::process_delivery::ProcessDelivery,
     pub(super) nested_plans: std::collections::BTreeMap<String, NestedScope>,
     pub(super) executions:
@@ -630,7 +632,8 @@ impl Owner {
                         let progress = receiver.borrow().clone();
                         self.progress_tracker.observe(attempt_id, &progress, &self.event_bus);
                     }
-                    self.publish_snapshot();
+                    // Live model progress never advances the recovery revision.
+                    self.publish_observation();
                 } else {
                     if let Some((attempt_id, receiver)) = &self.model_progress {
                         let progress = receiver.borrow().clone();
@@ -647,7 +650,7 @@ impl Owner {
                 let refusal = self.output_refusal_rx.borrow_and_update().clone();
                 if let Some(refusal) = refusal && self.operation_budgets.contains_key(&refusal.operation_id) { self.latch_output_budget_fault(&refusal.operation_id, refusal.accepted, refusal.limit); }
             },
-            () = self.tools.next_cleanup(), if self.tools.has_cleanup() => self.publish_snapshot(),
+            () = self.tools.next_cleanup(), if self.tools.has_cleanup() => self.publish_observation(),
             // A sibling can free the last bytes needed to resume after our own writer
             // has drained. Only stalled owners wait on this process-wide signal.
             changed = async { match io.capacity_updates.as_mut() {
@@ -657,13 +660,13 @@ impl Owner {
                 if !changed { io.capacity_updates = None; }
                 self.admit_cold();
                 self.refresh_storage_pressure();
-                if !self.storage_pressure_paused() { self.publish_snapshot(); }
+                if !self.storage_pressure_paused() { self.publish_observation(); }
             },
             changed = async { match io.pressure_updates.as_mut() { Some(updates) => updates.changed().await.is_ok(), None => std::future::pending::<bool>().await } } => {
                 if !changed { io.pressure_updates = None; self.pressure_watch_closed = true; }
                 self.admit_cold(); self.refresh_storage_pressure();
                 if self.cold_error.is_some() { self.state.persistence.resume_required = true; }
-                self.publish_snapshot();
+                self.publish_observation();
             },
         }
     }
@@ -973,9 +976,6 @@ impl Owner {
             return;
         }
         match event {
-            LoopEvent::ReadCurrent { captured, reply } => {
-                let _ = reply.send(self.read_current(captured));
-            }
             LoopEvent::ReadResume(request, reply) => {
                 let _ = reply.send(self.read_resume(&request));
             }
@@ -1048,8 +1048,8 @@ impl Owner {
             } => {
                 self.observe_process_terminal(&caller, executor, observation, reply);
             }
-            LoopEvent::AttachProcessObservationPersistence { persistence, reply } => {
-                let _ = reply.send(self.attach_process_observation_persistence(persistence));
+            LoopEvent::AttachExecutionPersistence { persistence, reply } => {
+                let _ = reply.send(self.attach_execution_persistence(persistence));
             }
             LoopEvent::CommitProcessObservation(commit) => self.commit_process_observation(commit),
             LoopEvent::AdmitProcessObservationSave { save, reply } => {
@@ -1414,6 +1414,11 @@ impl Owner {
     }
 
     pub(super) fn publish_snapshot(&self) {
+        self.mark_current_dirty();
+        self.publish_observation();
+    }
+
+    pub(super) fn publish_observation(&self) {
         // A reliable Inbox fact is now visible to every observer, so the delivery frontier
         // moves. A publication that carries no new fact never moves it.
         let announced = self.announced_inbox_sequence.get();
@@ -1515,10 +1520,10 @@ impl Owner {
                 snapshot,
                 binding: self.runtime_binding.clone(),
             });
-        self.mark_current_dirty();
     }
 
     pub(super) fn mark_current_dirty(&self) {
+        self.publish_current();
         self.current_dirty.send_modify(|revision| {
             *revision = revision
                 .checked_add(1)
@@ -1654,18 +1659,13 @@ impl Owner {
                     attempt_id: id.clone(),
                     progress: receiver.borrow().clone(),
                 });
-        let mut export =
-            HistoryExport::new(effect, history_state, self.pending_output_claim.take());
-        if let Some(budget) = export
-            .output_claim
-            .as_ref()
-            .and_then(|operation| self.operation_budgets.get(operation))
-            .filter(|budget| budget.tracks_member_claims())
-            && export
-                .encoded_effect_bytes()
-                .is_none_or(|bytes| budget.register_output_claim(bytes).is_err())
+        let export = HistoryExport::new(effect, history_state, self.pending_output_claim.take());
+        if let Some(attempt) = &export.effect.attempt
+            && matches!(attempt.outcome, super::AttemptOutcome::Running)
+            && let Some(budget) = self.operation_budgets.get(&attempt.attempt_id)
+            && let Some(bytes) = export.encoded_effect_bytes()
         {
-            export.output_claim = None;
+            budget.observe_input(bytes);
         }
         let export = Arc::new(export);
         self.retain_live_facts()?;

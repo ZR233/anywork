@@ -1,6 +1,6 @@
 //! Owner-side arbitration of Process terminal delivery and Lua observations.
 use super::cold::ColdStoreError;
-use super::current::{ProcessObservationPersistence, ProcessObservationSave, ProcessReceiver};
+use super::current::{ExecutionPersistence, ProcessObservationSave, ProcessReceiver};
 use super::execution::MaintenanceCompletion;
 use super::*;
 use crate::tool::opaque::{ExecutionAuthority, ToolAuthorization};
@@ -96,7 +96,6 @@ impl ObservationReceipt {
 pub(super) struct ProcessDelivery {
     sequence: u64,
     waits: BTreeMap<u64, ProcessWaiter>,
-    persistence: Option<ProcessObservationPersistence>,
     observations: BTreeMap<String, ActiveObservationSave>,
     pending: BTreeMap<String, PendingProcessNotice>,
     pub(super) last_received_revision: Option<u64>,
@@ -250,6 +249,7 @@ impl Owner {
         if self.process_delivery.pending.len() != previous {
             self.mark_current_dirty();
             self.process_delivery.last_received_revision = Some(*self.current_dirty.borrow());
+            self.publish_current();
         }
     }
 
@@ -268,8 +268,7 @@ impl Owner {
         Ok(ObservationReceipt {
             authorization: binding.task_permissions().authorization,
             original_fence: self
-                .process_delivery
-                .persistence
+                .execution_persistence
                 .as_ref()
                 .and(pending)
                 .filter(|pending| pending.notice.received_by.is_none())
@@ -383,17 +382,17 @@ impl Owner {
         Ok(target)
     }
 
-    pub(super) fn attach_process_observation_persistence(
+    pub(super) fn attach_execution_persistence(
         &mut self,
-        persistence: ProcessObservationPersistence,
+        persistence: ExecutionPersistence,
     ) -> Result<(), ThreadError> {
         if self.interrupt.is_closing() || self.state.lifecycle != ThreadLifecycle::Open {
             return Err(ThreadError::Closed);
         }
-        if self.process_delivery.persistence.is_some() {
+        if self.execution_persistence.is_some() {
             return Err(ThreadError::InvalidIdentity);
         }
-        self.process_delivery.persistence = Some(persistence);
+        self.execution_persistence = Some(persistence);
         Ok(())
     }
 
@@ -414,7 +413,7 @@ impl Owner {
                 return;
             }
         };
-        let Some(persistence) = self.process_delivery.persistence.clone().filter(|_| {
+        let Some(persistence) = self.execution_persistence.clone().filter(|_| {
             self.process_delivery
                 .pending
                 .get(&target)
@@ -440,8 +439,7 @@ impl Owner {
 
     pub(super) fn commit_process_observation(&mut self, commit: ProcessCommit) {
         let persistence = self
-            .process_delivery
-            .persistence
+            .execution_persistence
             .clone()
             .expect("receipt from this writer");
         self.start_process_observation_save(
@@ -457,7 +455,7 @@ impl Owner {
         &mut self,
         target: String,
         token: u64,
-        persistence: ProcessObservationPersistence,
+        persistence: ExecutionPersistence,
         waiters: BTreeMap<u64, ObservationWaiter>,
         commit: Option<ProcessCommit>,
     ) {
@@ -480,6 +478,7 @@ impl Owner {
                 _finished: finished.clone().drop_guard(),
             },
         );
+        self.publish_current();
         self.maintenance.push(Box::pin(async move {
             let result = tokio::select! {
                 biased;
@@ -663,7 +662,10 @@ impl Owner {
                     NoticeDisposition::Pending
                 };
             }
+            self.publish_current();
             commit.done.send_replace(Some(result));
+        } else {
+            self.publish_current();
         }
         if matches!(verdict, ObservationVerdict::Saved)
             && let Some(pending) = self.process_delivery.pending.get_mut(pid)

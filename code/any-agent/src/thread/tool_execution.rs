@@ -621,6 +621,8 @@ impl Owner {
             None => crate::model::ToolProgress::default().with_execution(execution),
         };
         self.publish_tool_progress(caller, next);
+        // Execution identity is durable even though display text is volatile.
+        self.mark_current_dirty();
         Ok(())
     }
 
@@ -636,7 +638,7 @@ impl Owner {
             ));
         }
         self.state.tool_progress.insert(caller, next);
-        self.publish_snapshot();
+        self.publish_observation();
     }
 
     /// Latches a producer's typed reliable-output failure the moment the tool reports it.

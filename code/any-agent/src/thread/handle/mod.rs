@@ -12,6 +12,7 @@ pub struct AgentHost {
     pub(in crate::thread) runtime_epoch: current::RuntimeEpoch,
     pub(in crate::thread) final_current:
         watch::Receiver<Option<Result<current::ThreadCurrent, Arc<current::CurrentError>>>>,
+    pub(in crate::thread) published_current: watch::Receiver<current::CurrentPublication>,
     pub(in crate::thread) current_dirty: watch::Receiver<u64>,
     _lifetime: Arc<HandleLifetime>,
     pub(in crate::thread) user_commands: mpsc::Sender<UserCommand>,
