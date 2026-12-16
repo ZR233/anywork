@@ -835,3 +835,222 @@ async fn pending_preparation_is_joined_on_configuration_reconnect_and_shutdown()
     })
     .await?
 }
+
+#[tokio::test]
+async fn zhipu_builtins_are_omitted_from_threads_and_tools_without_enabled_account() -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let custom = Server::new("").await?;
+        custom.gate.release.cancel();
+        let env = Environment::new(&[("local_ok", &custom, false, "startup_timeout_secs = 60\n")])
+            .await?;
+
+        // Seed all 4 Zhipu built-ins (enabled = true in TOML) into Host catalog.
+        let paths = ConfigPaths::from_config_dir(&env.home);
+        for doc in crate::config::McpFileV1::default_host_builtins() {
+            let filename = crate::config::canonical_mcp_filename(&doc.id)?;
+            tokio::fs::write(paths.mcp_host_dir().join(filename), doc.encode()?).await?;
+        }
+        env.runtime.mcp().reload_catalog(&McpScope::Host).await?;
+
+        // Without any Zhipu account, catalog marks all 4 built-ins as MissingPrereq.
+        let catalog = env.runtime.mcp().read_catalog(&McpScope::Host)?;
+        for id in crate::config::builtin_mcp_server_ids() {
+            let entry = catalog
+                .entries
+                .iter()
+                .find(|item| item.id == id)
+                .with_context(|| format!("missing builtin catalog entry {id}"))?;
+            assert!(entry.built_in);
+            assert_eq!(
+                entry.config_status,
+                crate::McpConfigStatusKind::MissingPrereq
+            );
+        }
+
+        // Opening a Thread includes only local_ok and omits all zhipu_* servers & tools.
+        let response = env.create().await?;
+        wait_state(
+            &env.runtime,
+            &response.thread.id,
+            "local_ok",
+            Lifecycle::Available,
+        )
+        .await?;
+        let thread_state = env.runtime.mcp().read_thread(&response.thread.id).await?;
+        assert_eq!(
+            thread_state
+                .servers
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["local_ok"]
+        );
+        let thread = env.runtime.ensure_thread_owner(&response.thread.id).await?;
+        wait_tool(&env, &thread, tool_id("local_ok")).await?;
+        let zhipu_probe_ids = [
+            "mcp__zhipu_search__webSearchPrime",
+            "mcp__zhipu_reader__webReader",
+            "mcp__zhipu_zread__search_doc",
+            "mcp__zhipu_vision__analyze_image",
+        ];
+        let discovery = env.discover(&thread, &zhipu_probe_ids).await?;
+        for id in zhipu_probe_ids {
+            assert!(
+                !discovery.found(id),
+                "unavailable builtin tool {id} must not be registered"
+            );
+        }
+
+        // Adding a disabled zhipu-coding-plan account (with saved built-ins toggled off so
+        // re-enabling does not hit external network) still keeps catalog/account lifecycle wired.
+        for id in crate::config::builtin_mcp_server_ids() {
+            let doc = crate::config::McpFileV1::new_builtin(id, false, None);
+            let filename = crate::config::canonical_mcp_filename(id)?;
+            tokio::fs::write(paths.mcp_host_dir().join(filename), doc.encode()?).await?;
+        }
+        env.runtime.mcp().reload_catalog(&McpScope::Host).await?;
+
+        let revision = env.runtime.settings().read()?.config.revision;
+        let created = env
+            .runtime
+            .accounts()
+            .create(crate::CreateAccountRequest {
+                operation_id: "create-zhipu-plan".to_owned(),
+                expected_revision: revision,
+                account: crate::AccountSettingsUpdate {
+                    account_id: "zhipu-plan".to_owned(),
+                    authentication: Default::default(),
+                    remote_compaction_policy: None,
+                    template_id: Some("zhipu-coding-plan".to_owned()),
+                    protocol: "zhipu-openai".to_owned(),
+                    name: "Zhipu Coding Plan".to_owned(),
+                    base_url: "https://open.bigmodel.cn/api/coding/paas/v4".to_owned(),
+                    secret: crate::AccountSecretUpdate::Replace {
+                        value: "test-zhipu-token".to_owned(),
+                    },
+                    initial_billing_policy: None,
+                    custom_models: Vec::new(),
+                    model_connection_modes: Vec::new(),
+                    model_auto_compact_limits: Vec::new(),
+                },
+            })
+            .await?;
+        let catalog = env.runtime.mcp().read_catalog(&McpScope::Host)?;
+        for id in crate::config::builtin_mcp_server_ids() {
+            assert_eq!(
+                catalog
+                    .entries
+                    .iter()
+                    .find(|item| item.id == id)
+                    .unwrap()
+                    .config_status,
+                crate::McpConfigStatusKind::Disabled
+            );
+        }
+        assert!(
+            env.runtime
+                .config_runtime
+                .take_pending_mcp_reconcile_scopes()
+                .is_empty()
+        );
+
+        // Disabling the account immediately flips built-ins back to MissingPrereq and drains reconcile.
+        let disabled = env
+            .runtime
+            .accounts()
+            .patch(crate::PatchAccountRequest {
+                operation_id: "disable-zhipu-plan".to_owned(),
+                expected_revision: created.snapshot.config.revision,
+                account_id: "zhipu-plan".to_owned(),
+                enabled: Some(false),
+                authentication: Default::default(),
+                remote_compaction_policy: None,
+                name: Default::default(),
+                base_url: Default::default(),
+                template_id: Default::default(),
+                protocol: Default::default(),
+                secret: crate::AccountSecretUpdate::Preserve,
+                custom_models: Default::default(),
+            })
+            .await?;
+        let catalog = env.runtime.mcp().read_catalog(&McpScope::Host)?;
+        for id in crate::config::builtin_mcp_server_ids() {
+            assert_eq!(
+                catalog
+                    .entries
+                    .iter()
+                    .find(|item| item.id == id)
+                    .unwrap()
+                    .config_status,
+                crate::McpConfigStatusKind::MissingPrereq
+            );
+        }
+        assert!(
+            env.runtime
+                .config_runtime
+                .take_pending_mcp_reconcile_scopes()
+                .is_empty()
+        );
+
+        // Re-enabling then removing the account returns to MissingPrereq with zero zhipu_* in thread.
+        let reenabled = env
+            .runtime
+            .accounts()
+            .patch(crate::PatchAccountRequest {
+                operation_id: "reenable-zhipu-plan".to_owned(),
+                expected_revision: disabled.snapshot.config.revision,
+                account_id: "zhipu-plan".to_owned(),
+                enabled: Some(true),
+                authentication: Default::default(),
+                remote_compaction_policy: None,
+                name: Default::default(),
+                base_url: Default::default(),
+                template_id: Default::default(),
+                protocol: Default::default(),
+                secret: crate::AccountSecretUpdate::Preserve,
+                custom_models: Default::default(),
+            })
+            .await?;
+        env.runtime
+            .accounts()
+            .remove(crate::RemoveAccountRequest {
+                operation_id: "remove-zhipu-plan".to_owned(),
+                expected_revision: reenabled.snapshot.config.revision,
+                account_id: "zhipu-plan".to_owned(),
+                replacement_account_id: None,
+            })
+            .await?;
+        let catalog = env.runtime.mcp().read_catalog(&McpScope::Host)?;
+        for id in crate::config::builtin_mcp_server_ids() {
+            assert_eq!(
+                catalog
+                    .entries
+                    .iter()
+                    .find(|item| item.id == id)
+                    .unwrap()
+                    .config_status,
+                crate::McpConfigStatusKind::MissingPrereq
+            );
+        }
+        assert!(
+            env.runtime
+                .config_runtime
+                .take_pending_mcp_reconcile_scopes()
+                .is_empty()
+        );
+        let thread_state = env.runtime.mcp().read_thread(&response.thread.id).await?;
+        assert_eq!(
+            thread_state
+                .servers
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["local_ok"]
+        );
+
+        env.shutdown().await?;
+        custom.close().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}

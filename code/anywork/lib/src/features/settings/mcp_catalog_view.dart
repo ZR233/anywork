@@ -360,23 +360,29 @@ class _McpCatalogViewState extends State<McpCatalogView> {
     final tombstone =
         entry.effectiveSource == McpEffectiveSource.sshDisabledTombstone;
     final missing = entry.configStatus == McpConfigStatusKind.missingPrereq;
-    final message = entry.message ?? (missing ? l.mcpMissing : '');
+    final builtinUnavailable = entry.builtIn && missing;
+    final message = builtinUnavailable
+        ? ''
+        : (entry.message ?? (missing ? l.mcpMissing : ''));
     final editable = !inherited && doc != null && doc.scope == widget.scope;
     final restore = entry.canRestoreInheritance;
     final summary = [
       if (tombstone) l.mcpDisabledHere else if (inherited) l.mcpInherited,
-      if (!tombstone) ?entry.endpointSummary,
+      if (builtinUnavailable)
+        l.mcpZhipuAccountRequired
+      else if (!tombstone)
+        ?entry.endpointSummary,
     ].join(' · ');
-    return Column(
+    final row = Column(
       key: StudioDriverKeys.mcpServerRow(entry.id),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         InkWell(
-          onTap: editable && !tombstone
+          onTap: editable && !tombstone && !builtinUnavailable
               ? () => widget.onEdit(entry, false)
               : null,
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
             child: Row(
               children: [
                 Icon(
@@ -384,7 +390,9 @@ class _McpCatalogViewState extends State<McpCatalogView> {
                       ? Icons.language_outlined
                       : Icons.terminal_outlined,
                   size: 21,
-                  color: context.colors.onSurfaceVariant,
+                  color: builtinUnavailable
+                      ? context.colors.onSurface.withValues(alpha: 0.38)
+                      : context.colors.onSurfaceVariant,
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -393,7 +401,13 @@ class _McpCatalogViewState extends State<McpCatalogView> {
                     children: [
                       Text(
                         entry.id,
-                        style: context.text.titleSmall,
+                        style: builtinUnavailable
+                            ? context.text.titleSmall?.copyWith(
+                                color: context.colors.onSurface.withValues(
+                                  alpha: 0.45,
+                                ),
+                              )
+                            : context.text.titleSmall,
                         overflow: TextOverflow.ellipsis,
                       ),
                       if (summary.isNotEmpty)
@@ -402,20 +416,25 @@ class _McpCatalogViewState extends State<McpCatalogView> {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: context.text.bodySmall?.copyWith(
-                            color: context.colors.onSurfaceVariant,
+                            color: builtinUnavailable
+                                ? context.colors.onSurfaceVariant.withValues(
+                                    alpha: 0.72,
+                                  )
+                                : context.colors.onSurfaceVariant,
                           ),
                         ),
                     ],
                   ),
                 ),
-                if (editable && !tombstone) _switch(entry),
-                if (tombstone && editable)
+                if (editable && !tombstone && !builtinUnavailable)
+                  _switch(entry),
+                if ((tombstone || (builtinUnavailable && restore)) && editable)
                   TextButton(
                     key: ValueKey('mcp-delete-${entry.id}'),
                     onPressed: () => widget.onDelete(doc, entry.id, true),
                     child: Text(l.mcpRestore),
                   )
-                else
+                else if (!builtinUnavailable)
                   PopupMenuButton<String>(
                     key: ValueKey('mcp-more-${entry.id}'),
                     tooltip: l.mcpMore,
@@ -456,7 +475,7 @@ class _McpCatalogViewState extends State<McpCatalogView> {
         ),
         if (message.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.only(left: 38, bottom: 10),
+            padding: const EdgeInsets.only(left: 48, bottom: 10, right: 14),
             child: StudioDiagnosticText(
               message,
               textKey: missing
@@ -471,6 +490,11 @@ class _McpCatalogViewState extends State<McpCatalogView> {
             ),
           ),
       ],
+    );
+    if (!builtinUnavailable) return row;
+    return ColoredBox(
+      color: context.colors.surfaceContainerLow.withValues(alpha: 0.72),
+      child: row,
     );
   }
 }

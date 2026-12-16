@@ -15,7 +15,9 @@ use super::account_edit::{account_configuration, invalid_settings_argument};
 impl super::super::StudioAccountsHandle<'_> {
     /// Resolves only changed fields inside the settings command lock; no stale whole-card retry.
     pub async fn patch(self, request: PatchAccountRequest) -> Result<SettingsCommandReply> {
-        self.runtime.accounts.patch_account(request).await
+        let reply = self.runtime.accounts.patch_account(request).await?;
+        self.runtime.reconcile_pending_mcp_scopes().await;
+        Ok(reply)
     }
 
     pub fn set_model_auto_compact(

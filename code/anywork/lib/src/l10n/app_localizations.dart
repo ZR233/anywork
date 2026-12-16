@@ -371,6 +371,12 @@ abstract class AppLocalizations {
   /// **'Setup needed'**
   String get mcpMissing;
 
+  /// No description provided for @mcpZhipuAccountRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Requires an enabled Zhipu Coding Plan account'**
+  String get mcpZhipuAccountRequired;
+
   /// No description provided for @mcpInvalid.
   ///
   /// In en, this message translates to:

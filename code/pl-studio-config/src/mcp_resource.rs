@@ -270,8 +270,10 @@ impl McpCatalogResource {
         &self,
         paths: &ConfigPaths,
         models: &pl_model::config::AgentModelConfig,
-    ) {
-        let _ = self.adopt_scopes(paths, models, &McpScope::Host, self.tracked_scopes(), None);
+    ) -> Vec<McpScope> {
+        self.adopt_scopes(paths, models, &McpScope::Host, self.tracked_scopes(), None)
+            .map(|adoption| adoption.affected_scopes)
+            .unwrap_or_default()
     }
 
     pub fn reload_thread_scope(
@@ -1715,10 +1717,16 @@ pub fn resolve_scoped_servers_for_thread(
     let mut resolved = BTreeMap::new();
     for (id, mut entry) in scoped {
         if !entry.server.config.enabled
-            || !matches!(
-                entry.config_status,
-                McpConfigStatusKind::Enabled | McpConfigStatusKind::MissingPrereq
-            )
+            || match entry.config_status {
+                McpConfigStatusKind::Enabled => false,
+                // Built-in services without their prerequisite account stay dormant until
+                // an enabled account provides credentials; custom required servers still
+                // enter preparation so missing env tokens can fail closed as configured.
+                McpConfigStatusKind::MissingPrereq => entry.built_in,
+                McpConfigStatusKind::Disabled
+                | McpConfigStatusKind::ShadowedDisable
+                | McpConfigStatusKind::InvalidDocument => true,
+            }
         {
             continue;
         }

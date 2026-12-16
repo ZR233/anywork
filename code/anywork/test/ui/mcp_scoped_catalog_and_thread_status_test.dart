@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/features/settings/mcp_catalog_view.dart';
 import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
 import 'package:anywork/src/features/settings/settings_scope.dart';
 import 'package:anywork/src/features/status/thread_status_bar.dart';
@@ -215,6 +216,199 @@ void main() {
         'mcp settings teardown',
       );
       expect(report.complete, isTrue);
+    },
+  );
+
+  testWidgets(
+    'McpCatalogView grays out unavailable built-in Zhipu cards without switches while preserving custom diagnostics',
+    (tester) async {
+      const hostScope = HostMcpScope();
+      const sshScope = SshMcpScope(sshAlias: 'gpu-box');
+      final edited = <String>[];
+      final deleted = <String>[];
+
+      Widget buildCatalog({
+        required McpScope scope,
+        required List<McpCatalogEntry> entries,
+      }) => MaterialApp(
+        theme: pureStudioTheme(),
+        locale: const Locale('zh'),
+        localizationsDelegates: [
+          AppLocalizations.delegate,
+          ...GlobalMaterialLocalizations.delegates,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: SizedBox(
+            width: 960,
+            height: 680,
+            child: McpCatalogView(
+              scope: scope,
+              aliases: const ['gpu-box'],
+              ready: true,
+              onScope: (_) {},
+              onAdd: () {},
+              onRefresh: () {},
+              onRepair: (_) {},
+              onDelete: (_, id, _) => deleted.add(id),
+              onDetect: () {},
+              onChoose: () {},
+              onToggle: (_, _) {},
+              onEdit: (entry, _) => edited.add(entry.id),
+              onDisable: (_) {},
+              diagnostics: const [],
+              entries: entries,
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        buildCatalog(
+          scope: hostScope,
+          entries: const [
+            McpCatalogEntry(
+              id: 'zhipu_search',
+              builtIn: true,
+              transport: 'streamableHttp',
+              endpointSummary:
+                  'https://open.bigmodel.cn/api/mcp/web_search_prime/mcp',
+              effectiveSource: McpEffectiveSource.hostBuiltin,
+              configStatus: McpConfigStatusKind.missingPrereq,
+              message: 'Enable a Zhipu Coding Plan account with a valid token to use this server',
+              document: McpDocumentRef(
+                scope: hostScope,
+                relativePath: 'mcp/host/zhipu_search.toml',
+              ),
+            ),
+            McpCatalogEntry(
+              id: 'zhipu_reader',
+              builtIn: true,
+              transport: 'streamableHttp',
+              endpointSummary:
+                  'https://open.bigmodel.cn/api/mcp/web_reader/mcp',
+              effectiveSource: McpEffectiveSource.hostBuiltin,
+              configStatus: McpConfigStatusKind.enabled,
+              document: McpDocumentRef(
+                scope: hostScope,
+                relativePath: 'mcp/host/zhipu_reader.toml',
+              ),
+            ),
+            McpCatalogEntry(
+              id: 'custom_missing',
+              transport: 'streamableHttp',
+              endpointSummary: 'https://example.com/mcp',
+              effectiveSource: McpEffectiveSource.hostServer,
+              configStatus: McpConfigStatusKind.missingPrereq,
+              message: 'Missing env CUSTOM_TOKEN',
+              document: McpDocumentRef(
+                scope: hostScope,
+                relativePath: 'mcp/host/custom_missing.toml',
+              ),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Unavailable built-in Zhipu card: localized muted requirement, no switch, no menu, no red error, non-tappable.
+      final searchRow = find.byKey(
+        StudioDriverKeys.mcpServerRow('zhipu_search'),
+      );
+      expect(searchRow, findsOneWidget);
+      expect(
+        find.descendant(
+          of: searchRow,
+          matching: find.text('需要已启用的智谱 Coding Plan 账号'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('mcp-toggle-zhipu_search')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('mcp-more-zhipu_search')), findsNothing);
+      expect(
+        find.byKey(StudioDriverKeys.mcpServerError('zhipu_search')),
+        findsNothing,
+      );
+      await tester.tap(searchRow);
+      await tester.pumpAndSettle();
+      expect(edited, isNot(contains('zhipu_search')));
+
+      // Available built-in Zhipu card: switch + menu + endpoint summary + editable.
+      final readerRow = find.byKey(
+        StudioDriverKeys.mcpServerRow('zhipu_reader'),
+      );
+      expect(readerRow, findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('mcp-toggle-zhipu_reader')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Switch>(
+              find.byKey(const ValueKey('mcp-toggle-zhipu_reader')),
+            )
+            .value,
+        isTrue,
+      );
+      expect(
+        find.byKey(const ValueKey('mcp-more-zhipu_reader')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('zhipu_reader'));
+      await tester.pumpAndSettle();
+      expect(edited, contains('zhipu_reader'));
+
+      // Custom missingPrereq server still shows diagnostic error, switch, and menu.
+      expect(
+        find.byKey(StudioDriverKeys.mcpServerError('custom_missing')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('mcp-toggle-custom_missing')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('mcp-more-custom_missing')),
+        findsOneWidget,
+      );
+
+      // SSH override of an unavailable built-in still exposes Restore inheritance without a toggle switch.
+      await tester.pumpWidget(
+        buildCatalog(
+          scope: sshScope,
+          entries: const [
+            McpCatalogEntry(
+              id: 'zhipu_vision',
+              builtIn: true,
+              transport: 'stdio',
+              endpointSummary: 'npx -y @z_ai/mcp-server',
+              effectiveSource: McpEffectiveSource.sshOverrideBuiltin,
+              configStatus: McpConfigStatusKind.missingPrereq,
+              canRestoreInheritance: true,
+              document: McpDocumentRef(
+                scope: sshScope,
+                relativePath: 'mcp/ssh/gpu-box/zhipu_vision.toml',
+              ),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('mcp-toggle-zhipu_vision')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('mcp-more-zhipu_vision')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('mcp-delete-zhipu_vision')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('mcp-delete-zhipu_vision')));
+      await tester.pumpAndSettle();
+      expect(deleted, ['zhipu_vision']);
     },
   );
 

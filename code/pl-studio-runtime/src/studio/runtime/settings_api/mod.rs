@@ -190,6 +190,7 @@ impl StudioSettingsHandle<'_> {
         self.runtime
             .config_runtime
             .reload_from_disk(expected_revision)?;
+        self.runtime.reconcile_pending_mcp_scopes().await;
         if !self.runtime.files().desktop_mount_enabled()? {
             self.runtime.workspaces.remote_mounts.stop_all();
         }
@@ -216,7 +217,9 @@ impl StudioAccountsHandle<'_> {
     }
 
     pub async fn create(self, request: CreateAccountRequest) -> Result<SettingsCommandReply> {
-        self.runtime.accounts.create_account(request).await
+        let reply = self.runtime.accounts.create_account(request).await?;
+        self.runtime.reconcile_pending_mcp_scopes().await;
+        Ok(reply)
     }
 
     /// Applies only the target model's enablement intent against the latest account.
@@ -244,7 +247,9 @@ impl StudioAccountsHandle<'_> {
     }
 
     pub async fn remove(self, request: RemoveAccountRequest) -> Result<SettingsCommandReply> {
-        self.runtime.accounts.remove_account(request).await
+        let reply = self.runtime.accounts.remove_account(request).await?;
+        self.runtime.reconcile_pending_mcp_scopes().await;
+        Ok(reply)
     }
 }
 

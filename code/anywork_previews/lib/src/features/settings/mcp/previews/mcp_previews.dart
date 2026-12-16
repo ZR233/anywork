@@ -5,33 +5,37 @@ import 'package:anywork_client/studio_client.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
-@Preview(group: 'MCP', name: 'Host · desktop', size: Size(900, 640))
+@Preview(group: 'MCP', name: 'Host · desktop', size: Size(900, 720))
 Widget mcpHostPreview() => _catalog();
+
+@Preview(group: 'MCP', name: 'Host · Zhipu unavailable', size: Size(900, 720))
+Widget mcpZhipuUnavailablePreview() => _catalog(zhipuAvailable: false);
 
 @Preview(group: 'MCP', name: 'Host · narrow', size: Size(380, 720))
 Widget mcpNarrowPreview() => _catalog();
 
-Widget _catalog() {
+Widget _catalog({bool zhipuAvailable = true}) {
   const locale = Locale('zh');
   const host = HostMcpScope();
   McpCatalogEntry entry(
     String id,
     String endpoint, {
     bool builtIn = false,
-    bool enabled = true,
+    McpConfigStatusKind status = McpConfigStatusKind.enabled,
   }) => McpCatalogEntry(
     id: id,
     builtIn: builtIn,
     document: McpDocumentRef(scope: host, relativePath: 'mcp/host/$id.toml'),
-    configStatus: enabled
-        ? McpConfigStatusKind.enabled
-        : McpConfigStatusKind.disabled,
+    configStatus: status,
     transport: endpoint.startsWith('https') ? 'streamableHttp' : 'stdio',
     effectiveSource: builtIn
         ? McpEffectiveSource.hostBuiltin
         : McpEffectiveSource.hostServer,
     endpointSummary: endpoint,
   );
+  final zhipuStatus = zhipuAvailable
+      ? McpConfigStatusKind.enabled
+      : McpConfigStatusKind.missingPrereq;
   return MaterialApp(
     debugShowCheckedModeBanner: false,
     locale: locale,
@@ -47,12 +51,33 @@ Widget _catalog() {
       body: McpCatalogView(
         scope: host,
         entries: [
-          entry('dsh_cua', 'dsh --profile cua-mcp', builtIn: true),
+          if (zhipuAvailable)
+            entry('dsh_cua', 'dsh --profile cua-mcp', builtIn: true),
           entry(
             'zhipu_search',
             'https://open.bigmodel.cn/api/mcp/web_search_prime/mcp',
             builtIn: true,
-            enabled: false,
+            status: zhipuStatus,
+          ),
+          entry(
+            'zhipu_reader',
+            'https://open.bigmodel.cn/api/mcp/web_reader/mcp',
+            builtIn: true,
+            status: zhipuStatus,
+          ),
+          entry(
+            'zhipu_zread',
+            'https://open.bigmodel.cn/api/mcp/zread/mcp',
+            builtIn: true,
+            status: zhipuStatus,
+          ),
+          entry(
+            'zhipu_vision',
+            'npx -y @z_ai/mcp-server',
+            builtIn: true,
+            status: zhipuAvailable
+                ? McpConfigStatusKind.disabled
+                : McpConfigStatusKind.missingPrereq,
           ),
           entry('dart', 'dart mcp-server'),
           entry('docs', 'https://docs.example.com/mcp'),
@@ -60,10 +85,12 @@ Widget _catalog() {
         diagnostics: const [],
         aliases: const ['gpu-box'],
         ready: true,
-        detection: const ComputerUseDetection(
-          ComputerUseStatus.configured,
-          version: '1.0',
-        ),
+        detection: zhipuAvailable
+            ? const ComputerUseDetection(
+                ComputerUseStatus.configured,
+                version: '1.0',
+              )
+            : const ComputerUseDetection(ComputerUseStatus.notFound),
         onScope: (_) {},
         onAdd: () {},
         onRefresh: () {},

@@ -243,4 +243,13 @@ impl ConfigRuntime {
             .refresh_all_scopes(self.store.paths(), &snapshot.config.models);
         Ok(())
     }
+
+    /// 取出最近账号或配置提交中受影响的 MCP 作用域，供运行期增量协调活跃会话。
+    pub fn take_pending_mcp_reconcile_scopes(&self) -> Vec<McpScope> {
+        let mut pending = self
+            .pending_mcp_reconcile
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *pending).into_iter().collect()
+    }
 }
