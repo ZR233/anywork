@@ -5214,9 +5214,8 @@ async fn stable_cache_hint_keeps_diagnostics_separate_from_changed_instructions(
     ])
     .await
     .unwrap();
-    let mut endpoint =
+    let endpoint =
         pl_model::protocol::providers::openai::compatible_endpoint("cache", fixture.base_url());
-    endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::ExplicitKey;
     let factory = ModelFactory::new(ThreadModel::new(
         pl_model::runtime::new_with_account_id(
             "fixture",

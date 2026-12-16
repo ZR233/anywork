@@ -291,8 +291,8 @@ mod cache_tests {
     fn runner(enabled: bool) -> ModelRuntime {
         let mut endpoint =
             pl_model_openai::endpoint::compatible_endpoint("cache", "http://127.0.0.1:1");
-        if enabled {
-            endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::ExplicitKey;
+        if !enabled {
+            endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::None;
         }
         let mut model = ModelDefinition::compatible("cache-model");
         model

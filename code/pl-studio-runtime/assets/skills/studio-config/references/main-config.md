@@ -395,25 +395,27 @@ configured in `base.supports_parallel_tool_calls` across manual, online and bund
 
 ### Prompt cache hints for compatible Responses endpoints
 
-A compatible endpoint does not inherit OpenAI service capabilities. After confirming
-that it accepts `prompt_cache_key` on Responses requests, use the existing explicit
-capability declaration on that account:
+With default capabilities, `open_ai` and `open_ai_compatible` accounts send
+`prompt_cache_key` on Responses HTTP and WebSocket requests, including custom
+base URLs and accounts without a template. Chat Completions omits this field.
+Other providers keep their own defaults.
+
+If a gateway rejects the field, disable it on that account. Replace `gateway`
+with the account ID and preserve any other required capabilities, since
+`source = "explicit"` replaces the complete set of defaults.
 
 ```toml
 [models.accounts.gateway.capabilities]
 source = "explicit"
 
 [models.accounts.gateway.capabilities.prompt_cache]
-dialect = "open_ai_prompt_cache_key"
+dialect = "none"
 ```
 
-Merge this into the account's existing declaration and preserve any other supported
-explicit capabilities. `source = "explicit"` replaces template defaults; omitted
-capabilities remain disabled. A custom URL can revoke template-inherited cache
-support, so selecting an OpenAI model catalog alone does not enable the field.
-`implicit_prefix` relies on server-side prefix matching, while `none` sends no
-explicit cache hint; neither value promises that server-side caching is disabled.
-The cache-key dialect currently applies to Responses, not Chat Completions.
+Existing explicit declarations keep their settings. To send the key under
+an explicit declaration, set `dialect = "open_ai_prompt_cache_key"`.
+An omitted dialect, `none`, or `implicit_prefix` sends no explicit key.
+The server may still cache matching prefixes.
 
 Conversation and compaction share one stable cache scope across retries and
 restarts. Ordinary delegation and excerpt handoffs start independent scopes.

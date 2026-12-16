@@ -24,7 +24,7 @@ pub static ADAPTER: Adapter = Adapter {
     file_upload: None,
     prepare_request: None,
     hosted_search_label: None,
-    on_base_url_override: None,
+    on_base_url_override: Some(crate::endpoint::gateway_defaults),
     parse_catalog_page: pl_model_wire::generic_catalog::openai_page,
 };
 
@@ -41,6 +41,6 @@ pub static COMPATIBLE_ADAPTER: Adapter = Adapter {
     file_upload: None,
     prepare_request: None,
     hosted_search_label: None,
-    on_base_url_override: None,
+    on_base_url_override: Some(crate::endpoint::gateway_defaults),
     parse_catalog_page: pl_model_wire::generic_catalog::page,
 };

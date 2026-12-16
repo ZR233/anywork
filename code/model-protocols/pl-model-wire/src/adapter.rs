@@ -24,6 +24,8 @@ pub struct Adapter {
     pub prepare_request: Option<fn(&ProtocolEndpoint, &mut ModelRequestProfile)>,
     /// Optional legacy API label for a hosted search dialect with a different stored ID.
     pub hosted_search_label: Option<(HostedWebSearchDialect, &'static str)>,
+    /// Applies custom endpoint defaults after template restrictions, or to empty
+    /// capabilities for a template-less account. Explicit accounts bypass this hook.
     pub on_base_url_override: Option<fn(&mut ProtocolServiceCapabilities)>,
     pub parse_catalog_page: fn(&[u8]) -> Result<ParsedCatalogPage, ModelCatalogQueryError>,
 }
