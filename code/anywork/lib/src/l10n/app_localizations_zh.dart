@@ -149,6 +149,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mcpMissing => '待配置';
 
   @override
+  String get mcpZhipuAccountRequired => '需要已启用的智谱 Coding Plan 账号';
+
+  @override
   String get mcpInvalid => '配置有误';
 
   @override

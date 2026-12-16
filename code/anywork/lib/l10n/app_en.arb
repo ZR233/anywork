@@ -44,6 +44,7 @@
   "mcpDetecting": "Checking DeepSeek Harness…",
   "mcpChoose": "Choose dsh…",
   "mcpMissing": "Setup needed",
+  "mcpZhipuAccountRequired": "Requires an enabled Zhipu Coding Plan account",
   "mcpInvalid": "Invalid configuration",
   "mcpRepair": "Repair",
   "mcpMore": "More actions",

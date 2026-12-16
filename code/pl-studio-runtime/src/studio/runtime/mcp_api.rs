@@ -29,6 +29,11 @@ impl StudioRuntime {
             .reconcile_open_threads_for_scopes(affected_scopes)
             .await;
     }
+
+    pub(crate) async fn reconcile_pending_mcp_scopes(&self) {
+        let affected_scopes = self.config_runtime.take_pending_mcp_reconcile_scopes();
+        self.reconcile_mcp_scopes(&affected_scopes).await;
+    }
 }
 
 impl StudioMcpHandle<'_> {

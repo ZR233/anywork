@@ -45,6 +45,8 @@ pub struct ConfigRuntime {
     acp: super::AcpDefinitionsResource,
     /// 配置 owner 持有的按环境作用域组织的单文件 MCP 配置目录资源。
     mcp_catalog: McpCatalogResource,
+    /// 账号或设置提交刷新 MCP 目录后待通知活跃会话协调的作用域集合。
+    pending_mcp_reconcile: Arc<Mutex<BTreeSet<crate::McpScope>>>,
     /// 配置 owner 独占的 Mode 注册表；注册表类型由工作模式领域持有，配置域只经端口发布。
     modes: Arc<dyn ThreadModeRegistry>,
     mode_updates: Arc<watch::Sender<()>>,
@@ -438,6 +440,7 @@ impl ConfigRuntime {
             settings_updates: watch::Sender::new(1),
             catalog_updates: watch::Sender::new(1),
             settings_observer: Arc::new(Mutex::new(Vec::new())),
+            pending_mcp_reconcile: Arc::new(Mutex::new(BTreeSet::new())),
             state: Arc::new(RwLock::new(RuntimeState {
                 native_revision: 1,
                 native_tools: watch::Sender::new(1),
@@ -912,8 +915,15 @@ impl ConfigRuntime {
                 .adopt_scan(self.store.paths(), &next.config, &next.acp);
         }
         if refresh_mcp {
-            self.mcp_catalog
+            let affected = self
+                .mcp_catalog
                 .refresh_all_scopes(self.store.paths(), &next.config.models);
+            if !affected.is_empty() {
+                self.pending_mcp_reconcile
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(affected);
+            }
         }
         self.notify_settings_committed(&next);
         if catalog_changed {

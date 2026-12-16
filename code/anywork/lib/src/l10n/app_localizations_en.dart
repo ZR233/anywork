@@ -150,6 +150,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get mcpMissing => 'Setup needed';
 
   @override
+  String get mcpZhipuAccountRequired =>
+      'Requires an enabled Zhipu Coding Plan account';
+
+  @override
   String get mcpInvalid => 'Invalid configuration';
 
   @override

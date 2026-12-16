@@ -177,6 +177,46 @@ fn credential_contract() -> Result<Value> {
         }),
         "explicit builtin disable was lost"
     );
+    // Disabling the first Coding Plan account falls back to the next enabled account.
+    config
+        .models
+        .accounts
+        .get_mut(&AccountId::new("plan-a")?)
+        .context("missing plan-a")?
+        .enabled = false;
+    assert_key(&config, Some("fixture-plan-b"))?;
+    // Disabling every Coding Plan account leaves built-in MCP servers missing prerequisites,
+    // regardless of each document's saved enabled preference.
+    config
+        .models
+        .accounts
+        .get_mut(&AccountId::new("plan-b")?)
+        .context("missing plan-b")?
+        .enabled = false;
+    assert_key(&config, None)?;
+    ensure!(
+        builtin_mcp_server_ids().iter().all(|id| {
+            build_builtin_effective_config(id, false, false, None, &config.models).is_some_and(
+                |server| {
+                    server.status_kind
+                        == pl_studio_runtime::config::McpServerStatusKind::MissingCredential
+                },
+            )
+        }),
+        "disabled accounts should report MissingCredential even when builtin document is disabled"
+    );
+    config
+        .models
+        .accounts
+        .get_mut(&AccountId::new("plan-a")?)
+        .context("missing plan-a")?
+        .enabled = true;
+    config
+        .models
+        .accounts
+        .get_mut(&AccountId::new("plan-b")?)
+        .context("missing plan-b")?
+        .enabled = true;
     config.models.accounts.remove(&AccountId::new("plan-a")?);
     assert_key(&config, Some("fixture-plan-b"))?;
     config.models.accounts.remove(&AccountId::new("plan-b")?);

@@ -44,6 +44,7 @@
   "mcpDetecting": "正在检测 DeepSeek Harness…",
   "mcpChoose": "选择 dsh…",
   "mcpMissing": "待配置",
+  "mcpZhipuAccountRequired": "需要已启用的智谱 Coding Plan 账号",
   "mcpInvalid": "配置有误",
   "mcpRepair": "修复",
   "mcpMore": "更多操作",

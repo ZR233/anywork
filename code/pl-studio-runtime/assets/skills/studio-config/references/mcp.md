@@ -181,8 +181,14 @@ Built-ins accept only identity, schema, kind, `enabled` (default `true`),
 `required` (default `false`) and optional `cwd`. Only the stdio `zhipu_vision`
 accepts `cwd`; HTTP built-ins do not.
 Endpoint/command/credential fields are product-owned. A usable credential comes
-from the first `zhipu-coding-plan` account in stable account-ID order; another
-template or a matching endpoint is not a credential substitute.
+from the first enabled `zhipu-coding-plan` account in stable account-ID order;
+disabled accounts, another template, or a matching endpoint are not credential
+substitutes. When no enabled `zhipu-coding-plan` account provides a valid
+token, all four built-in entries report `MissingPrereq` (preserving each
+document's saved `enabled` preference on disk), appear disabled in Settings,
+and are omitted from active Threads and tool registration. Creating, enabling,
+disabling, updating, or deleting accounts refreshes MCP scopes and reconciles
+affected open Threads automatically.
 
 To block a Host entry in a particular SSH scope, use this complete document at
 that SSH scope's same-ID canonical path:
