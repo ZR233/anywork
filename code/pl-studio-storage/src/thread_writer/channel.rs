@@ -244,7 +244,7 @@ impl Progress {
 
 #[derive(Debug)]
 pub(super) struct OperationOutput {
-    pub(super) limit: u64,
+    component_limit: u64,
     pub(super) accepted: u64,
     pub(super) transferred: u64,
 }
@@ -252,6 +252,37 @@ pub(super) struct OperationOutput {
 impl OperationOutput {
     pub(super) fn retained(&self) -> u64 {
         self.accepted - self.transferred
+    }
+}
+
+#[test]
+fn output_components_share_thread_capacity_and_release_residents() {
+    let process = Arc::new(AtomicU64::new(0));
+    let channel = HistoryChannel::new(process.clone());
+    let limit = any_agent::thread::cold::MAX_OPERATION_OUTPUT_BYTES;
+    for operation in ["first", "second"] {
+        assert_eq!(
+            channel.reserve_operation_output(operation, limit),
+            Some(limit)
+        );
+        assert_eq!(process.load(Ordering::Acquire), 0);
+        // A near-full member registry, a small text stream and one pending history effect.
+        let resident = limit - 343 + 240;
+        channel
+            .charge_operation_output(operation, resident)
+            .unwrap();
+        channel
+            .charge_operation_output(operation, resident + 993)
+            .unwrap();
+        assert!(
+            channel
+                .charge_operation_output(operation, MAX_HISTORY_THREAD_BYTES + 1)
+                .is_err()
+        );
+        assert_eq!(process.load(Ordering::Acquire), resident + 993);
+        channel.release_operation_output(operation);
+        channel.release_operation_output(operation);
+        assert_eq!(process.load(Ordering::Acquire), 0);
     }
 }
 
@@ -816,8 +847,8 @@ impl HistoryChannel {
             .is_ok()
     }
 
-    /// Registers an output ceiling without charging bytes that do not exist yet.
-    /// The producer must charge each cumulative increment before retaining it.
+    /// Core enforces the granted ceiling separately for each output component.
+    /// Registration itself retains no output bytes.
     pub(super) fn reserve_operation_output(
         &self,
         operation_id: &str,
@@ -828,7 +859,7 @@ impl HistoryChannel {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(output) = progress.operation_output.get(operation_id) {
-            return Some(output.limit);
+            return Some(output.component_limit);
         }
         if max_bytes == 0 || self.process_bytes.load(Ordering::Acquire) >= MAX_HISTORY_PROCESS_BYTES
         {
@@ -837,7 +868,7 @@ impl HistoryChannel {
         progress.operation_output.insert(
             operation_id.to_owned(),
             OperationOutput {
-                limit: max_bytes,
+                component_limit: max_bytes,
                 accepted: 0,
                 transferred: 0,
             },
@@ -862,10 +893,11 @@ impl HistoryChannel {
         if accepted_bytes <= output.accepted {
             return Ok(());
         }
+        // The cumulative charge includes the stream, member registry and pending
+        // history. Only thread and process capacity apply to their combined size.
         let added = accepted_bytes - output.accepted;
         let index = self.order_index.lock_state();
         if index.resident_blocked
-            || output.retained().saturating_add(added) > output.limit
             || self
                 .check_residents(
                     Self::other_resident_bytes(&progress).saturating_add(added),

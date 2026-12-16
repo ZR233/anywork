@@ -166,4 +166,288 @@ void main() {
       expect(isBackwardWorkflowEdge(terminalEdge, depths, finalIds), isFalse);
     },
   );
+
+  test(
+    'barycenter ordering uncrosses sibling branches declared in reversed order',
+    () {
+      const graph = WorkflowRuntimeGraphSnapshotView(
+        modeId: 'mode.custom',
+        modeDisplayName: '自定义',
+        modeDeleted: false,
+        initialStateId: 'start',
+        states: [
+          WorkflowRuntimeGraphStateView(
+            id: 'start',
+            title: '开始',
+            kind: WorkflowStateKind.atomic,
+          ),
+          WorkflowRuntimeGraphStateView(
+            id: 'left_branch',
+            title: '左分支',
+            kind: WorkflowStateKind.atomic,
+          ),
+          WorkflowRuntimeGraphStateView(
+            id: 'right_branch',
+            title: '右分支',
+            kind: WorkflowStateKind.atomic,
+          ),
+          WorkflowRuntimeGraphStateView(
+            id: 'right_leaf',
+            title: '右子叶',
+            kind: WorkflowStateKind.atomic,
+          ),
+          WorkflowRuntimeGraphStateView(
+            id: 'left_leaf',
+            title: '左子叶',
+            kind: WorkflowStateKind.atomic,
+          ),
+          WorkflowRuntimeGraphStateView(
+            id: 'done',
+            title: '完成',
+            kind: WorkflowStateKind.finalState,
+          ),
+        ],
+        edges: [
+          WorkflowRuntimeGraphEdgeView(
+            id: 'e1',
+            sourceStateId: 'start',
+            targetStateId: 'left_branch',
+            guard: '左',
+          ),
+          WorkflowRuntimeGraphEdgeView(
+            id: 'e2',
+            sourceStateId: 'start',
+            targetStateId: 'right_branch',
+            guard: '右',
+          ),
+          WorkflowRuntimeGraphEdgeView(
+            id: 'e3',
+            sourceStateId: 'left_branch',
+            targetStateId: 'left_leaf',
+            guard: '左子',
+          ),
+          WorkflowRuntimeGraphEdgeView(
+            id: 'e4',
+            sourceStateId: 'right_branch',
+            targetStateId: 'right_leaf',
+            guard: '右子',
+          ),
+          WorkflowRuntimeGraphEdgeView(
+            id: 'e5',
+            sourceStateId: 'left_leaf',
+            targetStateId: 'done',
+            guard: '完成',
+          ),
+          WorkflowRuntimeGraphEdgeView(
+            id: 'e6',
+            sourceStateId: 'right_leaf',
+            targetStateId: 'done',
+            guard: '完成',
+          ),
+        ],
+      );
+
+      final offsets = verticalAutoLayoutOffsets(graph);
+      expect(offsets['left_branch']!.x, lessThan(offsets['right_branch']!.x));
+      expect(offsets['left_leaf']!.x, lessThan(offsets['right_leaf']!.x));
+    },
+  );
+
+  test('resolveWorkflowEdgeRoutes separates bidirectional same-row edges and routes obstructed skips along outer rails', () {
+    final base = _autoWorkflowGraph();
+    final graph = WorkflowRuntimeGraphSnapshotView(
+      modeId: base.modeId,
+      modeDisplayName: base.modeDisplayName,
+      modeDeleted: base.modeDeleted,
+      initialStateId: base.initialStateId,
+      states: base.states,
+      edges: [
+        ...base.edges,
+        const WorkflowRuntimeGraphEdgeView(
+          id: 'e_back_doc',
+          sourceStateId: 'working',
+          targetStateId: 'editing_documents',
+          guard: '补充设计文档',
+        ),
+        const WorkflowRuntimeGraphEdgeView(
+          id: 'e_triage_stop',
+          sourceStateId: 'triage',
+          targetStateId: 'stopped',
+          guard: '取消任务',
+        ),
+      ],
+    );
+
+    final offsets = verticalAutoLayoutOffsets(
+      graph,
+      nodeWidth: 200,
+      nodeHeight: 68,
+      horizontalGap: 52,
+      verticalGap: 64,
+    );
+    final routes = resolveWorkflowEdgeRoutes(
+      graph,
+      offsets,
+      nodeWidth: 200,
+      nodeHeight: 68,
+    );
+
+    // Bidirectional same-row pair (editing_documents <-> working) uses distinct
+    // vertical ports so arrows do not overlap.
+    expect(routes['e7']!.kind, WorkflowEdgeRouteKind.sameRow);
+    expect(routes['e7']!.sourcePortId, 'right_upper');
+    expect(routes['e7']!.targetPortId, 'left_upper');
+
+    expect(routes['e_back_doc']!.kind, WorkflowEdgeRouteKind.backward);
+    expect(routes['e_back_doc']!.sourcePortId, 'left_lower');
+    expect(routes['e_back_doc']!.targetPortId, 'right_lower');
+
+    // simple -> completed skips layers obstructed by editing_documents -> left rail.
+    expect(routes['e4']!.kind, WorkflowEdgeRouteKind.skipLayer);
+    expect(routes['e4']!.sourceSide, WorkflowEdgePortSide.left);
+    expect(routes['e4']!.targetSide, WorkflowEdgePortSide.left);
+
+    // triage -> stopped skips multiple layers and targets secondary abort state -> right rail.
+    expect(routes['e_triage_stop']!.kind, WorkflowEdgeRouteKind.skipLayer);
+    expect(routes['e_triage_stop']!.sourceSide, WorkflowEdgePortSide.right);
+    expect(routes['e_triage_stop']!.targetSide, WorkflowEdgePortSide.right);
+    expect(routes['e_triage_stop']!.isAbortTarget, isTrue);
+
+    // reviewing -> working is backward rework along outer rail.
+    expect(routes['e11']!.kind, WorkflowEdgeRouteKind.backward);
+  });
+
+  test('terminal row keeps primary completion left of abort stop and adjacent cross-column rework uses inter-row top->bottom', () {
+    final base = _autoWorkflowGraph();
+    final graph = WorkflowRuntimeGraphSnapshotView(
+      modeId: base.modeId,
+      modeDisplayName: base.modeDisplayName,
+      modeDeleted: base.modeDeleted,
+      initialStateId: base.initialStateId,
+      states: base.states,
+      edges: [
+        ...base.edges,
+        const WorkflowRuntimeGraphEdgeView(
+          id: 'e_work_rev',
+          sourceStateId: 'working',
+          targetStateId: 'reviewing',
+          guard: '直接复核',
+        ),
+        const WorkflowRuntimeGraphEdgeView(
+          id: 'e_rev_doc',
+          sourceStateId: 'reviewing',
+          targetStateId: 'editing_documents',
+          guard: '退回同步文档',
+        ),
+        const WorkflowRuntimeGraphEdgeView(
+          id: 'e_triage_stop',
+          sourceStateId: 'triage',
+          targetStateId: 'stopped',
+          guard: '中止',
+        ),
+        const WorkflowRuntimeGraphEdgeView(
+          id: 'e_simple_stop',
+          sourceStateId: 'simple',
+          targetStateId: 'stopped',
+          guard: '中止',
+        ),
+      ],
+    );
+
+    final offsets = verticalAutoLayoutOffsets(
+      graph,
+      nodeWidth: 176,
+      nodeHeight: 64,
+      horizontalGap: 44,
+      verticalGap: 56,
+    );
+    expect(offsets['completed']!.x, lessThan(offsets['stopped']!.x));
+
+    final routes = resolveWorkflowEdgeRoutes(
+      graph,
+      offsets,
+      nodeWidth: 176,
+      nodeHeight: 64,
+    );
+    expect(routes['e_rev_doc']!.kind, WorkflowEdgeRouteKind.backward);
+    expect(routes['e_rev_doc']!.sourcePortId, 'top');
+    expect(routes['e_rev_doc']!.targetPortId, 'bottom');
+  });
+
+  test('analyzeWorkflowRuntimePath identifies traversed edges and classifies forward/rework/abort next routes', () {
+    final graph = _autoWorkflowGraph();
+    final offsets = verticalAutoLayoutOffsets(graph);
+    final routes = resolveWorkflowEdgeRoutes(graph, offsets);
+
+    // Active reviewing stage with visited states including currentStateId.
+    final activeRun = WorkflowRunView(
+      lineageId: 'lin-1',
+      runId: 'run-1',
+      modeId: 'mode.auto',
+      graphRevision: 5,
+      graphHash: 'hash',
+      currentStateId: 'reviewing',
+      currentStateTitle: '验收',
+      modeDisplayName: '自动',
+      visitedStateIds: const [
+        'triage',
+        'planning',
+        'working',
+        'integrating',
+        'reviewing',
+      ],
+      terminal: false,
+      startedAt: DateTime.utc(2026),
+      updatedAt: DateTime.utc(2026),
+    );
+    final analysis = analyzeWorkflowRuntimePath(
+      graph,
+      activeRun,
+      routes: routes,
+    );
+
+    expect(analysis.visitedStateIds, {
+      'triage',
+      'planning',
+      'working',
+      'integrating',
+    });
+    expect(analysis.traversedEdgeIds, {'e2', 'e6', 'e8', 'e9'});
+    expect(analysis.nextEdgeKinds, {
+      'e10': WorkflowNextRouteKind.forward,
+      'e11': WorkflowNextRouteKind.rework,
+      'e12': WorkflowNextRouteKind.abort,
+    });
+    expect(analysis.nextStateKinds, {
+      'completed': WorkflowNextRouteKind.forward,
+      'working': WorkflowNextRouteKind.rework,
+      'stopped': WorkflowNextRouteKind.abort,
+    });
+
+    // Terminal run produces no next routes and still preserves traversed path
+    // even when visitedStateIds omits currentStateId.
+    final terminalRun = WorkflowRunView(
+      lineageId: 'lin-1',
+      runId: 'run-1',
+      modeId: 'mode.auto',
+      graphRevision: 6,
+      graphHash: 'hash',
+      currentStateId: 'completed',
+      currentStateTitle: '已完成',
+      modeDisplayName: '自动',
+      visitedStateIds: const ['triage', 'simple'],
+      terminal: true,
+      startedAt: DateTime.utc(2026),
+      updatedAt: DateTime.utc(2026),
+    );
+    final terminalAnalysis = analyzeWorkflowRuntimePath(
+      graph,
+      terminalRun,
+      routes: routes,
+    );
+    expect(terminalAnalysis.isTerminal, isTrue);
+    expect(terminalAnalysis.nextEdgeKinds, isEmpty);
+    expect(terminalAnalysis.nextStateKinds, isEmpty);
+    expect(terminalAnalysis.traversedEdgeIds, {'e1', 'e4'});
+  });
 }

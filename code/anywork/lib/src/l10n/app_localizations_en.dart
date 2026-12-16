@@ -8682,10 +8682,40 @@ class AppLocalizationsEn extends AppLocalizations {
   String get workflowGraphStateVisited => 'Visited';
 
   @override
+  String get workflowGraphStateNext => 'Next';
+
+  @override
+  String get workflowGraphStateRework => 'Rework';
+
+  @override
   String get workflowGraphStateForced => 'Forced';
 
   @override
   String get workflowGraphStateFinal => 'Final';
+
+  @override
+  String get workflowGraphFocusCurrent => 'Center on current stage';
+
+  @override
+  String get workflowGraphShowAllEdges => 'Show all paths';
+
+  @override
+  String get workflowGraphFocusKeyEdges => 'Focus key paths';
+
+  @override
+  String get workflowGraphNextRoutesTitle => 'Available routes';
+
+  @override
+  String get workflowGraphRouteKindForward => 'Forward';
+
+  @override
+  String get workflowGraphRouteKindRework => 'Rework';
+
+  @override
+  String get workflowGraphRouteKindAbort => 'Stop';
+
+  @override
+  String get workflowGraphTransitionCondition => 'Condition';
 
   @override
   String get timelineToolNamePlanTransition => 'Plan transition';

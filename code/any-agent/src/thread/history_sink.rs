@@ -19,12 +19,16 @@ pub trait HistorySink: Send + Sync + fmt::Debug + 'static {
         attempt_id: &str,
         item_id: &str,
     ) -> Result<(), ColdStoreError>;
+    /// Grants a per-component ceiling enforced by Core for generated output,
+    /// retained member identities and pending member effects independently.
     fn reserve_operation_output(
         &self,
         thread_id: &str,
         operation_id: &str,
         max_bytes: u64,
     ) -> Result<u64, ColdStoreError>;
+    /// Charges cumulative bytes across components, including prior transfers.
+    /// Apply shared capacity to the resident balance after those transfers.
     fn charge_operation_output(
         &self,
         thread_id: &str,
