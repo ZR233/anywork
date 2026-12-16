@@ -267,14 +267,21 @@ def test_validation_metrics_use_terminal_calls_roles_and_review_verdicts(archive
     artifacts.events[-2]["data"]["atom"]["finishedAt"] += 40
     tool("tree", command="npm run build && python3 -m pytest")
     tool("worker", command="pnpm run check")
+    tool("worker", command="nice -n 15 env OUT=tmp cargo test --offline")
+    tool("worker", command=["env", "OUT=tmp", "go", "build", "./..."])
+    tool("worker", command="env OUT=tmp cargo check")
+    tool("tree", command="cargo check")
+    tool("worker", command="echo nice -n 15 env OUT=tmp cargo test")
     result = extract_native_metrics(artifacts)["collaboration"]
     stats = result["validation"]
-    assert stats["buildCalls"] == 3
-    assert stats["testCalls"] == 7
-    assert stats["checkCalls"] == 1
+    assert stats["buildCalls"] == 4
+    assert stats["testCalls"] == 8
+    assert stats["checkCalls"] == 3
     assert stats["repeatedBuildCalls"] == 1
     assert stats["buildLockWaitCalls"] == 1
-    assert stats["sharedExecutorTestCalls"] == 1
+    assert stats["sharedExecutorTestCalls"] == 2
+    assert stats["sharedExecutorCheckCalls"] == 2
+    assert stats["sharedCheckingExecutors"] == 1
     assert stats["rootRepeatedReviewerCalls"] == 2
     assert stats["reviewReports"] == 2
     assert stats["needsChangesReports"] == 1

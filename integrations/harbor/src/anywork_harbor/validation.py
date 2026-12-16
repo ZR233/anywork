@@ -37,6 +37,22 @@ def _kind(argv):
     return None
 
 
+def _unwrap(argv):
+    # Remove common launch prefixes only at command boundaries.
+    i = 0
+    while i < len(argv):
+        name = argv[i].rsplit("/", 1)[-1]
+        if re.match(r"[A-Za-z_][A-Za-z_0-9]*=", argv[i]) or name == "env":
+            i += 1
+        elif name == "nice":
+            i += 1
+            if argv[i : i + 1] == ["-n"]:
+                i += 2
+        else:
+            break
+    return argv[i:]
+
+
 def _commands(command):
     """Recognize direct commands only. Skip common heredocs such as written test reports."""
     if isinstance(command, list) and all(isinstance(x, str) for x in command):
@@ -47,7 +63,7 @@ def _commands(command):
         ):
             command = command[2]
         else:
-            yield command
+            yield _unwrap(command)
             return
     if not isinstance(command, str):
         return
@@ -72,24 +88,25 @@ def _commands(command):
         redirected = False
         for token in tokens:
             if token in {";", "&&", "||", "|", "&", "(", ")"}:
-                yield argv
+                yield _unwrap(argv)
                 argv = []
                 redirected = False
             elif token.startswith((">", "<")):
                 redirected = True
-            elif not redirected and (argv or not re.match(r"\w+=", token)):
+            elif not redirected:
                 argv.append(token)
-        yield argv
+        yield _unwrap(argv)
 
 
 @dataclass
 class ValidationMetrics:
     counts: Counter = field(default_factory=Counter)
+    checking_executors: set = field(default_factory=set)
     builds: set = field(default_factory=set)
     reviewer_finished: dict = field(default_factory=dict)
     root_calls: list = field(default_factory=list)
 
-    def observe(self, artifacts, original, tool, role, workspace, start, finish, state):
+    def observe(self, artifacts, original, tool, role, thread_id, workspace, start, finish, state):
         if tool == "submit_report" and role == "reviewer" and state == "succeeded":
             args = _text(artifacts, original, "arguments")
             if isinstance(args, str):
@@ -111,8 +128,12 @@ class ValidationMetrics:
             return
         for kind in {kind for kind, _ in actions}:
             self.counts[kind + "Calls"] += 1
-        if role == "executor" and any(k == "test" for k, _ in actions):
-            self.counts["sharedExecutorTestCalls"] += 1
+            if role == "executor":
+                if kind == "check":
+                    self.checking_executors.add(thread_id)
+                    self.counts["sharedExecutorCheckCalls"] += 1
+                elif kind == "test":
+                    self.counts["sharedExecutorTestCalls"] += 1
         if any(
             "Blocking waiting for file lock" in str(_text(artifacts, original, name) or "")
             for name in ("stdoutRef", "stderrRef")
@@ -152,7 +173,12 @@ class ValidationMetrics:
                 "buildLockWaitCalls",
                 "reviewReports",
                 "needsChangesReports",
+                "sharedExecutorCheckCalls",
                 "sharedExecutorTestCalls",
             )
         }
-        return {**counts, "rootRepeatedReviewerCalls": repeated}
+        return {
+            **counts,
+            "sharedCheckingExecutors": len(self.checking_executors),
+            "rootRepeatedReviewerCalls": repeated,
+        }

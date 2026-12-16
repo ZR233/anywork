@@ -497,7 +497,7 @@ def summarize(source: Path, output: Path):
             )
         text.extend([
             "", "## 验证效率", "",
-            "| 任务 | 组 | 检查 / 构建 / 测试 | 重复构建 | 锁等待 | 验收报告 / 要求返修 | 共享执行者测试 | 主代理重复验收 |",
+            "| 任务 | 组 | 检查 / 构建 / 测试 | 重复构建 | 锁等待 | 验收报告 / 要求返修 | 共享执行者检查人数 / 检查次数 / 测试次数 | 主代理重复验收 |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
         ])
         for r in records:
@@ -508,7 +508,8 @@ def summarize(source: Path, output: Path):
                     ("checkCalls", "buildCalls", "testCalls"),
                     ("repeatedBuildCalls",), ("buildLockWaitCalls",),
                     ("reviewReports", "needsChangesReports"),
-                    ("sharedExecutorTestCalls",), ("rootRepeatedReviewerCalls",),
+                    ("sharedCheckingExecutors", "sharedExecutorCheckCalls", "sharedExecutorTestCalls"),
+                    ("rootRepeatedReviewerCalls",),
                 )
             ]
             text.append(f"| {r['taskId']} | {r['variant']} | " + " | ".join(values) + " |")

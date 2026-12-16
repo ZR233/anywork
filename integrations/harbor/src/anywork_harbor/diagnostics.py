@@ -404,7 +404,7 @@ def extract_native_metrics(
         validation.observe(
             artifacts, original, tool_name,
             "root" if thread_id == root_thread_id else member.get("role"),
-            member.get("workspaceId"), call_starts.get(key, atom.get("startedAt")),
+            thread_id, member.get("workspaceId"), call_starts.get(key, atom.get("startedAt")),
             atom.get("finishedAt"), state,
         )
         thread_counts[state + "Calls"] += 1

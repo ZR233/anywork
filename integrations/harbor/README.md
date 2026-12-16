@@ -182,10 +182,11 @@ uv run --project integrations/harbor anywk-bench prepare \
 | `repeatedBuildCalls` | 同一工作区、记录的工作目录和相同构建参数再次出现的调用。 |
 | `buildLockWaitCalls` | 可识别的验证命令输出中出现 Cargo 文件锁等待提示的调用。 |
 | `reviewReports`、`needsChangesReports` | reviewer 成功提交的结构化审查报告数，其中要求返修的报告数。后者不保证已返修。 |
+| `sharedCheckingExecutors`、`sharedExecutorCheckCalls` | 发起检查的不同共享执行者线程数及其检查调用总数。多人检查需要回看委派范围和时间，不能据此认定并发。 |
 | `sharedExecutorTestCalls` | 共享目录 executor 发起测试的调用，包含临时项目，排除独立工作树和 reviewer。 |
 | `rootRepeatedReviewerCalls` | 主代理在 reviewer 结束后以相同工作区、记录目录和参数再次发起验证的调用。没有足够时间证据的调用不计入。 |
 
-识别常见的直接 Cargo、pytest、Go、Dart、Flutter、.NET 和 JavaScript 包管理器命令。统计不执行脚本，不能展开别名、变量或任意 shell 逻辑。命令中临时切换的目录、环境、重定向和源码变化可能影响结果；重复次数只用于定位需要核查的记录。输出截断或间接调用可能漏计。报告不输出命令正文。
+识别常见的直接 Cargo、pytest、Go、Dart、Flutter、.NET 和 JavaScript 包管理器命令，以及常见的 `nice -n N` 和 `env NAME=value` 前缀。统计不执行脚本，不能展开别名、变量或任意 shell 逻辑。命令中临时切换的目录、环境、重定向和源码变化可能影响结果；重复次数只用于定位需要核查的记录。输出截断或间接调用可能漏计。报告不输出命令正文。
 
 原始工具事件按调用身份合并，后台移交不计作新调用或失败。单次记录的 `collaboration.threads` 提供角色、用量、显式等待和命令执行等分项，嵌套调用与模型直调分开统计。各项时长可能重叠，不能相加作为总耗时。`parallelExecutorExecMs` 只统计至少两个不同执行者的命令同时在途的时长，不含主线程，可能包含编译锁等待。
 
