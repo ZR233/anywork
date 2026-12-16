@@ -556,7 +556,7 @@ mod tests {
 
         // A partition writer queued behind another directory's slow release must not
         // stall admission of an unrelated directory.
-        let writer = partition.lifecycle.write().await;
+        let writer = partition.lifecycle.lock().await;
         let lease = tokio::time::timeout(
             Duration::from_secs(5),
             partition.acquire_workspace(root, None, None),

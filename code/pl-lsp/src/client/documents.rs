@@ -666,4 +666,33 @@ mod tests {
         assert_eq!(document.version, 2);
         assert_eq!(document.content, "read-2");
     }
+
+    #[tokio::test]
+    async fn inherited_pipe_does_not_strand_dispatcher_or_prevent_shutdown_retry() {
+        let Fixture {
+            client,
+            _transport: transport,
+            _inbound: inbound,
+            _server_stdout: pipe,
+            ..
+        } = fixture("blocked");
+        client.initialized.store(false, Ordering::Release);
+        client.spawn_dispatcher(inbound, client.rpc().unwrap(), 0);
+        client.transport.lock().await.replace(transport);
+        let first = tokio::time::timeout(Duration::from_secs(6), client.shutdown())
+            .await
+            .expect("bounded client shutdown");
+        assert!(matches!(
+            first,
+            Err(LspRuntimeError::ReleaseUnconfirmed { .. })
+        ));
+        drop(pipe);
+        let retry = tokio::time::timeout(Duration::from_secs(6), client.shutdown())
+            .await
+            .expect("bounded retry");
+        assert!(
+            matches!(retry, Err(LspRuntimeError::ReleasedWithIssues { .. })),
+            "{retry:?}"
+        );
+    }
 }

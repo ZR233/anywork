@@ -301,9 +301,33 @@ impl LspClient {
         }
 
         self.connection_generation.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut rpc) = self.rpc.write() {
-            rpc.take();
+        let rpc = self.rpc.write().ok().and_then(|mut slot| slot.take());
+        if let Some(rpc) = rpc {
+            rpc.fail_pending("LSP connection closed").await;
         }
+        // After protocol shutdown, inherited stdout/stderr may never reach EOF.
+        // Retire the async consumers before joining their transport producers.
+        let tasks = self
+            .background
+            .lock()
+            .expect("LSP background task list is not poisoned")
+            .clone();
+        for task in tasks {
+            let mut task = task.lock().await;
+            if let Some(handle) = task.as_mut() {
+                handle.abort();
+                if let Err(error) = handle.await
+                    && !error.is_cancelled()
+                {
+                    shutdown.note("LSP background task failed", error);
+                }
+                task.take();
+            }
+        }
+        self.background
+            .lock()
+            .expect("LSP background task list is not poisoned")
+            .clear();
         if let Some(mut transport) = self.transport.lock().await.take() {
             shutdown.transport_close = Some(tokio::task::spawn_blocking(move || {
                 let unconfirmed = transport.close();
@@ -314,6 +338,7 @@ impl LspClient {
             match close.await {
                 Ok((unconfirmed, transport)) => {
                     if unconfirmed.is_empty() {
+                        shutdown.transport_unconfirmed = false;
                         drop(transport);
                     } else {
                         // A timed-out thread is not an exited thread: keep the transport
@@ -334,24 +359,6 @@ impl LspClient {
             }
             shutdown.transport_close.take();
         }
-        let tasks = self
-            .background
-            .lock()
-            .expect("LSP background task list is not poisoned")
-            .clone();
-        for task in tasks {
-            let mut task = task.lock().await;
-            if let Some(handle) = task.as_mut() {
-                if let Err(error) = handle.await {
-                    shutdown.note("LSP background task failed", error);
-                }
-                task.take();
-            }
-        }
-        self.background
-            .lock()
-            .expect("LSP background task list is not poisoned")
-            .clear();
         self.opened_files.lock().await.clear();
         self.clear_progress().await;
 
