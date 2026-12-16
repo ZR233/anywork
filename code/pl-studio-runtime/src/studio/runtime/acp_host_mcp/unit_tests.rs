@@ -1575,9 +1575,10 @@ async fn prompt_bound_workflow_stays_outside_the_program_catalog() -> Result<()>
                 .any(|tool| tool["name"] == "anywork_interaction_status")
         );
         let listed = peer
-            .tool("anywork_api", json!({"query":"request_user_input"}))
+            .tool("anywork_api", json!({"ids":["request_user_input"]}))
             .await?;
-        assert!(listed["tools"].as_array().unwrap().is_empty());
+        assert_eq!(listed["tools"], json!([]));
+        assert_eq!(listed["unavailableIds"], json!(["request_user_input"]));
         let interaction = peer.tool("anywork_interaction_status", json!({})).await?;
         assert_eq!(interaction["status"], "notFound");
         Ok::<_, anyhow::Error>(())

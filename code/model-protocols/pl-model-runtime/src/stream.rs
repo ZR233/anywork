@@ -82,8 +82,48 @@ pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
         generation,
         mut pending_reconnect,
     } = context;
-    let mut accumulator =
-        accumulator.unwrap_or_else(|| StreamCompletionAccumulator::new(model_observation));
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(
+        accumulator.unwrap_or_else(|| StreamCompletionAccumulator::new(model_observation)),
+    ));
+    if let Some(current) = current.as_deref() {
+        current.attach(shared.clone());
+    }
+    let lock = || {
+        shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+
+    // Publish the terminal view before draining presentation items. Neither a provider
+    // read nor a reliable member admission holds the accumulator lock.
+    let interrupt =
+        |reason: Option<PureError>,
+         current: Option<&mut crate::runtime::current::CurrentProducer>| {
+            let cancelled = reason.is_none();
+            let error =
+                reason.unwrap_or_else(|| PureError::LlmError("model invocation cancelled".into()));
+            if cancelled {
+                lock().cancel_attempt("model invocation cancelled");
+            } else {
+                lock().fail_attempt(&error);
+            }
+            if let Some(current) = current {
+                current.freeze_shared(&shared);
+            }
+            let mut accumulator = lock();
+            crate::completion::CompletionFailure {
+                recovery_error: None,
+                settlements: Vec::new(),
+                source: Box::new(error),
+                accounting: Box::new(accumulator.accounting()),
+                usage_is_terminal: accumulator.usage_is_terminal(),
+                timing: None,
+                model_observation: accumulator.model_observation().map(Box::new),
+                presentation_items: accumulator.take_presentation_items(),
+                partial_progress: None,
+                cancelled,
+            }
+        };
 
     loop {
         let next_event = async {
@@ -108,80 +148,27 @@ pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
                 None => Ok(next_event.await),
             }
         };
-        let next_event = if let Some(current) = current.as_deref_mut() {
-            current.wait(waiting, Some(&accumulator)).await
-        } else {
-            waiting.await
-        };
-        let next_event = match next_event {
-            Err(()) => {
-                on_stream_end();
-                accumulator.cancel_attempt("model invocation cancelled");
-                if let Some(current) = current.as_deref_mut() {
-                    current.freeze(&accumulator);
-                }
-                let mut failure = crate::completion::CompletionFailure::cancelled(
-                    PureError::LlmError("model invocation cancelled".to_string()),
-                    Box::new(accumulator.accounting()),
-                )
-                .with_optional_model_observation(accumulator.model_observation());
-                failure.usage_is_terminal = accumulator.usage_is_terminal();
-                failure.presentation_items = accumulator.take_presentation_items();
-                return Err(failure);
-            }
-            Ok(event) => event,
-        };
-        let event = match next_event {
-            Ok(Some(event)) => event,
-            Ok(None) => {
+        let event = match waiting.await {
+            Ok(Ok(Some(Ok(event)))) => event,
+            Ok(Ok(None)) => {
                 on_stream_end();
                 break;
             }
-            Err(_) => {
+            outcome => {
                 on_stream_end();
-                let error: PureError = pl_model_wire::provider_error::transport_failure(
-                    pl_protocol::ProviderFailureStage::Stream,
-                    "stream error: idle timeout waiting for provider event",
-                )
-                .into();
-                accumulator.fail_attempt(&error);
-                if let Some(current) = current.as_deref_mut() {
-                    current.freeze(&accumulator);
-                }
-                return Err(crate::completion::CompletionFailure {
-                    recovery_error: None,
-                    settlements: Vec::new(),
-                    source: Box::new(error),
-                    accounting: Box::new(accumulator.accounting()),
-                    usage_is_terminal: accumulator.usage_is_terminal(),
-                    timing: None,
-                    model_observation: accumulator.model_observation().map(Box::new),
-                    presentation_items: accumulator.take_presentation_items(),
-                    partial_progress: None,
-                    cancelled: false,
-                });
-            }
-        };
-        let event = match event {
-            Ok(event) => event,
-            Err(error) => {
-                on_stream_end();
-                accumulator.fail_attempt(&error);
-                if let Some(current) = current.as_deref_mut() {
-                    current.freeze(&accumulator);
-                }
-                return Err(crate::completion::CompletionFailure {
-                    recovery_error: None,
-                    settlements: Vec::new(),
-                    source: Box::new(error),
-                    accounting: Box::new(accumulator.accounting()),
-                    usage_is_terminal: accumulator.usage_is_terminal(),
-                    timing: None,
-                    model_observation: accumulator.model_observation().map(Box::new),
-                    presentation_items: accumulator.take_presentation_items(),
-                    partial_progress: None,
-                    cancelled: false,
-                });
+                let error = match outcome {
+                    Err(()) => None,
+                    Ok(Err(_)) => Some(
+                        pl_model_wire::provider_error::transport_failure(
+                            pl_protocol::ProviderFailureStage::Stream,
+                            "stream error: idle timeout waiting for provider event",
+                        )
+                        .into(),
+                    ),
+                    Ok(Ok(Some(Err(error)))) => Some(error),
+                    _ => unreachable!(),
+                };
+                return Err(interrupt(error, current));
             }
         };
         let admission = async {
@@ -192,59 +179,53 @@ pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
                         u64::try_from(disconnected_at.elapsed().as_millis()).unwrap_or(u64::MAX),
                     );
                     let admission = sender.connection(fact, cancellation.as_ref());
-                    if let Some(current) = current.as_deref_mut() {
-                        current.wait(admission, Some(&accumulator)).await?;
-                    } else {
-                        admission.await?;
-                    }
+                    admission.await?;
                 }
             }
-            for event in accumulator.normalize(event)? {
+            let events = lock().normalize(event)?;
+            for event in events {
                 if let Some(observer) = observer {
                     observer.observe(generation, &event);
                 }
-                accumulator.apply_normalized(event)?;
-                if let Some(current) = current.as_deref_mut() {
-                    current.mark_dirty();
-                }
-                for identity in accumulator.take_started_members() {
+                let (started, available, completed) = {
+                    let mut accumulator = lock();
+                    accumulator.apply_normalized(event)?;
+                    let started = accumulator.take_started_members();
+                    let available = accumulator.take_content_available_members();
+                    let completed = accumulator
+                        .take_completed_member()
+                        .filter(|_| members.is_some())
+                        .map(|(item, state)| {
+                            crate::runtime::ModelMemberReceipt::encode(item, state)
+                                .map(|payload| (item.provider_item_id.clone(), payload))
+                                .map_err(|error| PureError::LlmError(error.to_string()))
+                        });
+                    (started, available, completed)
+                };
+                for identity in started {
                     if let Some(sender) = members.as_ref() {
                         let admission = sender.start(generation, identity, cancellation.as_ref());
-                        if let Some(current) = current.as_deref_mut() {
-                            current.wait(admission, Some(&accumulator)).await?;
-                        } else {
-                            admission.await?;
-                        }
+                        admission.await?;
                     }
                 }
-                for identity in accumulator.take_content_available_members() {
+                for identity in available {
                     if let Some(sender) = members.as_ref() {
                         // Preserve the reliable first-content position before the next normalized
                         // event, even if progress coalesces or cancellation arrives while awaiting.
                         let admission =
                             sender.content_available(generation, identity, cancellation.as_ref());
-                        if let Some(current) = current.as_deref_mut() {
-                            current.wait(admission, Some(&accumulator)).await?;
-                        } else {
-                            admission.await?;
-                        }
+                        admission.await?;
                     }
                 }
-                if let Some((item, state)) = accumulator.take_completed_member()
+                if let Some(completed) = completed
                     && let Some(sender) = members.as_ref()
                 {
-                    let payload = crate::runtime::ModelMemberReceipt::encode(item, state)
-                        .map_err(|error| PureError::LlmError(error.to_string()))?;
-                    let provider_item_id = item.provider_item_id.clone();
+                    let (provider_item_id, payload) = completed?;
                     // No cancellation select here: a fact already sent belongs to this original call
                     // until the owner's explicit admission reply. Do not poll another provider event.
                     let admission =
                         sender.submit(generation, provider_item_id, payload, cancellation.as_ref());
-                    if let Some(current) = current.as_deref_mut() {
-                        current.wait(admission, Some(&accumulator)).await?;
-                    } else {
-                        admission.await?;
-                    }
+                    admission.await?;
                 }
             }
             Ok::<(), StreamAdmissionError>(())
@@ -252,54 +233,26 @@ pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
         .await;
         if let Err(error) = admission {
             on_stream_end();
-            if matches!(
-                error,
-                StreamAdmissionError::Member(pl_model_types::model::ModelMemberError::Cancelled)
-            ) {
-                accumulator.cancel_attempt("model invocation cancelled");
-                if let Some(current) = current.as_deref_mut() {
-                    current.freeze(&accumulator);
-                }
-                let mut failure = crate::completion::CompletionFailure::cancelled(
-                    PureError::LlmError("model invocation cancelled".to_string()),
-                    Box::new(accumulator.accounting()),
-                )
-                .with_optional_model_observation(accumulator.model_observation());
-                failure.usage_is_terminal = accumulator.usage_is_terminal();
-                // take_completed_member removes only its notification cursor. The immutable
-                // item remains in the original presentation vector until this failure takes it.
-                failure.presentation_items = accumulator.take_presentation_items();
-                return Err(failure);
-            }
-            let error = match error {
-                StreamAdmissionError::Completion(error) => error,
-                StreamAdmissionError::Member(error) => PureError::LlmError(error.to_string()),
+            let cause = match error {
+                StreamAdmissionError::Completion(error) => Some(error),
+                StreamAdmissionError::Member(
+                    pl_model_types::model::ModelMemberError::Cancelled,
+                ) => None,
+                StreamAdmissionError::Member(error) => Some(PureError::LlmError(error.to_string())),
             };
-            accumulator.fail_attempt(&error);
-            if let Some(current) = current.as_deref_mut() {
-                current.freeze(&accumulator);
-            }
-            return Err(crate::completion::CompletionFailure {
-                recovery_error: None,
-                settlements: Vec::new(),
-                source: Box::new(error),
-                accounting: Box::new(accumulator.accounting()),
-                usage_is_terminal: accumulator.usage_is_terminal(),
-                timing: None,
-                model_observation: accumulator.model_observation().map(Box::new),
-                presentation_items: accumulator.take_presentation_items(),
-                partial_progress: None,
-                cancelled: false,
-            });
+            return Err(interrupt(cause, current));
         }
     }
 
+    let accumulator = lock();
     let accounting = accumulator.accounting();
     let usage_is_terminal = accumulator.usage_is_terminal();
     let model_observation = accumulator.model_observation();
+    drop(accumulator);
     if let Some(current) = current.as_deref_mut() {
-        current.freeze(&accumulator);
+        current.freeze_shared(&shared);
     }
+    let mut accumulator = lock();
     accumulator.finish().map_err(|source| {
         if let Some(current) = current.as_deref_mut() {
             current.fail_snapshot(source.to_string());

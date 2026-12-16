@@ -13,8 +13,7 @@ use any_agent::{
     context::{ContextContent, ContextSource, OpaquePayload, ResourceReference},
     model::ModelFactory,
     thread::{
-        AgentHost, ModelExecutionPhase, ModelStepLimit, ThreadError, ThreadLifecycle,
-        TurnCompletion, TurnInput,
+        AgentHost, ModelStepLimit, ThreadError, ThreadLifecycle, TurnCompletion, TurnInput,
         current::{RuntimeEpoch, SavedModelPhase, ThreadCurrent},
         input::InputExecution,
     },
@@ -38,7 +37,7 @@ use tokio::{task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 use super::CurrentSource;
-use crate::agent_host::current_file::CURRENT_FILE_NAME;
+
 use crate::studio::{
     StudioStore, storage::coordinator::new_storage_coordinator,
     thread_factory::recovery::load_current_for_recovery,
@@ -152,10 +151,7 @@ fn stream_from_file(current: &ThreadCurrent) -> Result<ModelStreamCurrent> {
 }
 
 async fn read_current(path: &Path) -> Result<ThreadCurrent> {
-    let bytes = tokio::fs::read(path)
-        .await
-        .context("read independent current JSON")?;
-    serde_json::from_slice(&bytes).context("decode complete current JSON")
+    pl_studio_storage::current_file::load_checkpoint(path.parent().unwrap(), THREAD).await
 }
 
 fn has_prefix(stream: &ModelStreamCurrent, commentary: &str) -> bool {
@@ -268,7 +264,7 @@ async fn join_cancelled_turn(turn: &mut Option<TurnTask>) -> Result<()> {
 }
 
 #[tokio::test]
-async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<()> {
+async fn responses_http_sse_keeps_open_stream_volatile_and_saves_final_handoff() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let studio = StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
     let mut record = crate::Thread::placeholder(THREAD);
@@ -278,7 +274,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
     crate::test_support::storage::register_test_thread(&studio, &record).await?;
     let paths = studio.product().registered_session_paths(THREAD)?;
     std::fs::create_dir_all(paths.root())?;
-    let current_path = paths.root().join(CURRENT_FILE_NAME);
+    let current_path = paths.context_database();
     let history_path = paths.history_database();
     let resources =
         pl_studio_storage::resource_store::FileResourceStore::new(paths.root().join("resources"));
@@ -393,28 +389,19 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         ensure!(serde_json::from_str::<serde_json::Value>(output)? == seed);
         let artifact = ContextContent::Resource { reference: reference.clone() };
         ensure!(delivery.output.content().contains(&artifact), "Program output must retain the original resource");
-        // Server delivery is not an acceptance ACK. Each probe below is driven by the real
-        // owner's producer-dirty watch, and inspects only a newly persisted JSON, never RAM data.
+        // Wait until the model has accepted both the partial arguments and the commentary.
         let saved = loop {
-            let snapshot = tokio::select! {
-                snapshot = changes.next() => snapshot.context("Core subscription closed during streaming")?,
-                result = turn.as_mut().context("running Turn")? => {
-                    turn = None;
-                    bail!("model Turn ended while the next frame was blocked: {result:?}");
-                }
-            };
-            if snapshot.model_execution != Some(ModelExecutionPhase::Running) { continue; }
-            let receipt = store.flush_current(epoch).await?;
-            let current = read_current(&current_path).await?;
-            ensure!(current.snapshot_revision >= receipt.snapshot_revision, "file predates its flush receipt");
-            let stream = stream_from_file(&current)?;
-            if has_prefix(&stream, &commentary) { break (current, stream); }
+            let current = handle.capture_current(CancellationToken::new()).await?;
+            if let Ok(stream) = stream_from_file(&current) && has_prefix(&stream, &commentary) { break (current, stream); }
+            tokio::task::yield_now().await;
         };
         check_saved(&saved.0, &saved.1, epoch, &commentary, &executions)?;
-        ensure!(saved.1.state == ModelStreamCurrentState::Open, "the gate must leave the response open");
-        ensure!(!release.is_cancelled() && fixture.recorded().len() == 2, "capture must not release the fixture or issue another request");
-        let loaded = store.load_current().await?.context("independent current load")?;
-        check_saved(&loaded, &stream_from_file(&loaded)?, epoch, &commentary, &executions)?;
+        ensure!(saved.1.state == ModelStreamCurrentState::Open);
+        let receipt = store.flush_current(epoch).await?;
+        let loaded = read_current(&current_path).await?;
+        ensure!(loaded.snapshot_revision >= receipt.snapshot_revision);
+        ensure!(matches!(loaded.model_call.as_ref().unwrap().phase, SavedModelPhase::Preparing { pending_step_input: None }));
+        ensure!(!release.is_cancelled() && fixture.recorded().len() == 2);
         let source_attempt = saved.0.model_call.as_ref().context("saved call")?.source_attempt_id.clone();
 
         store.close_current(epoch, crate::session::ClosePurpose::Preserve).await?;

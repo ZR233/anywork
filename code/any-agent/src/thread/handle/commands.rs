@@ -221,10 +221,6 @@ impl UserCommand {
 /// Tier 2 general runtime/tool/context events processed after ready Tier 1 user commands.
 #[derive(Debug)]
 pub(in crate::thread) enum LoopEvent {
-    ReadCurrent {
-        captured: Option<current::CapturedStream>,
-        reply: oneshot::Sender<Result<current::CurrentRead, current::CurrentError>>,
-    },
     ReadResume(
         ResumeRequest,
         oneshot::Sender<Result<ContinuationRead, ThreadError>>,
@@ -266,8 +262,8 @@ pub(in crate::thread) enum LoopEvent {
         observation: u64,
         reply: crate::thread::process_delivery::ObservationReply,
     },
-    AttachProcessObservationPersistence {
-        persistence: current::ProcessObservationPersistence,
+    AttachExecutionPersistence {
+        persistence: current::ExecutionPersistence,
         reply: oneshot::Sender<Result<(), ThreadError>>,
     },
     CommitProcessObservation(crate::thread::process_delivery::ProcessCommit),
@@ -440,9 +436,6 @@ impl LoopEvent {
             let _ = reply.send(Err(ThreadError::Closed));
         }
         match self {
-            Self::ReadCurrent { reply, .. } => {
-                let _ = reply.send(Err(current::CurrentError::Closed));
-            }
             Self::OpenAuxiliaryModel { reply, .. } => {
                 let _ = reply.send(Err(crate::model::ModelMemberError::Closed));
             }
@@ -461,7 +454,7 @@ impl LoopEvent {
             Self::CommitProcessObservation(_) => {}
             Self::ObserveProcessTerminal { reply, .. } => closed(reply),
             Self::AuthorizeProcess { reply, .. }
-            | Self::AttachProcessObservationPersistence { reply, .. }
+            | Self::AttachExecutionPersistence { reply, .. }
             | Self::FinishProcessObservationSave { reply, .. } => closed(reply),
             Self::InstallRuntimeBundle(_, _, reply) => closed(reply),
             Self::RegisterTools(_, reply)

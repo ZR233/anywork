@@ -458,7 +458,7 @@ async fn produce_private_storage_crash(base: &Path, receipt: bool) -> Result<()>
             .store
             .product()
             .registered_session_paths(&protocol.id)?
-            .current_file();
+            .context_database();
         tokio::fs::write(
             base.join("blocked-current-path"),
             path.to_string_lossy().as_bytes(),

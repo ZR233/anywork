@@ -423,12 +423,9 @@ mod tests {
         let history_path = directory.join("history.sqlite");
         seed_schema27_run(&history_path, id).await?;
 
-        let file = crate::agent_host::current_file::current_file(directory.clone(), id.into());
         let mut current = ThreadCurrent::new(id.into(), RuntimeEpoch::new());
         current.snapshot_revision = 7;
-        file.save(current).await?;
-        let original = tokio::fs::read(directory.join(CURRENT_FILE_NAME)).await?;
-        let mut legacy: serde_json::Value = serde_json::from_slice(&original)?;
+        let mut legacy = serde_json::to_value(current)?;
         legacy["schemaVersion"] = 3.into();
         let legacy = serde_json::to_vec(&legacy)?;
         tokio::fs::write(directory.join(CURRENT_FILE_NAME), &legacy).await?;

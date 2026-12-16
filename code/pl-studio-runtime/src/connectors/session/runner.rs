@@ -253,7 +253,7 @@ mod tests {
                 ["api", "return_control_now", "run_code", "task", "wait"]
             );
         }
-        assert!(session_dir.join("current.json").is_file());
+        assert!(session_dir.join("context.sqlite").is_file());
         assert!(session_dir.join("history.sqlite").is_file());
         Ok(())
     }

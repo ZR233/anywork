@@ -114,7 +114,7 @@ async fn agent_info_native_root_reads_resident_then_saved_instructions_without_r
         .store
         .product()
         .registered_session_paths(&thread.id)?
-        .current_file();
+        .context_database();
     let current_bytes = std::fs::read(&current_path)?;
     let cold = runtime.read_thread_agent_info(&thread.id).await?;
     assert_eq!(cold.prompt.origin, Some(NativePromptOrigin::SavedCurrent));
@@ -212,7 +212,7 @@ async fn agent_info_native_child_uses_frozen_route_and_distinguishes_write_permi
             .store
             .product()
             .session_paths(&project.id, id)?
-            .current_file();
+            .legacy_current_file();
         std::fs::create_dir_all(path.parent().unwrap())?;
         let saved = serde_json::to_vec(&current)?;
         std::fs::write(&path, &saved)?;

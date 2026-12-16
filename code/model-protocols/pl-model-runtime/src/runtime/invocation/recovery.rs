@@ -60,11 +60,7 @@ impl ModelRuntime {
                 lease = context.session.admit() => lease.map_err(CompletionFailure::from),
             }
         };
-        let _session_lease = if let Some(current) = current.as_deref_mut() {
-            current.wait(admission, None).await?
-        } else {
-            admission.await?
-        };
+        let _session_lease = admission.await?;
         let mut request = crate::runtime::context::project_request(
             &self.endpoint,
             &self.model,
@@ -114,11 +110,7 @@ impl ModelRuntime {
         };
         if let Some(deadline) = earliest_send {
             let wait = wait_for_retry(Instant::from_std(deadline), cancellation);
-            if let Some(current) = current.as_deref_mut() {
-                current.wait(wait, None).await;
-            } else {
-                wait.await;
-            }
+            wait.await;
         }
         let mut sent = 0_u32;
         let mut websocket_failures = 0_u32;
@@ -155,11 +147,7 @@ impl ModelRuntime {
                     progress.finish_recovery(ModelRecoveryPhase::Repairing);
                 }
                 let preparation = self.prepare_attachments(&mut request, &context);
-                if let Some(current) = current.as_deref_mut() {
-                    current.wait(preparation, None).await
-                } else {
-                    preparation.await
-                }
+                preparation.await
             } else {
                 Ok(())
             };
@@ -367,11 +355,7 @@ impl ModelRuntime {
                         let activate = context
                             .session
                             .activate_responses_http_fallback(self.connection_fingerprint());
-                        let activated = if let Some(current) = current.as_deref_mut() {
-                            current.wait(activate, None).await
-                        } else {
-                            activate.await
-                        };
+                        let activated = activate.await;
                         if activated {
                             fallback_transport =
                                 Some(OpenAiTransport::Http.trace_label().to_owned());
@@ -392,7 +376,7 @@ impl ModelRuntime {
                             reason: Some(error.to_string()),
                             duration_ms: None,
                         };
-                        match context.admit_connection(fact, current.as_deref_mut()).await {
+                        match context.admit_connection(fact).await {
                             Ok(()) | Err(pl_model_types::model::ModelMemberError::Closed) => {}
                             Err(pl_model_types::model::ModelMemberError::Cancelled) => {
                                 error.cancelled = true;
@@ -466,7 +450,7 @@ impl ModelRuntime {
                         ),
                     };
                     if let Err(pl_model_types::model::ModelMemberError::Cancelled) =
-                        context.admit_connection(fact, current.as_deref_mut()).await
+                        context.admit_connection(fact).await
                     {
                         error.cancelled = true;
                         report.stop = Some(ModelRecoveryStopReason::Cancelled);
@@ -499,7 +483,7 @@ impl ModelRuntime {
                         ),
                     };
                     if let Err(pl_model_types::model::ModelMemberError::Cancelled) =
-                        context.admit_connection(fact, current.as_deref_mut()).await
+                        context.admit_connection(fact).await
                     {
                         error.cancelled = true;
                         report.stop = Some(ModelRecoveryStopReason::Cancelled);
@@ -590,11 +574,7 @@ impl ModelRuntime {
             match recovery {
                 ProviderRecovery::RefreshAttachments => {
                     let refresh = self.expire_rejected_attachment(&request, &context);
-                    let refreshed = if let Some(current) = current.as_deref_mut() {
-                        current.wait(refresh, None).await
-                    } else {
-                        refresh.await
-                    };
+                    let refreshed = refresh.await;
                     if !refreshed {
                         report.stop = Some(ModelRecoveryStopReason::RepairFailed);
                         return Err(error);
@@ -606,11 +586,7 @@ impl ModelRuntime {
                     let activate = context
                         .session
                         .activate_responses_http_fallback(self.connection_fingerprint());
-                    let activated = if let Some(current) = current.as_deref_mut() {
-                        current.wait(activate, None).await
-                    } else {
-                        activate.await
-                    };
+                    let activated = activate.await;
                     http_fallbacks += u64::from(activated);
                 }
                 ProviderRecovery::FullContext | ProviderRecovery::None => {}
@@ -642,7 +618,7 @@ impl ModelRuntime {
                         reason: Some(error.to_string()),
                         duration_ms: None,
                     };
-                    match context.admit_connection(fact, current.as_deref_mut()).await {
+                    match context.admit_connection(fact).await {
                         Ok(()) => {
                             pending_reconnect = Some(PendingReconnect {
                                 incident_id,
@@ -673,11 +649,7 @@ impl ModelRuntime {
                 progress.finish_recovery(ModelRecoveryPhase::Waiting);
             }
             let backoff = wait_for_retry(deadline, cancellation);
-            if let Some(current) = current.as_deref_mut() {
-                current.wait(backoff, None).await;
-            } else {
-                backoff.await;
-            }
+            backoff.await;
             if recovery == ProviderRecovery::RefreshAttachments {
                 attachment_repair = Some(error);
                 previous = None;

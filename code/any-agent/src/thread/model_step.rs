@@ -713,10 +713,7 @@ impl Owner {
         if let Some(call) = &mut self.current_call {
             call.prepared_parameters = request_metadata.clone();
         }
-        self.current_capture = prepared.current_capture().cloned();
-        if let Some(capture) = &self.current_capture {
-            capture.bind_dirty(self.current_dirty.clone());
-        }
+        self.model_draft = prepared.draft().cloned();
         // Capacity and storage admission happen before dispatch; they are waits on the host, not on
         // the model implementation.
         self.enter_model_execution(ModelExecutionPhase::Admitting);
@@ -757,7 +754,6 @@ impl Owner {
         let previous = self.state.clone();
         let previous_current = self.current_call.clone();
         let previous_retry_plan = self.retry_plan.clone();
-        let previous_claim = self.pending_output_claim.clone();
         let admission = (|| {
             self.consume_pending_inputs(pending_input_ids, &input.turn_id, &input.attempt_id)?;
             self.retry_plan = Some((input.attempt_id.clone(), plan.clone()));
@@ -793,19 +789,17 @@ impl Owner {
             // The attempt is now running the prepared provider call; streaming output is observed
             // through the model progress sender.
             self.state.model_execution = Some(ModelExecutionPhase::Running);
-            // The attempt's own "running" row is part of what this call's reliable output ceiling funds.
-            self.claim_output(input.attempt_id.clone());
+            // Running is input metadata and uses ordinary history queue admission.
             self.publish()
         })();
         if let Err(error) = admission {
             self.state = previous;
             self.current_call = previous_current;
             self.retry_plan = previous_retry_plan;
-            self.pending_output_claim = previous_claim;
             self.current_model_running = false;
             return Err(error);
         }
-        drop((previous, previous_retry_plan, previous_claim));
+        drop((previous, previous_retry_plan));
         if let Some(run) = self.active.as_mut()
             && run
                 .recovery_context
@@ -838,7 +832,7 @@ impl Owner {
         let tool_context = step.context.clone();
         let tool_projection = step.tool_projection.clone();
         self.current_model_running = false;
-        self.current_capture = None;
+        self.model_draft = None;
         self.current_snapshot_missing = exit.current.is_none();
         if let Some(stream) = exit.current
             && let Some(call) = &mut self.current_call
@@ -856,7 +850,7 @@ impl Owner {
                 attempts.push(admitted.clone());
             }
         }
-        let member_error = self.finish_model_members();
+        let member_error = self.finish_model_members(&input.attempt_id);
         let call_cancelled = self
             .model_members
             .as_ref()
@@ -866,24 +860,11 @@ impl Owner {
         // A failed member cannot authorize body/tool submission, even if a producer ignores its
         // rejection and returns success. Preserve an existing provider error's receipt and usage.
         let result = match (exit.result, member_error) {
-            (Err(mut error), Some(_)) => {
-                if !cancelled {
-                    if error.kind == crate::model::ModelFailureKind::Cancelled {
-                        error.kind = crate::model::ModelFailureKind::InvalidResponse;
-                    }
-                    error.context_recovery = None;
-                }
-                Err(Arc::new(error))
-            }
-            (Ok(output), Some(error)) => Err(Arc::new(crate::model::ModelError {
-                context_recovery: None,
-                kind: crate::model::ModelFailureKind::InvalidResponse,
-                source: Some(Box::new(error)),
-                details: None,
-                usage: Box::new(output.usage),
-            })),
-            (result, None) => result.map_err(Arc::new),
-        };
+            (Err(error), Some(failure)) if !cancelled => Err(failure.annotate(error)),
+            (Ok(output), Some(failure)) => Err(failure.rejected(output.usage)),
+            (result, _) => result,
+        }
+        .map_err(Arc::new);
         if cancelled
             && self.stopping_turn.as_deref() == Some(&input.turn_id)
             && let Err(error) = &result
@@ -1011,7 +992,7 @@ impl Owner {
         self.state.model_execution = None;
         self.current_snapshot_missing = false;
         if !self.current_model_running {
-            self.current_capture = None;
+            self.model_draft = None;
         }
         self.publish_snapshot();
     }

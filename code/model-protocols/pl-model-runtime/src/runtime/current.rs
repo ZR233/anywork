@@ -1,37 +1,38 @@
 //! One invocation's capture endpoint. It owns no network future and never restarts one.
-use std::future::Future;
+
 use std::sync::{Arc, Mutex};
 
 use pl_model_types::{
     context::OpaquePayload,
-    model::{CurrentCaptureHandle, CurrentCaptureReceiver, ModelError, ModelFailureKind},
+    model::{DraftPublisher, ModelDraft, ModelError, ModelFailureKind},
 };
 
 use crate::completion::{ModelStreamCurrent, ModelStreamCurrentState};
 use crate::stream::StreamCompletionAccumulator;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct CurrentInvocation(Arc<Mutex<Exchange>>);
 
-#[derive(Debug)]
 struct Exchange {
     producer: Option<CurrentProducer>,
     final_current: Option<OpaquePayload>,
 }
 
 impl CurrentInvocation {
-    pub(crate) fn channel(attempt_id: &str) -> (CurrentCaptureHandle, Self) {
-        let (handle, receiver) = CurrentCaptureHandle::channel();
+    pub(crate) fn channel(attempt_id: &str) -> (ModelDraft, Self) {
         let empty = StreamCompletionAccumulator::new(None).current(attempt_id, 0);
+        let (handle, publisher) = ModelDraft::channel(
+            attempt_id,
+            empty.encode().expect("empty stream is encodable"),
+        );
         (
             handle,
             Self(Arc::new(Mutex::new(Exchange {
                 producer: Some(CurrentProducer {
-                    receiver,
+                    publisher,
                     last: empty,
                     previous: Vec::new(),
                     started: false,
-                    closed: false,
                 }),
                 final_current: None,
             }))),
@@ -68,13 +69,11 @@ impl CurrentInvocation {
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct CurrentProducer {
-    receiver: CurrentCaptureReceiver,
+    publisher: DraftPublisher,
     last: ModelStreamCurrent,
     previous: Vec<ModelStreamCurrent>,
     started: bool,
-    closed: bool,
 }
 
 impl CurrentProducer {
@@ -87,33 +86,36 @@ impl CurrentProducer {
             self.last.generation = generation;
             self.started = true;
         }
-        self.mark_dirty();
+        self.publish_frozen();
     }
 
-    pub(crate) fn mark_dirty(&self) {
-        self.receiver.mark_dirty();
+    // Release the stream guard before replacing the reader. A reader can still be
+    // finishing the previous view, and must finish before the accumulator is drained.
+    pub(crate) fn freeze_shared(&mut self, stream: &Mutex<StreamCompletionAccumulator>) {
+        self.last = stream
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .current(&self.last.attempt_id, self.last.generation);
+        self.publish_frozen();
     }
 
     pub(crate) fn freeze(&mut self, accumulator: &StreamCompletionAccumulator) {
         self.last = accumulator.current(&self.last.attempt_id, self.last.generation);
-        self.mark_dirty();
+        self.publish_frozen();
     }
 
     pub(crate) fn settle(&mut self, settlement: OpaquePayload) {
         self.last.settlement = Some(settlement);
-        self.mark_dirty();
+        self.publish_frozen();
     }
 
     pub(crate) fn fail_snapshot(&mut self, message: String) {
         self.last.state = ModelStreamCurrentState::Failed { message };
-        self.mark_dirty();
+        self.publish_frozen();
     }
 
-    fn snapshot(&self, accumulator: Option<&StreamCompletionAccumulator>) -> ModelStreamCurrent {
-        let mut current = accumulator.map_or_else(
-            || self.last.clone(),
-            |acc| acc.current(&self.last.attempt_id, self.last.generation),
-        );
+    fn snapshot(&self) -> ModelStreamCurrent {
+        let mut current = self.last.clone();
         current.previous_generations = self.previous.clone();
         current
     }
@@ -124,94 +126,39 @@ impl CurrentProducer {
                 failure.unwrap_or_else(|| "producer exited without a terminal response".into()),
             );
         }
-        self.snapshot(None)
+        self.snapshot()
             .encode()
             .map_err(|error| super::thread_model::failure(ModelFailureKind::InvalidResponse, error))
     }
 
-    /// The operation is pinned once. A capture cannot reset its timeout or drop a reliable member
-    /// admission future. Only capture requests clone/encode a view; token handling only marks dirty.
-    pub(crate) async fn wait<F: Future>(
-        &mut self,
-        operation: F,
-        accumulator: Option<&StreamCompletionAccumulator>,
-    ) -> F::Output {
-        tokio::pin!(operation);
-        loop {
-            if self.closed {
-                return operation.await;
-            }
-            tokio::select! {
-                result = &mut operation => return result,
-                request = self.receiver.recv() => {
-                    let Some(request) = request else { self.closed = true; continue; };
-                    if request.cancellation.is_cancelled() || request.reply.is_closed() { continue; }
-                    // Epoch acceptance belongs to Core, which owns this per-call handle and checks
-                    // epoch/attempt/phase again after capture. Model owns only the supplied attempt.
-                    let result = if request.attempt_id != self.last.attempt_id {
-                        Err(super::thread_model::failure(ModelFailureKind::InvalidResponse,
-                            std::io::Error::other("capture targets another model attempt")))
-                    } else {
-                        self.snapshot(accumulator).encode().map_err(|error|
-                            super::thread_model::failure(ModelFailureKind::InvalidResponse, error))
-                    };
-                    if !request.cancellation.is_cancelled() && !request.reply.is_closed() {
-                        let _ = request.reply.send(result);
-                    }
-                }
-            }
-        }
+    fn publish_frozen(&self) {
+        let frozen = self.snapshot();
+        self.publisher.publish_reader(move || encode(&frozen));
+    }
+
+    pub(crate) fn attach(&self, stream: Arc<Mutex<StreamCompletionAccumulator>>) {
+        let attempt = self.last.attempt_id.clone();
+        let generation = self.last.generation;
+        let previous = self.previous.clone();
+        self.publisher.publish_reader(move || {
+            let mut view = stream
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .current(&attempt, generation);
+            view.previous_generations = previous.clone();
+            encode(&view)
+        });
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        sync::atomic::{AtomicUsize, Ordering},
-        time::Duration,
-    };
-    use tokio_util::sync::CancellationToken;
+fn encode(current: &ModelStreamCurrent) -> Result<OpaquePayload, ModelError> {
+    current
+        .encode()
+        .map_err(|error| super::thread_model::failure(ModelFailureKind::InvalidResponse, error))
+}
 
-    #[tokio::test(start_paused = true)]
-    async fn captures_do_not_restart_a_member_wait_or_its_idle_deadline() {
-        struct Guard(Arc<AtomicUsize>);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-        let (handle, link) = CurrentInvocation::channel("attempt");
-        let mut producer = link.take_producer().unwrap();
-        let drops = Arc::new(AtomicUsize::new(0));
-        let guard = Guard(drops.clone());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-        let task = tokio::spawn(async move {
-            let wait = async move {
-                let _guard = guard;
-                std::future::pending::<()>().await
-            };
-            producer
-                .wait(tokio::time::timeout_at(deadline, wait), None)
-                .await
-        });
-        tokio::time::advance(Duration::from_millis(400)).await;
-        handle
-            .capture("attempt", CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        tokio::time::advance(Duration::from_millis(400)).await;
-        handle
-            .capture("attempt", CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        tokio::time::advance(Duration::from_millis(200)).await;
-        assert!(
-            task.await.unwrap().is_err(),
-            "captures cannot extend the original one-second operation deadline"
-        );
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
+impl std::fmt::Debug for CurrentInvocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CurrentInvocation").finish_non_exhaustive()
     }
 }

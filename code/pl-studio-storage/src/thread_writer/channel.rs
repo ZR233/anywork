@@ -865,7 +865,7 @@ impl HistoryChannel {
         let added = accepted_bytes - output.accepted;
         let index = self.order_index.lock_state();
         if index.resident_blocked
-            || accepted_bytes > output.limit
+            || output.retained().saturating_add(added) > output.limit
             || self
                 .check_residents(
                     Self::other_resident_bytes(&progress).saturating_add(added),

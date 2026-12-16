@@ -15,13 +15,13 @@
 - 快照和游标取同一次发布。实时增量可以合帧，消费方按提交序号从有界窗口读最终事实。越窗返回下一可用序号的 `EventGap`，有可靠存储的宿主从自己的 History 补读。已提交的工具终态和原供应商计费保留来源身份。`HistorySink` 负责预算与交接，不替代 `AgentState` 的保存确认。
 - 收件箱投递与唤醒由 `Agent` 提供。父子拓扑、派发额度、工作区和协作策略由宿主决定。SDK 以 Git revision 锁定交付。
 
-原生会话有两个独立的观察出口。主循环在同一切面更新 `LoopEventBus` 的最新内存视图与单调序号。订阅时原子取得初始视图及游标。后续广播仅传递事件、提交序号与本批所需的调用归属，避免慢观察者固定旧视图。提交观察者用最新发布水位唤醒，按序从同一个 `EffectWindow` 读取正文，遇到已释放前缀显式报告缺口。模型适配器在实际传输时直接向 `ApiTelemetryBus` 发布观测。历史仍经 `EffectWindow`、`HistoryExport` 及可靠写入端口交接，模型适配器通过 `ApiCallEventSink` 投递已完成的调用，统计写入在独立任务中推进。独立的 `CurrentWriter` 按内存脏版本号节流保存完整 `current.json`。运行期主循环不读取数据库或 `current.json`。
+原生会话有两个独立的观察出口。主循环在同一切面更新 `LoopEventBus` 的最新内存视图与单调序号。订阅时原子取得初始视图及游标。后续广播仅传递事件、提交序号与本批所需的调用归属，避免慢观察者固定旧视图。提交观察者用最新发布水位唤醒，按序从同一个 `EffectWindow` 读取正文，遇到已释放前缀显式报告缺口。模型适配器在实际传输时直接向 `ApiTelemetryBus` 发布观测。历史仍经 `EffectWindow`、`HistoryExport` 及可靠写入端口交接，模型适配器通过 `ApiCallEventSink` 投递已完成的调用，统计写入在独立任务中推进。独立的 `CurrentWriter` 按已发布业务版本增量保存消息和执行检查点。运行期主循环只读内存。
 
 每个 Native Thread 只有一个串行执行决策循环：一份确认状态、一份 `Enabled`／`Paused(reason)` 授权和一个 ActiveRun。主循环采用三层优先级窗口：Tier 0（非阻塞取消与关闭令牌）→ Tier 1（`user_rx` 用户消息、打断继续、精确停止、交互/权限决议与手动压缩）→ Tier 2（`event_rx` 模型流事件、工具完成与进度、邮箱消息与后台维护完成）。模型调用、上下文压缩（单一在途 `PrimaryIO`）与并发工具执行（`ToolTasks`）均在外部异步任务中运行并通过 `event_rx` 回流，主循环处理事件与派发从不阻塞在外部 I/O 上。
 
 模型流式输出通过单一有序端口（`ModelStreamSender`）交付流式增量、part 开始/完成与连接恢复态，不再并存 `ModelProgressSender` 与 `ModelMemberSender` 双通道。运行期工具任务结果在内核内存表中保留供 `TaskAccess` 直接查询，严禁在实时主循环中回查历史数据库。
 
-Resume 是 `operationId` 与一次性 continuation token 的控制转移，不创建输入记录。在最近 64 条控制回执中，同 ID 同请求返回原接纳回执，不清除后来 Stop；冲突拒绝。有效的新控制在同一次转移中消费 token 并预约全新 execution／Turn，即使 pending 为空也继续确认上下文。正式 API 准入才标 `Effective`，准备失败或准入前取消标 `NotExecuted`。冷恢复从 `current.json` 读取一次并停留在 `Paused` 态，外部只读 DTO 见 [14](./14-runtime-host.md)。权限／交互及真实清理是独立准入条件。
+Resume 是 `operationId` 与一次性 continuation token 的控制转移，不创建输入记录。在最近 64 条控制回执中，同 ID 同请求返回原接纳回执，不清除后来 Stop；冲突拒绝。有效的新控制在同一次转移中消费 token 并预约全新 execution／Turn，即使 pending 为空也继续确认上下文。正式 API 准入才标 `Effective`，准备失败或准入前取消标 `NotExecuted`。冷恢复从 `context.sqlite` 读取一次并停留在 `Paused` 态，外部只读 DTO 见 [14](./14-runtime-host.md)。权限／交互及真实清理是独立准入条件。
 
 Stop 的取消请求和外部操作实际退出是两个事实；定向 Stop 先在 owner 边界比较执行身份，再取消目标。Stop 后普通消息、权限答复与迟到结果不改变暂停授权；新的显式输入或有效 Resume 才能授权后续执行，且须等旧 primary 与目标工具真实退出。已知结果先成为 Current 事实，再形成独立 History 义务；保存失败不回滚或再次业务安装，迟到观察与资源清理不能被过期执行资格丢弃。
 
@@ -81,7 +81,7 @@ host 的 `ContextPreparationRequest.enter_compacting` 改为可等待的可靠�
 
 冻结信封、在途槽、去重身份以及终态重复成员沿用同一个 operation 输出预留和原可靠字节预算，拒绝发生在新增事实发布前；不提高配额、不把成员复制藏在 progress 计量之外。相同 generation/member 身份及冻结载荷幂等，冲突明确失败而不覆盖原件。调用内校验状态在交接与终态核对后释放，不形成第二份永久成员历史。
 
-活动会话已提交的内存上下文是后续模型请求的唯一事实源。模型适配器在成功输出的不透明帧中携带完整 `assistant` 回放材料，Core 不解析供应商字段；回复正文、回放材料、调用绑定与私有上下文在该状态提交中冻结。Current writer 与 History writer 分别保存完整 Current 和 canonical events；冷恢复先安装完整 `current.json` 的 paused 逻辑状态，再由新 owner/attempt 使用普通请求链路，不回放 History。
+活动会话已提交的内存上下文是后续模型请求的唯一事实源。模型适配器在成功输出的不透明帧中携带完整 `assistant` 回放材料，Core 不解析供应商字段；回复正文、回放材料、调用绑定与私有上下文在该状态提交中冻结。Current writer 与 History writer 分别保存执行检查点与上下文路径和 canonical events；冷恢复先安装完整 `context.sqlite` 的 paused 逻辑状态，再由新 owner/attempt 使用普通请求链路，不回放 History。
 
 单次已准备模型调用（`prepared call`）固定绑定同一模型实现、能力集、可见工具声明与冻结输入。通用会话所有者通过模型会话的 `prepare` 接口冻结输入，通过准入检查后一次性发布模型请求与关联上下文；模型产出的回复正文与下一份私有续接上下文在同一快照提交中生效。在准入前或准备阶段取消不会消费待处理输入；准入后发生调用失败则保留本次尝试事实；准入后被取消时，仍完整保留模型最后返回的候选输出或失败记录（含已知词元用量）作为已取消尝试的观察事实落盘，但不推进当前有效正文、工具调用或私有续接状态——禁止仅保留词元用量而丢弃已接收的原始输出事实。底层传输透明重试不会重新扫描工作区文件、刷新工具目录或追加新输入。
 

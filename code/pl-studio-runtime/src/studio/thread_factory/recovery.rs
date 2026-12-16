@@ -8,7 +8,7 @@
 //!   [`load_current_for_recovery`] when called by explicit activation or other storage maintenance.
 //! - **Read-only**: [`StudioStore::load_current_read_only`] and projections such as directory
 //!   listing, Thread snapshot and interaction reads report only an already-complete
-//!   `current.json`; missing and invalid current stay distinct at their normal error boundaries.
+//!   `context.sqlite`; missing and invalid current stay distinct at their normal error boundaries.
 
 use any_agent::thread::current::ThreadCurrent;
 use anyhow::Result;

@@ -25,7 +25,7 @@ impl StudioRuntime {
         self.session_commands.reads.thread_snapshot(thread_id).await
     }
 
-    /// Reads the thread's frozen workflow graph on demand (live, saved cold `current.json`, or
+    /// Reads the thread's frozen workflow graph on demand (live, saved cold `context.sqlite`, or
     /// catalog fallback) without bloating high-frequency `ThreadRuntimeSnapshot` frames.
     pub async fn thread_workflow_graph(
         &self,

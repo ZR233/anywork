@@ -954,7 +954,7 @@ impl ThreadStorageSink {
             let (transfer, covered) = output_transfer_plan(
                 &progress,
                 write.output_claim.as_deref(),
-                bytes.saturating_add(PENDING_AGE_METADATA_BYTES),
+                write.encoded_effect_bytes().unwrap_or_default(),
             );
             let added = bytes
                 .saturating_add(PENDING_AGE_METADATA_BYTES)

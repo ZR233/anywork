@@ -2,7 +2,7 @@
 
 本文是命令查询分离（CQS）边界、公共快照、按需激活、应用关闭、自动标题生命周期与产品投影的唯一权威源；Current/History 存储语义见 [15](./15-session-storage.md)，Studio 文件与迁移见 [17](./17-studio-storage.md)，界面呈现契约见 [19](./19-studio-ui.md)。
 
-Native 运行态查询使用 `CurrentReader`，冷态查询加载自足 `current.json`，历史查询使用按[现行存储格式](./17-studio-storage.md#172-启动与按需激活)工作的独立 `HistoryReader`。历史首屏不等待完整 current，Current 不可恢复也不阻止历史浏览。恢复状态显示上次保存时间与 paused，Current 保存失败单独可见；History 成功不能替代 Current 保存，二者也没有共同读完成或 UI ACK。
+Native 运行态查询使用 `CurrentReader`，冷态查询加载自足 `context.sqlite`，历史查询使用按[现行存储格式](./17-studio-storage.md#172-启动与按需激活)工作的独立 `HistoryReader`。历史首屏不等待完整 current，Current 不可恢复也不阻止历史浏览。恢复状态显示上次保存时间与 paused，Current 保存失败单独可见；History 成功不能替代 Current 保存，二者也没有共同读完成或 UI ACK。
 
 ## 18.1 命令查询分离（CQS）
 
@@ -196,7 +196,7 @@ Client 的导航、草稿提交和执行命令及 GUI 禁用态统一消费该�
 
 组装器的不可变服务集合与会话持有的智能体服务快照在堆上共享，跨等待只携带租约句柄；安装替换保持已在途操作捕获的原快照。归档、删除等生命周期工作单元在进入准入等待前装箱，避免调用方、准入等待和受管任务重复内联完整状态。准入前取消仍释放未运行的工作单元，准入后仍由原生命周期任务持有到真实终态；堆分配不新增任务、不改变锁顺序、取消或关闭责任。Future 尺寸约束与默认宿主栈上的真实链路分别验证内联布局和累计栈安全。
 
-仅提交输入、显式执行操作或后台子会话继续等真实业务需求触发执行激活；选择/打开冷会话和首屏恢复选择不触发。执行激活验证并安装完整 `current.json`，恢复为 paused；成功安装 owner 后才能继续。模式、工作流、交互和当前执行从同一 Current 事实恢复，不从 History 重放或补造。
+仅提交输入、显式执行操作或后台子会话继续等真实业务需求触发执行激活；选择/打开冷会话和首屏恢复选择不触发。执行激活验证并安装完整 `context.sqlite`，恢复为 paused；成功安装 owner 后才能继续。模式、工作流、交互和当前执行从同一 Current 事实恢复，不从 History 重放或补造。
 
 聊天打开只建立 Current/History read scope 和页面需求：历史页面不要求加载完整 Current，运行态指标由 Current metadata 提供，正文与集合按需读取。旧格式只进入[独占维护升级](./17-studio-storage.md#172-启动与按需激活)，正常格式不 `quick_check`、不读旧 checkpoint、不促发 flush、不启动工具或 SSH。
 
@@ -375,7 +375,7 @@ Current 与 History 失败分别传播：HistoryChannel 的 typed fault 阻止�
 
 会话的活动摘要、时间线内容与存储状态各自拥有唯一所有者，互不替代：
 
-- **实时活动（ThreadActivity）**：Runtime 的 Current assembler 从真实执行事实生成 activity head 与有界 `CurrentProjection`。Dart 活动展示只写入 Current repository，SDK 不应用原始 delta；展开用 `CurrentContentRef` body 或 `CurrentCollectionRef` page。大 `tools.active`、`latestStarted` 和 `thinkingSummary` 通过 `CurrentStateField` 的 Collection/Body deferred，不内联整组。冷读只从当前 `current.json` 恢复 paused current，不把旧 running 当活动资格，不保留 ThreadActivityDetail 或 revision 后重读兜底。
+- **实时活动（ThreadActivity）**：Runtime 的 Current assembler 从真实执行事实生成 activity head 与有界 `CurrentProjection`。Dart 活动展示只写入 Current repository，SDK 不应用原始 delta；展开用 `CurrentContentRef` body 或 `CurrentCollectionRef` page。大 `tools.active`、`latestStarted` 和 `thinkingSummary` 通过 `CurrentStateField` 的 Collection/Body deferred，不内联整组。冷读只从当前 `context.sqlite` 恢复 paused current，不把旧 running 当活动资格，不保留 ThreadActivityDetail 或 revision 后重读兜底。
   - **等待工具投影**：等待类工具使用共享的类型化等待投影，附加于活动工具与对应时间线工具条目上。等待意图区分事件等待（所选任务、最大等待时长及新消息唤醒观察）与定时器（定时时长）；任务来源携带稳定 `taskId`、可用工具名称、摘要及真实状态，等待结果区分等待中、就绪、正常超时、定时完成、取消、失败与中断。事件就绪额外保留 `messagesReady` 标记，不得将新消息唤醒误报为所有被等任务已完成。参数未完整合法解析时不生成猜测的等待投影，仅保留原始工具事实与错误。等待调用自身因失败收束时，条目的等待结果同步转为失败，不保留旧的“等待中”或消息就绪状态；目标任务的已观察状态则原样保留，不因等待调用失败而推断目标任务被取消。产品边界按已知工具契约从权威参数、任务与结果派生一次类型化信息，桥接层做机械映射，Client 与 Flutter 不再次解析等待参数或结果 JSON。实时活动的目标摘要仅读取驻留事实，不为显示名称查询历史数据库；活动组内的历史等待成员消费已保存的条目投影，缺失摘要与工具名称时主行显示通用任务标签，精确 `taskId` 留置诊断区，不用当前任务表改写历史结果。无真实开始时间时仅提供配置时长，不伪造截止时间或剩余进度百分比。每个目标摘要遵守活动摘要的统一字符上限并明确标记截断，不在轻量状态或静态元信息中复制完整长命令；原始参数与结果仍归原工具字段，诊断区通过既有预览与详情引用读取。旧 v2 数据缺失可选展示字段时保持为空，不重写旧正文或清库。
   - **运行中工具输出与启动顺序**：ToolProgress 使用共享不可变 `ContentBlock` 链，只接纳变化部分并计入可靠预算；Current body 只携带可读预览/引用，不逐 token 重发全 State。开始时间取真实观察，无事实则未知；latest_started 按执行 started_sequence、同批 call_rank、call_id 稳定选择，不以输出到达时间或墙钟猜序。启动序号是执行元数据，不与 History event seq 混用；canonical 结束由不可变 History body 表达。
 - **History**：现行 `HistoryReader` 按固定 `HistoryCut` 返回 Work/Single/member、event、body、Turn/Source/Cost/Accounting 页面。Flutter 原 controller 保留唯一已加载窗口；Current 同身份行只作 overlay，older page 不触发隐藏历史 apply。

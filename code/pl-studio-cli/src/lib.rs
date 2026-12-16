@@ -1037,3 +1037,6 @@ mod tests {
         assert_eq!(report.exit_code(), 12);
     }
 }
+
+#[cfg(test)]
+mod context_recovery;

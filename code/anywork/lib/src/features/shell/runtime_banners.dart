@@ -352,8 +352,12 @@ class _PersistenceStatusPanelState
         for (final line in lines) _diagnosticText(context, line),
       ]);
       for (final thread in [
-        ...queue.threads.where((thread) => thread.fault != null),
-        ...queue.threads.where((thread) => thread.fault == null),
+        ...queue.threads.where(
+          (thread) => thread.fault != null || thread.current?.lastError != null,
+        ),
+        ...queue.threads.where(
+          (thread) => thread.fault == null && thread.current?.lastError == null,
+        ),
       ].take(_maxThreadRows)) {
         children.add(
           Row(

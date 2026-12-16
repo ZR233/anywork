@@ -9,7 +9,7 @@ use std::time::Duration;
 use any_agent::context::{ContextContent, ContextSource, OpaquePayload};
 use any_agent::model::presentation::PresentationPart;
 use any_agent::model::{
-    AggregateChannel, DynModelSession, ModelError, ModelFactory, ModelProgress,
+    AggregateChannel, DynModelSession, ModelError, ModelFactory, ModelFailureKind, ModelProgress,
     ModelProgressSender, ModelRequest, ModelSession as CoreModelSession, ObservedPartIdentity,
     PreparedModelCall,
 };
@@ -1694,6 +1694,13 @@ impl any_agent::thread::history_sink::HistorySink for OutputQuotaStore {
         total: u64,
     ) -> Result<(), any_agent::thread::cold::ColdStoreError> {
         if self.is_limited(operation_id) {
+            // This fixture models delayed takeover. No accepted charge is released
+            // during the attempt, even when a member has already been published.
+            if total > self.limit {
+                return Err(any_agent::thread::cold::ColdStoreError {
+                    source: Box::new(std::io::Error::other("controlled resident capacity")),
+                });
+            }
             self.charges.lock().unwrap().push(total);
         }
         Ok(())
@@ -1980,14 +1987,8 @@ async fn retry_metadata_failed_body_and_new_tool_arguments_share_the_reliable_qu
             .is_err()
         );
         let snapshot = thread.snapshot();
-        assert!(
-            snapshot.persistence.resume_required,
-            "only the cumulative quota may stop this call"
-        );
-        assert_eq!(
-            snapshot.persistence.fault,
-            Some(any_agent::thread::cold::StorageFaultKind::QueueFull)
-        );
+        assert!(!snapshot.persistence.resume_required);
+        assert_eq!(snapshot.persistence.fault, None);
         let effects = thread.effects().await.unwrap();
         let error = effects
             .iter()
@@ -1998,6 +1999,7 @@ async fn retry_metadata_failed_body_and_new_tool_arguments_share_the_reliable_qu
                 },
             )
             .unwrap();
+        assert_eq!(error.kind, ModelFailureKind::LocalCapacity);
         let receipt = pl_model::runtime::model_failure_receipt(error)
             .unwrap()
             .unwrap();
@@ -2100,7 +2102,7 @@ async fn retry_metadata_failed_body_and_new_tool_arguments_share_the_reliable_qu
 /// becomes resident, so this drives the actual decoder, observation producer and reservation end to
 /// end instead of a scripted sender calling `charge_output` directly. The stream has to stop at the
 /// first chunk the quota cannot hold, keep the bytes it already received readable through the
-/// failure receipt, and latch the typed storage fault that holds further model/tool work.
+/// failure receipt, and report the local limit without inventing a storage fault.
 #[tokio::test]
 async fn fixture_stream_past_the_reliable_output_quota_cancels_with_a_partial_receipt() {
     use any_agent::thread::{AttemptOutcome, ThreadError};
@@ -2214,11 +2216,8 @@ async fn fixture_stream_past_the_reliable_output_quota_cancels_with_a_partial_re
             "member rejection must not cancel its Turn"
         );
         let snapshot = thread.snapshot();
-        assert!(snapshot.persistence.resume_required);
-        assert_eq!(
-            snapshot.persistence.fault,
-            Some(any_agent::thread::cold::StorageFaultKind::QueueFull)
-        );
+        assert!(!snapshot.persistence.resume_required);
+        assert_eq!(snapshot.persistence.fault, None);
         assert!(snapshot.tasks.is_empty());
         assert!(
             snapshot.context.records.iter().all(|record| {
@@ -2261,9 +2260,13 @@ async fn fixture_stream_past_the_reliable_output_quota_cancels_with_a_partial_re
             error.details, returned_error.details,
             "returning the failure must not replace its original receipt"
         );
-        assert!(
-            returned_error.to_string().contains("reliable budget"),
-            "{returned_error}"
+        assert_eq!(
+            returned_error.kind,
+            if refuse_text {
+                ModelFailureKind::LocalOutputLimit
+            } else {
+                ModelFailureKind::LocalCapacity
+            }
         );
         let receipt = model_failure_receipt(error.as_ref())
             .unwrap()
@@ -2355,30 +2358,17 @@ async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refu
         let thread = thread.clone();
         async move { thread.run_turn(user_turn("tool budget prompt")).await }
     });
-    let snapshot = {
-        let mut subscription = thread.subscribe();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let snapshot = subscription.next().await.expect("thread stays open");
-                if snapshot.persistence.resume_required {
-                    return snapshot;
-                }
-            }
-        })
-        .await
-        .expect("tool arguments past the reliable quota must latch the typed fault")
-    };
-    assert_eq!(
-        snapshot.persistence.fault,
-        Some(any_agent::thread::cold::StorageFaultKind::QueueFull),
-        "the refusal travels as the same typed storage fault text does"
-    );
     let turn_error = tokio::time::timeout(Duration::from_secs(10), runner)
         .await
         .expect("the refused call ends the Turn")
         .expect("the Turn task returns")
         .expect_err("the refused call cannot complete the Turn");
 
+    assert!(!thread.snapshot().persistence.resume_required);
+    assert_eq!(thread.snapshot().persistence.fault, None);
+    assert!(
+        matches!(&turn_error, any_agent::thread::ThreadError::Model(error) if error.kind == ModelFailureKind::LocalOutputLimit)
+    );
     let effects = thread
         .effects()
         .await

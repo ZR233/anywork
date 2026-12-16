@@ -1,4 +1,11 @@
-//! Complete current JSON and retained session resources. No history dependency.
+//! Atomic execution checkpoint and immutable model context journal.
+mod journal;
+pub(crate) use journal::CommitUncertain;
+#[cfg(test)]
+pub(crate) use journal::Head;
+#[cfg(feature = "test-support")]
+pub use journal::rewind_fixture;
+pub use journal::{load_checkpoint, read_head, restore as restore_checkpoint};
 
 use std::{
     collections::{HashMap, HashSet},
@@ -14,7 +21,6 @@ use any_agent::{
     thread::current::{CURRENT_SCHEMA_VERSION, RuntimeEpoch, ThreadCurrent},
 };
 use anyhow::{Context, Result, ensure};
-use futures::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
 use crate::resource_store::FileResourceStore;
@@ -22,10 +28,12 @@ use pl_studio_protocol::{StudioError, StudioErrorCode};
 
 pub const CURRENT_FILE_NAME: &str = "current.json";
 
-/// The physical writer owns the path and encoded bytes until the complete write settles.
-type CurrentWrite = Arc<dyn Fn(PathBuf, Vec<u8>) -> BoxFuture<'static, Result<()>> + Send + Sync>;
+pub const JOURNAL_NAME: &str = "context.sqlite";
 
 #[cfg(any(test, feature = "test-support"))]
+type CommitHook = Arc<dyn Fn(bool, &[u8]) -> io::Result<()> + Send + Sync>;
+
+#[cfg(test)]
 type BlockingCurrentWrite = Arc<dyn Fn(&std::path::Path, &[u8]) -> io::Result<()> + Send + Sync>;
 
 // Owned by one writer incarnation and one session directory, never shared between owners.
@@ -73,10 +81,12 @@ fn decode_current(
 pub struct CurrentFile {
     directory: PathBuf,
     thread_id: String,
-    write: CurrentWrite,
-    legacy: LegacyCurrentCodec,
+    index: Arc<tokio::sync::Mutex<journal::PathIndex>>,
+    #[cfg(test)]
+    write: Option<BlockingCurrentWrite>,
     #[cfg(any(test, feature = "test-support"))]
-    before_confirmation_sync: Option<Arc<dyn Fn() -> io::Result<()> + Send + Sync>>,
+    hook: Option<CommitHook>,
+    legacy: LegacyCurrentCodec,
 }
 
 impl std::fmt::Debug for CurrentFile {
@@ -102,34 +112,33 @@ impl CurrentFile {
             directory,
             thread_id,
             legacy,
-            write: Arc::new(|path, bytes| Box::pin(write_current_file(path, bytes))),
+            index: Default::default(),
+            #[cfg(test)]
+            write: None,
             #[cfg(any(test, feature = "test-support"))]
-            before_confirmation_sync: None,
+            hook: None,
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn with_write_for_test(mut self, write: BlockingCurrentWrite) -> Self {
-        self.write = Arc::new(move |path, bytes| {
-            let write = write.clone();
-            Box::pin(async move {
-                let write_path = path.clone();
-                tokio::task::spawn_blocking(move || write(&write_path, &bytes))
-                    .await
-                    .context("join current write")?
-                    .with_context(|| format!("write Thread current {}", path.display()))
-            })
-        });
+        self.write = Some(write);
         self
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn with_confirmation_sync_fault_for_test(
-        mut self,
-        check: impl Fn() -> io::Result<()> + Send + Sync + 'static,
-    ) -> Self {
-        self.before_confirmation_sync = Some(Arc::new(check));
+    pub fn with_commit_hook_for_test(mut self, hook: CommitHook) -> Self {
+        self.hook = Some(hook);
         self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn commit_hook(&self, committed: bool, bytes: &Arc<Vec<u8>>) -> Result<()> {
+        if let Some(hook) = self.hook.clone() {
+            let bytes = bytes.clone();
+            tokio::task::spawn_blocking(move || hook(committed, &bytes)).await??;
+        }
+        Ok(())
     }
 
     pub(super) fn directory(&self) -> &std::path::Path {
@@ -153,6 +162,9 @@ impl CurrentFile {
     }
 
     async fn read_bytes(&self) -> Result<Option<Vec<u8>>> {
+        if let Some(head) = read_head(&self.directory).await? {
+            return Ok(Some(head));
+        }
         let path = self.directory.join(CURRENT_FILE_NAME);
         match tokio::fs::read(&path).await {
             Ok(bytes) => Ok(Some(bytes)),
@@ -169,7 +181,7 @@ impl CurrentFile {
         let schema =
             (self.legacy.schema_version)(&bytes).context("read Current schema for maintenance")?;
         match schema {
-            CURRENT_SCHEMA_VERSION => Ok(None),
+            CURRENT_SCHEMA_VERSION | journal::VERSION => Ok(None),
             version if (self.legacy.recognizes)(version) => Ok(Some(bytes)),
             other => anyhow::bail!("unsupported current schema {other}"),
         }
@@ -220,19 +232,26 @@ impl CurrentFile {
     ) -> Result<(ThreadCurrent, Vec<u8>)> {
         let path = self.directory.join(CURRENT_FILE_NAME);
         let file = self.clone();
-        let (current, bytes) = tokio::task::spawn_blocking(move || {
-            let current = decode_current(
-                &bytes,
-                &file.thread_id,
-                mode,
-                &file.directory.join("resources"),
-                file.legacy,
+        let (current, bytes) = if journal::is_head(&bytes) {
+            (
+                journal::restore_head(&self.directory, &bytes, &self.thread_id).await?,
+                bytes,
             )
-            .with_context(|| format!("invalid Thread current {}", path.display()))?;
-            Ok::<_, anyhow::Error>((current, bytes))
-        })
-        .await
-        .context("join current decoder")??;
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let current = decode_current(
+                    &bytes,
+                    &file.thread_id,
+                    mode,
+                    &file.directory.join("resources"),
+                    file.legacy,
+                )
+                .with_context(|| format!("invalid Thread current {}", path.display()))?;
+                Ok::<_, anyhow::Error>((current, bytes))
+            })
+            .await
+            .context("join current decoder")??
+        };
         self.verify_resources(
             &current,
             &mut VerifiedResources::new(),
@@ -288,70 +307,9 @@ impl CurrentFile {
     /// Encoding and the complete write are owned by the writer until they finish.
     /// The previous complete snapshot remains readable until the replacement is committed.
     pub async fn save(&self, current: impl Into<Arc<ThreadCurrent>>) -> Result<()> {
-        let current = current.into();
-        let (bytes, encode_elapsed) = tokio::task::spawn_blocking(move || {
-            let started = Instant::now();
-            let bytes = serde_json::to_vec(&current)?;
-            Ok::<_, serde_json::Error>((bytes, started.elapsed()))
-        })
-        .await
-        .context("join current encoder")?
-        .context("encode complete Thread current")?;
-        tracing::debug!(target: "current_work",
-            thread_id = self.thread_id,
-            current_encode_ms = encode_elapsed.as_secs_f64() * 1000.0,
-            current_json_bytes = bytes.len(),
-            "current encoded"
-        );
-        (self.write)(self.directory.join(CURRENT_FILE_NAME), bytes).await
+        let candidate = self.prepare(current.into()).await?;
+        self.publish(candidate).await
     }
-
-    /// Atomic replacement can finish before a later directory sync reports an error.
-    /// Confirm this exact candidate while its writer still owns the path.
-    pub(super) async fn confirm_replacement(&self, current: Arc<ThreadCurrent>) -> Result<bool> {
-        let directory = self.directory.clone();
-        #[cfg(any(test, feature = "test-support"))]
-        let before_sync = self.before_confirmation_sync.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut file = match std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(directory.join(CURRENT_FILE_NAME))
-            {
-                Ok(file) => file,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-                Err(error) => return Err(error.into()),
-            };
-            use std::io::Read as _;
-            let expected = serde_json::to_vec(&current)?;
-            let mut installed = Vec::with_capacity(expected.len());
-            (&mut file)
-                .take(expected.len().saturating_add(1) as u64)
-                .read_to_end(&mut installed)?;
-            if installed != expected {
-                return Ok(false);
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            if let Some(check) = before_sync {
-                check()?;
-            }
-            file.sync_all()?;
-            #[cfg(not(windows))]
-            std::fs::File::open(directory)?.sync_all()?;
-            Ok(true)
-        })
-        .await
-        .context("join Current replacement verification")?
-    }
-}
-
-async fn write_current_file(path: PathBuf, bytes: Vec<u8>) -> Result<()> {
-    tokio::task::spawn_blocking(move || {
-        pl_tool::workspace::write_file_atomically(&path, &bytes)
-            .with_context(|| format!("replace Thread current {}", path.display()))
-    })
-    .await
-    .context("join Thread current replacement")?
 }
 
 async fn verify_recovery_resources(

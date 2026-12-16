@@ -47,16 +47,19 @@ sealed class ComposerBlocker {
 
 /// 保存（持久化）尚未完成、处于压力暂停或硬故障仍闩住准入。
 final class ComposerStorageBlocker extends ComposerBlocker {
-  const ComposerStorageBlocker();
+  const ComposerStorageBlocker({this.readyToResume = false});
+
+  final bool readyToResume;
 
   @override
   bool get blocksSubmission => true;
 
   @override
-  bool operator ==(Object other) => other is ComposerStorageBlocker;
+  bool operator ==(Object other) =>
+      other is ComposerStorageBlocker && other.readyToResume == readyToResume;
 
   @override
-  int get hashCode => (ComposerStorageBlocker).hashCode;
+  int get hashCode => Object.hash(ComposerStorageBlocker, readyToResume);
 }
 
 /// 会话模型路由不可用。

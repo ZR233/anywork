@@ -2879,17 +2879,23 @@ async fn an_auxiliary_output_refusal_fails_the_turn_and_retains_its_accepted_mem
     impl ContextPreparationHook for OverBudget {
         async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
             let (_, members) = request.enter_model_compacting().await.unwrap();
+            // A retained member uses its logical size once even when the history
+            // handoff also holds the payload. Three quarters of the budget must fit.
+            let limit = cold::MAX_OPERATION_OUTPUT_BYTES as usize;
             members
-                .submit(0, "retained".into(), OpaquePayload::text("accepted"), None)
+                .submit(
+                    0,
+                    "retained".into(),
+                    OpaquePayload::text("x".repeat(limit / 4 * 3)),
+                    None,
+                )
                 .await
                 .unwrap();
             let refused = members
                 .submit(
                     0,
                     "refused".into(),
-                    OpaquePayload::text(
-                        "x".repeat((cold::MAX_OPERATION_OUTPUT_BYTES as usize / 4) * 3),
-                    ),
+                    OpaquePayload::text("x".repeat(limit / 4 + 1)),
                     None,
                 )
                 .await
@@ -2915,8 +2921,11 @@ async fn an_auxiliary_output_refusal_fails_the_turn_and_retains_its_accepted_mem
         .await
         .unwrap();
     let error = run(&thread).await.unwrap().unwrap_err();
-    assert!(matches!(error, ThreadError::Model(_)), "{error:?}");
-    assert!(thread.snapshot().persistence.resume_required);
+    assert!(
+        matches!(&error, ThreadError::Model(e) if e.kind == crate::model::ModelFailureKind::LocalCapacity),
+        "{error:?}"
+    );
+    assert!(!thread.snapshot().persistence.resume_required);
     let effects = thread.effects().await.unwrap();
     let turn = effects
         .iter()
@@ -2932,8 +2941,8 @@ async fn an_auxiliary_output_refusal_fails_the_turn_and_retains_its_accepted_mem
         .collect::<Vec<_>>();
     assert_eq!(members, ["retained"]);
     assert_no_step(&mut steps);
-    assert!(matches!(thread.close().await, Err(ThreadError::Storage(_))));
-    thread.close_for_deletion().await.unwrap();
+    // A local model limit does not require repairing storage before close.
+    thread.close().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

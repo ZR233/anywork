@@ -906,8 +906,13 @@ impl Owner {
         operation_id: &str,
     ) -> Result<Arc<crate::model::OutputBudget>, ThreadError> {
         let budget = Arc::new(
-            self.reserve_operation_budget(operation_id)
-                .map_err(|_| ThreadError::StoragePressure)?,
+            crate::model::OutputBudget::for_model(
+                self.cold.clone(),
+                &self.id,
+                operation_id,
+                MAX_OPERATION_OUTPUT_BYTES,
+            )
+            .map_err(|_| ThreadError::StoragePressure)?,
         );
         self.operation_budgets
             .insert(operation_id.to_owned(), budget.clone());
@@ -1395,6 +1400,14 @@ impl Owner {
             let accepted = store.0.admit_history(&self.id, pending.clone());
             match accepted {
                 Ok(()) => {
+                    if let Some(budget) = pending
+                        .output_claim
+                        .as_ref()
+                        .and_then(|id| self.operation_budgets.get(id))
+                        && let Some(bytes) = pending.encoded_effect_bytes()
+                    {
+                        budget.handoff_member(bytes);
+                    }
                     self.state.persistence.admitted_sequence = sequence;
                     self.pending_effects.pop_front();
                 }
