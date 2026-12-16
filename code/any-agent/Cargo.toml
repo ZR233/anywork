@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 imbl.workspace = true
+icu_segmenter.workspace = true
+unicode-normalization.workspace = true
 pl-agent-tool = { workspace = true, features = ["typed", "macros"] }
 pl-model = { workspace = true }
 pl-model-types = { workspace = true }

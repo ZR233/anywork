@@ -339,7 +339,7 @@ Host MCP 对外开放前，External AgentHost 将共用工作区作者（含 `ex
 
 | 入口 | 契约 |
 | --- | --- |
-| `anywork_api` | 与 Native 的 `api` 共用目录。空对象列分组，`group`、`query` 查签名，`ids` 精确选择，加 `full=true` 返回完整声明。 |
+| `anywork_api` | 与 Native 的 `api` 共用目录。空对象列分组，`group` 浏览分组，`query` 按[工具检索规则](09-tool-runtime.md)排序并展开每页前两项，`ids` 精确选择，加 `full=true` 返回完整声明。 |
 | `anywork_run_code` | 原样提交 Lua `input`（含 raw 参数）。`mode=auto`（默认）等本任务可靠终态并投影可用原结果；需要并行时用 `detach`，准入即返。待决策事件可以提前返回，任务继续。先校验游标，再准入；同一实例内相同 `clientRequestId` 和原文重试返回原任务，不同原文拒绝。键可选，限 1–128 个 ASCII 字母、数字或 `._:-`；有副作用的调用应使用稳定唯一键。观察方式、期限和游标不改变任务身份。 |
 | `anywork_task` | 使用 `list`、`cancel` 操作当前实例的顶层 Program；使用 `get`、`read` 查询顶层 Program 或归属当前实例代次下由 Program 准入的嵌套子任务（`task:nested:...`）。用 `readEvent` 和普通消息的 `messageRef` 读取 Inbox 原件。结果页的游标为 UTF-8 字节偏移，`list` 可按 `clientRequestId` 精确查找。 |
 | `anywork_wait` | 等待任一有效事件（`until=any`），或所有指定目标可靠结算（`until=all`）。可指定当前 Owner 的 `taskIds` 和已受理直接子运行的精确 `runRefs`，去重后合计最多 64 项；`all` 和 `mode=park` 必须有目标。无目标且无相关激活源时立即返回 `idle`；与本轮无关的独立进程不会维持默认等待。紧急事件破栅；已 ACK 的目标只返回可核验的结算引用。 |

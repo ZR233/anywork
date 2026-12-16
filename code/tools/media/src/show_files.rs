@@ -7,7 +7,7 @@ use std::{error::Error, fmt, future::Future, marker::PhantomData, sync::Arc};
 mod tests;
 
 pub const NAME: &str = "show_files";
-pub const DESCRIPTION: &str = "Present files, attachments or images as interactive cards for the user.\n\nBatch related deliverables in one call. Local files and remote image/Markdown previews retain exact original bytes; other remote files are deferred until download. Partial failures are reported in order. This does not read file contents into model context or require image input support. Use view_image to inspect an image yourself.";
+pub const DESCRIPTION: &str = "Display files, attachments or images as user-facing cards. Returns receipts without exposing the underlying data.\n\nBatch related deliverables in one call. Local files and remote image/Markdown previews retain exact original bytes; other remote files are deferred until download. Partial failures are reported in order. Image input support is unnecessary. Use view_image to inspect an image yourself.";
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -140,10 +140,14 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
     })
     .await
     .unwrap();
+    let grouped = &grouped.data().unwrap()["tools"];
+    assert_eq!(grouped.as_array().unwrap().len(), 1);
+    assert_eq!(grouped[0]["id"], "a.lookup");
     assert_eq!(
-        grouped.data().unwrap()["tools"],
-        exact.data().unwrap()["tools"]
+        exact.data().unwrap()["tools"][0]["summary"],
+        "Look up a value"
     );
+    assert_eq!(grouped[0]["returns"], "integer");
     assert!(serde_json::from_value::<ApiInput>(json!({"op":"list"})).is_err());
     for invalid in [
         json!({"full":true}),
@@ -161,7 +165,7 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
     let first = Api
         .execute(
             ApiInput {
-                query: Some("look".into()),
+                query: Some("lookup".into()),
                 cursor: None,
                 limit: Some(1),
                 ..Default::default()
@@ -175,7 +179,7 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
     assert_eq!(
         first["tools"],
         json!([{
-            "id":"a.lookup","name":"lookup_a","summary":"Look up a value",
+            "id":"a.lookup","name":"lookup_a","summary":"Look up a value\n\nPass the registered lookup key.","returns":"integer",
             "call":r#"tools["lookup_a"](args)"#, "args":"{value: string} (open)",
             "parallel":true, "spawned":true
         }])
@@ -184,7 +188,7 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
     let second = Api
         .execute(
             ApiInput {
-                query: Some("look".into()),
+                query: Some("lookup".into()),
                 cursor: Some(cursor.clone()),
                 limit: Some(1),
                 ..Default::default()
@@ -196,13 +200,13 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
     assert_eq!(second.data().unwrap()["tools"][0]["id"], json!("z.lookup"));
     assert_eq!(
         second.data().unwrap()["tools"][0]["summary"],
-        json!(format!("{}…", "查".repeat(119)))
+        json!(long_description)
     );
     assert_eq!(second.data().unwrap()["nextCursor"], json!(null));
     let error = Api
         .execute(
             ApiInput {
-                query: Some("LOOKUP".into()),
+                query: Some("value".into()),
                 cursor: Some(cursor),
                 limit: Some(1),
                 ..Default::default()
@@ -344,24 +348,9 @@ fn compact_reference_keeps_complex_arguments_in_full_discovery() {
 
 #[test]
 fn discovery_matches_multi_token_queries_and_ranks_by_coverage() {
-    use crate::tool::opaque::{ProgramCatalogEntry, ToolDocumentation};
     use api::{ApiInput, discover};
-    let entry = |id: &str, group: &str, description: &str| ToolCatalogEntry {
-        instance_id: uuid::Uuid::new_v4(),
-        document: ProgramCatalogEntry {
-            declaration: Arc::new(ModelToolDeclaration {
-                tool_id: id.into(),
-                definition: ToolDefinition::json(id, description, json!({"type":"object"}))
-                    .unwrap(),
-                allow_programmatic: false,
-                presentation_contract: None,
-            }),
-            exposure: ToolExposure::Program { parallel: false },
-            execution: ExecutionMode::Awaited,
-            documentation: ToolDocumentation::OnDemand,
-            group: group.into(),
-            required_review_report: false,
-        },
+    let entry = |id: &str, group: &str, description: &str| {
+        discovery_entry(id, group, description, json!({"type":"object"}))
     };
     let catalog = vec![
         entry(
@@ -399,11 +388,17 @@ fn discovery_matches_multi_token_queries_and_ranks_by_coverage() {
             .collect()
     };
 
+    assert_eq!(ids("web，search"), ids("web search"));
+    assert_eq!(ids("webSearch"), ids("web search"));
+    assert_eq!(ids("searches"), ids("search"));
+    assert!(ids("sea").is_empty());
+    assert_eq!(ids("web web"), ids("web"));
+    assert_eq!(ids("web,"), ids("web"));
     // Multi-keyword natural query (e.g. model searching for weather/web/search/fetch tools)
     // matches both DeepSeek web tools and excludes unrelated workspace tools.
     assert_eq!(
         ids("weather web search fetch http"),
-        vec!["deepseek_web_fetch", "deepseek_web_search"]
+        vec!["deepseek_web_search", "deepseek_web_fetch"]
     );
 
     // Space-separated tokens rank tools matching more distinct tokens ahead of partial matches.
@@ -419,12 +414,122 @@ fn discovery_matches_multi_token_queries_and_ranks_by_coverage() {
     // Punctuation-separated tokens are also split cleanly.
     assert_eq!(
         ids("web,fetch/search"),
-        vec!["deepseek_web_fetch", "deepseek_web_search"]
+        vec!["deepseek_web_search", "deepseek_web_fetch"]
     );
 
-    // Exact/full-substring summary match stays higher priority than multi-token fallback.
+    // Description terms also participate in ranking.
     assert_eq!(ids("read lines"), vec!["read_file"]);
 
     // Pure delimiter queries return empty without failing.
     assert!(ids(", / |").is_empty());
+}
+
+fn discovery_entry(
+    id: &str,
+    group: &str,
+    description: &str,
+    schema: serde_json::Value,
+) -> ToolCatalogEntry {
+    use crate::tool::opaque::{ProgramCatalogEntry, ToolDocumentation};
+    ToolCatalogEntry {
+        instance_id: uuid::Uuid::new_v4(),
+        document: ProgramCatalogEntry {
+            declaration: Arc::new(ModelToolDeclaration {
+                tool_id: id.into(),
+                definition: ToolDefinition::json(id, description, schema).unwrap(),
+                allow_programmatic: false,
+                presentation_contract: None,
+            }),
+            exposure: ToolExposure::Program { parallel: false },
+            execution: ExecutionMode::Awaited,
+            documentation: ToolDocumentation::OnDemand,
+            group: group.into(),
+            required_review_report: false,
+        },
+    }
+}
+
+#[test]
+fn discovery_ranks_reachable_parameters_and_expands_only_the_best_hits() {
+    let mut catalog = vec![discovery_entry(
+        "web_search",
+        "builtin",
+        "Search the web.\n\nCheck sources.",
+        json!({
+            "type":"object","properties":{"weather":{"type":"array","items":{"$ref":"#/$defs/location"}}},
+            "$defs":{
+                "location":{"oneOf":[{"type":"object","properties":{"postalCode":{"description":"Forecast region"},"next":{"$ref":"#/$defs/location"}}}]},
+                "unused":{"description":"unreachable"}
+            }
+        }),
+    )];
+    for i in 0..6 {
+        catalog.push(discovery_entry(&format!("mcp__server{i}__web_fetch"), "remote", "Fetch a web page.\n\nExtra details.", json!({
+            "type":"object", "properties":{"url":{"type":"string"},"timeout":{"type":"integer"}}, "required":["url"]
+        })));
+    }
+    let search = |q: &str, cursor| {
+        let result = api::discover(
+            api::ApiInput {
+                query: Some(q.into()),
+                cursor,
+                ..Default::default()
+            },
+            &catalog,
+        )
+        .unwrap();
+        result.data().unwrap().clone()
+    };
+    for q in ["weather", "postal code", "forecast", "sources"] {
+        assert_eq!(search(q, None)["tools"][0]["id"], "web_search");
+    }
+    assert_eq!(search("unreachable", None)["tools"], json!([]));
+    let q = "weather web search fetch http";
+    let first = search(q, None);
+    let tools = first["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 6);
+    assert_eq!(tools[0]["id"], "web_search");
+    assert_eq!(tools[0]["args"], "(weather?)");
+    assert!(
+        tools[1]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Extra details.")
+    );
+    assert!(tools[1]["args"].as_str().unwrap().contains("url: string"));
+    assert_eq!(tools[2]["summary"], "Fetch a web page.");
+    assert_eq!(tools[2]["args"], "(timeout?, url)");
+    let last = search(q, Some(first["nextCursor"].as_str().unwrap().into()));
+    assert_eq!(last["tools"][0]["id"], "mcp__server5__web_fetch");
+    assert_eq!(last["nextCursor"], json!(null));
+}
+
+#[test]
+fn discovery_prioritizes_exact_mcp_suffix_and_rejects_incidental_substrings() {
+    let entry =
+        |name: &str, text: &str| discovery_entry(name, "remote", text, json!({"type":"object"}));
+    let catalog = [
+        entry("a_reader", "Read a thread. Thread read."),
+        entry("mcp__app__threadRead", "Open a conversation."),
+        entry("mcp__app__thread", "Open a conversation."),
+    ];
+    let search = |query: &str| {
+        let result = api::discover(
+            api::ApiInput {
+                query: Some(query.into()),
+                ..Default::default()
+            },
+            &catalog,
+        )
+        .unwrap();
+        result.data().unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(search("threadread"), ["mcp__app__threadRead"]);
+    assert_eq!(search("threadRead")[0], "mcp__app__threadRead");
+    assert_eq!(search("read"), ["mcp__app__threadRead", "a_reader"]);
 }
