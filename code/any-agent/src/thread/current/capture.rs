@@ -256,8 +256,7 @@ impl Owner {
         )?;
         self.attach_active_program_nested_facts(&mut state);
         state.pending_process_notices = self.process_delivery.pending_notices();
-        state.process_observation_saves = self.process_delivery.observation_saves();
-        state.last_process_observation_revision = self.process_delivery.last_received_revision;
+
         if let Some(lifecycle) = self.current_saved_lifecycle {
             if self.state.lifecycle == ThreadLifecycle::Open {
                 state.lifecycle = lifecycle;

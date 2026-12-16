@@ -1,7 +1,7 @@
 //! Nonblocking effect admission and storage-pressure accounting for Thread persistence.
 use super::*;
 use futures::future::BoxFuture;
-use std::{collections::BTreeSet, fmt, sync::Arc};
+use std::{fmt, sync::Arc};
 
 /// Hard resident limits shared by Core and the persistence writer.
 pub const MAX_HISTORY_THREAD_BYTES: u64 = 64 * 1024 * 1024;
@@ -54,17 +54,9 @@ pub(super) struct PendingOutputRepair {
 type ArchiveRetryResult = (String, u64, Result<OutputRetryOutcome, ColdStoreError>);
 
 pub(super) struct OutputRetryCompletion {
-    stage: OutputRetryStage,
+    results: Vec<ArchiveRetryResult>,
     reply: oneshot::Sender<OutputRetryReply>,
     finished: CancellationToken,
-}
-
-enum OutputRetryStage {
-    Archives(Vec<ArchiveRetryResult>),
-    ColdDeliveries {
-        archive_result: Result<(), ThreadError>,
-        targets: Vec<(String, Result<bool, ThreadError>)>,
-    },
 }
 
 /// Storage-boundary error retains its typed source; it never rolls back a Thread commit.
@@ -342,45 +334,6 @@ impl ThreadEffectBatch {
             }
         }
     }
-}
-
-async fn verify_saved_delivery(
-    store: &StorageHandle,
-    thread_id: &str,
-    call_id: &str,
-) -> Result<bool, ThreadError> {
-    let task_id = super::tool_execution::tool_output_operation(call_id);
-    let saved = store
-        .0
-        .read_saved_tool_task(thread_id, &task_id)
-        .await
-        .map_err(|error| ThreadError::Storage(Arc::new(error)))?;
-    let Some(DurableToolTask {
-        task,
-        delivery: Some(delivery),
-    }) = saved
-    else {
-        return Ok(false);
-    };
-    if task.id != task_id
-        || task.call_id != call_id
-        || delivery.call_id != call_id
-        || task.tool_id != delivery.tool_id
-        || task.status != task::TaskStatus::from_outcome(&delivery.outcome)
-        || task
-            .invocation
-            .as_ref()
-            .is_some_and(|call| call.call_id != task.call_id || call.tool_id != task.tool_id)
-        || match &delivery.target {
-            ToolDeliveryTarget::Nested { parent_call_id } => {
-                task.parent_call_id.as_ref() != Some(parent_call_id)
-            }
-            _ => task.parent_call_id.is_some() && task.kind != task::TaskKind::Process,
-        }
-    {
-        return Err(ThreadError::InvalidIdentity);
-    }
-    Ok(true)
 }
 
 pub(crate) trait ErasedStorage: Send + Sync + fmt::Debug {
@@ -689,6 +642,7 @@ impl Owner {
         self.local_fault = None;
         self.output_obligations.clear();
         self.satisfied_output_obligations.clear();
+        self.repair_deliveries.clear();
         self.pending_output_repairs.clear();
         self.state.persistence.output_obligations.clear();
         self.state.persistence.resume_required = false;
@@ -732,7 +686,7 @@ impl Owner {
                 }
             }
             super::execution::MaintenanceCompletion::OutputRetry(OutputRetryCompletion {
-                stage: OutputRetryStage::Archives(results),
+                results,
                 reply,
                 finished,
             })
@@ -741,59 +695,11 @@ impl Owner {
 
     pub(super) fn finish_output_retry(&mut self, completion: OutputRetryCompletion) {
         let OutputRetryCompletion {
-            stage,
+            results,
             reply,
             finished,
         } = completion;
-        let result = match stage {
-            OutputRetryStage::Archives(results) => {
-                let archive_result = self.accept_retried_archives(results);
-                // In-flight authors will flush their queued repairs in the terminal commit.
-                // Everything else still pending needs proof from History, outside the Owner.
-                let targets: Vec<_> = self
-                    .pending_output_repairs
-                    .keys()
-                    .filter(|id| {
-                        !self
-                            .executing_authorities
-                            .contains_key(&super::tool_execution::tool_output_operation(id))
-                    })
-                    .cloned()
-                    .collect();
-                if let Some(store) = self.cold.clone().filter(|_| !targets.is_empty())
-                    && !self.interrupt.is_deleting()
-                {
-                    self.publish_snapshot();
-                    let thread_id = self.id.clone();
-                    self.maintenance.push(Box::pin(async move {
-                        let mut verified = Vec::with_capacity(targets.len());
-                        for call_id in targets {
-                            let result = verify_saved_delivery(&store, &thread_id, &call_id).await;
-                            verified.push((call_id, result));
-                        }
-                        super::execution::MaintenanceCompletion::OutputRetry(
-                            OutputRetryCompletion {
-                                stage: OutputRetryStage::ColdDeliveries {
-                                    archive_result,
-                                    targets: verified,
-                                },
-                                reply,
-                                finished,
-                            },
-                        )
-                    }));
-                    return;
-                }
-                archive_result
-            }
-            OutputRetryStage::ColdDeliveries {
-                archive_result,
-                targets,
-            } => {
-                let repair_result = self.apply_cold_output_repairs(targets);
-                archive_result.and(repair_result)
-            }
-        };
+        let result = self.accept_retried_archives(results);
         self.admit_cold();
         self.refresh_storage_pressure();
         self.publish_snapshot();
@@ -857,41 +763,6 @@ impl Owner {
             });
         }
         Ok(())
-    }
-
-    fn apply_cold_output_repairs(
-        &mut self,
-        targets: Vec<(String, Result<bool, ThreadError>)>,
-    ) -> Result<(), ThreadError> {
-        if self.interrupt.is_deleting() {
-            return Ok(());
-        }
-        let mut verified = BTreeSet::new();
-        let mut failure = None;
-        for (call_id, result) in targets {
-            if !self.pending_output_repairs.contains_key(&call_id)
-                || self.has_committed_delivery(&call_id)
-            {
-                continue;
-            }
-            match result {
-                Ok(true) => {
-                    verified.insert(call_id);
-                }
-                Ok(false) => {
-                    failure.get_or_insert(ThreadError::StorageRecoveryUnverified {
-                        generation: self.state.persistence.fault_generation,
-                    });
-                }
-                Err(error) => {
-                    failure.get_or_insert(error);
-                }
-            }
-        }
-        if self.stage_output_repairs(&verified) {
-            self.publish()?;
-        }
-        failure.map_or(Ok(()), Err)
     }
 
     /// Reserves the reliable output quota of one operation at a storage safety point.
@@ -1085,10 +956,6 @@ impl Owner {
     /// already consumed, or suppressed by a Lua observation. The repair uses the original delivery
     /// for both task kinds.
     pub(super) fn flush_pending_output_repairs(&mut self) -> bool {
-        self.stage_output_repairs(&BTreeSet::new())
-    }
-
-    fn stage_output_repairs(&mut self, verified_cold: &BTreeSet<String>) -> bool {
         if self.pending_output_repairs.is_empty() {
             return false;
         }
@@ -1097,7 +964,8 @@ impl Owner {
         let mut captures = self.state.process_capture_repairs.to_vec();
         let before = (repairs.len(), captures.len());
         for (call_id, pending) in pending {
-            if !verified_cold.contains(&call_id) && !self.has_committed_delivery(&call_id) {
+            if !self.repair_deliveries.contains(&call_id) && !self.has_committed_delivery(&call_id)
+            {
                 self.pending_output_repairs.insert(call_id, pending);
                 continue;
             }

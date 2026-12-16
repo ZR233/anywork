@@ -321,9 +321,7 @@ impl ComposedAgentSession {
     }
 
     pub(crate) async fn flush_turn(&self) -> Result<()> {
-        self.current
-            .wait_with_confirmed_current(self.thread.runtime_epoch(), self.thread.flush())
-            .await??;
+        self.thread.flush().await?;
         let history = self.channel.admitted_sequence();
         self.channel
             .await_admitted_durable(self.id(), history)
@@ -341,19 +339,15 @@ impl ComposedAgentSession {
         // until the existing History cut is durable, so a failed retry cannot expand it.
         let core = async {
             self.channel.drain_isolated_for_close(self.id()).await?;
-            self.current
-                .wait_with_confirmed_current(self.thread.runtime_epoch(), async {
-                    match self.thread.close().await {
-                        Err(ThreadError::Closed)
-                            if self.thread.snapshot().lifecycle == ThreadLifecycle::Closed =>
-                        {
-                            self.thread.flush().await
-                        }
-                        result => result,
-                    }
-                })
-                .await?
-                .context("close isolated Core owner")
+            match self.thread.close().await {
+                Err(ThreadError::Closed)
+                    if self.thread.snapshot().lifecycle == ThreadLifecycle::Closed =>
+                {
+                    self.thread.flush().await
+                }
+                result => result,
+            }
+            .context("close isolated Core owner")
         }
         .await;
         if let Err(error) = core {

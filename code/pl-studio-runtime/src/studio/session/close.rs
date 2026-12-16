@@ -398,14 +398,7 @@ impl SessionRuntime {
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
         if purpose == ClosePurpose::Delete {
-            let binding = self.retained_close_storage_binding(id);
-            match close_storage::wait_with_confirmed_current(
-                binding.as_deref(),
-                thread,
-                thread.close_for_deletion(),
-            )
-            .await?
-            {
+            match thread.close_for_deletion().await {
                 Ok(()) => {}
                 Err(ThreadError::Closed)
                     if thread.snapshot().lifecycle == ThreadLifecycle::Closed => {}
@@ -559,14 +552,7 @@ impl SessionRuntime {
         // core/writer is retired; closing the core first would force it to recreate its own source.
         if purpose == ClosePurpose::Preserve && thread.snapshot().lifecycle == ThreadLifecycle::Open
         {
-            let binding = self.close_storage_binding(id)?;
-            match close_storage::wait_with_confirmed_current(
-                binding.as_deref(),
-                &thread,
-                thread.drain_execution(),
-            )
-            .await?
-            {
+            match thread.drain_execution().await {
                 Ok(()) | Err(ThreadError::Closed) => {}
                 Err(error) => return Err(error.into()),
             }

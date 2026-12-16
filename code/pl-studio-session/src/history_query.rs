@@ -296,7 +296,9 @@ where
             "maxBytes must be between 1 and {MAX_SLICE_MAX_BYTES}"
         );
         let reader = open_reader().await?;
-        let record = reader.read_event_public(event_id.clone()).await?;
+        let record = reader.read_event_public(event_id.clone()).await;
+        reader.close().await;
+        let record = record?;
         let slots = extract_body_slots(&record)?;
         if slots.is_empty() {
             bail!("event `{event_id}` has no readable body");
@@ -386,11 +388,12 @@ where
 
     let reader = open_reader().await?;
     let database_id = Some(reader.database_id().to_owned());
-    if let Some(cursor) = &cursor {
-        anyhow::ensure!(
-            cursor.database_id == database_id,
-            "session cursor belongs to another history database"
-        );
+    if cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.database_id != database_id)
+    {
+        reader.close().await;
+        bail!("session cursor belongs to another history database");
     }
 
     let filter = HistorySessionWindowFilter {
@@ -410,7 +413,9 @@ where
             input.order == Order::Ascending,
             input.limit,
         )
-        .await?;
+        .await;
+    reader.close().await;
+    let window = window?;
 
     let resources = resources()?;
     let mut projected = Vec::with_capacity(window.items.len());

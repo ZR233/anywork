@@ -6,7 +6,7 @@ use crate::{
     ThreadAssemblyError,
     close_storage::{
         CloseStorage, PrivateStorageJoin, join_deleted_storage, join_preserved_storage,
-        preparation_storage_error, retain_attachment, wait_with_confirmed_current,
+        preparation_storage_error, retain_attachment,
     },
     conversation_store::ProjectionBinding,
     generation::GenerationRegistry,
@@ -655,18 +655,14 @@ impl<H> GenerationRegistry<H> {
         let thread = self
             .observed_thread(id)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-        wait_with_confirmed_current(Some(&binding), &thread, async {
-            // Closed can precede a failed close flush while the core is still servicing retries.
-            match thread.close().await {
-                Err(ThreadError::Closed)
-                    if thread.snapshot().lifecycle == ThreadLifecycle::Closed =>
-                {
-                    thread.flush().await
-                }
-                result => result,
+
+        // Closed can precede a failed close flush while the core is still servicing retries.
+        match thread.close().await {
+            Err(ThreadError::Closed) if thread.snapshot().lifecycle == ThreadLifecycle::Closed => {
+                thread.flush().await
             }
-        })
-        .await??;
+            result => result,
+        }?;
         Ok(binding)
     }
 

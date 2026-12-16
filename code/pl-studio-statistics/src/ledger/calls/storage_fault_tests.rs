@@ -1461,3 +1461,33 @@ async fn calls_write_target_preserves_a_committed_prefix_and_scopes_rejected_fac
     reopened.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn deletion_drain_wakes_on_failure_or_exit_without_ticket_progress() -> Result<()> {
+    for stopped in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+        store.writer.admit_mutation(billing("waiting")?)?;
+        let ids = ["waiting".to_owned()];
+        let mut drain = std::pin::pin!(store.delete_threads_and_agents(&ids, &[]));
+        tokio::select! {
+            biased;
+            result = &mut drain => panic!("drain returned before writer verdict: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        if stopped {
+            store.writer.finished.cancel();
+        } else {
+            worker::record_statistics_gap(&store.writer, "injected failure".into());
+        }
+        let error = tokio::time::timeout(Duration::from_secs(2), drain)
+            .await?
+            .unwrap_err();
+        assert!(error.to_string().contains(if stopped {
+            "stopped"
+        } else {
+            "injected failure"
+        }));
+    }
+    Ok(())
+}

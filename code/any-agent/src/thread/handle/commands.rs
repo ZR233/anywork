@@ -262,20 +262,6 @@ pub(in crate::thread) enum LoopEvent {
         observation: u64,
         reply: crate::thread::process_delivery::ObservationReply,
     },
-    AttachExecutionPersistence {
-        persistence: current::ExecutionPersistence,
-        reply: oneshot::Sender<Result<(), ThreadError>>,
-    },
-    CommitProcessObservation(crate::thread::process_delivery::ProcessCommit),
-    AdmitProcessObservationSave {
-        save: current::ProcessObservationSave,
-        reply: oneshot::Sender<Result<bool, ThreadError>>,
-    },
-    FinishProcessObservationSave {
-        save: current::ProcessObservationSave,
-        result: Result<(), Arc<cold::ColdStoreError>>,
-        reply: oneshot::Sender<Result<(), ThreadError>>,
-    },
     CancelProcess {
         caller: String,
         executor: crate::tool::opaque::ExecutionAuthority,
@@ -450,12 +436,8 @@ impl LoopEvent {
             Self::SpawnNested { reply, .. } => closed(reply),
             Self::RegisterProcessWait { reply, .. } => closed(reply),
             Self::ToolCancelTask { reply, .. } | Self::CancelProcess { reply, .. } => closed(reply),
-            Self::AdmitProcessObservationSave { reply, .. } => closed(reply),
-            Self::CommitProcessObservation(_) => {}
             Self::ObserveProcessTerminal { reply, .. } => closed(reply),
-            Self::AuthorizeProcess { reply, .. }
-            | Self::AttachExecutionPersistence { reply, .. }
-            | Self::FinishProcessObservationSave { reply, .. } => closed(reply),
+            Self::AuthorizeProcess { reply, .. } => closed(reply),
             Self::InstallRuntimeBundle(_, _, reply) => closed(reply),
             Self::RegisterTools(_, reply)
             | Self::RetryToolCleanup(reply)

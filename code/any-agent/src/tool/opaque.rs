@@ -22,7 +22,7 @@ pub struct CallContext {
     pub grant: super::execution_policy::ExecutionGrant,
     /// Immutable context actually admitted for the model request that produced this call.
     pub context: crate::context::ContextSnapshot,
-    /// 工具开始执行时已提交的 Thread effect 序号；附加存储时 core 在调用工具前等待它持久化。
+    /// 工具启动对应的内存事件序号，用于关联历史，不表示已落盘。
     pub history_fence: u64,
     /// Model-owned material frozen with the request that produced this call.
     pub model_projection: Option<OpaquePayload>,
@@ -912,12 +912,6 @@ impl FrozenTool {
                 None => Default::default(),
             };
             if let Some(access) = &context.tasks {
-                if bootstrap.is_some() {
-                    access
-                        .wait_process_durable(context.history_fence)
-                        .await
-                        .map_err(ToolError::new)?;
-                }
                 context.catalog = access
                     .validate_execution_with_discovery(discovery)
                     .await
@@ -926,9 +920,7 @@ impl FrozenTool {
             if context.cancellation.is_cancelled() {
                 return Err(ToolError::new(crate::thread::ThreadError::Cancelled));
             }
-            // The task-start effect was admitted by the owner before this future was created.
-            // Every executor, including a dynamically registered one, crosses the same fixed
-            // durability fence before it can perform an external side effect.
+            // Admission is local. A rejected fact must not start an untracked task.
             if let Some(error) = cold_error {
                 return Err(fence_error(cold.as_ref(), &context.thread_id, error));
             }

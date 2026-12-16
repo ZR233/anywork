@@ -33,7 +33,7 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
   - `InputPresented { input_id, item_id }`：已入列主时间线的输入及其条目 ID，用于结算临时发送回显。
 - **按需有界点查（复用同一句柄）**：
   - `load_older(cursor, page_size)`：向上翻页读取更早历史（读取初始 SQLite 切面），返回 `PrependOlder`；
-  - `reset_to_latest(page_size)`：从历史浏览模式追平最新窗口；
+  - `reset_to_latest(page_size)`：从历史浏览模式追平最新窗口。事件队列已满时保留原窗口，返回可重试的 `Busy`，消费者取走事件后可重试；
   - `load_work_group_members(after_seq, before_seq)`：读取同切面的小型成员头，必要时补充同调用的跨界起始头；
   - `read_body_window(body_ref, offset, max_bytes)`：按 64 KiB 窗口读取 `> 16 KiB` 大正文或二进制附件，正文引用必须属于当前历史与原事件，内部任务执行回执仅供运行时；
   - `read_session_detail(kind, offset, max_bytes)`：从 Feed 已应用的内存快照读取 Plan、待决交互、Todo、Workflow 或 Active Skills/MCP/LSP 的 JSON 字节窗口。窗口最多 64 KiB，按字节偏移读取。非 ASCII 字符可能跨窗，拼接时必须核对 `owner_epoch`、`revision`、偏移和总长度，再解码 UTF-8。超过末尾返回空窗口。

@@ -100,11 +100,8 @@ impl ProcessBackend {
                         let content = output.content().to_vec();
                         return Ok(ProcessOutput::new(value).with_frame_observation(
                             observation.wait_lifetime(),
-                            move |handoffs, running| async move {
-                                observation
-                                    .observed_in_frame(&handoffs, &running)
-                                    .await
-                                    .map_err(thread_error)?;
+                            move |_, _| async move {
+                                observation.observed().await.map_err(thread_error)?;
                                 host.retain_resources(content.iter().chain(&captures));
                                 Ok(())
                             },

@@ -101,10 +101,6 @@ impl StateStore {
             .snapshot())
     }
 
-    pub fn registered_current_writer(&self) -> Option<Arc<CurrentWriter>> {
-        self.current.as_ref().map(|current| current.writer.clone())
-    }
-
     /// The writer this owner registered for `epoch`, whether or not the writer admitted it.
     pub fn registered_current_writer_for(&self, epoch: RuntimeEpoch) -> Option<Arc<CurrentWriter>> {
         self.current

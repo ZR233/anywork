@@ -80,7 +80,7 @@ typed 输入 schema 在绑定时按反序列化语义生成一次，保留完整
 
 Native 工具执行沿用现有 Thread effect window 和 Current owner。每个已提交 effect 在原产品观察者把不可变原件交给 `HistoryChannel` 前保留 `HistoryExport { effect, original ThreadSnapshot cut }`。观察者按 1–128 条的有界页读取，每个原件只接纳一次，接纳后才调用 `release_history_through`；该释放不保存 Current、不推进旧 checkpoint/fence，也不授予执行资格。
 
-Native 会话派发模型返回的工具批次前，由执行所有者确认该批调用已写入执行检查点。批次共用一次确认，不等待 History 落盘。已准入操作继续受原取消与可靠输出预算约束，其状态、任务和结果事实按同一 original cut 交付。`HistoryChannel` 独占 schema 29 pending、压力、失败与 flush；Current writer 独立持有 dirty 和 `context.sqlite`。任一环节失败都必须可见，不能由另一环节成功清除。
+Native 会话由执行所有者在内存中登记模型返回的工具批次，完成权限、取消和可靠输出预算检查后即可派发。批次启动、进程启动与结果接收均不等待检查点或历史落盘。历史写入器和检查点写入器各自报告积压与故障。
 
 显式控制授权边界不变：工具名、MCP 注解或输出文本不授予 报告提交、扩展 CAS、交互、发现、等待与取消或其他控制。取消或失败调用可保留已观察输出，但不能提交迟到控制。Plan 与工作流状态留在 Studio，不进入 `any-agent`。
 

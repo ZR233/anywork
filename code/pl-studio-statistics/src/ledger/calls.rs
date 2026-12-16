@@ -739,6 +739,7 @@ impl CallsStore {
         }
         let target = self.admitted_ticket();
         let mut processed = self.writer.processed_ticket.subscribe();
+        let mut health = self.subscribe_writer_health();
         self.writer.work_notify.notify_one();
         while *processed.borrow_and_update() < target {
             ensure!(
@@ -748,10 +749,13 @@ impl CallsStore {
             if let Some(error) = self.last_error() {
                 anyhow::bail!("calls deletion drain failed: {error}");
             }
-            processed
-                .changed()
-                .await
-                .context("calls writer stopped before deletion drain")?;
+            tokio::select! {
+                result = processed.changed() => result.context("calls writer stopped before deletion drain")?,
+                result = health.changed() => result.context("calls writer stopped before deletion drain")?,
+                () = self.writer.finished.cancelled() => {
+                    ensure!(*processed.borrow() >= target, "calls writer stopped before deletion drain");
+                }
+            }
         }
         let ids = thread_ids.iter().cloned().collect::<BTreeSet<_>>();
         let agents = agents.to_vec();

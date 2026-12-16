@@ -463,7 +463,7 @@ async fn failed_execution_cannot_keep_a_reservation_alive_in_a_cloned_access() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn author_waits_for_its_own_start_record_to_be_durable() {
+async fn author_runs_while_history_is_stalled() {
     let (thread, mut steps) = model_thread();
     let store = ProcessHistory::new(StartStorage::Delay);
     thread
@@ -494,22 +494,6 @@ async fn author_waits_for_its_own_start_record_to_be_durable() {
         .unwrap();
     let fence = store.process_start.load(Ordering::SeqCst);
     assert!(fence > 0);
-    let snapshot = thread.snapshot();
-    assert_eq!(
-        snapshot.tasks[&receipt.id].status,
-        task::TaskStatus::Running
-    );
-    assert!(snapshot.persistence.admitted_sequence >= fence);
-    assert_eq!(snapshot.persistence.durable_sequence, fence - 1);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), attempted.cancelled())
-            .await
-            .is_err()
-    );
-    assert!(!released.is_cancelled());
-
-    store.released.store(true, Ordering::SeqCst);
-    store.changes.send_replace(());
     tokio::time::timeout(Duration::from_secs(1), attempted.cancelled())
         .await
         .unwrap();
@@ -520,7 +504,10 @@ async fn author_waits_for_its_own_start_record_to_be_durable() {
             .any(|task| task.id == receipt.id && task.status == task::TaskStatus::Failed)
     })
     .await;
-    assert!(settled.persistence.durable_sequence >= fence);
+    assert!(settled.persistence.admitted_sequence >= fence);
+    assert!(settled.persistence.durable_sequence < fence);
+    store.released.store(true, Ordering::SeqCst);
+    store.changes.send_replace(());
     assert!(released.is_cancelled());
     discard_test_thread(&thread, running).await;
 }
