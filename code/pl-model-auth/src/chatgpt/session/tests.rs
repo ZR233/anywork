@@ -33,7 +33,7 @@ impl ChatGptCredentialStorage for Storage {
 
 /// Parks the durable read on the calling thread until the test releases it.
 struct GatedStorage {
-    inner: Storage,
+    inner: Arc<Storage>,
     entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
@@ -457,12 +457,7 @@ async fn cancelling_the_last_turn_before_the_commit_point_starts_no_rotation() {
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let storage = Arc::new(GatedStorage {
-        inner: Storage {
-            record: Mutex::new(record()),
-            reads: AtomicUsize::new(0),
-            writes: AtomicUsize::new(0),
-            fail_write: 0,
-        },
+        inner: storage(0),
         entered: Mutex::new(Some(entered_tx)),
         gate: Mutex::new(Some(gate_rx)),
     });
@@ -510,12 +505,7 @@ async fn credential_storage_io_keeps_the_async_executor_running() {
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let storage = Arc::new(GatedStorage {
-        inner: Storage {
-            record: Mutex::new(record()),
-            reads: AtomicUsize::new(0),
-            writes: AtomicUsize::new(0),
-            fail_write: 0,
-        },
+        inner: storage(0),
         entered: Mutex::new(Some(entered_tx)),
         gate: Mutex::new(Some(gate_rx)),
     });
@@ -643,4 +633,43 @@ fn unpolled_resolution_does_not_strand_a_reused_owner() {
     runtime().block_on(async {
         assert_eq!(settle(session.access_token()).await.unwrap(), "old-access");
     });
+}
+
+#[test]
+fn runtime_shutdown_keeps_the_account_locked_until_storage_returns() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("account.lock");
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let storage = Arc::new(GatedStorage {
+        inner: storage(0),
+        entered: Mutex::new(Some(entered)),
+        gate: Mutex::new(Some(gate)),
+    });
+    let session = ChatGptSession::new(&record(), storage, path.clone()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        tokio::spawn(async move { session.access_token().await });
+        settle(started).await.unwrap();
+    });
+    runtime.shutdown_background();
+    let contender = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let result = fs4::FileExt::try_lock(&contender);
+    release.send(()).unwrap();
+    assert!(
+        matches!(result, Err(fs4::TryLockError::WouldBlock)),
+        "another owner entered during credential I/O: {result:?}"
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(wait_for_free_lock(&path));
 }

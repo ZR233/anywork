@@ -421,14 +421,14 @@ where
     if owner.failed.load(Ordering::Acquire) {
         return ResolutionOutcome::Failed(ChatGptAuthError::ReauthorizationRequired);
     }
-    let _lock = match acquire_lock(owner, resolution).await {
-        Ok(lock) => lock,
+    let account_lock = match acquire_lock(owner, resolution).await {
+        Ok(lock) => Arc::new(lock),
         Err(outcome) => return outcome,
     };
     if owner.abandon_if_unobserved(resolution) {
         return ResolutionOutcome::Abandoned;
     }
-    let mut record = match blocking_io({
+    let mut record = match blocking_io(&account_lock, {
         let storage = owner.storage.clone();
         move || storage.load()
     })
@@ -469,7 +469,7 @@ where
         return ResolutionOutcome::Abandoned;
     }
     record.refresh_in_flight = true;
-    if let Err(error) = blocking_io({
+    if let Err(error) = blocking_io(&account_lock, {
         let storage = owner.storage.clone();
         let expected = owner.registration.clone();
         let marked = record.clone();
@@ -562,7 +562,7 @@ where
     if owner.revoked.load(Ordering::Acquire) {
         return ResolutionOutcome::Failed(ChatGptAuthError::Revoked);
     }
-    if let Err(error) = blocking_io({
+    if let Err(error) = blocking_io(&account_lock, {
         let storage = owner.storage.clone();
         let expected = owner.registration.clone();
         let rotated = next.clone();
@@ -625,16 +625,23 @@ async fn acquire_lock(
     }
 }
 
-/// File locks and protected credential storage are synchronous; they must not run on an
-/// async executor thread.
-async fn blocking_io<T, W>(work: W) -> Result<T, ChatGptAuthError>
+/// Runtime shutdown can drop the async owner while a blocking operation is still
+/// running. Keep the file locked in both places until the storage call settles.
+async fn blocking_io<T, W>(
+    account_lock: &Arc<std::fs::File>,
+    work: W,
+) -> Result<T, ChatGptAuthError>
 where
     T: Send + 'static,
     W: FnOnce() -> T + Send + 'static,
 {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| ChatGptAuthError::Storage)
+    let lock = account_lock.clone();
+    tokio::task::spawn_blocking(move || {
+        let _guard = lock;
+        work()
+    })
+    .await
+    .map_err(|_| ChatGptAuthError::Storage)
 }
 
 impl pl_protocol::credential::BearerCredential for ChatGptSession {
