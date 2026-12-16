@@ -18,12 +18,17 @@ impl StudioRuntime {
         resolution: InteractionResolution,
     ) -> Result<StudioResolveInteractionResponse> {
         self.session_commands
-            .resolve_interaction(
-                operation_id,
-                host_thread_id,
-                expected_revision,
+            .domain
+            .resolve_native_interaction(
+                self.session_commands.as_ref(),
                 interaction_id,
-                resolution,
+                pl_studio_protocol::ResolveInteractionRequest {
+                    operation_id,
+                    host_thread_id,
+                    expected_revision,
+                    resolution,
+                },
+                None,
             )
             .await
     }

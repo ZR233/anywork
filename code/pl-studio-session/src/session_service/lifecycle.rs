@@ -274,7 +274,7 @@ impl<G: SessionGeneration> SessionService<G> {
     }
 
     pub async fn restore_thread(&self, thread_id: &str) -> Result<SessionDirectoryRow> {
-        let _guard = self.lifecycle_lock.lock().await;
+        let _guard = self.thread_lifecycle_admission().await?;
         let root = self
             .reads
             .directory

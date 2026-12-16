@@ -191,15 +191,6 @@ impl ShutdownRun {
         let span = tracing::info_span!("studio_shutdown", %attempt_id);
         let job = tokio::spawn(
             async move {
-                let guard = budget
-                    .wait(None, runtime.sessions().wait_for_lifecycle())
-                    .await;
-                let Some(_lifecycle_guard) = guard else {
-                    return StudioShutdownReport::deadline_exceeded(
-                        "lifecycleLock",
-                        crate::StudioError::internal().correlation_id,
-                    );
-                };
                 match AssertUnwindSafe(runtime.execute_shutdown(budget, external_issues))
                     .catch_unwind()
                     .await

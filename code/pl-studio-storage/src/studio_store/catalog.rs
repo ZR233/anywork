@@ -20,17 +20,6 @@ impl StudioStorage {
     /// 各写入彼此幂等：内容一致时不推进 revision、不落盘；命令与观察 delta 按 FIFO 顺序
     /// 合并，最终目录以最后提交的命令为准。
     pub async fn persist_directory_summaries(&self, delta: &DirectoryDelta) -> Result<()> {
-        self.persist_directory_summaries_on(delta, self.database())
-            .await
-    }
-
-    /// Write-behind already owns the single product connection. Read its deletion fences on that
-    /// same transaction, rather than waiting for a second pool connection while holding the first.
-    pub(super) async fn persist_directory_summaries_on(
-        &self,
-        delta: &DirectoryDelta,
-        db: &impl sea_orm::ConnectionTrait,
-    ) -> Result<()> {
         // Workspace/Project TOML is the canonical directory fact.
         for project in &delta.project_upserts {
             self.prepare_workspace_manifest(&WorkspaceRecord {
@@ -67,9 +56,10 @@ impl StudioStorage {
             .apply_delta(workspace_rows, workspace_removals)
             .await?;
         let catalog = self.catalog();
-        let deletions =
-            crate::studio_objects::list_objects::<crate::thread_delete::ThreadDeleteOperation>(db)
-                .await?;
+        let deletions = crate::studio_objects::list_objects::<
+            crate::thread_delete::ThreadDeleteOperation,
+        >(self.database())
+        .await?;
         let mut delta = delta.clone();
         let agents = &delta.agent_upserts;
         delta.session_upserts.retain(|session| {

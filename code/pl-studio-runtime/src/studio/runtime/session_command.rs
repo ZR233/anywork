@@ -56,28 +56,6 @@ impl SessionCommandOwner {
         })
     }
 
-    /// Decide the interaction currently held by its owner. A consumed decision is no longer
-    /// actionable; operation IDs correlate commands and do not promise permanent replay.
-    pub(in crate::studio::runtime) async fn resolve_interaction(
-        &self,
-        operation_id: String,
-        host_thread_id: String,
-        expected_revision: u64,
-        interaction_id: String,
-        resolution: InteractionResolution,
-    ) -> Result<super::StudioResolveInteractionResponse> {
-        self.domain
-            .resolve_native_interaction(
-                self,
-                operation_id,
-                host_thread_id,
-                expected_revision,
-                interaction_id,
-                resolution,
-            )
-            .await
-    }
-
     pub(in crate::studio::runtime) fn current_interaction(
         &self,
         interaction_id: &str,

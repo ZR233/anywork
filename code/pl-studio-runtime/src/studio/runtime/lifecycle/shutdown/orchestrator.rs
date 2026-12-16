@@ -216,6 +216,16 @@ impl StudioRuntime {
             }
         }
 
+        // Signal first, then let admitted directory mutations finish before cleanup.
+        let guard = budget
+            .wait(None, self.sessions().wait_for_lifecycle())
+            .await;
+        let Some(_lifecycle_guard) = guard else {
+            return StudioShutdownReport::deadline_exceeded(
+                "lifecycleLock",
+                crate::StudioError::internal().correlation_id,
+            );
+        };
         // 只读持久化事实先于快照观测，让后续任何早期失败的诊断都带真实 owner / 水位。
         self.capture_persistence_facts(&mut collector).await;
         let current = self.observe_snapshot(&mut collector).await;

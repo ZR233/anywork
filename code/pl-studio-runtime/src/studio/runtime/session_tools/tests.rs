@@ -722,7 +722,7 @@ fn assert_tool_approval_detail(detail: &Value, expected: Value) {
 }
 
 #[tokio::test]
-async fn native_read_interaction_exposes_only_the_shared_approval_fields() -> Result<()> {
+async fn native_read_and_shutdown_of_queued_approval() -> Result<()> {
     use any_agent::thread::{
         current::{RuntimeEpoch, ThreadCurrent},
         permissions::{PermissionRecord, PermissionState},
@@ -803,6 +803,34 @@ async fn native_read_interaction_exposes_only_the_shared_approval_fields() -> Re
                 "workingDirectory": null, "parentAgentId": null
             }),
         );
+        let decide = tool(&fixture, connector(&fixture), Operation::DecideApproval)?;
+        let guard = runtime.sessions().wait_for_lifecycle().await;
+        let mut decision = call(
+            &decide,
+            "queued-native",
+            json!({
+                "sessionId": thread_id, "interactionId": id, "approve": true
+            }),
+        );
+        if let std::task::Poll::Ready(result) = futures::poll!(&mut decision) {
+            anyhow::bail!("unexpected decision: {result:?}");
+        }
+        let mut restore = Box::pin(runtime.sessions().restore_thread(&thread_id));
+        assert!(futures::poll!(&mut restore).is_pending());
+        runtime.sessions().seal_admission();
+        // Both operations must leave the queue before shutdown can join the Bot.
+        for error in [
+            timeout(Duration::from_secs(3), decision)
+                .await?
+                .unwrap_err(),
+            timeout(Duration::from_secs(3), restore).await?.unwrap_err(),
+        ] {
+            ensure!(
+                format!("{error:#}").contains("runtime is closing"),
+                "{error:#}"
+            );
+        }
+        drop(guard);
         Ok::<_, anyhow::Error>(())
     }
     .await;

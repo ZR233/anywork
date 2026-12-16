@@ -105,6 +105,22 @@ async fn finish_empty_session(runtime: &StudioRuntime) -> Result<()> {
 }
 
 #[tokio::test]
+async fn shutdown_signals_observers_before_waiting_for_lifecycle() -> Result<()> {
+    let fixture = PausedProjection::new().await?;
+    let runtime = &fixture.runtime;
+    let guard = runtime.sessions().wait_for_lifecycle().await;
+    let mut shutdown = Box::pin(runtime.shutdown_runtime());
+    tokio::select! {
+        result = &mut shutdown => anyhow::bail!("shutdown bypassed lifecycle: {result:?}"),
+        closing = tokio::time::timeout(Duration::from_secs(3), fixture.closing) => closing??,
+    }
+    fixture.resume.send(()).unwrap();
+    drop(guard);
+    shutdown.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn paused_refresh_blocks_lsp_and_ssh_until_same_projection_ack() -> Result<()> {
     let mut fixture = PausedProjection::new().await?;
     fixture.runtime.broadcast_cancel().await;
