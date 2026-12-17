@@ -79,7 +79,7 @@ impl AcpAccountRuntime {
     }
 
     /// 当前 canonical 认证快照；纯读取，不启动程序、不检查凭据。
-    pub(crate) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+    pub(crate) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.updates.subscribe()
     }
 

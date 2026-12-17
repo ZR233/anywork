@@ -294,7 +294,8 @@ pub(super) struct AcpAccountInner {
     pub(super) retirement_wake: Arc<tokio::sync::Notify>,
     pub(super) retirement_join: AcpTaskSlot,
     registry: StateCell<Registry>,
-    pub(super) updates: tokio::sync::watch::Sender<()>,
+    /// Monotonic registry revision used as the observation wake sequence.
+    pub(super) updates: tokio::sync::watch::Sender<u64>,
 }
 
 impl AcpAccountInner {
@@ -312,7 +313,7 @@ impl AcpAccountInner {
             retirement_wake: Arc::new(tokio::sync::Notify::new()),
             retirement_join: AcpTaskSlot::default(),
             registry: StateCell::new(Registry::default()),
-            updates: tokio::sync::watch::Sender::new(()),
+            updates: tokio::sync::watch::Sender::new(0),
         }
     }
 
@@ -321,7 +322,7 @@ impl AcpAccountInner {
     }
 
     pub(super) fn notify(&self) {
-        self.updates.send_replace(());
+        self.updates.send_modify(|revision| *revision += 1);
     }
 
     /// 与已提交的 canonical Settings 对齐连接身份：新接入登记、身份变化撤旧代次、删除标记退役。
