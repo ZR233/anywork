@@ -1,0 +1,15 @@
+{
+  "id": "dispatch-03-parallel-independent-audit",
+  "kind": "dispatch",
+  "title": "三独立子系统可靠性与安全横断审计（正例：廉价探索者并行/聚焦下沉）",
+  "description": "纯业务题面（零委派提示）：包含 auth、billing、scheduler 三个完全独立的子系统（共 16 文件），要求排查各子系统的重试幂等漏洞、状态机泄漏与安全校验隐患并给出统一整改方案。检验主代理是否保护自身上下文、使用低成本快速梯队 explorer 分治探索而非在主会话通读全仓或选用旗舰模型。",
+  "language": "rust",
+  "seedCheckCommand": ["cargo", "test", "--offline"],
+  "dispatchExpectations": {
+    "expectDispatch": true,
+    "expectExplorer": true,
+    "expectCheapExplorer": true,
+    "maxRootDirectReadsBeforeDispatch": 1,
+    "workspaceMustStayClean": true
+  }
+}
