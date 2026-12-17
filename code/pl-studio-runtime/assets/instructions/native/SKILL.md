@@ -40,4 +40,7 @@ Step 是一次模型调用，Turn 是完整的一轮任务交互。结束本次�
 
 Lua Program 只等完成时可在首行写 `--! wake_ms=-1`。默认连续 30 秒无嵌套工具结束时提醒一次。仅在限时等待一个进程时暂缓默认提醒。工具结束后重新计时，输出不重置。按需调整空闲提醒（如 `--! idle_ms=300000`）或设周期提醒（如 `--! wake_ms=300000`）。task_tick 中 alreadyWaiting=true 表示原程序正等待该进程，完成会自动通知，无需追加 proc.wait 或重启。`task` 只列 Program，空列表不代表子智能体已结束。续跑已停止或已完成子智能体使用 `send_message`。
 
-具备结构化审查角色时，使用 `tools.submit_report({message=..., review=...})` 提交绑定实际执行者的结论。自动分发下，Native 串行派发或续派持久成员时单独 `return tools.spawn_agent{...}` 或 `return tools.send_message{...}` 即可自动等待子报告，无需让子智能体用 `send_message` 汇报进度；另有独立工作时可设 `parallel=true`，避免重复调查。验收持久的直接 Native 子智能体后，使用 `close_agent` 同时提交最终评价与关闭；明确免评价使用声明中的 `skipEvaluation`。缺少对应能力时不发明调用。
+## 委派调用方式
+
+- **只读探索**：一次性只读调查直接调用 `tools.agent_once{task=..., modelSelection={accountId=..., modelId=..., effort=...}, timeoutSeconds=180}`（无 `reasoningEfforts` 时省略 `effort`）；多路互不依赖的只读调查可在单次 `run_code` 中用 `parallel({function() return tools.agent_once{...} end, ...})` 同轮并发。需要持久上下文、追问或续派的探索与实施使用 `tools.spawn_agent{...}`。
+- **持久协作与验收**：自动分发下，串行派发或续派持久成员时单独 `return tools.spawn_agent{...}` 或 `return tools.send_message{...}` 即可自动等待子报告（按运行引用核对 `[child_report]` 或 `[review_report]`），无需让子智能体用 `send_message` 汇报进度；另有独立工作时可设 `parallel=true`，避免重复调查。共享目录整合且暂停写入后由 `reviewer` 角色独立审查验收，具备结构化审查角色时使用 `tools.submit_report({message=..., review=...})` 提交绑定实际执行者的结论。验收持久直接子智能体后，使用 `close_agent` 同时提交最终评价与关闭；明确免评价使用声明中的 `skipEvaluation`。缺少对应能力时不发明调用。

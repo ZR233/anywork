@@ -150,16 +150,16 @@ pub(super) fn register<S: AgentToolSink>(host: Arc<StudioAgentHost>, sink: &mut 
     let mut schema = pl_agent_tool::typed::input_schema_for::<Input>();
     let usage = if host.delegation().mode == crate::DelegationMode::Automatic {
         schema["required"] = serde_json::json!(["task", "modelSelection"]);
-        "tools.agent_once{task='Locate the public entry point', modelSelection={accountId=account,modelId=model}}"
+        "tools.agent_once{task='Locate the public entry point', modelSelection={accountId=account,modelId=model,effort='low'}, timeoutSeconds=180}"
     } else {
         schema["properties"]
             .as_object_mut()
             .context("agent_once requires an object schema")?
             .remove("modelSelection");
-        "tools.agent_once{task='Locate the public entry point'}"
+        "tools.agent_once{task='Locate the public entry point', timeoutSeconds=180}"
     };
     let description = format!(
-        "Run a bounded one-shot explorer and return its findings directly.\n{usage} returns {{agentId,reportRef,completed,report}}. Independent checks can run in parallel. State the intended outcome and what evidence suffices. Preserve essential qualifiers, scope and disclosure limits when the task is read on its own. The built-in report uses summary, findings and unverified. Format the final answer yourself. You can pass prior observations as handoff={{evidence={{{{source=path,summary=observation}}}}}}. No Inbox copy or follow-up. Use spawn_agent for ongoing collaboration."
+        "Run a bounded one-shot explorer and return its findings directly (supports parallel({{...}})).\n{usage} (omit effort if model has no reasoningEfforts) returns {{agentId,reportRef,completed,report}}. Run multiple independent investigations concurrently in one Lua Program via parallel({{function() return tools.agent_once{{...}} end, ...}}). State the intended outcome and what evidence suffices. Preserve essential qualifiers, scope and disclosure limits when the task is read on its own. The built-in report uses summary, findings and unverified. Format the final answer yourself. You can pass prior observations as handoff={{evidence={{{{source=path,summary=observation}}}}}}. No Inbox copy or follow-up. Use spawn_agent for ongoing collaboration."
     );
     let definition = ToolDefinition::json("agent_once", description, schema)?
         .with_output_schema(pl_agent_tool::typed::output_schema_for::<Output>())?;

@@ -1167,7 +1167,7 @@ def collect_studio_telemetry(studio_home: Path) -> dict[str, Any]:
     impl_keywords = ("implement", "fix", "实现", "修复", "改造", "新增")
 
     def is_acp_verifier(m: dict[str, Any]) -> bool:
-        if m["role"] == "reviewer":
+        if m["role"] not in ("executor", "worktree_executor"):
             return False
         title = (m.get("title") or "").lower()
         return any(kw in title for kw in verify_keywords) and not any(

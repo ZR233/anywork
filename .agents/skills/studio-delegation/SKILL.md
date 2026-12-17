@@ -97,7 +97,11 @@ category: guides
   关联、目录无新增或残留、目标和全部 child 请求均不增。计数基线只在真实派发时保存，
   回放读取原基线；发送合法 sample，使误准入能真正到达供应商，不能由 fixture 自拒造绿。
 
-## 提示词与分发能力免重编热调优
+## 提示词与分发能力调优验证（免重编热测 & 改逻辑编译测）
+
+按改动范围选择对应验证路径，避免无谓重编，同时保证程序逻辑改动走真实新编译二进制验证：
+
+### 路径 A：仅改内置提示词或内置技能（免重编热调优）
 
 仅修改内置提示词（`code/pl-studio-runtime/assets/instructions/`）或内置技能（`code/pl-studio-runtime/assets/skills/`）时，**无需重新编译 `anywk`**。直接复用已编译/已安装的 `anywk` 二进制，配合 `--keep-builtin-resources` 保留隔离目录中的修改，验收通过后再同步回源码：
 
@@ -122,3 +126,16 @@ category: guides
      cargo test --locked -p pl-studio-runtime --lib instruction
      cargo test --locked -p pl-studio-runtime --lib builtin_resources
      ```
+
+### 路径 B：修改了 Rust 程序逻辑（编译新版 `anywk` 实测新逻辑）
+
+当改动涉及 Rust 运行时（如 `list_agent_profiles` 投影、工具声明/参数模式、委派路由或生命周期行为）时，编译新版二进制并用其直接跑 Bench 验证新逻辑：
+```sh
+cargo build --locked -p pl-studio-cli -p pl-studio-mcp --bin anywk --bin pl-studio-mcp
+python3 benchmarks/manual/runner.py run-suite \
+  --suite dispatch \
+  --anywk target/debug/anywk \
+  --use-repo-assets \
+  --backend native ...
+```
+`runner.py` 也会按 `target/debug/anywk` → `target/release/anywk` → `PATH` 顺序自动发现并搭配同目录的 `pl-studio-mcp`；如需在已编译新逻辑基础上继续微调提示词，可再切回 `--source-home target/manual-bench/tune-home --keep-builtin-resources` 免重编迭代。

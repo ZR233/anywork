@@ -74,7 +74,7 @@ python3 benchmarks/manual/runner.py run-suite \
   --tag tuned-acp
 ```
 
-（也支持 `--instructions-dir` 与 `--skills-dir` 单独或组合做增量覆写，或用 `--use-repo-assets` 直接热测当前仓库 `code/pl-studio-runtime/assets/`。）
+（也支持 `--instructions-dir` 与 `--skills-dir` 单独或组合做增量覆写，或用 `--use-repo-assets` 直接热测当前仓库 `code/pl-studio-runtime/assets/`。若同时修改了 Rust 程序逻辑，先执行 `cargo build --locked -p pl-studio-cli -p pl-studio-mcp --bin anywk --bin pl-studio-mcp`，再显式传 `--anywk target/debug/anywk` 或依赖默认自动发现即可测试新逻辑。）
 
 ### 4. 对比结果 & 验收通过后同步回仓库源码
 
