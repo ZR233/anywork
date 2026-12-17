@@ -145,6 +145,7 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     );
     let config_store =
         crate::config::ConfigStore::new(config_paths, crate::config::test_config_environment());
+    config_store.load_or_default()?;
     let mut desired = crate::config::StudioConfig::default_config()?;
     let deepseek = pl_model::config::AccountId::new("deepseek")?;
     if let Some(account) = desired.models.accounts.get_mut(&deepseek) {
