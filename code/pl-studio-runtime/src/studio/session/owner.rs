@@ -1448,8 +1448,10 @@ mod tests {
             }),
         };
 
-        let auto_projected =
-            project_profiles_for_delegation(&[profile.clone()], crate::DelegationMode::Automatic);
+        let auto_projected = project_profiles_for_delegation(
+            std::slice::from_ref(&profile),
+            crate::DelegationMode::Automatic,
+        );
         let auto_json = serde_json::to_value(&auto_projected[0]).unwrap();
         assert!(auto_json["binding"].get("systemInstructions").is_none());
         assert!(auto_json["binding"].get("route").is_none());
