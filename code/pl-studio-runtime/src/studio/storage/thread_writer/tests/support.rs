@@ -151,6 +151,10 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     if let Some(account) = desired.models.accounts.get_mut(&deepseek) {
         account.bearer_token = Some("archive-fixture-token".into());
     }
+    let archive = pl_model::config::AccountId::new("archive-fixture")?;
+    if let Some(account) = desired.models.accounts.get(&deepseek).cloned() {
+        desired.models.accounts.insert(archive, account);
+    }
     config_store.save(&desired)?;
     let config =
         crate::config::ConfigRuntime::initialize_current_for_test(config_store, mode_registry)?;
