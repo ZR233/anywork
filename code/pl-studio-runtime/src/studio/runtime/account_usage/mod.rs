@@ -93,8 +93,7 @@ impl crate::config::SettingsCommitObserver for UsageConfigObserver {
             state.revision = state.revision.saturating_add(1);
             state.updated_at = unix_seconds();
             // No IO/await/reentry while ConfigRuntime holds its command boundary.
-            let _ = self
-                .updates
+            self.updates
                 .send_modify(|revision| *revision = revision.saturating_add(1));
         }
         drop(state);
@@ -284,8 +283,7 @@ impl AccountUsageRuntime {
     fn publish_locked(&self, state: &mut UsageState) {
         state.revision = state.revision.saturating_add(1);
         state.updated_at = unix_seconds();
-        let _ = self
-            .updates
+        self.updates
             .send_modify(|revision| *revision = revision.saturating_add(1));
     }
 
