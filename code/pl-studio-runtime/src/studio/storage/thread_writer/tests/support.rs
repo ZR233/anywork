@@ -152,9 +152,17 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         account.bearer_token = Some("archive-fixture-token".into());
     }
     let archive = pl_model::config::AccountId::new("archive-fixture")?;
-    if let Some(account) = desired.models.accounts.get(&deepseek).cloned() {
-        desired.models.accounts.insert(archive, account);
-    }
+    let mut fixture_account = pl_model::config::AccountConfig::from_explicit_models(
+        pl_model::protocol::providers::openai::compatible_endpoint(
+            "Archive fixture",
+            "http://127.0.0.1:1",
+        ),
+        vec![pl_model::model::ModelDefinition::compatible(
+            "deepseek-chat",
+        )],
+    );
+    fixture_account.bearer_token = Some("archive-fixture-token".into());
+    desired.models.accounts.insert(archive, fixture_account);
     config_store.save(&desired)?;
     let config =
         crate::config::ConfigRuntime::initialize_current_for_test(config_store, mode_registry)?;
