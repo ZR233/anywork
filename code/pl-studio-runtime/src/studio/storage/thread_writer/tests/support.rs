@@ -152,16 +152,15 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     // machine's user configuration.
     let mut desired = crate::config::StudioConfig::default_config()?;
     let account_id = AccountId::new("archive-fixture")?;
-    desired.models.accounts.insert(
-        account_id,
-        AccountConfig::from_explicit_models(
-            pl_model::protocol::providers::openai::compatible_endpoint(
-                "Archive fixture",
-                "http://127.0.0.1:0",
-            ),
-            vec![ModelDefinition::compatible("archive-fixture")],
+    let mut account = AccountConfig::from_explicit_models(
+        pl_model::protocol::providers::openai::compatible_endpoint(
+            "Archive fixture",
+            "http://127.0.0.1:0",
         ),
+        vec![ModelDefinition::compatible("archive-fixture")],
     );
+    account.bearer_token = Some("archive-fixture-token".into());
+    desired.models.accounts.insert(account_id, account);
     config_store.save(&desired)?;
     let config =
         crate::config::ConfigRuntime::initialize_current_for_test(config_store, mode_registry)?;
