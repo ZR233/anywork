@@ -25,7 +25,7 @@ pl_bus::channel_family!(THREAD_LSP: String => (), Signal);
 pub(in crate::studio::runtime) struct LspStateRuntime {
     command_lock: Arc<Mutex<()>>,
     state: Arc<RwLock<StudioLspStateSnapshot>>,
-    updates: Arc<tokio::sync::watch::Sender<()>>,
+    updates: Arc<tokio::sync::watch::Sender<u64>>,
     thread_updates: pl_bus::Bus,
     threads: Arc<StateCell<ThreadLspStates>>,
     thread_refresh_lock: Arc<Mutex<()>>,
@@ -90,7 +90,7 @@ impl LspStateRuntime {
             state: Arc::new(RwLock::new(StudioLspStateSnapshot {
                 state: ObservedResource::uninitialized(unix_seconds()),
             })),
-            updates: Arc::new(tokio::sync::watch::Sender::new(())),
+            updates: Arc::new(tokio::sync::watch::Sender::new(0u64)),
             thread_updates: pl_bus::Bus::new(),
             threads: Arc::new(StateCell::new(ThreadLspStates::default())),
             thread_refresh_lock: Arc::new(Mutex::new(())),
@@ -101,7 +101,7 @@ impl LspStateRuntime {
         self.command_lock.lock().await
     }
 
-    pub(in crate::studio::runtime) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+    pub(in crate::studio::runtime) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<u64> {
         self.updates.subscribe()
     }
 
@@ -219,7 +219,8 @@ impl LspStateRuntime {
             let decision = current.state.decide(command)?;
             if decision.changed {
                 current.state = decision.next_state;
-                self.updates.send_replace(());
+                self.updates
+                    .send_modify(|revision| *revision = revision.saturating_add(1));
             }
         }
         Ok(())
