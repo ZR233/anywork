@@ -140,15 +140,18 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
     let thread_modes = crate::mode::ThreadModeManager::default();
     let mode_registry = crate::config::test_thread_mode_registry(thread_modes.clone());
-    let config = crate::config::ConfigRuntime::initialize_current_for_test(
-        crate::config::ConfigStore::new(
-            crate::config::ConfigPaths::from_config_dir(
-                store.product().paths().home().join("isolated-test-config"),
-            ),
-            crate::config::test_config_environment(),
-        ),
-        mode_registry,
-    )?;
+    let config_paths = crate::config::ConfigPaths::from_config_dir(
+        store.product().paths().home().join("isolated-test-config"),
+    );
+    let config_store =
+        crate::config::ConfigStore::new(config_paths, crate::config::test_config_environment());
+    let mut desired = crate::config::StudioConfig::default_config()?;
+    if let Some(account) = desired.models.accounts.get_mut("deepseek") {
+        account.bearer_token = Some("archive-fixture-token".into());
+    }
+    config_store.save(&desired)?;
+    let config =
+        crate::config::ConfigRuntime::initialize_current_for_test(config_store, mode_registry)?;
     let source = crate::worker_assets::RemoteHelperSource::External;
     #[cfg(feature = "bot")]
     let bots = pl_studio_connectors::manager::ConnectorManager::new(
