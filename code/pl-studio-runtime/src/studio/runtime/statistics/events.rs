@@ -7,7 +7,7 @@
 //! 自己的接收端；不取消业务 Owner。每次 `next` 都先经门控准入：并发调用返回
 //! `Busy`，不存在绕过单在途判定的 gate 外终态短路。
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use pl_lifecycle::CancellationToken;
 use pl_observation::{ObservationGate, PullSignal, PullStep, SignalClosed};
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     AgentStatisticsEvent, AgentStatisticsFeed, StatisticsService, studio_error_from_statistics,
 };
+use crate::studio::runtime::state_cell::StateCell;
 use crate::{StudioError, StudioErrorCode, StudioResult};
 
 /// `TokenSpeed` 的来源：live rate 优先，其次最近终态；两者都不可用时为未知。
@@ -97,7 +98,7 @@ pub enum TokenSpeedFrame {
 /// feed 中未读。
 struct AgentStatisticsSignal {
     feed: AgentStatisticsFeed,
-    pending: Arc<Mutex<Option<Pending>>>,
+    pending: Arc<StateCell<Option<Pending>>>,
 }
 
 enum Pending {
@@ -107,7 +108,7 @@ enum Pending {
 
 impl AgentStatisticsSignal {
     fn store(&self, pending: Pending) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(pending);
+        *self.pending.lock() = Some(pending);
     }
 }
 
@@ -133,7 +134,7 @@ impl PullSignal for AgentStatisticsSignal {
 }
 
 struct TokenSpeedState {
-    pending: Arc<Mutex<Option<Pending>>>,
+    pending: Arc<StateCell<Option<Pending>>>,
     delivered: Option<(TokenSpeedStamp, TokenSpeed)>,
 }
 
@@ -168,11 +169,7 @@ impl TokenSpeedObservation {
     }
 
     fn step(state: &mut TokenSpeedState) -> Result<PullStep<TokenSpeedFrame>, StudioError> {
-        let pending = state
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let pending = state.pending.lock().take();
         let Some(pending) = pending else {
             return Ok(PullStep::WaitAgain);
         };
@@ -238,7 +235,7 @@ pub(crate) async fn observe_token_speed(
         .open_agent_statistics_feed(key.clone())
         .await
         .map_err(studio_error_from_statistics)?;
-    let pending = Arc::new(Mutex::new(None));
+    let pending = Arc::new(StateCell::new(None));
     let signal = AgentStatisticsSignal {
         feed,
         pending: Arc::clone(&pending),
@@ -349,7 +346,7 @@ mod tests {
     /// watch 通道。
     fn harness(baseline: AgentStatisticsSnapshot) -> Harness {
         let (sender, feed) = agent_feed(baseline);
-        let pending = Arc::new(Mutex::new(None));
+        let pending = Arc::new(StateCell::new(None));
         let signal = AgentStatisticsSignal {
             feed,
             pending: Arc::clone(&pending),

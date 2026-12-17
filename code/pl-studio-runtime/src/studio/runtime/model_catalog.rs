@@ -4,15 +4,16 @@ use crate::config::AccountId;
 use crate::{SyncAccountModelsReply, SyncAccountModelsRequest};
 use anyhow::{Context, Result, anyhow};
 use pl_lifecycle::TaskCompletion;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use super::task_registry::{RetainedTaskRegistry, business_task_result};
+use crate::studio::runtime::state_cell::StateCell;
 
 #[derive(Clone)]
 pub(super) struct ModelCatalog {
     config: crate::config::ConfigRuntime,
-    tasks: Arc<Mutex<Tasks>>,
+    tasks: Arc<StateCell<Tasks>>,
 }
 
 #[derive(Default)]
@@ -50,13 +51,13 @@ impl ModelCatalog {
     pub(super) fn new(config: crate::config::ConfigRuntime) -> Self {
         Self {
             config,
-            tasks: Default::default(),
+            tasks: Arc::new(StateCell::new(Tasks::default())),
         }
     }
 
     pub(in crate::studio::runtime) async fn start(&self) -> Result<()> {
         {
-            let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut tasks = self.tasks.lock();
             if tasks.started || tasks.probes.is_closing() {
                 return Ok(());
             }
@@ -81,7 +82,6 @@ impl ModelCatalog {
         let probes: Vec<_> = self
             .tasks
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .probes
             .values()
             .map(|probe| Arc::clone(&probe.task))
@@ -101,7 +101,7 @@ impl ModelCatalog {
         let id = AccountId::new(&request.account_id)?;
         // Reap terminal retired generations without ever taking responsibility out of the owner.
         let retired = {
-            let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            let tasks = self.tasks.lock();
             tasks
                 .probes
                 .finished_ids()
@@ -115,7 +115,7 @@ impl ModelCatalog {
         };
         for (key, payload, task) in retired {
             let outcome = wait_probe(&task).await;
-            let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut tasks = self.tasks.lock();
             if tasks.probes.payload(key).is_none() {
                 continue;
             }
@@ -127,7 +127,7 @@ impl ModelCatalog {
             }
             tasks.probes.remove(key);
         }
-        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tasks = self.tasks.lock();
         if tasks.probes.is_closing() {
             return Err(crate::StudioError::new(
                 crate::StudioErrorCode::RuntimeStopped,
@@ -224,7 +224,7 @@ impl ModelCatalog {
 
     pub(in crate::studio::runtime) async fn stop(&self) -> Result<()> {
         let (close, probes) = {
-            let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut tasks = self.tasks.lock();
             let probes = tasks.probes.begin_close();
             if tasks.close.is_none() {
                 let owner = self.config.clone();
@@ -250,7 +250,7 @@ impl ModelCatalog {
         if let Some(error) = failure {
             return Err(error);
         }
-        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tasks = self.tasks.lock();
         tasks.probes.clear();
         Ok(())
     }

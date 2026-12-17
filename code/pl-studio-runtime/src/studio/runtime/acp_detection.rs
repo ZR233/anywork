@@ -7,9 +7,10 @@
 mod probe;
 
 use crate::studio::runtime::latest_observation::LatestObservation;
+use crate::studio::runtime::state_cell::StateCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard};
 
 use crate::{
     AcpLocalDetectionFailure, AcpLocalDetectionFailureKind, AcpLocalDetectionSnapshot,
@@ -39,7 +40,7 @@ struct Inner {
     paths: StudioPaths,
     source: Executor,
     services: ProbeServices,
-    slot: Mutex<Slot>,
+    slot: StateCell<Slot>,
     updates: tokio::sync::watch::Sender<()>,
 }
 
@@ -111,7 +112,7 @@ impl AcpLocalDetectionRuntime {
                 source: executor,
                 services,
                 updates: tokio::sync::watch::Sender::new(()),
-                slot: Mutex::new(Slot {
+                slot: StateCell::new(Slot {
                     closed: false,
                     snapshot: AcpLocalDetectionSnapshot {
                         revision: 0,
@@ -269,8 +270,8 @@ impl AcpLocalDetectionRuntime {
 }
 
 impl Inner {
-    fn lock(&self) -> MutexGuard<'_, Slot> {
-        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> std::sync::MutexGuard<'_, Slot> {
+        self.slot.lock()
     }
 
     fn finish(&self, operation: &Arc<Operation>, state: AcpLocalDetectionState) {
@@ -414,6 +415,7 @@ mod tests {
 
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use crate::{

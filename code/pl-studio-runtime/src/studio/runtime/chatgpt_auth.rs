@@ -512,7 +512,7 @@ mod tests {
         handle: tokio::task::JoinHandle<()>,
     ) -> Arc<TaskCompletion<()>> {
         let cancellation = CancellationToken::new();
-        let mut registry = owner.inner.lock().unwrap();
+        let mut registry = owner.inner.lock();
         let generation = registry.allocate_id().expect("login identity");
         retain_login(
             &mut registry,
@@ -628,7 +628,7 @@ mod tests {
             })
             .unwrap();
         let cancellation = CancellationToken::new();
-        let mut registry = runtime.accounts.chatgpt_auth.inner.lock().unwrap();
+        let mut registry = runtime.accounts.chatgpt_auth.inner.lock();
         let generation = registry.allocate_id().expect("login identity");
         retain_login(
             &mut registry,
@@ -785,7 +785,6 @@ mod tests {
                 .chatgpt_auth
                 .inner
                 .lock()
-                .unwrap()
                 .get("save-login")
                 .unwrap()
                 .claimed
@@ -796,7 +795,6 @@ mod tests {
                 .chatgpt_auth
                 .inner
                 .lock()
-                .unwrap()
                 .get("save-login")
                 .unwrap()
                 .record
