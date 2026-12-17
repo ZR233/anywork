@@ -146,7 +146,8 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     let config_store =
         crate::config::ConfigStore::new(config_paths, crate::config::test_config_environment());
     let mut desired = crate::config::StudioConfig::default_config()?;
-    if let Some(account) = desired.models.accounts.get_mut("deepseek") {
+    let deepseek = pl_model::config::AccountId::new("deepseek")?;
+    if let Some(account) = desired.models.accounts.get_mut(&deepseek) {
         account.bearer_token = Some("archive-fixture-token".into());
     }
     config_store.save(&desired)?;
