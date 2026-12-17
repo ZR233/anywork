@@ -16,7 +16,7 @@ use crate::studio::runtime::state_cell::StateCell;
 #[derive(Clone)]
 pub(crate) struct ChatGptAuthRuntime {
     inner: Arc<StateCell<LoginRegistry>>,
-    updates: watch::Sender<()>,
+    updates: watch::Sender<u64>,
 }
 
 type LoginRegistry = RetainedTaskRegistry<String, Operation, ()>;
@@ -50,11 +50,11 @@ impl ChatGptAuthRuntime {
     pub(crate) fn new() -> Self {
         Self {
             inner: Arc::new(StateCell::new(LoginRegistry::default())),
-            updates: watch::channel(()).0,
+            updates: watch::channel(0u64).0,
         }
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
         self.updates.subscribe()
     }
 
@@ -200,7 +200,8 @@ impl ChatGptAuthRuntime {
             operation.snapshot.revision += 1;
             operation.snapshot.phase = phase;
             operation.snapshot.authorization_url = url;
-            self.updates.send_replace(());
+            self.updates
+                .send_modify(|revision| *revision = revision.saturating_add(1));
         }
     }
 
@@ -254,7 +255,8 @@ impl ChatGptAuthRuntime {
                     });
                 }
             }
-            self.updates.send_replace(());
+            self.updates
+                .send_modify(|revision| *revision = revision.saturating_add(1));
         }
     }
 }
@@ -424,7 +426,9 @@ impl crate::studio::runtime::AccountServices {
                         retryable: false,
                     });
                     operation.record = None;
-                    owner.updates.send_replace(());
+                    owner
+                        .updates
+                        .send_modify(|revision| *revision = revision.saturating_add(1));
                 }
             }
             done.send_replace(true);
@@ -443,7 +447,9 @@ impl crate::studio::runtime::AccountServices {
             },
             task,
         );
-        self.chatgpt_auth.updates.send_replace(());
+        self.chatgpt_auth
+            .updates
+            .send_modify(|revision| *revision = revision.saturating_add(1));
         Ok(ChatGptLoginCommandReply {
             stamp: self.resource_stamp(
                 format!("chatgpt-login:{}", input.login_id),
@@ -488,7 +494,9 @@ impl crate::studio::runtime::AccountServices {
             }
             operation.snapshot.clone()
         };
-        self.chatgpt_auth.updates.send_replace(());
+        self.chatgpt_auth
+            .updates
+            .send_modify(|revision| *revision = revision.saturating_add(1));
         Ok(ChatGptLoginCommandReply {
             stamp: self.resource_stamp(
                 format!("chatgpt-login:{}", input.login_id),

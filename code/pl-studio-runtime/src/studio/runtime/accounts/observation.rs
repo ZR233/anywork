@@ -29,6 +29,7 @@ struct AccountMemory {
 
 enum AccountSignal {
     Watch(watch::Receiver<()>),
+    Revision(watch::Receiver<u64>),
     AcpRegistry(watch::Receiver<u64>),
     Configuration(watch::Receiver<u64>),
 }
@@ -37,6 +38,7 @@ impl AccountSignal {
     async fn changed(&mut self) -> Result<(), SignalClosed> {
         match self {
             Self::Watch(signal) => PullSignal::changed(signal).await,
+            Self::Revision(signal) => PullSignal::changed(signal).await,
             Self::AcpRegistry(signal) => PullSignal::changed(signal).await,
             Self::Configuration(signal) => PullSignal::changed(signal).await,
         }
@@ -45,6 +47,7 @@ impl AccountSignal {
     fn mark_current(&mut self) {
         match self {
             Self::Watch(signal) => PullSignal::mark_current(signal),
+            Self::Revision(signal) => PullSignal::mark_current(signal),
             Self::AcpRegistry(signal) => PullSignal::mark_current(signal),
             Self::Configuration(signal) => PullSignal::mark_current(signal),
         }
@@ -68,9 +71,11 @@ pub(super) fn open(
 ) -> Result<AccountObservation> {
     let signal = match &target {
         AccountObservationTarget::ChatGptLogin { .. } => {
-            AccountSignal::Watch(service.chatgpt_auth.subscribe())
+            AccountSignal::Revision(service.chatgpt_auth.subscribe())
         }
-        AccountObservationTarget::Usage => AccountSignal::Watch(service.account_usage.subscribe()),
+        AccountObservationTarget::Usage => {
+            AccountSignal::Revision(service.account_usage.subscribe())
+        }
         AccountObservationTarget::Summaries => {
             AccountSignal::Configuration(service.config_runtime.subscribe_settings())
         }
@@ -95,7 +100,7 @@ pub(super) fn open(
             AccountSignal::Watch(service.acp_install.subscribe_state())
         }
         AccountObservationTarget::AcpLocalDetection => {
-            AccountSignal::Watch(service.acp_detection.subscribe_state())
+            AccountSignal::Revision(service.acp_detection.subscribe_state())
         }
     };
     let cancellation = if matches!(&signal, AccountSignal::Configuration(_)) {

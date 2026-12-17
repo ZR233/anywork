@@ -41,7 +41,7 @@ struct Inner {
     source: Executor,
     services: ProbeServices,
     slot: StateCell<Slot>,
-    updates: tokio::sync::watch::Sender<()>,
+    updates: tokio::sync::watch::Sender<u64>,
 }
 
 type ReclaimProbe = Arc<dyn for<'a> Fn(&'a Operation) -> BoxFuture<'a, bool> + Send + Sync>;
@@ -111,7 +111,7 @@ impl AcpLocalDetectionRuntime {
                 paths,
                 source: executor,
                 services,
-                updates: tokio::sync::watch::Sender::new(()),
+                updates: tokio::sync::watch::Sender::new(0u64),
                 slot: StateCell::new(Slot {
                     closed: false,
                     snapshot: AcpLocalDetectionSnapshot {
@@ -125,7 +125,7 @@ impl AcpLocalDetectionRuntime {
         }
     }
 
-    pub(crate) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+    pub(crate) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.updates.subscribe()
     }
 
@@ -325,7 +325,9 @@ impl<'a> Published<'a> {
 impl Drop for Published<'_> {
     fn drop(&mut self) {
         if self.changed {
-            self.inner.updates.send_replace(());
+            self.inner
+                .updates
+                .send_modify(|revision| *revision = revision.saturating_add(1));
         }
     }
 }

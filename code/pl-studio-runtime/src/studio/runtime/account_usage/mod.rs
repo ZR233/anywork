@@ -33,7 +33,7 @@ pub(crate) struct AccountUsageRuntime {
     state: Arc<StateCell<UsageState>>,
     tasks: Arc<StateCell<UsageTasks>>,
     commit: Arc<AsyncStateCell<()>>,
-    updates: watch::Sender<()>,
+    updates: watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -55,7 +55,7 @@ async fn wait_usage(task: &TaskCompletion<Result<()>>) -> Result<()> {
 struct UsageConfigObserver {
     state: Weak<StateCell<UsageState>>,
     tasks: Weak<StateCell<UsageTasks>>,
-    updates: watch::Sender<()>,
+    updates: watch::Sender<u64>,
 }
 
 impl crate::config::SettingsCommitObserver for UsageConfigObserver {
@@ -93,7 +93,9 @@ impl crate::config::SettingsCommitObserver for UsageConfigObserver {
             state.revision = state.revision.saturating_add(1);
             state.updated_at = unix_seconds();
             // No IO/await/reentry while ConfigRuntime holds its command boundary.
-            let _ = self.updates.send(());
+            let _ = self
+                .updates
+                .send_modify(|revision| *revision = revision.saturating_add(1));
         }
         drop(state);
         if let Some(tasks) = self.tasks.upgrade() {
@@ -112,14 +114,14 @@ impl AccountUsageRuntime {
         Self {
             storage,
             config,
-            updates: watch::channel(()).0,
+            updates: watch::channel(0u64).0,
             state: Arc::new(StateCell::new(UsageState::default())),
             tasks: Arc::new(StateCell::new(UsageTasks::default())),
             commit: Arc::new(AsyncStateCell::new(())),
         }
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
         self.updates.subscribe()
     }
 
@@ -282,7 +284,9 @@ impl AccountUsageRuntime {
     fn publish_locked(&self, state: &mut UsageState) {
         state.revision = state.revision.saturating_add(1);
         state.updated_at = unix_seconds();
-        let _ = self.updates.send(());
+        let _ = self
+            .updates
+            .send_modify(|revision| *revision = revision.saturating_add(1));
     }
 
     fn fail_query(&self, id: &AccountId, revision: u64) {
