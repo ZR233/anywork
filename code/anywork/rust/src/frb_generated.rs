@@ -18339,12 +18339,11 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeHistoryFaul
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::api::studio::types::thread_activity::BridgeHistoryFault::QueueFull,
-            1 => crate::api::studio::types::thread_activity::BridgeHistoryFault::WriteFailed,
-            2 => crate::api::studio::types::thread_activity::BridgeHistoryFault::WriterUnavailable,
-            3 => crate::api::studio::types::thread_activity::BridgeHistoryFault::NoProgress,
-            4 => crate::api::studio::types::thread_activity::BridgeHistoryFault::CheckpointFailed,
-            5 => crate::api::studio::types::thread_activity::BridgeHistoryFault::BlobFailed,
+            0 => crate::api::studio::types::thread_activity::BridgeHistoryFault::WriteFailed,
+            1 => crate::api::studio::types::thread_activity::BridgeHistoryFault::WriterUnavailable,
+            2 => crate::api::studio::types::thread_activity::BridgeHistoryFault::NoProgress,
+            3 => crate::api::studio::types::thread_activity::BridgeHistoryFault::CheckpointFailed,
+            4 => crate::api::studio::types::thread_activity::BridgeHistoryFault::BlobFailed,
             _ => unreachable!("Invalid variant for BridgeHistoryFault: {}", inner),
         };
     }
@@ -20728,7 +20727,6 @@ impl SseDecode for crate::api::studio::types::response::BridgePersistenceQueueSn
         let mut var_inFlightBytes = <u64>::sse_decode(deserializer);
         let mut var_oldestPendingAgeMillis = <Option<u64>>::sse_decode(deserializer);
         let mut var_lastError = <Option<String>>::sse_decode(deserializer);
-        let mut var_pressurePaused = <bool>::sse_decode(deserializer);
         let mut var_threads = <Vec<
             crate::api::studio::types::response::BridgeThreadPersistenceSnapshot,
         >>::sse_decode(deserializer);
@@ -20739,7 +20737,6 @@ impl SseDecode for crate::api::studio::types::response::BridgePersistenceQueueSn
             in_flight_bytes: var_inFlightBytes,
             oldest_pending_age_millis: var_oldestPendingAgeMillis,
             last_error: var_lastError,
-            pressure_paused: var_pressurePaused,
             threads: var_threads,
         };
     }
@@ -20834,12 +20831,10 @@ impl SseDecode for crate::api::studio::types::response::BridgePersistenceStateSn
         let mut var_revision = <u64>::sse_decode(deserializer);
         let mut var_state =
             <crate::api::studio::types::response::BridgePersistenceState>::sse_decode(deserializer);
-        let mut var_pressurePaused = <bool>::sse_decode(deserializer);
         let mut var_historyFault = <bool>::sse_decode(deserializer);
         return crate::api::studio::types::response::BridgePersistenceStateSnapshot {
             revision: var_revision,
             state: var_state,
-            pressure_paused: var_pressurePaused,
             history_fault: var_historyFault,
         };
     }
@@ -24310,7 +24305,6 @@ impl SseDecode for crate::api::studio::types::response::BridgeThreadPersistenceS
         let mut var_oldestPendingAgeMillis = <Option<u64>>::sse_decode(deserializer);
         let mut var_inFlightBytes = <u64>::sse_decode(deserializer);
         let mut var_lastError = <Option<String>>::sse_decode(deserializer);
-        let mut var_pressurePaused = <bool>::sse_decode(deserializer);
         return crate::api::studio::types::response::BridgeThreadPersistenceSnapshot {
             thread_id: var_threadId,
             fault_generation: var_faultGeneration,
@@ -24323,7 +24317,6 @@ impl SseDecode for crate::api::studio::types::response::BridgeThreadPersistenceS
             oldest_pending_age_millis: var_oldestPendingAgeMillis,
             in_flight_bytes: var_inFlightBytes,
             last_error: var_lastError,
-            pressure_paused: var_pressurePaused,
         };
     }
 }
@@ -24570,7 +24563,6 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadStora
             <crate::api::studio::types::thread_activity::BridgeThreadStorageExecution>::sse_decode(
                 deserializer,
             );
-        let mut var_pressurePaused = <bool>::sse_decode(deserializer);
         let mut var_resumeRequired = <bool>::sse_decode(deserializer);
         let mut var_canResume = <bool>::sse_decode(deserializer);
         let mut var_lastError = <Option<String>>::sse_decode(deserializer);
@@ -24580,7 +24572,6 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadStora
             accepted_sequence: var_acceptedSequence,
             durable_sequence: var_durableSequence,
             execution: var_execution,
-            pressure_paused: var_pressurePaused,
             resume_required: var_resumeRequired,
             can_resume: var_canResume,
             last_error: var_lastError,
@@ -42860,12 +42851,11 @@ impl flutter_rust_bridge::IntoDart
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            Self::QueueFull => 0.into_dart(),
-            Self::WriteFailed => 1.into_dart(),
-            Self::WriterUnavailable => 2.into_dart(),
-            Self::NoProgress => 3.into_dart(),
-            Self::CheckpointFailed => 4.into_dart(),
-            Self::BlobFailed => 5.into_dart(),
+            Self::WriteFailed => 0.into_dart(),
+            Self::WriterUnavailable => 1.into_dart(),
+            Self::NoProgress => 2.into_dart(),
+            Self::CheckpointFailed => 3.into_dart(),
+            Self::BlobFailed => 4.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -45787,7 +45777,6 @@ impl flutter_rust_bridge::IntoDart
             self.in_flight_bytes.into_into_dart().into_dart(),
             self.oldest_pending_age_millis.into_into_dart().into_dart(),
             self.last_error.into_into_dart().into_dart(),
-            self.pressure_paused.into_into_dart().into_dart(),
             self.threads.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -45912,7 +45901,6 @@ impl flutter_rust_bridge::IntoDart
         [
             self.revision.into_into_dart().into_dart(),
             self.state.into_into_dart().into_dart(),
-            self.pressure_paused.into_into_dart().into_dart(),
             self.history_fault.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -50123,7 +50111,6 @@ impl flutter_rust_bridge::IntoDart
             self.oldest_pending_age_millis.into_into_dart().into_dart(),
             self.in_flight_bytes.into_into_dart().into_dart(),
             self.last_error.into_into_dart().into_dart(),
-            self.pressure_paused.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -50418,7 +50405,6 @@ impl flutter_rust_bridge::IntoDart
             self.accepted_sequence.into_into_dart().into_dart(),
             self.durable_sequence.into_into_dart().into_dart(),
             self.execution.into_into_dart().into_dart(),
-            self.pressure_paused.into_into_dart().into_dart(),
             self.resume_required.into_into_dart().into_dart(),
             self.can_resume.into_into_dart().into_dart(),
             self.last_error.into_into_dart().into_dart(),
@@ -61180,12 +61166,11 @@ impl SseEncode for crate::api::studio::statistics::types::agent::BridgeHistoryCu
 impl SseEncode for crate::api::studio::types::thread_activity::BridgeHistoryFault {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(match self {crate::api::studio::types::thread_activity::BridgeHistoryFault::QueueFull => { 0 }
-crate::api::studio::types::thread_activity::BridgeHistoryFault::WriteFailed => { 1 }
-crate::api::studio::types::thread_activity::BridgeHistoryFault::WriterUnavailable => { 2 }
-crate::api::studio::types::thread_activity::BridgeHistoryFault::NoProgress => { 3 }
-crate::api::studio::types::thread_activity::BridgeHistoryFault::CheckpointFailed => { 4 }
-crate::api::studio::types::thread_activity::BridgeHistoryFault::BlobFailed => { 5 }
+        <i32>::sse_encode(match self {crate::api::studio::types::thread_activity::BridgeHistoryFault::WriteFailed => { 0 }
+crate::api::studio::types::thread_activity::BridgeHistoryFault::WriterUnavailable => { 1 }
+crate::api::studio::types::thread_activity::BridgeHistoryFault::NoProgress => { 2 }
+crate::api::studio::types::thread_activity::BridgeHistoryFault::CheckpointFailed => { 3 }
+crate::api::studio::types::thread_activity::BridgeHistoryFault::BlobFailed => { 4 }
  _ => { unimplemented!(""); }}, serializer);
     }
 }
@@ -63122,7 +63107,6 @@ impl SseEncode for crate::api::studio::types::response::BridgePersistenceQueueSn
         <u64>::sse_encode(self.in_flight_bytes, serializer);
         <Option<u64>>::sse_encode(self.oldest_pending_age_millis, serializer);
         <Option<String>>::sse_encode(self.last_error, serializer);
-        <bool>::sse_encode(self.pressure_paused, serializer);
         <Vec<crate::api::studio::types::response::BridgeThreadPersistenceSnapshot>>::sse_encode(
             self.threads,
             serializer,
@@ -63211,7 +63195,6 @@ impl SseEncode for crate::api::studio::types::response::BridgePersistenceStateSn
         <crate::api::studio::types::response::BridgePersistenceState>::sse_encode(
             self.state, serializer,
         );
-        <bool>::sse_encode(self.pressure_paused, serializer);
         <bool>::sse_encode(self.history_fault, serializer);
     }
 }
@@ -65825,7 +65808,6 @@ impl SseEncode for crate::api::studio::types::response::BridgeThreadPersistenceS
         <Option<u64>>::sse_encode(self.oldest_pending_age_millis, serializer);
         <u64>::sse_encode(self.in_flight_bytes, serializer);
         <Option<String>>::sse_encode(self.last_error, serializer);
-        <bool>::sse_encode(self.pressure_paused, serializer);
     }
 }
 
@@ -65989,7 +65971,6 @@ impl SseEncode for crate::api::studio::types::thread_activity::BridgeThreadStora
             self.execution,
             serializer,
         );
-        <bool>::sse_encode(self.pressure_paused, serializer);
         <bool>::sse_encode(self.resume_required, serializer);
         <bool>::sse_encode(self.can_resume, serializer);
         <Option<String>>::sse_encode(self.last_error, serializer);

@@ -13,7 +13,6 @@ use any_agent::{
     model::ObservedPartIdentity,
     thread::{ThreadEffectBatch, ThreadSnapshot},
 };
-use pl_studio_storage::history_order::ExecutionMaterialization;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct ProjectedContent {
@@ -95,7 +94,7 @@ impl LiveProjection {
                     .is_some_and(|ack| ack.context_revision == revision)
                 {
                     let id = super::super::order::tool_background_started_id(&task.call_id);
-                    if !self.placement.completion_exists(&id)? {
+                    if !self.placement.completion_exists(&id) {
                         ids.push(id.clone());
                         background_ids.push((task.call_id.clone(), id));
                     }
@@ -149,12 +148,11 @@ impl LiveProjection {
             .chain(effect.model_members.iter().map(|member| &member.attempt_id))
             .map(|attempt| super::super::order::presentation_prefix(attempt))
             .collect::<BTreeSet<_>>();
-        let index = self.placement.order_index_of()?;
         items.retain(|item| {
             !(matches!(
                 item.state(),
                 ExecutionShape::Text(_) | ExecutionShape::Thinking(_)
-            ) && index.is_sealed(&item.id)
+            ) && self.placement.is_sealed(&item.id)
                 && member_prefixes
                     .iter()
                     .any(|prefix| item.id.starts_with(prefix)))
@@ -233,33 +231,34 @@ impl LiveProjection {
                 item.updated_at = previous.updated_at;
             }
         }
-        let mut backgrounds = Vec::with_capacity(background_ids.len());
+        let mut background_facts = Vec::with_capacity(background_ids.len());
         for (call_id, id) in &background_ids {
             let item = items
                 .iter()
                 .find(|item| item.id == super::super::order::tool_id(call_id))
                 .ok_or_else(|| ProjectionError::MissingDurableToolCall(call_id.clone()))?;
-            backgrounds.push(ExecutionMaterialization {
-                item_id: id,
-                ordinal: None,
-                ..item.materialization()
-            });
+            background_facts.push((id.clone(), item.created_at, item.turn_id.clone()));
         }
         let completion_drafts =
             self.prepare_completion_drafts(thread, state, effect, &items, &background_ids)?;
-        // No projection body, revision or report accumulator changes until every
-        // identity and stamp in this effect has passed the same atomic budget check.
-        let orders = index
-            .materialize_execution_batch(
-                items
-                    .iter()
-                    .map(ExecutionItem::materialization)
-                    .chain(backgrounds),
-                effect.sequence,
-            )
-            .map_err(|error| ProjectionError::History(error.to_string()))?;
         for item in &mut items {
-            item.ordinal = orders[&item.id];
+            item.ordinal = self.placement.materialize_ordinal(
+                &item.id,
+                (item.ordinal > 0).then_some(item.ordinal),
+                item.is_terminal(),
+            );
+        }
+        for (id, created_at, turn_id) in background_facts {
+            let ordinal = self.placement.materialize_ordinal(&id, None, true);
+            self.placement.store_fact(
+                id,
+                Fact {
+                    ordinal,
+                    revision: 1,
+                    created_at,
+                    turn_id,
+                },
+            );
         }
         items.sort_by_key(|item| item.ordinal);
         // Execution ordinals still order execution material, but must never
@@ -424,7 +423,7 @@ impl LiveProjection {
             {
                 continue;
             }
-            if !completion_ready(item) || self.placement.order_index_of()?.is_sealed(&item.id) {
+            if !completion_ready(item) || self.placement.is_sealed(&item.id) {
                 continue;
             }
             // A cold reliable-output repair may carry a new execution-item revision
@@ -434,7 +433,7 @@ impl LiveProjection {
                 .delivery_repairs
                 .iter()
                 .any(|repair| super::super::order::tool_id(&repair.call_id) == item.id)
-                && self.placement.completion_exists(&item.id)?
+                && self.placement.completion_exists(&item.id)
             {
                 continue;
             }
@@ -545,11 +544,7 @@ impl LiveProjection {
                 continue;
             }
             let (_, state) = kind.shape(part.text(), &ThreadContentLifecycle::streaming());
-            let ordinal = self
-                .placement
-                .order_index_of()?
-                .reserve_observed(attempt_id, &id)
-                .map_err(|error| ProjectionError::History(error.to_string()))?;
+            let ordinal = self.placement.reserve_ordinal(&id);
             let revision = self
                 .placement
                 .revision(&id)

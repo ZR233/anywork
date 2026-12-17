@@ -286,7 +286,6 @@ impl SessionRuntime {
                     (serde_json::to_vec(&frozen)?.len() as u64)
                         .saturating_mul(4)
                         .saturating_add(8192),
-                    None,
                 )?;
             self.start_terminal_delivery(Arc::new(TerminalDelivery {
                 thread: child.clone(),

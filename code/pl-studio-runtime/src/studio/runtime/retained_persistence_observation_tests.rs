@@ -51,14 +51,12 @@ async fn persistence_pulls_owner_fault_and_queue_without_starting_a_relay() -> R
             history_durable_sequence: 6,
             pending_bytes: 48,
             in_flight_bytes: 16,
-            pressure_paused: true,
             fault: Some(crate::HistoryFault::WriteFailed),
             ..Default::default()
         },
     };
     coordinator.report("diagnostic-thread", 1, report());
     let health = runtime.read_persistence_state();
-    assert!(health.pressure_paused);
     assert!(health.history_fault);
     let PersistenceState::Blocked(blocked) = &health.state else {
         anyhow::bail!("expected real History failure");
@@ -76,7 +74,6 @@ async fn persistence_pulls_owner_fault_and_queue_without_starting_a_relay() -> R
     assert_eq!(baseline.queue.pending_operations, 1);
     assert_eq!(baseline.queue.pending_bytes, 48);
     assert_eq!(baseline.queue.in_flight_bytes, 16);
-    assert!(baseline.queue.pressure_paused);
     assert_eq!(coordinator.queue_queries_for_test(), 1);
 
     coordinator.report("diagnostic-thread", 1, report());
@@ -150,7 +147,6 @@ async fn queue_queries_use_the_committed_history_and_current_cuts_before_notific
                     metrics: ThreadPersistenceMetrics {
                         pending_bytes: 23,
                         fault: Some(crate::HistoryFault::WriteFailed),
-                        pressure_paused: true,
                         ..Default::default()
                     },
                 },
@@ -167,7 +163,6 @@ async fn queue_queries_use_the_committed_history_and_current_cuts_before_notific
     let blocked = runtime.read_persistence_state();
     assert_eq!(coordinator.queue_queries_for_test(), queue_queries);
     assert!(blocked.revision > ready.revision);
-    assert!(blocked.pressure_paused);
     assert!(blocked.history_fault);
     assert_eq!(blocked.state.pending_commits(), 1);
     assert_error_matches_queue(&blocked, &written);
@@ -285,7 +280,6 @@ async fn queue_queries_use_the_committed_history_and_current_cuts_before_notific
     let failed_queue = runtime.read_persistence_queue_state();
     assert!(failed.revision > settled.revision);
     assert!(!failed.history_fault);
-    assert!(!failed.pressure_paused);
     assert_eq!(failed.state.pending_commits(), 0);
     assert_eq!(
         failed_queue.queue.last_error.as_deref(),
@@ -344,5 +338,4 @@ fn assert_error_matches_queue(
         Some(&blocked.error.message),
         queue.queue.last_error.as_ref()
     );
-    assert_eq!(health.pressure_paused, queue.queue.pressure_paused);
 }

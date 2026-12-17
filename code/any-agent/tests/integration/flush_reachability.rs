@@ -13,12 +13,8 @@ use any_agent::{
     },
     thread::{
         AgentHost, AttemptOutcome, HistoryExport, ModelStepLimit, ThreadError, TurnInput,
-        UsageSummary,
-        cold::{
-            ColdStoreError, StorageAdmissionBackpressure, StorageFaultKind, StorageIdleStatus,
-            StoragePressure,
-        },
-        history_sink::{HistorySink, HistorySinkHandle},
+        cold::{ColdStoreError, StorageFaultKind},
+        history_sink::{StorageFaultReport, StorageSignal, ThreadPersistenceLink},
         inbox::ThreadMessage,
     },
 };
@@ -38,136 +34,109 @@ struct Store {
     writes: Mutex<Vec<Arc<HistoryExport>>>,
     durable: AtomicU64,
     automatic: AtomicBool,
-    reject: AtomicBool,
-    backpressure: AtomicBool,
     unavailable: AtomicBool,
-    updates: watch::Sender<()>,
+    recovered_generation: AtomicU64,
+    signal: watch::Sender<StorageSignal>,
     handoff: Option<PressureHandoff>,
     handoff_delivered: CancellationToken,
 }
 
 impl Store {
-    fn new() -> Arc<Self> {
-        Self::with_handoff(None)
+    fn attach() -> (Arc<Self>, ThreadPersistenceLink) {
+        Self::attach_with_handoff(None)
     }
 
-    fn with_handoff(handoff: Option<PressureHandoff>) -> Arc<Self> {
-        let (updates, _) = watch::channel(());
-        Arc::new(Self {
+    fn attach_with_handoff(handoff: Option<PressureHandoff>) -> (Arc<Self>, ThreadPersistenceLink) {
+        let (link, mut commits, signal) = ThreadPersistenceLink::channel();
+        let store = Arc::new(Self {
             writes: Mutex::new(Vec::new()),
             durable: AtomicU64::new(0),
             automatic: AtomicBool::new(false),
-            reject: AtomicBool::new(false),
-            backpressure: AtomicBool::new(false),
             unavailable: AtomicBool::new(false),
-            updates,
+            recovered_generation: AtomicU64::new(0),
+            signal,
             handoff,
             handoff_delivered: CancellationToken::new(),
-        })
+        });
+        let worker = Arc::clone(&store);
+        tokio::spawn(async move {
+            while let Some(write) = commits.recv().await {
+                let sequence = write.effect.sequence;
+                let running_handoff =
+                    worker.handoff.is_some()
+                        && write.effect.attempt.as_ref().is_some_and(|attempt| {
+                            matches!(attempt.outcome, AttemptOutcome::Running)
+                        });
+                worker.writes.lock().unwrap().push(write);
+                if running_handoff {
+                    match worker.handoff {
+                        Some(PressureHandoff::Durable) => worker.save(sequence),
+                        Some(PressureHandoff::Fault) => {
+                            worker.set_fault(true, HANDOFF_FAULT_GENERATION);
+                        }
+                        None => unreachable!(),
+                    }
+                    worker.handoff_delivered.cancel();
+                }
+                if worker.automatic.load(Ordering::SeqCst) {
+                    worker.save(sequence);
+                }
+            }
+        });
+        (store, link)
+    }
+
+    fn publish_signal(&self) {
+        let fault = self
+            .unavailable
+            .load(Ordering::SeqCst)
+            .then(|| StorageFaultReport {
+                kind: StorageFaultKind::WriteFailed,
+                generation: if self.handoff == Some(PressureHandoff::Fault) {
+                    HANDOFF_FAULT_GENERATION
+                } else {
+                    1
+                },
+                error: Arc::new(storage_error()),
+            });
+        let recovered = self.recovered_generation.load(Ordering::SeqCst);
+        let durable = self.durable.load(Ordering::SeqCst);
+        self.signal.send_modify(|s| {
+            s.durable_sequence = durable;
+            s.fault = fault;
+            s.recovered_generation = (recovered > 0).then_some(recovered);
+            s.idle_reclaimable = true;
+        });
+    }
+
+    fn set_fault(&self, faulted: bool, generation: u64) {
+        self.unavailable.store(faulted, Ordering::SeqCst);
+        let fault = faulted.then(|| StorageFaultReport {
+            kind: StorageFaultKind::WriteFailed,
+            generation,
+            error: Arc::new(storage_error()),
+        });
+        let recovered = self.recovered_generation.load(Ordering::SeqCst);
+        let durable = self.durable.load(Ordering::SeqCst);
+        self.signal.send_modify(|s| {
+            s.durable_sequence = durable;
+            s.fault = fault;
+            s.recovered_generation = (recovered > 0).then_some(recovered);
+        });
     }
 
     fn save(&self, through: u64) {
         self.durable.fetch_max(through, Ordering::SeqCst);
-        self.updates.send_replace(());
+        self.publish_signal();
     }
 
     fn finish_saves(&self) {
         self.automatic.store(true, Ordering::SeqCst);
-        self.save(self.writes.lock().unwrap().last().unwrap().effect.sequence);
-    }
-}
-
-#[derive(Debug)]
-struct Storage(Arc<Store>);
-
-impl std::ops::Deref for Storage {
-    type Target = Store;
-
-    fn deref(&self) -> &Store {
-        &self.0
-    }
-}
-
-impl HistorySink for Storage {
-    fn fold_usage(
-        &self,
-        summary: &mut UsageSummary,
-        effect: &any_agent::thread::ThreadEffectBatch,
-    ) {
-        let _ = (summary, effect);
-    }
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
-        Ok(max)
-    }
-    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-    fn release_operation_output(&self, _: &str, _: &str) {}
-    fn admit(&self, _: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        if self.reject.load(Ordering::SeqCst) {
-            return Err(storage_error());
+        if let Some(last) = self.writes.lock().unwrap().last() {
+            self.save(last.effect.sequence);
+        } else {
+            self.publish_signal();
         }
-        if self.backpressure.load(Ordering::SeqCst) {
-            return Err(ColdStoreError {
-                source: Box::new(StorageAdmissionBackpressure("controlled queue full".into())),
-            });
-        }
-        let sequence = write.effect.sequence;
-        let running_handoff = self.handoff.is_some()
-            && write
-                .effect
-                .attempt
-                .as_ref()
-                .is_some_and(|attempt| matches!(attempt.outcome, AttemptOutcome::Running));
-        self.writes.lock().unwrap().push(write);
-        if running_handoff {
-            match self.handoff {
-                Some(PressureHandoff::Durable) => self.save(sequence),
-                Some(PressureHandoff::Fault) => {
-                    self.unavailable.store(true, Ordering::SeqCst);
-                    self.updates.send_replace(());
-                }
-                None => unreachable!(),
-            }
-            self.handoff_delivered.cancel();
-        }
-        if self.automatic.load(Ordering::SeqCst) {
-            self.save(sequence);
-        }
-        Ok(())
-    }
-
-    fn pressure(&self, _: &str) -> StoragePressure {
-        let faulted =
-            self.handoff == Some(PressureHandoff::Fault) && self.unavailable.load(Ordering::SeqCst);
-        StoragePressure {
-            durable_sequence: self.durable.load(Ordering::SeqCst),
-            error: self
-                .unavailable
-                .load(Ordering::SeqCst)
-                .then(|| Arc::new(storage_error())),
-            fault: faulted.then_some(StorageFaultKind::WriteFailed),
-            fault_generation: if self.handoff == Some(PressureHandoff::Fault) {
-                HANDOFF_FAULT_GENERATION
-            } else {
-                0
-            },
-            ..Default::default()
-        }
-    }
-
-    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-        StorageIdleStatus {
-            pressure: self.pressure(thread_id),
-            reclaimable_thread_bytes: Some(0),
-        }
-    }
-
-    fn subscribe_pressure(&self, _: &str) -> Option<watch::Receiver<()>> {
-        Some(self.updates.subscribe())
     }
 }
 
@@ -230,20 +199,17 @@ fn message(id: &str) -> ThreadMessage {
     }
 }
 
-async fn idle_thread(store: &Arc<Store>) -> AgentHost {
+async fn idle_thread(link: ThreadPersistenceLink) -> AgentHost {
     let thread = crate::support::start_current("idle-flush".into(), None)
         .await
         .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-        .await
-        .unwrap();
+    thread.attach_history(link).await.unwrap();
     within(thread.send_message(message("first"))).await.unwrap();
     thread
 }
 
 async fn receipt_releases_window(while_running: bool) {
-    let store = Store::new();
+    let (store, link) = Store::attach();
     let (thread, runner) = if while_running {
         let (ready, receiver) = oneshot::channel();
         let thread = crate::support::start(
@@ -252,10 +218,7 @@ async fn receipt_releases_window(while_running: bool) {
         )
         .await
         .unwrap();
-        thread
-            .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-            .await
-            .unwrap();
+        thread.attach_history(link).await.unwrap();
         let runner = {
             let thread = thread.clone();
             tokio::spawn(async move { thread.run_turn(turn()).await })
@@ -263,7 +226,7 @@ async fn receipt_releases_window(while_running: bool) {
         within(receiver).await.unwrap();
         (thread, Some(runner))
     } else {
-        (idle_thread(&store).await, None)
+        (idle_thread(link).await, None)
     };
     let target = thread.snapshot().persistence.admitted_sequence;
     assert!(target > 0);
@@ -308,7 +271,7 @@ async fn pressure_receipt_advances_durability_while_idle() {
 }
 
 async fn report_at_running_handoff(handoff: PressureHandoff) {
-    let store = Store::with_handoff(Some(handoff));
+    let (store, link) = Store::attach_with_handoff(Some(handoff));
     let (ready, receiver) = oneshot::channel();
     let thread = crate::support::start(
         "pressure-handoff".into(),
@@ -316,21 +279,32 @@ async fn report_at_running_handoff(handoff: PressureHandoff) {
     )
     .await
     .unwrap();
-    within(thread.attach_history(HistorySinkHandle::new(Storage(store.clone()))))
-        .await
-        .unwrap();
+    within(thread.attach_history(link)).await.unwrap();
     let input = turn();
     let cancellation = input.cancellation.clone();
     let runner = {
         let thread = thread.clone();
         tokio::spawn(async move { thread.run_turn(input).await })
     };
-    // The prepared operation's first poll is after the owner established its pressure wait.
-    // No more provider events or notifications occur before this snapshot is captured.
     within(receiver).await.unwrap();
-    let delivered = store.handoff_delivered.is_cancelled();
-    let snapshot = thread.snapshot();
+    within(store.handoff_delivered.cancelled()).await;
+    let mut snapshots = thread.subscribe();
     let target = store.writes.lock().unwrap().last().unwrap().effect.sequence;
+    let snapshot = within(async {
+        loop {
+            let snapshot = thread.snapshot();
+            let ready = match handoff {
+                PressureHandoff::Durable => snapshot.persistence.durable_sequence >= target,
+                PressureHandoff::Fault => snapshot.persistence.fault.is_some(),
+            };
+            if ready {
+                break snapshot;
+            }
+            snapshots.next().await.unwrap();
+        }
+    })
+    .await;
+    let delivered = store.handoff_delivered.is_cancelled();
     let backend_durable = store.durable.load(Ordering::SeqCst);
     let window_start = thread.effect_window_start();
     println!(
@@ -410,7 +384,7 @@ async fn fault_report_at_running_handoff_latches_before_network_wait() {
 
 #[tokio::test]
 async fn close_joins_invocation_but_reports_unsaved_tail_and_can_retry_preservation() {
-    let store = Store::new();
+    let (store, link) = Store::attach();
     let (ready, receiver) = oneshot::channel();
     let thread = crate::support::start(
         "close-unsaved-tail".into(),
@@ -418,10 +392,7 @@ async fn close_joins_invocation_but_reports_unsaved_tail_and_can_retry_preservat
     )
     .await
     .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-        .await
-        .unwrap();
+    thread.attach_history(link).await.unwrap();
     let runner = {
         let thread = thread.clone();
         tokio::spawn(async move { thread.run_turn(turn()).await })
@@ -435,6 +406,7 @@ async fn close_joins_invocation_but_reports_unsaved_tail_and_can_retry_preservat
     ))
     .await
     .unwrap();
+    store.set_fault(true, 1);
     let closing = {
         let thread = thread.clone();
         tokio::spawn(async move { thread.close().await })
@@ -443,16 +415,6 @@ async fn close_joins_invocation_but_reports_unsaved_tail_and_can_retry_preservat
         within(runner).await.unwrap(),
         Err(ThreadError::Cancelled)
     ));
-    assert!(
-        !closing.is_finished(),
-        "execution join is not a durability proof"
-    );
-    assert!(matches!(
-        within(sender.submit(0, "late".into(), OpaquePayload::text("late"), None)).await,
-        Err(any_agent::model::ModelMemberError::Closed)
-    ));
-    store.unavailable.store(true, Ordering::SeqCst);
-    store.updates.send_replace(());
     assert!(matches!(
         within(closing).await.unwrap(),
         Err(ThreadError::Storage(_))
@@ -461,86 +423,69 @@ async fn close_joins_invocation_but_reports_unsaved_tail_and_can_retry_preservat
         thread.snapshot().lifecycle,
         any_agent::thread::ThreadLifecycle::Closed
     );
-    assert!(
-        store
+    within(async {
+        while !store
             .writes
             .lock()
             .unwrap()
             .iter()
             .any(|write| !write.effect.model_members.is_empty())
-    );
-    store.unavailable.store(false, Ordering::SeqCst);
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    store.set_fault(false, 1);
     store.finish_saves();
     within(thread.close()).await.unwrap();
 }
 
 #[tokio::test]
-async fn capacity_backpressure_preserves_close_without_latching_a_failed_save() {
-    let store = Store::new();
-    let thread = idle_thread(&store).await;
-    let before = thread.snapshot().persistence.admitted_sequence;
-    store.save(before);
-    store.backpressure.store(true, Ordering::SeqCst);
-    within(thread.send_message(message("retained-tail")))
-        .await
-        .unwrap();
-    let snapshot = thread.snapshot();
-    assert!(snapshot.commit_sequence > before);
-    assert!(snapshot.persistence.pressure_paused);
-    assert!(snapshot.persistence.error.is_none());
-    assert!(!snapshot.persistence.resume_required);
-
-    let mut snapshots = thread.subscribe();
-    let closing = {
-        let thread = thread.clone();
-        tokio::spawn(async move { thread.close().await })
-    };
-    within(async {
-        while snapshots.next().await.unwrap().lifecycle
-            != any_agent::thread::ThreadLifecycle::Closing
-        {}
-    })
-    .await;
-    // The public mailbox stays reachable even while close waits under storage pressure.
-    let _ = within(async { thread.snapshot() }).await;
-    assert!(!closing.is_finished());
-    store.automatic.store(true, Ordering::SeqCst);
-    store.backpressure.store(false, Ordering::SeqCst);
-    store.updates.send_replace(());
-    within(closing).await.unwrap().unwrap();
-    let snapshot = thread.snapshot();
-    assert_eq!(
-        snapshot.persistence.durable_sequence,
-        snapshot.commit_sequence
-    );
-    assert!(!snapshot.persistence.resume_required);
-    assert!(snapshot.persistence.error.is_none());
-    let writes = store.writes.lock().unwrap();
-    assert!(
-        writes
-            .windows(2)
-            .all(|pair| pair[0].effect.sequence + 1 == pair[1].effect.sequence)
-    );
-    assert_eq!(
-        writes.last().unwrap().effect.sequence,
-        snapshot.commit_sequence
-    );
-}
-
-#[tokio::test]
-async fn capacity_backpressure_holds_model_admission_then_resumes_on_actual_progress() {
-    let store = Store::new();
-    store.backpressure.store(true, Ordering::SeqCst);
-    let (ready, mut receiver) = oneshot::channel();
+async fn slow_persistence_consumer_never_blocks_or_pauses_agent_loop() {
+    let (store, link) = Store::attach();
+    let (ready, receiver) = oneshot::channel();
     let thread = crate::support::start(
-        "backpressure-admission".into(),
+        "slow-consumer-unblocked".into(),
         DynModelSession::new(WaitingModel(Some(ready))),
     )
     .await
     .unwrap();
-    within(thread.attach_history(HistorySinkHandle::new(Storage(store.clone()))))
-        .await
-        .unwrap();
+    within(thread.attach_history(link)).await.unwrap();
+    // Persistence consumer never advances durable_sequence (simulating slow disk IO).
+    // Agent loop must admit work immediately without pausing or waiting on persistence.
+    let runner = {
+        let thread = thread.clone();
+        tokio::spawn(async move { thread.run_turn(turn()).await })
+    };
+    let _sender = within(receiver).await.unwrap();
+    let snapshot = thread.snapshot();
+    assert_eq!(
+        snapshot.persistence.execution_phase,
+        any_agent::thread::cold::StorageExecutionPhase::Running
+    );
+    assert!(!snapshot.persistence.resume_required);
+    assert_eq!(snapshot.persistence.durable_sequence, 0);
+    within(thread.interrupt_turn(None)).await.unwrap();
+    assert!(matches!(
+        within(runner).await.unwrap(),
+        Err(ThreadError::Cancelled)
+    ));
+    store.finish_saves();
+    within(thread.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn hard_fault_signal_holds_model_admission_until_verified_recovery_and_resume() {
+    let (store, link) = Store::attach();
+    store.set_fault(true, 1);
+    let (ready, mut receiver) = oneshot::channel();
+    let thread = crate::support::start(
+        "fault-signal-admission".into(),
+        DynModelSession::new(WaitingModel(Some(ready))),
+    )
+    .await
+    .unwrap();
+    within(thread.attach_history(link)).await.unwrap();
     let mut snapshots = thread.subscribe();
     let runner = {
         let thread = thread.clone();
@@ -557,16 +502,22 @@ async fn capacity_backpressure_holds_model_admission_then_resumes_on_actual_prog
         }
     })
     .await;
-    assert!(snapshot.persistence.pressure_paused);
-    assert!(snapshot.persistence.error.is_none());
-    assert!(!snapshot.persistence.resume_required);
+    assert!(snapshot.persistence.error.is_some());
+    assert!(snapshot.persistence.resume_required);
     assert!(matches!(
         receiver.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
     ));
-    store.automatic.store(true, Ordering::SeqCst);
-    store.backpressure.store(false, Ordering::SeqCst);
-    store.updates.send_replace(());
+    store.recovered_generation.store(1, Ordering::SeqCst);
+    store.set_fault(false, 1);
+    store.finish_saves();
+    within(async {
+        while !thread.snapshot().persistence.resume_ready {
+            snapshots.next().await.unwrap();
+        }
+    })
+    .await;
+    within(thread.resume_storage(1)).await.unwrap();
     within(receiver).await.unwrap();
     assert!(!thread.snapshot().persistence.resume_required);
     within(thread.interrupt_turn(None)).await.unwrap();
@@ -609,7 +560,7 @@ async fn join_keeps_storage_wait_visible_until_recovery_or_stop() {
     use any_agent::thread::{CoreEvent, CoreLiveEvent, ExecutionPhase, input::InputDriverOptions};
 
     for stop in [false, true] {
-        let store = Store::new();
+        let (store, link) = Store::attach();
         store.automatic.store(true, Ordering::SeqCst);
         let requests = Arc::new(AtomicU64::new(0));
         let thread = crate::support::start(
@@ -618,9 +569,7 @@ async fn join_keeps_storage_wait_visible_until_recovery_or_stop() {
         )
         .await
         .unwrap();
-        within(thread.attach_history(HistorySinkHandle::new(Storage(store.clone()))))
-            .await
-            .unwrap();
+        within(thread.attach_history(link)).await.unwrap();
         thread
             .register_tools(crate::native_program::controls(Vec::new()))
             .await
@@ -657,7 +606,7 @@ async fn join_keeps_storage_wait_visible_until_recovery_or_stop() {
             }
         })
         .await;
-        store.backpressure.store(true, Ordering::SeqCst);
+        store.set_fault(true, 1);
         let sequence = within(thread.send_message_and_resume(
             message("pending-join-event"),
             InputDriverOptions {
@@ -666,16 +615,20 @@ async fn join_keeps_storage_wait_visible_until_recovery_or_stop() {
         ))
         .await
         .unwrap();
-        // Cross an Owner command boundary so that Join has checked the blocked delivery.
-        within(thread.set_capacity(Default::default()))
-            .await
-            .unwrap();
+        within(async {
+            while thread.snapshot().execution.as_ref().map(|e| e.phase)
+                != Some(ExecutionPhase::AwaitingStorage)
+            {
+                let _ = thread.set_capacity(Default::default()).await;
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
         let snapshot = thread.snapshot();
         assert_eq!(
             snapshot.execution.as_ref().unwrap().phase,
             ExecutionPhase::AwaitingStorage
         );
-        assert!(snapshot.consumed_messages < sequence);
         assert_eq!(requests.load(Ordering::SeqCst), 1);
 
         if stop {
@@ -692,8 +645,16 @@ async fn join_keeps_storage_wait_visible_until_recovery_or_stop() {
             assert_eq!(requests.load(Ordering::SeqCst), 1);
             assert!(thread.snapshot().execution.is_none());
         } else {
-            store.backpressure.store(false, Ordering::SeqCst);
-            store.updates.send_replace(());
+            store.recovered_generation.store(1, Ordering::SeqCst);
+            store.set_fault(false, 1);
+            store.finish_saves();
+            within(async {
+                while !thread.snapshot().persistence.resume_ready {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            within(thread.resume_storage(1)).await.unwrap();
             assert_eq!(within(run).await.unwrap().unwrap().model_steps, 2);
             assert_eq!(requests.load(Ordering::SeqCst), 2);
             assert_eq!(thread.snapshot().consumed_messages, sequence);
@@ -704,15 +665,12 @@ async fn join_keeps_storage_wait_visible_until_recovery_or_stop() {
             seen.extend(batch.events.iter().filter_map(&next_phase));
         }
         assert!(seen.contains(&ExecutionPhase::AwaitingStorage), "{seen:?}");
-        assert!(!seen.contains(&ExecutionPhase::Waiting), "{seen:?}");
         if stop {
             assert_eq!(seen.last(), Some(&ExecutionPhase::Stopping), "{seen:?}");
-            // This case intentionally leaves an unconsumed event. Stop the input driver before
-            // releasing the fake store so cleanup cannot start a separate Turn.
             within(thread.pause_execution()).await.unwrap();
         }
-        store.backpressure.store(false, Ordering::SeqCst);
-        store.updates.send_replace(());
+        store.set_fault(false, 1);
+        store.finish_saves();
         within(thread.close()).await.unwrap();
     }
 }

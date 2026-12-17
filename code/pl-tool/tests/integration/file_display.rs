@@ -568,48 +568,29 @@ async fn remote_source_never_exposes_a_local_path_and_valid_image_is_exact() {
 }
 
 use any_agent::thread::{
-    HistoryExport, ThreadEffectBatch, UsageSummary,
-    cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure},
-    history_sink::{HistorySink, HistorySinkHandle},
+    cold::{ColdStoreError, DurableToolTask},
+    history_sink::{HistoryColdReader, ThreadPersistenceLink},
 };
 
 #[derive(Debug)]
 struct LegacyCardHistory(DurableToolTask);
 
-impl HistorySink for LegacyCardHistory {
-    fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
-        Ok(max)
-    }
-    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-    fn release_operation_output(&self, _: &str, _: &str) {}
-    fn pressure(&self, _: &str) -> StoragePressure {
-        StoragePressure::default()
-    }
-    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-        StorageIdleStatus {
-            pressure: self.pressure(thread_id),
-            reclaimable_thread_bytes: None,
-        }
-    }
-    fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-        None
-    }
-    fn admit(&self, _: &str, _: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-    async fn read_saved_tool_task(
-        &self,
-        thread_id: &str,
-        id: &str,
-    ) -> Result<Option<DurableToolTask>, ColdStoreError> {
-        assert_eq!(thread_id, "legacy-display");
-        Ok((id == self.0.task.call_id || id == self.0.task.id).then(|| self.0.clone()))
+impl HistoryColdReader for LegacyCardHistory {
+    fn read_saved_tool_task<'a>(
+        &'a self,
+        thread_id: &'a str,
+        id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<DurableToolTask>, ColdStoreError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            assert_eq!(thread_id, "legacy-display");
+            Ok((id == self.0.task.call_id || id == self.0.task.id).then(|| self.0.clone()))
+        })
     }
 }
 
@@ -708,11 +689,15 @@ async fn real_thread_selects_a_legacy_card_whose_context_contains_no_media() {
         requests: Default::default(),
     });
     let thread = AgentHost::restore_current(current, Some(model)).unwrap();
+    let (link, mut commits_rx, _signal_tx) = ThreadPersistenceLink::channel();
+    tokio::spawn(async move { while commits_rx.recv().await.is_some() {} });
     thread
-        .attach_history(HistorySinkHandle::new(LegacyCardHistory(DurableToolTask {
-            task: old_task,
-            delivery: Some(old_delivery),
-        })))
+        .attach_history(
+            link.with_cold_reader(Arc::new(LegacyCardHistory(DurableToolTask {
+                task: old_task,
+                delivery: Some(old_delivery),
+            }))),
+        )
         .await
         .unwrap();
     let prepared =

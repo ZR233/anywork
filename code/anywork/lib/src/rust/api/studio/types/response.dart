@@ -374,7 +374,6 @@ class BridgePersistenceQueueSnapshot {
   final BigInt inFlightBytes;
   final BigInt? oldestPendingAgeMillis;
   final String? lastError;
-  final bool pressurePaused;
   final List<BridgeThreadPersistenceSnapshot> threads;
 
   const BridgePersistenceQueueSnapshot({
@@ -384,7 +383,6 @@ class BridgePersistenceQueueSnapshot {
     required this.inFlightBytes,
     this.oldestPendingAgeMillis,
     this.lastError,
-    required this.pressurePaused,
     required this.threads,
   });
 
@@ -396,7 +394,6 @@ class BridgePersistenceQueueSnapshot {
       inFlightBytes.hashCode ^
       oldestPendingAgeMillis.hashCode ^
       lastError.hashCode ^
-      pressurePaused.hashCode ^
       threads.hashCode;
 
   @override
@@ -410,7 +407,6 @@ class BridgePersistenceQueueSnapshot {
           inFlightBytes == other.inFlightBytes &&
           oldestPendingAgeMillis == other.oldestPendingAgeMillis &&
           lastError == other.lastError &&
-          pressurePaused == other.pressurePaused &&
           threads == other.threads;
 }
 
@@ -474,22 +470,17 @@ sealed class BridgePersistenceState with _$BridgePersistenceState {
 class BridgePersistenceStateSnapshot {
   final BigInt revision;
   final BridgePersistenceState state;
-  final bool pressurePaused;
   final bool historyFault;
 
   const BridgePersistenceStateSnapshot({
     required this.revision,
     required this.state,
-    required this.pressurePaused,
     required this.historyFault,
   });
 
   @override
   int get hashCode =>
-      revision.hashCode ^
-      state.hashCode ^
-      pressurePaused.hashCode ^
-      historyFault.hashCode;
+      revision.hashCode ^ state.hashCode ^ historyFault.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -498,7 +489,6 @@ class BridgePersistenceStateSnapshot {
           runtimeType == other.runtimeType &&
           revision == other.revision &&
           state == other.state &&
-          pressurePaused == other.pressurePaused &&
           historyFault == other.historyFault;
 }
 
@@ -1082,7 +1072,6 @@ class BridgeThreadPersistenceSnapshot {
   final BigInt? oldestPendingAgeMillis;
   final BigInt inFlightBytes;
   final String? lastError;
-  final bool pressurePaused;
 
   const BridgeThreadPersistenceSnapshot({
     required this.threadId,
@@ -1096,7 +1085,6 @@ class BridgeThreadPersistenceSnapshot {
     this.oldestPendingAgeMillis,
     required this.inFlightBytes,
     this.lastError,
-    required this.pressurePaused,
   });
 
   @override
@@ -1111,8 +1099,7 @@ class BridgeThreadPersistenceSnapshot {
       pendingBytes.hashCode ^
       oldestPendingAgeMillis.hashCode ^
       inFlightBytes.hashCode ^
-      lastError.hashCode ^
-      pressurePaused.hashCode;
+      lastError.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1129,8 +1116,7 @@ class BridgeThreadPersistenceSnapshot {
           pendingBytes == other.pendingBytes &&
           oldestPendingAgeMillis == other.oldestPendingAgeMillis &&
           inFlightBytes == other.inFlightBytes &&
-          lastError == other.lastError &&
-          pressurePaused == other.pressurePaused;
+          lastError == other.lastError;
 }
 
 enum BridgeWorkspaceKind { project, standalone }

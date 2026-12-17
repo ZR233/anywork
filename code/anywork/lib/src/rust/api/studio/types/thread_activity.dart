@@ -13,7 +13,6 @@ import 'thread_stream/item.dart';
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 enum BridgeHistoryFault {
-  queueFull,
   writeFailed,
   writerUnavailable,
   noProgress,
@@ -253,11 +252,10 @@ class BridgeThreadStorageState {
   final BigInt? acceptedSequence;
   final BigInt? durableSequence;
   final BridgeThreadStorageExecution execution;
-  final bool pressurePaused;
 
   /// 硬故障是否仍闩住新准入，必须由用户显式 `resume_thread_history` 继续。
   ///
-  /// `pressure_paused` 是自动恢复的背压；本字段为 `true` 时重试保存成功也不会自动继续。
+  /// 本字段为 `true` 时重试保存成功也不会自动继续。
   final bool resumeRequired;
 
   /// 现在显式继续是否真的会被后端接受。
@@ -276,7 +274,6 @@ class BridgeThreadStorageState {
     this.acceptedSequence,
     this.durableSequence,
     required this.execution,
-    required this.pressurePaused,
     required this.resumeRequired,
     required this.canResume,
     this.lastError,
@@ -289,7 +286,6 @@ class BridgeThreadStorageState {
       acceptedSequence.hashCode ^
       durableSequence.hashCode ^
       execution.hashCode ^
-      pressurePaused.hashCode ^
       resumeRequired.hashCode ^
       canResume.hashCode ^
       lastError.hashCode;
@@ -304,7 +300,6 @@ class BridgeThreadStorageState {
           acceptedSequence == other.acceptedSequence &&
           durableSequence == other.durableSequence &&
           execution == other.execution &&
-          pressurePaused == other.pressurePaused &&
           resumeRequired == other.resumeRequired &&
           canResume == other.canResume &&
           lastError == other.lastError;

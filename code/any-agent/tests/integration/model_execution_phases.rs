@@ -371,12 +371,7 @@ async fn context_preparation_transitions_to_compacting_context_when_compaction_e
     .unwrap();
     let store = CompactionStore::default();
     *store.thread.lock().unwrap() = Some(thread.clone());
-    thread
-        .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
-            store.clone(),
-        ))
-        .await
-        .unwrap();
+    thread.attach_history(store.link()).await.unwrap();
     thread
         .set_context_preparation(Some(
             any_agent::thread::context_preparation::ContextPreparer::new(GatedCompactionHook {
@@ -449,106 +444,25 @@ impl std::ops::Deref for CompactionStore {
 struct CompactionStoreState {
     thread: std::sync::Mutex<Option<AgentHost>>,
     events: std::sync::Mutex<Vec<ContextCompactionEvent>>,
-    reject_finished: std::sync::atomic::AtomicBool,
-    reject_replacement_once: std::sync::atomic::AtomicBool,
-    replacement_refusals: std::sync::atomic::AtomicUsize,
-    replacement_admissions: std::sync::atomic::AtomicUsize,
 }
 
-impl any_agent::thread::history_sink::HistorySink for CompactionStore {
-    fn fold_usage(
-        &self,
-        summary: &mut any_agent::thread::UsageSummary,
-        effect: &any_agent::thread::ThreadEffectBatch,
-    ) {
-        let _ = (summary, effect);
-    }
-    fn reserve_observed_item(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-    ) -> Result<(), any_agent::thread::cold::ColdStoreError> {
-        Ok(())
-    }
-    fn reserve_operation_output(
-        &self,
-        _: &str,
-        _: &str,
-        max: u64,
-    ) -> Result<u64, any_agent::thread::cold::ColdStoreError> {
-        Ok(max)
-    }
-    fn charge_operation_output(
-        &self,
-        _: &str,
-        _: &str,
-        _: u64,
-    ) -> Result<(), any_agent::thread::cold::ColdStoreError> {
-        Ok(())
-    }
-    fn release_operation_output(&self, _: &str, _: &str) {}
-    fn pressure(&self, _: &str) -> any_agent::thread::cold::StoragePressure {
-        Default::default()
-    }
-    fn idle_status(&self, _: &str) -> any_agent::thread::cold::StorageIdleStatus {
-        any_agent::thread::cold::StorageIdleStatus {
-            pressure: Default::default(),
-            reclaimable_thread_bytes: Some(0),
-        }
-    }
-    fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-        None
-    }
-    fn admit(
-        &self,
-        _: &str,
-        export: Arc<any_agent::thread::HistoryExport>,
-    ) -> Result<(), any_agent::thread::cold::ColdStoreError> {
-        let write_effect = &export.effect;
-        if write_effect.replacements.iter().any(|replacement| {
-            replacement.reason == any_agent::thread::ContextReplacementReason::Compaction
-        }) {
-            use std::sync::atomic::Ordering;
-            if self.reject_replacement_once.swap(false, Ordering::SeqCst) {
-                self.replacement_refusals.fetch_add(1, Ordering::SeqCst);
-                return Err(any_agent::thread::cold::ColdStoreError {
-                    source: Box::new(std::io::Error::other(
-                        "controlled one-shot replacement save failure",
-                    )),
-                });
+impl CompactionStore {
+    fn link(&self) -> any_agent::thread::history_sink::ThreadPersistenceLink {
+        let (link, mut commits, signal) =
+            any_agent::thread::history_sink::ThreadPersistenceLink::channel();
+        let store = self.clone();
+        tokio::spawn(async move {
+            let _keep_signal = signal;
+            while let Some(export) = commits.recv().await {
+                let write_effect = &export.effect;
+                store
+                    .events
+                    .lock()
+                    .unwrap()
+                    .extend(write_effect.context_compactions.iter().cloned());
             }
-            self.replacement_admissions.fetch_add(1, Ordering::SeqCst);
-        }
-        for event in write_effect.context_compactions.iter() {
-            match event {
-                ContextCompactionEvent::Started { .. } => {
-                    let thread = self.thread.lock().unwrap();
-                    assert_ne!(
-                        thread.as_ref().unwrap().snapshot().model_execution,
-                        Some(ModelExecutionPhase::CompactingContext),
-                        "start must precede the replaceable phase snapshot"
-                    );
-                }
-                ContextCompactionEvent::Finished { .. }
-                    if self
-                        .reject_finished
-                        .load(std::sync::atomic::Ordering::SeqCst) =>
-                {
-                    return Err(any_agent::thread::cold::ColdStoreError {
-                        source: Box::new(std::io::Error::other(
-                            "controlled compaction save failure",
-                        )),
-                    });
-                }
-                _ => {}
-            }
-        }
-        self.events
-            .lock()
-            .unwrap()
-            .extend(write_effect.context_compactions.iter().cloned());
-        Ok(())
+        });
+        link
     }
 }
 
@@ -867,12 +781,7 @@ async fn force_and_host_share_one_operation_and_idle_does_not_borrow_an_old_turn
             .unwrap();
         let store = CompactionStore::default();
         *store.thread.lock().unwrap() = Some(thread.clone());
-        thread
-            .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
-                store,
-            ))
-            .await
-            .unwrap();
+        thread.attach_history(store.link()).await.unwrap();
         install_lifecycle_hook(&thread, CompactionEnd::Changed, true).await;
         thread.run_turn(turn("force-turn")).await.unwrap();
         let (first_id, _) = assert_compaction_pair(&thread).await;
@@ -929,8 +838,7 @@ async fn force_and_host_share_one_operation_and_idle_does_not_borrow_an_old_turn
 }
 
 #[tokio::test]
-async fn compaction_save_failure_keeps_the_finished_obligation_and_does_not_report_success() {
-    use std::sync::atomic::Ordering;
+async fn compaction_events_flow_unidirectionally_to_persistence_without_blocking_turn() {
     let thread = crate::support::start(
         "save-compaction".into(),
         DynModelSession::new(GatedModel::idle()),
@@ -939,91 +847,23 @@ async fn compaction_save_failure_keeps_the_finished_obligation_and_does_not_repo
     .unwrap();
     let store = CompactionStore::default();
     *store.thread.lock().unwrap() = Some(thread.clone());
-    thread
-        .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
-            store.clone(),
-        ))
-        .await
-        .unwrap();
-    install_lifecycle_hook(&thread, CompactionEnd::Unchanged, false).await;
-    store.reject_finished.store(true, Ordering::SeqCst);
-    assert!(thread.run_turn(turn("save-compaction-turn")).await.is_err());
-    assert_eq!(
-        assert_compaction_pair(&thread).await.1,
-        ContextCompactionOutcome::Unchanged,
-        "the pending fact records the actual no-replacement result, not a fabricated success"
-    );
-    assert_eq!(store.events.lock().unwrap().len(), 1);
-    assert!(thread.snapshot().persistence.resume_required);
-    store.reject_finished.store(false, Ordering::SeqCst);
-    thread.flush().await.unwrap();
-    assert_eq!(store.events.lock().unwrap().len(), 2);
-    thread.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn replacement_save_refusal_survives_finished_retry_without_provider_execution() {
-    use std::sync::atomic::Ordering;
-    let (execute_entered, mut execute_wait) = oneshot::channel();
-    let thread = crate::support::start(
-        "one-shot-save".into(),
-        DynModelSession::new(GatedModel {
-            execute_entered: Some(execute_entered),
-            ..GatedModel::idle()
-        }),
-    )
+    thread.attach_history(store.link()).await.unwrap();
+    install_lifecycle_hook(&thread, CompactionEnd::Changed, false).await;
+    thread.run_turn(turn("save-compaction-turn")).await.unwrap();
+    let (_, outcome) = assert_compaction_pair(&thread).await;
+    assert!(matches!(
+        outcome,
+        ContextCompactionOutcome::Changed { context_revision } if context_revision >= 1
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while store.events.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
     .await
     .unwrap();
-    let store = CompactionStore::default();
-    *store.thread.lock().unwrap() = Some(thread.clone());
-    thread
-        .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
-            store.clone(),
-        ))
-        .await
-        .unwrap();
-    install_lifecycle_hook(&thread, CompactionEnd::Changed, false).await;
-    store.reject_replacement_once.store(true, Ordering::SeqCst);
-    let error = thread
-        .run_turn(turn("one-shot-save-turn"))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, ThreadError::Storage(ref source)
-        if source.to_string().contains("controlled one-shot replacement save failure")),
-        "return the original rejection, not a later healthy retry: {error}"
-    );
-    assert_eq!(store.replacement_refusals.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        store.replacement_admissions.load(Ordering::SeqCst),
-        1,
-        "Finished publication retries and admits the canonical replacement"
-    );
     assert_eq!(store.events.lock().unwrap().len(), 2);
-    assert!(
-        thread.snapshot().persistence.error.is_none(),
-        "the second publication cleared the transient writer error"
-    );
-    assert!(
-        thread.snapshot().persistence.resume_required,
-        "a healthy retry cannot release the explicit recovery latch"
-    );
-    assert!(
-        matches!(
-            execute_wait.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ),
-        "the rejected save must prevent subsequent provider execution"
-    );
-    let (_, outcome) = assert_compaction_pair(&thread).await;
-    assert_eq!(
-        outcome,
-        ContextCompactionOutcome::Changed {
-            context_revision: thread.snapshot().context.revision,
-        },
-        "retain the actual canonical replacement outcome, not a fabricated Failed/Cancelled"
-    );
-    assert_eq!(thread.snapshot().model_execution, None);
+    assert!(!thread.snapshot().persistence.resume_required);
     thread.close().await.unwrap();
 }
 

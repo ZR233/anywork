@@ -206,8 +206,6 @@ impl AgentHost {
             binding: None,
         });
         let (delivery, delivery_updates) = watch::channel(0u64);
-        let (output_refusals, output_refusal_rx) =
-            watch::channel::<Option<crate::model::OutputRefusal>>(None);
         let tools = crate::tool::opaque::ToolManager::default();
         let effect_window = Arc::new(EffectWindow::new());
         effect_window.release_through(state.commit_sequence);
@@ -311,17 +309,10 @@ impl AgentHost {
             output_obligations: Default::default(),
             output_retry_active: None,
             maintenance: Default::default(),
-            pressure_watch_closed: false,
             pending_output_repairs: Default::default(),
             repair_deliveries: Default::default(),
             satisfied_output_obligations: Default::default(),
-            output_backpressure: false,
-            threshold_paused: false,
-            task_metadata: Default::default(),
             operation_budgets: Default::default(),
-            output_refusals,
-            output_refusal_rx,
-            deferred_output_releases: Default::default(),
             pending_output_claim: None,
             model_members: None,
             pending_model_members: Vec::new(),
@@ -1157,12 +1148,12 @@ impl AgentHost {
         response.await.map_err(|_| ThreadError::Closed)?
     }
 
-    /// Installs the independent History export sink and its existing reliable-output budget.
+    /// Installs the unidirectional persistence channel link (outbound commits + lock-free signal).
     /// Current capture is independent of History. Normal close waits for already-incurred model
     /// settlements. The host drains the remaining History exports separately.
     pub async fn attach_history(
         &self,
-        store: super::super::history_sink::HistorySinkHandle,
+        store: super::super::history_sink::ThreadPersistenceLink,
     ) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
         self.events

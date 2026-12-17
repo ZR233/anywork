@@ -1,7 +1,6 @@
 //! Execution decisions belong to the owner; futures own only the concrete I/O they perform.
 use super::model_step::{StepSeed, StepWork};
 use super::owner::OwnerIo;
-use super::tool_admission::{AdmissionWatch, ToolStartError, reserve_exact};
 use super::*;
 use crate::tool::WakePolicy;
 use futures::future::BoxFuture;
@@ -218,7 +217,6 @@ fn clone_close_error(error: &ThreadError) -> ThreadError {
         },
         ThreadError::InvalidContext => ThreadError::InvalidContext,
         ThreadError::Storage(inner) => ThreadError::Storage(inner.clone()),
-        ThreadError::StoragePressure => ThreadError::StoragePressure,
         ThreadError::StaleStorageRecovery {
             requested,
             recorded,
@@ -556,48 +554,27 @@ impl Owner {
         }
 
         let operation = format!("batch-receipts:{}", output.attempt_id);
-        let bytes = output.tool_calls.iter().try_fold(0_u64, |total, call| {
-            let bytes = 2_048 + (call.call_id.len() as u64) * 8 + (call.tool_id.len() as u64) * 4;
-            total
-                .checked_add(bytes)
-                .ok_or(ThreadError::RevisionExhausted)
-        })?;
-        let mut capacity_wait: Option<AdmissionWatch> = None;
-        self.pump_until(io, |owner, io| {
+        self.pump_until(io, |owner, _| {
             if let Err(error) = owner.check_turn_terminal() {
                 return Some(Err(error));
             }
-            if capacity_wait.as_ref().is_some_and(AdmissionWatch::waiting)
-                || !owner.storage_admission_ready()
-            {
+            if !owner.storage_admission_ready() {
                 return None;
             }
-            let watch = AdmissionWatch::before_attempt(io);
-            match reserve_exact(owner.cold.clone(), &owner.id, &operation, bytes) {
-                Ok(reservation) => {
-                    owner
-                        .operation_budgets
-                        .insert(operation.clone(), Arc::new(reservation));
-                    owner.output_capacity_admitted();
-                    Some(Ok(()))
-                }
-                Err(refusal) => {
-                    capacity_wait = Some(watch.after_refusal(owner, refusal));
-                    owner.pause_for_output_capacity();
-                    None
-                }
+            if let Some(turn_id) = owner
+                .state
+                .execution
+                .as_ref()
+                .and_then(|execution| execution.turn_id.clone())
+            {
+                owner.enter_running_execution(&turn_id);
             }
+            Some(Ok(()))
         })
         .await?;
 
-        let result = self
-            .dispatch_calls(io, &output.tool_calls, &operation)
-            .await;
-        // On failure the Turn must pair outstanding calls before releasing the receipt quota.
-        if result.is_ok() {
-            self.settle_operation_output(&operation);
-        }
-        result
+        self.dispatch_calls(io, &output.tool_calls, &operation)
+            .await
     }
 
     async fn dispatch_calls(
@@ -620,7 +597,18 @@ impl Owner {
                 if let Err(error) = owner.check_turn_terminal() {
                     return Some(Err(error));
                 }
-                owner.storage_admission_ready().then_some(Ok(()))
+                if !owner.storage_admission_ready() {
+                    return None;
+                }
+                if let Some(turn_id) = owner
+                    .state
+                    .execution
+                    .as_ref()
+                    .and_then(|execution| execution.turn_id.clone())
+                {
+                    owner.enter_running_execution(&turn_id);
+                }
+                Some(Ok(()))
             })
             .await?;
             let mode = self
@@ -686,12 +674,7 @@ impl Owner {
             None => (),
         }
         self.begin_tool_execution(call.call_id.clone(), cancellation.clone())
-            .map_err(|error| match error {
-                ToolStartError::Capacity(refusal) => ToolError::new(
-                    super::tool_execution::ToolCapacityUnavailable(refusal.release()),
-                ),
-                ToolStartError::Execution(error) => ToolError::new(error),
-            })
+            .map_err(ToolError::new)
     }
 
     pub(super) fn begin_closing(
@@ -823,12 +806,7 @@ impl Owner {
                 self.resources = None;
                 if deleting {
                     // All original producers have returned and resource cleanup has completed.
-                    for (_, metadata) in std::mem::take(&mut self.task_metadata) {
-                        metadata.release();
-                    }
-                    for (_, budget) in std::mem::take(&mut self.operation_budgets) {
-                        budget.release();
-                    }
+                    self.operation_budgets.clear();
                     self.publish_snapshot();
                     self.advance_close_stage(CloseStage::Flush, CloseStage::Finish);
                 } else {
@@ -847,11 +825,6 @@ impl Owner {
                         Ok(cold::FlushHealth::DeletionSealed) => return Ok(true),
                         Ok(cold::FlushHealth::Ready) => {
                             self.advance_close_stage(CloseStage::Flush, CloseStage::Finish);
-                        }
-                        Err(ThreadError::Storage(error))
-                            if error.source.is::<cold::StorageAdmissionBackpressure>() =>
-                        {
-                            return Ok(false);
                         }
                         Err(error) => return Err(error),
                     }
@@ -1361,16 +1334,6 @@ impl Owner {
                     ContinuationNotExecuted::PreparationFailed
                 });
         }
-        let receipts: Vec<_> = self
-            .operation_budgets
-            .keys()
-            .filter(|operation| operation.starts_with("batch-receipts:"))
-            .cloned()
-            .collect();
-        for operation in receipts {
-            self.settle_operation_output(&operation);
-        }
-        self.clear_output_capacity_pause();
         let waits_for_cleanup = was_stopping && self.stop_cleanup_pending(turn_id);
         let cleared_execution = if waits_for_cleanup {
             None

@@ -583,11 +583,6 @@ fn thread_error(error: &any_agent::thread::ThreadError) -> Option<StudioError> {
             "Resolve the pending Studio interaction before sending another prompt",
             false,
         )),
-        any_agent::thread::ThreadError::StoragePressure => Some(StudioError::new(
-            StudioErrorCode::Busy,
-            "Studio is still persisting earlier work; retry shortly",
-            true,
-        )),
         any_agent::thread::ThreadError::StorageRecoveryPending { .. } => Some(StudioError::new(
             StudioErrorCode::Busy,
             "Studio has not saved the recovered history yet; retry saving before continuing",

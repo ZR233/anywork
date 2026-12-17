@@ -309,7 +309,6 @@ final class ThreadActivityView {
 
 /// 后端 typed 存储故障类别；它不是从错误文本解析推断出来的。
 enum ThreadHistoryFault {
-  queueFull,
   writeFailed,
   writerUnavailable,
   noProgress,
@@ -327,7 +326,6 @@ class ThreadStorageStateView {
     this.acceptedSequence,
     this.durableSequence,
     this.execution = ThreadStorageExecution.running,
-    this.pressurePaused = false,
     this.resumeRequired = false,
     this.canResume = false,
     this.lastError,
@@ -344,7 +342,6 @@ class ThreadStorageStateView {
   /// 已落盘水位；`null` 表示未知，不是零。
   final int? durableSequence;
   final ThreadStorageExecution execution;
-  final bool pressurePaused;
 
   /// 硬故障是否仍闩住新准入：重试保存成功也不会自动解除，只有一次核验过的显式继续
   /// （`resume_thread_history`）才清除。
@@ -371,7 +368,6 @@ class ThreadStorageStateView {
             acceptedSequence == other.acceptedSequence &&
             durableSequence == other.durableSequence &&
             execution == other.execution &&
-            pressurePaused == other.pressurePaused &&
             resumeRequired == other.resumeRequired &&
             canResume == other.canResume &&
             lastError == other.lastError;
@@ -384,23 +380,18 @@ class ThreadStorageStateView {
     acceptedSequence,
     durableSequence,
     execution,
-    pressurePaused,
     resumeRequired,
     canResume,
     lastError,
   );
 
-  /// 保存被明确阻塞（有故障、处于压力暂停、已暂停执行，或硬故障仍闩住准入）。
+  /// 保存被明确阻塞（有硬故障、已暂停执行，或硬故障仍闩住准入）。
   ///
-  /// `pressure_paused` 是自动恢复的短暂背压；[resumeRequired] 是硬故障留下的显式闸门：
-  /// 即使故障类别已清空、也不再有压力，`true` 仍表示准入被闩住。
+  /// [resumeRequired] 是硬故障留下的显式闸门：即使故障类别已清空，`true` 仍表示准入被闩住。
   bool get blocksContinuation =>
-      hasFault ||
-      pressurePaused ||
-      resumeRequired ||
-      execution != ThreadStorageExecution.running;
+      hasFault || resumeRequired || execution != ThreadStorageExecution.running;
 
-  /// 准确的阻塞原因：故障类别优先，其后是压力暂停与暂停执行；没有权威文本时为空。
+  /// 准确的阻塞原因：来自后端权威错误文本；没有权威文本时为空。
   String? get blockingReason {
     if (!blocksContinuation) return null;
     final error = lastError?.trim();
@@ -416,7 +407,7 @@ StudioFailure threadStorageContinuationFailure(ThreadStorageStateView storage) {
     code: StudioFailureCode.storage,
     message: reason == null || reason.isEmpty
         ? 'Thread execution is blocked by storage state $state '
-              '(fault=${storage.hasFault}, pressurePaused=${storage.pressurePaused}, '
+              '(fault=${storage.hasFault}, '
               'resumeRequired=${storage.resumeRequired}).'
         : 'Thread execution is blocked by storage recovery: $reason',
     retryable: false,
@@ -427,7 +418,6 @@ StudioFailure threadStorageContinuationFailure(ThreadStorageStateView storage) {
       'faultGeneration': storage.faultGeneration,
       'acceptedSequence': storage.acceptedSequence,
       'durableSequence': storage.durableSequence,
-      'pressurePaused': storage.pressurePaused,
       'resumeRequired': storage.resumeRequired,
       'canResume': storage.canResume,
       'lastError': reason,

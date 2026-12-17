@@ -27,7 +27,6 @@ use crate::stream::ToolStream;
 use crate::stream::event::{
     ModelBlockContent, ModelBlockKind, ModelStreamEvent, ProviderBlockIdentity,
 };
-use pl_model_types::model::presentation::PresentationPart;
 use pl_model_types::model::{
     AggregateChannel, ModelParts, ModelProgressSender, ObservedItemKind, ObservedPart,
     ObservedPartIdentity, ObservedPartKind, ProviderPartIdentity,
@@ -69,7 +68,6 @@ struct Book {
 
 pub(crate) struct ProgressProjection {
     sender: Option<ModelProgressSender>,
-    generation: u32,
     budget_base: u64,
     /// Bookkeeping paired with the stored part list, which lives in the published snapshot.
     book: Book,
@@ -107,21 +105,16 @@ struct Edit<'a> {
     sender: &'a ModelProgressSender,
     /// Bytes the call's tool arguments are charged, fixed for the duration of one part edit.
     tool_total: u64,
-    generation: u32,
     budget_base: u64,
 }
 
 impl ProgressProjection {
     pub(crate) fn new(sender: Option<ModelProgressSender>) -> Self {
-        let generation = sender
-            .as_ref()
-            .map_or(0, |sender| sender.latest().observation().generation);
         let budget_base = sender
             .as_ref()
             .map_or(0, ModelProgressSender::charged_output);
         Self {
             sender,
-            generation,
             budget_base,
             book: Book::default(),
             tool_bytes: BTreeMap::new(),
@@ -145,7 +138,6 @@ impl ProgressProjection {
             .expect("a progress edit requires the live observation channel");
         let tool_total = self.tool_bytes.values().copied().sum::<u64>();
         let book = &mut self.book;
-        let generation = self.generation;
         let budget_base = self.budget_base;
         let sender_ref: &ModelProgressSender = &sender;
         sender.edit_parts(move |parts| {
@@ -154,7 +146,6 @@ impl ProgressProjection {
                 book,
                 sender: sender_ref,
                 tool_total,
-                generation,
                 budget_base,
             })
         })
@@ -380,7 +371,7 @@ impl Edit<'_> {
         delta: &str,
     ) -> Result<(), PureError> {
         let (key, identity) = observation(kind, provider)?;
-        let index = self.slot_for(key, identity)?;
+        let index = self.slot_for(key, identity);
         let previous = self.parts[index].len();
         let next = self.parts[index].appended(delta);
         self.accept(previous, next.len())?;
@@ -414,7 +405,7 @@ impl Edit<'_> {
                 )
             }
         };
-        let index = self.slot_for(key, identity)?;
+        let index = self.slot_for(key, identity);
         let previous = self.parts[index].len();
         let next = self.parts[index].appended(delta);
         self.accept(previous, next.len())?;
@@ -429,7 +420,7 @@ impl Edit<'_> {
         text: &str,
     ) -> Result<(), PureError> {
         let (key, identity) = observation(kind, provider)?;
-        let index = self.slot_for(key, identity)?;
+        let index = self.slot_for(key, identity);
         let previous = self.parts[index].len();
         let next = self.parts[index].authorized(text);
         self.accept(previous, next.len())?;
@@ -462,7 +453,7 @@ impl Edit<'_> {
                 ObservedPartKind::SummaryText,
                 content_index,
             );
-            let slot = self.slot_for(key, identity)?;
+            let slot = self.slot_for(key, identity);
             let previous = self.parts[slot].len();
             let next = self.parts[slot].authorized(text);
             self.accept(previous, next.len())?;
@@ -471,7 +462,7 @@ impl Edit<'_> {
         Ok(())
     }
 
-    /// Records one provider item as its own stable parts, reserving every identity once.
+    /// Records one provider item as its own stable parts.
     ///
     /// The presentation item may arrive after deltas already accumulated the same part; the body
     /// observed so far is kept and only the late metadata (output index) is upgraded, then the
@@ -489,19 +480,7 @@ impl Edit<'_> {
                 ObservedItemKind::Reasoning
             }
         };
-        let sender = self.sender;
-        let provider_item_id = item.provider_item_id.as_str();
-        let reserve = |part: Option<PresentationPart>| {
-            sender
-                .reserve_observed_item(self.generation, provider_item_id, part)
-                .map_err(|error| {
-                    PureError::MemoryError(format!("presentation item reservation failed: {error}"))
-                })
-        };
-        for part in item.row_parts() {
-            reserve(part.map(|part| presentation_part(part.kind, part.content_index)))?;
-        }
-        let item_id: Arc<str> = Arc::from(provider_item_id);
+        let item_id: Arc<str> = Arc::from(item.provider_item_id.as_str());
         for part in &item.parts {
             let observed_kind = observed_part_kind(part.kind);
             let identity = ObservedPartIdentity::Provider(ProviderPartIdentity {
@@ -516,7 +495,7 @@ impl Edit<'_> {
                 part: observed_kind,
                 content_index: part.content_index,
             };
-            let index = self.slot_for(key, identity)?;
+            let index = self.slot_for(key, identity);
             let previous = self.parts[index].len();
             let next = self.parts[index]
                 .authorized(&part.text)
@@ -527,39 +506,22 @@ impl Edit<'_> {
         Ok(())
     }
 
-    /// Returns the slot of `key`, creating it and reserving its provider identity when new.
-    fn slot_for(
-        &mut self,
-        key: PartKey,
-        identity: ObservedPartIdentity,
-    ) -> Result<usize, PureError> {
+    /// Returns the slot of `key`, creating it when new.
+    fn slot_for(&mut self, key: PartKey, identity: ObservedPartIdentity) -> usize {
         if let Some(index) = self.book.slots.get(&key) {
-            return Ok(*index);
+            return *index;
         }
         match &identity {
-            ObservedPartIdentity::Provider(provider) => {
+            ObservedPartIdentity::Provider(_) => {
                 // Provider observations replace the channel aggregate instead of keeping two sources.
                 self.drop_aggregate_observations();
-                self.reserve(provider)?;
             }
             ObservedPartIdentity::Aggregate { .. } => self.book.aggregates_present = true,
         }
         let index = self.parts.len();
         self.parts.push(ObservedPart::new(identity));
         self.book.slots.insert(key, index);
-        Ok(index)
-    }
-
-    fn reserve(&self, provider: &ProviderPartIdentity) -> Result<(), PureError> {
-        self.sender
-            .reserve_observed_item(
-                self.generation,
-                &provider.item_id,
-                Some(provider.presentation_part()),
-            )
-            .map_err(|error| {
-                PureError::MemoryError(format!("presentation item reservation failed: {error}"))
-            })
+        index
     }
 
     /// Drops every aggregate observation once the adapter reports real provider boundaries.
@@ -672,15 +634,5 @@ pub(crate) fn observed_part_kind(kind: CompletionPresentationPartKind) -> Observ
         CompletionPresentationPartKind::OutputText => ObservedPartKind::OutputText,
         CompletionPresentationPartKind::ReasoningText => ObservedPartKind::ReasoningText,
         CompletionPresentationPartKind::SummaryText => ObservedPartKind::SummaryText,
-    }
-}
-
-fn presentation_part(kind: CompletionPresentationPartKind, content_index: u32) -> PresentationPart {
-    match kind {
-        CompletionPresentationPartKind::OutputText => PresentationPart::OutputText(content_index),
-        CompletionPresentationPartKind::ReasoningText => {
-            PresentationPart::ReasoningText(content_index)
-        }
-        CompletionPresentationPartKind::SummaryText => PresentationPart::SummaryText(content_index),
     }
 }

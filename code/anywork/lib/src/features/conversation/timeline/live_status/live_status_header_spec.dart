@@ -461,14 +461,6 @@ final class LiveStatusHeaderSpec {
       true,
       true,
     ),
-    LiveStorageSeverity.pressure => (
-      Icons.storage_outlined,
-      StudioTone.warning,
-      false,
-      TimelineActivityIndicatorStyle.restingCat,
-      false,
-      true,
-    ),
     LiveStorageSeverity.resumeRequired => (
       Icons.sync_problem_outlined,
       StudioTone.warning,

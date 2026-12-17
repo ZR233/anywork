@@ -80,15 +80,13 @@ impl Failure {
         let thread_error = error
             .chain()
             .find_map(|cause| cause.downcast_ref::<ThreadError>());
-        let storage = matches!(
-            thread_error,
-            Some(ThreadError::Storage(_) | ThreadError::StoragePressure)
-        ) || error.chain().any(|cause| {
-            matches!(
-                cause.downcast_ref::<ThreadAssemblyError>(),
-                Some(ThreadAssemblyError::Current(_))
-            )
-        });
+        let storage = matches!(thread_error, Some(ThreadError::Storage(_)))
+            || error.chain().any(|cause| {
+                matches!(
+                    cause.downcast_ref::<ThreadAssemblyError>(),
+                    Some(ThreadAssemblyError::Current(_))
+                )
+            });
         let recoverable = recoverable
             && !matches!(
                 thread_error,

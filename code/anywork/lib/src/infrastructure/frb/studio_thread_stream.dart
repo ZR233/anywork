@@ -118,7 +118,6 @@ ThreadStorageStateView _threadStorageFromFrb(
 ) {
   return ThreadStorageStateView(
     fault: switch (value.fault) {
-      frb_activity.BridgeHistoryFault.queueFull => ThreadHistoryFault.queueFull,
       frb_activity.BridgeHistoryFault.writeFailed =>
         ThreadHistoryFault.writeFailed,
       frb_activity.BridgeHistoryFault.writerUnavailable =>
@@ -148,7 +147,6 @@ ThreadStorageStateView _threadStorageFromFrb(
       frb_activity.BridgeThreadStorageExecution.paused =>
         ThreadStorageExecution.paused,
     },
-    pressurePaused: value.pressurePaused,
     resumeRequired: value.resumeRequired,
     canResume: value.canResume,
     lastError: value.lastError,

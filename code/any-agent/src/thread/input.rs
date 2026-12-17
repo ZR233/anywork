@@ -438,13 +438,11 @@ impl Owner {
         if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.execution_is_sealed() {
             return Err(ThreadError::Closed);
         }
-        self.refresh_storage_pressure();
+        self.admit_cold();
+        self.sync_storage_signal();
         self.publish_snapshot();
-        if self.state.persistence.pressure_paused {
-            return Err(ThreadError::StoragePressure);
-        }
-        if let Some(error) = &self.cold_error {
-            return Err(ThreadError::Storage(error.clone()));
+        if self.cold_error.is_some() || self.state.persistence.resume_required {
+            return Err(self.storage_fault_error());
         }
         let follows_stop = drive.is_some() && self.is_user_stop_settling();
         if follows_stop && self.stopped_followup.is_some() {

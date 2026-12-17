@@ -116,7 +116,6 @@ pub(crate) fn storage(value: ThreadStorageState) -> BridgeThreadStorageState {
             ThreadStorageExecution::Pausing => BridgeThreadStorageExecution::Pausing,
             ThreadStorageExecution::Paused => BridgeThreadStorageExecution::Paused,
         },
-        pressure_paused: value.pressure_paused,
         resume_required: value.resume_required,
         can_resume: value.can_resume,
         last_error: value.last_error,
@@ -125,7 +124,6 @@ pub(crate) fn storage(value: ThreadStorageState) -> BridgeThreadStorageState {
 
 fn history_fault(value: HistoryFault) -> BridgeHistoryFault {
     match value {
-        HistoryFault::QueueFull => BridgeHistoryFault::QueueFull,
         HistoryFault::WriteFailed => BridgeHistoryFault::WriteFailed,
         HistoryFault::WriterUnavailable => BridgeHistoryFault::WriterUnavailable,
         HistoryFault::NoProgress => BridgeHistoryFault::NoProgress,

@@ -312,10 +312,6 @@ void main() {
     expect(transport.queueReads, 2);
     expect(banner, findsOneWidget);
 
-    transport.commitHealth(historyFault: false, pressurePaused: true);
-    await tester.pumpAndSettle();
-    expect(banner, findsOneWidget);
-    expect(transport.queueReads, 2);
     transport.commitHealth(historyFault: false);
     await tester.pumpAndSettle();
     expect(banner, findsNothing);
@@ -357,7 +353,7 @@ final class _PersistenceTransport extends RecordingDemoTransport {
     return upstream;
   }
 
-  void commitHealth({required bool historyFault, bool pressurePaused = false}) {
+  void commitHealth({required bool historyFault}) {
     _health!.add(
       _frame(
         ++_healthRevision,
@@ -365,7 +361,6 @@ final class _PersistenceTransport extends RecordingDemoTransport {
           revision: _healthRevision,
           state: const ReadyPersistenceState(pendingCommits: 0),
           historyFault: historyFault,
-          pressurePaused: pressurePaused,
         ),
       ),
     );
@@ -388,7 +383,6 @@ final class _PersistenceTransport extends RecordingDemoTransport {
         pendingOperations: _pending,
         pendingBytes: _pending * 16,
         inFlightBytes: 0,
-        pressurePaused: false,
         threads: const [],
       ),
     );

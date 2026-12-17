@@ -46,7 +46,7 @@ impl Owner {
             return Err(ThreadError::Cancelled);
         }
         if !self.storage_admission_ready() {
-            return Err(ThreadError::StoragePressure);
+            return Err(self.storage_fault_error());
         }
         let id = format!("nested:{}", uuid::Uuid::new_v4());
         let task_id = super::tool_execution::tool_output_operation(&id);
@@ -70,8 +70,7 @@ impl Owner {
             },
         );
         let execution = (|| {
-            self.reserve_tool_output(&id)
-                .map_err(super::tool_admission::ToolStartError::into_thread_error)?;
+            self.register_tool_output(&id)?;
             let preflight = (|| {
                 let bootstrap = process
                     .map(|(admission, domain)| {

@@ -4644,7 +4644,7 @@ fn run_history_lock_scenario(
                 "the typed writeFailed fault, its stable generation and the explicit retry/resume are exercised \
                  by the separate history-fault scenario, where the operator runbook drives the typed \
                  storageRecovery entry (fault/faultGeneration/acceptedSequence/durableSequence/execution/ \
-                 pressurePaused/resumeRequired/canResume/blocksContinuation/lastError)",
+                 resumeRequired/canResume/blocksContinuation/lastError)",
             ],
             "notChanged": [
                 "no production test hook, no data deletion, no faked state, no shortened tool",

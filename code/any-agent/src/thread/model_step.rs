@@ -319,14 +319,8 @@ impl Owner {
                     if !owner.storage_admission_ready() {
                         return None;
                     }
-                    if owner
-                        .try_reserve_operation_output(&input.attempt_id)
-                        .is_err()
-                    {
-                        owner.pause_for_output_capacity();
-                        return None;
-                    }
-                    owner.output_capacity_admitted();
+                    owner.register_model_output(&input.attempt_id);
+                    owner.enter_running_execution(&input.turn_id);
                     Some(Ok(true))
                 })
                 .await?;
@@ -617,10 +611,7 @@ impl Owner {
         let (progress, observations) = crate::model::ModelProgressSender::channel(
             &input.turn_id,
             &input.attempt_id,
-            Arc::new(crate::model::ModelOutputPort::new(
-                output_budget.clone(),
-                self.cold.clone(),
-            )),
+            Arc::new(crate::model::ModelOutputPort::new(output_budget.clone())),
         );
         let progress = progress.with_telemetry(Arc::new(
             self.api_stats.bind(&input.turn_id, &input.attempt_id),

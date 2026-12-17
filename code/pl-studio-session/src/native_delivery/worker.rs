@@ -655,6 +655,7 @@ impl ProjectionWorker {
             // Arc the queue admitted, so even a queue entry that already disappeared cannot make
             // this owner forget or re-project the commit it still owes.
             let retained_mode = live.retained.pending.as_ref().map(|pending| pending.mode);
+            live.binding.storage.drain_commits();
             let mut next = next_projection_write(&live.retained.pending, &live.channel);
             if next.is_none() {
                 let after = live.channel.admitted_sequence();

@@ -265,7 +265,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             status = &mut fault => status?,
             result = &mut run => {
                 match result {
-                    Ok(_) | Err(ThreadError::Storage(_) | ThreadError::StoragePressure) => {}
+                    Ok(_) | Err(ThreadError::Storage(_)) => {}
                     Err(error) => return Err(error).context("run the original command before preserve-close"),
                 }
                 fault.await?
@@ -687,7 +687,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             None => invocation.await,
         };
         match result {
-            Ok(_) | Err(ThreadError::Storage(_) | ThreadError::StoragePressure) => {}
+            Ok(_) | Err(ThreadError::Storage(_)) => {}
             Err(error) => {
                 return Err(error).context("settle the original Program after storage recovery");
             }

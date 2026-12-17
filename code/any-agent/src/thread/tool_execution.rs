@@ -1,5 +1,4 @@
 //! Frozen tool execution, control validation and atomic result commit.
-use super::tool_admission::ToolStartError;
 use super::*;
 use crate::tool::{
     ToolOutput,
@@ -98,10 +97,6 @@ pub(super) fn tool_output_operation(call_id: &str) -> String {
     format!("task:{call_id}")
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("tool capacity unavailable; no execution was started")]
-pub(super) struct ToolCapacityUnavailable(#[source] pub(super) cold::ColdStoreError);
-
 pub(crate) fn control_error(error: &ToolError, not_started: bool) -> ToolOutput {
     ToolOutput::json(serde_json::json!({
         "error": error.diagnostic(),
@@ -114,13 +109,13 @@ impl Owner {
         &mut self,
         id: String,
         cancellation: CancellationToken,
-    ) -> Result<ToolExecutionFuture, ToolStartError> {
+    ) -> Result<ToolExecutionFuture, ThreadError> {
         if cancellation.is_cancelled() || self.interrupt.execution_is_sealed() {
-            return Err(ThreadError::Cancelled.into());
+            return Err(ThreadError::Cancelled);
         }
         let call = self.pending.get(&id).ok_or(ThreadError::MissingCall)?;
         if !call.executor.remains_authorized(&self.tools) {
-            return Err(ThreadError::ToolPermissionRevoked.into());
+            return Err(ThreadError::ToolPermissionRevoked);
         }
         let admission = match call.executor.execution() {
             BindingExecution::Inline => task::TaskAdmission::default(),
@@ -138,12 +133,11 @@ impl Owner {
                 }
             }
             BindingExecution::Awaited | BindingExecution::Process(_) => {
-                return Err(ThreadError::InvalidExecutionMode.into());
+                return Err(ThreadError::InvalidExecutionMode);
             }
         };
-        self.reserve_tool_output(&id)?;
+        self.register_tool_output(&id)?;
         self.start_admitted_tool(id, cancellation, admission, None)
-            .map_err(Into::into)
     }
 
     pub(super) fn start_admitted_tool(
@@ -217,8 +211,15 @@ impl Owner {
                 },
             );
         }
-        let cold = self.cold.clone();
-        let cold_error = self.cold_error.clone();
+        let cold_fault = self.cold_error.clone().map(|error| {
+            let kind = self
+                .cold
+                .as_ref()
+                .and_then(|link| link.current_signal().fault.map(|report| report.kind))
+                .or(self.state.persistence.fault)
+                .unwrap_or(cold::StorageFaultKind::WriteFailed);
+            (kind, error)
+        });
         let context = crate::tool::opaque::CallContext {
             grant: Default::default(),
             context: call.context.clone(),
@@ -246,8 +247,7 @@ impl Owner {
                 .execute(
                     call.call.arguments.clone(),
                     context,
-                    cold,
-                    cold_error,
+                    cold_fault,
                     call.discovery_plan.clone(),
                     bootstrap,
                 )
@@ -388,7 +388,6 @@ impl Owner {
         }
         if published.is_ok() {
             self.settle_operation_output(&operation);
-            self.release_retired_task_metadata();
         } else {
             self.publish_snapshot();
         }
@@ -423,12 +422,7 @@ impl Owner {
         error: ToolError,
         receipt_operation: &str,
     ) -> Result<(), ThreadError> {
-        let mut output = control_error(&error, true);
-        if error.source.is::<ToolCapacityUnavailable>() {
-            output = ToolOutput::json(serde_json::json!({
-                "error": { "code": "capacity_unavailable", "message": error.to_string() }, "notStarted": true,
-            }));
-        }
+        let output = control_error(&error, true);
         let content = output.content().to_vec();
         let id = &call.call_id;
         let record = ContextRecord {
@@ -460,34 +454,10 @@ impl Owner {
         self.publish()
     }
 
-    pub(super) fn release_retired_task_metadata(&mut self) {
-        if self.cold.is_some() && !self.pending_effects.is_empty() {
-            return;
-        }
-        let retired: Vec<_> = self
-            .task_metadata
-            .keys()
-            .filter(|id| {
-                self.executions.token(&format!("task:{id}")).is_none()
-                    && !self
-                        .state
-                        .tasks
-                        .get(&format!("task:{id}"))
-                        .is_some_and(|task| !task.status.is_terminal())
-            })
-            .cloned()
-            .collect();
-        for id in retired {
-            if let Some(metadata) = self.task_metadata.remove(&id) {
-                metadata.release();
-            }
-        }
-    }
-
     pub(super) fn retry_history_admission(&mut self) -> Result<(), ThreadError> {
         self.publish()?;
         self.admit_cold();
-        self.release_retired_task_metadata();
+        self.sync_storage_signal();
         self.cold_error
             .as_ref()
             .map_or(Ok(()), |error| Err(ThreadError::Storage(error.clone())))
@@ -533,51 +503,18 @@ impl Owner {
         if accepted > crate::model::MAX_TOOL_PROGRESS_BYTES
             || parts > crate::model::MAX_TOOL_PROGRESS_PARTS
         {
-            // The live-output window this session can observe is exhausted: the producer is emitting
-            // more than the owner can hold. This is a core semantic ceiling on the *observed* window,
-            // distinct from the reliable output budget (a reservation this path never charges or
-            // releases, and whose canonical/archive accounting belongs to the writer). A tool that
-            // keeps producing output the owner can no longer accept must not be quietly ignored, so
-            // cancel the call with the bytes already accepted — they stay resident — and latch the
-            // same typed output-pressure fault the reliable-budget refusal uses, so the Thread fails
-            // closed and pauses further admission instead of letting a runaway producer run on.
             if let Some(token) = self.executions.token(&caller) {
                 token.cancel();
             }
-            let limit = if accepted > crate::model::MAX_TOOL_PROGRESS_BYTES {
-                crate::model::MAX_TOOL_PROGRESS_BYTES
-            } else {
-                crate::model::MAX_TOOL_PROGRESS_PARTS as u64
-            };
-            let resident = self
-                .state
-                .tool_progress
-                .get(&caller)
-                .map_or(0, crate::model::ToolProgress::bytes);
-            self.latch_output_budget_fault(&caller, resident, limit);
             return Err(ThreadError::InvalidOutput);
         }
         let refused = match self.operation_budgets.get(&caller) {
             Some(budget) => budget.charge(accepted).is_err(),
-            // No reservation to charge: this backend has no reliable budget, and the preview is
-            // still bounded by the producer's own process-side output cap.
             None => false,
         };
         if refused {
-            // Cancel the operation with the bytes it already accepted; the earlier preview stays.
             if let Some(token) = self.executions.token(&caller) {
                 token.cancel();
-            }
-            // Publish the typed fault the moment the preview is refused. A tool that keeps wrapping
-            // up after this must not hold the fault — and the admission block that goes with it —
-            // invisible until it happens to commit; the owner is the single publisher, so this rides
-            // the same latch the release path uses and repeating it there is a no-op.
-            let refusal = self
-                .operation_budgets
-                .get(&caller)
-                .and_then(|budget| budget.refusal());
-            if let Some((accepted, limit)) = refusal {
-                self.latch_output_budget_fault(&caller, accepted, limit);
             }
             return Err(ThreadError::InvalidOutput);
         }

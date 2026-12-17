@@ -1,9 +1,5 @@
 //! Reliable member facts on the original call's owner and cold-admission path.
-use std::collections::BTreeMap;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use any_agent::{
@@ -14,9 +10,8 @@ use any_agent::{
         ObservedPartIdentity, ObservedPartKind, PreparedModelCall, ProviderPartIdentity,
     },
     thread::{
-        AttemptOutcome, AttemptStatus, HistoryExport, ModelStepLimit, TurnInput, UsageSummary,
-        cold::{ColdStoreError, StoragePressure},
-        history_sink::{HistorySink, HistorySinkHandle},
+        AttemptOutcome, AttemptStatus, HistoryExport, ModelStepLimit, TurnInput,
+        history_sink::ThreadPersistenceLink,
     },
 };
 use tokio::sync::Notify;
@@ -24,305 +19,38 @@ use tokio::sync::Notify;
 #[derive(Debug, Default)]
 struct Store {
     writes: Mutex<Vec<Arc<HistoryExport>>>,
-    charges: Mutex<Vec<u64>>,
-    released: AtomicBool,
-    flushed: AtomicBool,
-    reject_member: AtomicBool,
-    reject_next_charge: AtomicBool,
-    limit: Option<u64>,
-    accounting: Mutex<Accounting>,
-    durable_on_admit: bool,
-    reject_first_running: bool,
-}
-
-#[derive(Debug)]
-struct OperationAccount {
-    limit: u64,
-    accepted: u64,
-    transferred: u64,
-}
-
-impl OperationAccount {
-    fn retained(&self) -> u64 {
-        self.accepted - self.transferred
-    }
-}
-
-#[derive(Debug, Default)]
-struct Accounting {
-    operations: BTreeMap<String, OperationAccount>,
-    effects: BTreeMap<u64, u64>,
-    durable: u64,
-    releases: usize,
-    member_sequence: Option<u64>,
-    terminal_member_retained: Option<u64>,
-    running_effect_bytes: Option<u64>,
-    running_refusals: usize,
-    transfers: Vec<ClaimTransfer>,
-}
-
-#[derive(Debug)]
-struct ClaimTransfer {
-    sequence: u64,
-    bytes: u64,
-    taken: u64,
-    retained: u64,
-}
-
-impl Accounting {
-    fn output_retained(&self) -> u64 {
-        self.operations
-            .values()
-            .map(OperationAccount::retained)
-            .sum()
-    }
-
-    fn effect_bytes(&self) -> u64 {
-        self.effects.values().sum()
-    }
-}
-
-#[derive(Debug)]
-struct Storage(Arc<Store>);
-
-impl HistorySink for Storage {
-    fn fold_usage(
-        &self,
-        summary: &mut UsageSummary,
-        effect: &any_agent::thread::ThreadEffectBatch,
-    ) {
-        self.0.fold_usage_inner(summary, effect);
-    }
-
-    fn reserve_observed_item(&self, a: &str, b: &str, c: &str) -> Result<(), ColdStoreError> {
-        self.0.reserve_observed_item_inner(a, b, c)
-    }
-
-    fn admit(&self, thread_id: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        self.0.admit_inner(thread_id, write)
-    }
-
-    fn reserve_operation_output(
-        &self,
-        thread_id: &str,
-        operation_id: &str,
-        requested: u64,
-    ) -> Result<u64, ColdStoreError> {
-        self.0
-            .reserve_operation_output_inner(thread_id, operation_id, requested)
-    }
-
-    fn charge_operation_output(
-        &self,
-        thread_id: &str,
-        operation_id: &str,
-        bytes: u64,
-    ) -> Result<(), ColdStoreError> {
-        self.0
-            .charge_operation_output_inner(thread_id, operation_id, bytes)
-    }
-
-    fn release_operation_output(&self, thread_id: &str, operation_id: &str) {
-        self.0
-            .release_operation_output_inner(thread_id, operation_id);
-    }
-
-    fn pressure(&self, thread_id: &str) -> StoragePressure {
-        self.0.pressure_inner(thread_id)
-    }
-
-    fn idle_status(&self, thread_id: &str) -> any_agent::thread::cold::StorageIdleStatus {
-        self.0.idle_status_inner(thread_id)
-    }
-
-    fn subscribe_pressure(&self, thread_id: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-        self.0.subscribe_pressure_inner(thread_id)
-    }
 }
 
 impl Store {
-    fn fold_usage_inner(
-        &self,
-        summary: &mut UsageSummary,
-        effect: &any_agent::thread::ThreadEffectBatch,
-    ) {
-        let _ = (summary, effect);
-    }
-
-    fn reserve_observed_item_inner(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn admit_inner(&self, _: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        let bytes = write.effect.encode().unwrap().content().len() as u64;
-        if write
-            .effect
-            .attempt
-            .as_ref()
-            .is_some_and(|a| matches!(a.outcome, AttemptOutcome::Running))
-        {
-            let mut account = self.accounting.lock().unwrap();
-            account.running_effect_bytes = Some(bytes);
-            // Mailbox pressure sampling can retry before model preparation now.
-            // Refuse until funding actually exists, rather than merely one attempt.
-            if self.reject_first_running && self.charges.lock().unwrap().is_empty() {
-                account.running_refusals += 1;
-                return Err(ColdStoreError {
-                    source: Box::new(std::io::Error::other("controlled first Running refusal")),
-                });
+    fn attach() -> (Arc<Self>, ThreadPersistenceLink) {
+        let (link, mut commits, _signal) = ThreadPersistenceLink::channel();
+        let store = Arc::new(Self::default());
+        let worker = Arc::clone(&store);
+        tokio::spawn(async move {
+            while let Some(write) = commits.recv().await {
+                worker.writes.lock().unwrap().push(write);
             }
-        }
-        if !write.effect.model_members.is_empty()
-            || !write.effect.model_member_starts.is_empty()
-            || !write.effect.model_member_content_available.is_empty()
-        {
-            assert!(
-                !self.released.load(Ordering::SeqCst),
-                "member precedes budget release"
-            );
-            assert!(
-                write
-                    .output_claim
-                    .as_deref()
-                    .is_some_and(|id| !id.is_empty())
-            );
-            if self.reject_member.load(Ordering::SeqCst) {
-                return Err(ColdStoreError {
-                    source: Box::new(std::io::Error::other("controlled admission refusal")),
-                });
+        });
+        (store, link)
+    }
+
+    async fn wait_sequence(&self, sequence: u64) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if self
+                    .writes
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|w| w.effect.sequence >= sequence)
+                {
+                    return;
+                }
+                tokio::task::yield_now().await;
             }
-        }
-        let sequence = write.effect.sequence;
-        let mut account = self.accounting.lock().unwrap();
-        if sequence <= account.durable || account.effects.contains_key(&sequence) {
-            return Ok(());
-        }
-        // The production writer draws only accepted-but-not-transferred output, then charges the
-        // admitted effect as its own retained bytes. Durability frees that effect, not the call.
-        if let Some(operation) = write
-            .output_claim
-            .as_ref()
-            .and_then(|id| account.operations.get_mut(id))
-        {
-            let taken = operation.retained().min(bytes);
-            operation.transferred += taken;
-            let retained = operation.retained();
-            account.transfers.push(ClaimTransfer {
-                sequence,
-                bytes,
-                taken,
-                retained,
-            });
-        }
-        if !write.effect.model_members.is_empty()
-            || !write.effect.model_member_starts.is_empty()
-            || !write.effect.model_member_content_available.is_empty()
-        {
-            account.member_sequence = Some(sequence);
-        }
-        if account.member_sequence.is_some()
-            && write
-                .effect
-                .attempt
-                .as_ref()
-                .is_some_and(|a| !matches!(a.outcome, AttemptOutcome::Running))
-        {
-            account.terminal_member_retained = Some(account.output_retained());
-        }
-        account.effects.insert(sequence, bytes);
-        let mut writes = self.writes.lock().unwrap();
-        writes.push(write);
-        if self.durable_on_admit {
-            // A controlled writer may finish before the owner next samples pressure. Drop every
-            // durable export (including its opaque allocation), then publish the real receipt.
-            account.durable = sequence;
-            account.effects.retain(|seq, _| *seq > sequence);
-            writes.retain(|w| w.effect.sequence > sequence);
-        }
-        Ok(())
-    }
-
-    fn reserve_operation_output_inner(
-        &self,
-        _: &str,
-        operation_id: &str,
-        requested: u64,
-    ) -> Result<u64, ColdStoreError> {
-        let limit = self.limit.unwrap_or(requested).min(requested);
-        assert!(
-            self.accounting
-                .lock()
-                .unwrap()
-                .operations
-                .insert(
-                    operation_id.into(),
-                    OperationAccount {
-                        limit,
-                        accepted: 0,
-                        transferred: 0
-                    },
-                )
-                .is_none()
-        );
-        Ok(limit)
-    }
-
-    fn charge_operation_output_inner(
-        &self,
-        _: &str,
-        operation_id: &str,
-        bytes: u64,
-    ) -> Result<(), ColdStoreError> {
-        if self.reject_next_charge.swap(false, Ordering::SeqCst) {
-            return Err(ColdStoreError {
-                source: Box::new(std::io::Error::other("controlled output budget refusal")),
-            });
-        }
-        let mut account = self.accounting.lock().unwrap();
-        let operation = account
-            .operations
-            .get_mut(operation_id)
-            .expect("registered operation");
-        if bytes.saturating_sub(operation.transferred) > operation.limit {
-            return Err(ColdStoreError {
-                source: Box::new(std::io::Error::other("operation limit")),
-            });
-        }
-        operation.accepted = operation.accepted.max(bytes);
-        self.charges.lock().unwrap().push(bytes);
-        Ok(())
-    }
-
-    fn release_operation_output_inner(&self, _: &str, operation_id: &str) {
-        let mut account = self.accounting.lock().unwrap();
-        assert!(
-            account.operations.remove(operation_id).is_some(),
-            "release exactly once"
-        );
-        account.releases += 1;
-        self.released.store(true, Ordering::SeqCst);
-    }
-
-    fn pressure_inner(&self, _: &str) -> StoragePressure {
-        let account = self.accounting.lock().unwrap();
-        let bytes = account.output_retained() + account.effect_bytes();
-        StoragePressure {
-            thread_bytes: bytes,
-            store_bytes: bytes,
-            durable_sequence: account.durable,
-            ..Default::default()
-        }
-    }
-
-    fn idle_status_inner(&self, thread_id: &str) -> any_agent::thread::cold::StorageIdleStatus {
-        any_agent::thread::cold::StorageIdleStatus {
-            pressure: self.pressure_inner(thread_id),
-            reclaimable_thread_bytes: None,
-        }
-    }
-
-    fn subscribe_pressure_inner(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-        None
+        })
+        .await
+        .expect("persistence receiver did not observe committed sequence");
     }
 }
 
@@ -537,10 +265,9 @@ fn starting_identity() -> ObservedPartIdentity {
     })
 }
 
-async fn exercise_start(complete: bool, reject_storage: bool, content: bool) {
+async fn exercise_start(complete: bool, content: bool) {
     let admitted = Arc::new(Notify::new());
-    let store = Arc::new(Store::default());
-    store.reject_member.store(reject_storage, Ordering::SeqCst);
+    let (store, link) = Store::attach();
     let thread = crate::support::start(
         "starts".into(),
         DynModelSession::new(StartingModel {
@@ -554,10 +281,7 @@ async fn exercise_start(complete: bool, reject_storage: bool, content: bool) {
     )
     .await
     .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-        .await
-        .unwrap();
+    thread.attach_history(link).await.unwrap();
     let cancellation = tokio_util::sync::CancellationToken::new();
     let task = {
         let thread = thread.clone();
@@ -640,18 +364,6 @@ async fn exercise_start(complete: bool, reject_storage: bool, content: bool) {
     if complete {
         assert!(starts[0].sequence < completed[0].sequence);
     }
-    if reject_storage {
-        assert!(
-            store
-                .writes
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|w| w.effect.model_member_starts.is_empty())
-        );
-        store.reject_member.store(false, Ordering::SeqCst);
-    }
-    assert!(!store.released.load(Ordering::SeqCst));
     cancellation.cancel();
     assert!(
         tokio::time::timeout(Duration::from_secs(5), task)
@@ -660,6 +372,7 @@ async fn exercise_start(complete: bool, reject_storage: bool, content: bool) {
             .unwrap()
             .is_err()
     );
+    store.wait_sequence(thread.snapshot().commit_sequence).await;
     {
         let writes = store.writes.lock().unwrap();
         assert_eq!(
@@ -682,7 +395,7 @@ async fn exercise_start(complete: bool, reject_storage: bool, content: bool) {
                 .map(|write| write.effect.model_member_content_available.len())
                 .sum::<usize>(),
             usize::from(content),
-            "storage retry reuses the original content evidence"
+            "storage stream preserves the original content evidence"
         );
         if content {
             let persisted = writes
@@ -693,27 +406,24 @@ async fn exercise_start(complete: bool, reject_storage: bool, content: bool) {
             assert_eq!(
                 persisted.effect.encode().unwrap(),
                 available[0].encode().unwrap(),
-                "pending replay preserves the exact frozen effect"
+                "persisted effect preserves the exact frozen effect"
             );
         }
     }
-    assert!(store.released.load(Ordering::SeqCst));
     thread.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn beginning_only_is_reliable_without_context_and_cancellation_drains_started_and_completed()
 {
-    exercise_start(false, false, false).await;
-    exercise_start(true, false, false).await;
-    exercise_start(false, true, false).await;
+    exercise_start(false, false).await;
+    exercise_start(true, false).await;
 }
 
 #[tokio::test]
 async fn content_available_is_once_reliable_ordered_and_replayed_through_cancellation() {
-    exercise_start(false, false, true).await;
-    exercise_start(true, false, true).await;
-    exercise_start(false, true, true).await;
+    exercise_start(false, true).await;
+    exercise_start(true, true).await;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -722,19 +432,16 @@ enum ContentEnding {
     MissingStart,
     WrongGeneration,
     Conflict,
-    Budget,
     Failure,
 }
 
 struct ContentModel {
     ending: ContentEnding,
-    store: Arc<Store>,
 }
 
 impl ModelSession for ContentModel {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         let ending = self.ending;
-        let store = self.store.clone();
         Ok(PreparedModelCall::new(async move {
             let sender = request.members.as_ref().unwrap();
             let mut identity = starting_identity();
@@ -743,9 +450,6 @@ impl ModelSession for ContentModel {
                     .start(0, identity.clone(), None)
                     .await
                     .map_err(model_error)?;
-            }
-            if matches!(ending, ContentEnding::Budget) {
-                store.reject_next_charge.store(true, Ordering::SeqCst);
             }
             if matches!(ending, ContentEnding::Queued) {
                 use futures::FutureExt;
@@ -791,29 +495,22 @@ impl ModelSession for ContentModel {
 }
 
 #[tokio::test]
-async fn content_available_checks_start_identity_generation_and_budget_and_drains_queued_fact() {
+async fn content_available_checks_start_identity_generation_and_drains_queued_fact() {
     for ending in [
         ContentEnding::Queued,
         ContentEnding::MissingStart,
         ContentEnding::WrongGeneration,
         ContentEnding::Conflict,
-        ContentEnding::Budget,
         ContentEnding::Failure,
     ] {
-        let store = Arc::new(Store::default());
+        let (_store, link) = Store::attach();
         let thread = crate::support::start(
             "content-evidence".into(),
-            DynModelSession::new(ContentModel {
-                ending,
-                store: store.clone(),
-            }),
+            DynModelSession::new(ContentModel { ending }),
         )
         .await
         .unwrap();
-        thread
-            .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-            .await
-            .unwrap();
+        thread.attach_history(link).await.unwrap();
         let result = tokio::time::timeout(
             Duration::from_secs(5),
             thread.run_turn(TurnInput {
@@ -848,23 +545,14 @@ async fn content_available_checks_start_identity_generation_and_budget_and_drain
             "{ending:?}",
         );
         assert!(effects.iter().all(|e| e.model_members.is_empty()));
-        assert!(store.released.load(Ordering::SeqCst));
-        assert_eq!(store.accounting.lock().unwrap().releases, 1);
         thread.close().await.unwrap();
     }
 }
 
 #[tokio::test]
-async fn queued_start_drains_and_conflicts_or_budget_refusals_do_not_publish_new_starts() {
-    for (queued, conflict, limit) in [
-        (true, false, None),
-        (false, true, None),
-        (false, false, Some(512)),
-    ] {
-        let store = Arc::new(Store {
-            limit,
-            ..Default::default()
-        });
+async fn queued_start_drains_and_conflicts_do_not_publish_new_starts() {
+    for (queued, conflict) in [(true, false), (false, true)] {
+        let (_store, link) = Store::attach();
         let thread = crate::support::start(
             "starts".into(),
             DynModelSession::new(StartingModel {
@@ -878,10 +566,7 @@ async fn queued_start_drains_and_conflicts_or_budget_refusals_do_not_publish_new
         )
         .await
         .unwrap();
-        thread
-            .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-            .await
-            .unwrap();
+        thread.attach_history(link).await.unwrap();
         let result = tokio::time::timeout(
             Duration::from_secs(5),
             thread.run_turn(TurnInput {
@@ -901,10 +586,9 @@ async fn queued_start_drains_and_conflicts_or_budget_refusals_do_not_publish_new
                 .iter()
                 .map(|e| e.model_member_starts.len())
                 .sum::<usize>(),
-            usize::from(limit.is_none())
+            1
         );
         assert!(effects.iter().all(|e| e.model_members.is_empty()));
-        assert!(store.released.load(Ordering::SeqCst));
         thread.close().await.unwrap();
     }
 }
@@ -963,7 +647,7 @@ async fn exercise(ending: Ending) {
     let admitted = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let held_sender = Arc::new(Mutex::new(None));
-    let store = Arc::new(Store::default());
+    let (store, link) = Store::attach();
     let model = MemberModel {
         admitted: admitted.clone(),
         release: release.clone(),
@@ -974,10 +658,7 @@ async fn exercise(ending: Ending) {
     let thread = crate::support::start("members".into(), DynModelSession::new(model))
         .await
         .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-        .await
-        .unwrap();
+    thread.attach_history(link).await.unwrap();
     let input = TurnInput {
         turn_id: "member-turn".into(),
         attempt_prefix: "member-attempt".into(),
@@ -996,6 +677,7 @@ async fn exercise(ending: Ending) {
         .await
         .unwrap();
     if !matches!(ending, Ending::Queued) {
+        store.wait_sequence(thread.snapshot().commit_sequence).await;
         let writes = store.writes.lock().unwrap();
         let members: Vec<_> = writes
             .iter()
@@ -1024,16 +706,6 @@ async fn exercise(ending: Ending) {
                 .iter()
                 .any(|r| r.source == ContextSource::Assistant)
         );
-        assert!(!store.released.load(Ordering::SeqCst));
-        assert_eq!(
-            store.charges.lock().unwrap().len(),
-            if matches!(ending, Ending::DuplicateAllocation) {
-                3
-            } else {
-                2
-            },
-            "only the resident envelope and member effect are charged; only a real duplicate allocation adds another charge"
-        );
     }
     let closing = if matches!(ending, Ending::Closing) {
         let thread = thread.clone();
@@ -1056,6 +728,7 @@ async fn exercise(ending: Ending) {
     ) {
         assert!(result.is_ok(), "{result:?}");
     }
+    store.wait_sequence(thread.snapshot().commit_sequence).await;
     {
         let writes = store.writes.lock().unwrap();
         let member = writes
@@ -1090,7 +763,6 @@ async fn exercise(ending: Ending) {
         ),
         "unused clone cannot keep ingress alive"
     );
-    assert!(store.released.load(Ordering::SeqCst));
     if let Some(closing) = closing {
         tokio::time::timeout(Duration::from_secs(5), closing)
             .await
@@ -1098,10 +770,6 @@ async fn exercise(ending: Ending) {
             .unwrap()
             .unwrap();
     } else {
-        assert!(
-            !store.flushed.load(Ordering::SeqCst),
-            "member delivery does not flush"
-        );
         thread.close().await.unwrap();
     }
 }
@@ -1134,175 +802,10 @@ async fn ready_execute_drains_the_slot_without_waiting_for_sender_eof() {
 }
 
 #[tokio::test]
-async fn durable_member_effect_keeps_exact_dedup_body_funded_until_call_release() {
-    durable_member_funding(false, vec![]).await;
-    durable_member_funding(
-        false,
-        vec![ContextContent::Text {
-            text: "x".repeat(16 * 1024 * 1024).into(),
-        }],
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn delayed_running_claim_cannot_spend_the_exact_registry_resident_charge() {
-    durable_member_funding(true, vec![]).await;
-    durable_member_funding(
-        true,
-        vec![ContextContent::Text {
-            text: Arc::from("vary the actual preceding effect envelope".repeat(7)),
-        }],
-    )
-    .await;
-}
-
-async fn durable_member_funding(reject_first_running: bool, content: Vec<ContextContent>) {
+async fn short_members_are_published_once_through_unidirectional_channel() {
     let admitted = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let large_input =
-        matches!(content.first(), Some(ContextContent::Text {text}) if text.len() >= 16*1024*1024);
-    let body = "x".repeat(if large_input { 1024 } else { 16 * 1024 });
-    let body_bytes = body.len() as u64;
-    let store = Arc::new(Store {
-        durable_on_admit: true,
-        reject_first_running,
-        ..Default::default()
-    });
-    let model = MemberModel {
-        admitted: admitted.clone(),
-        release: release.clone(),
-        held_sender: Default::default(),
-        ending: Ending::Complete,
-        body,
-    };
-    let thread = crate::support::start("members".into(), DynModelSession::new(model))
-        .await
-        .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-        .await
-        .unwrap();
-    let task = {
-        let thread = thread.clone();
-        tokio::spawn(async move {
-            thread
-                .run_turn(TurnInput {
-                    turn_id: "member-turn".into(),
-                    attempt_prefix: "member-attempt".into(),
-                    content,
-                    max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
-                    cancellation: Default::default(),
-                })
-                .await
-        })
-    };
-    tokio::time::timeout(Duration::from_secs(30), admitted.notified())
-        .await
-        .unwrap();
-    assert_eq!(
-        thread.snapshot().attempts.last().unwrap().status,
-        AttemptStatus::Running
-    );
-    assert!(
-        thread
-            .snapshot()
-            .model_progress
-            .as_ref()
-            .is_none_or(|p| p.progress.parts().is_empty())
-    );
-    assert!(
-        store.writes.lock().unwrap().is_empty(),
-        "writer no longer owns opaque bytes"
-    );
-    assert!(
-        thread.effects().await.unwrap().is_empty(),
-        "owner released the durable effect window"
-    );
-    {
-        let account = store.accounting.lock().unwrap();
-        if large_input {
-            assert!(account.running_effect_bytes.unwrap() > 16 * 1024 * 1024);
-        }
-        let member_sequence = account.member_sequence.expect("member actually admitted");
-        assert!(account.durable >= member_sequence);
-        assert_eq!(account.effect_bytes(), 0);
-        let operation = account.operations.values().next().unwrap();
-        assert!(
-            operation.transferred > body_bytes,
-            "the claim actually transferred effect funding"
-        );
-        assert!(
-            operation.retained() >= body_bytes,
-            "strong call-local opaque body needs resident funds after effect durability: {} < {body_bytes}",
-            operation.retained()
-        );
-        let charges = store.charges.lock().unwrap();
-        let resident = charges[0];
-        assert!(
-            resident > body_bytes,
-            "R includes the registry metadata obligation"
-        );
-        assert!(
-            operation.retained() >= resident,
-            "the full resident charge must survive durability"
-        );
-        assert_eq!(account.running_refusals > 0, reject_first_running);
-        for transfer in &account.transfers {
-            if transfer.taken > 0 {
-                assert!(
-                    transfer.retained >= resident,
-                    "claim seq={} bytes={} take={} left {} below resident R={resident}",
-                    transfer.sequence,
-                    transfer.bytes,
-                    transfer.taken,
-                    transfer.retained
-                );
-            }
-        }
-        assert_eq!(
-            account.transfers.len(),
-            1,
-            "input history cannot draw on the model reservation"
-        );
-        assert_eq!(account.transfers[0].taken, account.transfers[0].bytes);
-        assert_eq!(account.releases, 0);
-    }
-    assert!(!store.flushed.load(Ordering::SeqCst));
-    release.notify_one();
-    tokio::time::timeout(Duration::from_secs(30), task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    {
-        let account = store.accounting.lock().unwrap();
-        let charges = store.charges.lock().unwrap();
-        let resident = charges[0];
-        assert!(
-            account.terminal_member_retained.unwrap() >= resident,
-            "terminal claim must not consume the live dedup body's resident funding"
-        );
-        assert_eq!(account.releases, 1);
-        assert!(account.operations.is_empty());
-        assert_eq!(account.effect_bytes(), 0);
-    }
-    thread.close().await.unwrap();
-    assert_eq!(store.accounting.lock().unwrap().releases, 1);
-}
-
-#[tokio::test]
-async fn short_members_are_published_once_with_immediate_or_delayed_handoff() {
-    for delayed in [false, true] {
-        check_short_members(delayed).await;
-    }
-}
-
-async fn check_short_members(delayed: bool) {
-    let admitted = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let store = Arc::new(Store::default());
-    store.reject_member.store(delayed, Ordering::SeqCst);
+    let (store, link) = Store::attach();
     let model = MemberModel {
         admitted: admitted.clone(),
         release: release.clone(),
@@ -1313,10 +816,7 @@ async fn check_short_members(delayed: bool) {
     let thread = crate::support::start("members".into(), DynModelSession::new(model))
         .await
         .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-        .await
-        .unwrap();
+    thread.attach_history(link).await.unwrap();
     let task = {
         let thread = thread.clone();
         tokio::spawn(async move {
@@ -1334,16 +834,6 @@ async fn check_short_members(delayed: bool) {
     tokio::time::timeout(Duration::from_secs(5), admitted.notified())
         .await
         .unwrap();
-    let published = || {
-        store
-            .writes
-            .lock()
-            .unwrap()
-            .iter()
-            .flat_map(|write| write.effect.model_members.iter())
-            .map(|member| member.member_id.clone())
-            .collect::<Vec<_>>()
-    };
     let expected: Vec<_> = (0..128).map(|index| format!("short-{index}")).collect();
     assert_eq!(
         thread
@@ -1355,72 +845,28 @@ async fn check_short_members(delayed: bool) {
             .sum::<usize>(),
         128
     );
-    if delayed {
-        assert!(published().is_empty());
-        assert!(store.accounting.lock().unwrap().transfers.is_empty());
-    } else {
-        assert_eq!(published(), expected);
-        assert_eq!(store.accounting.lock().unwrap().transfers.len(), 128);
-    }
-    assert!(!store.released.load(Ordering::SeqCst));
-    assert!(!store.flushed.load(Ordering::SeqCst));
-    store.reject_member.store(false, Ordering::SeqCst);
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(5), task)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(published(), expected);
-    assert!(store.released.load(Ordering::SeqCst));
-    thread.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn member_envelope_budget_refuses_before_effect_publication() {
-    let store = Arc::new(Store {
-        limit: Some(512),
-        ..Default::default()
-    });
-    let model = MemberModel {
-        admitted: Arc::new(Notify::new()),
-        release: Arc::new(Notify::new()),
-        held_sender: Default::default(),
-        ending: Ending::Complete,
-        body: "\"".repeat(1024),
-    };
-    let thread = crate::support::start("members".into(), DynModelSession::new(model))
-        .await
-        .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-        .await
-        .unwrap();
-    let result = thread
-        .run_turn(TurnInput {
-            turn_id: "member-turn".into(),
-            attempt_prefix: "member-attempt".into(),
-            content: vec![],
-            max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
-            cancellation: Default::default(),
-        })
-        .await;
-    assert!(result.is_err());
-    assert!(
-        store
-            .writes
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|w| w.effect.model_members.is_empty())
-    );
-    assert!(store.released.load(Ordering::SeqCst));
+    store.wait_sequence(thread.snapshot().commit_sequence).await;
+    let published: Vec<_> = store
+        .writes
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|write| write.effect.model_members.iter())
+        .map(|member| member.member_id.clone())
+        .collect();
+    assert_eq!(published, expected);
     thread.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn wrong_generation_is_rejected_before_effect_publication() {
-    let store = Arc::new(Store::default());
+    let (store, link) = Store::attach();
     let model = MemberModel {
         admitted: Arc::new(Notify::new()),
         release: Arc::new(Notify::new()),
@@ -1431,10 +877,7 @@ async fn wrong_generation_is_rejected_before_effect_publication() {
     let thread = crate::support::start("members".into(), DynModelSession::new(model))
         .await
         .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(Storage(store.clone())))
-        .await
-        .unwrap();
+    thread.attach_history(link).await.unwrap();
     let result = thread
         .run_turn(TurnInput {
             turn_id: "member-turn".into(),
@@ -1445,6 +888,7 @@ async fn wrong_generation_is_rejected_before_effect_publication() {
         })
         .await;
     assert!(result.is_err());
+    store.wait_sequence(thread.snapshot().commit_sequence).await;
     assert!(
         store
             .writes
@@ -1453,6 +897,5 @@ async fn wrong_generation_is_rejected_before_effect_publication() {
             .iter()
             .all(|w| w.effect.model_members.is_empty())
     );
-    assert!(store.released.load(Ordering::SeqCst));
     thread.close().await.unwrap();
 }

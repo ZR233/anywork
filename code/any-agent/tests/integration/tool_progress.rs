@@ -465,22 +465,11 @@ async fn an_increment_over_the_live_bound_is_rejected_and_keeps_the_accepted_out
     assert_eq!(progress.content().text(), "keep");
     assert_eq!(progress.version(), 1);
 
-    // A producer that would exceed the observed-window ceiling is not rolling its window over, so
-    // it is cancelled with the bytes already accepted and the Thread fails closed with the same
-    // typed pressure fault the reliable-budget refusal latches — instead of quietly dropping the
-    // excess while the tool keeps producing. The call is cancelled while it is still in flight, so
-    // the fault must already be observable here; the Turn itself then parks at its next storage
-    // safety point until an explicit resume, exactly like a reliable-budget truncation.
+    // A producer that exceeds the local observed-window ceiling is cancelled with the bytes already
+    // accepted without poisoning the Thread's persistence fault state.
     let snapshot = harness.thread.snapshot();
-    assert_eq!(
-        snapshot.persistence.fault,
-        Some(any_agent::thread::cold::StorageFaultKind::QueueFull),
-        "an exhausted live window travels as a typed pressure fault, not error text"
-    );
-    assert!(
-        snapshot.persistence.resume_required,
-        "the Thread must fail closed and wait for an explicit resume"
-    );
+    assert_eq!(snapshot.persistence.fault, None);
+    assert!(!snapshot.persistence.resume_required);
     // The tool stays suspended on its scripted step, so the Turn is left waiting for it rather than
     // completing; the harness is dropped at the end of the test, so nothing else is awaited here.
 }

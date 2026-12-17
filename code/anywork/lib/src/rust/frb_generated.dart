@@ -20655,8 +20655,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return BridgePersistenceQueueSnapshot(
       statisticsGap: dco_decode_bool(arr[0]),
       pendingOperations: dco_decode_u_64(arr[1]),
@@ -20664,8 +20664,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       inFlightBytes: dco_decode_u_64(arr[3]),
       oldestPendingAgeMillis: dco_decode_opt_box_autoadd_u_64(arr[4]),
       lastError: dco_decode_opt_String(arr[5]),
-      pressurePaused: dco_decode_bool(arr[6]),
-      threads: dco_decode_list_bridge_thread_persistence_snapshot(arr[7]),
+      threads: dco_decode_list_bridge_thread_persistence_snapshot(arr[6]),
     );
   }
 
@@ -20727,13 +20726,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return BridgePersistenceStateSnapshot(
       revision: dco_decode_u_64(arr[0]),
       state: dco_decode_bridge_persistence_state(arr[1]),
-      pressurePaused: dco_decode_bool(arr[2]),
-      historyFault: dco_decode_bool(arr[3]),
+      historyFault: dco_decode_bool(arr[2]),
     );
   }
 
@@ -23020,8 +23018,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
     return BridgeThreadPersistenceSnapshot(
       threadId: dco_decode_String(arr[0]),
       faultGeneration: dco_decode_u_64(arr[1]),
@@ -23036,7 +23034,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       oldestPendingAgeMillis: dco_decode_opt_box_autoadd_u_64(arr[8]),
       inFlightBytes: dco_decode_u_64(arr[9]),
       lastError: dco_decode_opt_String(arr[10]),
-      pressurePaused: dco_decode_bool(arr[11]),
     );
   }
 
@@ -23181,18 +23178,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeThreadStorageState dco_decode_bridge_thread_storage_state(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return BridgeThreadStorageState(
       fault: dco_decode_opt_box_autoadd_bridge_history_fault(arr[0]),
       faultGeneration: dco_decode_u_64(arr[1]),
       acceptedSequence: dco_decode_opt_box_autoadd_u_64(arr[2]),
       durableSequence: dco_decode_opt_box_autoadd_u_64(arr[3]),
       execution: dco_decode_bridge_thread_storage_execution(arr[4]),
-      pressurePaused: dco_decode_bool(arr[5]),
-      resumeRequired: dco_decode_bool(arr[6]),
-      canResume: dco_decode_bool(arr[7]),
-      lastError: dco_decode_opt_String(arr[8]),
+      resumeRequired: dco_decode_bool(arr[5]),
+      canResume: dco_decode_bool(arr[6]),
+      lastError: dco_decode_opt_String(arr[7]),
     );
   }
 
@@ -40926,7 +40922,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     var var_lastError = sse_decode_opt_String(deserializer);
-    var var_pressurePaused = sse_decode_bool(deserializer);
     var var_threads = sse_decode_list_bridge_thread_persistence_snapshot(
       deserializer,
     );
@@ -40937,7 +40932,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       inFlightBytes: var_inFlightBytes,
       oldestPendingAgeMillis: var_oldestPendingAgeMillis,
       lastError: var_lastError,
-      pressurePaused: var_pressurePaused,
       threads: var_threads,
     );
   }
@@ -41027,12 +41021,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_revision = sse_decode_u_64(deserializer);
     var var_state = sse_decode_bridge_persistence_state(deserializer);
-    var var_pressurePaused = sse_decode_bool(deserializer);
     var var_historyFault = sse_decode_bool(deserializer);
     return BridgePersistenceStateSnapshot(
       revision: var_revision,
       state: var_state,
-      pressurePaused: var_pressurePaused,
       historyFault: var_historyFault,
     );
   }
@@ -44000,7 +43992,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     );
     var var_inFlightBytes = sse_decode_u_64(deserializer);
     var var_lastError = sse_decode_opt_String(deserializer);
-    var var_pressurePaused = sse_decode_bool(deserializer);
     return BridgeThreadPersistenceSnapshot(
       threadId: var_threadId,
       faultGeneration: var_faultGeneration,
@@ -44013,7 +44004,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       oldestPendingAgeMillis: var_oldestPendingAgeMillis,
       inFlightBytes: var_inFlightBytes,
       lastError: var_lastError,
-      pressurePaused: var_pressurePaused,
     );
   }
 
@@ -44227,7 +44217,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_execution = sse_decode_bridge_thread_storage_execution(
       deserializer,
     );
-    var var_pressurePaused = sse_decode_bool(deserializer);
     var var_resumeRequired = sse_decode_bool(deserializer);
     var var_canResume = sse_decode_bool(deserializer);
     var var_lastError = sse_decode_opt_String(deserializer);
@@ -44237,7 +44226,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       acceptedSequence: var_acceptedSequence,
       durableSequence: var_durableSequence,
       execution: var_execution,
-      pressurePaused: var_pressurePaused,
       resumeRequired: var_resumeRequired,
       canResume: var_canResume,
       lastError: var_lastError,
@@ -62458,7 +62446,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.inFlightBytes, serializer);
     sse_encode_opt_box_autoadd_u_64(self.oldestPendingAgeMillis, serializer);
     sse_encode_opt_String(self.lastError, serializer);
-    sse_encode_bool(self.pressurePaused, serializer);
     sse_encode_list_bridge_thread_persistence_snapshot(
       self.threads,
       serializer,
@@ -62535,7 +62522,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_64(self.revision, serializer);
     sse_encode_bridge_persistence_state(self.state, serializer);
-    sse_encode_bool(self.pressurePaused, serializer);
     sse_encode_bool(self.historyFault, serializer);
   }
 
@@ -64713,7 +64699,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_u_64(self.oldestPendingAgeMillis, serializer);
     sse_encode_u_64(self.inFlightBytes, serializer);
     sse_encode_opt_String(self.lastError, serializer);
-    sse_encode_bool(self.pressurePaused, serializer);
   }
 
   @protected
@@ -64866,7 +64851,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_u_64(self.acceptedSequence, serializer);
     sse_encode_opt_box_autoadd_u_64(self.durableSequence, serializer);
     sse_encode_bridge_thread_storage_execution(self.execution, serializer);
-    sse_encode_bool(self.pressurePaused, serializer);
     sse_encode_bool(self.resumeRequired, serializer);
     sse_encode_bool(self.canResume, serializer);
     sse_encode_opt_String(self.lastError, serializer);
