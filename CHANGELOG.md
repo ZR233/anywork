@@ -22,6 +22,14 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.102.0](https://github.com/ZR233/anywork/compare/v6.101.0...v6.102.0) (2026-12-17)
+
+
+### Bug Fixes
+
+* **studio:** 启动恢复跳过孤儿 agentClose 目录投影并保留物理工作树封口 ([#936](https://github.com/ZR233/anywork/issues/936)) ([c1dddfd](https://github.com/ZR233/anywork/commit/c1dddfd8bfbb48c1857effa46beeafa411ae72fc))
+* **studio:** 禁用 agy CLI 自身自动更新以消除 Windows 弹窗 ([#940](https://github.com/ZR233/anywork/issues/940)) ([648de71](https://github.com/ZR233/anywork/commit/648de716bfd0b2445797d3b91a770c96ad7563b3))
+
 ## [6.101.0](https://github.com/ZR233/anywork/compare/v6.100.0...v6.101.0) (2026-12-17)
 
 
