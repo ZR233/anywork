@@ -27,7 +27,7 @@ mod mapping;
 mod operation;
 mod projection;
 mod registry;
-mod strategy;
+pub(in crate::studio::runtime) mod strategy;
 #[cfg(test)]
 pub(super) mod test_support;
 #[cfg(all(test, target_os = "linux"))]
