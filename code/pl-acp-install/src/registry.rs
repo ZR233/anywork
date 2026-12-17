@@ -402,7 +402,7 @@ pub(super) enum PublishRejection {
 pub struct AcpInstallInner {
     pub host: Arc<dyn crate::AcpInstallHost>,
     registry: Mutex<Registry>,
-    pub(super) updates: tokio::sync::watch::Sender<()>,
+    pub(super) updates: tokio::sync::watch::Sender<u64>,
 }
 
 impl AcpInstallInner {
@@ -410,7 +410,7 @@ impl AcpInstallInner {
         Self {
             host,
             registry: Mutex::new(Registry::default()),
-            updates: tokio::sync::watch::Sender::new(()),
+            updates: tokio::sync::watch::Sender::new(0u64),
         }
     }
 
@@ -419,7 +419,8 @@ impl AcpInstallInner {
     }
 
     pub(super) fn notify(&self) {
-        self.updates.send_replace(());
+        self.updates
+            .send_modify(|revision| *revision = revision.saturating_add(1));
     }
 
     /// 在当前操作代次内应用一次状态转换；任何代次不匹配都是迟到结果，直接丢弃。

@@ -28,7 +28,6 @@ struct AccountMemory {
 }
 
 enum AccountSignal {
-    Watch(watch::Receiver<()>),
     Revision(watch::Receiver<u64>),
     AcpRegistry(watch::Receiver<u64>),
     Configuration(watch::Receiver<u64>),
@@ -37,7 +36,6 @@ enum AccountSignal {
 impl AccountSignal {
     async fn changed(&mut self) -> Result<(), SignalClosed> {
         match self {
-            Self::Watch(signal) => PullSignal::changed(signal).await,
             Self::Revision(signal) => PullSignal::changed(signal).await,
             Self::AcpRegistry(signal) => PullSignal::changed(signal).await,
             Self::Configuration(signal) => PullSignal::changed(signal).await,
@@ -46,7 +44,6 @@ impl AccountSignal {
 
     fn mark_current(&mut self) {
         match self {
-            Self::Watch(signal) => PullSignal::mark_current(signal),
             Self::Revision(signal) => PullSignal::mark_current(signal),
             Self::AcpRegistry(signal) => PullSignal::mark_current(signal),
             Self::Configuration(signal) => PullSignal::mark_current(signal),
@@ -97,7 +94,7 @@ pub(super) fn open(
             AccountSignal::AcpRegistry(service.acp_accounts.subscribe_state())
         }
         AccountObservationTarget::AcpInstall => {
-            AccountSignal::Watch(service.acp_install.subscribe_state())
+            AccountSignal::Revision(service.acp_install.subscribe_state())
         }
         AccountObservationTarget::AcpLocalDetection => {
             AccountSignal::Revision(service.acp_detection.subscribe_state())
