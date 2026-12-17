@@ -1246,3 +1246,149 @@ async fn invalid_mode_files_are_archived_before_default_startup() -> Result<()> 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn startup_skips_orphaned_agent_close_directory_projection_while_keeping_seals() -> Result<()>
+{
+    use crate::studio::worktree::worktree_lease::{
+        WorktreeLeaseOwner, WorktreeLeaseState, test_support::prepared_child_lease,
+    };
+    use pl_studio_storage::agent_close::{AgentCloseRecord, OwnedWorktreeBinding};
+    use pl_studio_storage::studio_store::directory::{DirectoryDelta, RegisteredChildAgent};
+    use pl_studio_storage::workspace_identity::{WorkspaceEndpoint, WorkspaceIdentity};
+    use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
+    use pl_tool::collaboration::control::AgentWorktreeCleanup;
+
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let paths = seed(&home).await?;
+
+    let store = crate::StudioStore::prepare_database(&paths.database()).await?;
+    // Register one real child in catalog.toml so we prove present agents still project on startup.
+    let child_delta = DirectoryDelta::register_child_agent(RegisteredChildAgent {
+        agent_id: "present-child".into(),
+        parent_agent_id: "cold".into(),
+        session_id: "cold".into(),
+        role: "worker".into(),
+        title: "Present child".into(),
+        frozen_model: None,
+    });
+    store
+        .product()
+        .persist_directory_summaries(&child_delta)
+        .await?;
+
+    store
+        .save_agent_close(&AgentCloseRecord {
+            agent_id: "present-child".into(),
+            parent_id: "cold".into(),
+            root_id: "cold".into(),
+            workspace_id: "project-cold".into(),
+            revision: 1,
+            force: false,
+            worktree: None,
+            git: None,
+            execution_closed: true,
+            worktree_cleanup: AgentWorktreeCleanup::NotApplicable,
+            error: None,
+        })
+        .await?;
+
+    // Historical/cross-store orphan whose session is absent from catalog.toml (terminal).
+    store
+        .save_agent_close(&AgentCloseRecord {
+            agent_id: "orphan-terminal".into(),
+            parent_id: "deleted-root".into(),
+            root_id: "deleted-root".into(),
+            workspace_id: "project-cold".into(),
+            revision: 1,
+            force: false,
+            worktree: None,
+            git: None,
+            execution_closed: true,
+            worktree_cleanup: AgentWorktreeCleanup::NotApplicable,
+            error: None,
+        })
+        .await?;
+
+    // Orphaned non-terminal close owning a worktree lease in CleanupRequested state.
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let mut lease = prepared_child_lease(&repo, "orphan-pending");
+    lease.root_thread_id = "deleted-root".into();
+    lease.workspace_id = "project-cold".into();
+    let owned_path = crate::agent::worktree::WorktreeManager::allocate_path(
+        &repo,
+        "deleted-root",
+        &crate::agent::worktree::WorktreeOwnership::Child {
+            child_id: "orphan-pending".into(),
+        },
+    )
+    .to_string_lossy()
+    .into_owned();
+    lease.path = owned_path.clone();
+    let identity = WorkspaceIdentity::canonical(WorkspaceEndpoint::Local, owned_path)?;
+    let writer = ThreadWriteBehindWriter::new(store.product().clone());
+    let lease_owner = WorktreeLeaseOwner::new(writer.clone());
+    lease_owner.record_durable(lease.clone()).await?;
+    lease.transition(WorktreeLeaseState::CleanupRequested);
+    lease_owner.record_durable(lease.clone()).await?;
+    writer.shutdown().await?;
+
+    store
+        .save_agent_close(&AgentCloseRecord {
+            agent_id: "orphan-pending".into(),
+            parent_id: "deleted-root".into(),
+            root_id: "deleted-root".into(),
+            workspace_id: "project-cold".into(),
+            revision: 1,
+            force: false,
+            worktree: Some(OwnedWorktreeBinding { lease, identity }),
+            git: None,
+            execution_closed: true,
+            worktree_cleanup: AgentWorktreeCleanup::Pending,
+            error: None,
+        })
+        .await?;
+    store.product().close().await?;
+
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    assert!(runtime.lifecycle.startup_recovery.is_none());
+
+    let present = runtime
+        .store
+        .product()
+        .catalog()
+        .agent_by_thread("present-child")
+        .context("present child must remain in catalog")?;
+    assert!(present.explicitly_closed);
+    assert_eq!(
+        present.native_status(),
+        Some(pl_studio_protocol::ThreadStatus::Closed)
+    );
+
+    // Physical seal for the orphaned pending worktree must remain protected in CleanupRequested
+    // rather than being downgraded to Preserved during lease hydration.
+    let restored_lease = runtime
+        .workspaces
+        .worktrees
+        .get("orphan-pending")
+        .context("orphaned pending lease must be hydrated")?;
+    assert_eq!(restored_lease.state, WorktreeLeaseState::CleanupRequested);
+
+    let mut issues = Vec::new();
+    runtime
+        .session_commands
+        .append_agent_close_recovery_issues(&mut issues)
+        .await?;
+    let issue_ids: Vec<&str> = issues.iter().map(|issue| issue.id.as_str()).collect();
+    assert!(
+        issue_ids.contains(&"agent-close:orphan-pending"),
+        "expected unfinished orphan issue, got {issue_ids:?}"
+    );
+    assert!(!issue_ids.contains(&"agent-close:orphan-terminal"));
+    assert!(!issue_ids.contains(&"agent-close:present-child"));
+
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
