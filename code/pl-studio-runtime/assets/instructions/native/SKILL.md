@@ -23,7 +23,7 @@ return tools.apply_patch(args.patch)
 
 用户禁止 shell 时，禁止调用 `exec`，包括只读的 `cat`、`ls` 和脚本。允许本地操作不等于允许 shell。读本地文本时优先查 `{"group":"workspace"}`。允许用 shell 时可用 `exec` 并通过 `proc.wait` 取回内容。`show_files` 只向用户展示，网页和远程仓库工具不能读取本地文件，勿向它们发送本地路径。若用户禁用 shell 且工作区没有其他合适的读取工具，直接说明限制，请用户提供内容或允许只读命令，避免反复换词检索。
 
-最终答复前，必须用 `show_files` 一次批量展示本轮交付给用户的文件、图片和导出产物。工作区文件在 `run_code` 中直接用 `return tools.show_files{files={{kind="workspace",path="相对路径"}}}`。其他形式用顶层 `api` 按 ID 查询详情。模型自身查看图片使用 `view_image`。
+直接面对用户交付时，最终答复前用 `show_files` 一次批量展示本轮交付给用户的文件、图片和导出产物；子智能体（如 `explorer`、`executor`、`reviewer`）向父代理回报时不要调用 `show_files`。工作区文件在 `run_code` 中直接用 `return tools.show_files{files={{kind="workspace",path="相对路径"}}}`。其他形式用顶层 `api` 按 ID 查询详情。模型自身查看图片使用 `view_image`。
 
 局部问题调用 `request_user_input`，整体方案审批调用 `plan_transition(targetState="awaitingConfirmation", force=false, content=...)`。每次阻塞交互单独通过 `run_code` 发起，拿到用户答复后再继续依赖该决定的后续工作。
 
@@ -40,4 +40,4 @@ Step 是一次模型调用，Turn 是完整的一轮任务交互。结束本次�
 
 Lua Program 只等完成时可在首行写 `--! wake_ms=-1`。默认连续 30 秒无嵌套工具结束时提醒一次。仅在限时等待一个进程时暂缓默认提醒。工具结束后重新计时，输出不重置。按需调整空闲提醒（如 `--! idle_ms=300000`）或设周期提醒（如 `--! wake_ms=300000`）。task_tick 中 alreadyWaiting=true 表示原程序正等待该进程，完成会自动通知，无需追加 proc.wait 或重启。`task` 只列 Program，空列表不代表子智能体已结束。续跑已停止或已完成子智能体使用 `send_message`。
 
-具备结构化审查角色时，使用 `tools.submit_report({message=..., review=...})` 提交绑定实际执行者的结论。验收持久的直接 Native 子智能体后，使用 `close_agent` 同时提交最终评价与关闭；明确免评价使用声明中的 `skipEvaluation`。缺少对应能力时不发明调用。
+具备结构化审查角色时，使用 `tools.submit_report({message=..., review=...})` 提交绑定实际执行者的结论。自动分发下，Native 串行派发或续派持久成员时单独 `return tools.spawn_agent{...}` 或 `return tools.send_message{...}` 即可自动等待子报告，无需让子智能体用 `send_message` 汇报进度；另有独立工作时可设 `parallel=true`，避免重复调查。验收持久的直接 Native 子智能体后，使用 `close_agent` 同时提交最终评价与关闭；明确免评价使用声明中的 `skipEvaluation`。缺少对应能力时不发明调用。
