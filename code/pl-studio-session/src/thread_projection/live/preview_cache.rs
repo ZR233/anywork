@@ -338,10 +338,7 @@ impl PreviewCache {
                 continue;
             }
             let revision = placement.bump_content_revision(&id);
-            let order = placement
-                .order_index_of()?
-                .reserve_observed(&attempt.attempt_id, &id)
-                .map_err(|error| ProjectionError::History(error.to_string()))?;
+            let order = placement.reserve_ordinal(&id);
             let created_at = placement.created_at(&id, at);
             let state = ExecutionShape::Text(
                 ThreadTextItem::new(
@@ -457,14 +454,10 @@ impl PreviewCache {
             let mut entry = match self.previews.get(&id).cloned() {
                 Some(known) => known,
                 None => {
-                    // A preview's ordinal is allocated by the Runtime's shared execution-order
-                    // index — the same allocator the kernel's presentation reservations and the
-                    // terminal commit resolve from, so one identity keeps one ordinal across its
-                    // preview, its reservation and its durable row without a history read.
-                    let order = placement
-                        .order_index_of()?
-                        .reserve_observed(&attempt.attempt_id, &id)
-                        .map_err(|error| ProjectionError::History(error.to_string()))?;
+                    // A preview's ordinal is allocated locally by the projection's own
+                    // `PlacementWindow`, so one identity keeps one ordinal across its preview
+                    // and its durable row without cross-layer callbacks or locks.
+                    let order = placement.reserve_ordinal(&id);
                     let created_at = placement.created_at(&id, at);
                     let shape = static_state(&static_item);
                     // Placement metadata, so the retained window bounds this identity like any other

@@ -743,20 +743,7 @@ Widget conversationLiveStatusStorageFailurePreview() => liveStatusPreviewHost(
           ),
         ),
         _previewScenario(
-          '工况 3 · 存储受限',
-          _liveMachineSurface(
-            snapshot: const LiveStatusSnapshot(
-              revision: 1,
-              phase: LiveStatusIdle(),
-            ),
-            storageState: const ThreadStorageStateView(
-              pressurePaused: true,
-              execution: ThreadStorageExecution.running,
-            ),
-          ),
-        ),
-        _previewScenario(
-          '工况 4 · 等待保存恢复',
+          '工况 3 · 等待保存恢复',
           _liveMachineSurface(
             snapshot: const LiveStatusSnapshot(
               revision: 1,
@@ -770,7 +757,7 @@ Widget conversationLiveStatusStorageFailurePreview() => liveStatusPreviewHost(
           ),
         ),
         _previewScenario(
-          '工况 5 · 保存已暂停',
+          '工况 4 · 保存已暂停',
           _liveMachineSurface(
             snapshot: const LiveStatusSnapshot(
               revision: 1,

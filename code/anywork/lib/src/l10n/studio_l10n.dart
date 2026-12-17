@@ -134,8 +134,6 @@ extension StudioLocalizationsX on BuildContext {
             ? l10n.conversationActivityResumeReady
             : storage.hasFault
             ? l10n.conversationActivitySaveFailed
-            : storage.pressurePaused
-            ? l10n.conversationActivityStoragePressure
             : storage.resumeRequired
             ? l10n.conversationActivityResumeRequired
             : l10n.conversationActivitySavePaused,

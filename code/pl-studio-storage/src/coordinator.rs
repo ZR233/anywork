@@ -41,7 +41,6 @@ pub(crate) struct ThreadPersistenceMetrics {
     pub pending_bytes: u64,
     pub in_flight_bytes: u64,
     pub oldest_pending_at: Option<i64>,
-    pub pressure_paused: bool,
 }
 
 /// One owner's absolute reliable-history state.
@@ -86,7 +85,6 @@ pub struct ThreadPersistenceSnapshot {
     pub pending_bytes: u64,
     pub in_flight_bytes: u64,
     pub oldest_pending_age_millis: Option<u64>,
-    pub pressure_paused: bool,
     pub threads: Vec<pl_studio_protocol::ThreadPersistenceSnapshot>,
     pub error: Option<String>,
 }
@@ -99,7 +97,6 @@ pub struct ThreadPersistenceProgress {
     pub oldest_pending_revision: Option<u64>,
     pub error: Option<String>,
     pub first_failed_at: Option<i64>,
-    pub pressure_paused: bool,
     pub history_fault: bool,
 }
 
@@ -241,7 +238,6 @@ impl ThreadRegistry {
                 .or_else(|| status.incarnations.values().next_back())
                 .is_some_and(|incarnation| incarnation.metrics.fault.is_some());
             for incarnation in status.incarnations.values() {
-                next.pressure_paused |= incarnation.metrics.pressure_paused;
                 if let Some(range) = incarnation.pending {
                     next.pending_commits = next.pending_commits.saturating_add(range.count());
                     next.oldest_pending_revision = Some(
@@ -261,7 +257,6 @@ impl ThreadRegistry {
         let changed = next.pending_commits != previous.pending_commits
             || next.oldest_pending_revision != previous.oldest_pending_revision
             || next.error != previous.error
-            || next.pressure_paused != previous.pressure_paused
             || next.history_fault != previous.history_fault
             || error_thread != self.history_error_thread;
         next.health_revision = previous.health_revision.saturating_add(u64::from(changed));
@@ -629,7 +624,6 @@ impl ThreadPersistenceCoordinator {
         thread_id: &str,
         channel: &Arc<HistoryChannel>,
         bytes: u64,
-        transfer: Option<super::thread_writer::ProjectionTransfer>,
     ) -> anyhow::Result<Arc<TerminalMaterialRetention>> {
         let admission = {
             let mut threads = self
@@ -651,10 +645,7 @@ impl ThreadPersistenceCoordinator {
             );
             channel.pin_review_delivery(self.clone(), thread_id.to_owned())
         };
-        let counter = match transfer {
-            Some(transfer) => channel.retain_terminal_bytes(bytes, transfer)?,
-            None => channel.retain_cold_terminal_bytes(bytes)?,
-        };
+        let counter = channel.retain_terminal_bytes(bytes)?;
         let process_bytes = self.0.queued_bytes.clone();
         let weak_owner = Arc::downgrade(&self.0);
         let weak_channel = Arc::downgrade(channel);
@@ -814,37 +805,17 @@ impl ThreadPersistenceCoordinator {
                 );
             }
             if status.fault.is_none() {
-                let pending_reports = self
-                    .0
-                    .threads
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .entries
-                    .get(thread_id)
-                    .is_some_and(|thread| {
-                        thread.incarnations.values().any(|incarnation| {
-                            incarnation.metrics.fault_generation <= generation
-                                && incarnation.metrics.fault
-                                    == Some(pl_studio_protocol::HistoryFault::QueueFull)
-                        })
-                    });
-                if !pending_reports {
-                    // Rows may have changed just before their publisher entered refresh.
-                    // Publish them here as well; refresh serializes capture and publication.
-                    self.refresh();
-                    if !updates
-                        .has_changed()
-                        .map_err(|_| anyhow::anyhow!("history status channel closed"))?
-                    {
-                        if channel.is_stopping() {
-                            bail!("history writer is stopping");
-                        }
-                        return Ok(());
+                self.refresh();
+                if !updates
+                    .has_changed()
+                    .map_err(|_| anyhow::anyhow!("history status channel closed"))?
+                {
+                    if channel.is_stopping() {
+                        bail!("history writer is stopping");
                     }
-                    // A newer shared fault can arrive between the first status read
-                    // and the report check. Validate its generation before returning.
-                    continue;
+                    return Ok(());
                 }
+                continue;
             }
             tokio::select! {
                 result = updates.changed() => {
@@ -974,7 +945,6 @@ impl ThreadPersistenceCoordinator {
                 oldest_pending_age_millis: snapshot
                     .oldest_pending_age_millis
                     .max(pending_age(calls.oldest_pending_at, observed_at)),
-                pressure_paused: snapshot.pressure_paused,
                 last_error: snapshot.error.or(calls.last_error),
                 threads: snapshot.threads,
             },
@@ -1653,7 +1623,6 @@ fn aggregate(
                 (Some(left), Some(right)) => Some(left.min(right)),
                 (left, right) => left.or(right),
             };
-            row.pressure_paused |= metrics.pressure_paused;
             if let Some(pending) = incarnation.pending {
                 snapshot.oldest_pending_revision = Some(
                     snapshot
@@ -1686,7 +1655,6 @@ fn aggregate(
         snapshot.oldest_pending_age_millis = snapshot
             .oldest_pending_age_millis
             .max(row.oldest_pending_age_millis);
-        snapshot.pressure_paused |= row.pressure_paused;
         if row.last_error.is_none() {
             row.last_error = recovery.get(id).cloned();
         }

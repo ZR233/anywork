@@ -2,8 +2,7 @@
 //! No test module, substitute saver, or accounting reducer is compiled into this fixture.
 
 use super::*;
-use any_agent::thread::HistoryExport;
-use any_agent::thread::{ThreadSnapshot, history_sink::HistorySink};
+use any_agent::thread::{HistoryExport, ThreadSnapshot};
 use pl_studio_session::thread_projection::LiveProjection;
 use pl_studio_statistics::ledger::calls::CallsStore;
 use pl_studio_storage::studio_store::directory::{DirectoryDelta, ProjectDirectoryRecord};
@@ -71,7 +70,6 @@ impl WriterFixture {
                 let sink = ThreadStorageSink::new(fixture.store.clone(), thread.clone()).await?;
                 let mut projection = LiveProjection::new();
                 projection.bind_execution(
-                    sink.channel().order_index(),
                     any_agent::thread::current::RuntimeEpoch::new(),
                     fixture
                         .store
@@ -123,7 +121,7 @@ impl WriterFixture {
         ));
         let started = std::time::Instant::now();
         self.calls.observation().record_history_effect_encoding();
-        active.sink.admit(&id, write)?;
+        active.sink.admit_export(&id, write)?;
         let write = active
             .sink
             .channel()

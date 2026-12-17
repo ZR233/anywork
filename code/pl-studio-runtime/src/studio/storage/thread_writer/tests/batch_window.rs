@@ -1,6 +1,5 @@
 use super::storage_fault_tests::{Fixture, ready, ticket};
 use super::*;
-use any_agent::thread::history_sink::HistorySink;
 
 #[tokio::test]
 async fn continuous_arrival_keeps_the_original_deadline_and_retry_boundary() -> Result<()> {
@@ -49,8 +48,8 @@ async fn continuous_arrival_keeps_the_original_deadline_and_retry_boundary() -> 
 }
 
 #[tokio::test]
-async fn barriers_pressure_and_prepared_gaps_end_the_window() -> Result<()> {
-    for mode in ["flush", "handoff-barrier", "pressure", "queue-full", "gap"] {
+async fn barriers_and_prepared_gaps_end_the_window() -> Result<()> {
+    for mode in ["flush", "handoff-barrier", "gap"] {
         let mut fixture = Fixture::new(&format!("batch-cut-{mode}")).await?;
         let id = fixture.sink.0.thread_id.clone();
         let channel = fixture.sink.0.channel.clone();
@@ -71,11 +70,7 @@ async fn barriers_pressure_and_prepared_gaps_end_the_window() -> Result<()> {
                 tokio::pin!(barrier);
                 assert!(futures::poll!(&mut barrier).is_pending());
             }
-            "pressure" => lock_progress(&fixture.sink.0).pressure_paused = true,
-            "queue-full" => {
-                lock_progress(&fixture.sink.0).fault = Some(crate::HistoryFault::QueueFull)
-            }
-            "gap" => fixture.sink.admit(&id, ticket(&id, 2))?,
+            "gap" => fixture.sink.admit_export(&id, ticket(&id, 2))?,
             _ => unreachable!(),
         }
         let selected = ready(fixture.select(now));

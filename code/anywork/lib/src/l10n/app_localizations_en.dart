@@ -840,10 +840,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Saving failed; execution is paused.';
 
   @override
-  String get persistenceSavingBackpressure =>
-      'Storage is under pressure; saving is waiting.';
-
-  @override
   String get persistenceNewWorkPaused =>
       'Saving failed; new work is paused while in-flight work winds down.';
 
@@ -909,10 +905,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get persistenceQueuePressurePaused =>
-      'New inference admission is paused under storage pressure.';
-
-  @override
   String persistenceQueueError(String message) {
     return 'Last error: $message';
   }
@@ -928,9 +920,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get persistenceHistoryPaused => 'Session history saving is paused';
-
-  @override
-  String get persistenceHistoryQueueFull => 'History queue full';
 
   @override
   String get persistenceHistoryWriteFailed => 'History save failed';
@@ -4348,9 +4337,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get conversationActivitySavePaused => 'Saving paused';
-
-  @override
-  String get conversationActivityStoragePressure => 'Storage pressure';
 
   @override
   String get conversationActivityResumeReady => 'Saved, waiting to resume';

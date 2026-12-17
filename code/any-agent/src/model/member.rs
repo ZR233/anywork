@@ -582,10 +582,7 @@ mod tests {
     }
 
     fn budget() -> Arc<super::super::OutputBudget> {
-        Arc::new(
-            super::super::OutputBudget::reserve(None, "thread", "attempt", 1024 * 1024, None)
-                .unwrap(),
-        )
+        Arc::new(super::super::OutputBudget::new("attempt", 1024 * 1024))
     }
 
     #[tokio::test]
@@ -619,81 +616,12 @@ mod tests {
         }
     }
 
-    #[derive(Debug)]
-    struct CancelOnCharge(CancellationToken);
-
-    impl crate::thread::history_sink::HistorySink for CancelOnCharge {
-        fn fold_usage(
-            &self,
-            _: &mut crate::thread::UsageSummary,
-            _: &crate::thread::ThreadEffectBatch,
-        ) {
-        }
-        fn reserve_observed_item(
-            &self,
-            _: &str,
-            _: &str,
-            _: &str,
-        ) -> Result<(), crate::thread::cold::ColdStoreError> {
-            Ok(())
-        }
-        fn reserve_operation_output(
-            &self,
-            _: &str,
-            _: &str,
-            max: u64,
-        ) -> Result<u64, crate::thread::cold::ColdStoreError> {
-            Ok(max)
-        }
-        fn charge_operation_output(
-            &self,
-            _: &str,
-            _: &str,
-            _: u64,
-        ) -> Result<(), crate::thread::cold::ColdStoreError> {
-            self.0.cancel();
-            Ok(())
-        }
-        fn release_operation_output(&self, _: &str, _: &str) {}
-        fn pressure(&self, _: &str) -> crate::thread::cold::StoragePressure {
-            Default::default()
-        }
-        fn idle_status(&self, _: &str) -> crate::thread::cold::StorageIdleStatus {
-            crate::thread::cold::StorageIdleStatus {
-                pressure: Default::default(),
-                reclaimable_thread_bytes: Some(0),
-            }
-        }
-        fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-            None
-        }
-        fn admit(
-            &self,
-            _: &str,
-            _: Arc<crate::thread::HistoryExport>,
-        ) -> Result<(), crate::thread::cold::ColdStoreError> {
-            unreachable!("sender does not persist");
-        }
-    }
-
     #[tokio::test]
-    async fn cancellation_after_permit_before_send_returns_this_charge_for_all_facts() {
+    async fn cancellation_before_send_returns_this_charge_for_all_facts() {
         for kind in 0..3 {
             let cancellation = CancellationToken::new();
-            let storage = crate::thread::history_sink::HistorySinkHandle::new(CancelOnCharge(
-                cancellation.clone(),
-            ))
-            .into_storage();
-            let output = Arc::new(
-                super::super::OutputBudget::reserve(
-                    Some(storage),
-                    "thread",
-                    "attempt",
-                    1024 * 1024,
-                    None,
-                )
-                .unwrap(),
-            );
+            cancellation.cancel();
+            let output = Arc::new(super::super::OutputBudget::new("attempt", 1024 * 1024));
             let (sender, mut receiver) = MemberAdmissionSender::channel("turn", "attempt");
             let sender = sender.with_output(output.clone());
             assert!(matches!(

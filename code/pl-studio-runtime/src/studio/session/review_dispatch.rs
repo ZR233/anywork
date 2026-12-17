@@ -662,7 +662,6 @@ impl SessionRuntime {
                 &reviewer.id,
                 &material_channel,
                 authority.retained_bytes().saturating_add(4096),
-                None,
             )?;
         for decision in decisions {
             let super::pending_delivery::PendingNativeDeliverySource::Terminal { child_id, .. } =

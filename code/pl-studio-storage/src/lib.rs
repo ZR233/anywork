@@ -9,7 +9,6 @@ pub mod coordinator;
 pub mod current_file;
 pub mod current_writer;
 pub mod history;
-pub mod history_order;
 pub use pl_studio_db_support::migration_policy;
 pub use pl_studio_db_support::sqlite_file;
 pub mod host_execution;

@@ -13,7 +13,6 @@ use super::ProjectionError;
 use crate::chat_item::CompletionDraft;
 use crate::{ExecutionItem, ExecutionShape};
 use any_agent::thread::{ThreadEffectBatch, ThreadSnapshot, current::RuntimeEpoch};
-use pl_studio_storage::history_order::ExecutionOrderIndex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -125,7 +124,6 @@ impl LiveProjection {
 
     pub fn bind_execution(
         &mut self,
-        index: Arc<ExecutionOrderIndex>,
         run: RuntimeEpoch,
         database_id: String,
     ) -> Result<(), ProjectionError> {
@@ -134,7 +132,6 @@ impl LiveProjection {
                 "execution history is already bound".into(),
             ));
         }
-        self.placement.bind(index);
         self.run = Some(run);
         self.database_id = Some(database_id);
         self.owner_id = Some(run.to_string());
@@ -226,7 +223,6 @@ impl LiveProjection {
                 current_owner_id: self.owner_id.as_deref(),
             },
         )?;
-        self.retire_effect_source(effect)?;
         let (history_turns, history_turn_details) = prepared_turns(&items, run, effect.sequence)?;
         let terminal_turn_id = effect
             .turn
@@ -256,23 +252,10 @@ impl LiveProjection {
         }))
     }
 
-    fn mark_completed_drafts(&self, drafts: &[CompletionDraft]) {
-        if let Ok(index) = self.placement.order_index_of() {
-            for draft in drafts {
-                index.mark_completion(&draft.item_id, true);
-            }
+    fn mark_completed_drafts(&mut self, drafts: &[CompletionDraft]) {
+        for draft in drafts {
+            self.placement.mark_sealed(&draft.item_id, true);
         }
-    }
-
-    fn retire_effect_source(&self, effect: &ThreadEffectBatch) -> Result<(), ProjectionError> {
-        if let Some(attempt) = &effect.attempt
-            && !matches!(attempt.outcome, any_agent::thread::AttemptOutcome::Running)
-        {
-            self.placement
-                .order_index_of()?
-                .finish_source(&attempt.attempt_id);
-        }
-        Ok(())
     }
 
     fn retain(&mut self, state: &ThreadSnapshot) {

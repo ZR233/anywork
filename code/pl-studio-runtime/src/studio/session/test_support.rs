@@ -6,7 +6,7 @@ pub(crate) use crate::test_support::storage::{
 };
 pub(crate) use any_agent::{
     context::{AgentMessageKind, ContextContent, OpaquePayload},
-    thread::{TurnOutcome, TurnRecord, TurnState, history_sink::HistorySinkHandle},
+    thread::{TurnOutcome, TurnRecord, TurnState},
 };
 use anyhow::Context as _;
 pub(crate) use anyhow::Result;

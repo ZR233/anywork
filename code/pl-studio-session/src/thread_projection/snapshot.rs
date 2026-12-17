@@ -26,15 +26,14 @@ pub fn storage_state(state: &ThreadSnapshot, history: &HistoryStatus) -> ThreadS
             StorageExecutionPhase::PausingForStorage => ThreadStorageExecution::Pausing,
             StorageExecutionPhase::PausedForStorage => ThreadStorageExecution::Paused,
         },
-        pressure_paused: state.persistence.pressure_paused,
         // The explicit-continue latch is a core fact about the safety point, not a guess from the
         // fault category: a retried save clears the fault but must not resume admission on its own.
         resume_required: state.persistence.resume_required,
         // Readiness has exactly one owner: the Thread's storage owner recomputes it from its own
         // typed facts — the current fault generation, the durability fence it fixed for that
-        // generation, the handed-over watermark, the byte threshold and — when the backend named the
-        // generation — that backend's own verdict, which reaches the owner as the typed
-        // `StoragePressure::recovered_generation` input rather than as a second published flag. No
+        // generation, the handed-over watermark, and — when the backend named the generation —
+        // that backend's own verdict, which reaches the owner as the typed
+        // `StorageSignal::recovered_generation` input rather than as a second published flag. No
         // other readiness exists to OR in here: a writer's own view of its retry can never light the
         // continue entry while a newer core fault still holds the Thread.
         can_resume: state.persistence.resume_ready,
@@ -45,7 +44,6 @@ pub fn storage_state(state: &ThreadSnapshot, history: &HistoryStatus) -> ThreadS
 /// Core's typed storage fault as the protocol's typed fault category.
 fn storage_fault(fault: StorageFaultKind) -> HistoryFault {
     match fault {
-        StorageFaultKind::QueueFull => HistoryFault::QueueFull,
         StorageFaultKind::WriteFailed => HistoryFault::WriteFailed,
         StorageFaultKind::WriterUnavailable => HistoryFault::WriterUnavailable,
         StorageFaultKind::NoProgress => HistoryFault::NoProgress,

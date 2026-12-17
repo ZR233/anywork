@@ -13,11 +13,10 @@ use any_agent::model::{
     PreparedModelCall,
 };
 use any_agent::thread::{
-    AgentHost, ContinuationReason, HistoryExport, ModelStepLimit, StepInput, ThreadEffectBatch,
-    ThreadError, ThreadLifecycle, ThreadSnapshot, TurnOutcome, TurnState, UsageSummary,
-    cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
+    AgentHost, ContinuationReason, HistoryExport, ModelStepLimit, StepInput, ThreadError,
+    ThreadLifecycle, ThreadSnapshot, TurnOutcome, TurnState,
     current::{RuntimeEpoch, ThreadCurrent, ThreadCurrentState},
-    history_sink::{HistorySink, HistorySinkHandle},
+    history_sink::{StorageSignal, ThreadPersistenceLink},
     inbox::ThreadMessage,
     input::{InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput},
 };
@@ -189,82 +188,48 @@ struct ManualStore {
     admitted: Arc<AtomicU64>,
     durable: Arc<AtomicU64>,
     auto_durable: Arc<AtomicBool>,
-    retained: Arc<AtomicU64>,
-    reclaimable: Arc<AtomicU64>,
-    unfinished: Arc<AtomicBool>,
-    changed: watch::Sender<()>,
+    idle_reclaimable: Arc<AtomicBool>,
+    signal: watch::Sender<StorageSignal>,
 }
 
 impl ManualStore {
-    fn new() -> Self {
-        let (changed, _) = watch::channel(());
-        Self {
+    fn attach() -> (Self, ThreadPersistenceLink) {
+        let (link, mut commits, signal) = ThreadPersistenceLink::channel();
+        let store = Self {
             admitted: Arc::new(AtomicU64::new(0)),
             durable: Arc::new(AtomicU64::new(0)),
             auto_durable: Arc::new(AtomicBool::new(false)),
-            retained: Arc::new(AtomicU64::new(0)),
-            reclaimable: Arc::new(AtomicU64::new(0)),
-            unfinished: Arc::new(AtomicBool::new(false)),
-            changed,
-        }
+            idle_reclaimable: Arc::new(AtomicBool::new(true)),
+            signal,
+        };
+        let worker = store.clone();
+        tokio::spawn(async move {
+            while let Some(write) = commits.recv().await {
+                let seq = write.effect.sequence;
+                worker.admitted.fetch_max(seq, Ordering::SeqCst);
+                if worker.auto_durable.load(Ordering::SeqCst) {
+                    worker.durable.fetch_max(seq, Ordering::SeqCst);
+                }
+                worker.publish_signal();
+            }
+        });
+        (store, link)
+    }
+
+    fn publish_signal(&self) {
+        let durable = self.durable.load(Ordering::SeqCst);
+        let idle_reclaimable = self.idle_reclaimable.load(Ordering::SeqCst);
+        self.signal.send_modify(|s| {
+            s.durable_sequence = durable;
+            s.idle_reclaimable = idle_reclaimable;
+        });
     }
 
     /// Makes every accepted batch durable and wakes the owner's storage wait.
     fn commit_durable(&self) {
         let admitted = self.admitted.load(Ordering::SeqCst);
         self.durable.fetch_max(admitted, Ordering::SeqCst);
-        let _ = self.changed.send(());
-    }
-}
-
-impl HistorySink for ManualStore {
-    fn fold_usage(&self, summary: &mut UsageSummary, effect: &ThreadEffectBatch) {
-        let _ = (summary, effect);
-    }
-
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
-        Ok(max)
-    }
-
-    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn release_operation_output(&self, _: &str, _: &str) {}
-
-    fn admit(&self, _thread_id: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        self.admitted
-            .fetch_max(write.effect.sequence, Ordering::SeqCst);
-        if self.auto_durable.load(Ordering::SeqCst) {
-            self.durable
-                .fetch_max(write.effect.sequence, Ordering::SeqCst);
-            let _ = self.changed.send(());
-        }
-        Ok(())
-    }
-
-    fn pressure(&self, _thread_id: &str) -> StoragePressure {
-        StoragePressure {
-            thread_bytes: self.retained.load(Ordering::SeqCst),
-            durable_sequence: self.durable.load(Ordering::SeqCst),
-            ..Default::default()
-        }
-    }
-
-    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-        StorageIdleStatus {
-            pressure: self.pressure(thread_id),
-            reclaimable_thread_bytes: (!self.unfinished.load(Ordering::SeqCst))
-                .then(|| self.reclaimable.load(Ordering::SeqCst)),
-        }
-    }
-
-    fn subscribe_pressure(&self, _thread_id: &str) -> Option<watch::Receiver<()>> {
-        Some(self.changed.subscribe())
+        self.publish_signal();
     }
 }
 
@@ -272,15 +237,12 @@ impl HistorySink for ManualStore {
 async fn idle_close_requires_durable_facts_and_only_reclaims_proven_residents() {
     use any_agent::thread::extensions::ExtensionMutation;
 
-    let store = ManualStore::new();
+    let (store, link) = ManualStore::attach();
     let (model, _) = support::ScriptedModel::new(&[]);
     let thread = crate::support::start("idle-retention".into(), DynModelSession::new(model))
         .await
         .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(store.clone()))
-        .await
-        .unwrap();
+    thread.attach_history(link).await.unwrap();
     thread
         .mutate_extensions(vec![ExtensionMutation::Put {
             id: "durable-fact".into(),
@@ -290,44 +252,31 @@ async fn idle_close_requires_durable_facts_and_only_reclaims_proven_residents() 
         .await
         .unwrap();
     let committed = thread.snapshot().commit_sequence;
-    store.retained.store(128, Ordering::SeqCst);
-    store.reclaimable.store(128, Ordering::SeqCst);
+    wait_until(|| store.admitted.load(Ordering::SeqCst) >= committed).await;
     assert!(
         !thread.close_if_idle().await.unwrap(),
         "undurable facts must block eviction"
     );
     store.commit_durable();
     assert!(store.durable.load(Ordering::SeqCst) >= committed);
-    store.retained.store(0, Ordering::SeqCst);
-    store.unfinished.store(true, Ordering::SeqCst);
+    store.idle_reclaimable.store(false, Ordering::SeqCst);
+    store.publish_signal();
     assert!(
         !thread.close_if_idle().await.unwrap(),
-        "a zero-byte in-flight obligation must block eviction"
+        "unreclaimable persistence state must block eviction"
     );
-    store.unfinished.store(false, Ordering::SeqCst);
-    store.retained.store(128, Ordering::SeqCst);
-    store.reclaimable.store(0, Ordering::SeqCst);
-    assert!(
-        !thread.close_if_idle().await.unwrap(),
-        "unsettled retained bytes must block eviction"
-    );
-    store.reclaimable.store(129, Ordering::SeqCst);
-    assert!(
-        !thread.close_if_idle().await.unwrap(),
-        "an invalid reclaimable count must fail closed"
-    );
-    store.reclaimable.store(128, Ordering::SeqCst);
+    store.idle_reclaimable.store(true, Ordering::SeqCst);
     store.auto_durable.store(true, Ordering::SeqCst);
     store
         .durable
         .fetch_max(thread.snapshot().commit_sequence, Ordering::SeqCst);
-    let _ = store.changed.send(());
+    store.publish_signal();
     assert!(
         thread.close_if_idle().await.unwrap(),
         "durable reconstructible residents may be released"
     );
     assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closed);
-    assert!(store.durable.load(Ordering::SeqCst) >= thread.snapshot().commit_sequence);
+    wait_until(|| store.durable.load(Ordering::SeqCst) >= thread.snapshot().commit_sequence).await;
 }
 
 /// Starts a Turn, stops it with the exact execution identity and returns the formed point.
@@ -688,7 +637,7 @@ async fn only_an_unavailable_model_failure_stays_continuable() {
 
 #[tokio::test]
 async fn closing_with_live_work_keeps_it_as_a_host_shutdown_point() {
-    let store = RecordingStore::new();
+    let (store, link) = RecordingStore::attach();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let (entered, observed) = oneshot::channel();
     let (_release, held) = oneshot::channel();
@@ -702,10 +651,7 @@ async fn closing_with_live_work_keeps_it_as_a_host_shutdown_point() {
     )
     .await
     .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(store.clone()))
-        .await
-        .unwrap();
+    thread.attach_history(link).await.unwrap();
     thread
         .submit_input(
             message_input("asked", "Please handle this request"),
@@ -869,15 +815,12 @@ async fn ordinary_content_may_not_claim_the_control_format() {
 
 #[tokio::test]
 async fn an_idle_close_does_not_make_the_thread_continuable() {
-    let store = RecordingStore::new();
+    let (store, link) = RecordingStore::attach();
     let (model, _) = support::ScriptedModel::new(&[]);
     let thread = crate::support::start("idle-close".into(), DynModelSession::new(model))
         .await
         .unwrap();
-    thread
-        .attach_history(HistorySinkHandle::new(store.clone()))
-        .await
-        .unwrap();
+    thread.attach_history(link).await.unwrap();
     thread
         .submit_input(
             message_input("asked", "Please handle this request"),
@@ -893,6 +836,12 @@ async fn an_idle_close_does_not_make_the_thread_continuable() {
     })
     .await;
     thread.close().await.unwrap();
+    wait_until(|| {
+        store
+            .latest_state()
+            .is_some_and(|state| state.lifecycle == ThreadLifecycle::Closed)
+    })
+    .await;
     let closed_state = store
         .latest_state()
         .expect("the close exported final snapshot");
@@ -1269,19 +1218,30 @@ async fn a_content_takeover_of_a_running_turn_continues_without_an_extra_stop() 
 struct RecordingStore {
     admitted: Arc<AtomicU64>,
     durable: Arc<AtomicU64>,
-    changed: watch::Sender<()>,
     last: Arc<Mutex<Option<Arc<HistoryExport>>>>,
 }
 
 impl RecordingStore {
-    fn new() -> Self {
-        let (changed, _) = watch::channel(());
-        Self {
+    fn attach() -> (Self, ThreadPersistenceLink) {
+        let (link, mut commits, signal) = ThreadPersistenceLink::channel();
+        let store = Self {
             admitted: Arc::new(AtomicU64::new(0)),
             durable: Arc::new(AtomicU64::new(0)),
-            changed,
             last: Arc::new(Mutex::new(None)),
-        }
+        };
+        let worker = store.clone();
+        tokio::spawn(async move {
+            while let Some(write) = commits.recv().await {
+                let seq = write.effect.sequence;
+                worker.admitted.fetch_max(seq, Ordering::SeqCst);
+                *worker.last.lock().expect("recorded write") = Some(write);
+                let durable = worker.durable.load(Ordering::SeqCst);
+                signal.send_modify(|s| {
+                    s.durable_sequence = durable;
+                });
+            }
+        });
+        (store, link)
     }
 
     /// The newest exported snapshot the backend received, cloned out of the recorded batch.
@@ -1291,50 +1251,5 @@ impl RecordingStore {
             .expect("recorded write")
             .as_ref()
             .map(|write| write.state.clone())
-    }
-}
-
-impl HistorySink for RecordingStore {
-    fn fold_usage(&self, summary: &mut UsageSummary, effect: &ThreadEffectBatch) {
-        let _ = (summary, effect);
-    }
-
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
-        Ok(max)
-    }
-
-    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn release_operation_output(&self, _: &str, _: &str) {}
-
-    fn admit(&self, _thread_id: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        self.admitted
-            .fetch_max(write.effect.sequence, Ordering::SeqCst);
-        *self.last.lock().expect("recorded write") = Some(write);
-        Ok(())
-    }
-
-    fn pressure(&self, _thread_id: &str) -> StoragePressure {
-        StoragePressure {
-            durable_sequence: self.durable.load(Ordering::SeqCst),
-            ..Default::default()
-        }
-    }
-
-    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-        StorageIdleStatus {
-            pressure: self.pressure(thread_id),
-            reclaimable_thread_bytes: None,
-        }
-    }
-
-    fn subscribe_pressure(&self, _thread_id: &str) -> Option<watch::Receiver<()>> {
-        Some(self.changed.subscribe())
     }
 }

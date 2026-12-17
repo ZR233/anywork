@@ -8,7 +8,7 @@ use any_agent::{
         DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
         PreparedModelCall,
     },
-    thread::{AgentHost, ModelStepLimit, ToolOutcome, TurnInput, history_sink::HistorySinkHandle},
+    thread::{AgentHost, ModelStepLimit, ToolOutcome, TurnInput},
     tool::{
         ToolOutput,
         opaque::{CallContext, Registration, ToolError},
@@ -323,7 +323,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
     let owner =
         AgentHost::start_current(id.into(), Some(DynModelSession::new(Script { cursor: 0 })))?;
     owner
-        .attach_history(HistorySinkHandle::new(fixture.sink.clone().into_storage()))
+        .attach_history(fixture.sink.clone().into_storage().persistence_link())
         .await?;
     let projector = spawn_live_projection_for_thread(fixture.store.clone(), id);
     let command = any_agent::tool::opaque::RuntimeTool::new(CommandResult {
@@ -448,7 +448,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
         .await?
         .context("cold Current is absent")?;
     let cold = AgentHost::restore_current(current, Some(DynModelSession::new(Script { cursor })))?;
-    cold.attach_history(HistorySinkHandle::new(cold_sink.clone().into_storage()))
+    cold.attach_history(cold_sink.clone().into_storage().persistence_link())
         .await?;
     let reprojector = spawn_live_projection_for_thread(fixture.store.clone(), id);
     cold.register_tools(crate::test_fixture_binding_host::native_tools(
@@ -486,7 +486,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         thread::{
             ToolDelivery, ToolDeliveryTarget,
             cold::OutputRepair,
-            history_sink::HistorySink,
+            history_sink::HistoryColdReader,
             inbox::{InboxRecord, ThreadMessage},
             journal::ContextChange,
             task::{LifetimeOwner, TaskAcknowledgement, TaskKind, TaskRecord, TaskStatus},
@@ -667,7 +667,6 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
     let timeout = std::time::Duration::from_secs(10);
     tokio::time::timeout(timeout, channel.await_handoff_durable(id, 5)).await??;
     let process_id = tool_id(&process.call_id);
-    assert_eq!(channel.order_index().assigned(&process_id), None);
     let saved = fixture
         .sink
         .read_saved_tool_task(id, &process.id)
@@ -736,7 +735,6 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         let prepared = fixture.project(&repair)?;
         assert!(prepared.history_events.is_empty());
         assert_eq!(prepared.retained_resources.len(), 1);
-        assert_eq!(channel.order_index().assigned(&process_id), None);
         repairs.push((reference, bytes));
     }
     tokio::time::timeout(timeout, fixture.finish(7)).await??;

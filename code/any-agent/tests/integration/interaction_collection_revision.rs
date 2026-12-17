@@ -13,9 +13,8 @@ use any_agent::{
     context::OpaquePayload,
     model::{DynModelSession, ModelError, ModelRequest, ModelSession, PreparedModelCall},
     thread::{
-        AgentHost, HistoryExport, StepInput, ThreadEffectBatch, ThreadSnapshot, UsageSummary,
-        cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
-        history_sink::{HistorySink, HistorySinkHandle},
+        AgentHost, HistoryExport, StepInput, ThreadSnapshot,
+        history_sink::{StorageSignal, ThreadPersistenceLink},
         interactions::{
             InteractionRequest, InteractionResolution, InteractionResponse, InteractionState,
         },
@@ -34,55 +33,50 @@ use support::{ScriptedModel, response, text, turn};
 struct Capture {
     transfers: Arc<Mutex<Vec<Arc<HistoryExport>>>>,
     durable: Arc<AtomicU64>,
+    signal: Arc<Mutex<Option<tokio::sync::watch::Sender<StorageSignal>>>>,
     provider_calls: Arc<AtomicUsize>,
 }
 
 impl Capture {
-    fn last(&self) -> Arc<HistoryExport> {
-        self.transfers.lock().unwrap().last().unwrap().clone()
-    }
-}
-
-impl HistorySink for Capture {
-    fn fold_usage(&self, summary: &mut UsageSummary, effect: &ThreadEffectBatch) {
-        let _ = (summary, effect);
-    }
-
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
-        Ok(max)
-    }
-
-    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-        Ok(())
+    fn link(&self) -> ThreadPersistenceLink {
+        let (link, mut commits, signal) = ThreadPersistenceLink::channel();
+        *self.signal.lock().unwrap() = Some(signal.clone());
+        let transfers = Arc::clone(&self.transfers);
+        let durable = Arc::clone(&self.durable);
+        tokio::spawn(async move {
+            while let Some(write) = commits.recv().await {
+                transfers.lock().unwrap().push(write);
+                let d = durable.load(Ordering::SeqCst);
+                signal.send_modify(|s: &mut StorageSignal| {
+                    s.durable_sequence = d;
+                });
+            }
+        });
+        link
     }
 
-    fn release_operation_output(&self, _: &str, _: &str) {}
-
-    fn pressure(&self, _: &str) -> StoragePressure {
-        StoragePressure {
-            durable_sequence: self.durable.load(Ordering::SeqCst),
-            ..Default::default()
+    fn set_durable(&self, seq: u64) {
+        self.durable.store(seq, Ordering::SeqCst);
+        if let Some(signal) = self.signal.lock().unwrap().as_ref() {
+            signal.send_modify(|s| {
+                s.durable_sequence = s.durable_sequence.max(seq);
+            });
         }
     }
 
-    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-        StorageIdleStatus {
-            pressure: self.pressure(thread_id),
-            reclaimable_thread_bytes: None,
-        }
-    }
-
-    fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-        None
-    }
-
-    fn admit(&self, _: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        self.transfers.lock().unwrap().push(write);
-        Ok(())
+    async fn wait_sequence(&self, sequence: u64) -> Arc<HistoryExport> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(last) = self.transfers.lock().unwrap().last().cloned()
+                    && last.effect.sequence >= sequence
+                {
+                    return last;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("capture did not receive committed sequence")
     }
 }
 
@@ -130,10 +124,7 @@ async fn resolved_transfer_and_resident_are_distinct_cuts_and_restart_keeps_the_
         .await
         .unwrap();
     let capture = Capture::default();
-    thread
-        .attach_history(HistorySinkHandle::new(capture.clone()))
-        .await
-        .unwrap();
+    thread.attach_history(capture.link()).await.unwrap();
     assert_eq!(thread.snapshot().interaction_collection_revision, 0);
     thread.request_interaction(question("a")).await.unwrap();
     assert_eq!(thread.snapshot().interaction_collection_revision, 1);
@@ -144,7 +135,9 @@ async fn resolved_transfer_and_resident_are_distinct_cuts_and_restart_keeps_the_
     assert_eq!(thread.snapshot().interaction_collection_revision, 2);
 
     thread.resolve_interaction(answer("a")).await.unwrap();
-    let transfer = capture.last();
+    let transfer = capture
+        .wait_sequence(thread.snapshot().commit_sequence)
+        .await;
     assert_eq!(transfer.state.interaction_collection_revision, 3);
     assert!(matches!(
         transfer.state.interactions["a"].state,
@@ -167,9 +160,7 @@ async fn resolved_transfer_and_resident_are_distinct_cuts_and_restart_keeps_the_
 
     thread.resolve_interaction(answer("a")).await.unwrap();
     assert_eq!(thread.snapshot().interaction_collection_revision, 4);
-    capture
-        .durable
-        .store(thread.snapshot().commit_sequence, Ordering::SeqCst);
+    capture.set_durable(thread.snapshot().commit_sequence);
     assert_eq!(thread.snapshot().interaction_collection_revision, 4);
     let current = thread
         .capture_current(CancellationToken::new())
@@ -223,12 +214,12 @@ async fn token_observations_terminal_usage_and_durable_ack_keep_the_resource_ver
     .await
     .unwrap();
     let capture = Capture::default();
-    thread
-        .attach_history(HistorySinkHandle::new(capture.clone()))
-        .await
-        .unwrap();
+    thread.attach_history(capture.link()).await.unwrap();
     thread.request_interaction(question("a")).await.unwrap();
     thread.resolve_interaction(answer("a")).await.unwrap();
+    capture
+        .wait_sequence(thread.snapshot().commit_sequence)
+        .await;
     let first_model_transfer = capture.transfers.lock().unwrap().len();
     let step = {
         let thread = thread.clone();
@@ -254,9 +245,7 @@ async fn token_observations_terminal_usage_and_durable_ack_keep_the_resource_ver
     release.cancel();
     step.await.unwrap().unwrap();
     assert_eq!(thread.snapshot().interaction_collection_revision, 3);
-    capture
-        .durable
-        .store(thread.snapshot().commit_sequence, Ordering::SeqCst);
+    capture.set_durable(thread.snapshot().commit_sequence);
     thread.flush().await.unwrap();
     assert!(thread.snapshot().persistence.durable_sequence >= live.commit_sequence);
     assert_eq!(thread.snapshot().interaction_collection_revision, 3);
@@ -357,10 +346,7 @@ async fn tool_thread() -> (AgentHost, CancellationToken, Arc<AtomicUsize>, Captu
         .unwrap();
     let release = CancellationToken::new();
     let executions = Arc::new(AtomicUsize::new(0));
-    thread
-        .attach_history(HistorySinkHandle::new(capture.clone()))
-        .await
-        .unwrap();
+    thread.attach_history(capture.link()).await.unwrap();
     thread
         .register_tools(crate::native_program::controls(vec![
             prepare_text("controlled", "controlled")
@@ -416,7 +402,9 @@ async fn permission_record_changes_and_actual_task_pruning_advance_the_joint_col
         .wait_task("task:tool-turn-controlled", CancellationToken::new())
         .await
         .unwrap();
-    let transfer = capture.last();
+    let transfer = capture
+        .wait_sequence(thread.snapshot().commit_sequence)
+        .await;
     assert_eq!(transfer.state.interaction_collection_revision, 3);
     assert_eq!(thread.snapshot().interaction_collection_revision, 3);
     assert!(thread.snapshot().permissions.is_empty());

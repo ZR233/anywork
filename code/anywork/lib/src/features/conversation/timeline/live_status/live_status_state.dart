@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart' show immutable, listEquals;
 /// 存储阻塞的 typed 严重度分类；由后端 [ThreadStorageStateView] 直接派生，绝不解析错误文本。
 enum LiveStorageSeverity {
   fault,
-  pressure,
   paused,
   resumeRequired,
   resumeReady;
@@ -13,7 +12,6 @@ enum LiveStorageSeverity {
     if (storage == null) return fault;
     if (storage.resumeRequired && storage.canResume) return resumeReady;
     if (storage.hasFault) return fault;
-    if (storage.pressurePaused) return pressure;
     if (storage.resumeRequired) return resumeRequired;
     return paused;
   }

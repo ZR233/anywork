@@ -10,21 +10,11 @@ use pl_studio_storage::{
 };
 use std::sync::{Arc, atomic::AtomicU64};
 
-use pl_studio_storage::thread_writer::{
-    HistoryChannel, PendingProjectionRetention, ProjectionRetention,
-};
+use pl_studio_storage::thread_writer::HistoryChannel;
 
-fn bind(
-    history: &HistoryStore,
-    channel: &HistoryChannel,
-    epoch: RuntimeEpoch,
-) -> anyhow::Result<LiveProjection> {
+fn bind(history: &HistoryStore, epoch: RuntimeEpoch) -> anyhow::Result<LiveProjection> {
     let mut projection = LiveProjection::new();
-    projection.bind_execution(
-        channel.order_index(),
-        epoch,
-        history.database_id().to_owned(),
-    )?;
+    projection.bind_execution(epoch, history.database_id().to_owned())?;
     Ok(projection)
 }
 
@@ -54,13 +44,6 @@ async fn run(
             let result = (|| -> anyhow::Result<()> {
                 let prepared =
                     projection.prepare_committed(subject, &write.effect, &write.state)?;
-                channel.set_projection_retention(ProjectionRetention {
-                    resident_bytes: projection.retained_bytes(),
-                    pending: Some(PendingProjectionRetention {
-                        sequence: prepared.sequence,
-                        prepared_bytes: prepared.retained_bytes(),
-                    }),
-                })?;
                 if let Some(files) = &files {
                     for delivery in write.effect.deliveries.iter() {
                         if delivery.tool_id == pl_tool::file_display::TOOL_SHOW_FILES
@@ -103,7 +86,6 @@ async fn run(
             () = channel.stopping() => break,
         }
     }
-    channel.release_projection_retention();
 }
 
 pub async fn attach_isolated_projection(
@@ -116,7 +98,7 @@ pub async fn attach_isolated_projection(
     admission_observer: Option<AdmissionObserver>,
 ) -> Result<Arc<HistoryChannel>> {
     let channel = Arc::new(HistoryChannel::new(budget));
-    let projection = bind(&history, &channel, thread.runtime_epoch())?;
+    let projection = bind(&history, thread.runtime_epoch())?;
     let projection = run(
         history.thread_id().to_owned(),
         channel.clone(),

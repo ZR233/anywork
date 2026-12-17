@@ -893,8 +893,10 @@ impl FrozenTool {
         &self,
         input: OpaquePayload,
         mut context: CallContext,
-        cold: Option<crate::thread::cold::StorageHandle>,
-        cold_error: Option<Arc<crate::thread::cold::ColdStoreError>>,
+        cold_fault: Option<(
+            crate::thread::cold::StorageFaultKind,
+            Arc<crate::thread::cold::ColdStoreError>,
+        )>,
         discovery: Option<DiscoveryPlan>,
         bootstrap: Option<ProcessBootstrap>,
     ) -> Result<ToolOutput, ToolError> {
@@ -920,9 +922,11 @@ impl FrozenTool {
             if context.cancellation.is_cancelled() {
                 return Err(ToolError::new(crate::thread::ThreadError::Cancelled));
             }
-            // Admission is local. A rejected fact must not start an untracked task.
-            if let Some(error) = cold_error {
-                return Err(fence_error(cold.as_ref(), &context.thread_id, error));
+            // Admission is local. A hard persistence fault must not start an untracked task.
+            if let Some((kind, error)) = cold_fault {
+                return Err(ToolError::new(
+                    crate::thread::cold::OutputStorageFault::new(kind, error),
+                ));
             }
             if context.cancellation.is_cancelled() {
                 return Err(ToolError::new(crate::thread::ThreadError::Cancelled));
@@ -951,26 +955,6 @@ impl FrozenTool {
 
 fn authorization_active(authorization: Option<&ToolAuthorization>) -> bool {
     authorization.is_none_or(ToolAuthorization::is_active)
-}
-
-fn fence_error(
-    store: Option<&crate::thread::cold::StorageHandle>,
-    thread_id: &str,
-    error: Arc<crate::thread::cold::ColdStoreError>,
-) -> ToolError {
-    use crate::thread::cold::{OutputStorageFault, StorageFaultKind};
-
-    let kind = store.and_then(|store| store.pressure(thread_id).fault);
-    if kind == Some(StorageFaultKind::QueueFull) {
-        // Queue pressure is transient and already tracked by the owner. Do not turn it into a
-        // local hard fault that demands an explicit resume after the queue drains.
-        ToolError::new(crate::thread::ThreadError::Storage(error))
-    } else {
-        ToolError::new(OutputStorageFault::new(
-            kind.unwrap_or(StorageFaultKind::WriteFailed),
-            error,
-        ))
-    }
 }
 
 #[derive(Debug, thiserror::Error)]

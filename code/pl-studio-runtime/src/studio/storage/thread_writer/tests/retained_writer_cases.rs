@@ -5,7 +5,7 @@ use super::storage_fault_tests::{
 };
 use super::*;
 use crate::history::{HistoryDemand, HistoryEventsQuery, HistoryLimits};
-use any_agent::thread::{ToolDeliveryTarget, history_sink::HistorySink};
+use any_agent::thread::{ToolDeliveryTarget, history_sink::HistoryColdReader};
 use pl_studio_protocol::run_capture::RunLedgerSource;
 use sea_orm::{ConnectionTrait, Database};
 
@@ -45,7 +45,7 @@ async fn tool_result_lookup_ends_on_projection_failure_and_writer_close() -> Res
     ] {
         let fixture = Fixture::new(id).await?;
         let channel = &fixture.sink.0.channel;
-        fixture.sink.admit(id, ticket(id, 1))?;
+        fixture.sink.admit_export(id, ticket(id, 1))?;
         let read = fixture.sink.read_saved_tool_task(id, "task:missing");
         tokio::pin!(read);
         wait_for_receipt_cut(&fixture.sink, read.as_mut(), 1).await?;
@@ -240,7 +240,7 @@ async fn assert_saved_tool_payload_is_queryable(
     let history = fixture.sink.0.history.clone();
     let channel = Arc::clone(&fixture.sink.0.channel);
     // Leave the live projection paused after the channel takes ownership of the original.
-    fixture.sink.admit(&id, write)?;
+    fixture.sink.admit_export(&id, write)?;
     let status = channel.subscribe().borrow().clone();
     assert_eq!(status.admitted_sequence, 1);
     assert_eq!(status.committed_sequence, 0);
@@ -269,7 +269,7 @@ async fn assert_saved_tool_payload_is_queryable(
     // the first lookup is pending, before it can request a durability barrier.
     assert!(futures::poll!(live.as_mut()).is_pending());
     assert_eq!(lock_progress(&lookup_sink.0).flush_target, 0);
-    fixture.sink.admit(&id, ticket(&id, 2))?;
+    fixture.sink.admit_export(&id, ticket(&id, 2))?;
     wait_for_receipt_cut(&lookup_sink, live.as_mut(), 1).await?;
     let original = channel
         .next_unprojected()
@@ -403,7 +403,7 @@ async fn queue_retention_is_charged_once_and_released_only_after_flush() -> Resu
     let process = fixture.sink.0.channel.process_bytes.clone();
     let baseline = process.load(Ordering::Acquire);
     let write = visible_input_ticket(&id, 1, "queue-input")?;
-    fixture.sink.admit(&id, write.clone())?;
+    fixture.sink.admit_export(&id, write.clone())?;
     let admitted = process.load(Ordering::Acquire);
     let status = fixture.sink.0.channel.subscribe().borrow().clone();
     assert_eq!(status.queued_records, 1);
@@ -424,15 +424,14 @@ async fn queue_retention_is_charged_once_and_released_only_after_flush() -> Resu
     );
 
     fixture.finish(1).await?;
-    let resident_index = fixture.sink.0.channel.order_index.retained_bytes();
-    assert_eq!(process.load(Ordering::Acquire), baseline + resident_index);
+    assert_eq!(process.load(Ordering::Acquire), baseline);
     assert_eq!(
         fixture.sink.0.channel.subscribe().borrow().queued_records,
         0
     );
     assert_eq!(
         fixture.sink.0.channel.subscribe().borrow().queued_bytes,
-        resident_index,
+        0,
     );
     Ok(())
 }
@@ -496,7 +495,7 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_resource_
 
     let gate = channel.step_lock.lock().await;
     let fourth = ticket(id, 4);
-    fixture.sink.admit(id, fourth.clone())?;
+    fixture.sink.admit_export(id, fourth.clone())?;
     let retried = ready(fixture.select(Instant::now()));
     assert_eq!(
         retried.len(),
@@ -577,7 +576,7 @@ async fn stopped_writer_joins_workers_and_history_reopens_with_a_new_owner() -> 
     tokio::time::timeout(Duration::from_secs(5), channel.stop_and_join()).await??;
     assert!(channel.workers.lock().await.is_empty());
     assert!(
-        fixture.sink.admit(id, ticket(id, 2)).is_err(),
+        fixture.sink.admit_export(id, ticket(id, 2)).is_err(),
         "old sinks cannot resume writing"
     );
 
@@ -586,7 +585,7 @@ async fn stopped_writer_joins_workers_and_history_reopens_with_a_new_owner() -> 
     assert!(!Arc::ptr_eq(&channel, &reopened.0.channel));
     let mut projection = live_projection(&reopened).await?;
     let next = ticket(id, 1);
-    reopened.admit(id, next.clone())?;
+    reopened.admit_export(id, next.clone())?;
     let prepared = projection.prepare_committed(
         (&reopened.0.desktop().thread).into(),
         &next.effect,
@@ -636,7 +635,7 @@ async fn acp_delete_interrupts_an_admitted_history_drain_and_joins_the_writer() 
     let channel = fixture.sink.0.channel.clone();
     // Admit a real original fact but do not hand it to the desktop projector.
     // It stays queued in the writer until deletion; no timer or I/O delay supplies the gap.
-    fixture.sink.admit(id, ticket(id, 1))?;
+    fixture.sink.admit_export(id, ticket(id, 1))?;
     let delete = tokio_util::sync::CancellationToken::new();
     let close = channel.close_isolated(id, &delete);
     tokio::pin!(close);

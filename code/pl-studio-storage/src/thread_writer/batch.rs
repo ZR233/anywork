@@ -76,12 +76,7 @@ pub(super) enum Selection {
     Ready(Vec<Arc<Effect>>),
 }
 
-pub(super) fn select(
-    progress: &mut Progress,
-    now: Instant,
-    process_bytes: u64,
-    resident_pressure: bool,
-) -> Selection {
+pub(super) fn select(progress: &mut Progress, now: Instant) -> Selection {
     let Some(head) = progress.effects.front() else {
         return Selection::Idle;
     };
@@ -122,18 +117,11 @@ pub(super) fn select(
             }
         }
         let deadline = head.admitted_at + WINDOW;
-        let pressure = resident_pressure
-            || progress.pressure_paused
-            || progress.fault == Some(HistoryFault::QueueFull)
-            || progress.effects.len() >= MAX_HISTORY_BATCHES
-            || progress.effect_bytes >= MAX_HISTORY_THREAD_BYTES
-            || process_bytes >= MAX_HISTORY_PROCESS_BYTES;
         if !gap
             && count == progress.effects.len()
             && count < MAX_EFFECTS
             && bytes < MAX_BYTES
             && !flushing
-            && !pressure
             && !progress.retry_requested
             && now < deadline
         {

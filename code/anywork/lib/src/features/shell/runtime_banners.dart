@@ -227,14 +227,11 @@ class _PersistenceStatusPanelState
     final state = snapshot.state;
     final attention = state.needsAttention;
     final historyFault = snapshot.historyFault;
-    final pressurePaused =
-        snapshot.pressurePaused ||
-        selectedStorage?.storage.pressurePaused == true;
-    if (!attention && !historyFault && block == null && !pressurePaused) {
+    if (!attention && !historyFault && block == null) {
       return const SizedBox.shrink();
     }
     final colors = Theme.of(context).colorScheme;
-    // 执行被暂停（硬故障闩住准入/存储暂停执行）用错误色；已保存待继续与短背压是中性块。
+    // 执行被暂停（硬故障闩住准入/存储暂停执行）用错误色；已保存待继续是中性块。
     final paused = block != null && !block.ready;
     // 强调色只在“确实需要处理”时使用：有会话级事实时以它为准（`ready` 不能因为 core 残留的
     // 上次错误或进程级 attention 继续显示成错误）；没有会话级事实时才沿用全局判断。
@@ -244,7 +241,6 @@ class _PersistenceStatusPanelState
       block: block,
       state: state,
       historyFault: historyFault,
-      pressurePaused: pressurePaused,
     );
     final identity = _diagnosticsIdentity(block);
     final expanded = _expandedDiagnosticsIdentity == identity;
@@ -343,7 +339,6 @@ class _PersistenceStatusPanelState
         context.l10n.persistenceQueueInFlight(queue.inFlightBytes),
         if (_liveOldestAgeMillis(queue, updatedAt) case final age?)
           context.l10n.persistenceQueueOldestAge(age),
-        if (queue.pressurePaused) context.l10n.persistenceQueuePressurePaused,
         if (queue.statisticsGap) context.l10n.persistenceStatisticsGap,
         if (queue.lastError case final error?)
           context.l10n.persistenceQueueError(error),
@@ -364,7 +359,7 @@ class _PersistenceStatusPanelState
             children: [
               Expanded(
                 child: Text(
-                  '${_persistenceThreadLine(thread)}${thread.fault == null ? '' : ' · ${thread.fault == 'queueFull' ? context.l10n.persistenceHistoryQueueFull : context.l10n.persistenceHistoryWriteFailed}'}',
+                  '${_persistenceThreadLine(thread)}${thread.fault == null ? '' : ' · ${context.l10n.persistenceHistoryWriteFailed}'}',
                   style: Theme.of(context).textTheme.labelSmall
                       ?.copyWith(color: colors.onSurfaceVariant),
                 ),
@@ -504,7 +499,6 @@ class _PersistenceStatusPanelState
   ///
   /// `hasFault` 可能在模型/工具仍在途时立即出现，届时新准入已停但执行阶段还没到 `Paused`，
   /// 只能报「新工作已暂停、正在收束」；只有执行阶段真的到 `Paused` 才算「执行已暂停」。
-  /// 没有 typed 故障的短暂压力/背压（`pressurePaused`）不算会话级阻塞，由全局压力文案表达。
   _StorageStage _storageStage(ThreadStorageStateView storage) {
     // 已恢复、水位核验通过，只等一次显式继续。
     if (storage.resumeRequired && storage.canResume) {
@@ -530,7 +524,6 @@ class _PersistenceStatusPanelState
     required _StorageBlock? block,
     required PersistenceState state,
     required bool historyFault,
-    required bool pressurePaused,
   }) {
     final l10n = context.l10n;
     if (block != null) {
@@ -545,8 +538,6 @@ class _PersistenceStatusPanelState
         _StorageStage.none => l10n.persistenceQueueTitle,
       };
     }
-    // 存储压力暂停了新准入：只说“正在等待保存”，不承诺可以继续会话。
-    if (pressurePaused) return l10n.persistenceSavingBackpressure;
     return switch (state) {
       DegradedPersistenceState(:final pendingCommits) =>
         l10n.persistenceDegraded(pendingCommits),
@@ -649,15 +640,10 @@ class _PersistenceStatusPanelState
     }
     if (storage.hasFault) {
       return switch (storage.fault) {
-        ThreadHistoryFault.queueFull =>
-          context.l10n.persistenceHistoryQueueFull,
         ThreadHistoryFault.writeFailed =>
           context.l10n.persistenceHistoryWriteFailed,
         _ => context.l10n.persistenceHistoryPaused,
       };
-    }
-    if (storage.pressurePaused) {
-      return context.l10n.conversationActivityStoragePressure;
     }
     // 仍被硬故障闩住、后端尚未核验可继续：等待保存恢复（重试保存成功并核验后才可继续）。
     return context.l10n.persistenceHistoryResumeHint;

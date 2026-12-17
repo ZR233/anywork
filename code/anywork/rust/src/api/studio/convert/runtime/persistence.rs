@@ -40,7 +40,6 @@ pub(crate) fn bridge_persistence_state(
     BridgePersistenceStateSnapshot {
         revision: snapshot.revision,
         state,
-        pressure_paused: snapshot.pressure_paused,
         history_fault: snapshot.history_fault,
     }
 }
@@ -70,7 +69,6 @@ pub(crate) fn bridge_persistence_queue(
         in_flight_bytes: snapshot.in_flight_bytes,
         oldest_pending_age_millis: snapshot.oldest_pending_age_millis,
         last_error: snapshot.last_error,
-        pressure_paused: snapshot.pressure_paused,
         threads: snapshot
             .threads
             .into_iter()
@@ -79,7 +77,6 @@ pub(crate) fn bridge_persistence_queue(
                 fault_generation: thread.fault_generation,
                 fault: thread.fault.map(|fault| {
                     match fault {
-                        pl_studio_runtime::HistoryFault::QueueFull => "queueFull",
                         pl_studio_runtime::HistoryFault::WriteFailed => "writeFailed",
                         pl_studio_runtime::HistoryFault::WriterUnavailable => "writerUnavailable",
                         pl_studio_runtime::HistoryFault::NoProgress => "noProgress",
@@ -108,7 +105,6 @@ pub(crate) fn bridge_persistence_queue(
                 oldest_pending_age_millis: thread.oldest_pending_age_millis,
                 in_flight_bytes: thread.in_flight_bytes,
                 last_error: thread.last_error,
-                pressure_paused: thread.pressure_paused,
             })
             .collect(),
     }

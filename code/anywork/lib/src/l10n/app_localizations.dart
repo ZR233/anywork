@@ -1589,12 +1589,6 @@ abstract class AppLocalizations {
   /// **'Saving failed; execution is paused.'**
   String get persistenceExecutionPaused;
 
-  /// No description provided for @persistenceSavingBackpressure.
-  ///
-  /// In en, this message translates to:
-  /// **'Storage is under pressure; saving is waiting.'**
-  String get persistenceSavingBackpressure;
-
   /// No description provided for @persistenceNewWorkPaused.
   ///
   /// In en, this message translates to:
@@ -1703,12 +1697,6 @@ abstract class AppLocalizations {
   /// **'Oldest unsaved: {millis} ms'**
   String persistenceQueueOldestAge(int millis);
 
-  /// No description provided for @persistenceQueuePressurePaused.
-  ///
-  /// In en, this message translates to:
-  /// **'New inference admission is paused under storage pressure.'**
-  String get persistenceQueuePressurePaused;
-
   /// No description provided for @persistenceQueueError.
   ///
   /// In en, this message translates to:
@@ -1738,12 +1726,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Session history saving is paused'**
   String get persistenceHistoryPaused;
-
-  /// No description provided for @persistenceHistoryQueueFull.
-  ///
-  /// In en, this message translates to:
-  /// **'History queue full'**
-  String get persistenceHistoryQueueFull;
 
   /// No description provided for @persistenceHistoryWriteFailed.
   ///
@@ -7862,12 +7844,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Saving paused'**
   String get conversationActivitySavePaused;
-
-  /// No description provided for @conversationActivityStoragePressure.
-  ///
-  /// In en, this message translates to:
-  /// **'Storage pressure'**
-  String get conversationActivityStoragePressure;
 
   /// No description provided for @conversationActivityResumeReady.
   ///

@@ -810,16 +810,9 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
                     .and_then(|session| session.observed_thread(&thread.id))
                     .context("original execution must remain resident")?;
                 let history = store.history(&thread.id).await?;
-                let channel = store
-                    .product()
-                    .thread_persistence()
-                    .history_channel(&thread.id);
                 let mut projection = LiveProjection::new();
-                projection.bind_execution(
-                    channel.order_index(),
-                    handle.runtime_epoch(),
-                    history.database_id().to_owned(),
-                )?;
+                projection
+                    .bind_execution(handle.runtime_epoch(), history.database_id().to_owned())?;
                 projection.restore_current()?;
                 Ok(projection)
             })

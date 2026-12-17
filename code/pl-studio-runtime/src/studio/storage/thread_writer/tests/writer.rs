@@ -560,7 +560,6 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
                 ContextPreparation, ContextPreparationHook, ContextPreparationRequest,
                 ContextPreparer,
             },
-            history_sink::HistorySinkHandle,
         },
     };
     use pl_model::{
@@ -653,7 +652,7 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
         None,
     )));
     owner
-        .attach_history(HistorySinkHandle::new(fixture.sink.clone().into_storage()))
+        .attach_history(fixture.sink.clone().into_storage().persistence_link())
         .await?;
     owner
         .set_context_preparation(Some(ContextPreparer::new(ManualCompactor(model))))

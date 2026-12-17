@@ -7,9 +7,8 @@ use any_agent::{
     model::{DynModelSession, ModelError, ModelRequest, ModelSession, PreparedModelCall},
     thread::{
         AgentHost, HistoryExport, ModelStepLimit, ThreadEffectBatch, ToolDelivery, ToolOutcome,
-        UsageSummary,
-        cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure},
-        history_sink::{HistorySink, HistorySinkHandle},
+        cold::{ColdStoreError, DurableToolTask},
+        history_sink::{HistoryColdReader, StorageSignal, ThreadPersistenceLink},
         task::{LifetimeOwner, TaskKind, TaskStatus},
     },
     tool::execution_policy::{ExecutionGrant, ExecutionPolicy, ExecutionPolicyHandle},
@@ -297,6 +296,7 @@ struct ProcessHistoryGate {
     directory: PathBuf,
     admitted: mpsc::UnboundedSender<Arc<HistoryExport>>,
     commits: Option<Arc<Mutex<ProcessHistoryAdmission>>>,
+    signal: Option<Arc<watch::Sender<StorageSignal>>>,
     cold_reads: Arc<AtomicUsize>,
 }
 
@@ -309,6 +309,61 @@ struct ProcessHistoryAdmission {
 impl ProcessHistoryGate {
     fn path(&self, pid: &str) -> PathBuf {
         self.directory.join(hex::encode(Sha256::digest(pid)))
+    }
+
+    fn publish_durable(&self, commits: &ProcessHistoryAdmission) {
+        if let Some(signal) = &self.signal {
+            let durable = commits
+                .blocked
+                .first()
+                .map_or(commits.latest, |sequence| sequence - 1);
+            signal.send_modify(|state| {
+                state.durable_sequence = durable;
+            });
+        }
+    }
+
+    fn persistence_link(&self) -> ThreadPersistenceLink {
+        let (link, mut commits_rx, signal_tx) = ThreadPersistenceLink::channel();
+        if let Some(signal) = &self.signal {
+            let mut relay = signal.subscribe();
+            tokio::spawn(async move {
+                loop {
+                    let current = relay.borrow_and_update().clone();
+                    if signal_tx.send(current).is_err() {
+                        break;
+                    }
+                    if relay.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let gate = self.clone();
+        tokio::spawn(async move {
+            while let Some(export) = commits_rx.recv().await {
+                if let Some(commits) = &gate.commits {
+                    let mut guard = commits.lock().unwrap();
+                    guard.latest = export.effect.sequence;
+                    if export
+                        .effect
+                        .tasks
+                        .iter()
+                        .any(|task| task.kind == TaskKind::Process && task.status.is_terminal())
+                        && export
+                            .effect
+                            .deliveries
+                            .iter()
+                            .any(|delivery| delivery.tool_id == "exec")
+                    {
+                        guard.blocked.insert(export.effect.sequence);
+                        let _ = gate.admitted.send(export);
+                    }
+                    gate.publish_durable(&guard);
+                }
+            }
+        });
+        link.with_cold_reader(Arc::new(self.clone()))
     }
 
     fn save(&self, export: &HistoryExport, pid: &str) -> anyhow::Result<()> {
@@ -330,100 +385,43 @@ impl ProcessHistoryGate {
             .lock()
             .unwrap();
         assert!(commits.blocked.remove(&export.effect.sequence));
+        self.publish_durable(&commits);
         Ok(())
     }
 }
 
-impl HistorySink for ProcessHistoryGate {
-    fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
-
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
-        Ok(max)
-    }
-
-    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn release_operation_output(&self, _: &str, _: &str) {}
-
-    fn pressure(&self, _: &str) -> StoragePressure {
-        StoragePressure {
-            durable_sequence: self.commits.as_ref().map_or(0, |commits| {
-                let commits = commits.lock().unwrap();
-                commits
-                    .blocked
-                    .first()
-                    .map_or(commits.latest, |sequence| sequence - 1)
-            }),
-            ..Default::default()
-        }
-    }
-
-    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-        StorageIdleStatus {
-            pressure: self.pressure(thread_id),
-            reclaimable_thread_bytes: None,
-        }
-    }
-
-    fn subscribe_pressure(&self, _: &str) -> Option<watch::Receiver<()>> {
-        None // `flush` is the Owner's storage safety point in this fixture.
-    }
-
-    fn admit(&self, _: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        let Some(commits) = &self.commits else {
-            return Ok(());
-        };
-        let mut commits = commits.lock().unwrap();
-        commits.latest = export.effect.sequence;
-        if export
-            .effect
-            .tasks
-            .iter()
-            .any(|task| task.kind == TaskKind::Process && task.status.is_terminal())
-            && export
-                .effect
-                .deliveries
-                .iter()
-                .any(|delivery| delivery.tool_id == "exec")
-        {
-            commits.blocked.insert(export.effect.sequence);
-            self.admitted
-                .send(export)
-                .map_err(|source| ColdStoreError {
+impl HistoryColdReader for ProcessHistoryGate {
+    fn read_saved_tool_task<'a>(
+        &'a self,
+        _: &'a str,
+        pid: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<DurableToolTask>, ColdStoreError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let bytes = match tokio::fs::read(self.path(pid)).await {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(source) => {
+                    return Err(ColdStoreError {
+                        source: Box::new(source),
+                    });
+                }
+            };
+            let (task, delivery) =
+                serde_json::from_slice(&bytes).map_err(|source| ColdStoreError {
                     source: Box::new(source),
                 })?;
-        }
-        Ok(())
-    }
-
-    async fn read_saved_tool_task(
-        &self,
-        _: &str,
-        pid: &str,
-    ) -> Result<Option<DurableToolTask>, ColdStoreError> {
-        let bytes = match tokio::fs::read(self.path(pid)).await {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => {
-                return Err(ColdStoreError {
-                    source: Box::new(source),
-                });
-            }
-        };
-        let (task, delivery) = serde_json::from_slice(&bytes).map_err(|source| ColdStoreError {
-            source: Box::new(source),
-        })?;
-        self.cold_reads.fetch_add(1, Ordering::Relaxed);
-        Ok(Some(DurableToolTask {
-            task,
-            delivery: Some(delivery),
-        }))
+            self.cold_reads.fetch_add(1, Ordering::Relaxed);
+            Ok(Some(DurableToolTask {
+                task,
+                delivery: Some(delivery),
+            }))
+        })
     }
 }
 
@@ -444,10 +442,12 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
     );
     let processes = Processes::new(domains, archive.clone());
     let (admitted, mut pending) = mpsc::unbounded_channel();
+    let (signal_tx, _) = watch::channel(StorageSignal::default());
     let history = ProcessHistoryGate {
         directory: root.path().join("history"),
         admitted,
         commits: Some(Arc::default()),
+        signal: Some(Arc::new(signal_tx)),
         cold_reads: Arc::default(),
     };
     std::fs::create_dir(&history.directory)?;
@@ -471,9 +471,7 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
             [],
         )
         .await;
-    thread
-        .attach_history(HistorySinkHandle::new(history.clone()))
-        .await?;
+    thread.attach_history(history.persistence_link()).await?;
     let exercise = async {
         let mut pids = Vec::new();
         for _ in 0..COMMANDS {
@@ -576,10 +574,14 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
             [],
         )
         .await;
-    cold.attach_history(HistorySinkHandle::new(ProcessHistoryGate {
-        commits: None,
-        ..history.clone()
-    }))
+    cold.attach_history(
+        ProcessHistoryGate {
+            commits: None,
+            signal: None,
+            ..history.clone()
+        }
+        .persistence_link(),
+    )
     .await?;
     let read = run(&cold, "cold-read").await;
     let effects = cold.effects().await?;
@@ -625,10 +627,14 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
         )
         .await;
     faulted
-        .attach_history(HistorySinkHandle::new(ProcessHistoryGate {
-            commits: None,
-            ..history.clone()
-        }))
+        .attach_history(
+            ProcessHistoryGate {
+                commits: None,
+                signal: None,
+                ..history.clone()
+            }
+            .persistence_link(),
+        )
         .await?;
     let read = run(&faulted, "cold-read-partial").await;
     let effects = faulted.effects().await?;
@@ -655,10 +661,14 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
         )
         .await;
     denied
-        .attach_history(HistorySinkHandle::new(ProcessHistoryGate {
-            commits: None,
-            ..history
-        }))
+        .attach_history(
+            ProcessHistoryGate {
+                commits: None,
+                signal: None,
+                ..history
+            }
+            .persistence_link(),
+        )
         .await?;
     run(&denied, "retired-authority").await?;
     let effects = denied.effects().await?;

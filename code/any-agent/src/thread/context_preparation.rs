@@ -794,7 +794,7 @@ impl Owner {
             // The preparation hook still owns the Turn token for explicit cancellation.
             cancellation: cancellation.child_token(),
         };
-        let budget = self.try_reserve_operation_output(&inference_id)?;
+        let budget = self.register_model_output(&inference_id);
         let (sender, receiver) =
             crate::model::MemberAdmissionSender::channel(&input.turn_id, &input.attempt_id);
         let sender = sender.with_output(budget);

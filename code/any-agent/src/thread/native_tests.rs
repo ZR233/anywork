@@ -3377,10 +3377,10 @@ async fn late_cancelled_program_returning_ok_keeps_nested_failure_summary() {
 #[tokio::test]
 async fn recovered_interrupted_program_surfaces_admitted_child_summary() {
     use crate::thread::{
-        cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure},
-        history_sink::{HistorySink, HistorySinkHandle},
+        cold::{ColdStoreError, DurableToolTask},
+        history_sink::{HistoryColdReader, StorageSignal, ThreadPersistenceLink},
     };
-    use std::sync::atomic::AtomicUsize;
+    use std::{future::Future, pin::Pin, sync::atomic::AtomicUsize};
 
     #[derive(Debug, Default)]
     struct RecoveryHistory {
@@ -3409,67 +3409,44 @@ async fn recovered_interrupted_program_surfaces_admitted_child_summary() {
                     })
                 })
         }
+
+        fn link(self: &Arc<Self>) -> ThreadPersistenceLink {
+            let (link, mut commits, signal) = ThreadPersistenceLink::channel();
+            let history = Arc::clone(self);
+            tokio::spawn(async move {
+                while let Some(export) = commits.recv().await {
+                    let seq = export.effect.sequence;
+                    history
+                        .exports
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(export);
+                    signal.send_modify(|s: &mut StorageSignal| {
+                        s.durable_sequence = s.durable_sequence.max(seq);
+                        s.idle_reclaimable = true;
+                    });
+                }
+            });
+            link.with_cold_reader(Arc::clone(self))
+        }
     }
 
-    impl HistorySink for Arc<RecoveryHistory> {
-        fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
-        fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-        fn reserve_operation_output(
-            &self,
-            _: &str,
-            _: &str,
-            max_bytes: u64,
-        ) -> Result<u64, ColdStoreError> {
-            Ok(max_bytes)
-        }
-        fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-        fn release_operation_output(&self, _: &str, _: &str) {}
-        fn pressure(&self, _: &str) -> StoragePressure {
-            StoragePressure {
-                durable_sequence: self
-                    .exports
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .last()
-                    .map_or(0, |export| export.effect.sequence),
-                ..StoragePressure::default()
-            }
-        }
-        fn idle_status(&self, thread: &str) -> StorageIdleStatus {
-            StorageIdleStatus {
-                pressure: self.pressure(thread),
-                reclaimable_thread_bytes: Some(0),
-            }
-        }
-        fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-            None
-        }
-        fn admit(&self, _: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-            self.exports
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(export);
-            Ok(())
-        }
-        async fn read_saved_tool_task(
-            &self,
-            _: &str,
-            id: &str,
-        ) -> Result<Option<DurableToolTask>, ColdStoreError> {
-            Ok(self.original(id))
+    impl HistoryColdReader for RecoveryHistory {
+        fn read_saved_tool_task<'a>(
+            &'a self,
+            _: &'a str,
+            id: &'a str,
+        ) -> Pin<
+            Box<dyn Future<Output = Result<Option<DurableToolTask>, ColdStoreError>> + Send + 'a>,
+        > {
+            let found = self.original(id);
+            Box::pin(async move { Ok(found) })
         }
     }
 
     let (thread, mut steps) = model_thread();
     let history = Arc::new(RecoveryHistory::default());
-    thread
-        .attach_history(HistorySinkHandle::new(history.clone()))
-        .await
-        .unwrap();
+    thread.attach_history(history.link()).await.unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let child_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
     let child_done = Arc::new(tokio::sync::Notify::new());
@@ -3740,10 +3717,7 @@ async fn recovered_interrupted_program_surfaces_admitted_child_summary() {
     let restored =
         AgentHost::restore_current(current, Some(DynModelSession::new(ScriptedModel(observed))))
             .unwrap();
-    restored
-        .attach_history(HistorySinkHandle::new(history.clone()))
-        .await
-        .unwrap();
+    restored.attach_history(history.link()).await.unwrap();
     install_idle_controls(&restored).await;
     assert_eq!(
         restored.snapshot().tasks["task:interrupted-parent"].status,

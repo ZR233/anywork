@@ -8,63 +8,13 @@ mod tests {
             ModelToolCall, PreparedModelCall,
         },
         thread::{
-            AgentHost, HistoryExport, StepInput, ThreadEffectBatch, ToolDeliveryTarget,
-            ToolOutcome, UsageSummary,
-            cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
-            history_sink::{HistorySink, HistorySinkHandle},
+            AgentHost, HistoryExport, StepInput, ToolDeliveryTarget, ToolOutcome,
+            history_sink::ThreadPersistenceLink,
         },
     };
     use pl_studio_storage::resource_store::FileResourceStore;
     use std::sync::Arc;
-    use std::{collections::VecDeque, io::Cursor, sync::Mutex};
-
-    #[derive(Debug, Clone, Default)]
-    struct RecordingSink(Arc<Mutex<Vec<Arc<HistoryExport>>>>);
-
-    impl HistorySink for RecordingSink {
-        fn fold_usage(&self, summary: &mut UsageSummary, effect: &ThreadEffectBatch) {
-            let _ = (summary, effect);
-        }
-
-        fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-
-        fn reserve_operation_output(
-            &self,
-            _: &str,
-            _: &str,
-            max: u64,
-        ) -> Result<u64, ColdStoreError> {
-            Ok(max)
-        }
-
-        fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-
-        fn release_operation_output(&self, _: &str, _: &str) {}
-
-        fn pressure(&self, _: &str) -> StoragePressure {
-            StoragePressure::default()
-        }
-
-        fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-            StorageIdleStatus {
-                pressure: self.pressure(thread_id),
-                reclaimable_thread_bytes: None,
-            }
-        }
-
-        fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-            None
-        }
-
-        fn admit(&self, _: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-            self.0.lock().unwrap().push(write);
-            Ok(())
-        }
-    }
+    use std::{collections::VecDeque, io::Cursor};
 
     struct MediaCalls(VecDeque<(&'static str, &'static str)>);
     impl ModelSession for MediaCalls {
@@ -190,7 +140,7 @@ mod tests {
             commands,
         )
         .await?;
-        let history = RecordingSink::default();
+        let (link, mut history_rx, _signal_tx) = ThreadPersistenceLink::channel();
         let thread = AgentHost::start(
             "media-bindings".into(),
             DynModelSession::new(MediaCalls(
@@ -201,9 +151,7 @@ mod tests {
                 .into(),
             )),
         )?;
-        thread
-            .attach_history(HistorySinkHandle::new(history.clone()))
-            .await?;
+        thread.attach_history(link).await?;
         thread
             .set_resources(ResourceAccess::new(store.clone()))
             .await?;
@@ -229,8 +177,11 @@ mod tests {
             );
         }
         thread.close().await?;
-        let recorded = history.0.lock().unwrap().clone();
-        drop((thread, history, store));
+        let mut recorded: Vec<Arc<HistoryExport>> = Vec::new();
+        while let Ok(write) = history_rx.try_recv() {
+            recorded.push(write);
+        }
+        drop((thread, history_rx, store));
 
         // No current tool, model or renderer is called during this replay read.
         let (programs, deliveries): (Vec<_>, Vec<_>) = recorded

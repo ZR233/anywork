@@ -56,6 +56,17 @@ abstract final class LiveStatusMachine {
       return LiveStatusStoppingState(startedAtMs: startedAtMs);
     }
 
+    // 3. 存储已暂停执行时，优先级高于运行/思考/流式展示，避免暂停态下继续显示"思考中"。
+    if (storageState != null &&
+        storageState.execution == feed.ThreadStorageExecution.paused &&
+        _needsStorageAlert(storageState)) {
+      return LiveStatusStorageBlockedState(
+        severity: LiveStorageSeverity.fromStorage(storageState),
+        detail: _nonEmpty(storageState.lastError),
+        storage: storageState,
+      );
+    }
+
     // 3. 模型重连、4. 压缩、5. 文本流输出、6. 思考与工作组严格互斥。
     //    非 Working 相位不单独展示脱离的运行中进程；下次重新进入 Working 时再从组内展示。
     switch (snapshot.phase) {
@@ -234,7 +245,6 @@ abstract final class LiveStatusMachine {
 
   static bool _needsStorageAlert(feed.ThreadStorageStateView storage) =>
       storage.hasFault ||
-      storage.pressurePaused ||
       storage.resumeRequired ||
       storage.execution == feed.ThreadStorageExecution.paused;
 

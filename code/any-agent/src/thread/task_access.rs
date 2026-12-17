@@ -73,7 +73,7 @@ pub(crate) struct TaskReader {
     snapshots: watch::Receiver<super::subscription::OwnerPublication>,
     effect_window: Arc<EffectWindow>,
     completed_tasks: Arc<RwLock<CompletedTaskLedger>>,
-    storage: Option<Weak<dyn cold::ErasedStorage>>,
+    storage: Option<Weak<dyn history_sink::HistoryColdReader>>,
     thread_id: String,
 }
 
@@ -86,7 +86,8 @@ impl TaskReader {
             storage: owner
                 .cold
                 .as_ref()
-                .map(|storage| Arc::downgrade(&storage.0)),
+                .and_then(|link| link.cold_reader.as_ref())
+                .map(Arc::downgrade),
             thread_id: owner.id.clone(),
         }
     }

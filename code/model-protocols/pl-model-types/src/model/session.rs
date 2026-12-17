@@ -1436,19 +1436,13 @@ impl ModelProgress {
     }
 }
 
-/// Synchronous retention and presentation reservation for one model invocation.
+/// Synchronous local retention budget for one model invocation.
 ///
 /// A refusal must be returned before the producer retains or publishes the rejected output.
 pub trait ModelOutputBudget: fmt::Debug + Send + Sync {
     fn limit(&self) -> u64;
     fn charged(&self) -> u64;
     fn charge(&self, accepted_bytes: u64) -> Result<(), ModelOutputError>;
-    fn reserve_item(
-        &self,
-        generation: u32,
-        provider_item_id: &str,
-        part: Option<PresentationPart>,
-    ) -> Result<(), ModelOutputError>;
 }
 
 pub type ModelOutputError = Box<dyn std::error::Error + Send + Sync>;
@@ -1519,15 +1513,6 @@ impl ModelOutputBudget for DetachedModelOutput {
             ))));
         }
         *charged = (*charged).max(accepted_bytes);
-        Ok(())
-    }
-
-    fn reserve_item(
-        &self,
-        _: u32,
-        _: &str,
-        _: Option<PresentationPart>,
-    ) -> Result<(), ModelOutputError> {
         Ok(())
     }
 }
@@ -1804,16 +1789,6 @@ impl ModelProgressSender {
     /// Reserved ceiling of this call's live output.
     pub fn output_limit(&self) -> Option<u64> {
         Some(self.output.limit())
-    }
-
-    /// Reserves one raw presentation identity before its preview is coalesced or truncated.
-    pub fn reserve_observed_item(
-        &self,
-        generation: u32,
-        provider_item_id: &str,
-        part: Option<PresentationPart>,
-    ) -> Result<(), ModelOutputError> {
-        self.output.reserve_item(generation, provider_item_id, part)
     }
 
     /// Publishes the newest observation snapshot, replacing the previous one.

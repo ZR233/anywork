@@ -7,9 +7,8 @@ use any_agent::{
         PreparedModelCall,
     },
     thread::{
-        HistoryExport, ModelStepLimit, TurnInput, UsageSummary,
-        cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
-        history_sink::{HistorySink, HistorySinkHandle},
+        ModelStepLimit, TurnInput,
+        history_sink::{StorageSignal, ThreadPersistenceLink},
     },
     tool::{
         ToolOutput,
@@ -87,48 +86,27 @@ struct ObserveCheckpoint {
     copies: Arc<AtomicUsize>,
     durable: Arc<AtomicU64>,
 }
-impl HistorySink for ObserveCheckpoint {
-    fn fold_usage(
-        &self,
-        summary: &mut UsageSummary,
-        effect: &any_agent::thread::ThreadEffectBatch,
-    ) {
-        let _ = (summary, effect);
-    }
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
-        Ok(max)
-    }
-    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-    fn release_operation_output(&self, _: &str, _: &str) {}
-    fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-        None
-    }
-    fn admit(&self, _: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        let mut pruned = export.state.clone();
-        pruned.retain_live_facts().unwrap();
-        pruned.clear_ephemeral();
-        let encoded = serde_json::to_string(&pruned).unwrap();
-        self.copies
-            .fetch_max(encoded.matches(MARKER).count(), Ordering::SeqCst);
-        self.durable.store(export.effect.sequence, Ordering::SeqCst);
-        Ok(())
-    }
-    fn pressure(&self, _: &str) -> StoragePressure {
-        StoragePressure {
-            durable_sequence: self.durable.load(Ordering::SeqCst),
-            ..Default::default()
-        }
-    }
-    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-        StorageIdleStatus {
-            pressure: self.pressure(thread_id),
-            reclaimable_thread_bytes: Some(0),
-        }
+impl ObserveCheckpoint {
+    fn link(&self) -> ThreadPersistenceLink {
+        let (link, mut commits, signal) = ThreadPersistenceLink::channel();
+        let copies = Arc::clone(&self.copies);
+        let durable = Arc::clone(&self.durable);
+        tokio::spawn(async move {
+            while let Some(export) = commits.recv().await {
+                let mut pruned = export.state.clone();
+                pruned.retain_live_facts().unwrap();
+                pruned.clear_ephemeral();
+                let encoded = serde_json::to_string(&pruned).unwrap();
+                copies.fetch_max(encoded.matches(MARKER).count(), Ordering::SeqCst);
+                let seq = export.effect.sequence;
+                durable.store(seq, Ordering::SeqCst);
+                signal.send_modify(|s: &mut StorageSignal| {
+                    s.durable_sequence = s.durable_sequence.max(seq);
+                    s.idle_reclaimable = true;
+                });
+            }
+        });
+        link
     }
 }
 #[tokio::test]
@@ -140,10 +118,7 @@ async fn long_turn_checkpoint_keeps_one_current_input() {
     .await
     .unwrap();
     let store = ObserveCheckpoint::default();
-    thread
-        .attach_history(HistorySinkHandle::new(store.clone()))
-        .await
-        .unwrap();
+    thread.attach_history(store.link()).await.unwrap();
     thread
         .register_tools(crate::native_program::controls(vec![
             crate::native_program::program(Tick),
