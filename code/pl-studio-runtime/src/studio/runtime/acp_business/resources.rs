@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use crate::studio::WorkspaceUsageLease;
 use crate::studio::runtime::acp_accounts::AccountConnection;
 use crate::studio::runtime::acp_host_mcp::{HostMcp, HostMcpLaunch};
+use crate::studio::runtime::state_cell::AsyncStateCell;
 use crate::studio::thread_factory::StudioThreadFactory;
 use crate::studio::thread_factory::mcp_index::ThreadMcpSlot;
 use crate::{
@@ -239,7 +240,7 @@ pub(crate) struct AcpResources {
     pub(crate) thread_id: OnceLock<String>,
     /// The opener may still owe the directory association of a successful remote open.
     pub(super) open_publication: Mutex<()>,
-    owned: Mutex<Owned>,
+    owned: AsyncStateCell<Owned>,
     /// 绑定到本次执行的统计适配器；协议 hook 由此获得唯一统计 sink。
     statistics: OnceLock<Arc<AcpStatistics>>,
     interaction_wakeup_error: watch::Sender<Option<String>>,
@@ -321,7 +322,7 @@ impl AcpResources {
             close_delete: CancellationToken::new(),
             thread_id: OnceLock::new(),
             open_publication: Mutex::new(()),
-            owned: Mutex::new(Owned {
+            owned: AsyncStateCell::new(Owned {
                 driver: None,
                 join: None,
                 exit: None,

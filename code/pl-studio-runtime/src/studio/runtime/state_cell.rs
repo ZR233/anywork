@@ -7,6 +7,8 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
+
 pub(crate) struct StateCell<T>(Mutex<T>);
 
 impl<T> StateCell<T> {
@@ -24,5 +26,24 @@ impl<T> StateCell<T> {
             Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) => None,
         }
+    }
+}
+
+/// Async counterpart for state that must be moved between runtime tasks.
+/// It exposes the same narrow owner-facing operation without leaking the
+/// concrete synchronization primitive into domain structs.
+pub(crate) struct AsyncStateCell<T>(AsyncMutex<T>);
+
+impl<T> AsyncStateCell<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(AsyncMutex::new(value))
+    }
+
+    pub(crate) async fn lock(&self) -> AsyncMutexGuard<'_, T> {
+        self.0.lock().await
+    }
+
+    pub(crate) fn get_mut(&mut self) -> &mut T {
+        self.0.get_mut()
     }
 }
