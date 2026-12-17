@@ -85,53 +85,15 @@ class _SidebarState extends ConsumerState<_Sidebar> {
     SessionDirectoryRow row, {
     required bool deleting,
     VoidCallback? showActiveSessions,
-  }) async {
-    final commands = client.threadCommands;
-    if (commands.isThreadRemovalPending(row.threadId)) return;
-    final messenger = ScaffoldMessenger.of(context);
-    final confirmed = await _confirmThreadRemoval(
+  }) {
+    return removeThreadFromShell(
       context,
+      client,
       row,
       deleting: deleting,
-    );
-    if (confirmed != true || !mounted || !identical(_client, client)) return;
-    if (commands.isThreadRemovalPending(row.threadId)) return;
-
-    final l10n = context.l10n;
-    showActiveSessions?.call();
-    widget.onNavigate?.call();
-
-    Object? failure;
-    try {
-      await (deleting
-          ? commands.deleteThread(row.threadId)
-          : commands.archiveThread(row.threadId));
-    } catch (error) {
-      failure = error;
-    }
-    if (!messenger.mounted || !identical(_client, client) || client.isClosed) {
-      return;
-    }
-    final String message;
-    if (failure == null) {
-      message = deleting
-          ? l10n.sidebarDeleteSessionSucceeded(row.title)
-          : l10n.sidebarArchiveSessionSucceeded(row.title);
-    } else {
-      final reason = mounted
-          ? context.recoveryIssueFailureLabel(failure)
-          : failure.toString();
-      message = deleting
-          ? l10n.sidebarDeleteSessionResultFailed(row.title, reason)
-          : l10n.sidebarArchiveSessionResultFailed(row.title, reason);
-    }
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(message),
-        behavior: SnackBarBehavior.floating,
-        showCloseIcon: true,
-        duration: Duration(seconds: failure == null ? 5 : 8),
-      ),
+      showActiveSessions: showActiveSessions,
+      onNavigate: widget.onNavigate,
+      ownsClient: () => mounted && identical(_client, client),
     );
   }
 
@@ -318,7 +280,14 @@ class _SidebarState extends ConsumerState<_Sidebar> {
             case SidebarThreadAction.retryRecovery:
               await client.directoryCommands.retryRecovery();
             case SidebarThreadAction.restore:
-              await client.directoryCommands.restoreThread(row.threadId);
+              final pending = ref.read(threadRestorePendingProvider.notifier);
+              pending.mark(row.threadId);
+              try {
+                await client.directoryCommands.restoreThread(row.threadId);
+                ref.invalidate(threadWorktreeStatusProvider(row.threadId));
+              } finally {
+                pending.clear(row.threadId);
+              }
             case SidebarThreadAction.originalWorkspace:
               await _showArchivedWorkspace(row, project);
           }

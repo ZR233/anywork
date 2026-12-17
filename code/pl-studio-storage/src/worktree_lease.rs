@@ -6,6 +6,7 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 use crate::studio_objects::PersistedStudioObject;
 
@@ -48,6 +49,59 @@ impl WorktreeLeaseOwnerKind {
     }
 }
 
+/// Progress of the one-time move out of the retired in-repository worktree pool.
+///
+/// The value is persisted so an interrupted move keeps its responsibility: `None` needs no
+/// move, the two pending values name the original location, and `MigrationFailed` keeps the
+/// original checkout in place for a retry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorktreeMigrationState {
+    #[default]
+    None,
+    PendingLocalMove,
+    PendingRemoteMove,
+    MigrationFailed,
+}
+
+impl WorktreeMigrationState {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::PendingLocalMove => "pendingLocalMove",
+            Self::PendingRemoteMove => "pendingRemoteMove",
+            Self::MigrationFailed => "migrationFailed",
+        }
+    }
+}
+
+/// Whether `path` lies inside the retired in-repository pool `<repository_root>/.anywork/worktrees/`.
+///
+/// Comparison follows host path component semantics so `/`, `\` and Windows verbatim prefixes
+/// cannot make one frozen workspace look like two; letter case is never folded and the stored
+/// spelling is never rewritten.
+pub fn is_legacy_repository_pool_path(repository_root: &str, path: &str) -> bool {
+    let root = dunce::simplified(Path::new(repository_root));
+    let candidate = dunce::simplified(Path::new(path));
+    let Ok(relative) = candidate.strip_prefix(root) else {
+        return false;
+    };
+    let mut depth = 0;
+    for component in relative.components() {
+        let accepted = match component {
+            std::path::Component::Normal(name) if depth == 0 => name == ".anywork",
+            std::path::Component::Normal(name) if depth == 1 => name == "worktrees",
+            std::path::Component::Normal(_) => true,
+            _ => false,
+        };
+        if !accepted {
+            return false;
+        }
+        depth += 1;
+    }
+    depth >= 3
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorktreeLease {
@@ -63,6 +117,26 @@ pub struct WorktreeLease {
     pub path: String,
     pub base_commit: String,
     pub git_phase: LeaseGitPhase,
+    /// 创建时选择的起始分支或引用；未记录时为 `None`。
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    /// 归档快照或最近记录到的 `HEAD` 提交。
+    #[serde(default)]
+    pub head_commit: Option<String>,
+    /// 归档前或当前已知的具名分支；detached 时为 `None`。
+    #[serde(default)]
+    pub branch_name: Option<String>,
+    /// 归档恢复快照引用，例如 `refs/anywork/snapshots/<safe-id>`。
+    #[serde(default)]
+    pub snapshot_ref: Option<String>,
+    #[serde(default)]
+    pub snapshot_commit: Option<String>,
+    /// 旧仓库内工作树池的一次性位置迁移状态。
+    #[serde(default)]
+    pub migration_state: WorktreeMigrationState,
+    /// 仍处于待迁移或迁移失败状态时记录的原旧路径。
+    #[serde(default)]
+    pub legacy_path: Option<String>,
 }
 
 /// A preserved legacy checkout has no proof that creation or removal completed.
@@ -77,6 +151,11 @@ pub enum LeaseGitPhase {
 }
 
 impl WorktreeLease {
+    /// Whether this lease points into the retired in-repository worktree pool.
+    pub fn is_legacy_pool_path(&self) -> bool {
+        is_legacy_repository_pool_path(&self.repository_root, &self.path)
+    }
+
     /// Moves the lease to `state` and bumps its revision.
     pub fn transition(&mut self, state: WorktreeLeaseState) {
         self.revision = self.revision.saturating_add(1);
@@ -96,7 +175,7 @@ impl PersistedStudioObject for WorktreeLease {
 
     const OWNER_KIND: &'static str = "agent";
     const OBJECT_KIND: &'static str = "worktreeLease";
-    const SCHEMA_VERSION: i64 = 6;
+    const SCHEMA_VERSION: i64 = 7;
 
     fn revision(&self) -> u64 {
         self.revision

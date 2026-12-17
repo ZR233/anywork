@@ -287,7 +287,7 @@
     }
   },
   "sidebarArchiveSessionConfirmTitle": "归档会话",
-  "sidebarArchiveSessionConfirmBody": "归档将停止该会话及其子会话，删除专属工作树及其中的未提交内容，并清理临时文件。会话历史与附件将保留。",
+  "sidebarArchiveSessionConfirmBody": "归档将停止该会话及其子会话，先保存当前工作区快照，再移除受管工作树并清理临时文件。取消归档时会自动重建并还原快照。会话历史与附件将保留。",
   "sidebarArchiveSessionConfirmAction": "归档",
   "sidebarArchiveSessionSucceeded": "已归档“{title}”",
   "sidebarArchiveSessionResultFailed": "无法归档“{title}”。{reason}",
@@ -300,7 +300,7 @@
       }
     }
   },
-  "sidebarDeleteSessionConfirmBody": "这将永久删除该会话树的聊天记录、附件与资源、笔记与计划、报告与评价、调用统计、临时文件、产物及专属工作树，且无法恢复。普通项目目录不受影响。",
+  "sidebarDeleteSessionConfirmBody": "这将永久删除该会话树的聊天记录、附件与资源、笔记与计划、报告与评价、调用统计、临时文件、产物、受管工作树及归档恢复快照，且无法恢复。普通项目目录不受影响。",
   "sidebarDeleteSessionConfirmAction": "永久删除",
   "sidebarDeleteSessionSucceeded": "已删除“{title}”",
   "sidebarDeleteSessionResultFailed": "无法删除“{title}”。{reason}",
@@ -314,6 +314,71 @@
   "commonSave": "保存",
   "sidebarNewSession": "新建会话",
   "sidebarSessionWorktree": "会话工作树",
+  "sidebarWorktreeIssue": "工作树异常",
+  "sidebarArchiveWorktreeMissingConfirmBody": "工作树目录已不存在，归档将直接停止该会话及其子会话并清理临时文件，不再保存工作区快照。会话历史与附件将保留。",
+  "composerWorktreeBaseTooltip": "工作树起始分支",
+  "composerWorktreeBaseDefault": "默认（当前 HEAD）",
+  "composerWorktreeBaseSearch": "搜索分支",
+  "composerWorktreeBaseRefresh": "刷新分支列表",
+  "composerWorktreeBaseUnborn": "仓库尚无提交",
+  "worktreeStatusHeadTag": "HEAD",
+  "worktreeStatusDetached": "detached @ {commit}",
+  "@worktreeStatusDetached": {
+    "placeholders": {
+      "commit": {
+        "type": "String"
+      }
+    }
+  },
+  "worktreeStatusChangedCount": "+{count}",
+  "@worktreeStatusChangedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "worktreeStatusBaseline": "基线 {ref} · {commit}",
+  "@worktreeStatusBaseline": {
+    "placeholders": {
+      "ref": {
+        "type": "String"
+      },
+      "commit": {
+        "type": "String"
+      }
+    }
+  },
+  "worktreeStatusMissing": "工作树缺失",
+  "worktreeStatusAnomaly": "工作树异常",
+  "worktreeStatusMigrationPending": "迁移待处理",
+  "worktreeStatusCreateBranch": "在此创建分支…",
+  "worktreeStatusRefresh": "刷新状态",
+  "worktreeStatusCopyPath": "复制工作树路径",
+  "worktreeStatusCopyOriginalPath": "复制原路径",
+  "worktreeStatusRecreate": "重新创建工作树",
+  "worktreeStatusRetryMigration": "重试迁移工作树",
+  "worktreeStatusRecreated": "工作树已重新创建",
+  "worktreeStatusMigrationRetried": "工作树迁移已完成",
+  "worktreeStatusPathCopied": "已复制工作树路径",
+  "worktreeCreateBranchTitle": "在此创建分支",
+  "worktreeCreateBranchHint": "feat/my-branch",
+  "worktreeCreateBranchConfirm": "创建",
+  "worktreeCreateBranchEmpty": "分支名不能为空。",
+  "worktreeCreateBranchInvalid": "分支名不能包含空格。",
+  "worktreeCreateBranchSucceeded": "已创建分支 {name}",
+  "@worktreeCreateBranchSucceeded": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "missingWorktreeTitle": "工作树目录已不存在",
+  "missingWorktreeSnapshotTag": "含恢复快照",
+  "missingWorktreeArchive": "归档会话",
+  "missingWorktreeRecreate": "重新创建工作树",
+  "missingWorktreeComposerBlocked": "工作树缺失，重新创建后才能发送",
   "sidebarOpenProject": "打开项目",
   "sidebarSettings": "设置",
   "sidebarUpdateNow": "更新",

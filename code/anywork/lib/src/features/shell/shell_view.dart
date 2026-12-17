@@ -201,6 +201,7 @@ typedef SidebarThreadView = ({
   bool selected,
   bool pinned,
   StudioRecoveryIssue? recoveryIssue,
+  bool worktreeUnavailable,
 });
 
 /// Read-only, per-identity projection; no list overlay or runtime subscription.
@@ -220,6 +221,22 @@ SidebarThreadView sidebarThreadView(Ref ref, String threadId) {
     ),
     recoveryIssue: ref.watch(
       sidebarRecoveryIssueProvider(row?.workspaceId, threadId: threadId),
+    ),
+    // 恢复目录把同一会话的多个问题按影响排序，行首只展示其中影响最大的一条；工作树
+    // 标记单独读取这条会话自己的工作树受检结论，不因执行受阻等问题挡在前面而失去提醒。
+    worktreeUnavailable: ref.watch(
+      recoveryStoreProvider.select((state) {
+        final issues = recoveryIssuesForTarget(
+          state.value?.values ?? const [],
+          workspaceId: row?.workspaceId,
+          threadId: threadId,
+        );
+        return issues.any(
+          (issue) =>
+              issue.worktree != null &&
+              issue.worktree!.inspection != WorktreeInspection.available,
+        );
+      }),
     ),
   );
 }

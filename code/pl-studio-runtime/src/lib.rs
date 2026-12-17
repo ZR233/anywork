@@ -84,16 +84,17 @@ pub use studio::LocationPreviewSnapshot;
 pub use studio::StudioBotsHandle;
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
-    AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, AttachmentStorage, DesktopAction,
-    DesktopFileRequest, DesktopFileResult, DisplayDownloadOutcome, DisplayDownloadRequest,
-    DraftAcpSelection, DraftAttachment, DraftBackend, PersistenceState, PersistenceStateSnapshot,
-    SessionDraft, SessionDraftContent, SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate,
-    SshServerRuntimeEntry, StudioAccountsHandle, StudioAcpHandle, StudioConfigurationSource,
-    StudioDelegationHandle, StudioDirectoryState, StudioFilesHandle, StudioHostKind,
-    StudioInstance, StudioInstanceLease, StudioLspHandle, StudioMcpHandle, StudioModesHandle,
-    StudioReadyUpdate, StudioRecoveryImpact, StudioRecoveryIssue, StudioRecoveryIssueAction,
-    StudioRecoveryIssueCategory, StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner,
-    StudioRuntime, StudioRuntimeLifecycleState, StudioRuntimeOptions, StudioRuntimeSnapshot,
+    AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, AttachmentStorage, BranchInfoDto,
+    DesktopAction, DesktopFileRequest, DesktopFileResult, DisplayDownloadOutcome,
+    DisplayDownloadRequest, DraftAcpSelection, DraftAttachment, DraftBackend, PersistenceState,
+    PersistenceStateSnapshot, RepositoryBranchListingDto, SessionDraft, SessionDraftContent,
+    SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate, SshServerRuntimeEntry,
+    StudioAccountsHandle, StudioAcpHandle, StudioConfigurationSource, StudioDelegationHandle,
+    StudioDirectoryState, StudioFilesHandle, StudioHostKind, StudioInstance, StudioInstanceLease,
+    StudioLspHandle, StudioMcpHandle, StudioModesHandle, StudioReadyUpdate, StudioRecoveryImpact,
+    StudioRecoveryIssue, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
+    StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner, StudioRuntime,
+    StudioRuntimeLifecycleState, StudioRuntimeOptions, StudioRuntimeSnapshot,
     StudioRuntimeStateKind, StudioSettingsHandle, StudioSkillsHandle, StudioSshHandle,
     StudioStartAcpThreadRequest, StudioStartNewThreadRequest, StudioStartNewThreadResponse,
     StudioStartupError, StudioStartupErrorKind, StudioStartupPolicy, StudioStartupRecovery,
@@ -101,7 +102,7 @@ pub use studio::{
     StudioSubmitPromptResponse, StudioUpdateActivity, StudioUpdatePreparationResult,
     StudioUpdateStateSnapshot, StudioUpdaterHandle, StudioWorktreeInspection,
     StudioWorktreeRecoveryPreview, ThreadMetadataObservation, ThreadPreparationObserver,
-    ThreadRecord, ThreadsObservation, WorkspaceRecord,
+    ThreadRecord, ThreadWorktreeStatusDto, ThreadsObservation, WorkspaceRecord,
 };
 pub use studio::{
     CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,

@@ -112,6 +112,7 @@ impl FirstInputDriver {
                 defaults,
                 &project,
                 request.workspace_mode,
+                request.worktree_base_ref.as_deref(),
                 &report,
             )
             .await?;

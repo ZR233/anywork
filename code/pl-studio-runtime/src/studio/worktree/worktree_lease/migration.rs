@@ -8,6 +8,33 @@ mod tests {
         ActiveModelTrait, ActiveValue::Set, DatabaseConnection, EntityTrait, IntoActiveModel,
     };
 
+    /// A lease persisted before schema 7 gains its optional archive and move fields. A lease
+    /// which still names the retired in-repository pool keeps that location and is marked for the
+    /// controlled move; a cleaned lease owns no directory and needs none.
+    fn seal_schema_seven(payload: &mut serde_json::Value) {
+        for field in [
+            "baseRef",
+            "headCommit",
+            "branchName",
+            "snapshotRef",
+            "snapshotCommit",
+        ] {
+            payload[field] = serde_json::Value::Null;
+        }
+        let retired = payload["state"] != "cleaned";
+        payload["migrationState"] = if retired {
+            "pendingLocalMove".into()
+        } else {
+            "none".into()
+        };
+        let legacy_path = if retired {
+            payload["path"].clone()
+        } else {
+            serde_json::Value::Null
+        };
+        payload["legacyPath"] = legacy_path;
+    }
+
     async fn insert(
         db: &DatabaseConnection,
         owner: &str,
@@ -97,13 +124,14 @@ mod tests {
                 _ => "legacyUnknown",
             }
             .into();
+            seal_schema_seven(&mut old_payload);
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&new.payload_json)?,
                 old_payload
             );
             assert_eq!(new.revision, old.revision);
             assert_eq!(new.updated_at, old.updated_at);
-            assert_eq!(new.schema_version, 6);
+            assert_eq!(new.schema_version, 7);
             assert_eq!(new.payload_hash, content_hash(new.payload_json.as_bytes()));
         }
         assert_eq!(load_leases(&store).await?, leases, "upgrade is idempotent");
@@ -170,11 +198,12 @@ mod tests {
                 _ => "legacyUnknown",
             }
             .into();
+            seal_schema_seven(&mut expected);
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&migrated.payload_json)?,
                 expected
             );
-            assert_eq!(migrated.schema_version, 6);
+            assert_eq!(migrated.schema_version, 7);
             assert_eq!(migrated.revision, original.revision);
             assert_eq!(migrated.updated_at, original.updated_at);
             assert_eq!(
@@ -245,11 +274,11 @@ mod tests {
                 .context("original SSH row")?;
             let owner = &row.owner_id;
             let expected = format!(
-                r#"{{"revision":17,"state":"preserved","ownerKind":"child","ownerThreadId":"{owner}","rootThreadId":"root","workspaceId":"project","sshAlias":"saved-endpoint","repositoryRoot":"/repo","path":"/repo/.anywork/worktrees/root/{owner}","baseCommit":"frozen-base","gitPhase":"legacyUnknown"}}"#
+                r#"{{"revision":17,"state":"preserved","ownerKind":"child","ownerThreadId":"{owner}","rootThreadId":"root","workspaceId":"project","sshAlias":"saved-endpoint","repositoryRoot":"/repo","path":"/repo/.anywork/worktrees/root/{owner}","baseCommit":"frozen-base","gitPhase":"legacyUnknown","baseRef":null,"headCommit":null,"branchName":null,"snapshotRef":null,"snapshotCommit":null,"migrationState":"pendingRemoteMove","legacyPath":"/repo/.anywork/worktrees/root/{owner}"}}"#
             );
-            assert_eq!(row.payload_json, expected, "canonical schema 6 bytes");
+            assert_eq!(row.payload_json, expected, "canonical schema 7 bytes");
             assert_eq!(row.payload_hash, content_hash(expected.as_bytes()));
-            assert_eq!(row.schema_version, 6);
+            assert_eq!(row.schema_version, 7);
             assert_eq!(row.revision, old.revision);
             assert_eq!(row.updated_at, old.updated_at);
         }

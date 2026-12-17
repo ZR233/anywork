@@ -39,6 +39,8 @@ pub struct BridgeDraftAttachment {
 pub struct BridgeSessionDraftContent {
     pub workspace_id: Option<String>,
     pub workspace_mode: BridgeAcpWorkspaceMode,
+    /// `worktree` 会话的起始分支或引用；`local` 模式与切换项目后为空。
+    pub worktree_base_ref: Option<String>,
     pub mode: String,
     pub delegation_mode: Option<BridgeDelegationMode>,
     pub delegation_preference: Option<BridgeDelegationPreference>,
@@ -458,6 +460,7 @@ fn draft_view(source: studio::SessionDraft) -> Result<BridgeSessionDraft, Bridge
                 studio::ThreadWorkspaceMode::Local => BridgeAcpWorkspaceMode::Local,
                 studio::ThreadWorkspaceMode::Worktree => BridgeAcpWorkspaceMode::Worktree,
             },
+            worktree_base_ref: content.worktree_base_ref,
             mode: content.mode.as_str().to_owned(),
             delegation_mode: content.delegation_mode.map(Into::into),
             delegation_preference: content.delegation_preference.map(Into::into),
@@ -540,6 +543,7 @@ impl TryFrom<BridgeSessionDraftContent> for studio::SessionDraftContent {
                 BridgeAcpWorkspaceMode::Local => studio::ThreadWorkspaceMode::Local,
                 BridgeAcpWorkspaceMode::Worktree => studio::ThreadWorkspaceMode::Worktree,
             },
+            worktree_base_ref: source.worktree_base_ref,
             mode: studio::mode::ThreadModeId::new(source.mode).map_err(anyhow::Error::from)?,
             delegation_mode: source.delegation_mode.map(Into::into),
             delegation_preference: source.delegation_preference.map(Into::into),

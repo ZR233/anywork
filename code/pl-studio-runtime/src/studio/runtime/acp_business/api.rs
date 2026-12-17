@@ -142,6 +142,7 @@ impl super::super::session_draft::FirstInputDriver {
                 defaults,
                 &project,
                 content.workspace_mode,
+                content.worktree_base_ref.as_deref(),
                 &report,
             )
             .await?;

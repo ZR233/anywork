@@ -117,7 +117,12 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
               _project.workspaceMode.isWorktree) {
             _project = _project.copyWith(
               workspaceMode: ThreadWorkspaceMode.local,
+              worktreeBaseRef: null,
             );
+            _publish();
+          } else if (_project.worktreeBaseRef != null) {
+            // 起始引用属于被切换走的项目仓库；新项目从仓库 `HEAD` 开始。
+            _project = _project.copyWith(worktreeBaseRef: null);
             _publish();
           }
           _editVersion++;
@@ -413,7 +418,28 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         .where((project) => project.id == workspaceId)
         .firstOrNull;
     if (workspace?.isStandalone == true && mode.isWorktree) return;
-    _edit(workspaceId, _project.copyWith(workspaceMode: mode));
+    _edit(
+      workspaceId,
+      _project.copyWith(
+        workspaceMode: mode,
+        // 起始引用只属于 `worktree` 会话；`local` 模式没有该事实。
+        worktreeBaseRef: mode.isWorktree ? _project.worktreeBaseRef : null,
+      ),
+    );
+  }
+
+  @override
+  void setWorktreeBaseRef(String workspaceId, String? baseRef) {
+    final normalized = switch (baseRef?.trim()) {
+      null => null,
+      '' => null,
+      final value => value,
+    };
+    if (!_editable || !_project.workspaceMode.isWorktree) return;
+    if (_project.worktreeBaseRef == normalized && _workspaceId == workspaceId) {
+      return;
+    }
+    _edit(workspaceId, _project.copyWith(worktreeBaseRef: normalized));
   }
 
   @override

@@ -132,6 +132,30 @@ abstract class StudioTransport
     required String ownerThreadId,
     required int expectedLeaseRevision,
   });
+
+  /// 列出 Project 仓库的本地分支与当前检出点。
+  Future<RepositoryBranchListing> listWorkspaceBranches(String workspaceId);
+
+  /// 读取一个会话工作树的当前状态；该会话没有工作树租约时为 null。
+  Future<ThreadWorktreeStatus?> getThreadWorktreeStatus(String threadId);
+
+  /// 把受管检出点的 detached `HEAD` 变成同提交上的具名分支。
+  Future<ThreadWorktreeStatus> createThreadWorktreeBranch(
+    String threadId,
+    String branchName,
+  );
+
+  /// 重建缺失的会话工作树；优先用归档恢复快照，其次按起始引用或记录提交重建。
+  Future<ThreadWorktreeStatus> recreateThreadWorktree(
+    String threadId, {
+    String? baseRef,
+  });
+
+  /// 重试旧工作树池的一次性位置迁移。
+  Future<ThreadWorktreeStatus?> retryWorktreeMigration({
+    required String ownerKind,
+    required String ownerThreadId,
+  });
   @override
   Future<StudioBootstrap> readBootstrap();
   Future<SessionDirectoryRow> restoreThread(String threadId);
@@ -173,6 +197,7 @@ abstract class StudioTransport
     required DelegationPreference delegationPreference,
     String? serviceTier,
     String? workspaceMode,
+    String? worktreeBaseRef,
   });
   Future<RenameThreadCommandReply> renameThread(
     String threadId,

@@ -78,6 +78,18 @@ impl StudioStore {
             .map_err(adapt_preparation_error)
     }
 
+    pub(crate) async fn relocate_preparation_binding(
+        &self,
+        id: &str,
+        from: &WorkspaceIdentity,
+        to: &WorkspaceIdentity,
+    ) -> Result<()> {
+        self.product
+            .relocate_thread_preparation_binding(id, from, to)
+            .await
+            .map_err(adapt_preparation_error)
+    }
+
     #[cfg(test)]
     pub(crate) async fn require_preparation_save(
         &self,

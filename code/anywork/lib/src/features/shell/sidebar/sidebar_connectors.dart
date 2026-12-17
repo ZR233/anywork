@@ -15,6 +15,7 @@ import '../../../presentation/providers/use_client_resource.dart';
 import '../shell_view.dart';
 import 'sidebar_directory_owner.dart';
 import 'sidebar_views.dart';
+import 'thread_restore_pending.dart';
 
 void _refreshObservation(Future<void> refresh, String identity) {
   unawaited(
@@ -297,6 +298,11 @@ class SidebarThreadConnector extends ConsumerWidget {
         (pending) => pending.contains(threadId),
       ),
     );
+    final restorePending = ref.watch(
+      threadRestorePendingProvider.select(
+        (pending) => pending.contains(threadId),
+      ),
+    );
     final row = view.metadata.frame?.row;
     return SidebarThreadContent(
       threadId: threadId,
@@ -314,10 +320,12 @@ class SidebarThreadConnector extends ConsumerWidget {
         selected: view.selected,
         pinned: view.pinned,
         recoveryIssue: view.recoveryIssue,
+        worktreeUnavailable: view.worktreeUnavailable,
         hostApps: hostApps,
         touchMode: touchMode,
         archived: archived,
         removalPending: removalPending,
+        restorePending: restorePending,
         costDetailsBuilder: row.parentAgentId != null
             ? null
             : (_, compact) => _SidebarSessionCostDetails(

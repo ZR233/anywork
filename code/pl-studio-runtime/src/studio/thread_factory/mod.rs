@@ -576,6 +576,7 @@ mod review_archive_tests {
         protocol.workspace_path = root.to_string_lossy().into_owned();
         register(&physical.events, &protocol, &protocol.workspace_path).await?;
         let path = WorktreeManager::allocate_path(
+            &root.join("home/worktrees"),
             &root,
             "root",
             &WorktreeOwnership::Session {
@@ -583,6 +584,13 @@ mod review_archive_tests {
             },
         );
         let mut lease = WorktreeLease {
+            base_ref: None,
+            head_commit: None,
+            branch_name: None,
+            snapshot_ref: None,
+            snapshot_commit: None,
+            migration_state: pl_studio_storage::worktree_lease::WorktreeMigrationState::None,
+            legacy_path: None,
             git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::Bound,
             revision: 1,
             state: WorktreeLeaseState::Prepared,

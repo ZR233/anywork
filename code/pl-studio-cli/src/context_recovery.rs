@@ -54,6 +54,7 @@ async fn live_context_compaction_and_reopen() -> Result<()> {
             delegation_mode: None,
             delegation_preference: None,
             workspace_mode: ThreadWorkspaceMode::Local,
+            worktree_base_ref: None,
             options: Default::default(),
             preparation_observer: None,
         })

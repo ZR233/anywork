@@ -228,9 +228,11 @@ class SidebarThreadRow extends StatelessWidget {
     required this.onSelect,
     required this.onAction,
     this.recoveryIssue,
+    this.worktreeUnavailable = false,
     this.archived = false,
     this.touchMode = false,
     this.removalPending = false,
+    this.restorePending = false,
     this.costDetailsBuilder,
   });
 
@@ -242,9 +244,16 @@ class SidebarThreadRow extends StatelessWidget {
   final VoidCallback onSelect;
   final ValueChanged<SidebarThreadAction> onAction;
   final StudioRecoveryIssue? recoveryIssue;
+
+  /// 该会话的工作树在恢复目录里带有不可用的受检结论。
+  ///
+  /// 行首指示只展示该会话影响最大的一条恢复问题；工作树结论由调用方单独投影，因此
+  /// 执行受阻等其他问题不会遮住行尾的工作树提醒。
+  final bool worktreeUnavailable;
   final bool archived;
   final bool touchMode;
   final bool removalPending;
+  final bool restorePending;
   final Widget Function(BuildContext context, bool compact)? costDetailsBuilder;
 
   ThreadStatusView? get _status => switch (row.backend) {
@@ -257,6 +266,10 @@ class SidebarThreadRow extends StatelessWidget {
       null => null,
     },
   };
+
+  /// 活跃工作树会话在恢复目录里带有不可用的物理检查结论。
+  bool get _worktreeAnomaly =>
+      worktreeUnavailable && row.workspaceMode.isWorktree && !archived;
 
   @override
   Widget build(BuildContext context) {
@@ -319,11 +332,16 @@ class SidebarThreadRow extends StatelessWidget {
                   dimension: 28,
                   child: Center(
                     child: Tooltip(
-                      message: context.l10n.sidebarSessionWorktree,
+                      message: _worktreeAnomaly
+                          ? context.l10n.sidebarWorktreeIssue
+                          : context.l10n.sidebarSessionWorktree,
                       child: Icon(
                         Icons.account_tree_outlined,
                         key: StudioDriverKeys.threadWorkspaceMode(row.threadId),
                         size: 15,
+                        color: _worktreeAnomaly
+                            ? context.statusColors.warning
+                            : null,
                       ),
                     ),
                   ),
@@ -350,9 +368,17 @@ class SidebarThreadRow extends StatelessWidget {
                       tooltip: context.l10n.sidebarRestore,
                       icon: Icons.unarchive_outlined,
                       minTarget: target,
-                      onPressed: removalPending
+                      onPressed: removalPending || restorePending
                           ? null
                           : () => onAction(SidebarThreadAction.restore),
+                      child: restorePending
+                          ? const SizedBox.square(
+                              dimension: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                              ),
+                            )
+                          : null,
                     ),
                     _tileIconButton(
                       key: StudioDriverKeys.deleteThread(row.threadId),

@@ -4,7 +4,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, State
 use sea_orm_migration::{MigrationName, MigrationTrait, MigratorTrait, SchemaManager};
 use std::{future::Future, marker::PhantomData};
 
-pub const STUDIO_DATABASE_SCHEMA_VERSION: i64 = 29;
+pub const STUDIO_DATABASE_SCHEMA_VERSION: i64 = 30;
 
 /// The explicit historical AgentClose codec can migrate embedded worktree ownership
 /// in the schema transaction; it is never invoked during ordinary product reads.
@@ -49,7 +49,7 @@ async fn admit<U: LegacyAgentCloseUpgrade>(db: &DatabaseConnection) -> Result<()
         );
     } else {
         ensure!(
-            (22..=29).contains(&version),
+            (22..=30).contains(&version),
             crate::migration_policy::migration_error(
                 "Studio product",
                 "preflight",
@@ -145,7 +145,37 @@ impl<U: LegacyAgentCloseUpgrade> MigratorTrait for Migrator<U> {
             Box::new(RemoveDirectoryMirrors::<U>(PhantomData)),
             Box::new(AgentEvaluationGroups),
             Box::new(EmbeddedGit::<U>(PhantomData)),
+            Box::new(WorktreeHomePool::<U>(PhantomData)),
         ]
+    }
+}
+
+/// One-time upgrade of persisted worktree leases to schema 7 and of the user-level worktree
+/// pool location. The historical codec receives the same single transaction, so lease rows in
+/// the retired `<repo>/.anywork/worktrees/` pool are marked for their controlled move and no
+/// physical directory is touched here.
+struct WorktreeHomePool<U>(PhantomData<U>);
+impl<U> MigrationName for WorktreeHomePool<U> {
+    fn name(&self) -> &str {
+        "m20261217_000009_worktree_home_pool"
+    }
+}
+#[sea_orm_migration::async_trait::async_trait]
+impl<U: LegacyAgentCloseUpgrade> MigrationTrait for WorktreeHomePool<U> {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        if version(db).await? >= 30 {
+            // Re-enrolling a current file must never replay the lease or pool migration.
+            return Ok(());
+        }
+        U::upgrade(db)
+            .await
+            .map_err(|error| DbErr::Migration(format!("{error:#}")))?;
+        db.execute_unprepared("PRAGMA user_version=30").await?;
+        Ok(())
     }
 }
 
@@ -492,7 +522,7 @@ mod schema_upgrade_tests {
 
         migrate::<NoHistoricalCloseRows>(&db).await?;
         validate_database::<StudioProductSchema<NoHistoricalCloseRows>>(&db).await?;
-        assert_eq!(database_schema_version(&db).await?, 29);
+        assert_eq!(database_schema_version(&db).await?, 30);
         assert!(
             db.query_one_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,

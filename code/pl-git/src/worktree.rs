@@ -129,7 +129,7 @@ pub struct WorktreeStatus {
     pub ignored_files: Vec<String>,
 }
 
-fn text(path: &Path) -> Result<String> {
+pub(crate) fn text(path: &Path) -> Result<String> {
     Ok(path
         .to_str()
         .ok_or(Error::Unsupported("non-UTF8 Git path"))?

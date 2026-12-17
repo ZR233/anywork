@@ -3,7 +3,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use futures::{FutureExt, future::BoxFuture};
 use sea_orm::ConnectionTrait;
 
-use super::super::worktree_lease::{load_leases, test_support::prepared_child_lease};
+use super::super::worktree_lease::{
+    load_leases,
+    test_support::{prepared_child_lease, test_pool_root},
+};
 use super::*;
 use crate::agent::worktree::{WorktreeCreateFailure, WorktreeStatus};
 use crate::studio::StudioStore;
@@ -149,7 +152,11 @@ async fn invalid_physical_cleanup_keeps_the_lease_and_checkout() -> Result<()> {
             io.replacement_after_remove.store(true, Ordering::Release);
         }
         let io = Arc::new(io);
-        let manager = WorktreeManager::new(temp.path().to_owned(), io.clone());
+        let manager = WorktreeManager::new(
+            test_pool_root(temp.path()),
+            temp.path().to_owned(),
+            io.clone(),
+        );
         assert!(
             cleanup_workspace(
                 &store,
@@ -185,7 +192,11 @@ async fn rejected_cleanup_completion_keeps_its_receipt_and_does_not_remove_twice
     let prepared = prepared_child_lease(temp.path(), "cleanup");
     leases.record_durable(prepared.clone()).await?;
     let io = Arc::new(CleanupIo::new(&prepared));
-    let manager = WorktreeManager::new(temp.path().to_owned(), io.clone());
+    let manager = WorktreeManager::new(
+        test_pool_root(temp.path()),
+        temp.path().to_owned(),
+        io.clone(),
+    );
     store.database().execute_unprepared("CREATE TRIGGER reject_cleaned BEFORE UPDATE ON studio_objects WHEN json_extract(NEW.payload_json,'$.state')='cleaned' BEGIN SELECT RAISE(ABORT,'controlled completion rejection'); END").await?;
     assert!(
         cleanup_workspace(
@@ -248,7 +259,11 @@ async fn cancelled_cleanup_reentry_waits_for_its_completion_ack() -> Result<()> 
     let next = prepared_child_lease(temp.path(), "cancelled-cleanup");
     leases.record_durable(next.clone()).await?;
     let io = Arc::new(CleanupIo::new(&next));
-    let manager = WorktreeManager::new(temp.path().to_owned(), io.clone());
+    let manager = WorktreeManager::new(
+        test_pool_root(temp.path()),
+        temp.path().to_owned(),
+        io.clone(),
+    );
     let (waiting, release) = lease_acks.arm(&next.owner_thread_id, WorktreeLeaseState::Cleaned);
     let cleanup_leases = leases.clone();
     let cleanup_store = store.clone();

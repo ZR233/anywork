@@ -20,6 +20,7 @@ import '../types/session_directory.dart';
 import '../types/settings.dart';
 import '../types/thread_preparation.dart';
 import '../types/thread_stream.dart';
+import '../types/worktree.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
@@ -109,4 +110,50 @@ Future<BridgeWorkflowRuntimeGraphSnapshot?> getThreadWorkflowGraph({
   required String threadId,
 }) => RustLib.instance.api.crateApiStudioHandlersThreadGetThreadWorkflowGraph(
   threadId: threadId,
+);
+
+/// Lists one Project's local branches together with its current checkout.
+Future<BridgeRepositoryBranchListingDto> listWorkspaceBranches({
+  required String workspaceId,
+}) => RustLib.instance.api.crateApiStudioHandlersThreadListWorkspaceBranches(
+  workspaceId: workspaceId,
+);
+
+/// Reports one Thread's worktree facts; `None` means the Thread has no worktree lease.
+Future<BridgeThreadWorktreeStatusDto?> getThreadWorktreeStatus({
+  required String threadId,
+}) => RustLib.instance.api.crateApiStudioHandlersThreadGetThreadWorktreeStatus(
+  threadId: threadId,
+);
+
+/// Turns the managed checkout's detached `HEAD` into a named branch at the same commit.
+Future<BridgeThreadWorktreeStatusDto> createThreadWorktreeBranch({
+  required String threadId,
+  required String branchName,
+}) =>
+    RustLib.instance.api.crateApiStudioHandlersThreadCreateThreadWorktreeBranch(
+      threadId: threadId,
+      branchName: branchName,
+    );
+
+/// Rebuilds a session worktree whose managed directory disappeared.
+///
+/// An archive recovery snapshot is preferred; without one the checkout is rebuilt from the
+/// requested base reference, the last recorded `HEAD`, the frozen base commit or the repository
+/// `HEAD`, in that order.
+Future<BridgeThreadWorktreeStatusDto> recreateThreadWorktree({
+  required String threadId,
+  String? baseRef,
+}) => RustLib.instance.api.crateApiStudioHandlersThreadRecreateThreadWorktree(
+  threadId: threadId,
+  baseRef: baseRef,
+);
+
+/// Repeats a failed or pending one-time relocation of a legacy worktree checkout.
+Future<BridgeThreadWorktreeStatusDto?> retryWorktreeMigration({
+  required String ownerKind,
+  required String ownerThreadId,
+}) => RustLib.instance.api.crateApiStudioHandlersThreadRetryWorktreeMigration(
+  ownerKind: ownerKind,
+  ownerThreadId: ownerThreadId,
 );

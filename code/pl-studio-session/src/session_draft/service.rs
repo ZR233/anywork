@@ -247,10 +247,20 @@ impl SessionDraftService {
                 content.workspace_mode = ThreadWorkspaceMode::Local;
             }
         }
+        // 起始引用只描述 `worktree` 会话的创建点；`local` 模式没有该事实。
+        if content.workspace_mode == ThreadWorkspaceMode::Local {
+            content.worktree_base_ref = None;
+        }
         let paths = self.store.paths().clone();
         self.run_command(closing, async move {
             tokio::task::spawn_blocking(move || {
                 let mut draft = load_editable_draft(&paths, &thread_id, expected_revision)?;
+                // 切换工作区或工作区模式后，上一次选择的起始引用不再是本次会话的事实。
+                if draft.content.workspace_id != content.workspace_id
+                    || draft.content.workspace_mode != content.workspace_mode
+                {
+                    content.worktree_base_ref = None;
+                }
                 if draft.content != content {
                     draft.content = content;
                     save_edit(&paths, &mut draft)?;

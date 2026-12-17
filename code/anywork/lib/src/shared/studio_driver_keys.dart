@@ -570,9 +570,44 @@ abstract final class StudioDriverKeys {
   static ValueKey<String> sessionWorkspaceModeOption(String mode) =>
       ValueKey<String>('session-workspace-mode-$mode');
 
+  /// 新建会话的「工作树起始分支」选择器触发器。
+  static const sessionWorktreeBaseBranch = ValueKey<String>(
+    'session-worktree-base-branch-selector',
+  );
+
+  /// 起始分支下拉的单个条目；`default` 是「默认（当前 HEAD）」那一行。
+  static ValueKey<String> sessionWorktreeBaseBranchOption(String ref) =>
+      ValueKey<String>('session-worktree-base-branch-$ref');
+
   /// Sidebar session-row workspace-mode marker; present only for `worktree`.
   static ValueKey<String> threadWorkspaceMode(String id) =>
       ValueKey<String>('thread-workspace-mode-$id');
+
+  /// 会话顶栏的工作树状态胶囊及其操作入口。
+  static const worktreeStatusPill = ValueKey<String>('worktree-status-pill');
+  static const worktreeCreateBranchAction = ValueKey<String>(
+    'worktree-create-branch-action',
+  );
+  static const worktreeCreateBranchInput = ValueKey<String>(
+    'worktree-create-branch-input',
+  );
+  static const worktreeCreateBranchConfirm = ValueKey<String>(
+    'worktree-create-branch-confirm',
+  );
+  static const worktreeRecreateAction = ValueKey<String>(
+    'worktree-recreate-action',
+  );
+
+  /// 会话详情的「工作树已缺失」内联警示条及其操作入口。
+  static const missingWorktreeBanner = ValueKey<String>(
+    'missing-worktree-banner',
+  );
+  static const missingWorktreeRecreateButton = ValueKey<String>(
+    'missing-worktree-recreate',
+  );
+  static const missingWorktreeArchiveButton = ValueKey<String>(
+    'missing-worktree-archive',
+  );
 
   static ValueKey<String> settingsRoleModel(String role) =>
       ValueKey<String>('settings-role-$role-model');

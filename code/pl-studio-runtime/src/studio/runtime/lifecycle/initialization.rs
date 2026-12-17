@@ -439,12 +439,34 @@ impl StudioRuntime {
             }
         }
         match leases {
-            Ok(leases) => self
-                .session_commands
-                .thread_factory
-                .restore_workspace_admission(leases)
-                .await
-                .map_err(|error| StudioStartupError::input("restore_workspace_admission", error))?,
+            Ok(leases) => {
+                // One-time relocation of retired in-repository checkouts happens before any
+                // workspace admission is restored, so every saved fact already names the pool.
+                let (leases, failed) = crate::studio::worktree::migration::migrate_local_leases(
+                    &self.store,
+                    &self.workspaces.worktrees,
+                    &self.workspaces.directory_state,
+                    &self.workspaces.ssh_manager,
+                    leases,
+                )
+                .await;
+                for lease in &failed {
+                    self.workspaces
+                        .workspace_recovery
+                        .publish_worktree_recovery(
+                            Some("the legacy worktree could not be moved into the worktree pool"),
+                            lease,
+                        )
+                        .await;
+                }
+                self.session_commands
+                    .thread_factory
+                    .restore_workspace_admission(leases)
+                    .await
+                    .map_err(|error| {
+                        StudioStartupError::input("restore_workspace_admission", error)
+                    })?;
+            }
             Err(error) => failures.push(StudioStartupError::input("worktree_leases", error)),
         }
         // Global SSH config is outside the product backup boundary; its diagnostic is independent.

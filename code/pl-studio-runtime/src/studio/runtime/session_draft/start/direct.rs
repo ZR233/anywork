@@ -12,6 +12,7 @@ impl StudioRuntime {
         let content = SessionDraftContent {
             workspace_id: Some(request.workspace_id.clone()),
             workspace_mode: request.workspace_mode,
+            worktree_base_ref: request.worktree_base_ref.clone(),
             mode: request.mode.clone(),
             delegation_mode: request.delegation_mode,
             delegation_preference: request.delegation_preference,
@@ -138,6 +139,7 @@ fn request_fingerprint(request: &StudioStartNewThreadRequest) -> Result<String> 
         request.delegation_mode,
         request.delegation_preference,
         request.workspace_mode,
+        &request.worktree_base_ref,
         request.options.presentation,
         request.options.expected_model_route_revision,
         request.options.max_model_steps,

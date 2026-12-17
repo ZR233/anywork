@@ -1830,6 +1830,7 @@ async fn permanent_delete_releases_unregistered_worktree_without_touching_leftov
         let runtime = StudioRuntime::initialize(options(&home)).await?;
         let project = runtime.open_project(&repository).await?;
         let manager = WorktreeManager::new(
+            home.join("worktrees"),
             repository.clone(),
             std::sync::Arc::new(ExecutorWorktreeBackend::new(
                 pl_remote_helper::Executor::local()?,
@@ -1864,6 +1865,13 @@ async fn permanent_delete_releases_unregistered_worktree_without_touching_leftov
             handle.path.to_string_lossy().into_owned(),
         )?;
         let mut lease = WorktreeLease {
+            base_ref: None,
+            head_commit: None,
+            branch_name: None,
+            snapshot_ref: None,
+            snapshot_commit: None,
+            migration_state: pl_studio_storage::worktree_lease::WorktreeMigrationState::None,
+            legacy_path: None,
             git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::Bound,
             revision: 1,
             state: WorktreeLeaseState::Prepared,
@@ -3329,6 +3337,7 @@ mod recovery {
             },
         };
         let manager = WorktreeManager::new(
+            runtime.store.product().paths().worktrees_dir(),
             repository.to_owned(),
             Arc::new(ExecutorWorktreeBackend::new(
                 pl_remote_helper::Executor::local()?,
@@ -3366,6 +3375,13 @@ mod recovery {
             runtime.store.bind_thread_preparation(id, &identity).await?;
             runtime.store.bind_workspace_identity(id, &identity).await?;
             let mut lease = WorktreeLease {
+                base_ref: None,
+                head_commit: None,
+                branch_name: None,
+                snapshot_ref: None,
+                snapshot_commit: None,
+                migration_state: pl_studio_storage::worktree_lease::WorktreeMigrationState::None,
+                legacy_path: None,
                 git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::Bound,
                 revision: 1,
                 state: WorktreeLeaseState::Prepared,

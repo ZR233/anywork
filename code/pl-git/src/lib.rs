@@ -2,9 +2,20 @@
 use git2::{ErrorCode, IndexAddOption, Oid, Repository, RepositoryInitOptions, RepositoryState};
 use std::path::{Path, PathBuf};
 
+mod branches;
 mod merge;
+mod relocate;
+mod snapshot;
 mod worktree;
+pub use branches::{
+    BranchInfo, RepositoryBranchListing, create_branch_here, list_branches, resolve_ref_commit,
+};
 pub use merge::{MergeMode, MergeOutcome};
+pub use relocate::{MovedWorktreeInfo, move_worktree, move_worktree_across_filesystems};
+pub use snapshot::{
+    RestoredWorktreeInfo, WORKTREE_SNAPSHOT_REF_PREFIX, WorktreeSnapshotInfo,
+    capture_worktree_snapshot, delete_snapshot_ref, restore_worktree_from_snapshot,
+};
 pub use worktree::{Registration, WorktreeStatus, registrations};
 
 #[derive(Debug, thiserror::Error)]

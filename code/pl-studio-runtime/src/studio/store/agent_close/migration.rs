@@ -15,6 +15,24 @@ mod migration_tests {
 
     const STEP: &str = "m20261027_000005_agent_close_binding";
 
+    const LEASE_POOL_STEP: &str = "m20261217_000009_worktree_home_pool";
+
+    /// A lease persisted before schema 7 gains its optional archive and move fields with their
+    /// defaults; a retired close journal names its original location without claiming a move.
+    fn seal_lease_schema_seven(lease: &mut serde_json::Map<String, Value>) {
+        for field in [
+            "baseRef",
+            "headCommit",
+            "branchName",
+            "snapshotRef",
+            "snapshotCommit",
+            "legacyPath",
+        ] {
+            lease.insert(field.into(), Value::Null);
+        }
+        lease.insert("migrationState".into(), "none".into());
+    }
+
     async fn product_25() -> Result<DatabaseConnection> {
         let db = Database::connect("sqlite::memory:").await?;
         db.execute_unprepared(include_str!(concat!(
@@ -32,7 +50,7 @@ mod migration_tests {
     }
 
     fn legacy_record(repository: &Path, agent: &str, owned: bool) -> Value {
-        let path = crate::agent::worktree::WorktreeManager::allocate_path(
+        let path = crate::agent::worktree::WorktreeManager::legacy_allocate_path(
             repository,
             "root",
             &crate::agent::worktree::WorktreeOwnership::Child {
@@ -122,6 +140,7 @@ mod migration_tests {
                 lease.remove("restoreAuthorizedAt");
                 let owner = lease.remove("projectId").context("legacy lease owner")?;
                 lease.insert("workspaceId".into(), owner);
+                seal_lease_schema_seven(lease);
             }
             let owner = payload
                 .as_object_mut()
@@ -165,7 +184,7 @@ mod migration_tests {
             );
         }
         assert_eq!(rows[2], current);
-        assert_eq!(product_format(&db).await?, 29);
+        assert_eq!(product_format(&db).await?, 30);
         assert!(
             db.query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Sqlite,
@@ -223,6 +242,7 @@ mod migration_tests {
             }
             if owned {
                 old["worktree"]["lease"]["gitPhase"] = "legacyUnknown".into();
+                seal_lease_schema_seven(old["worktree"]["lease"].as_object_mut().context("lease")?);
                 old["git"].as_object_mut().unwrap().remove("removalStarted");
                 old["git"]["phase"] = "complete".into();
             }
@@ -353,7 +373,11 @@ mod migration_tests {
         let temp = tempfile::tempdir()?;
         let db = product_25().await?;
         crate::studio::store::schema::migrate(&db).await?;
-        db.execute_unprepared("DELETE FROM seaql_migrations WHERE version='m20261212_000008_embedded_git'; PRAGMA user_version=28").await?;
+        db.execute_unprepared(
+            "DELETE FROM seaql_migrations WHERE version IN ('m20261212_000008_embedded_git', 'm20261217_000009_worktree_home_pool'); \
+             PRAGMA user_version=28",
+        )
+        .await?;
         for (agent, started, terminal) in [
             ("done", true, true),
             ("pending", true, false),
@@ -393,10 +417,88 @@ mod migration_tests {
                 }
             );
             assert_eq!(value["worktree"]["lease"]["gitPhase"], "legacyUnknown");
+            // A close journal keeps its original binding: the retired-pool move belongs to the
+            // standalone lease fact, which this historical record never owns.
+            assert_eq!(value["worktree"]["lease"]["migrationState"], "none");
+            assert_eq!(value["worktree"]["lease"]["legacyPath"], Value::Null);
             decode_object::<AgentCloseRecord>(row.clone())?;
         }
         crate::studio::store::schema::migrate(&db).await?;
         assert_eq!(rows, close_rows(&db).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn schema_28_upgrade_marks_retired_pool_leases_for_their_controlled_move() -> Result<()> {
+        use pl_studio_storage::worktree_lease::WorktreeLease;
+
+        let db = product_25().await?;
+        crate::studio::store::schema::migrate(&db).await?;
+        db.execute_unprepared(
+            "DELETE FROM seaql_migrations WHERE version IN ('m20261212_000008_embedded_git', 'm20261217_000009_worktree_home_pool'); \
+             PRAGMA user_version=28",
+        )
+        .await?;
+        for (owner, ssh_alias) in [("local-owner", None), ("remote-owner", Some("studio"))] {
+            let payload = json!({
+                "revision": 5,
+                "state": "preserved",
+                "ownerKind": "child",
+                "ownerThreadId": owner,
+                "rootThreadId": "root",
+                "workspaceId": "project",
+                "sshAlias": ssh_alias,
+                "repositoryRoot": "/repo",
+                "path": format!("/repo/.anywork/worktrees/root/{owner}"),
+                "baseCommit": "a".repeat(40),
+                "gitPhase": "bound",
+            })
+            .to_string();
+            studio_object::Model {
+                owner_kind: "agent".into(),
+                owner_id: owner.into(),
+                object_kind: "worktreeLease".into(),
+                revision: 5,
+                schema_version: 6,
+                payload_hash: content_hash(payload.as_bytes()),
+                payload_json: payload,
+                updated_at: 42,
+            }
+            .into_active_model()
+            .insert(&db)
+            .await?;
+        }
+        crate::studio::store::schema::migrate(&db).await?;
+        assert_eq!(product_format(&db).await?, 30);
+        assert!(
+            db.query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "SELECT version FROM seaql_migrations WHERE version=?",
+                [LEASE_POOL_STEP.into()],
+            ))
+            .await?
+            .is_some(),
+            "the worktree pool step must be recorded"
+        );
+        for (owner, pending) in [
+            ("local-owner", "pendingLocalMove"),
+            ("remote-owner", "pendingRemoteMove"),
+        ] {
+            let row = studio_object::Entity::find_by_id((
+                "agent".to_owned(),
+                owner.to_owned(),
+                "worktreeLease".to_owned(),
+            ))
+            .one(&db)
+            .await?
+            .context("upgraded lease")?;
+            assert_eq!(row.schema_version, 7);
+            let lease = decode_object::<WorktreeLease>(row)?;
+            let legacy = format!("/repo/.anywork/worktrees/root/{owner}");
+            assert_eq!(lease.migration_state.label(), pending);
+            assert_eq!(lease.legacy_path.as_deref(), Some(legacy.as_str()));
+            assert_eq!(lease.path, legacy);
+        }
         Ok(())
     }
 }

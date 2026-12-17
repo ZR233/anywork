@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -88,7 +90,31 @@ class WorktreeRecoverySection extends ConsumerStatefulWidget {
 class _WorktreeRecoverySectionState
     extends ConsumerState<WorktreeRecoverySection> {
   bool _cleaning = false;
+  bool _migrating = false;
+  bool _migrationPending = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadMigrationState());
+  }
+
+  /// 迁移状态只在会话工作树事实上；读取失败不提供迁移入口。
+  Future<void> _loadMigrationState() async {
+    final worktree = widget.issue.worktree;
+    if (worktree == null) return;
+    try {
+      final status = await ref
+          .read(anyworkClientProvider)
+          .threadCommands
+          .readThreadWorktreeStatus(worktree.ownerThreadId);
+      if (!mounted) return;
+      setState(() => _migrationPending = status?.hasPendingMigration ?? false);
+    } on Object {
+      // 面板其余诊断仍按已有恢复事实展示。
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -130,6 +156,20 @@ class _WorktreeRecoverySectionState
         ].join(' · '),
       ),
       actions: [
+        if (_migrationPending)
+          TextButton.icon(
+            key: ValueKey('worktree-migration-retry-$identity'),
+            onPressed: _cleaning || _migrating
+                ? null
+                : () => _retryMigration(worktree),
+            icon: _migrating
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.drive_file_move_outlined, size: 18),
+            label: Text(context.l10n.worktreeStatusRetryMigration),
+          ),
         if (canCleanup)
           TextButton.icon(
             key: ValueKey('worktree-cleanup-$identity'),
@@ -232,6 +272,27 @@ class _WorktreeRecoverySectionState
       if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _cleaning = false);
+    }
+  }
+
+  Future<void> _retryMigration(WorktreeRecoveryPreview worktree) async {
+    setState(() {
+      _migrating = true;
+      _error = null;
+    });
+    try {
+      await ref
+          .read(anyworkClientProvider)
+          .threadCommands
+          .retryWorktreeMigration(
+            ownerKind: worktree.ownerKind,
+            ownerThreadId: worktree.ownerThreadId,
+          );
+      if (mounted) setState(() => _migrationPending = false);
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _migrating = false);
     }
   }
 }

@@ -77,6 +77,9 @@ impl StudioRuntime {
 
     /// Restores an archived root and its descendants without executing historical work.
     pub async fn restore_thread(&self, thread_id: String) -> Result<crate::SessionDirectoryRow> {
+        // The workspace exists again before the Thread becomes visible; a session whose
+        // repository is unreachable still restores so its history stays readable.
+        self.rebuild_archived_session_worktree(&thread_id).await?;
         self.sessions().restore_thread(&thread_id).await
     }
 }

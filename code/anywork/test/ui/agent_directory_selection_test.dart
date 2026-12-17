@@ -1150,6 +1150,7 @@ final class _ColdSelectionTransport extends RecordingDemoTransport {
     required DelegationMode delegationMode,
     required DelegationPreference delegationPreference,
     String? workspaceMode,
+    String? worktreeBaseRef,
   }) {
     newThreadEntered.complete();
     return newThreadEvents ?? (throw StateError('Unexpected creation request'));

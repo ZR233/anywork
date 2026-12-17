@@ -131,6 +131,9 @@ class SessionHeader extends ConsumerWidget {
                   sessionId: thread.sessionId,
                   agents: state.agents,
                 ),
+              if (thread != null &&
+                  thread.workspaceMode == ThreadWorkspaceMode.worktree)
+                ThreadWorktreeStatusPill(threadId: thread.threadId),
               if (hasWorkspaceTarget) _SessionOpenWorkspaceMenu(state: state),
             ],
           );
@@ -771,7 +774,7 @@ Future<void> _openThreadWorkspaceInTerminal(
 /// 宽屏顶栏 actions 最多占用的横向比例，其余横向空间留给会话标题。
 const double _headerActionsWidthFraction = 0.7;
 
-class _Footer extends StatelessWidget {
+class _Footer extends ConsumerWidget {
   const _Footer({
     required this.threadId,
     required this.compact,
@@ -787,13 +790,69 @@ class _Footer extends StatelessWidget {
   final Key? contentKey;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final row = ref.watch(threadMetadataStoreProvider(threadId)).frame?.row;
+    final worktree =
+        row != null &&
+            row.isRootRow &&
+            !row.archived &&
+            row.workspaceMode == ThreadWorkspaceMode.worktree
+        ? ref.watch(threadWorktreeStatusProvider(threadId)).value
+        : null;
+    final missing = worktree != null && showsMissingWorktreeBanner(worktree);
+    final composer = Composer(
+      target: ComposerTarget.thread(threadId: threadId),
+      compact: compact,
+    );
     final footer = DecoratedBox(
       decoration: BoxDecoration(color: context.colors.surface),
       child: LayoutBuilder(
         builder: (context, constraints) => Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (missing)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: StudioLayout.conversationWidth,
+                    ),
+                    child: MissingWorktreeBanner(
+                      status: worktree,
+                      onRecreate: () async {
+                        final messenger = ScaffoldMessenger.maybeOf(context);
+                        await ref
+                            .read(anyworkClientProvider)
+                            .threadCommands
+                            .recreateThreadWorktree(threadId: threadId);
+                        ref.invalidate(threadWorktreeStatusProvider(threadId));
+                        if (context.mounted && messenger != null) {
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                context.l10n.worktreeStatusRecreated,
+                              ),
+                              behavior: SnackBarBehavior.floating,
+                              duration: const Duration(seconds: 3),
+                            ),
+                          );
+                        }
+                      },
+                      onArchive: row == null
+                          ? null
+                          : () => unawaited(
+                              removeThreadFromShell(
+                                context,
+                                ref.read(anyworkClientProvider),
+                                row,
+                                deleting: false,
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+              ),
             // 活动条使用输入区布局后的剩余高度，展开时只压缩自身。
             Flexible(
               fit: FlexFit.loose,
@@ -803,10 +862,46 @@ class _Footer extends StatelessWidget {
             // ComposerDockView，让长问答表单在已有的滚动容器内显示。
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: constraints.maxHeight),
-              child: Composer(
-                target: ComposerTarget.thread(threadId: threadId),
-                compact: compact,
-              ),
+              child: missing
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 0, 24, 6),
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                maxWidth: StudioLayout.conversationWidth,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.lock_outline,
+                                    size: 14,
+                                    color: context.colors.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      context
+                                          .l10n
+                                          .missingWorktreeComposerBlocked,
+                                      style: context.text.labelSmall?.copyWith(
+                                        color: context.colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        IgnorePointer(
+                          child: Opacity(opacity: 0.5, child: composer),
+                        ),
+                      ],
+                    )
+                  : composer,
             ),
           ],
         ),

@@ -45,7 +45,6 @@ impl StudioStore {
             .await
     }
 
-    #[cfg(test)]
     pub(in crate::studio) async fn thread_archives(&self) -> Result<Vec<ThreadArchiveOperation>> {
         Ok(self
             .product()

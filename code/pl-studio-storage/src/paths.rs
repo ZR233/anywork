@@ -19,6 +19,7 @@ const SETTINGS_FILE_NAME: &str = "settings.toml";
 const WORKSPACES_FILE_NAME: &str = "workspaces.toml";
 const CATALOG_FILE_NAME: &str = "catalog.toml";
 const WORKSPACES_DIR_NAME: &str = "workspaces";
+const WORKTREES_DIR_NAME: &str = "worktrees";
 const SESSIONS_DIR_NAME: &str = "sessions";
 const BOTS_DIR_NAME: &str = "bots";
 const CALLS_DIR_NAME: &str = "calls";
@@ -207,6 +208,14 @@ impl StudioPaths {
         Ok(self
             .workspaces_dir()
             .join(storage_key(workspace_id, "Workspace")?))
+    }
+
+    /// Local managed Git worktree pool: `<Studio home>/worktrees/`.
+    ///
+    /// Root sessions live in `<thread-slot>/<repo-name>` and child worktrees in
+    /// `<thread-slot>/children/<child-slot>/<repo-name>`; nothing is created inside a project.
+    pub fn worktrees_dir(&self) -> PathBuf {
+        self.home.join(WORKTREES_DIR_NAME)
     }
 
     /// Local execution root for the independent host domain of an SSH Thread.
