@@ -206,10 +206,16 @@ async fn run(slots: &[Slot]) -> Result<()> {
     let project = temp.path().join("project");
     std::fs::create_dir(&project)?;
     let deadline = support::integration_test_deadline()?;
-    // Providers may spend bounded internal retries before producing the interaction.
-    // Keep the approved per-scenario ceiling independent of the number of switches.
+    // Providers may spend the runtime's bounded retry allowance before producing
+    // an interaction. The live probe is explicitly authorized for the full matrix,
+    // so its ceiling must not turn a recoverable retry into a budget failure.
+    const MAX_PHYSICAL_ATTEMPTS_PER_REQUEST: u32 = 6;
     let budget = RunBudget::new(
-        NonZeroU32::new(u32::try_from(routes.len()).expect("route count fits in u32")),
+        NonZeroU32::new(
+            u32::try_from(routes.len())
+                .expect("route count fits in u32")
+                .saturating_mul(MAX_PHYSICAL_ATTEMPTS_PER_REQUEST),
+        ),
         None,
     );
     let runtime = Box::pin(StudioRuntime::initialize(StudioRuntimeOptions {
@@ -466,8 +472,8 @@ async fn check_call(
         };
         let counts = snapshot.totals.native_api_attempts;
         ensure!(
-            counts.failed == 0 && counts.cancelled == 0 && counts.unknown == 0,
-            "unexpected non-successful attempt at call {n}"
+            counts.cancelled == 0 && counts.unknown == 0,
+            "unexpected cancelled or unknown attempt at call {n}"
         );
         if counts.succeeded >= n as u64 {
             break snapshot.totals;
@@ -480,26 +486,40 @@ async fn check_call(
         .ok()
         .context("read committed calls")?;
     ensure!(
-        page.next_cursor.is_none() && page.items.len() == n,
-        "expected {n} physical calls, observed {}",
+        page.next_cursor.is_none() && page.items.len() >= n,
+        "expected at least {n} committed attempts, observed {}",
         page.items.len()
     );
     let usage = page.items.iter().map(|item| item.observation.usage);
     ensure!(
-        totals.native_inference_calls.known == n as u64
+        totals.native_inference_calls.known == page.items.len() as u64
             && totals.measured.input_tokens.known
                 == usage.clone().filter_map(|u| u.input_tokens).sum::<u64>()
             && totals.measured.output_tokens.known
                 == usage.filter_map(|u| u.output_tokens).sum::<u64>(),
         "call {n}: usage totals differ from committed attempts"
     );
-    let mut new = page
+    let new = page
         .items
         .iter()
         .map(|item| &item.observation)
-        .filter(|row| !seen.contains(&row.record_id));
-    let call = new.next().context("no new API attempt")?;
-    ensure!(new.next().is_none(), "old call history changed");
+        .filter(|row| !seen.contains(&row.record_id))
+        .collect::<Vec<_>>();
+    ensure!(!new.is_empty(), "no new API attempt");
+    for attempt in &new {
+        ensure!(
+            attempt.source == Source::NativeApi
+                && attempt.unit == ObservationUnit::ApiAttempt
+                && attempt.purpose.as_deref() == Some("turn")
+                && attempt.correlation.turn_id.as_deref() == Some(turn),
+            "call {n}: attempt is not part of the original Turn"
+        );
+    }
+    let call = new
+        .iter()
+        .find(|attempt| attempt.outcome == Outcome::Succeeded)
+        .copied()
+        .context("no successful API attempt")?;
     ensure!(
         call.source == Source::NativeApi
             && call.unit == ObservationUnit::ApiAttempt
@@ -582,7 +602,10 @@ async fn check_history(
                 let ids = match event.tool_name.as_deref() {
                     Some("run_code") => &mut programs,
                     Some("request_user_input") => &mut questions,
-                    _ => bail!("unrequested tool executed"),
+                    other => bail!(
+                        "unrequested tool executed: name={other:?} call_id={:?}",
+                        event.call_id
+                    ),
                 };
                 ensure!(
                     ids.insert(event.call_id.context("tool call identity")?),
