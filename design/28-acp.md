@@ -163,6 +163,8 @@ ACP 账号使用同一编辑草稿选择本机 agy、自定义命令或受管安
 
 对命令为 `agy` 或 `agy.exe`（可带路径）、参数恰为 `["acp"]` 的账户，认证检查通过后使用同一已解析程序、工作目录和环境执行 `agy usage --json`。该子命令由官方 CLI 1.5.22 起提供，已识别的较早版本显示额度不可用。查询沿用账户操作的取消、修订和结果发布边界。子进程输出有大小及时间限制，Rust 从 `command.data.groups` 的各额度窗口读取剩余比例或数量、停用状态及可空重置时间，不从 CLI 显示文本或会话词元数推导额度。CLI 自行管理凭据。
 
+Studio 派生的 agy CLI 进程（账户连接、额度查询与本机检测探测）在冻结环境中固定 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，同名用户配置被该取值取代。CLI 的自动更新检查会再派生独立的更新进程，该进程由 CLI 自己创建，Windows 上会获得新的控制台窗口（默认终端宿主为 Windows Terminal 时表现为一闪而过的黑框），Studio 侧的子进程创建标志无法约束它。CLI 版本仍由用户自己的终端或 `agy update` 管理，Studio 不代管、不阻止用户手动升级。
+
 官方固定发行版原生处理 `/usage`：该命令在服务端模型执行路径之前被截获，读取同一官方进程当前登录账户的配额，不调用模型。产品通过 ACP `session/prompt` 传递固定的 `/usage` 文本，不把它开放为任意提示词入口。普通连接检查与登录仍不发送提示词。
 
 额度刷新使用 `AcpAuthAction.queryUsage`，沿用账户操作身份、连接修订和串行准入，复用已准备连接与版本结果，在空目录创建独立 session；需要登录时发布 `Required`，不自动认证或发送 `/usage`。账号摘要投影 `AccountCapabilities.queryUsage` 由同一策略事实源（`enabled && definition_supports_usage(definition)`）决定，仅对已启用且策略支持额度的账户开放。受管模板通过官方 SDK 接收该 session 的文本，限定报告大小和查询时间，不挂载文件、终端、MCP 或权限执行能力。当操作准入时连接处于 `Ready` 且认证已为 `Verified`，`QueryUsage` 进行期间、取消收尾与非连接失效类的查询错误均保持 `state = Verified` 不回退（不闪回“检查中/已取消”），通过 `activeOperation` 驱动额度查询忙碌态，并在普通查询失败时仅写入 `usage = AcpUsageState::Failed`；仅 `Required` 或传输／认证／准备／进程／初始化／关闭／清理错误才会使认证离开 `Verified`。查询结束关闭专属 session 后发布终态，保留共享服务；取消不影响其他会话，资源超限与清理失败保留真实类别，迟到结果不能写回新代次。

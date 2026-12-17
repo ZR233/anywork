@@ -13,15 +13,41 @@ use crate::{AcpQuotaGroup, AcpQuotaLimit, AcpQuotaRemaining, AcpUsageFailureCode
 
 const MAX_REPORT_BYTES: u64 = 256 * 1024;
 
+/// Studio 启动 agy CLI 时禁用它自己的后台自动更新。
+///
+/// CLI 的自动更新会派生一个独立的后台更新进程；该进程在 Windows 上会获得自己的
+/// 可见控制台窗口（默认终端宿主为 Windows Terminal 时就是一闪而过的黑框），而
+/// Studio 只控制自己派生的那个进程，管不到这个孙进程的创建标志。CLI 读取该变量
+/// 时只认 `true`，其它取值不生效。CLI 版本由用户自己的终端或 \`agy update\` 管理，
+/// Studio 不代管。
+pub(in crate::studio::runtime) const DISABLE_AUTO_UPDATE_ENV: (&str, &str) =
+    ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+
+/// 已解析程序是否为 agy CLI；额度查询与后续的自动更新覆盖都只属于这个程序。
+pub(in crate::studio::runtime) fn is_cli_program(program: &Path) -> bool {
+    program
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("agy") || name.eq_ignore_ascii_case("agy.exe")
+        })
+}
+
 pub(in crate::studio::runtime::acp_accounts) fn is_launch(program: &Path, args: &[String]) -> bool {
     // Only the default ACP invocation has a known equivalent CLI credential context.
-    args == ["acp"]
-        && program
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                name.eq_ignore_ascii_case("agy") || name.eq_ignore_ascii_case("agy.exe")
-            })
+    args == ["acp"] && is_cli_program(program)
+}
+
+/// 把 Studio 对 agy CLI 进程的强制环境写入冻结启动环境；同名用户配置被取代。
+///
+/// Windows 上环境名大小写无关，因此先按同样规则移除同名项，再写入固定取值。
+pub(in crate::studio::runtime) fn apply_cli_environment(
+    env: &mut std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+) {
+    let (key, value) = DISABLE_AUTO_UPDATE_ENV;
+    #[cfg(windows)]
+    env.retain(|existing, _| !existing.to_string_lossy().eq_ignore_ascii_case(key));
+    env.insert(key.into(), value.into());
 }
 
 pub(in crate::studio::runtime::acp_accounts) async fn query(
@@ -175,6 +201,44 @@ fn parse(bytes: &[u8]) -> Result<AcpUsageState, AcpUsageFailureCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_only_the_cli_program_and_forces_auto_update_off() {
+        for program in ["agy", "agy.exe", "/usr/local/bin/agy", "tools/agy.exe"] {
+            assert!(is_cli_program(Path::new(program)), "{program}");
+        }
+        for program in [
+            "agy_acp_server",
+            "agy_acp_server.exe",
+            "agy_acp_server.par",
+            "npm-agy",
+            "agy-wrapper.exe",
+        ] {
+            assert!(!is_cli_program(Path::new(program)), "{program}");
+        }
+
+        // 配额查询与连接都在同一份冻结环境上追加固定取值；同名用户配置被取代。
+        let mut env = std::collections::BTreeMap::from([
+            (
+                std::ffi::OsString::from("PATH"),
+                std::ffi::OsString::from("/opt/bin"),
+            ),
+            (
+                std::ffi::OsString::from(DISABLE_AUTO_UPDATE_ENV.0),
+                std::ffi::OsString::from("false"),
+            ),
+        ]);
+        apply_cli_environment(&mut env);
+        assert_eq!(
+            env.get(std::ffi::OsStr::new(DISABLE_AUTO_UPDATE_ENV.0)),
+            Some(&std::ffi::OsString::from(DISABLE_AUTO_UPDATE_ENV.1))
+        );
+        assert_eq!(
+            env.get(std::ffi::OsStr::new("PATH")),
+            Some(&std::ffi::OsString::from("/opt/bin"))
+        );
+        assert_eq!(env.len(), 2);
+    }
 
     #[test]
     fn reads_structured_quota_instead_of_display_text() {
