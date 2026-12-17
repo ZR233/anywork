@@ -349,18 +349,28 @@ impl ThreadStorageSink {
         let ingest_stop = channel.stopping.clone();
         workers.push(tokio::spawn(async move {
             loop {
-                let next = tokio::select! {
+                let active = tokio::select! {
                     biased;
-                    export = std::future::poll_fn(|cx| {
+                    active = std::future::poll_fn(|cx| {
                         let Some(inner) = ingest.upgrade() else {
-                            return std::task::Poll::Ready(None);
+                            return std::task::Poll::Ready(false);
                         };
-                        inner
+                        let mut rx = inner
                             .commits_rx
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .poll_recv(cx)
-                    }) => export,
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        match rx.poll_recv(cx) {
+                            std::task::Poll::Ready(Some(export)) => {
+                                admit_commit(&inner, export);
+                                while let Ok(more) = rx.try_recv() {
+                                    admit_commit(&inner, more);
+                                }
+                                std::task::Poll::Ready(true)
+                            }
+                            std::task::Poll::Ready(None) => std::task::Poll::Ready(false),
+                            std::task::Poll::Pending => std::task::Poll::Pending,
+                        }
+                    }) => active,
                     () = ingest_stop.cancelled() => {
                         if let Some(inner) = ingest.upgrade()
                             && !lock_progress(&inner).deleting
@@ -370,14 +380,9 @@ impl ThreadStorageSink {
                         break;
                     }
                 };
-                let Some(export) = next else {
+                if !active {
                     break;
-                };
-                let Some(inner) = ingest.upgrade() else {
-                    break;
-                };
-                admit_commit(&inner, export);
-                drain_pending_commits(&inner);
+                }
             }
         }));
         let worker = inner.clone();
@@ -707,31 +712,27 @@ fn note_absorbed_conflict(inner: &Inner) {
 }
 
 fn drain_pending_commits(inner: &Inner) {
-    loop {
-        let next = inner
-            .commits_rx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .try_recv()
-            .ok();
-        let Some(export) = next else {
-            break;
-        };
+    let mut rx = inner
+        .commits_rx
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while let Ok(export) = rx.try_recv() {
         admit_commit(inner, export);
     }
 }
 
 fn admit_commit(inner: &Inner, write: Arc<HistoryExport>) {
     let thread_id = inner.thread_id.as_str();
-    let _ = admit_export_inner(inner, thread_id, write);
+    let _ = admit_export_inner(inner, thread_id, write, true);
 }
 
 fn admit_export_inner(
     inner: &Inner,
     thread_id: &str,
     write: Arc<HistoryExport>,
+    allow_stopping_drain: bool,
 ) -> Result<(), ColdStoreError> {
-    if inner.channel.stopping.is_cancelled() {
+    if !allow_stopping_drain && inner.channel.stopping.is_cancelled() {
         return Err(cold_error("history writer is stopped"));
     }
     if thread_id != inner.thread_id
@@ -752,7 +753,7 @@ fn admit_export_inner(
     let sequence = write.effect.sequence;
     let bytes = write.retained_bytes().unwrap_or(0);
     let mut progress = lock_progress(inner);
-    if progress.stopped {
+    if progress.stopped || progress.deleting {
         return Err(cold_error("history writer is stopped"));
     }
     if sequence > progress.durable && progress.queue_offset(sequence).is_none() {
@@ -814,8 +815,15 @@ impl ThreadStorageSink {
         thread_id: &str,
         write: Arc<HistoryExport>,
     ) -> Result<(), ColdStoreError> {
-        self.drain_commits();
-        admit_export_inner(&self.0, thread_id, write)
+        let mut rx = self
+            .0
+            .commits_rx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while let Ok(export) = rx.try_recv() {
+            admit_commit(&self.0, export);
+        }
+        admit_export_inner(&self.0, thread_id, write, false)
     }
 }
 
