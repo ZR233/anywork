@@ -6,15 +6,16 @@ use crate::{AccountAuthenticationMethod, ChatGptAccountInfo};
 use anyhow::{Context, Result};
 use pl_lifecycle::TaskCompletion;
 use pl_model_auth::chatgpt::{ChatGptAuthError, ChatGptAuthorization, ChatGptCredentialRecord};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::task_registry::RetainedTaskRegistry;
+use crate::studio::runtime::state_cell::StateCell;
 
 #[derive(Clone)]
 pub(crate) struct ChatGptAuthRuntime {
-    inner: Arc<Mutex<LoginRegistry>>,
+    inner: Arc<StateCell<LoginRegistry>>,
     updates: watch::Sender<()>,
 }
 
@@ -48,7 +49,7 @@ pub(super) struct LoginClaim {
 impl ChatGptAuthRuntime {
     pub(crate) fn new() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(LoginRegistry::default())),
+            inner: Arc::new(StateCell::new(LoginRegistry::default())),
             updates: watch::channel(()).0,
         }
     }
@@ -58,10 +59,7 @@ impl ChatGptAuthRuntime {
     }
 
     pub(crate) fn read(&self, login_id: &str) -> Result<ChatGptLoginSnapshot> {
-        let registry = self
-            .inner
-            .lock()
-            .map_err(|_| StudioError::invalid_argument("Login owner is unavailable"))?;
+        let registry = self.inner.lock();
         registry
             .get(login_id)
             .map(|operation| operation.snapshot.clone())
@@ -76,10 +74,7 @@ impl ChatGptAuthRuntime {
         account_id: &str,
         save: impl FnOnce(Option<LoginClaim>) -> Result<T>,
     ) -> Result<T> {
-        let mut registry = self
-            .inner
-            .lock()
-            .map_err(|_| StudioError::invalid_argument("Login owner is unavailable"))?;
+        let mut registry = self.inner.lock();
         let selected = match intent {
             AccountAuthenticationIntent::ChatGpt {
                 login_id,
@@ -133,7 +128,7 @@ impl ChatGptAuthRuntime {
     }
 
     fn cancel_and_snapshot(&self) -> Vec<Arc<TaskCompletion<()>>> {
-        let mut registry = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let mut registry = self.inner.lock();
         let tasks = registry.begin_close();
         for operation in registry.values_mut() {
             operation.record = None;
@@ -151,10 +146,7 @@ impl ChatGptAuthRuntime {
 
     pub(super) async fn discard_account(&self, account_id: &str) -> Result<()> {
         let tasks = {
-            let mut registry = self
-                .inner
-                .lock()
-                .map_err(|_| StudioError::invalid_argument("Login owner is unavailable"))?;
+            let mut registry = self.inner.lock();
             let ids = registry.keys().cloned().collect::<Vec<_>>();
             ids.iter()
                 .filter_map(|id| {
@@ -186,7 +178,6 @@ impl ChatGptAuthRuntime {
         let task = self
             .inner
             .lock()
-            .map_err(|_| StudioError::invalid_argument("Login owner is unavailable"))?
             .get(id)
             .map(|operation| Arc::clone(&operation.task))
             .ok_or_else(|| StudioError::invalid_argument("Unknown ChatGPT login"))?;
@@ -202,7 +193,7 @@ impl ChatGptAuthRuntime {
     }
 
     fn publish(&self, id: &str, phase: ChatGptLoginPhase, url: Option<String>) {
-        let mut registry = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let mut registry = self.inner.lock();
         if let Some(operation) = registry.get_mut(id)
             && !operation.cancellation.is_cancelled()
         {
@@ -235,7 +226,7 @@ impl ChatGptAuthRuntime {
                 authorization.finish_with_progress(|| self.publish(&id, ChatGptLoginPhase::ExchangingCode, None)).await
             } => Some(result),
         };
-        let mut registry = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let mut registry = self.inner.lock();
         if let Some(operation) = registry.get_mut(&id) {
             operation.snapshot.revision += 1;
             operation.snapshot.authorization_url = None;
@@ -345,11 +336,7 @@ impl crate::studio::runtime::AccountServices {
                 Ok::<_, anyhow::Error>((info, record.ext_agent_host_id.clone()))
             })
             .transpose()?;
-        let mut registry = self
-            .chatgpt_auth
-            .inner
-            .lock()
-            .map_err(|_| StudioError::invalid_argument("Login owner is unavailable"))?;
+        let mut registry = self.chatgpt_auth.inner.lock();
         if let Some(operation) = registry.get(&input.login_id) {
             if operation.snapshot.editor_id != input.editor_id
                 || operation.snapshot.account_id != input.account_id
@@ -427,10 +414,7 @@ impl crate::studio::runtime::AccountServices {
             .await
             .is_err()
             {
-                let mut registry = owner
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
+                let mut registry = owner.inner.lock();
                 if let Some(operation) = registry.get_mut(&login_id) {
                     operation.snapshot.revision += 1;
                     operation.snapshot.phase = ChatGptLoginPhase::Failed;
@@ -474,11 +458,7 @@ impl crate::studio::runtime::AccountServices {
         input: CancelChatGptLoginRequest,
     ) -> Result<ChatGptLoginCommandReply> {
         {
-            let mut registry = self
-                .chatgpt_auth
-                .inner
-                .lock()
-                .map_err(|_| StudioError::invalid_argument("Login owner is unavailable"))?;
+            let mut registry = self.chatgpt_auth.inner.lock();
             let operation = registry
                 .get_mut(&input.login_id)
                 .ok_or_else(|| StudioError::invalid_argument("Unknown ChatGPT login"))?;
@@ -496,11 +476,7 @@ impl crate::studio::runtime::AccountServices {
         }
         self.chatgpt_auth.join(&input.login_id).await?;
         let snapshot = {
-            let mut registry = self
-                .chatgpt_auth
-                .inner
-                .lock()
-                .map_err(|_| StudioError::invalid_argument("Login owner is unavailable"))?;
+            let mut registry = self.chatgpt_auth.inner.lock();
             let operation = registry
                 .get_mut(&input.login_id)
                 .expect("retained operation");

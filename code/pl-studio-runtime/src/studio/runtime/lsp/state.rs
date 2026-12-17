@@ -1,9 +1,6 @@
 use crate::studio::runtime::latest_observation::LatestObservation;
 use pl_lifecycle::CancellationToken;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, PoisonError},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
     ObservedResource, ObservedResourceCommand, ObservedResourceKind, StateError, StateOperation,
@@ -15,6 +12,7 @@ use pl_lsp::runtime::{
 use tokio::sync::{Mutex, RwLock};
 
 use crate::studio::ids::unix_seconds;
+use crate::studio::runtime::state_cell::StateCell;
 use crate::{
     LspAvailable, LspAvailableActivity, LspBusy, LspChecking, LspDisabled, LspIdle, LspIndexing,
     LspUnavailable, StudioLspHealth, StudioLspServer, StudioLspServerState, StudioLspStateSnapshot,
@@ -29,7 +27,7 @@ pub(in crate::studio::runtime) struct LspStateRuntime {
     state: Arc<RwLock<StudioLspStateSnapshot>>,
     updates: Arc<tokio::sync::watch::Sender<()>>,
     thread_updates: pl_bus::Bus,
-    threads: Arc<std::sync::Mutex<ThreadLspStates>>,
+    threads: Arc<StateCell<ThreadLspStates>>,
     thread_refresh_lock: Arc<Mutex<()>>,
 }
 
@@ -94,7 +92,7 @@ impl LspStateRuntime {
             })),
             updates: Arc::new(tokio::sync::watch::Sender::new(())),
             thread_updates: pl_bus::Bus::new(),
-            threads: Arc::default(),
+            threads: Arc::new(StateCell::new(ThreadLspStates::default())),
             thread_refresh_lock: Arc::new(Mutex::new(())),
         }
     }
@@ -231,7 +229,7 @@ impl LspStateRuntime {
         &self,
         thread_id: &str,
     ) -> crate::StudioThreadLspStateSnapshot {
-        let threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+        let threads = self.threads.lock();
         threads
             .published
             .get(thread_id)
@@ -245,13 +243,7 @@ impl LspStateRuntime {
     }
 
     pub(super) fn thread_ids(&self) -> Vec<String> {
-        self.threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .published
-            .keys()
-            .cloned()
-            .collect()
+        self.threads.lock().published.keys().cloned().collect()
     }
 
     pub(super) async fn thread_refresh(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -265,7 +257,7 @@ impl LspStateRuntime {
         binding_id: Option<String>,
         servers: Vec<StudioLspServer>,
     ) {
-        let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut threads = self.threads.lock();
         match threads.published.get(thread_id) {
             Some(current) if current.binding_id == binding_id && current.servers == servers => {
                 return;

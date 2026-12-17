@@ -2,6 +2,7 @@ use super::super::test_support::{request_fixture_configuration, wait_account_sta
 use super::*;
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 use crate::protocol::*;
+use crate::studio::runtime::state_cell::{AsyncStateCell, StateCell};
 use crate::{StudioHostKind, StudioRuntime, StudioRuntimeOptions};
 use anyhow::{Context, Result};
 use futures::FutureExt;
@@ -316,24 +317,24 @@ fn pending_account(
         cancel: CancellationToken::new(),
         cleanup: pl_acp::auth::CleanupBudget::new(PROCESS_CLEANUP_LIMIT),
         ready,
-        protocol: Mutex::new(None),
-        members: Mutex::new(Vec::new()),
+        protocol: StateCell::new(None),
+        members: StateCell::new(Vec::new()),
         mcp_source: crate::HostMcpSource::External,
-        frontend: tokio::sync::Mutex::new(Frontend::default()),
+        frontend: AsyncStateCell::new(Frontend::default()),
         join,
         // Deliberately announce cleanup before task return: only awaiting the original
         // JoinHandle, never these flags alone, is proof that it is safe to deregister.
         settled: AtomicBool::new(true),
         supervisor_finished: AtomicBool::new(true),
-        failure: Mutex::new(None),
-        initialized_at: Mutex::new(None),
+        failure: StateCell::new(None),
+        initialized_at: StateCell::new(None),
         launch_now: tokio::sync::Notify::new(),
         retirement_wake: runtime.accounts.acp_accounts.inner.retirement_wake.clone(),
-        issue: Mutex::new(None),
+        issue: StateCell::new(None),
         retry: tokio::sync::Notify::new(),
         member_close_changed: tokio::sync::Notify::new(),
-        installed_version: Mutex::new(None),
-        pending_upgrade_version: Mutex::new(None),
+        installed_version: StateCell::new(None),
+        pending_upgrade_version: StateCell::new(None),
     });
     (account, release)
 }
@@ -399,7 +400,7 @@ async fn repair_retirement_errors_are_bounded_without_retaining_historical_owner
     let work = std::panic::AssertUnwindSafe(async {
         for index in 0..4 {
             let (account, release) = pending_account(&fixture.runtime);
-            *account.issue.lock().unwrap() = Some(format!("failure-{index}:{}", "x".repeat(8192)));
+            *account.issue.lock() = Some(format!("failure-{index}:{}", "x".repeat(8192)));
             let weak = Arc::downgrade(&account);
             fixture
                 .runtime
@@ -1200,7 +1201,7 @@ async fn exit_reports_acp_cleanup_failure_after_the_active_connection_retires() 
     let connection = Arc::get_mut(&mut account).expect("unregistered connection");
     connection.account_id = "business-peer".into();
     connection.revision = fixture.revision;
-    *connection.issue.lock().unwrap() = Some("synthetic ACP cleanup failure".into());
+    *connection.issue.lock() = Some("synthetic ACP cleanup failure".into());
     let weak = Arc::downgrade(&account);
     fixture
         .runtime
