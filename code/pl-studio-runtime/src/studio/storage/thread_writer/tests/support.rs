@@ -135,35 +135,20 @@ impl CloseFactoryFixture {
 
 pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> {
     use crate::studio::thread_factory::{StudioThreadFactory, StudioThreadServices};
-    use pl_model::config::{AccountConfig, AccountId};
-    use pl_model::model::ModelDefinition;
     let writer =
         pl_studio_storage::write_behind::ThreadWriteBehindWriter::new(store.product().clone());
     let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
     let thread_modes = crate::mode::ThreadModeManager::default();
     let mode_registry = crate::config::test_thread_mode_registry(thread_modes.clone());
-    let config_paths = crate::config::ConfigPaths::from_config_dir(
-        store.product().paths().home().join("isolated-test-config"),
-    );
-    let config_store =
-        crate::config::ConfigStore::new(config_paths, crate::config::test_config_environment());
-    // Archive/session fixtures execute through the real route resolver. Declare
-    // the synthetic account they embed so those tests do not depend on the
-    // machine's user configuration.
-    let mut desired = crate::config::StudioConfig::default_config()?;
-    let account_id = AccountId::new("archive-fixture")?;
-    let mut account = AccountConfig::from_explicit_models(
-        pl_model::protocol::providers::openai::compatible_endpoint(
-            "Archive fixture",
-            "http://127.0.0.1:0",
+    let config = crate::config::ConfigRuntime::initialize_current_for_test(
+        crate::config::ConfigStore::new(
+            crate::config::ConfigPaths::from_config_dir(
+                store.product().paths().home().join("isolated-test-config"),
+            ),
+            crate::config::test_config_environment(),
         ),
-        vec![ModelDefinition::compatible("archive-fixture")],
-    );
-    account.bearer_token = Some("archive-fixture-token".into());
-    desired.models.accounts.insert(account_id, account);
-    config_store.save(&desired)?;
-    let config =
-        crate::config::ConfigRuntime::initialize_current_for_test(config_store, mode_registry)?;
+        mode_registry,
+    )?;
     let source = crate::worker_assets::RemoteHelperSource::External;
     #[cfg(feature = "bot")]
     let bots = pl_studio_connectors::manager::ConnectorManager::new(

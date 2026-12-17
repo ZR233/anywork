@@ -95,8 +95,8 @@ pub(crate) fn archive_test_spec(
     parent_id: Option<String>,
     root: &std::path::Path,
 ) -> StudioThreadSpec {
-    let info = pl_model::model::ModelDefinition::compatible("archive-fixture");
-    let account_id = pl_model::config::AccountId::new("archive-fixture").unwrap();
+    let info = pl_model::model::bundled_model_definition("deepseek").unwrap();
+    let account_id = pl_model::config::AccountId::new("deepseek").unwrap();
     let route = pl_model::config::ResolvedModelRoute {
         billing_context: unknown_billing_context(&account_id, &info.base.slug),
         role: crate::config::root_agent_route_id(),
@@ -118,8 +118,8 @@ pub(crate) fn archive_test_spec(
         description: String::new(),
         when_to_use: String::new(),
         system_instructions: String::new(),
-        account_id: "archive-fixture".into(),
-        model_id: "archive-fixture".into(),
+        account_id: "deepseek".into(),
+        model_id: info.base.slug.clone(),
         effort: None,
         source: "fixture".into(),
         revision: "1".into(),
