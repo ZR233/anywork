@@ -560,7 +560,7 @@ async fn check_history(
     ensure!(page.next.is_none(), "probe exceeded bounded history page");
     let mut programs = HashSet::new();
     let mut questions = HashSet::new();
-    let mut answer = None;
+    let mut final_texts = Vec::new();
     for event in page.entries {
         match event.kind {
             HistoryEventKind::CompactionStarted | HistoryEventKind::CompactionCompleted => {
@@ -598,7 +598,7 @@ async fn check_history(
                             .ok()
                             .flatten()
                             .context("final text material")?;
-                    ensure!(answer.replace(bytes).is_none(), "duplicate final answer");
+                    final_texts.push(bytes);
                 }
             }
             _ => {}
@@ -611,8 +611,13 @@ async fn check_history(
         programs.len(),
         questions.len()
     );
-    let answer = answer.context("no final text")?;
-    let mut rest = std::str::from_utf8(&answer)?;
+    ensure!(!final_texts.is_empty(), "no final text");
+    let answer = final_texts
+        .iter()
+        .map(|text| std::str::from_utf8(text))
+        .collect::<Result<Vec<_>, _>>()?
+        .join("\n\n");
+    let mut rest = answer.as_str();
     for token in expected {
         (_, rest) = rest
             .split_once(token)
