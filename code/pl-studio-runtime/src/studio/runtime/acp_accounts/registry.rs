@@ -5,8 +5,8 @@
 //! [`AcpAccountInner::observe_committed`]**；其它路径（读取、投影、命令准入）都只消费这些事实。
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::{
     AcpAuthAccount, AcpAuthActiveOperation, AcpAuthFailure, AcpAuthSnapshot, AcpAuthState,
@@ -20,6 +20,8 @@ use crate::studio::{paths::StudioPaths, unix_seconds};
 use pl_remote_helper::Executor;
 
 use pl_acp_install::acp_ops::{AcpTaskSlot, CommandLedger};
+
+use super::super::state_cell::StateCell;
 
 /// 每条接入在认证 owner 中的代次记录。
 pub(super) struct Slot {
@@ -291,7 +293,7 @@ pub(super) struct AcpAccountInner {
     pub(super) mcp_source: crate::host_mcp_assets::HostMcpSource,
     pub(super) retirement_wake: Arc<tokio::sync::Notify>,
     pub(super) retirement_join: AcpTaskSlot,
-    registry: Mutex<Registry>,
+    registry: StateCell<Registry>,
     pub(super) updates: tokio::sync::watch::Sender<()>,
 }
 
@@ -309,13 +311,13 @@ impl AcpAccountInner {
             mcp_source,
             retirement_wake: Arc::new(tokio::sync::Notify::new()),
             retirement_join: AcpTaskSlot::default(),
-            registry: Mutex::new(Registry::default()),
+            registry: StateCell::new(Registry::default()),
             updates: tokio::sync::watch::Sender::new(()),
         }
     }
 
     pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, Registry> {
-        self.registry.lock().unwrap_or_else(PoisonError::into_inner)
+        self.registry.lock()
     }
 
     pub(super) fn notify(&self) {
