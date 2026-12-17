@@ -5,8 +5,17 @@ use super::{
     RegisteredWorktree, WorktreeBackend, WorktreeCreateFailure, WorktreeError, WorktreeStatus,
 };
 
-const WORKTREE_DIR: &str = ".anywork/worktrees";
+/// Retired relative location of the in-repository worktree pool.
+///
+/// It is never allocated any more; the constant stays only so cleanup and legacy lease
+/// validation still recognise the old stable leaf of an existing checkout.
+pub const LEGACY_WORKTREE_DIR: &str = ".anywork/worktrees";
+/// Directory name of the nested child pool inside one session slot.
+pub const WORKTREE_CHILDREN_DIR: &str = "children";
+/// File-name component of a session's own leaf in the retired pool.
 pub const SESSION_WORKTREE_LEAF: &str = "session";
+/// Leaf used when a repository root has no usable directory name.
+const FALLBACK_REPO_COMPONENT: &str = "repo";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeHandle {
@@ -75,15 +84,26 @@ pub struct WorktreeCreateSpec {
 
 #[derive(Debug, Clone)]
 pub struct WorktreeManager {
+    /// User-level managed pool root: `<studio home>/worktrees` locally and
+    /// `<remote home>/.anywork/worktrees` on an SSH target.
+    pool_root: PathBuf,
     repo_root: PathBuf,
     backend: Arc<dyn WorktreeBackend>,
 }
 
 impl WorktreeManager {
-    /// Uses the repository root already resolved by [`Self::resolve_repository_root`].
-    /// The manager preserves this frozen path when allocating and checking owned handles.
-    pub fn new(repo_root: PathBuf, backend: Arc<dyn WorktreeBackend>) -> Self {
-        Self { repo_root, backend }
+    /// Uses the pool root and repository root already resolved by the caller.
+    /// The manager preserves these frozen paths when allocating and checking owned handles.
+    pub fn new(pool_root: PathBuf, repo_root: PathBuf, backend: Arc<dyn WorktreeBackend>) -> Self {
+        Self {
+            pool_root,
+            repo_root,
+            backend,
+        }
+    }
+
+    pub fn pool_root(&self) -> &Path {
+        &self.pool_root
     }
 
     pub async fn resolve_repository_root(
@@ -93,19 +113,135 @@ impl WorktreeManager {
         backend.resolve_repo_root(project_path).await
     }
 
+    /// Managed leaf inside the user-level pool: `<pool>/<thread-slot>/<repo-name>` for a root
+    /// session and `<pool>/<thread-slot>/children/<child-slot>/<repo-name>` for a child.
     pub fn allocate_path(
+        pool_root: &Path,
+        repo_root: &Path,
+        root_thread_id: &str,
+        ownership: &WorktreeOwnership,
+    ) -> PathBuf {
+        let slot = pool_root.join(safe_component(root_thread_id));
+        let parent = match ownership {
+            WorktreeOwnership::Session { .. } => slot,
+            WorktreeOwnership::Child { .. } => slot
+                .join(WORKTREE_CHILDREN_DIR)
+                .join(safe_component(ownership.leaf())),
+        };
+        parent.join(repo_component(repo_root))
+    }
+
+    /// Stable leaf of the retired in-repository pool, used to find an existing legacy checkout
+    /// before it is moved or cleaned up in place.
+    pub fn legacy_allocate_path(
         repo_root: &Path,
         root_thread_id: &str,
         ownership: &WorktreeOwnership,
     ) -> PathBuf {
         repo_root
-            .join(WORKTREE_DIR)
+            .join(LEGACY_WORKTREE_DIR)
             .join(safe_component(root_thread_id))
             .join(safe_component(ownership.leaf()))
     }
 
     pub async fn resolve_head(&self, path: &Path) -> Result<String, WorktreeError> {
         self.backend.resolve_head(path).await
+    }
+
+    /// Whether the managed pool location exists on the execution target.
+    pub(crate) async fn pooled_path_exists(&self, path: &Path) -> Result<bool, WorktreeError> {
+        self.backend.path_exists(&self.pool_root, path).await
+    }
+
+    /// Whether a retired in-repository checkout still exists on the execution target.
+    ///
+    /// The legacy pool sits below its repository, so the repository supplies the anchor the
+    /// backend stats against.
+    pub(crate) async fn legacy_path_exists(&self, path: &Path) -> Result<bool, WorktreeError> {
+        let pool = self.repo_root.join(LEGACY_WORKTREE_DIR);
+        self.backend.path_exists(&pool, path).await
+    }
+
+    /// Whether one managed checkout exists on the execution target.
+    ///
+    /// A lease which still names the retired in-repository pool keeps that pool as its anchor
+    /// until its own controlled move runs, so presence must be read through the pool that owns
+    /// the path: reading it below the user-level pool reports an unusable managed path instead
+    /// of the checkout's absence, which hides a missing legacy checkout from its diagnosis and
+    /// keeps its stale Git registration from being released.
+    async fn managed_path_exists(&self, path: &Path) -> Result<bool, WorktreeError> {
+        if path.starts_with(self.repo_root.join(LEGACY_WORKTREE_DIR)) {
+            self.legacy_path_exists(path).await
+        } else {
+            self.pooled_path_exists(path).await
+        }
+    }
+
+    /// Resolves a starting reference for a new root worktree, defaulting to the repository HEAD.
+    pub async fn resolve_ref(
+        &self,
+        repo_root: &Path,
+        base_ref: Option<&str>,
+    ) -> Result<String, WorktreeError> {
+        self.backend.resolve_ref(repo_root, base_ref).await
+    }
+
+    /// Read-only listing of the repository's branches and its current checkout.
+    pub async fn list_branches(
+        &self,
+        repo_root: &Path,
+    ) -> Result<pl_git::RepositoryBranchListing, WorktreeError> {
+        self.backend.list_branches(repo_root).await
+    }
+
+    /// Turns the managed checkout's detached HEAD into a named branch at the same commit.
+    pub async fn create_branch(
+        &self,
+        worktree_path: &Path,
+        branch: &str,
+    ) -> Result<pl_git::BranchInfo, WorktreeError> {
+        self.backend.create_branch(worktree_path, branch).await
+    }
+
+    /// Captures the checkout into its hidden archive snapshot ref.
+    pub async fn capture_snapshot(
+        &self,
+        worktree_path: &Path,
+        snapshot_ref: &str,
+    ) -> Result<pl_git::WorktreeSnapshotInfo, WorktreeError> {
+        self.backend
+            .capture_snapshot(worktree_path, snapshot_ref)
+            .await
+    }
+
+    /// Rebuilds one managed checkout from a hidden archive snapshot ref.
+    pub async fn restore_snapshot(
+        &self,
+        target_path: &Path,
+        snapshot_ref: &str,
+        preferred_branch: Option<&str>,
+    ) -> Result<pl_git::RestoredWorktreeInfo, WorktreeError> {
+        self.backend
+            .restore_snapshot(&self.repo_root, target_path, snapshot_ref, preferred_branch)
+            .await
+    }
+
+    /// Deletes one hidden archive snapshot ref, reporting whether it existed.
+    pub async fn delete_snapshot(&self, snapshot_ref: &str) -> Result<bool, WorktreeError> {
+        self.backend
+            .delete_snapshot(&self.repo_root, snapshot_ref)
+            .await
+    }
+
+    /// Moves one registered checkout into the user-level pool, repairing both Git links.
+    pub async fn move_worktree(
+        &self,
+        old_path: &Path,
+        new_path: &Path,
+    ) -> Result<pl_git::MovedWorktreeInfo, WorktreeError> {
+        self.backend
+            .move_worktree(&self.repo_root, old_path, new_path)
+            .await
     }
 
     /// Pins the caller's actual clean checkout before a child or branch is created.
@@ -184,13 +320,18 @@ impl WorktreeManager {
             ));
         }
         let handle = WorktreeHandle {
-            path: Self::allocate_path(&self.repo_root, &spec.root_thread_id, &spec.ownership),
+            path: Self::allocate_path(
+                &self.pool_root,
+                &self.repo_root,
+                &spec.root_thread_id,
+                &spec.ownership,
+            ),
             base_commit: spec.base_commit,
         };
         self.validate_handle(&handle)
             .map_err(WorktreeCreateFailure::no_side_effects)?;
         self.backend
-            .create_parent(&self.repo_root, &handle.path)
+            .create_parent(&self.pool_root, &handle.path)
             .await
             .map_err(WorktreeCreateFailure::no_side_effects)?;
         self.backend
@@ -215,15 +356,26 @@ impl WorktreeManager {
     }
 
     fn validate_handle(&self, handle: &WorktreeHandle) -> Result<(), WorktreeError> {
-        let expected_root = self.repo_root.join(WORKTREE_DIR);
-        if !handle.path.starts_with(&expected_root)
-            || handle.path.components().count() != expected_root.components().count() + 2
+        if managed_pool_relative(
+            &self.pool_root,
+            &handle.path,
+            &repo_component(&self.repo_root),
+        )
+        .is_some()
         {
-            return Err(WorktreeError::IdentityMismatch(
-                "path is not an exact managed worktree leaf".into(),
-            ));
+            return Ok(());
         }
-        Ok(())
+        // A checkout created before the move still lives in its repository until its own
+        // controlled migration or in-place cleanup runs, so its exact legacy leaf stays valid.
+        let legacy_root = self.repo_root.join(LEGACY_WORKTREE_DIR);
+        if handle.path.starts_with(&legacy_root)
+            && handle.path.components().count() == legacy_root.components().count() + 2
+        {
+            return Ok(());
+        }
+        Err(WorktreeError::IdentityMismatch(
+            "path is not an exact managed worktree leaf".into(),
+        ))
     }
 
     /// Returns checkout presence and the exact registration. A missing checkout may retain
@@ -233,10 +385,7 @@ impl WorktreeManager {
         handle: &WorktreeHandle,
     ) -> Result<(bool, Option<RegisteredWorktree>), WorktreeError> {
         self.validate_handle(handle)?;
-        let exists = self
-            .backend
-            .path_exists(&self.repo_root, &handle.path)
-            .await?;
+        let exists = self.managed_path_exists(&handle.path).await?;
         let mut registered = self.registered_worktrees().await?;
         let target = super::git_path::resolved_git_path(
             &handle.path.to_string_lossy(),
@@ -542,7 +691,30 @@ impl WorktreeManager {
     }
 }
 
-fn safe_component(raw: &str) -> String {
+pub(crate) fn safe_component(raw: &str) -> String {
+    let value = sanitized_component(raw);
+    if value.trim_matches('-').is_empty() {
+        "agent".into()
+    } else {
+        value
+    }
+}
+
+/// Directory name a repository contributes to its managed worktree leaf.
+pub(crate) fn repo_component(repo_root: &Path) -> String {
+    let value = repo_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(sanitized_component)
+        .unwrap_or_default();
+    if value.trim_matches('-').is_empty() {
+        FALLBACK_REPO_COMPONENT.into()
+    } else {
+        value
+    }
+}
+
+fn sanitized_component(raw: &str) -> String {
     let mut value = raw
         .chars()
         .map(|character| {
@@ -554,10 +726,51 @@ fn safe_component(raw: &str) -> String {
         })
         .collect::<String>();
     value.truncate(80);
-    if value.trim_matches('-').is_empty() {
-        "agent".into()
-    } else {
-        value
+    value
+}
+
+/// Position of `path` inside the managed pool as a validated leaf shape.
+/// The directory the managed pool is created below: `<studio home>` locally and the
+/// remote home for `<remote home>/.anywork/worktrees`.
+pub(crate) fn pool_anchor(pool_root: &Path) -> Option<&Path> {
+    if pool_root.file_name()? != "worktrees" {
+        return pool_root.parent();
+    }
+    let parent = pool_root.parent()?;
+    match parent.file_name() {
+        Some(name) if name == ".anywork" => parent.parent(),
+        _ => Some(parent),
+    }
+}
+
+/// Position of `path` inside the managed pool as a validated leaf shape.
+///
+/// The leaf is `<thread-slot>/<repo-name>` for a root session and
+/// `<thread-slot>/children/<child-slot>/<repo-name>` for a child worktree. Every component must
+/// be a plain directory name, so the shape itself rules out `..` and extra nesting.
+pub(crate) fn managed_pool_relative(
+    pool_root: &Path,
+    path: &Path,
+    expected_repo: &str,
+) -> Option<usize> {
+    let relative = path.strip_prefix(pool_root).ok()?;
+    let components: Vec<_> = relative.components().collect();
+    let normal = |index: usize| match components.get(index) {
+        Some(std::path::Component::Normal(name)) => Some(*name),
+        _ => None,
+    };
+    let matches_repo =
+        |index: usize| normal(index).is_some_and(|name| name.to_str() == Some(expected_repo));
+    match components.len() {
+        2 if normal(0).is_some() && matches_repo(1) => Some(2),
+        4 if normal(0).is_some()
+            && normal(1).and_then(|name| name.to_str()) == Some(WORKTREE_CHILDREN_DIR)
+            && normal(2).is_some()
+            && matches_repo(3) =>
+        {
+            Some(4)
+        }
+        _ => None,
     }
 }
 
@@ -601,7 +814,7 @@ mod tests {
 
         fn create_parent<'a>(
             &'a self,
-            _repo_root: &'a Path,
+            _pool_root: &'a Path,
             _target_path: &'a Path,
         ) -> futures::future::BoxFuture<'a, Result<(), WorktreeError>> {
             async move { Err(self.unused()) }.boxed()
@@ -609,7 +822,7 @@ mod tests {
 
         fn path_exists<'a>(
             &'a self,
-            _repo_root: &'a Path,
+            _pool_root: &'a Path,
             _path: &'a Path,
         ) -> futures::future::BoxFuture<'a, Result<bool, WorktreeError>> {
             async move { Ok(true) }.boxed()
@@ -683,7 +896,11 @@ mod tests {
             prunable: true,
             locked: false,
         }];
-        let manager = WorktreeManager::new(repo, Arc::new(ListedCheckout { list }));
+        let manager = WorktreeManager::new(
+            PathBuf::from("/var/identity-token/home/worktrees"),
+            repo,
+            Arc::new(ListedCheckout { list }),
+        );
         let error = manager
             .verify(&WorktreeHandle {
                 path,

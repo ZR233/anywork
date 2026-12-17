@@ -1418,7 +1418,7 @@ abstract class AppLocalizations {
   /// No description provided for @sidebarArchiveSessionConfirmBody.
   ///
   /// In en, this message translates to:
-  /// **'Archiving stops this session and its child sessions, removes their dedicated worktrees including uncommitted content, and clears temporary files. Conversation history and attachments are kept.'**
+  /// **'Archiving stops this session and its child sessions, saves a snapshot of the current workspace, then removes the managed worktree and clears temporary files. Unarchiving rebuilds it and restores the snapshot. Conversation history and attachments are kept.'**
   String get sidebarArchiveSessionConfirmBody;
 
   /// No description provided for @sidebarArchiveSessionConfirmAction.
@@ -1454,7 +1454,7 @@ abstract class AppLocalizations {
   /// No description provided for @sidebarDeleteSessionConfirmBody.
   ///
   /// In en, this message translates to:
-  /// **'This permanently deletes the tree’s chat history, attachments and resources, notes and plans, reports and evaluations, call statistics, temporary files, artifacts, and dedicated worktree. This cannot be undone. The ordinary project directory is not affected.'**
+  /// **'This permanently deletes the tree’s chat history, attachments and resources, notes and plans, reports and evaluations, call statistics, temporary files, artifacts, the managed worktree, and its archive restore snapshot. This cannot be undone. The ordinary project directory is not affected.'**
   String get sidebarDeleteSessionConfirmBody;
 
   /// No description provided for @sidebarDeleteSessionConfirmAction.
@@ -1534,6 +1534,210 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Session worktree'**
   String get sidebarSessionWorktree;
+
+  /// No description provided for @sidebarWorktreeIssue.
+  ///
+  /// In en, this message translates to:
+  /// **'Worktree issue'**
+  String get sidebarWorktreeIssue;
+
+  /// No description provided for @sidebarArchiveWorktreeMissingConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The worktree directory no longer exists, so archiving stops this session and its child sessions and clears temporary files without saving a workspace snapshot. Conversation history and attachments are kept.'**
+  String get sidebarArchiveWorktreeMissingConfirmBody;
+
+  /// No description provided for @composerWorktreeBaseTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Worktree base branch'**
+  String get composerWorktreeBaseTooltip;
+
+  /// No description provided for @composerWorktreeBaseDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Default (current HEAD)'**
+  String get composerWorktreeBaseDefault;
+
+  /// No description provided for @composerWorktreeBaseSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search branches'**
+  String get composerWorktreeBaseSearch;
+
+  /// No description provided for @composerWorktreeBaseRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh branch list'**
+  String get composerWorktreeBaseRefresh;
+
+  /// No description provided for @composerWorktreeBaseUnborn.
+  ///
+  /// In en, this message translates to:
+  /// **'The repository has no commits yet'**
+  String get composerWorktreeBaseUnborn;
+
+  /// No description provided for @worktreeStatusHeadTag.
+  ///
+  /// In en, this message translates to:
+  /// **'HEAD'**
+  String get worktreeStatusHeadTag;
+
+  /// No description provided for @worktreeStatusDetached.
+  ///
+  /// In en, this message translates to:
+  /// **'detached @ {commit}'**
+  String worktreeStatusDetached(String commit);
+
+  /// No description provided for @worktreeStatusChangedCount.
+  ///
+  /// In en, this message translates to:
+  /// **'+{count}'**
+  String worktreeStatusChangedCount(int count);
+
+  /// No description provided for @worktreeStatusBaseline.
+  ///
+  /// In en, this message translates to:
+  /// **'Base {ref} · {commit}'**
+  String worktreeStatusBaseline(String ref, String commit);
+
+  /// No description provided for @worktreeStatusMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Worktree missing'**
+  String get worktreeStatusMissing;
+
+  /// No description provided for @worktreeStatusAnomaly.
+  ///
+  /// In en, this message translates to:
+  /// **'Worktree issue'**
+  String get worktreeStatusAnomaly;
+
+  /// No description provided for @worktreeStatusMigrationPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Migration pending'**
+  String get worktreeStatusMigrationPending;
+
+  /// No description provided for @worktreeStatusCreateBranch.
+  ///
+  /// In en, this message translates to:
+  /// **'Create branch here…'**
+  String get worktreeStatusCreateBranch;
+
+  /// No description provided for @worktreeStatusRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh status'**
+  String get worktreeStatusRefresh;
+
+  /// No description provided for @worktreeStatusCopyPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy worktree path'**
+  String get worktreeStatusCopyPath;
+
+  /// No description provided for @worktreeStatusCopyOriginalPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy original path'**
+  String get worktreeStatusCopyOriginalPath;
+
+  /// No description provided for @worktreeStatusRecreate.
+  ///
+  /// In en, this message translates to:
+  /// **'Recreate worktree'**
+  String get worktreeStatusRecreate;
+
+  /// No description provided for @worktreeStatusRetryMigration.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry worktree migration'**
+  String get worktreeStatusRetryMigration;
+
+  /// No description provided for @worktreeStatusRecreated.
+  ///
+  /// In en, this message translates to:
+  /// **'Worktree recreated'**
+  String get worktreeStatusRecreated;
+
+  /// No description provided for @worktreeStatusMigrationRetried.
+  ///
+  /// In en, this message translates to:
+  /// **'Worktree migration completed'**
+  String get worktreeStatusMigrationRetried;
+
+  /// No description provided for @worktreeStatusPathCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Worktree path copied'**
+  String get worktreeStatusPathCopied;
+
+  /// No description provided for @worktreeCreateBranchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Create branch here'**
+  String get worktreeCreateBranchTitle;
+
+  /// No description provided for @worktreeCreateBranchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'feat/my-branch'**
+  String get worktreeCreateBranchHint;
+
+  /// No description provided for @worktreeCreateBranchConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Create'**
+  String get worktreeCreateBranchConfirm;
+
+  /// No description provided for @worktreeCreateBranchEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch name cannot be empty.'**
+  String get worktreeCreateBranchEmpty;
+
+  /// No description provided for @worktreeCreateBranchInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch name cannot contain spaces.'**
+  String get worktreeCreateBranchInvalid;
+
+  /// No description provided for @worktreeCreateBranchSucceeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Created branch {name}'**
+  String worktreeCreateBranchSucceeded(String name);
+
+  /// No description provided for @missingWorktreeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The worktree directory no longer exists'**
+  String get missingWorktreeTitle;
+
+  /// No description provided for @missingWorktreeSnapshotTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore snapshot available'**
+  String get missingWorktreeSnapshotTag;
+
+  /// No description provided for @missingWorktreeArchive.
+  ///
+  /// In en, this message translates to:
+  /// **'Archive session'**
+  String get missingWorktreeArchive;
+
+  /// No description provided for @missingWorktreeRecreate.
+  ///
+  /// In en, this message translates to:
+  /// **'Recreate worktree'**
+  String get missingWorktreeRecreate;
+
+  /// No description provided for @missingWorktreeComposerBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'The worktree is missing; recreate it before sending'**
+  String get missingWorktreeComposerBlocked;
 
   /// No description provided for @sidebarOpenProject.
   ///

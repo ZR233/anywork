@@ -460,6 +460,7 @@ async fn execute_observed(
                         delegation_mode: None,
                         delegation_preference: None,
                         workspace_mode: ThreadWorkspaceMode::Local,
+                        worktree_base_ref: None,
                         options: StudioSubmitPromptOptions {
                             max_model_steps: request.max_model_steps,
                             ..Default::default()

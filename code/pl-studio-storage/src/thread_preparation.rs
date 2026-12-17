@@ -367,6 +367,37 @@ impl ProductDatabase {
         .await
     }
 
+    /// Moves one preparation's frozen physical binding onto the checkout it now describes.
+    ///
+    /// Only a checkout relocation keeps the same identity and endpoint and changes the root the
+    /// preparation was bound to, so every other binding change is still refused. The caller owns
+    /// the paired frozen workspace identity of that same relocation.
+    pub async fn relocate_thread_preparation_binding(
+        &self,
+        id: &str,
+        from: &WorkspaceIdentity,
+        to: &WorkspaceIdentity,
+    ) -> Result<()> {
+        ensure!(
+            from.endpoint == to.endpoint,
+            "preparation relocation cannot change its physical endpoint"
+        );
+        self.change_preparation(id, |value| match &mut value.binding {
+            PreparationBinding::Bound { identity } => {
+                ensure!(
+                    identity == from,
+                    "preparation relocation does not match its frozen binding"
+                );
+                *identity = to.clone();
+                Ok(())
+            }
+            PreparationBinding::Unbound => {
+                anyhow::bail!("preparation relocation requires an existing physical binding")
+            }
+        })
+        .await
+    }
+
     pub async fn require_preparation_save(
         &self,
         id: &str,

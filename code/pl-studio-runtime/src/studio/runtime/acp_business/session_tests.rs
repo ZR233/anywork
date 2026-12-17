@@ -4322,6 +4322,7 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
         crate::studio::worktree::workspace_preparation::root_session_workspace_root(
             &fixture.runtime.store,
             &fixture.runtime.workspaces.worktrees,
+            &fixture.runtime.workspaces.directory_state,
             &fixture.runtime.workspaces.ssh_manager,
             &root,
             &fixture.workspace,

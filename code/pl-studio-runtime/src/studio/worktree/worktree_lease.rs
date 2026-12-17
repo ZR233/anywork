@@ -59,23 +59,75 @@ impl WorktreeLeasePhysical for WorktreeLease {
         {
             return Err(mismatch("owner: session lease belongs to another root"));
         }
-        let expected =
-            WorktreeManager::allocate_path(repository_root, &self.root_thread_id, &ownership);
-        if self.ssh_alias.is_some() {
-            let expected = workspace_path_text(&expected, true)
+        // A checkout created before the home-pool move still has its exact retired leaf until
+        // its own controlled move or in-place cleanup runs.
+        let legacy = WorktreeManager::legacy_allocate_path(
+            repository_root,
+            &self.root_thread_id,
+            &ownership,
+        );
+        let legacy_matches = if self.ssh_alias.is_some() {
+            let expected = workspace_path_text(&legacy, true)
                 .map_err(|_| mismatch("path: remote managed leaf is invalid"))?;
             let actual = workspace_path_text(std::path::Path::new(&self.path), true)
                 .map_err(|_| mismatch("path: remote lease path is invalid"))?;
-            if actual != expected {
-                return Err(mismatch("path: lease differs from its owned leaf"));
-            }
+            actual == expected
         } else {
-            if std::path::Path::new(&self.path) != expected {
-                return Err(mismatch("path: lease differs from its owned leaf"));
-            }
+            std::path::Path::new(&self.path) == legacy
+        };
+        if legacy_matches {
+            return Ok(());
         }
-        Ok(())
+        if matches_home_pool_leaf(self, repository_root, &ownership) {
+            return Ok(());
+        }
+        Err(mismatch("path: lease differs from its owned leaf"))
     }
+}
+
+/// Whether the stored path is this lease's exact leaf in a managed user-level pool.
+///
+/// The pool directory is chosen by the host — `<studio home>/worktrees` locally and
+/// `<remote home>/worktrees` or `<remote home>/.anywork/worktrees` remotely — and the remote home
+/// is only known after connecting. The check therefore anchors on the nearest `worktrees` ancestor
+/// plus the exact `<thread-slot>[/children/<child-slot>]/<repo-name>` tail the lease owns, and it
+/// never accepts traversal or reliable Studio storage as a pool.
+fn matches_home_pool_leaf(
+    lease: &WorktreeLease,
+    repository_root: &std::path::Path,
+    ownership: &crate::agent::worktree::WorktreeOwnership,
+) -> bool {
+    use crate::agent::worktree::{WORKTREE_CHILDREN_DIR, repo_component, safe_component};
+    let repository = repo_component(repository_root);
+    let tail: Vec<String> = match ownership {
+        crate::agent::worktree::WorktreeOwnership::Session { .. } => {
+            vec![safe_component(&lease.root_thread_id), repository]
+        }
+        crate::agent::worktree::WorktreeOwnership::Child { .. } => vec![
+            safe_component(&lease.root_thread_id),
+            WORKTREE_CHILDREN_DIR.to_string(),
+            safe_component(&lease.owner_thread_id),
+            repository,
+        ],
+    };
+    let components: Vec<&str> = lease
+        .path
+        .split(['/', '\\'])
+        .filter(|component| !component.is_empty() && *component != ".")
+        .collect();
+    if components.contains(&"..") {
+        return false;
+    }
+    let Some(split) = components.len().checked_sub(tail.len()) else {
+        return false;
+    };
+    // At least an anchor directory must precede the pool, which is the nearest `worktrees` name.
+    if split < 2 || components[split - 1] != "worktrees" || components[split..] != tail[..] {
+        return false;
+    }
+    !components[..split]
+        .windows(2)
+        .any(|pair| pair[0] == ".anywork" && pair[1] == "data")
 }
 
 pub(in crate::studio) async fn load_leases(store: &StudioStore) -> Result<Vec<WorktreeLease>> {
@@ -244,6 +296,17 @@ impl WorktreeLeaseOwner {
             .is_some_and(|entry| {
                 entry.lease == *lease && self.writer.saved_watermark() >= entry.ticket
             })
+    }
+
+    /// Persists one revised lease fact without claiming it as this process's active binding.
+    ///
+    /// Startup migration and recovery repair append a new revision of an already-saved fact
+    /// before admission is restored; the fact must reach storage without entering the in-memory
+    /// lease table that admission later hydrates from the same rows.
+    pub(in crate::studio) async fn persist_lease_fact(&self, lease: WorktreeLease) -> Result<()> {
+        let ticket = self.writer.record_worktree_lease(lease);
+        self.writer.flush_through(ticket).await?;
+        Ok(())
     }
 
     /// Revision admission and queue order share one short, IO-free critical section.

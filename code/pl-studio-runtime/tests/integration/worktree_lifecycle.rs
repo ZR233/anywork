@@ -35,7 +35,11 @@ async fn managed_worktrees_are_detached_and_keep_every_branch_on(
     git(&repo, &["init", "-b", "main"])?;
     let backend = Arc::new(ExecutorWorktreeBackend::new(executor.clone()));
     let repo = WorktreeManager::resolve_repository_root(backend.as_ref(), &repo).await?;
-    let manager = WorktreeManager::new(repo.clone(), backend);
+    let manager = WorktreeManager::new(
+        temp.path().join("home/.anywork/worktrees"),
+        repo.clone(),
+        backend,
+    );
     assert!(
         matches!(
             manager.resolve_head(&repo).await,
@@ -156,6 +160,35 @@ struct Repository {
     base: String,
 }
 
+#[tokio::test]
+async fn session_worktrees_live_in_the_user_pool_without_a_repository_shell() -> Result<()> {
+    let repo = Repository::new(pl_remote_helper::Executor::local()?).await?;
+    let handle = repo
+        .manager
+        .create(WorktreeCreateSpec {
+            repo_root: repo.path.clone(),
+            root_thread_id: "root".into(),
+            ownership: WorktreeOwnership::Session {
+                thread_id: "root".into(),
+            },
+            base_commit: repo.base.clone(),
+        })
+        .await?;
+    let pool = repo._temp.path().join("home/.anywork/worktrees");
+    assert_eq!(
+        handle.path,
+        pool.join("root").join("repo"),
+        "a root session checkout lives at <home>/worktrees/<thread-slot>/<repo-name>"
+    );
+    assert!(handle.path.is_dir());
+    repo.manager.verify(&handle).await?;
+    assert!(
+        !repo.path.join(".anywork").exists(),
+        "creating a managed worktree writes no legacy in-repository pool or ignore file"
+    );
+    Ok(())
+}
+
 impl Repository {
     async fn new(executor: pl_remote_helper::Executor) -> Result<Self> {
         let temp = tempfile::tempdir()?;
@@ -171,7 +204,11 @@ impl Repository {
         let base = git(&path, &["rev-parse", "HEAD"])?;
         let backend = Arc::new(ExecutorWorktreeBackend::new(executor));
         let path = WorktreeManager::resolve_repository_root(backend.as_ref(), &path).await?;
-        let manager = WorktreeManager::new(path.clone(), backend);
+        let manager = WorktreeManager::new(
+            temp.path().join("home/.anywork/worktrees"),
+            path.clone(),
+            backend,
+        );
         Ok(Self {
             _temp: temp,
             path,
@@ -467,7 +504,11 @@ async fn ssh_worktree_lifecycle(executor: &pl_remote_helper::Executor) -> Result
         let repo =
             WorktreeManager::resolve_repository_root(backend.as_ref(), Path::new(&directory))
                 .await?;
-        let manager = WorktreeManager::new(repo.clone(), backend);
+        let manager = WorktreeManager::new(
+            Path::new(&directory).join(".anywork/worktrees"),
+            repo.clone(),
+            backend,
+        );
         let base = manager.resolve_head(&repo).await?;
         for ownership in [
             WorktreeOwnership::Session {

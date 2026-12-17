@@ -341,6 +341,7 @@ final class _DraftTransport extends AccountsTestTransport
     required DelegationMode delegationMode,
     required DelegationPreference delegationPreference,
     String? workspaceMode,
+    String? worktreeBaseRef,
   }) {
     startCalls += 1;
     startEntered.complete((

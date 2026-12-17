@@ -446,6 +446,7 @@ class FrbStudioTransport
     required DelegationMode delegationMode,
     required DelegationPreference delegationPreference,
     String? workspaceMode,
+    String? worktreeBaseRef,
   }) async* {
     await _ensureReady();
     try {
@@ -459,6 +460,7 @@ class FrbStudioTransport
           effort: route.effort.isEmpty ? null : route.effort,
           serviceTier: serviceTier,
           workspaceMode: workspaceMode,
+          worktreeBaseRef: worktreeBaseRef,
           delegationMode: _delegationModeToFrb(delegationMode),
           delegationPreference: _delegationPreferenceToFrb(
             delegationPreference,
@@ -470,6 +472,68 @@ class FrbStudioTransport
     } catch (error, stackTrace) {
       Error.throwWithStackTrace(_studioFailure(error), stackTrace);
     }
+  }
+
+  @override
+  Future<RepositoryBranchListing> listWorkspaceBranches(
+    String workspaceId,
+  ) async {
+    await _ensureReady();
+    final listing = await _bridgeCall(
+      () => frb.listWorkspaceBranches(workspaceId: workspaceId),
+    );
+    return _repositoryBranchListingFromFrb(listing);
+  }
+
+  @override
+  Future<ThreadWorktreeStatus?> getThreadWorktreeStatus(String threadId) async {
+    await _ensureReady();
+    final status = await _bridgeCall(
+      () => frb.getThreadWorktreeStatus(threadId: threadId),
+    );
+    return status == null ? null : _threadWorktreeStatusFromFrb(status);
+  }
+
+  @override
+  Future<ThreadWorktreeStatus> createThreadWorktreeBranch(
+    String threadId,
+    String branchName,
+  ) async {
+    await _ensureReady();
+    final status = await _bridgeCall(
+      () => frb.createThreadWorktreeBranch(
+        threadId: threadId,
+        branchName: branchName,
+      ),
+    );
+    return _threadWorktreeStatusFromFrb(status);
+  }
+
+  @override
+  Future<ThreadWorktreeStatus> recreateThreadWorktree(
+    String threadId, {
+    String? baseRef,
+  }) async {
+    await _ensureReady();
+    final status = await _bridgeCall(
+      () => frb.recreateThreadWorktree(threadId: threadId, baseRef: baseRef),
+    );
+    return _threadWorktreeStatusFromFrb(status);
+  }
+
+  @override
+  Future<ThreadWorktreeStatus?> retryWorktreeMigration({
+    required String ownerKind,
+    required String ownerThreadId,
+  }) async {
+    await _ensureReady();
+    final status = await _bridgeCall(
+      () => frb.retryWorktreeMigration(
+        ownerKind: ownerKind,
+        ownerThreadId: ownerThreadId,
+      ),
+    );
+    return status == null ? null : _threadWorktreeStatusFromFrb(status);
   }
 
   @override

@@ -34,6 +34,7 @@ final class _PreparingTransport extends TestDemoStudioTransport {
     required DelegationMode delegationMode,
     required DelegationPreference delegationPreference,
     String? workspaceMode,
+    String? worktreeBaseRef,
   }) {
     starts++;
     if (_events != null) {

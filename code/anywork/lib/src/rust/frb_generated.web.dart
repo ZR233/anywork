@@ -77,6 +77,7 @@ import 'api/studio/types/thread_preparation.dart';
 import 'api/studio/types/thread_stream.dart';
 import 'api/studio/types/thread_stream/item.dart';
 import 'api/studio/types/updater.dart';
+import 'api/studio/types/worktree.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -1606,6 +1607,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeThreadWorktreeStatusDto
+  dco_decode_box_autoadd_bridge_thread_worktree_status_dto(dynamic raw);
+
+  @protected
   BridgeTimelinePatch dco_decode_box_autoadd_bridge_timeline_patch(dynamic raw);
 
   @protected
@@ -2792,6 +2797,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeBotsStateSnapshot dco_decode_bridge_bots_state_snapshot(dynamic raw);
 
   @protected
+  BridgeBranchInfoDto dco_decode_bridge_branch_info_dto(dynamic raw);
+
+  @protected
   BridgeCacheUsageSummary dco_decode_bridge_cache_usage_summary(dynamic raw);
 
   @protected
@@ -3580,6 +3588,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeReportedCostKind dco_decode_bridge_reported_cost_kind(dynamic raw);
 
   @protected
+  BridgeRepositoryBranchListingDto
+  dco_decode_bridge_repository_branch_listing_dto(dynamic raw);
+
+  @protected
   BridgeResourceCloseReport dco_decode_bridge_resource_close_report(
     dynamic raw,
   );
@@ -4123,6 +4135,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeThreadWaitTaskRule dco_decode_bridge_thread_wait_task_rule(dynamic raw);
+
+  @protected
+  BridgeThreadWorktreeStatusDto dco_decode_bridge_thread_worktree_status_dto(
+    dynamic raw,
+  );
 
   @protected
   BridgeTimelineItem dco_decode_bridge_timeline_item(dynamic raw);
@@ -4695,6 +4712,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeBotSnapshot> dco_decode_list_bridge_bot_snapshot(dynamic raw);
+
+  @protected
+  List<BridgeBranchInfoDto> dco_decode_list_bridge_branch_info_dto(dynamic raw);
 
   @protected
   List<BridgeChildInteractionSummary>
@@ -5618,6 +5638,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeThreadWaitTaskRule?
   dco_decode_opt_box_autoadd_bridge_thread_wait_task_rule(dynamic raw);
+
+  @protected
+  BridgeThreadWorktreeStatusDto?
+  dco_decode_opt_box_autoadd_bridge_thread_worktree_status_dto(dynamic raw);
 
   @protected
   BridgeTodoListSnapshot? dco_decode_opt_box_autoadd_bridge_todo_list_snapshot(
@@ -7633,6 +7657,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeThreadWorktreeStatusDto
+  sse_decode_box_autoadd_bridge_thread_worktree_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeTimelinePatch sse_decode_box_autoadd_bridge_timeline_patch(
     SseDeserializer deserializer,
   );
@@ -9181,6 +9211,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeBranchInfoDto sse_decode_bridge_branch_info_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeCacheUsageSummary sse_decode_bridge_cache_usage_summary(
     SseDeserializer deserializer,
   );
@@ -10209,6 +10244,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeRepositoryBranchListingDto
+  sse_decode_bridge_repository_branch_listing_dto(SseDeserializer deserializer);
+
+  @protected
   BridgeResourceCloseReport sse_decode_bridge_resource_close_report(
     SseDeserializer deserializer,
   );
@@ -10872,6 +10911,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeThreadWaitTaskRule sse_decode_bridge_thread_wait_task_rule(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeThreadWorktreeStatusDto sse_decode_bridge_thread_worktree_status_dto(
     SseDeserializer deserializer,
   );
 
@@ -11582,6 +11626,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeBotSnapshot> sse_decode_list_bridge_bot_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgeBranchInfoDto> sse_decode_list_bridge_branch_info_dto(
     SseDeserializer deserializer,
   );
 
@@ -12753,6 +12802,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeThreadWaitTaskRule?
   sse_decode_opt_box_autoadd_bridge_thread_wait_task_rule(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeThreadWorktreeStatusDto?
+  sse_decode_opt_box_autoadd_bridge_thread_worktree_status_dto(
     SseDeserializer deserializer,
   );
 
@@ -15049,6 +15104,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_thread_worktree_status_dto(
+    BridgeThreadWorktreeStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_timeline_patch(
     BridgeTimelinePatch self,
     SseSerializer serializer,
@@ -16903,6 +16964,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_branch_info_dto(
+    BridgeBranchInfoDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_cache_usage_summary(
     BridgeCacheUsageSummary self,
     SseSerializer serializer,
@@ -18166,6 +18233,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_repository_branch_listing_dto(
+    BridgeRepositoryBranchListingDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_resource_close_report(
     BridgeResourceCloseReport self,
     SseSerializer serializer,
@@ -18963,6 +19036,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_thread_wait_task_rule(
     BridgeThreadWaitTaskRule self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_thread_worktree_status_dto(
+    BridgeThreadWorktreeStatusDto self,
     SseSerializer serializer,
   );
 
@@ -19830,6 +19909,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_bot_snapshot(
     List<BridgeBotSnapshot> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_branch_info_dto(
+    List<BridgeBranchInfoDto> self,
     SseSerializer serializer,
   );
 
@@ -21130,6 +21215,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_thread_wait_task_rule(
     BridgeThreadWaitTaskRule? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_thread_worktree_status_dto(
+    BridgeThreadWorktreeStatusDto? self,
     SseSerializer serializer,
   );
 

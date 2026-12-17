@@ -104,6 +104,46 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     });
   }
 
+  /// 读取一个会话工作树的当前状态；该会话没有工作树租约时返回 null。
+  Future<ThreadWorktreeStatus?> readThreadWorktreeStatus(String threadId) {
+    _ensureOpen();
+    return _track(() => _api.getThreadWorktreeStatus(threadId));
+  }
+
+  /// 把受管检出点的 detached `HEAD` 变成同提交上的具名分支。
+  Future<ThreadWorktreeStatus> createThreadWorktreeBranch({
+    required String threadId,
+    required String branchName,
+  }) {
+    _ensureOpen();
+    return _track(() => _api.createThreadWorktreeBranch(threadId, branchName));
+  }
+
+  /// 重建缺失的会话工作树；优先还原归档恢复快照中的未提交改动。
+  Future<ThreadWorktreeStatus> recreateThreadWorktree({
+    required String threadId,
+    String? baseRef,
+  }) {
+    _ensureOpen();
+    return _track(
+      () => _api.recreateThreadWorktree(threadId, baseRef: baseRef),
+    );
+  }
+
+  /// 重试旧工作树池的一次性位置迁移。
+  Future<ThreadWorktreeStatus?> retryWorktreeMigration({
+    required WorktreeOwnerKind ownerKind,
+    required String ownerThreadId,
+  }) {
+    _ensureOpen();
+    return _track(
+      () => _api.retryWorktreeMigration(
+        ownerKind: ownerKind.id,
+        ownerThreadId: ownerThreadId,
+      ),
+    );
+  }
+
   Future<void> setThreadModelRoute({
     String? threadId,
     required String accountId,

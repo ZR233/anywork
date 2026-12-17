@@ -287,7 +287,7 @@
     }
   },
   "sidebarArchiveSessionConfirmTitle": "Archive session",
-  "sidebarArchiveSessionConfirmBody": "Archiving stops this session and its child sessions, removes their dedicated worktrees including uncommitted content, and clears temporary files. Conversation history and attachments are kept.",
+  "sidebarArchiveSessionConfirmBody": "Archiving stops this session and its child sessions, saves a snapshot of the current workspace, then removes the managed worktree and clears temporary files. Unarchiving rebuilds it and restores the snapshot. Conversation history and attachments are kept.",
   "sidebarArchiveSessionConfirmAction": "Archive",
   "sidebarArchiveSessionSucceeded": "Archived “{title}”",
   "@sidebarArchiveSessionSucceeded": {
@@ -317,7 +317,7 @@
       }
     }
   },
-  "sidebarDeleteSessionConfirmBody": "This permanently deletes the tree’s chat history, attachments and resources, notes and plans, reports and evaluations, call statistics, temporary files, artifacts, and dedicated worktree. This cannot be undone. The ordinary project directory is not affected.",
+  "sidebarDeleteSessionConfirmBody": "This permanently deletes the tree’s chat history, attachments and resources, notes and plans, reports and evaluations, call statistics, temporary files, artifacts, the managed worktree, and its archive restore snapshot. This cannot be undone. The ordinary project directory is not affected.",
   "sidebarDeleteSessionConfirmAction": "Delete permanently",
   "sidebarDeleteSessionSucceeded": "Deleted “{title}”",
   "@sidebarDeleteSessionSucceeded": {
@@ -348,6 +348,71 @@
   "commonSave": "Save",
   "sidebarNewSession": "New session",
   "sidebarSessionWorktree": "Session worktree",
+  "sidebarWorktreeIssue": "Worktree issue",
+  "sidebarArchiveWorktreeMissingConfirmBody": "The worktree directory no longer exists, so archiving stops this session and its child sessions and clears temporary files without saving a workspace snapshot. Conversation history and attachments are kept.",
+  "composerWorktreeBaseTooltip": "Worktree base branch",
+  "composerWorktreeBaseDefault": "Default (current HEAD)",
+  "composerWorktreeBaseSearch": "Search branches",
+  "composerWorktreeBaseRefresh": "Refresh branch list",
+  "composerWorktreeBaseUnborn": "The repository has no commits yet",
+  "worktreeStatusHeadTag": "HEAD",
+  "worktreeStatusDetached": "detached @ {commit}",
+  "@worktreeStatusDetached": {
+    "placeholders": {
+      "commit": {
+        "type": "String"
+      }
+    }
+  },
+  "worktreeStatusChangedCount": "+{count}",
+  "@worktreeStatusChangedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "worktreeStatusBaseline": "Base {ref} · {commit}",
+  "@worktreeStatusBaseline": {
+    "placeholders": {
+      "ref": {
+        "type": "String"
+      },
+      "commit": {
+        "type": "String"
+      }
+    }
+  },
+  "worktreeStatusMissing": "Worktree missing",
+  "worktreeStatusAnomaly": "Worktree issue",
+  "worktreeStatusMigrationPending": "Migration pending",
+  "worktreeStatusCreateBranch": "Create branch here…",
+  "worktreeStatusRefresh": "Refresh status",
+  "worktreeStatusCopyPath": "Copy worktree path",
+  "worktreeStatusCopyOriginalPath": "Copy original path",
+  "worktreeStatusRecreate": "Recreate worktree",
+  "worktreeStatusRetryMigration": "Retry worktree migration",
+  "worktreeStatusRecreated": "Worktree recreated",
+  "worktreeStatusMigrationRetried": "Worktree migration completed",
+  "worktreeStatusPathCopied": "Worktree path copied",
+  "worktreeCreateBranchTitle": "Create branch here",
+  "worktreeCreateBranchHint": "feat/my-branch",
+  "worktreeCreateBranchConfirm": "Create",
+  "worktreeCreateBranchEmpty": "Branch name cannot be empty.",
+  "worktreeCreateBranchInvalid": "Branch name cannot contain spaces.",
+  "worktreeCreateBranchSucceeded": "Created branch {name}",
+  "@worktreeCreateBranchSucceeded": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "missingWorktreeTitle": "The worktree directory no longer exists",
+  "missingWorktreeSnapshotTag": "Restore snapshot available",
+  "missingWorktreeArchive": "Archive session",
+  "missingWorktreeRecreate": "Recreate worktree",
+  "missingWorktreeComposerBlocked": "The worktree is missing; recreate it before sending",
   "sidebarOpenProject": "Open project",
   "sidebarSettings": "Settings",
   "sidebarUpdateNow": "Update",

@@ -358,6 +358,7 @@ async fn failed_session_retention_follows_only_the_original_confirmed_binding() 
     prepared.owner_kind = WorktreeLeaseOwnerKind::Session;
     prepared.root_thread_id = prepared.owner_thread_id.clone();
     prepared.path = WorktreeManager::allocate_path(
+        &super::test_support::test_pool_root(temp.path()),
         temp.path(),
         &prepared.root_thread_id,
         &WorktreeOwnership::Session {

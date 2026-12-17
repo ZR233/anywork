@@ -27,6 +27,7 @@ pub mod thread_lsp;
 pub mod thread_preparation;
 pub mod thread_stream;
 pub mod updater;
+pub mod worktree;
 
 pub use acp::*;
 pub use acp_business::*;
@@ -55,3 +56,4 @@ pub use thread_lsp::*;
 pub use thread_preparation::*;
 pub use thread_stream::*;
 pub use updater::*;
+pub use worktree::*;

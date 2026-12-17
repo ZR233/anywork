@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/theme/studio_tokens.dart';
+
 /// A Studio menu trigger whose anchor and button share one focus lifetime.
 ///
 /// Material owns opening, dismissal, traversal and focus restoration. Callers
@@ -115,3 +117,35 @@ ButtonStyle studioConfigurationButtonStyle({required bool enabled}) =>
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
       side: BorderSide.none,
     );
+
+/// 工作树相关弹出菜单共用的外框：8px 圆角、1px 柔和描边、轻投影与浅表面底色。
+///
+/// [MenuAnchor.style] 一旦给出就整体取代主题菜单样式，因此这里必须写全，
+/// 否则会退回 Material 默认的深色粗边。
+MenuStyle studioWorktreeMenuStyle(
+  BuildContext context, {
+  Size? minimumSize,
+  Size? maximumSize,
+}) => MenuStyle(
+  backgroundColor: WidgetStatePropertyAll(
+    context.colors.surfaceContainerLowest,
+  ),
+  surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+  elevation: const WidgetStatePropertyAll(4),
+  // 本应用的 `shadow` 是不透明深色；不收敛透明度时 4 级投影会读成粗黑描边。
+  shadowColor: WidgetStatePropertyAll(
+    context.colors.shadow.withValues(alpha: 0.14),
+  ),
+  side: WidgetStatePropertyAll(
+    BorderSide(
+      color: context.colors.outlineVariant.withValues(alpha: 0.7),
+      width: 1,
+    ),
+  ),
+  shape: WidgetStatePropertyAll(
+    RoundedRectangleBorder(borderRadius: BorderRadius.circular(StudioRadii.md)),
+  ),
+  padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 4)),
+  minimumSize: minimumSize == null ? null : WidgetStatePropertyAll(minimumSize),
+  maximumSize: maximumSize == null ? null : WidgetStatePropertyAll(maximumSize),
+);

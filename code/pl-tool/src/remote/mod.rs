@@ -42,7 +42,7 @@ pub use manager::{
     RemoteHelperAssets, RemoteHelperTarget, SshConfigCommit, SshConnectionSnapshot,
     SshConnectionState, SshManager, SshPasswordAttempt, SshReloadReport, SshServerProfile,
 };
-pub use path::{RemotePathError, normalize_remote_absolute_path};
+pub use path::{RemotePathError, normalize_remote_absolute_path, target_home_dir};
 pub use ssh_config::{
     SshConfigEntry, SshConfigFile, allocate_alias, sanitize_alias_base, validate_alias,
 };

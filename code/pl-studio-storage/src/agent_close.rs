@@ -256,3 +256,96 @@ impl StudioStorage {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree_lease::{LeaseGitPhase, WorktreeLeaseState, WorktreeMigrationState};
+
+    const ROOT: &str = "/home/user/.anywork/worktrees/root/child/repo";
+
+    fn binding() -> OwnedWorktreeBinding {
+        OwnedWorktreeBinding {
+            lease: WorktreeLease {
+                revision: 2,
+                state: WorktreeLeaseState::Active,
+                owner_kind: WorktreeLeaseOwnerKind::Child,
+                owner_thread_id: "child".into(),
+                root_thread_id: "root".into(),
+                workspace_id: "workspace".into(),
+                ssh_alias: Some("studio".into()),
+                repository_root: "/home/user/repo".into(),
+                path: ROOT.into(),
+                base_commit: "a".repeat(40),
+                git_phase: LeaseGitPhase::Bound,
+                base_ref: Some("main".into()),
+                head_commit: Some("b".repeat(40)),
+                branch_name: Some("work".into()),
+                snapshot_ref: Some("refs/anywork/snapshots/child".into()),
+                snapshot_commit: Some("c".repeat(40)),
+                migration_state: WorktreeMigrationState::PendingRemoteMove,
+                legacy_path: Some("/home/user/repo/.anywork/worktrees/root/child/repo".into()),
+            },
+            identity: WorkspaceIdentity::canonical(
+                WorkspaceEndpoint::Ssh {
+                    host: "example.org".into(),
+                    port: 22,
+                    username: "user".into(),
+                },
+                ROOT.into(),
+            )
+            .unwrap(),
+        }
+    }
+
+    /// A schema 4 close record was persisted before worktree leases gained schema 7 fields.
+    /// Its embedded lease must keep decoding, without inventing a migration obligation.
+    #[test]
+    fn close_payloads_saved_before_the_lease_archive_fields_still_decode() {
+        let record = AgentCloseRecord {
+            agent_id: "child".into(),
+            parent_id: "root".into(),
+            root_id: "root".into(),
+            workspace_id: "workspace".into(),
+            revision: 1,
+            force: false,
+            worktree: Some(binding()),
+            git: None,
+            execution_closed: true,
+            worktree_cleanup: AgentWorktreeCleanup::NotPresent {
+                path: ROOT.into(),
+                registration_present: false,
+            },
+            error: None,
+        };
+        record.validate_owner("child").unwrap();
+        let mut value = serde_json::to_value(&record).unwrap();
+        let embedded = value["worktree"]["lease"].as_object_mut().unwrap();
+        for field in [
+            "baseRef",
+            "headCommit",
+            "branchName",
+            "snapshotRef",
+            "snapshotCommit",
+            "migrationState",
+            "legacyPath",
+        ] {
+            assert!(
+                embedded.remove(field).is_some(),
+                "{field} must be serialized by the current record"
+            );
+        }
+
+        let decoded: AgentCloseRecord = serde_json::from_value(value).unwrap();
+        decoded.validate_owner("child").unwrap();
+        let lease = decoded.worktree.unwrap().lease;
+        assert_eq!(lease.path, ROOT);
+        assert_eq!(lease.migration_state, WorktreeMigrationState::None);
+        assert_eq!(lease.legacy_path, None);
+        assert_eq!(lease.base_ref, None);
+        assert_eq!(lease.head_commit, None);
+        assert_eq!(lease.branch_name, None);
+        assert_eq!(lease.snapshot_ref, None);
+        assert_eq!(lease.snapshot_commit, None);
+    }
+}

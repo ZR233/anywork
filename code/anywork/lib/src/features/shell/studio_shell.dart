@@ -71,6 +71,9 @@ import '../todo/todo_panel.dart';
 import 'shell_view.dart';
 import 'sidebar/sidebar_views.dart';
 import 'sidebar/sidebar_connectors.dart';
+import 'sidebar/thread_restore_pending.dart';
+import 'worktree_status_pill.dart';
+import '../conversation/widgets/missing_worktree_banner.dart';
 import '../update/connectors/sidebar_footer_connector.dart';
 
 part 'studio_sidebar.dart';

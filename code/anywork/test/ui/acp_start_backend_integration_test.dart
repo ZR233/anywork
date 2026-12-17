@@ -41,6 +41,7 @@ final class _Transport extends RecordingDemoTransport {
     required DelegationMode delegationMode,
     required DelegationPreference delegationPreference,
     String? workspaceMode,
+    String? worktreeBaseRef,
   }) async* {
     submissions.add((
       workspaceId: workspaceId,

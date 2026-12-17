@@ -371,6 +371,13 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
     }
   }
 
+  /// 工作树会话的起始引用；`null` 表示跟随仓库当前 `HEAD`。
+  void setWorktreeBaseRef(String? baseRef) {
+    if (target case StartComposerTarget(:final workspaceId)) {
+      _client.drafts.startDraft.setWorktreeBaseRef(workspaceId, baseRef);
+    }
+  }
+
   bool isSafeExternalLink(String raw) => safeExternalWebUrl(raw) != null;
 
   void openExternalLink(String raw) {

@@ -7,8 +7,9 @@ mod session_files;
 mod session_temp;
 pub use assignment::{AgentWorkspace, WorkspaceBoundary, WorkspaceMutability};
 pub use layout::{
-    POOL_GITIGNORE, SESSIONS_POOL, WORKTREES_POOL, prepare_command_capture, prepare_session_files,
-    prepare_worktree_pool,
+    POOL_GITIGNORE, SESSIONS_POOL, WORKTREE_CHILDREN_DIR, WORKTREES_HOME_DIR, WORKTREES_POOL,
+    prepare_command_capture, prepare_session_files, prepare_worktree_pool,
+    prepare_worktree_pool_parent, worktree_pool_parent,
 };
 pub use session_files::SessionFiles;
 pub use session_temp::{SessionRemovalError, SessionTempBackend};

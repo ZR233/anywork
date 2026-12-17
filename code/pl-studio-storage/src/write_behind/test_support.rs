@@ -154,6 +154,13 @@ mod write_target_tests {
             repository_root: "/repo".into(),
             path: format!("/worktrees/{id}"),
             base_commit: "a".repeat(40),
+            base_ref: None,
+            head_commit: None,
+            branch_name: None,
+            snapshot_ref: None,
+            snapshot_commit: None,
+            migration_state: crate::worktree_lease::WorktreeMigrationState::None,
+            legacy_path: None,
         };
         let (tail_committed, release_tail) = acks.arm("tail", WorktreeLeaseState::Prepared);
         let prefix = writer.record_worktree_lease_target(lease("prefix"));

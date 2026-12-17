@@ -41,6 +41,9 @@ pub struct DraftAttachment {
 pub struct SessionDraftContent {
     pub workspace_id: Option<String>,
     pub workspace_mode: ThreadWorkspaceMode,
+    /// 创建 `worktree` 会话时的起始分支或引用；`local` 与切换项目后不作为状态保留。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base_ref: Option<String>,
 
     pub mode: ThreadModeId,
     pub delegation_mode: Option<DelegationMode>,
@@ -54,6 +57,7 @@ impl Default for SessionDraftContent {
         Self {
             workspace_id: None,
             workspace_mode: ThreadWorkspaceMode::Local,
+            worktree_base_ref: None,
             mode: ThreadModeId::auto(),
             delegation_mode: None,
             delegation_preference: None,

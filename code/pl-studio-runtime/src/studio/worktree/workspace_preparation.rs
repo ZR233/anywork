@@ -127,7 +127,9 @@ pub(in crate::studio) async fn prepare_workspace(
                 lifecycle_error("worktree spawn has no authoritative caller execution workspace")
             })?;
             let caller_root = PathBuf::from(&caller.root);
+            let home = request.store.product().paths().home().to_owned();
             let (mut repository_root, mut manager, endpoint) = repository_manager(
+                &home,
                 ssh_manager,
                 request.project.ssh_alias.as_deref(),
                 &caller_root,
@@ -150,7 +152,8 @@ pub(in crate::studio) async fn prepare_workspace(
                 ));
             }
             if let Some(owned_repository) = request.caller_repository_root {
-                let (backend, rebound) = backend_for(
+                let (backend, pool_root, rebound) = backend_for(
+                    &home,
                     ssh_manager,
                     request.project.ssh_alias.as_deref(),
                     &owned_repository,
@@ -163,7 +166,7 @@ pub(in crate::studio) async fn prepare_workspace(
                     ));
                 }
                 repository_root = owned_repository;
-                manager = WorktreeManager::new(repository_root.clone(), backend);
+                manager = WorktreeManager::new(pool_root, repository_root.clone(), backend);
             }
             let base_commit = manager.clean_spawn_head(&caller_root).await?;
             let caller_common = manager.git_common_dir(&caller_root).await?;
@@ -178,6 +181,7 @@ pub(in crate::studio) async fn prepare_workspace(
                 child_id: child_id.clone(),
             };
             let path = WorktreeManager::allocate_path(
+                manager.pool_root(),
                 &repository_root,
                 request.root_thread_id,
                 &ownership,
@@ -211,6 +215,13 @@ pub(in crate::studio) async fn prepare_workspace(
                 repository_root: repository_root_text.clone(),
                 path: workspace_path_text(&path, remote)?,
                 base_commit: base_commit.clone(),
+                base_ref: None,
+                head_commit: Some(base_commit.clone()),
+                branch_name: None,
+                snapshot_ref: None,
+                snapshot_commit: None,
+                migration_state: pl_studio_storage::worktree_lease::WorktreeMigrationState::None,
+                legacy_path: None,
             };
             let current = super::worktree_lease::resolve_physical_workspace(
                 ssh_manager,
@@ -223,13 +234,6 @@ pub(in crate::studio) async fn prepare_workspace(
                     "caller execution identity or HEAD changed before worktree creation",
                 ));
             }
-            prepare_repository_worktree_pool(
-                ssh_manager,
-                request.project.ssh_alias.as_deref(),
-                &repository_root,
-                &endpoint,
-            )
-            .await?;
             worktrees.record_durable(durable.clone()).await?;
             worktrees.preserve_workspace_resources(&child_id, identity);
             let handle = create_prepared_worktree(
@@ -299,11 +303,27 @@ pub(in crate::studio) enum WorktreeBackendRoot {
 }
 
 pub(in crate::studio) async fn backend_for(
+    home: &Path,
     ssh_manager: &Arc<pl_tool::remote::SshManager>,
     ssh_alias: Option<&str>,
     project_root: &Path,
     kind: WorktreeBackendRoot,
-) -> Result<(Arc<dyn WorktreeBackend>, WorkspaceEndpoint)> {
+) -> Result<(Arc<dyn WorktreeBackend>, PathBuf, WorkspaceEndpoint)> {
+    let (executor, endpoint) = executor_for(ssh_manager, ssh_alias, project_root, kind).await?;
+    let pool_root = worktree_pool_root(home, &executor)?;
+    Ok((
+        Arc::new(ExecutorWorktreeBackend::new(executor)),
+        pool_root,
+        endpoint,
+    ))
+}
+
+async fn executor_for(
+    ssh_manager: &Arc<pl_tool::remote::SshManager>,
+    ssh_alias: Option<&str>,
+    project_root: &Path,
+    kind: WorktreeBackendRoot,
+) -> Result<(pl_remote_helper::Executor, WorkspaceEndpoint)> {
     let (executor, endpoint) = match ssh_alias {
         Some(server_id) => {
             let host = ssh_manager
@@ -324,7 +344,31 @@ pub(in crate::studio) async fn backend_for(
             WorkspaceEndpoint::Local,
         ),
     };
-    Ok((Arc::new(ExecutorWorktreeBackend::new(executor)), endpoint))
+    Ok((executor, endpoint))
+}
+
+/// Managed user-level worktree pool root for one execution target.
+///
+/// Local targets use `<studio home>/worktrees`; a remote target uses
+/// `<remote home>/.anywork/worktrees` from its own reported home directory. A target that
+/// reports no home fails instead of silently falling back to a project-internal pool.
+pub(in crate::studio) fn worktree_pool_root(
+    home: &Path,
+    executor: &pl_remote_helper::Executor,
+) -> Result<PathBuf> {
+    if executor.is_local() {
+        return Ok(home.join(pl_tool::workspace::WORKTREES_HOME_DIR));
+    }
+    let remote_home = pl_tool::remote::target_home_dir(executor)?
+        .ok_or_else(|| lifecycle_error("the remote target did not report its home directory"))?;
+    let root = format!(
+        "{}/.anywork/{}",
+        remote_home.trim_end_matches('/'),
+        pl_tool::workspace::WORKTREES_HOME_DIR
+    );
+    Ok(PathBuf::from(
+        pl_tool::remote::normalize_remote_absolute_path(&root)?,
+    ))
 }
 
 pub(in crate::studio) async fn manager_from_lease(
@@ -334,7 +378,9 @@ pub(in crate::studio) async fn manager_from_lease(
     project_endpoint: Option<&WorkspaceEndpoint>,
 ) -> Result<WorktreeManager> {
     let repository_root = PathBuf::from(&lease.repository_root);
-    let (backend, endpoint) = backend_for(
+    let home = store.product().paths().home().to_owned();
+    let (backend, pool_root, endpoint) = backend_for(
+        &home,
         ssh_manager,
         lease.ssh_alias.as_deref(),
         &repository_root,
@@ -355,7 +401,7 @@ pub(in crate::studio) async fn manager_from_lease(
     }
     // Legacy inspection/restoration is not deletion authority. Every destructive caller below
     // separately requires cleanup_identity, which refuses an SSH lease lacking its old endpoint.
-    Ok(WorktreeManager::new(repository_root, backend))
+    Ok(WorktreeManager::new(pool_root, repository_root, backend))
 }
 
 pub(in crate::studio) async fn cleanup_identity(
@@ -389,13 +435,15 @@ pub(in crate::studio) async fn cleanup_identity(
 /// 目录，因此 Project 目录是仓库子目录时同样成立。解析本身在 Project 目录上执行，返回的
 /// manager 与 `manager_from_lease` 使用同一约定，创建路径因此与恢复、preview 和清理一致。
 pub(in crate::studio) async fn repository_manager(
+    home: &Path,
     ssh_manager: &Arc<pl_tool::remote::SshManager>,
     ssh_alias: Option<&str>,
     project_root: &Path,
 ) -> Result<(PathBuf, WorktreeManager, WorkspaceEndpoint)> {
     let (repository_root, endpoint) =
         project_repository(ssh_manager, ssh_alias, project_root).await?;
-    let (backend, rebound) = backend_for(
+    let (backend, pool_root, rebound) = backend_for(
+        home,
         ssh_manager,
         ssh_alias,
         &repository_root,
@@ -409,7 +457,7 @@ pub(in crate::studio) async fn repository_manager(
     }
     Ok((
         repository_root.clone(),
-        WorktreeManager::new(repository_root, backend),
+        WorktreeManager::new(pool_root, repository_root, backend),
         endpoint,
     ))
 }
@@ -419,13 +467,14 @@ pub(in crate::studio) async fn project_repository(
     ssh_alias: Option<&str>,
     project_root: &Path,
 ) -> Result<(PathBuf, WorkspaceEndpoint)> {
-    let (resolver, endpoint) = backend_for(
+    let (executor, endpoint) = executor_for(
         ssh_manager,
         ssh_alias,
         project_root,
         WorktreeBackendRoot::Project,
     )
     .await?;
+    let resolver: Arc<dyn WorktreeBackend> = Arc::new(ExecutorWorktreeBackend::new(executor));
     let repository_root =
         WorktreeManager::resolve_repository_root(resolver.as_ref(), project_root).await?;
     Ok((repository_root, endpoint))
@@ -437,6 +486,7 @@ pub(in crate::studio) async fn create_root_session_worktree<F>(
     ssh_manager: &Arc<pl_tool::remote::SshManager>,
     project: &WorkspaceRecord,
     thread_id: &str,
+    base_ref: Option<&str>,
     progress: &F,
 ) -> Result<WorktreeLease>
 where
@@ -458,8 +508,9 @@ where
         .await?;
     progress(ThreadPreparationStage::ResolvingRepository, None, None);
     let project_root = resolved_project_root(project)?;
+    let home = store.product().paths().home().to_owned();
     let (repository_root, manager, endpoint) =
-        repository_manager(ssh_manager, project.ssh_alias.as_deref(), &project_root)
+        repository_manager(&home, ssh_manager, project.ssh_alias.as_deref(), &project_root)
             .await
             .map_err(|error| {
                 error.context(crate::StudioError::new(
@@ -468,20 +519,28 @@ where
                     false,
                 ))
             })?;
+    // The chosen starting branch or reference is frozen here: a detached HEAD is created from
+    // that commit, so no temporary branch ever pollutes the main repository.
+    let base_ref = base_ref.map(str::trim).filter(|value| !value.is_empty());
     let base_commit = manager
-        .resolve_head(&repository_root)
+        .resolve_ref(&repository_root, base_ref)
         .await
         .map_err(|error| {
             anyhow::Error::from(error).context(crate::StudioError::new(
                 crate::StudioErrorCode::Unavailable,
-                "Could not resolve the repository's HEAD. Check that the repository has a commit and is accessible.",
+                "Could not resolve the requested base reference. Check that the repository has the commit and is accessible.",
                 false,
             ))
         })?;
     let ownership = WorktreeOwnership::Session {
         thread_id: thread_id.to_owned(),
     };
-    let path = WorktreeManager::allocate_path(&repository_root, thread_id, &ownership);
+    let path = WorktreeManager::allocate_path(
+        manager.pool_root(),
+        &repository_root,
+        thread_id,
+        &ownership,
+    );
 
     // 远端项目的 durable lease 记录 POSIX 形式；本地项目保留宿主形态。
     let remote = project.ssh_alias.is_some();
@@ -502,18 +561,18 @@ where
         repository_root: workspace_path_text(&repository_root, remote)?,
         path: workspace_path_text(&path, remote)?,
         base_commit: base_commit.clone(),
+        base_ref: base_ref.map(str::to_owned),
+        head_commit: Some(base_commit.clone()),
+        branch_name: None,
+        snapshot_ref: None,
+        snapshot_commit: None,
+        migration_state: pl_studio_storage::worktree_lease::WorktreeMigrationState::None,
+        legacy_path: None,
     };
     let identity = WorkspaceIdentity::canonical(endpoint, durable.path.clone())?;
     worktrees.assign_workspace(&usage, identity.clone())?;
     store.bind_thread_preparation(thread_id, &identity).await?;
     store.bind_workspace_identity(thread_id, &identity).await?;
-    prepare_repository_worktree_pool(
-        ssh_manager,
-        project.ssh_alias.as_deref(),
-        &repository_root,
-        &identity.endpoint,
-    )
-    .await?;
     worktrees.record_durable(durable.clone()).await?;
     worktrees.preserve_workspace_resources(thread_id, identity);
     progress(
@@ -639,6 +698,7 @@ async fn create_prepared_worktree(
 pub(in crate::studio) async fn root_session_workspace_root(
     store: &crate::studio::StudioStore,
     worktrees: &WorktreeLeaseOwner,
+    directory: &crate::studio::StudioDirectoryState,
     ssh_manager: &Arc<pl_tool::remote::SshManager>,
     root: &crate::studio::records::DirectoryMember,
     project: &WorkspaceRecord,
@@ -677,11 +737,6 @@ pub(in crate::studio) async fn root_session_workspace_root(
             && lease.root_thread_id == root.agent.thread_id
             && lease.workspace_id == project.id
             && lease.ssh_alias == project.ssh_alias
-            && workspace_paths_equal(
-                Path::new(&root.session.workspace_path),
-                Path::new(&lease.path),
-                project.ssh_alias.is_some(),
-            )?
             && !matches!(
                 lease.state,
                 WorktreeLeaseState::Cleaned | WorktreeLeaseState::CleanupRequested
@@ -690,6 +745,69 @@ pub(in crate::studio) async fn root_session_workspace_root(
             "owner/root/project/remote target or lease state differs from the root session".into()
         )
     );
+    // 一次性位置迁移：远端旧池的会话工作树只在这次激活已经拿到活动远端执行器与远端主目录时
+    // 搬到用户级池。失败保留原位置并把事实记在租约上，激活不因迁移中断。
+    let lease = if super::migration::needs_remote_move(&lease) {
+        let manager = manager_from_lease(store, ssh_manager, &lease, None).await?;
+        match super::migration::migrate_remote_lease(store, worktrees, directory, &lease, &manager)
+            .await
+        {
+            super::migration::RelocationAttempt::Settled(moved, outcome) => {
+                tracing::info!(
+                    target: "worktree",
+                    owner = %moved.owner_thread_id,
+                    outcome = ?outcome,
+                    "remote legacy worktree relocated"
+                );
+                *moved
+            }
+            // The moved lease is the stored fact, so the retired lease must not be marked as
+            // failed: that would move the saved location back into the retired pool.
+            super::migration::RelocationAttempt::Incomplete {
+                lease: moved,
+                error,
+            } => {
+                tracing::warn!(
+                    target: "worktree",
+                    reason = "remote_legacy_migration_paths_unsynced",
+                    owner = %moved.owner_thread_id,
+                    %error,
+                    "remote legacy worktree moved into the pool but a saved path still names the old location"
+                );
+                *moved
+            }
+            super::migration::RelocationAttempt::Unmoved(error) => {
+                tracing::warn!(
+                    target: "worktree",
+                    reason = "remote_legacy_migration_failed",
+                    owner = %lease.owner_thread_id,
+                    %error,
+                    "remote legacy worktree kept its original location"
+                );
+                super::migration::mark_migration_failed(worktrees, &lease)
+                    .await
+                    .unwrap_or_else(|| lease.clone())
+            }
+        }
+    } else {
+        lease
+    };
+    // 迁移成功后会话目录记录已经指向新位置；这里读当前事实，不使用迁移前的快照。
+    let session_path = store
+        .directory_member(&root.agent.thread_id)?
+        .map(|member| member.session.workspace_path)
+        .unwrap_or_else(|| root.session.workspace_path.clone());
+    anyhow::ensure!(
+        workspace_paths_equal(
+            Path::new(&session_path),
+            Path::new(&lease.path),
+            project.ssh_alias.is_some(),
+        )?,
+        WorktreeError::IdentityMismatch(
+            "owner/root/project/remote target or lease state differs from the root session".into()
+        )
+    );
+    let frozen = store.workspace_identity(&root.agent.thread_id).await?;
     let frozen = frozen.ok_or_else(|| {
         WorktreeError::IdentityMismatch("root worktree has no frozen physical identity".into())
     })?;
@@ -701,7 +819,9 @@ pub(in crate::studio) async fn root_session_workspace_root(
     );
     // Checks the currently configured transport against the frozen endpoint before Git I/O.
     let manager = manager_from_lease(store, ssh_manager, &lease, None).await?;
+    let home = store.product().paths().home().to_owned();
     let (repository_root, _, endpoint) = repository_manager(
+        &home,
         ssh_manager,
         project.ssh_alias.as_deref(),
         &resolved_project_root(project)?,
@@ -757,46 +877,6 @@ pub(in crate::studio) fn validate_root_session_lease(
         ));
     }
     Ok(())
-}
-
-async fn prepare_repository_worktree_pool(
-    ssh_manager: &Arc<pl_tool::remote::SshManager>,
-    ssh_alias: Option<&str>,
-    repository_root: &Path,
-    expected_endpoint: &WorkspaceEndpoint,
-) -> Result<()> {
-    match ssh_alias {
-        Some(server) => {
-            let host = ssh_manager
-                .open_workspace_binding(server, workspace_path_text(repository_root, true)?)
-                .await?;
-            if WorkspaceEndpoint::from_profile(Some(&host.profile)) != *expected_endpoint
-                || host.files().canonical_path() != workspace_path_text(repository_root, true)?
-            {
-                return Err(lifecycle_error(
-                    "worktree pool endpoint or canonical repository changed before preparation",
-                ));
-            }
-            pl_tool::workspace::prepare_worktree_pool(&host.files())
-                .await
-                .map_err(anyhow::Error::from)
-        }
-        None => {
-            if *expected_endpoint != WorkspaceEndpoint::Local {
-                return Err(lifecycle_error(
-                    "worktree pool transport changed before preparation",
-                ));
-            }
-            let backend = pl_tool::workspace_file::ExecutorWorkspaceFileBackend::local(
-                repository_root.to_path_buf(),
-                false,
-            )
-            .await?;
-            pl_tool::workspace::prepare_worktree_pool(&backend)
-                .await
-                .map_err(anyhow::Error::from)
-        }
-    }
 }
 
 pub(in crate::studio) fn resolved_project_root(project: &WorkspaceRecord) -> Result<PathBuf> {

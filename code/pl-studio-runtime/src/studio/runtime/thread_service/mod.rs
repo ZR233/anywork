@@ -10,6 +10,7 @@ mod delete;
 mod projects;
 
 mod threads;
+mod worktree_service;
 
 use anyhow::{Context, Result};
 
@@ -72,6 +73,7 @@ impl StudioRuntime {
             delegation_mode: request.delegation_mode,
             delegation_preference: request.delegation_preference,
             workspace_mode: request.workspace_mode,
+            worktree_base_ref: None,
             options: super::StudioSubmitPromptOptions::default(),
             preparation_observer,
         }))
