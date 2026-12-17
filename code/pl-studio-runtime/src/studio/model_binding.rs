@@ -54,7 +54,7 @@ pub(crate) fn resolve_saved_child(
 }
 
 fn validate_media<'a>(
-    content: impl IntoIterator<Item = &'a ContextContent>,
+    content: impl IntoIterator<Item = (&'a ContextContent, bool)>,
     route: &ResolvedModelRoute,
 ) -> Result<()> {
     use pl_model::attachment_delivery::{FileFacts, Phase, negotiate};
@@ -66,7 +66,7 @@ fn validate_media<'a>(
         modality: crate::AttachmentModality,
     }
     let mut facts = Vec::new();
-    for content in content {
+    for (content, historical) in content {
         let ContextContent::Media { payload } = content else {
             continue;
         };
@@ -85,6 +85,18 @@ fn validate_media<'a>(
             } else {
                 anyhow::bail!("unrecognized attachment projection in saved model context");
             };
+        // The provider projects historical images as text for non-visual targets.
+        // A pending attachment must still pass normal negotiation.
+        if historical
+            && modality == crate::AttachmentModality::Image
+            && !route
+                .model
+                .extra
+                .capabilities
+                .supports_input_modality(pl_model::model::ModelModality::Image)
+        {
+            continue;
+        }
         facts.push(FileFacts {
             slot: facts.len(),
             source_id: id.into(),
@@ -120,7 +132,12 @@ pub(crate) fn validate_context(
         .iter()
         .filter(|record| record.state == any_agent::thread::input::InputState::Pending)
         .flat_map(|record| &record.input.context);
-    validate_media(history.chain(pending), route)?;
+    validate_media(
+        history
+            .map(|item| (item, true))
+            .chain(pending.map(|item| (item, false))),
+        route,
+    )?;
     let model = ThreadModel::new(
         pl_model::runtime::from_route(route)?,
         route.reasoning_config(),
@@ -131,7 +148,7 @@ pub(crate) fn validate_context(
 
 pub(crate) type ModelKey = pl_model::config::AccountModelKey;
 
-pub(crate) fn model_dependency_keys(snapshot: &ThreadSnapshot) -> Result<[Option<ModelKey>; 2]> {
+pub(crate) fn model_dependency_key(snapshot: &ThreadSnapshot) -> Result<Option<ModelKey>> {
     let selected = if let Some((profile, _)) = super::model_route::saved_profile(snapshot)? {
         Some(super::model_route::profile_route(&profile)?)
     } else {
@@ -141,9 +158,7 @@ pub(crate) fn model_dependency_keys(snapshot: &ThreadSnapshot) -> Result<[Option
         account_id: route.account_id.to_string(),
         model_id: route.model_id,
     });
-    let source = crate::context_preparation::replay_model_key(snapshot)
-        .filter(|source| Some(source) != selected.as_ref());
-    Ok([selected, source])
+    Ok(selected)
 }
 
 /// Prepares matching provider and tools from one settings/catalog cut.
@@ -193,10 +208,8 @@ impl NativeModelConfiguration {
         instructions: Arc<crate::InstructionCatalog>,
     ) -> Result<Self> {
         let mut inputs = vec![config_owner.subscribe_native_tools()?];
-        for (index, key) in model_dependency_keys(snapshot)?.into_iter().enumerate() {
-            if let Some(key) = key {
-                inputs.push(config_owner.subscribe_native_model(key, index == 0)?);
-            }
+        if let Some(key) = model_dependency_key(snapshot)? {
+            inputs.push(config_owner.subscribe_native_model(key, true)?);
         }
         let inputs = inputs
             .into_iter()
@@ -209,7 +222,6 @@ impl NativeModelConfiguration {
         let route = resolve_saved(snapshot, &config)?;
         let model = crate::agent_host::configured_model(
             &route,
-            &config,
             Some(thread_modes.clone()),
             Some(locations),
             instructions,
@@ -222,6 +234,11 @@ impl NativeModelConfiguration {
             revision,
             inputs,
         })
+    }
+
+    pub fn is_installed(&self, state: &ThreadSnapshot) -> bool {
+        state.model_available
+            && state.runtime_bundle.model_identity.as_deref() == Some(self.model.identity())
     }
 
     pub fn desired(&self) -> String {
@@ -276,18 +293,9 @@ impl NativeModelConfiguration {
             .filter_map(|registration| binding.guard_registration(registration))
             .collect();
         let config_owner = config_owner.clone();
+        let wait_for_model_before_input = !self.is_installed(snapshot);
         let inputs = self.inputs;
-        let replay = crate::context_preparation::replay_model_key(snapshot);
-        let context_revision = snapshot.context.revision;
-        let compaction_receipt = snapshot
-            .extensions
-            .get(crate::context_preparation::LATEST_RECEIPT)
-            .map(|receipt| receipt.revision);
-        let observation = thread.clone();
         let profile_revision = profiles.revision;
-        let wait_for_model_before_input = snapshot.runtime_bundle.model_identity.as_deref()
-            != Some(self.model.identity())
-            || !snapshot.model_available;
         let workspace_endpoint = binding
             .remote
             .as_ref()
@@ -313,7 +321,7 @@ impl NativeModelConfiguration {
             model: Some(self.model),
             require_idle: false,
             wait_for_model_before_input,
-            // Validate replay in the turn's context preparation, after any old turn settles.
+            // Project history at the request boundary, not when opening the model.
             model_context_revision: None,
             tools: Some(RuntimeTools {
                 registrations,
@@ -333,16 +341,6 @@ impl NativeModelConfiguration {
                     && inputs
                         .iter()
                         .all(|(source, revision)| *source.borrow() == *revision)
-                    && {
-                        let current = observation.snapshot();
-                        let receipt = current
-                            .extensions
-                            .get(crate::context_preparation::LATEST_RECEIPT)
-                            .map(|receipt| receipt.revision);
-                        (current.context.revision == context_revision
-                            && receipt == compaction_receipt)
-                            || crate::context_preparation::replay_model_key(&current) == replay
-                    }
                     && (child
                         || config_owner
                             .agent_profiles_snapshot()

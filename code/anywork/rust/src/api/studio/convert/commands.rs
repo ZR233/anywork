@@ -24,6 +24,7 @@ pub(crate) fn command_receipt(value: StudioCommandReceipt) -> BridgeStudioComman
             .collect(),
         effect: match value.effect {
             CommandEffectPoint::Immediate => BridgeCommandEffectPoint::Immediate,
+            CommandEffectPoint::NextModelRequest => BridgeCommandEffectPoint::NextModelRequest,
             CommandEffectPoint::NextTurn => BridgeCommandEffectPoint::NextTurn,
             CommandEffectPoint::FutureSession => BridgeCommandEffectPoint::FutureSession,
         },
@@ -79,5 +80,28 @@ pub(crate) fn delete_thread_command_reply(
             next_root: next_root.map(super::thread_stream::bridge_session_row),
         },
         receipt: command_receipt(receipt),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_receipt_preserves_next_model_request_effect() {
+        let receipt = StudioCommandReceipt {
+            operation_id: "route-change".into(),
+            disposition: CommandDisposition::Applied,
+            targets: Vec::new(),
+            effect: CommandEffectPoint::NextModelRequest,
+            effective: false,
+            durable: true,
+            requires_identity_observation: false,
+        };
+
+        assert_eq!(
+            command_receipt(receipt).effect,
+            BridgeCommandEffectPoint::NextModelRequest,
+        );
     }
 }

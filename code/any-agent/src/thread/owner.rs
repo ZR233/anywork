@@ -71,6 +71,7 @@ pub(super) struct Owner {
     pub(super) executing_authorities:
         std::collections::BTreeMap<String, crate::tool::opaque::ExecutionAuthority>,
     pub(super) pending_runtime_facts: std::collections::BTreeMap<String, RuntimeFact>,
+    pub(super) request_preparation: Option<runtime_bundle::RequestPreparation>,
     pub(super) context_preparation: Option<context_preparation::ContextPreparer>,
     pub(super) validated_context: Option<crate::context::ContextRecords>,
     pub(super) compaction_call: Option<context_preparation::CompactionCall>,
@@ -945,6 +946,7 @@ impl Owner {
                 LoopEvent::Step(_, _)
                     | LoopEvent::Retry { .. }
                     | LoopEvent::CompactContext(_, _, _)
+                    | LoopEvent::RequestPreparation(_, _)
                     | LoopEvent::InstallRuntimeBundle(_, _, _)
                     | LoopEvent::Message(
                         _,
@@ -960,7 +962,8 @@ impl Owner {
         if self.interrupt.is_closing()
             && matches!(
                 event,
-                LoopEvent::ContextPreparation(_, _)
+                LoopEvent::RequestPreparation(_, _)
+                    | LoopEvent::ContextPreparation(_, _)
                     | LoopEvent::RequestInteraction(_, _)
                     | LoopEvent::Application(_, _)
                     | LoopEvent::Resources(_, _)
@@ -1311,6 +1314,12 @@ impl Owner {
                 reply,
             } => {
                 let _ = reply.send(self.wake_accepted_message(&id, sequence, wake));
+            }
+            LoopEvent::RequestPreparation(preparation, reply) => {
+                let result = self
+                    .ensure_idle()
+                    .map(|()| self.request_preparation = Some(preparation));
+                let _ = reply.send(result);
             }
             LoopEvent::ContextPreparation(preparation, reply) => {
                 self.context_preparation = preparation;

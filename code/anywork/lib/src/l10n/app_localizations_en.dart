@@ -1710,10 +1710,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'The current model route is unavailable. Check the account and model settings.';
 
   @override
-  String get statusModelSwitchWhileRunning =>
-      'This session is running or waiting for input, so the model cannot be changed yet. Stop the current run or wait for it to finish.';
-
-  @override
   String get statusModelSwitchWhileInactive =>
       'This session is closing, closed, or unavailable due to an error. Restore it before changing the model.';
 

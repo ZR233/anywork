@@ -350,6 +350,7 @@ enum ResponsesTypedInputItem {
     FunctionCall {
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        status: &'static str,
         name: String,
         arguments: String,
         call_id: String,
@@ -365,6 +366,7 @@ enum ResponsesTypedInputItem {
     CustomToolCall {
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        status: &'static str,
         name: String,
         input: String,
         call_id: String,
@@ -412,6 +414,7 @@ impl From<&ToolCallRecord> for ResponsesInputItem {
         match record.kind {
             ToolCallKind::Function => Self::typed(ResponsesTypedInputItem::FunctionCall {
                 id: None,
+                status: "completed",
                 name: record.name.clone(),
                 arguments: record_arguments_text(&record.arguments),
                 call_id: record.call_id.clone(),
@@ -419,6 +422,7 @@ impl From<&ToolCallRecord> for ResponsesInputItem {
             }),
             ToolCallKind::Custom => Self::typed(ResponsesTypedInputItem::CustomToolCall {
                 id: None,
+                status: "completed",
                 name: record.name.clone(),
                 input: record_custom_input(&record.arguments),
                 call_id: record.call_id.clone(),

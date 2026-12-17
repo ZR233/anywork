@@ -147,24 +147,17 @@ pub(super) fn project_progress(
 
 /// A project document is an observation of the active working copy. Remove superseded texts
 /// from the next model request when the workspace publishes a new snapshot or a tombstone.
-pub(super) fn reconcile_project_document(
-    request: &mut ContextPreparationRequest,
-    compaction_source: &mut any_agent::context::ContextSnapshot,
-) -> bool {
+pub(super) fn reconcile_project_document(request: &mut ContextPreparationRequest) -> bool {
     let committed = &request.committed_context.records;
     let update = latest_project_document(committed);
-    for records in [
-        &mut compaction_source.records,
-        &mut request.model.context.records,
-    ] {
-        let normalized = if records.ptr_eq(committed) {
-            update.clone()
-        } else {
-            latest_project_document(records)
-        };
-        if let Some(normalized) = normalized {
-            *records = normalized;
-        }
+    let records = &mut request.model.context.records;
+    let normalized = if records.ptr_eq(committed) {
+        update.clone()
+    } else {
+        latest_project_document(records)
+    };
+    if let Some(normalized) = normalized {
+        *records = normalized;
     }
     if let Some(records) = update {
         request.previous_usage = None;

@@ -16814,8 +16814,9 @@ impl SseDecode for crate::api::studio::types::command::BridgeCommandEffectPoint 
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
             0 => crate::api::studio::types::command::BridgeCommandEffectPoint::Immediate,
-            1 => crate::api::studio::types::command::BridgeCommandEffectPoint::NextTurn,
-            2 => crate::api::studio::types::command::BridgeCommandEffectPoint::FutureSession,
+            1 => crate::api::studio::types::command::BridgeCommandEffectPoint::NextModelRequest,
+            2 => crate::api::studio::types::command::BridgeCommandEffectPoint::NextTurn,
+            3 => crate::api::studio::types::command::BridgeCommandEffectPoint::FutureSession,
             _ => unreachable!("Invalid variant for BridgeCommandEffectPoint: {}", inner),
         };
     }
@@ -40850,8 +40851,9 @@ impl flutter_rust_bridge::IntoDart
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Immediate => 0.into_dart(),
-            Self::NextTurn => 1.into_dart(),
-            Self::FutureSession => 2.into_dart(),
+            Self::NextModelRequest => 1.into_dart(),
+            Self::NextTurn => 2.into_dart(),
+            Self::FutureSession => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -59938,8 +59940,9 @@ impl SseEncode for crate::api::studio::types::command::BridgeCommandEffectPoint 
         <i32>::sse_encode(
             match self {
                 crate::api::studio::types::command::BridgeCommandEffectPoint::Immediate => 0,
-                crate::api::studio::types::command::BridgeCommandEffectPoint::NextTurn => 1,
-                crate::api::studio::types::command::BridgeCommandEffectPoint::FutureSession => 2,
+                crate::api::studio::types::command::BridgeCommandEffectPoint::NextModelRequest => 1,
+                crate::api::studio::types::command::BridgeCommandEffectPoint::NextTurn => 2,
+                crate::api::studio::types::command::BridgeCommandEffectPoint::FutureSession => 3,
                 _ => {
                     unimplemented!("");
                 }

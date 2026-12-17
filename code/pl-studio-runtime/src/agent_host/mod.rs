@@ -6,4 +6,4 @@ mod model;
 pub(crate) mod session;
 pub(crate) mod tools;
 
-pub(crate) use model::configured_model;
+pub(crate) use model::{configured_model, model_identity};

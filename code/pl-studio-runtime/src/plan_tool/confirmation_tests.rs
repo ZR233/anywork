@@ -362,9 +362,7 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
             &route,
             model,
             None,
-            &Default::default(),
             crate::config::test_instructions(),
-            None,
         )))
         .await?;
     let cancellation = tokio_util::sync::CancellationToken::new();

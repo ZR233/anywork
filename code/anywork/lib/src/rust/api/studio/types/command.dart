@@ -46,7 +46,12 @@ class BridgeArchiveThreadCommandReply {
 
 enum BridgeCommandDisposition { applied, noChange }
 
-enum BridgeCommandEffectPoint { immediate, nextTurn, futureSession }
+enum BridgeCommandEffectPoint {
+  immediate,
+  nextModelRequest,
+  nextTurn,
+  futureSession,
+}
 
 @freezed
 sealed class BridgeContinuationDisposition

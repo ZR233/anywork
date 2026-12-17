@@ -3,7 +3,6 @@ use any_agent::{
     model::ModelFactory,
     thread::{
         AttemptOutcome, ModelStepLimit, TurnInput, TurnOutcome,
-        current::CurrentError,
         input::{InputPurpose, ThreadInput},
     },
 };
@@ -572,7 +571,7 @@ async fn thread_replays_all_assistant_output_without_losing_progress_or_wire_ide
 }
 
 #[tokio::test]
-async fn restored_cross_provider_native_reasoning_fails_before_send_without_losing_context() {
+async fn restored_cross_provider_history_projects_text_without_mutating_private_records() {
     let output = vec![
         json!({"id":"source-reason","type":"reasoning","summary":[],"encrypted_content":"source-encrypted","status":"completed"}),
         json!({"id":"source-message","type":"message","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":"Provider A answer.","annotations":[]}]}),
@@ -624,7 +623,14 @@ async fn restored_cross_provider_native_reasoning_fails_before_send_without_losi
     thread.close().await.unwrap();
 
     assert_eq!(source.finish().await.unwrap().len(), 1);
-    let target = FixtureServer::start(vec![]).await.unwrap();
+    let target = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        "first",
+        0,
+        Reply::Sse(responses_text("continued", "target-response", "provider-b")),
+    )])
+    .await
+    .unwrap();
     let target_runtime = pl_model::runtime::new_with_account_id(
         "fixture",
         pl_model::protocol::providers::openai::compatible_endpoint("provider-b", target.base_url()),
@@ -651,27 +657,37 @@ async fn restored_cross_provider_native_reasoning_fails_before_send_without_losi
         .unwrap();
     let before = restored.capture_current(Default::default()).await.unwrap();
     assert!(before.state.private_context.is_some());
-    let error = restored
+    restored
         .resume_current(
             "cross-turn-1".into(),
             ModelStepLimit::Limited(1.try_into().unwrap()),
             Default::default(),
         )
         .await
-        .unwrap_err();
-    assert!(
-        matches!(error, any_agent::thread::current::CurrentError::Owner(ref error)
-        if matches!(error.as_ref(), any_agent::thread::ThreadError::Model(model)
-            if model.kind == any_agent::model::ModelFailureKind::IncompatibleContext))
-    );
+        .unwrap();
     let after = restored.capture_current(Default::default()).await.unwrap();
-    assert_eq!(
-        serde_json::to_value(&after.state.context).unwrap(),
-        serde_json::to_value(&before.state.context).unwrap()
+    assert!(after.state.context.records.len() > before.state.context.records.len());
+    assert!(
+        after
+            .state
+            .context
+            .records
+            .iter()
+            .take(before.state.context.records.len())
+            .eq(before.state.context.records.iter())
     );
-    assert_eq!(after.state.private_context, before.state.private_context);
+    assert!(
+        serde_json::to_string(&after.state.context)
+            .unwrap()
+            .contains("source-encrypted")
+    );
     restored.close().await.unwrap();
-    assert!(target.finish().await.unwrap().is_empty());
+    let requests = target.finish().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body = requests[0].body.to_string();
+    assert!(body.contains("Provider A answer."));
+    assert!(!body.contains("source-encrypted"));
+    assert!(!body.contains("source-reason"));
 }
 
 #[tokio::test]
@@ -766,9 +782,9 @@ async fn restored_current_uses_new_model_configuration_for_plain_text_history() 
     assert!(requests[1].body.to_string().contains("first answer"));
 }
 
-/// 同一账户不能代替目标模型的原生材料适用性声明；不兼容时保留原始材料并拒绝发送。
+/// 同一账号和兼容族均不能授权向不同模型传递私有推理。
 #[tokio::test]
-async fn same_account_model_switch_requires_explicit_native_reasoning_compatibility() {
+async fn same_account_model_switch_never_replays_foreign_reasoning_even_with_shared_family() {
     let output = vec![
         json!({"id":"source-reason","type":"reasoning","summary":[],"encrypted_content":"source-encrypted","status":"completed"}),
         json!({"id":"source-message","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Source answer.","annotations":[]}]}),
@@ -779,27 +795,27 @@ async fn same_account_model_switch_requires_explicit_native_reasoning_compatibil
         events.push(json!({"type":"response.output_item.done","output_index":index,"item":item}));
     }
     events.push(json!({"type":"response.completed","response":{"id":"source-response","output":output,"usage":{"input_tokens":5,"output_tokens":2}}}));
-    for (source_family, target_family, replay_reasoning) in [
-        (None, None, false),
-        (Some("native-family"), None, false),
-        (Some("native-family"), Some("other-family"), false),
-        (Some("native-family"), Some("native-family"), true),
-        (Some(""), Some(""), false),
+    for (source_family, target_family) in [
+        (None, None),
+        (Some("native-family"), None),
+        (Some("native-family"), Some("other-family")),
+        (Some("native-family"), Some("native-family")),
+        (Some(""), Some("")),
     ] {
-        let mut steps = vec![Step::prompt(
-            Protocol::ResponsesHttp,
-            "first",
-            0,
-            Reply::Sse(events.clone()),
-        )];
-        if replay_reasoning {
-            steps.push(Step::prompt(
+        let steps = vec![
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                "first",
+                0,
+                Reply::Sse(events.clone()),
+            ),
+            Step::prompt(
                 Protocol::ResponsesHttp,
                 "second",
                 1,
                 Reply::Sse(responses_text("done", "target-response", "target-model")),
-            ));
-        }
+            ),
+        ];
         let server = FixtureServer::start(steps).await.unwrap();
         let endpoint = pl_model::protocol::providers::openai::compatible_endpoint(
             "same-account",
@@ -872,23 +888,21 @@ async fn same_account_model_switch_requires_explicit_native_reasoning_compatibil
                 Default::default(),
             )
             .await;
-        if !replay_reasoning {
-            assert!(matches!(result, Err(CurrentError::Owner(ref error))
-                if matches!(error.as_ref(), any_agent::thread::ThreadError::Model(model_err)
-                if model_err.kind == any_agent::model::ModelFailureKind::IncompatibleContext)));
-            assert_eq!(restored.snapshot().context, before);
-            restored.close().await.unwrap();
-            assert_eq!(server.finish().await.unwrap().len(), 1);
-            continue;
-        }
         result.unwrap();
+        assert!(
+            restored
+                .snapshot()
+                .context
+                .records
+                .iter()
+                .take(before.records.len())
+                .eq(before.records.iter())
+        );
         restored.close().await.unwrap();
         let requests = server.finish().await.unwrap();
         let input = requests[1].body["input"].as_array().unwrap();
-        assert_eq!(
-            input.iter().any(|item| item["type"] == "reasoning"),
-            replay_reasoning
-        );
+        assert!(!input.iter().any(|item| item["type"] == "reasoning"));
+        assert!(!requests[1].body.to_string().contains("source-encrypted"));
         let assistant = input
             .iter()
             .find(|item| item["type"] == "message" && item["role"] == "assistant")

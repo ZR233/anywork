@@ -47,6 +47,35 @@ pub struct Message {
     pub metadata: HashMap<String, String>,
 }
 
+impl Message {
+    /// Request-only error for a historical call without a result. Never a tool execution.
+    pub fn missing_tool_result(call: &ToolCallRecord) -> Self {
+        Self {
+            role: MessageRole::Tool,
+            content: MessageContent::text("No result provided"),
+            presentation: MessagePresentation::Hidden,
+            reasoning_content: None,
+            tool_calls: None,
+            tool_result: Some(ToolResultRecord {
+                item_id: call.item_id.clone(),
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                kind: call.kind,
+                data: None,
+            }),
+            metadata: HashMap::from([("toolResultError".into(), "true".into())]),
+        }
+    }
+
+    pub fn is_tool_result_error(&self) -> bool {
+        self.role == MessageRole::Tool
+            && self
+                .metadata
+                .get("toolResultError")
+                .is_some_and(|value| value == "true")
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageContent {

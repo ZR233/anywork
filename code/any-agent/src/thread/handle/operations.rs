@@ -256,6 +256,7 @@ impl AgentHost {
             executing_authorities: Default::default(),
             pending_runtime_facts: Default::default(),
             context_preparation: None,
+            request_preparation: None,
             compaction_call: None,
             pending_context_compactions: Vec::new(),
             model_progress: None,
@@ -533,6 +534,33 @@ impl AgentHost {
         let (reply, response) = oneshot::channel();
         self.events
             .send(LoopEvent::ContextPreparation(preparation, reply))
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
+    /// Checks a host selector at each new model request, including tool continuations.
+    /// The callback must return the requested model identity, staging any necessary
+    /// replacement on this owner. Never await installation or hold a strong owner handle.
+    ///
+    /// # Errors
+    /// Rejects an active or closing owner.
+    pub async fn set_model_request_preparation<F, Fut>(
+        &self,
+        selector: &str,
+        prepare: F,
+    ) -> Result<(), ThreadError>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<String, ThreadError>> + Send + 'static,
+    {
+        let preparation = runtime_bundle::RequestPreparation {
+            selector: selector.to_owned(),
+            prepare: Arc::new(move || Box::pin(prepare())),
+        };
+        let (reply, response) = oneshot::channel();
+        self.events
+            .send(LoopEvent::RequestPreparation(preparation, reply))
             .await
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?

@@ -1,5 +1,10 @@
 //! Frozen model-owned assistant frames, with source-role validation on every replay.
-use super::{AdapterError, failure, usage};
+use super::{
+    AdapterError, failure,
+    history::{ToolBatch, ToolOutput},
+    media::Attachments,
+    usage,
+};
 use crate::completion::{
     CompletionRequest, CompletionResponse, Message, MessageContent, MessageRole, ModelContextItem,
     ToolCall, ToolCallPolicy, ToolSpec, tool_definition_to_spec,
@@ -161,7 +166,7 @@ impl FrameCache {
 
 pub(super) fn validate_call_bindings(
     frame: &AssistantFrame,
-) -> Result<BTreeMap<&str, &ToolCall>, ModelError> {
+) -> Result<BTreeMap<&str, &ModelToolCall>, ModelError> {
     let mut raw = BTreeMap::new();
     for call in &frame.receipt.response.tool_calls {
         if call.call_id.is_empty()
@@ -203,9 +208,9 @@ pub(super) fn validate_call_bindings(
     if mapped.len() != frame.bindings.len() {
         return Err(invalid("assistant call mapping is incomplete"));
     }
-    let mut core = BTreeSet::new();
+    let mut bindings = BTreeMap::new();
     for binding in &frame.bindings {
-        let call = mapped
+        let &call = mapped
             .get(binding.call_id.as_str())
             .ok_or_else(|| invalid("unknown Core call mapping"))?;
         let kind = match binding.arguments.format() {
@@ -213,7 +218,9 @@ pub(super) fn validate_call_bindings(
             "text/plain" => ArgumentKind::Text,
             _ => return Err(invalid("unknown tool argument format in assistant frame")),
         };
-        if !core.insert(binding.call_id.as_str()) || arguments(call, kind)? != binding.arguments {
+        if bindings.insert(call.call_id.as_str(), binding).is_some()
+            || arguments(call, kind)? != binding.arguments
+        {
             return Err(invalid("assistant call arguments or identity mismatch"));
         }
     }
@@ -222,7 +229,7 @@ pub(super) fn validate_call_bindings(
             .semantic_input(&frame.receipt.response)
             .map_err(|error| failure(ModelFailureKind::UnsupportedContent, error))?;
     }
-    Ok(mapped)
+    Ok(bindings)
 }
 
 pub(super) fn receipt(
@@ -300,7 +307,7 @@ fn receipt_parts(
     Ok(Some(frame.receipt))
 }
 
-fn invalid(message: &'static str) -> ModelError {
+pub(super) fn invalid(message: &'static str) -> ModelError {
     failure(
         ModelFailureKind::UnsupportedContent,
         AdapterError::Content(message),
@@ -369,20 +376,26 @@ pub(super) fn request(
     let mut previous = cache.as_deref_mut().map(std::mem::take).unwrap_or_default();
     request
         .context
-        .validate_complete()
+        .validate_for_replay()
         .map_err(|error| failure(ModelFailureKind::IncompatibleContext, error))?;
     let tool_rules = tool_scheduling_rules(request)?;
     let mut instructions = tool_rules.clone();
-    let mut input = Vec::new();
-    let mut replay_spans = Vec::new();
+    let mut encoded = CompletionRequest::builder().build();
     let mut first_send_items = Vec::new();
-    let mut calls = BTreeMap::new();
-    let mut pending_calls = BTreeSet::new();
-    let mut call_order = Vec::new();
-    let mut result_messages = BTreeMap::new();
-    let mut tool_media = Vec::new();
+    let target = super::receipt::ModelCallBinding::capture(runtime, "replay");
+    let mut batch = ToolBatch::default();
+    let mut attachments = Attachments::default();
+    let vision = runtime
+        .model()
+        .extra
+        .capabilities
+        .supports_input_modality(crate::model::ModelModality::Image);
     let mut previous_snapshot: Option<(u64, &str)> = None;
-    for record in request.context.records.iter() {
+    let mut last_assistant = None;
+    for (position, record) in request.context.records.iter().enumerate() {
+        if record.source == ContextSource::Assistant {
+            last_assistant = Some(position);
+        }
         if let ContextSource::InstructionSnapshot {
             revision,
             content_hash,
@@ -446,19 +459,33 @@ pub(super) fn request(
                     "invalid instruction snapshot revision or content hash",
                 ));
             }
-            if snapshot && append && !input.is_empty() {
+            if record.source == ContextSource::Instruction && batch.is_pending() {
+                batch.defer(message(MessageRole::System, MessageContent::text(text)).into());
+                continue;
+            }
+            if snapshot && append && !encoded.input.is_empty() {
                 let mut complete = tool_rules.clone();
                 complete.push(text);
                 let complete = complete.join("\n\n");
-                input.push(ModelContextItem::from(Message {
+                let instruction = ModelContextItem::from(Message {
                     presentation: crate::completion::MessagePresentation::Hidden,
                     role: MessageRole::System,
-                    content: MessageContent::text(format!("Current complete host instruction snapshot. This supersedes every earlier host instruction snapshot.\n{complete}")),
-                    reasoning_content: None, tool_calls: None, tool_result: None, metadata: Default::default(),
-                }));
+                    content: MessageContent::text(format!(
+                        "Current complete host instruction snapshot. This supersedes every earlier host instruction snapshot.\n{complete}"
+                    )),
+                    reasoning_content: None,
+                    tool_calls: None,
+                    tool_result: None,
+                    metadata: Default::default(),
+                });
+                if batch.is_pending() {
+                    batch.defer(instruction);
+                } else {
+                    encoded.input.push(instruction);
+                }
                 continue;
             }
-            if !input.is_empty() {
+            if !encoded.input.is_empty() {
                 return Err(invalid(
                     "tail instructions require an explicitly supported update strategy",
                 ));
@@ -472,13 +499,33 @@ pub(super) fn request(
             continue;
         }
         if let Some(checkpoint) = super::compaction::decode(record, runtime)? {
-            if !pending_calls.is_empty() {
+            if batch.is_pending() {
                 return Err(invalid("compaction splits pending tool calls"));
             }
-            input.push(checkpoint);
+            encoded.input.push(checkpoint);
             continue;
         }
+        if matches!(record.source, ContextSource::ToolResult { .. }) {
+            if batch.skipped() {
+                continue;
+            }
+        } else {
+            batch.close(&mut encoded.input);
+        }
         if record.source == ContextSource::Assistant {
+            // Failed or cancelled attempts normally live outside committed history.
+            // If an explicit failure is present, never send its partial output.
+            let mut markers = record
+                .content
+                .iter()
+                .filter(|content| !matches!(content, ContextContent::Text { .. }));
+            if matches!(markers.next(), Some(ContextContent::Opaque { payload })
+                if matches!(payload.format(), "pl.model.failure" | "pl.model.failure-diagnostic"))
+                && markers.next().is_none()
+            {
+                batch.skip();
+                continue;
+            }
             let frames = record
                 .content
                 .iter()
@@ -501,8 +548,7 @@ pub(super) fn request(
                 let frame = previous
                     .take(&record.id, payload)
                     .map_err(|_| invalid("unknown assistant frame version"))?;
-                let mapped = validate_call_bindings(&frame)
-                    .map_err(|_| invalid("unknown assistant frame version"))?;
+                let bindings = validate_call_bindings(&frame)?;
                 let text = record
                     .content
                     .iter()
@@ -532,59 +578,7 @@ pub(super) fn request(
                 {
                     return Err(invalid("assistant record differs from its source attempt"));
                 }
-                for binding in &frame.bindings {
-                    let call = mapped
-                        .get(binding.call_id.as_str())
-                        .ok_or_else(|| invalid("missing Core call mapping"))?;
-                    if calls
-                        .insert(binding.call_id.clone(), call.history_record())
-                        .is_some()
-                    {
-                        return Err(invalid("assistant call identity mismatch"));
-                    }
-                    pending_calls.insert(binding.call_id.clone());
-                    call_order.push(binding.call_id.clone());
-                }
-                let mut encoded = CompletionRequest::builder().input(input).build();
-                encoded.replay_spans = replay_spans;
-                let target = super::receipt::ModelCallBinding::capture(runtime, "replay");
-                let native_reasoning =
-                    frame
-                        .receipt
-                        .response
-                        .responses_context_items
-                        .iter()
-                        .any(|item| item.value["type"] == "reasoning")
-                        || frame.receipt.response.replay.as_ref().is_some_and(
-                            crate::completion::AssistantReplay::has_opaque_provider_state,
-                        );
-                if native_reasoning
-                    && !frame.receipt.binding.native_context_compatible(
-                        &target,
-                        frame.compatibility_family.as_deref(),
-                        runtime
-                            .model()
-                            .extra
-                            .capabilities
-                            .native_context_family
-                            .as_deref(),
-                    )
-                {
-                    return Err(super::failure(
-                        pl_model_types::model::ModelFailureKind::IncompatibleContext,
-                        super::AdapterError::Content(
-                            "native reasoning belongs to an incompatible provider, account, or model family",
-                        ),
-                    ));
-                }
-                encoded
-                    .append_response_from(
-                        &frame.receipt.response,
-                        Some(frame.receipt.binding.isolation.as_str()),
-                    )
-                    .map_err(|error| failure(ModelFailureKind::IncompatibleContext, error))?;
-                input = encoded.input;
-                replay_spans = encoded.replay_spans;
+                batch.append(&mut encoded, runtime, &target, &frame, &bindings)?;
                 if let Some(cache) = cache.as_deref_mut() {
                     cache.retain(&record.id, payload, frame);
                 }
@@ -596,7 +590,13 @@ pub(super) fn request(
                 ));
             }
         }
+        // Switching models between tool steps does not make the active turn's original
+        // attachments new again. A newly appended user input still needs admission.
+        let first_send = matches!(record.source, ContextSource::User)
+            && record.turn_id.as_deref() == Some(request.turn_id.as_str())
+            && request.context.records.record_position(&record.id) > last_assistant;
         let mut parts = Vec::new();
+        let mut tool_media = Vec::new();
         if let ContextSource::RuntimeFact { source_id } = &record.source {
             parts.push(crate::completion::ContentPart::Text {
                 text: format!("[当前宿主事实：{source_id}]\n最新快照优先于历史摘要中的旧状态。\n"),
@@ -617,6 +617,19 @@ pub(super) fn request(
                                 "location attachment has an unsupported source role",
                             ));
                         }
+                        if !vision
+                            && !first_send
+                            && location.modality == crate::completion::AttachmentModality::Image
+                        {
+                            omit_image(&mut parts, false);
+                            continue;
+                        }
+                        attachments.insert(
+                            &location.id,
+                            location.modality,
+                            &location.media_type,
+                            None,
+                        )?;
                         parts.push(crate::completion::ContentPart::Attachment {
                             attachment_id: location.id,
                             modality: location.modality,
@@ -627,6 +640,23 @@ pub(super) fn request(
                     }
                     let attachment = super::media::decode(payload)?;
                     let reference = attachment.reference;
+                    if !vision
+                        && !first_send
+                        && attachment.modality == crate::completion::AttachmentModality::Image
+                        && record.source != ContextSource::Assistant
+                    {
+                        omit_image(
+                            &mut parts,
+                            matches!(record.source, ContextSource::ToolResult { .. }),
+                        );
+                        continue;
+                    }
+                    attachments.insert(
+                        reference.id(),
+                        attachment.modality,
+                        reference.media_type(),
+                        Some(reference.clone()),
+                    )?;
                     match &record.source {
                         ContextSource::ToolResult { call_id, .. } => {
                             tool_media.push(crate::completion::ToolMediaContext {
@@ -689,74 +719,42 @@ pub(super) fn request(
                 return Err(invalid("instruction order changed"));
             }
         };
-        let mut message = message(role, MessageContent::new(parts));
+        let content = MessageContent::new(parts);
         if let ContextSource::ToolResult { call_id, .. } = &record.source {
-            let call = calls
-                .get(call_id)
-                .ok_or_else(|| invalid("missing original tool call frame"))?;
-            message.tool_result = Some(crate::completion::ToolResultRecord {
-                item_id: call.item_id.clone(),
-                call_id: call.call_id.clone(),
-                name: call.name.clone(),
-                kind: call.kind,
-                data: record.tool_data.as_value().cloned(),
-            });
-        }
-        if let ContextSource::ToolResult { call_id, .. } = &record.source {
-            if !pending_calls.remove(call_id)
-                || result_messages.insert(call_id.clone(), message).is_some()
-            {
-                return Err(invalid("tool result has no pending call"));
-            }
-            if pending_calls.is_empty() {
-                for call_id in &call_order {
-                    let message = result_messages
-                        .remove(call_id)
-                        .ok_or_else(|| invalid("tool result batch is incomplete"))?;
-                    input.push(ModelContextItem::from(message));
-                }
-                let positions = call_order
-                    .iter()
-                    .enumerate()
-                    .map(|(index, id)| (id.as_str(), index))
-                    .collect::<BTreeMap<_, _>>();
-                tool_media.sort_by_key(|media| positions.get(media.call_id.as_str()).copied());
-                for media in &mut tool_media {
-                    media.call_id = calls
-                        .get(&media.call_id)
-                        .ok_or_else(|| invalid("missing original media tool call frame"))?
-                        .call_id
-                        .clone();
-                }
-                if !tool_media.is_empty() {
-                    input.push(ModelContextItem::ToolMedia {
-                        items: std::mem::take(&mut tool_media),
-                    });
-                }
-                call_order.clear();
-            }
+            batch.result(
+                call_id,
+                ToolOutput {
+                    content,
+                    media: tool_media,
+                    data: record.tool_data.as_value().cloned(),
+                },
+            );
         } else {
-            if matches!(record.source, ContextSource::User)
-                && record.turn_id.as_deref() == Some(request.turn_id.as_str())
-            {
-                first_send_items.push(input.len());
+            if first_send {
+                first_send_items.push(encoded.input.len());
             }
-            input.push(ModelContextItem::from(message));
+            encoded.input.push(message(role, content).into());
         }
     }
-    if !pending_calls.is_empty() {
-        return Err(invalid("incomplete tool result batch"));
-    }
+    batch.close(&mut encoded.input);
     let joined = instructions.join("\n\n");
-    let mut encoded = CompletionRequest::builder()
-        .maybe_system_prompt(
-            (!joined.is_empty()).then(|| crate::completion::SystemPrompt::new(joined)),
-        )
-        .input(input)
-        .build();
-    encoded.replay_spans = replay_spans;
+    encoded.system_prompt =
+        (!joined.is_empty()).then(|| crate::completion::SystemPrompt::new(joined));
     encoded.attachment_first_send_items = Some(first_send_items);
+    attachments.prepare(request, &mut encoded)?;
     Ok(encoded)
+}
+
+fn omit_image(parts: &mut Vec<crate::completion::ContentPart>, tool: bool) {
+    use crate::completion::ContentPart;
+    let note = if tool {
+        "(tool image omitted: model does not support images)"
+    } else {
+        "(image omitted: model does not support images)"
+    };
+    if !matches!(parts.last(), Some(ContentPart::Text { text }) if text == note) {
+        parts.push(ContentPart::Text { text: note.into() });
+    }
 }
 
 pub(super) struct ResponseContext<'a> {

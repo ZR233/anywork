@@ -4383,7 +4383,7 @@ class DemoStudioTransport extends StudioTransport
           _demoStamp('thread-route:$threadId', route.revision),
           if (modeDefaultSaved) _demoStamp('settings', settings.revision),
         ],
-        effect: EffectPoint.nextTurn,
+        effect: EffectPoint.nextModelRequest,
       ),
       runtime: workspace.runtime,
       settings: settings,

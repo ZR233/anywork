@@ -217,14 +217,12 @@ impl StudioThreadFactory {
         &self,
         thread_id: &str,
         route: &ResolvedModelRoute,
-        config: &crate::config::StudioConfig,
         availability: NativeModelAvailability,
     ) -> Result<Option<any_agent::thread::RuntimeModel>, ThreadAssemblyError> {
         match availability {
             NativeModelAvailability::LeaveUnbound => Ok(None),
             NativeModelAvailability::Bind => crate::agent_host::configured_model(
                 route,
-                config,
                 Some(self.services.thread_modes.clone()),
                 Some(self.services.store.location_resolver(thread_id)),
                 self.services.instructions.clone(),

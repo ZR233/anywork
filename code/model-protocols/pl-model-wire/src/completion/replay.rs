@@ -22,6 +22,38 @@ pub enum AssistantReplay {
 }
 
 impl AssistantReplay {
+    /// Only completed assistant output can enter a subsequent request. Failure receipts
+    /// from Chat and Gemini never become assistant frames in the first place.
+    pub fn has_unfinished_output(&self) -> bool {
+        matches!(self, Self::Responses { output } if output.iter().any(|item| {
+            matches!(item["type"].as_str(), Some("function_call" | "custom_tool_call" | "message"))
+                && matches!(item["status"].as_str(), Some("failed" | "error" | "aborted" | "cancelled" | "canceled" | "incomplete" | "in_progress"))
+        }))
+    }
+
+    /// Public text for a different model. Do not copy opaque replay items, signatures,
+    /// reasoning, or protocol-specific fields into a newly constructed assistant message.
+    pub fn public_text(&self) -> String {
+        match self {
+            Self::Chat { content } => content.clone(),
+            Self::Gemini { parts } => parts
+                .iter()
+                .filter(|part| part["thought"] != true)
+                .filter_map(|part| part["text"].as_str())
+                .collect(),
+            Self::Responses { output } => output
+                .iter()
+                .filter(|item| item["type"] == "message")
+                .flat_map(|item| item["content"].as_array().into_iter().flatten())
+                .filter_map(|part| match part["type"].as_str() {
+                    Some("output_text") => part["text"].as_str(),
+                    Some("refusal") => part["refusal"].as_str(),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
     /// Whether this replay carries opaque provider-encrypted reasoning state
     /// (such as OpenAI `encrypted_content` or Gemini `thoughtSignature`).
     pub fn has_opaque_provider_state(&self) -> bool {

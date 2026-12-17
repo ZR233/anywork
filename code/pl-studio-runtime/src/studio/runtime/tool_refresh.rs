@@ -5,11 +5,10 @@ use super::{
     catalog_sources::{CatalogSources, ServiceRevision, changed_if_subscribed},
 };
 use crate::studio::model_binding::{
-    ModelKey, NativeBundleOwner, NativeModelConfiguration, model_dependency_keys,
+    ModelKey, NativeBundleOwner, NativeModelConfiguration, model_dependency_key,
 };
-use any_agent::{
-    context::{ContextContent, ContextRecords, ContextSource},
-    thread::{AgentHost, ThreadError, ThreadLifecycle, ThreadSnapshot, task::TaskStatus},
+use any_agent::thread::{
+    AgentHost, ThreadError, ThreadLifecycle, ThreadSnapshot, task::TaskStatus,
 };
 use std::collections::BTreeMap;
 
@@ -19,7 +18,7 @@ use tokio::sync::watch;
 #[derive(Clone)]
 struct SourceSubscriptions {
     native: watch::Receiver<u64>,
-    models: [Option<watch::Receiver<u64>>; 2],
+    model: Option<watch::Receiver<u64>>,
     profiles: Option<watch::Receiver<u64>>,
     executor: Option<watch::Receiver<Option<ExecutorId>>>,
     retry: watch::Receiver<u64>,
@@ -33,7 +32,7 @@ struct SourceSubscriptions {
 #[derive(Clone)]
 struct SourceRevision {
     native: u64,
-    models: [Option<(ModelKey, u64)>; 2],
+    model: Option<(ModelKey, u64)>,
     profiles: Option<u64>,
     executor: Option<ExecutorId>,
     retry: u64,
@@ -47,7 +46,7 @@ struct SourceRevision {
 impl SourceRevision {
     fn same_inputs(&self, previous: &Self) -> bool {
         self.native == previous.native
-            && self.models == previous.models
+            && self.model == previous.model
             && self.profiles == previous.profiles
             && self.executor == previous.executor
             && self.retry == previous.retry
@@ -64,7 +63,7 @@ impl SourceSubscriptions {
     fn read_and_mark(
         &mut self,
         bot_tools: Option<(u64, bool)>,
-        model_keys: &[Option<ModelKey>; 2],
+        model_key: &Option<ModelKey>,
     ) -> SourceRevision {
         fn mark<T: Copy>(receiver: &mut Option<watch::Receiver<T>>) -> Option<T> {
             receiver
@@ -74,9 +73,7 @@ impl SourceSubscriptions {
         mark(&mut self.members);
         SourceRevision {
             native: *self.native.borrow_and_update(),
-            models: std::array::from_fn(|index| {
-                model_keys[index].clone().zip(mark(&mut self.models[index]))
-            }),
+            model: model_key.clone().zip(mark(&mut self.model)),
             profiles: mark(&mut self.profiles),
             executor: mark(&mut self.executor).flatten(),
             retry: *self.retry.borrow_and_update(),
@@ -93,13 +90,7 @@ impl SourceSubscriptions {
             receiver.as_ref().map(|updates| *updates.borrow())
         }
         *self.native.borrow() == revision.native
-            && self
-                .models
-                .iter()
-                .zip(&revision.models)
-                .all(|(updates, expected)| {
-                    read(updates) == expected.as_ref().map(|(_, revision)| *revision)
-                })
+            && read(&self.model) == revision.model.as_ref().map(|(_, revision)| *revision)
             && read(&self.profiles) == revision.profiles
             && read(&self.executor).flatten() == revision.executor
             && *self.retry.borrow() == revision.retry
@@ -114,10 +105,8 @@ impl SourceSubscriptions {
     }
 
     async fn changed(&mut self) -> bool {
-        let [model, handoff] = &mut self.models;
         tokio::select! {
-            active = changed_if_subscribed(model) => active,
-            active = changed_if_subscribed(handoff) => active,
+            active = changed_if_subscribed(&mut self.model) => active,
             changed = self.native.changed() => changed.is_ok(),
             changed = self.retry.changed() => changed.is_ok(),
             active = changed_if_subscribed(&mut self.profiles) => active,
@@ -290,7 +279,7 @@ impl RefreshWorker {
         let bot_config = None;
         let mut subscriptions = SourceSubscriptions {
             native,
-            models: [None, None],
+            model: None,
             profiles: (!child).then(|| self.reads.config.subscribe_agent_profiles()),
             executor,
             retry: lifetime.refresh_updates.subscribe(),
@@ -309,7 +298,7 @@ impl RefreshWorker {
         #[cfg(not(feature = "bot"))]
         let bot_tools = None;
         let mut child_tools = None;
-        let mut model_keys = [None, None];
+        let mut model_key = None;
         let mut model_context: Option<ModelInputs> = None;
 
         while !stopping.is_cancelled() && !lifetime.cancellation.is_cancelled() {
@@ -337,32 +326,23 @@ impl RefreshWorker {
                 }
             }
             let context = ModelInputs::read(&snapshot);
-            if model_context
-                .as_ref()
-                .is_none_or(|previous| !context.same_dependencies(previous))
-            {
-                let keys = match model_dependency_keys(&snapshot) {
-                    Ok(keys) => keys,
+            if model_context.as_ref() != Some(&context) {
+                let key = match model_dependency_key(&snapshot) {
+                    Ok(key) => key,
                     Err(error) => {
                         self.publish_tool_refresh_result(id, thread, Some(&error));
-                        [None, None]
+                        None
                     }
                 };
-                for (index, key) in keys.iter().enumerate() {
-                    if key != &model_keys[index] {
-                        subscriptions.models[index] = key.clone().and_then(|key| {
-                            self.reads
-                                .config
-                                .subscribe_native_model(key, index == 0)
-                                .ok()
-                        });
-                    }
+                if key != model_key {
+                    subscriptions.model = key
+                        .clone()
+                        .and_then(|key| self.reads.config.subscribe_native_model(key, true).ok());
+                    model_key = key;
                 }
-                model_keys = keys;
+                model_context = Some(context);
             }
-            // Advance the prefix even on a cache hit, so the next append has a direct parent.
-            model_context = Some(context);
-            let mut sources = subscriptions.read_and_mark(bot_tools, &model_keys);
+            let mut sources = subscriptions.read_and_mark(bot_tools, &model_key);
             if let Some(updates) = membership_reads.as_mut()
                 && (child_tools.is_none() || updates.has_changed().unwrap_or_default())
             {
@@ -675,62 +655,27 @@ struct ThreadToolRevision {
     skill_mutation: Option<String>,
     workspace_mutation: Option<String>,
     mode: Option<u64>,
-    model_route: Option<u64>,
-    profile: Option<u64>,
+    model: ModelInputs,
 }
 
-/// Only the latest context is retained. An immutable append proof avoids comparing or
-/// decoding the whole history on every tool result in the same assistant batch.
+#[derive(PartialEq, Eq)]
 struct ModelInputs {
-    records: ContextRecords,
     route: Option<u64>,
     profile: Option<u64>,
-    receipt: Option<u64>,
 }
 
 impl ModelInputs {
     fn read(snapshot: &ThreadSnapshot) -> Self {
         let revision = |key| snapshot.extensions.get(key).map(|entry| entry.revision);
         Self {
-            records: snapshot.context.records.clone(),
             route: revision(crate::studio::model_route::MODEL_ROUTE_EXTENSION),
             profile: revision(crate::studio::model_route::AGENT_PROFILE_EXTENSION),
-            receipt: revision(crate::context_preparation::LATEST_RECEIPT),
         }
-    }
-
-    fn same_dependencies(&self, previous: &Self) -> bool {
-        if self.route != previous.route
-            || self.profile != previous.profile
-            || self.receipt != previous.receipt
-        {
-            return false;
-        }
-        if self.records.ptr_eq(&previous.records) {
-            return true;
-        }
-        // With a summary, a record ID can also mark a retention boundary. Opaque
-        // content must always go through the provider checkpoint validator.
-        self.receipt.is_none()
-            && self.records.directly_extends(&previous.records)
-            && self
-                .records
-                .iter()
-                .rev()
-                .take(self.records.len() - previous.records.len())
-                .all(|record| {
-                    matches!(record.source, ContextSource::ToolResult { .. })
-                        && !record
-                            .content
-                            .iter()
-                            .any(|content| matches!(content, ContextContent::Opaque { .. }))
-                })
     }
 }
 
 impl ThreadToolRevision {
     fn read(snapshot: &any_agent::thread::ThreadSnapshot) -> Self {
-        use crate::studio::model_route::{AGENT_PROFILE_EXTENSION, MODEL_ROUTE_EXTENSION};
         let extension = |id| snapshot.extensions.get(id).map(|entry| entry.revision);
         // Completed deliveries remain observable in the bounded task ledger without
         // retaining outputs. Commands may write through channels outside the file backend.
@@ -753,8 +698,7 @@ impl ThreadToolRevision {
             skill_mutation,
             workspace_mutation,
             mode: extension(crate::mode::MODE_EXTENSION),
-            model_route: extension(MODEL_ROUTE_EXTENSION),
-            profile: extension(AGENT_PROFILE_EXTENSION),
+            model: ModelInputs::read(snapshot),
         }
     }
 }

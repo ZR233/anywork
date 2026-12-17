@@ -18,6 +18,7 @@ pub enum BridgeCommandDisposition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BridgeCommandEffectPoint {
     Immediate,
+    NextModelRequest,
     NextTurn,
     FutureSession,
 }

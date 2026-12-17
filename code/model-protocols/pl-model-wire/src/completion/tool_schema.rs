@@ -81,6 +81,10 @@ pub enum ToolProjection {
 }
 
 impl ToolProjection {
+    pub fn sends_custom(self, name: &str) -> bool {
+        matches!(self, Self::Native { apply_patch_freeform } if apply_patch_freeform || name != "apply_patch")
+    }
+
     pub fn for_endpoint(endpoint: &ProtocolEndpoint, capabilities: &ModelCapabilities) -> Self {
         if endpoint.uses_native_custom_tools()
             && capabilities.supports_custom_tools()
@@ -99,11 +103,7 @@ pub fn provider_compatible_tool(mut tool: ToolSpec, projection: ToolProjection) 
     if let ToolSpec::Function { input_schema, .. } = &mut tool {
         project_function_schema(input_schema);
     }
-    if let ToolProjection::Native {
-        apply_patch_freeform,
-    } = projection
-        && (apply_patch_freeform || tool.name() != "apply_patch")
-    {
+    if projection.sends_custom(tool.name()) {
         return tool;
     }
 

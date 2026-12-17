@@ -1621,10 +1621,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusModelRouteUnavailableFallback => '当前模型路由不可用，请检查账号和模型设置。';
 
   @override
-  String get statusModelSwitchWhileRunning =>
-      '会话正在执行或等待处理，暂时无法切换模型。请停止当前执行或等待完成后重试。';
-
-  @override
   String get statusModelSwitchWhileInactive =>
       '会话正在关闭、已关闭或出现故障，无法切换模型。请恢复会话后重试。';
 
