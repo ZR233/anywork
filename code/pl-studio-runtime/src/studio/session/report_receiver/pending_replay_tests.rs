@@ -9,7 +9,7 @@ fn report(evidence: &str) -> Result<any_agent::thread::inbox::ThreadMessage> {
     let body = frozen_report_body(&child, 1, evidence)?;
     Ok(any_agent::thread::inbox::ThreadMessage {
         kind: AgentMessageKind::Report,
-        id: crate::studio::agent_close::legacy_terminal_report_id("child", 1.try_into()?),
+        id: pl_studio_session::native_report::legacy_terminal_report_id("child", 1.try_into()?),
         source_id: "studio.child:child".into(),
         payload: OpaquePayload::new("pl.studio.turn-report", 3, body.clone())?,
         context: vec![ContextContent::Text { text: body.into() }],
@@ -64,7 +64,7 @@ fn explicit_epoch_report(
         "explicit epoch source report",
     )?)?;
     report["runtimeEpoch"] = epoch.to_string().into();
-    let id = crate::studio::agent_close::terminal_report_id(
+    let id = pl_studio_session::native_report::terminal_report_id(
         &child.id,
         epoch,
         std::num::NonZeroU64::new(1).context("nonzero terminal sequence")?,
@@ -102,7 +102,7 @@ async fn review_exception_ack_settles_exact_source_before_marker_cleanup() -> Re
             &store,
             &child,
             original.clone(),
-            crate::studio::agent_close::terminal_report_run_id(&original)
+            pl_studio_session::native_report::terminal_report_run_id(&original)
                 .and_then(|run_id| run_id.parse().ok())
                 .unwrap_or_default(),
         )
@@ -250,7 +250,7 @@ async fn legacy_review_delivery_recovery_reuses_saved_v1_fact_without_upgrade() 
     assert_eq!(resumed.message.digest(), saved.message.digest());
     assert_eq!(resumed.message.payload.version(), 1);
 
-    let legacy_source_id = crate::studio::agent_close::legacy_terminal_report_id(
+    let legacy_source_id = pl_studio_session::native_report::legacy_terminal_report_id(
         &child.id,
         std::num::NonZeroU64::new(1).context("nonzero terminal sequence")?,
     );

@@ -174,10 +174,12 @@ async fn read_frozen(
                 == Some(pl_studio_storage::thread_writer::delivery::source(
                     child, KIND
                 ))
-            && crate::studio::agent_close::terminal_report_run_id(&message).is_none_or(|run_id| {
-                original_event.run_id.as_deref() == Some(run_id.as_str())
-                    && event.run_id.as_deref() == Some(run_id.as_str())
-            })
+            && pl_studio_session::native_report::terminal_report_run_id(&message).is_none_or(
+                |run_id| {
+                    original_event.run_id.as_deref() == Some(run_id.as_str())
+                        && event.run_id.as_deref() == Some(run_id.as_str())
+                }
+            )
             && matches!(pending.source(), PendingNativeDeliverySource::Terminal {child_id, ..} if child_id == child),
         "Native terminal obligation identity conflict"
     );
@@ -481,7 +483,7 @@ impl SessionRuntime {
                             exception.original_report_id.is_none(),
                             "legacy review exception unexpectedly carries a source report ID"
                         );
-                        crate::studio::agent_close::legacy_terminal_report_id(
+                        pl_studio_session::native_report::legacy_terminal_report_id(
                             child_id,
                             std::num::NonZeroU64::new(exception.terminal_sequence)
                                 .context("legacy review exception has a zero terminal sequence")?,
@@ -513,14 +515,14 @@ impl SessionRuntime {
                         && (pending.message().payload.version()
                             != super::review_delivery::LEGACY_MESSAGE_VERSION
                             || frozen.message.id
-                                == crate::studio::agent_close::legacy_terminal_report_id(
+                                == pl_studio_session::native_report::legacy_terminal_report_id(
                                     child_id,
                                     std::num::NonZeroU64::new(exception.terminal_sequence)
                                         .context(
                                             "legacy review exception has a zero terminal sequence",
                                         )?,
                                 ))
-                        && crate::studio::agent_close::terminal_report_matches(
+                        && pl_studio_session::native_report::terminal_report_matches(
                             &frozen.message,
                             child_id,
                             exception.terminal_sequence,

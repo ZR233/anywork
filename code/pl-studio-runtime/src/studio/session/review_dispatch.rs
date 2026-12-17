@@ -63,7 +63,7 @@ fn original_report(
     }
     let original: OriginalReport = serde_json::from_str(message.payload.content())?;
     ensure!(
-        crate::studio::agent_close::terminal_report_matches(
+        pl_studio_session::native_report::terminal_report_matches(
             message,
             &original.child_id,
             original.commit_sequence,
@@ -754,7 +754,7 @@ impl SessionRuntime {
                 request.turn.input_id.as_deref(),
                 (
                     request.terminal_sequence,
-                    crate::studio::agent_close::terminal_report_run_id(&request.original)
+                    pl_studio_session::native_report::terminal_report_run_id(&request.original)
                         .is_some()
                         .then_some(request.original.id.as_str()),
                 ),
@@ -997,7 +997,7 @@ impl SessionRuntime {
                         turn.input_id.as_deref(),
                         (
                             sequence,
-                            crate::studio::agent_close::terminal_report_run_id(&request.original)
+                            pl_studio_session::native_report::terminal_report_run_id(&request.original)
                                 .is_some()
                                 .then_some(request.original.id.as_str()),
                         ),

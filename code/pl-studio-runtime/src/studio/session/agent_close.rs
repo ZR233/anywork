@@ -388,7 +388,7 @@ impl StudioSessionOwner {
         // The paused Core view deliberately reopens lifecycle; the saved Current itself
         // carries the original producer's completed resource-close observation.
         if current.state.lifecycle == ThreadLifecycle::Closed
-            && crate::studio::agent_close::is_explicitly_closed(&state)?
+            && pl_studio_session::agent_close::is_explicitly_closed(&state)?
             && owner.observed_thread(&record.id).is_none()
         {
             self.factory.project_child_close(record, &state).await?;
@@ -400,7 +400,7 @@ impl StudioSessionOwner {
         let thread = owner
             .observed_thread(&record.id)
             .context("closing child owner is missing")?;
-        crate::studio::agent_close::commit(&thread).await?;
+        crate::studio::agent_close::seal_execution(&thread).await?;
         owner.freeze_agent_close_disposition(&record.id, WorkspaceRelease::Preserve)?;
         let projection = self
             .factory
@@ -447,7 +447,7 @@ impl StudioSessionOwner {
                         ThreadLifecycle::Open => ChildClosePhase::ResidentOpen(thread),
                         ThreadLifecycle::Closing => ChildClosePhase::ResidentClosing(thread),
                         ThreadLifecycle::Closed => {
-                            if crate::studio::agent_close::is_explicitly_closed(&snapshot)? {
+                            if pl_studio_session::agent_close::is_explicitly_closed(&snapshot)? {
                                 ChildClosePhase::ResidentClosedWithMarker(thread)
                             } else {
                                 ChildClosePhase::ResidentClosedWithoutMarker(thread)
@@ -482,7 +482,7 @@ impl StudioSessionOwner {
             match phase {
                 ChildClosePhase::ResidentOpen(thread) => {
                     owner.attach_close_storage(&record.id).await?;
-                    crate::studio::agent_close::commit(&thread).await?;
+                    crate::studio::agent_close::seal_execution(&thread).await?;
                     owner.freeze_agent_close_disposition(&record.id, WorkspaceRelease::Preserve)?;
                     let projection = self
                         .factory
@@ -494,7 +494,7 @@ impl StudioSessionOwner {
                     self.factory.finish_child_execution(record).await
                 }
                 ChildClosePhase::ResidentClosing(thread) => {
-                    if crate::studio::agent_close::is_explicitly_closed(&thread.snapshot())? {
+                    if pl_studio_session::agent_close::is_explicitly_closed(&thread.snapshot())? {
                         owner.attach_close_storage(&record.id).await?;
                         owner.freeze_agent_close_disposition(
                             &record.id,
