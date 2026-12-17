@@ -250,7 +250,7 @@ mod tests {
             assert!(model_invocable.contains(&format!("`{name}`")));
         }
         assert!(user_only.contains("在用户要求、授权和预算内自主选择执行方式"));
-        assert!(user_only.contains("协作建议，可按任务取舍"));
+        assert!(user_only.contains("协作分工原则"));
         assert!(user_only.contains("约定尝试次数和交回条件"));
         assert!(user_only.contains("普通报告不能当作批准"));
     }
@@ -292,7 +292,7 @@ mod tests {
                 .all(|block| block.source.kind != InstructionSourceKind::RoleGuidance)
         );
         assert!(text.contains("在用户要求、授权和预算内自主选择执行方式"));
-        assert!(!text.contains("协作建议，可按任务取舍"));
+        assert!(!text.contains("协作分工原则"));
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
         assert!(text.contains("there is no next user Turn"));
         assert!(text.contains("Calling `return_control_now` while work remains"));
