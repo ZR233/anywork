@@ -1,5 +1,5 @@
+use crate::studio::runtime::state_cell::StateCell;
 use std::collections::VecDeque;
-use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use pl_acp::session::PermissionId;
@@ -22,24 +22,21 @@ pub(super) enum TerminalPermission {
 
 pub(super) struct PermissionDecisions {
     closed: CancellationToken,
-    entries: Mutex<VecDeque<(PermissionId, TerminalPermission)>>,
+    entries: StateCell<VecDeque<(PermissionId, TerminalPermission)>>,
 }
 
 impl PermissionDecisions {
     pub(super) fn new(closed: CancellationToken) -> Self {
         Self {
             closed,
-            entries: Mutex::default(),
+            entries: StateCell::new(VecDeque::new()),
         }
     }
 
     // Called at the SDK's retirement boundary. Never call back into the SDK
     // while holding this lock.
     pub(super) fn record(&self, id: PermissionId, terminal: TerminalPermission) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self.entries.lock();
         if self.closed.is_cancelled() {
             return;
         }
@@ -50,10 +47,7 @@ impl PermissionDecisions {
     }
 
     pub(super) fn clear(&self) {
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        self.entries.lock().clear();
     }
 
     pub(super) fn replay(
@@ -61,10 +55,7 @@ impl PermissionDecisions {
         id: PermissionId,
         decision: Option<&PermissionDecision>,
     ) -> Result<InteractionStatus> {
-        let entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entries = self.entries.lock();
         let (_, terminal) = entries
             .iter()
             .find(|(key, _)| *key == id)
