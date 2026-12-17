@@ -56,7 +56,6 @@ pub struct BridgePurposeCostSnapshot {
 pub struct BridgePersistenceStateSnapshot {
     pub revision: u64,
     pub state: BridgePersistenceState,
-    pub pressure_paused: bool,
     pub history_fault: bool,
 }
 
@@ -115,7 +114,6 @@ pub struct BridgePersistenceQueueSnapshot {
     pub in_flight_bytes: u64,
     pub oldest_pending_age_millis: Option<u64>,
     pub last_error: Option<String>,
-    pub pressure_paused: bool,
     pub threads: Vec<BridgeThreadPersistenceSnapshot>,
 }
 
@@ -139,7 +137,6 @@ pub struct BridgeThreadPersistenceSnapshot {
     pub oldest_pending_age_millis: Option<u64>,
     pub in_flight_bytes: u64,
     pub last_error: Option<String>,
-    pub pressure_paused: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

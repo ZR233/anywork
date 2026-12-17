@@ -7,19 +7,16 @@ class PersistenceStateSnapshot {
   const PersistenceStateSnapshot({
     required this.revision,
     required this.state,
-    this.pressurePaused = false,
     this.historyFault = false,
   });
 
   const PersistenceStateSnapshot.ready()
     : revision = 0,
       state = const ReadyPersistenceState(pendingCommits: 0),
-      pressurePaused = false,
       historyFault = false;
 
   final int revision;
   final PersistenceState state;
-  final bool pressurePaused;
   final bool historyFault;
 
   bool get needsAttention => state.needsAttention;
@@ -122,7 +119,6 @@ class PersistenceQueueSnapshot {
     required this.inFlightBytes,
     this.oldestPendingAgeMillis,
     this.lastError,
-    this.pressurePaused = false,
     this.threads = const [],
   });
 
@@ -133,7 +129,6 @@ class PersistenceQueueSnapshot {
       inFlightBytes = 0,
       oldestPendingAgeMillis = null,
       lastError = null,
-      pressurePaused = false,
       threads = const [];
 
   /// 统计投影发生真实缺口；正常排队未落盘不构成缺口。
@@ -154,9 +149,6 @@ class PersistenceQueueSnapshot {
   /// 最近一次写入错误；下一次成功落库前一直保留。
   final String? lastError;
 
-  /// 是否有 Thread 因存储压力暂停了新推理准入。
-  final bool pressurePaused;
-
   /// 逐 Thread 水位与压力，按 Thread 身份排序。
   final List<ThreadPersistenceSnapshot> threads;
 
@@ -172,7 +164,6 @@ class PersistenceQueueSnapshot {
           inFlightBytes == other.inFlightBytes &&
           oldestPendingAgeMillis == other.oldestPendingAgeMillis &&
           lastError == other.lastError &&
-          pressurePaused == other.pressurePaused &&
           listEquals(threads, other.threads);
 
   @override
@@ -183,7 +174,6 @@ class PersistenceQueueSnapshot {
     inFlightBytes,
     oldestPendingAgeMillis,
     lastError,
-    pressurePaused,
     Object.hashAll(threads),
   );
 }
@@ -254,7 +244,6 @@ class ThreadPersistenceSnapshot {
     this.oldestPendingAgeMillis,
     this.inFlightBytes = 0,
     this.lastError,
-    this.pressurePaused = false,
   });
 
   final String threadId;
@@ -269,7 +258,6 @@ class ThreadPersistenceSnapshot {
   final int? oldestPendingAgeMillis;
   final int inFlightBytes;
   final String? lastError;
-  final bool pressurePaused;
 
   @override
   bool operator ==(Object other) =>
@@ -285,8 +273,7 @@ class ThreadPersistenceSnapshot {
           pendingBytes == other.pendingBytes &&
           oldestPendingAgeMillis == other.oldestPendingAgeMillis &&
           inFlightBytes == other.inFlightBytes &&
-          lastError == other.lastError &&
-          pressurePaused == other.pressurePaused;
+          lastError == other.lastError;
 
   @override
   int get hashCode => Object.hash(
@@ -301,6 +288,5 @@ class ThreadPersistenceSnapshot {
     oldestPendingAgeMillis,
     inFlightBytes,
     lastError,
-    pressurePaused,
   );
 }

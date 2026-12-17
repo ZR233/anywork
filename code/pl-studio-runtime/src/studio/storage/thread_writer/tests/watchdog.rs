@@ -2,7 +2,6 @@ use super::storage_fault_tests::{
     live_projection, register_test_thread, test_thread, visible_input_ticket,
 };
 use super::*;
-use any_agent::thread::history_sink::HistorySink;
 
 #[tokio::test]
 async fn unprepared_head_stalls_despite_later_admissions_and_notifications() -> Result<()> {
@@ -15,26 +14,25 @@ async fn unprepared_head_stalls_despite_later_admissions_and_notifications() -> 
     let lease = channel.step_lock.lock().await;
     channel.detect_stall_at(Instant::now() + NO_PROGRESS_WINDOW);
     assert!(channel.subscribe().borrow().fault.is_none());
-    sink.admit(id, visible_input_ticket(id, 1, "first")?)?;
+    sink.admit_export(id, visible_input_ticket(id, 1, "first")?)?;
     let admitted_at = lock_progress(&sink.0).effects.front().unwrap().admitted_at;
     for sequence in 2..=4 {
-        sink.admit(
+        sink.admit_export(
             id,
             visible_input_ticket(id, sequence, &format!("later-{sequence}"))?,
         )?;
         channel.changed.notify_one();
         channel.status.send_modify(|_| {});
-        let _ = sink.pressure(id);
         channel.detect_stall_at(admitted_at + Duration::from_secs(59));
         assert!(channel.subscribe().borrow().fault.is_none());
     }
-    let retained = sink.pressure(id).thread_bytes;
+    let retained = channel.subscribe().borrow().queued_bytes;
     channel.detect_stall_at(admitted_at + NO_PROGRESS_WINDOW);
     let failed = channel.subscribe().borrow().clone();
     assert_eq!(failed.fault, Some(crate::HistoryFault::NoProgress));
     assert_eq!(failed.committed_sequence, 0);
     assert_eq!(failed.queued_records, 4);
-    assert_eq!(sink.pressure(id).thread_bytes, retained);
+    assert_eq!(channel.subscribe().borrow().queued_bytes, retained);
 
     let mut projection = live_projection(&sink).await?;
     let mut deferred_head = None;
@@ -75,7 +73,7 @@ async fn unprepared_head_stalls_despite_later_admissions_and_notifications() -> 
 
     let lease = channel.step_lock.lock().await;
     let fifth = visible_input_ticket(id, 5, "explicit-failure")?;
-    sink.admit(id, fifth.clone())?;
+    sink.admit_export(id, fifth.clone())?;
     channel.fail_projection(5, "controlled projection failure".to_owned());
     let explicit = channel.subscribe().borrow().clone();
     channel.detect_stall_at(Instant::now() + NO_PROGRESS_WINDOW * 2);

@@ -378,7 +378,6 @@
     }
   },
   "persistenceExecutionPaused": "Saving failed; execution is paused.",
-  "persistenceSavingBackpressure": "Storage is under pressure; saving is waiting.",
   "persistenceNewWorkPaused": "Saving failed; new work is paused while in-flight work winds down.",
   "persistenceRetry": "Retry saving",
   "threadUnopenedTitle": "Session not opened yet",
@@ -421,7 +420,6 @@
       }
     }
   },
-  "persistenceQueuePressurePaused": "New inference admission is paused under storage pressure.",
   "persistenceQueueError": "Last error: {message}",
   "@persistenceQueueError": {
     "placeholders": {
@@ -434,7 +432,6 @@
   "persistenceQueueShowDetails": "Show diagnostics",
   "persistenceQueueHideDetails": "Hide diagnostics",
   "persistenceHistoryPaused": "Session history saving is paused",
-  "persistenceHistoryQueueFull": "History queue full",
   "persistenceHistoryWriteFailed": "History save failed",
   "persistenceHistoryRetrySave": "Retry saving",
   "persistenceHistoryResume": "Resume execution",
@@ -2113,7 +2110,6 @@
   "conversationActivityRunningTool": "Running",
   "conversationActivitySaveFailed": "Save failed",
   "conversationActivitySavePaused": "Saving paused",
-  "conversationActivityStoragePressure": "Storage pressure",
   "conversationActivityResumeReady": "Saved, waiting to resume",
   "conversationActivityResumeRequired": "Waiting for save recovery",
   "conversationActivityStopping": "Stopping",

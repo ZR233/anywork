@@ -13,18 +13,15 @@ use std::{
 };
 
 use any_agent::thread::{
-    HistoryExport, UsageSummary,
-    cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
+    HistoryExport,
+    cold::ColdStoreError,
+    history_sink::{StorageFaultReport, StorageSignal, ThreadPersistenceLink},
 };
 use anyhow::{Context, Result, ensure};
 use tokio::time::Instant;
 
 use crate::coordinator::{PendingSequenceRange, ThreadPersistenceMetrics, ThreadPersistenceReport};
 use crate::history::HistoryStore;
-use crate::history_order::{
-    ExecutionIndexBudgetFull, ExecutionOrderIndex, MAX_HISTORY_PROCESS_BYTES,
-    MAX_HISTORY_THREAD_BYTES, OrderIndexState,
-};
 use crate::sqlite_file::is_retryable_write;
 use pl_studio_protocol::HistoryFault;
 
@@ -42,7 +39,7 @@ pub use batch::events::store_json;
 use channel::*;
 pub use channel::{
     HistoryChannel, HistoryStatus, HistoryTargetWrongOwner, HistoryWriteTarget,
-    PendingProjectionRetention, ProjectionRetention, ProjectionTransfer, ReviewDeliveryRetention,
+    ReviewDeliveryRetention,
 };
 pub use prepared::{MeasuredJson, PreparedHistoryFacts, RetainedResourceFact, ReviewDeliveryFact};
 use sink::*;
@@ -52,6 +49,3 @@ pub use sink::{
 pub use terminal::{
     TerminalBudgetBlocked, TerminalIntegrityError, TerminalMaterialRetention, finish_material_bytes,
 };
-
-#[cfg(test)]
-mod order_index_tests;

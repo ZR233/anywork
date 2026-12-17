@@ -1726,8 +1726,6 @@ pub enum ThreadError {
     InvalidContext,
     #[error("Thread persistence is blocked: {0}")]
     Storage(#[source] Arc<cold::ColdStoreError>),
-    #[error("new model execution is paused by cold-storage pressure")]
-    StoragePressure,
     #[error(
         "storage recovery generation {requested} does not match the recorded fault generation {recorded}"
     )]
@@ -1800,7 +1798,6 @@ impl ThreadError {
             Self::Cancelled => "cancelled",
             Self::TaskTimedOut => "timed_out",
             Self::TaskInterrupted => "interrupted",
-            Self::StoragePressure => "capacity_unavailable",
             Self::Tool(error) => error.control_error_code(),
             _ => "execution_failed",
         }
@@ -1820,7 +1817,7 @@ impl ThreadError {
             Self::Model(_) => ModelRepairFailure::Execution {
                 description: self.to_string(),
             },
-            Self::Storage(_) | Self::StoragePressure => ModelRepairFailure::Storage {
+            Self::Storage(_) => ModelRepairFailure::Storage {
                 description: self.to_string(),
             },
             _ => ModelRepairFailure::Preparation {

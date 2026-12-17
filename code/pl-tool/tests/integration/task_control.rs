@@ -6,11 +6,10 @@ use any_agent::{
         PreparedModelCall,
     },
     thread::{
-        AgentHost, HistoryExport, ModelStepLimit, ThreadEffectBatch, ThreadError, ToolDelivery,
-        ToolDeliveryTarget, ToolOutcome, UsageSummary,
-        cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure},
+        AgentHost, ModelStepLimit, ThreadError, ToolDelivery, ToolDeliveryTarget, ToolOutcome,
+        cold::{ColdStoreError, DurableToolTask},
         current::{RuntimeEpoch, ThreadCurrent},
-        history_sink::{HistorySink, HistorySinkHandle},
+        history_sink::{HistoryColdReader, ThreadPersistenceLink},
         task::{LifetimeOwner, TaskKind, TaskRecord, TaskStatus},
     },
     tool::ToolOutput,
@@ -32,43 +31,34 @@ struct SavedOriginal {
     reads: Arc<AtomicUsize>,
 }
 
-impl HistorySink for SavedOriginal {
-    fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
+impl HistoryColdReader for SavedOriginal {
+    fn read_saved_tool_task<'a>(
+        &'a self,
+        thread_id: &'a str,
+        id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<DurableToolTask>, ColdStoreError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            assert_eq!(thread_id, THREAD_ID);
+            assert_eq!(id, TASK_ID);
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            Ok(self.fact.clone())
+        })
     }
-    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
-        Ok(max)
-    }
-    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-    fn release_operation_output(&self, _: &str, _: &str) {}
-    fn pressure(&self, _: &str) -> StoragePressure {
-        StoragePressure::default()
-    }
-    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-        StorageIdleStatus {
-            pressure: self.pressure(thread_id),
-            reclaimable_thread_bytes: None,
-        }
-    }
-    fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-        None
-    }
-    fn admit(&self, _: &str, _: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-    async fn read_saved_tool_task(
-        &self,
-        thread_id: &str,
-        id: &str,
-    ) -> Result<Option<DurableToolTask>, ColdStoreError> {
-        assert_eq!(thread_id, THREAD_ID);
-        assert_eq!(id, TASK_ID);
-        self.reads.fetch_add(1, Ordering::Relaxed);
-        Ok(self.fact.clone())
-    }
+}
+
+fn saved_original_link(
+    fact: Option<DurableToolTask>,
+    reads: Arc<AtomicUsize>,
+) -> ThreadPersistenceLink {
+    let (link, mut commits_rx, _signal_tx) = ThreadPersistenceLink::channel();
+    tokio::spawn(async move { while commits_rx.recv().await.is_some() {} });
+    link.with_cold_reader(Arc::new(SavedOriginal { fact, reads }))
 }
 
 fn saved_original() -> DurableToolTask {
@@ -133,10 +123,7 @@ async fn query_saved_program(
     let thread = AgentHost::restore_current(current, Some(DynModelSession::new(model))).unwrap();
     let reads = Arc::new(AtomicUsize::new(0));
     thread
-        .attach_history(HistorySinkHandle::new(SavedOriginal {
-            fact,
-            reads: reads.clone(),
-        }))
+        .attach_history(saved_original_link(fact, reads.clone()))
         .await
         .unwrap();
     thread
@@ -355,10 +342,7 @@ async fn task_read_of_live_program_is_empty_then_task_cancel_settles_it() {
     )
     .unwrap();
     thread
-        .attach_history(HistorySinkHandle::new(SavedOriginal {
-            fact: None,
-            reads: reads.clone(),
-        }))
+        .attach_history(saved_original_link(None, reads.clone()))
         .await
         .unwrap();
     thread

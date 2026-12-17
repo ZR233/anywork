@@ -1150,7 +1150,6 @@ abstract final class StudioDriverState {
               'acceptedSequence': storage.acceptedSequence,
               'durableSequence': storage.durableSequence,
               'execution': storage.execution.name,
-              'pressurePaused': storage.pressurePaused,
               'resumeRequired': storage.resumeRequired,
               'canResume': storage.canResume,
               'blocksContinuation': storage.blocksContinuation,

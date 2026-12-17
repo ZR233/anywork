@@ -359,17 +359,54 @@ void main() {
     );
   });
 
+  test('paused storage overrides Working but yields to PendingInteraction and Stopping', () {
+    final now = DateTime.utc(2026);
+    const pausedFault = feed.ThreadStorageStateView(
+      fault: feed.ThreadHistoryFault.writeFailed,
+      faultGeneration: 2,
+      execution: feed.ThreadStorageExecution.paused,
+      resumeRequired: true,
+      lastError: '磁盘写入失败',
+    );
+    final workingSnapshot = feed.LiveStatusSnapshot(
+      revision: 10,
+      phase: feed.LiveStatusWorking(items: const [], startedAtMs: 1000),
+    );
+
+    final blockedView = LiveStatusMachine.project(
+      'thread-main',
+      workingSnapshot,
+      receivedAt: now,
+      storageState: pausedFault,
+    );
+    expect(
+      blockedView.state,
+      const LiveStatusStorageBlockedState(
+        severity: LiveStorageSeverity.fault,
+        detail: '磁盘写入失败',
+        storage: pausedFault,
+      ),
+    );
+
+    final stoppingView = LiveStatusMachine.project(
+      'thread-main',
+      const feed.LiveStatusSnapshot(
+        revision: 11,
+        phase: feed.LiveStatusStopping(startedAtMs: 2000),
+      ),
+      receivedAt: now,
+      storageState: pausedFault,
+    );
+    expect(
+      stoppingView.state,
+      const LiveStatusStoppingState(startedAtMs: 2000),
+    );
+  });
+
   test('storage severity comes from typed flags', () {
     const paused = feed.ThreadStorageExecution.paused;
     for (final (storage, expected) in [
       (null, LiveStorageSeverity.fault),
-      (
-        const feed.ThreadStorageStateView(
-          execution: paused,
-          pressurePaused: true,
-        ),
-        LiveStorageSeverity.pressure,
-      ),
       (
         const feed.ThreadStorageStateView(execution: paused),
         LiveStorageSeverity.paused,

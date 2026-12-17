@@ -466,7 +466,7 @@ impl StudioThreadFactory {
     ) -> Result<(), ThreadAssemblyError> {
         let result = async {
             anyhow::ensure!(
-                crate::studio::agent_close::is_explicitly_closed(snapshot)?,
+                pl_studio_session::agent_close::is_explicitly_closed(snapshot)?,
                 "explicit close projection requires canonical intent"
             );
             let record = self

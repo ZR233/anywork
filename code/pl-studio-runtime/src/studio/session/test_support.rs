@@ -6,7 +6,7 @@ pub(crate) use crate::test_support::storage::{
 };
 pub(crate) use any_agent::{
     context::{AgentMessageKind, ContextContent, OpaquePayload},
-    thread::{TurnOutcome, TurnRecord, TurnState, history_sink::HistorySinkHandle},
+    thread::{TurnOutcome, TurnRecord, TurnState},
 };
 use anyhow::Context as _;
 pub(crate) use anyhow::Result;
@@ -159,7 +159,8 @@ pub(crate) async fn history_parent_report(
     terminal: u64,
 ) -> Result<Option<any_agent::thread::inbox::ThreadMessage>> {
     let reader = history.reader();
-    let id = crate::studio::agent_close::legacy_terminal_report_id(thread, terminal.try_into()?);
+    let id =
+        pl_studio_session::native_report::legacy_terminal_report_id(thread, terminal.try_into()?);
     let event = match reader
         .read_event(
             format!("parent_report:{id}"),

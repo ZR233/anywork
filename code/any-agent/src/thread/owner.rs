@@ -30,10 +30,9 @@ pub(super) struct NestedScope {
 pub(super) struct OwnerIo {
     user_rx: mpsc::Receiver<UserCommand>,
     event_rx: mpsc::Receiver<LoopEvent>,
-    pub(super) capacity_updates: Option<watch::Receiver<u64>>,
-    pub(super) pressure_updates: Option<watch::Receiver<()>>,
+    pub(super) signal_updates: Option<watch::Receiver<history_sink::StorageSignal>>,
     pub(super) wake_updates: watch::Receiver<u64>,
-    pressure_subscribed: bool,
+    signal_subscribed: bool,
     user_open: bool,
     stop_seen: bool,
     primary_completion: Option<super::execution::PrimaryCompletion>,
@@ -128,7 +127,7 @@ pub(super) struct Owner {
     pub(super) memory_history_bytes: u64,
     pub(super) memory_history_evicted: bool,
     pub(super) auxiliary_settlements: Arc<super::model_calls::AuxiliarySettlements>,
-    pub(super) cold: Option<cold::StorageHandle>,
+    pub(super) cold: Option<history_sink::ThreadPersistenceLink>,
     pub(super) cold_error: Option<Arc<cold::ColdStoreError>>,
     /// `(fault_generation, durability fence)` a latched storage fault must be recovered to, fixed
     /// when that generation's fault is first observed. `None` means this owner owes no recovery.
@@ -145,7 +144,7 @@ pub(super) struct Owner {
     pub(super) store_fault_generation: Option<u64>,
     /// Newest generation the backend reported as verified-recovered, as a typed value.
     ///
-    /// It is the backend's own receipt ([`crate::thread::cold::StoragePressure::recovered_generation`]),
+    /// It is the backend's own receipt ([`crate::thread::history_sink::StorageSignal::recovered_generation`]),
     /// not a second fact source: the owner is the only place that compares it with the fault it is
     /// holding.
     pub(super) verified_recovery_generation: Option<u64>,
@@ -171,58 +170,16 @@ pub(super) struct Owner {
     pub(super) maintenance: futures::stream::FuturesUnordered<
         futures::future::BoxFuture<'static, super::execution::MaintenanceCompletion>,
     >,
-    /// The attached backend cannot be replaced; never reopen its known-closed notification source.
-    pub(super) pressure_watch_closed: bool,
     /// Delivery IDs retained until recovery when a repair can outlive the terminal ledger.
     pub(super) repair_deliveries: std::collections::BTreeSet<String>,
     /// Repaired resource references whose committed result is not resident yet, keyed by call id.
-    ///
-    /// A producer can report its failed archive the moment it happens, so the user may retry before
-    /// the operation has finished and committed its result. The reference must not be dropped then:
-    /// it is kept here until the result it supplements is committed, and a repeated repair of the
-    /// same call and reference never duplicates. It is released by the commit that applies it, so it
-    /// is bounded by the operations still finishing, never by history.
     pub(super) pending_output_repairs:
         std::collections::BTreeMap<String, Vec<cold::PendingOutputRepair>>,
     /// Stable identities of obligations this generation already re-stored.
-    ///
-    /// A producer reports the same failure twice — once through its live channel and again on the
-    /// return path — and the return path can arrive *after* the retry already stored the bytes.
-    /// Remembering which identities were satisfied keeps that late repeat from re-arming an
-    /// obligation the Thread already discharged, so the pause cannot come back for a fact that is
-    /// already durable. Bounded by the operations that failed in this generation and cleared when
-    /// the generation is released, exactly like the obligations themselves.
     pub(super) satisfied_output_obligations: std::collections::BTreeSet<String>,
-    /// Whether the reliable budget could not fund the next operation's live output.
-    ///
-    /// Nothing was lost, so this is backpressure: admission waits at the storage safety point and
-    /// resumes by itself once the budget can hold the quota again.
-    pub(super) output_backpressure: bool,
-    /// Hysteresis latch of the byte-threshold pressure, so the backpressure above stays a separate
-    /// fact instead of being folded into the latch the thresholds own.
-    pub(super) threshold_paused: bool,
-    /// Live-output quotas held for operations that are still producing a result.
-    ///
-    /// One entry per in-flight model call or tool call, removed at the same boundary that hands the
-    /// result over, so the map is bounded by the number of concurrent operations and never grows
-    /// with history.
-    pub(super) task_metadata: std::collections::BTreeMap<String, crate::model::OutputBudget>,
+    /// Local in-memory output ceilings held for in-flight model or tool invocations.
     pub(super) operation_budgets:
         std::collections::BTreeMap<String, std::sync::Arc<crate::model::OutputBudget>>,
-    /// Owner-owned wakeup every in-flight operation's budget reports its first refusal through.
-    ///
-    /// A producer charges its output off the owner's stack, so this is how a truncation reaches the
-    /// owner the moment it happens: the owner latches the typed fault from `output_refusals` instead
-    /// of waiting for the call to return. It is the same fault the release path latches, published by
-    /// the same owner, so it is not a second fact source.
-    pub(super) output_refusals: tokio::sync::watch::Sender<Option<crate::model::OutputRefusal>>,
-    pub(super) output_refusal_rx: tokio::sync::watch::Receiver<Option<crate::model::OutputRefusal>>,
-    /// Operations whose transient ceiling is held back until their fact is handed to the queue.
-    ///
-    /// Bounded by the number of concurrent operations: an entry is added only when a call ended
-    /// while the reliable queue still retained its fact, and it is drained at the exact boundary the
-    /// queue empties.
-    pub(super) deferred_output_releases: std::collections::BTreeSet<String>,
     /// Operation whose reserved output ceiling funds the next effect this owner publishes.
     ///
     /// Set by the call site that is about to commit one of an in-flight operation's own facts, so the
@@ -350,9 +307,8 @@ impl Owner {
     }
 
     pub(super) fn note_execution_waiting(&mut self) {
-        let phase = if self.storage_pressure_paused()
-            || self.state.persistence.execution_phase
-                == cold::StorageExecutionPhase::PausedForStorage
+        let phase = if self.state.persistence.execution_phase
+            == cold::StorageExecutionPhase::PausedForStorage
         {
             ExecutionPhase::AwaitingStorage
         } else {
@@ -459,13 +415,12 @@ impl Owner {
         let mut io = OwnerIo {
             user_rx,
             event_rx,
-            capacity_updates: self
+            signal_updates: self
                 .cold
                 .as_ref()
-                .and_then(|store| store.0.subscribe_capacity()),
-            pressure_updates: self.subscribe_pressure(),
+                .map(history_sink::ThreadPersistenceLink::subscribe_signal),
             wake_updates: self.wake_registry.subscribe(),
-            pressure_subscribed: self.cold.is_some(),
+            signal_subscribed: self.cold.is_some(),
             user_open: true,
             stop_seen: false,
             primary_completion: None,
@@ -546,15 +501,14 @@ impl Owner {
         if let Err(error) = self.settle_nested_interactions() {
             self.fail_owner_work(error);
         }
-        if !io.pressure_subscribed && self.cold.is_some() {
-            io.capacity_updates = self
+        if !io.signal_subscribed && self.cold.is_some() {
+            io.signal_updates = self
                 .cold
                 .as_ref()
-                .and_then(|store| store.0.subscribe_capacity());
-            io.pressure_updates = self.subscribe_pressure();
-            io.pressure_subscribed = true;
+                .map(history_sink::ThreadPersistenceLink::subscribe_signal);
+            io.signal_subscribed = true;
             self.admit_cold();
-            self.refresh_storage_pressure();
+            self.sync_storage_signal();
             self.publish_snapshot();
         }
         if self.tools.poll_cleanup() {
@@ -649,26 +603,11 @@ impl Owner {
                     self.model_progress = None;
                 }
             },
-            changed = self.output_refusal_rx.changed() => if changed.is_ok() {
-                let refusal = self.output_refusal_rx.borrow_and_update().clone();
-                if let Some(refusal) = refusal && self.operation_budgets.contains_key(&refusal.operation_id) { self.latch_output_budget_fault(&refusal.operation_id, refusal.accepted, refusal.limit); }
-            },
             () = self.tools.next_cleanup(), if self.tools.has_cleanup() => self.publish_observation(),
-            // A sibling can free the last bytes needed to resume after our own writer
-            // has drained. Only stalled owners wait on this process-wide signal.
-            changed = async { match io.capacity_updates.as_mut() {
-                Some(updates) => updates.changed().await.is_ok(),
-                None => std::future::pending().await,
-            } }, if self.storage_pressure_paused() => {
-                if !changed { io.capacity_updates = None; }
+            changed = async { match io.signal_updates.as_mut() { Some(updates) => updates.changed().await.is_ok(), None => std::future::pending::<bool>().await } } => {
+                if !changed { io.signal_updates = None; }
                 self.admit_cold();
-                self.refresh_storage_pressure();
-                if !self.storage_pressure_paused() { self.publish_observation(); }
-            },
-            changed = async { match io.pressure_updates.as_mut() { Some(updates) => updates.changed().await.is_ok(), None => std::future::pending::<bool>().await } } => {
-                if !changed { io.pressure_updates = None; self.pressure_watch_closed = true; }
-                self.admit_cold(); self.refresh_storage_pressure();
-                if self.cold_error.is_some() { self.state.persistence.resume_required = true; }
+                self.sync_storage_signal();
                 self.publish_observation();
             },
         }
@@ -915,11 +854,11 @@ impl Owner {
                     && self.operation_budgets.is_empty()
                     && !self.state.persistence.resume_required
                     && self.cold_error.is_none()
-                    && !self.cold.as_ref().is_some_and(|store| {
-                        let status = store.idle_status(&self.id);
-                        status.reclaimable_thread_bytes != Some(status.pressure.thread_bytes)
-                            || status.pressure.durable_sequence < self.state.commit_sequence
-                            || status.pressure.error.is_some()
+                    && !self.cold.as_ref().is_some_and(|link| {
+                        let signal = link.current_signal();
+                        !signal.idle_reclaimable
+                            || signal.durable_sequence < self.state.commit_sequence
+                            || signal.fault.is_some()
                     });
                 if idle {
                     self.begin_closing(ClosePurpose::Preserve, Some(completion));
@@ -1362,9 +1301,10 @@ impl Owner {
                 } else if self.memory_history_evicted {
                     Err(ThreadError::HistoryAlreadyEvicted)
                 } else {
-                    self.cold = Some(store.into_storage());
+                    self.cold = Some(store);
                     self.memory_history_bytes = 0;
                     self.admit_cold();
+                    self.sync_storage_signal();
                     self.publish_snapshot();
                     Ok(())
                 };
@@ -1397,19 +1337,6 @@ impl Owner {
         }
     }
 
-    /// Subscribes to the attached backend's storage-change notification.
-    ///
-    /// `None` while no store is attached: there is no storage fact to wait on then, so the idle loop
-    /// arms nothing instead of polling.
-    pub(super) fn subscribe_pressure(&self) -> Option<watch::Receiver<()>> {
-        if self.pressure_watch_closed {
-            return None;
-        }
-        self.cold
-            .as_ref()
-            .and_then(|store| store.subscribe_pressure(&self.id))
-    }
-
     pub(super) fn publish_snapshot(&self) {
         self.mark_current_dirty();
         self.publish_observation();
@@ -1424,9 +1351,6 @@ impl Owner {
             self.bump_delivery();
         }
         let mut snapshot = self.state.clone();
-        // A synchronous queue refusal is observable as soon as the accepted fact is published.
-        // The pressure-watch arm may run later than this publication and its mailbox reply.
-        snapshot.persistence.pressure_paused = self.storage_pressure_paused();
         snapshot.tool_cleanup = self.tools.cleanup_state();
         snapshot.tool_progress.retain(|id, _| {
             snapshot.lifecycle == ThreadLifecycle::Open
@@ -1624,11 +1548,7 @@ impl Owner {
         let effect = Arc::new(effect);
         self.state.interaction_collection_revision = revision;
         self.state.commit_sequence = sequence;
-        if let Some(store) = &self.cold {
-            store.fold_usage(&mut self.state.usage_summary, &effect);
-        } else {
-            super::usage::fold_effect(&mut self.state.usage_summary, &effect);
-        }
+        super::usage::fold_effect(&mut self.state.usage_summary, &effect);
         // Only newly committed terminal revisions belong here. Republishing unrelated work must
         // never overwrite an original delivery after retain_live_facts has pruned it.
         {
@@ -1768,12 +1688,9 @@ mod close_tests {
             ModelToolCall, PreparedModelCall,
         },
         thread::{
-            AgentHost, HistoryExport, ModelStepLimit, ThreadError, ThreadLifecycle, TurnInput,
-            UsageSummary,
-            cold::{
-                ColdStoreError, StorageAdmissionBackpressure, StorageIdleStatus, StoragePressure,
-            },
-            history_sink::{HistorySink, HistorySinkHandle},
+            AgentHost, ModelStepLimit, ThreadError, ThreadLifecycle, TurnInput,
+            cold::{ColdStoreError, StorageFaultKind},
+            history_sink::{StorageFaultReport, StorageSignal, ThreadPersistenceLink},
             input::{InputPurpose, ThreadInput},
         },
         tool::{
@@ -1893,84 +1810,50 @@ mod close_tests {
     }
 
     #[derive(Debug)]
-    struct FinalExportPause {
-        entered: tokio::sync::oneshot::Sender<()>,
-        release: std::sync::mpsc::Receiver<()>,
-    }
-
-    #[derive(Debug, Default)]
     struct SaveProbe {
         admitted: AtomicU64,
         durable: AtomicU64,
         admissions: AtomicUsize,
-        fail_admit: AtomicBool,
-        block_backpressure: AtomicBool,
-        final_export_pause: std::sync::Mutex<Option<FinalExportPause>>,
+        signal: tokio::sync::watch::Sender<StorageSignal>,
     }
 
-    impl HistorySink for Arc<SaveProbe> {
-        fn fold_usage(
-            &self,
-            summary: &mut UsageSummary,
-            effect: &crate::thread::ThreadEffectBatch,
-        ) {
-            crate::thread::usage::fold_effect(summary, effect);
-        }
-        fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-        fn reserve_operation_output(
-            &self,
-            _: &str,
-            _: &str,
-            max: u64,
-        ) -> Result<u64, ColdStoreError> {
-            Ok(max)
-        }
-        fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-        fn release_operation_output(&self, _: &str, _: &str) {}
-        fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-            None
-        }
-        fn admit(&self, _: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-            if export.state.lifecycle == ThreadLifecycle::Closed {
-                let pause = self.final_export_pause.lock().unwrap().take();
-                if let Some(pause) = pause {
-                    let _ = pause.entered.send(());
-                    let _ = pause.release.recv();
+    impl SaveProbe {
+        fn attach() -> (Arc<Self>, ThreadPersistenceLink) {
+            let (link, mut commits, signal) = ThreadPersistenceLink::channel();
+            let probe = Arc::new(Self {
+                admitted: AtomicU64::new(0),
+                durable: AtomicU64::new(0),
+                admissions: AtomicUsize::new(0),
+                signal,
+            });
+            let worker = Arc::clone(&probe);
+            tokio::spawn(async move {
+                while let Some(export) = commits.recv().await {
+                    let seq = export.effect.sequence;
+                    worker.admissions.fetch_add(1, Ordering::SeqCst);
+                    worker.admitted.fetch_max(seq, Ordering::SeqCst);
+                    worker.durable.fetch_max(seq, Ordering::SeqCst);
+                    worker.signal.send_modify(|s| {
+                        s.durable_sequence = s.durable_sequence.max(seq);
+                        s.idle_reclaimable = true;
+                    });
                 }
-            }
-            self.admissions.fetch_add(1, Ordering::SeqCst);
-            if self.block_backpressure.load(Ordering::SeqCst) {
-                return Err(ColdStoreError {
-                    source: Box::new(StorageAdmissionBackpressure("queue full".into())),
-                });
-            }
-            if self.fail_admit.load(Ordering::SeqCst) {
-                return Err(ColdStoreError {
-                    source: Box::new(std::io::Error::other(
-                        "final save must be skipped for deletion",
-                    )),
-                });
-            }
-            let seq = export.effect.sequence;
-            self.admitted.fetch_max(seq, Ordering::SeqCst);
-            self.durable.fetch_max(seq, Ordering::SeqCst);
-            Ok(())
+            });
+            (probe, link)
         }
-        fn pressure(&self, _: &str) -> StoragePressure {
-            StoragePressure {
-                durable_sequence: self.durable.load(Ordering::SeqCst),
-                ..Default::default()
-            }
-        }
-        fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-            StorageIdleStatus {
-                pressure: self.pressure(thread_id),
-                reclaimable_thread_bytes: Some(0),
-            }
+
+        fn set_fault(&self, fault: bool) {
+            self.signal.send_modify(|s| {
+                s.fault = fault.then(|| StorageFaultReport {
+                    kind: StorageFaultKind::WriteFailed,
+                    generation: 1,
+                    error: Arc::new(ColdStoreError {
+                        source: Box::new(std::io::Error::other(
+                            "final save must be skipped for deletion",
+                        )),
+                    }),
+                });
+            });
         }
     }
 
@@ -1991,11 +1874,8 @@ mod close_tests {
             }),
         )
         .unwrap();
-        let store = Arc::new(SaveProbe::default());
-        thread
-            .attach_history(HistorySinkHandle::new(store.clone()))
-            .await
-            .unwrap();
+        let (store, link) = SaveProbe::attach();
+        thread.attach_history(link).await.unwrap();
         let tool = Arc::new(HeldTool::default());
         let instance = HeldToolInstance(tool.clone());
         let registration =
@@ -2051,8 +1931,12 @@ mod close_tests {
             .await
             .unwrap();
         assert!(thread.snapshot().continuation.is_none());
+        let target_seq = thread.snapshot().commit_sequence;
+        while store.admitted.load(Ordering::SeqCst) < target_seq {
+            tokio::task::yield_now().await;
+        }
         let admissions = store.admissions.load(Ordering::SeqCst);
-        store.fail_admit.store(true, Ordering::SeqCst);
+        store.set_fault(true);
         let mut closing = Box::pin(close(&thread, purpose));
         tokio::select! {
             result = &mut closing => panic!("close skipped the real task join: {result:?}"),
@@ -2076,9 +1960,13 @@ mod close_tests {
                     close(&thread, purpose).await.is_err(),
                     "save failure is retained"
                 );
+                let target_seq = thread.snapshot().commit_sequence;
+                while store.admitted.load(Ordering::SeqCst) < target_seq {
+                    tokio::task::yield_now().await;
+                }
                 assert!(store.admissions.load(Ordering::SeqCst) > admissions);
                 assert!(thread.snapshot().continuation.is_some());
-                store.fail_admit.store(false, Ordering::SeqCst);
+                store.set_fault(false);
                 close(&thread, purpose).await.unwrap();
             }
         }
@@ -2174,11 +2062,8 @@ mod close_tests {
         )
         .unwrap();
         install_idle_controls(&thread).await;
-        let store = Arc::new(SaveProbe::default());
-        thread
-            .attach_history(HistorySinkHandle::new(store.clone()))
-            .await
-            .unwrap();
+        let (store, link) = SaveProbe::attach();
+        thread.attach_history(link).await.unwrap();
         let running = {
             let thread = thread.clone();
             tokio::spawn(async move {
@@ -2197,8 +2082,12 @@ mod close_tests {
         };
         started.cancelled().await;
         assert!(thread.snapshot().execution.is_some());
+        let target_seq = thread.snapshot().commit_sequence;
+        while store.admitted.load(Ordering::SeqCst) < target_seq {
+            tokio::task::yield_now().await;
+        }
         let admissions = store.admissions.load(Ordering::SeqCst);
-        store.fail_admit.store(true, Ordering::SeqCst);
+        store.set_fault(true);
         let mut closing_thread = Box::pin(close(&thread, purpose));
         tokio::select! {
             result = &mut closing_thread => panic!("close skipped model cleanup: {result:?}"),
@@ -2226,13 +2115,17 @@ mod close_tests {
             }
             ClosePurpose::Preserve => {
                 assert!(result.is_err());
+                let target_seq = thread.snapshot().commit_sequence;
+                while store.admitted.load(Ordering::SeqCst) < target_seq {
+                    tokio::task::yield_now().await;
+                }
                 assert!(store.admissions.load(Ordering::SeqCst) > admissions);
                 let continuation = thread.snapshot().continuation.clone().unwrap();
                 assert_eq!(
                     continuation.reason,
                     Some(crate::thread::ContinuationReason::HostShutdown)
                 );
-                store.fail_admit.store(false, Ordering::SeqCst);
+                store.set_fault(false);
                 thread.close().await.unwrap();
             }
         }
@@ -2259,21 +2152,15 @@ mod close_tests {
     }
 
     #[tokio::test]
-    async fn deletion_seal_releases_an_existing_preservation_wait_without_confirming_it() {
+    async fn deletion_seal_ignores_faulted_storage_signal_and_closes_cleanly() {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let thread = AgentHost::start_current("blocked-flush".into(), None).unwrap();
-            let store = Arc::new(SaveProbe {
-                block_backpressure: AtomicBool::new(true),
-                ..Default::default()
-            });
-            thread
-                .attach_history(HistorySinkHandle::new(store.clone()))
-                .await
-                .unwrap();
+            let thread = AgentHost::start_current("faulted-delete".into(), None).unwrap();
+            let (store, link) = SaveProbe::attach();
+            thread.attach_history(link).await.unwrap();
             thread
                 .submit_input(
                     ThreadInput {
-                        id: "owed-before-flush".into(),
+                        id: "owed-before-delete".into(),
                         purpose: InputPurpose::Message,
                         payload: OpaquePayload::text("unsaved input"),
                         context: vec![ContextContent::Text {
@@ -2284,7 +2171,12 @@ mod close_tests {
                 )
                 .await
                 .unwrap();
+            let target_seq = thread.snapshot().commit_sequence;
+            while store.admitted.load(Ordering::SeqCst) < target_seq {
+                tokio::task::yield_now().await;
+            }
             let admissions = store.admissions.load(Ordering::SeqCst);
+            store.set_fault(true);
             thread.prepare_close_for_deletion();
             thread.close_for_deletion().await.unwrap();
             assert_eq!(store.admissions.load(Ordering::SeqCst), admissions);
@@ -2294,181 +2186,31 @@ mod close_tests {
         .unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn delete_supersedes_preserve_sample_during_program_flush() {
-        let program = AgentHost::start_external("delete-during-program-flush".into()).unwrap();
-        let sink = Arc::new(SaveProbe::default());
-        program
-            .attach_history(HistorySinkHandle::new(sink.clone()))
-            .await
-            .unwrap();
-
-        let (entered, flushing) = tokio::sync::oneshot::channel();
-        let (release, release_rx) = std::sync::mpsc::channel();
-        *sink.final_export_pause.lock().unwrap() = Some(FinalExportPause {
-            entered,
-            release: release_rx,
-        });
-        let closer = {
-            let program = program.clone();
-            tokio::spawn(async move { program.close().await })
-        };
-        let reached = tokio::time::timeout(std::time::Duration::from_secs(5), flushing).await;
-        if !matches!(reached, Ok(Ok(()))) {
-            drop(release);
-            panic!("Program did not enter its preserving final export: {reached:?}");
-        }
-        // This is the real close's final export. The actor already sampled Preserve
-        // and is synchronously admitting that export before check_flush_health.
-        // Seal deletion from the other worker without admitting a second close waiter.
-        program.prepare_close_for_deletion();
-        release.send(()).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), closer)
-            .await
-            .expect("the same Program close must settle")
-            .expect("Program close task panicked")
-            .expect("deletion is not an unexpected Closed error");
-        assert_eq!(program.snapshot().lifecycle, ThreadLifecycle::Closed);
-    }
-
-    #[derive(Debug)]
-    struct AdmissionRetryProbe {
-        rejected: AtomicBool,
-        admissions: AtomicUsize,
-        durable: AtomicU64,
-        changes: tokio::sync::watch::Sender<()>,
-    }
-
-    impl HistorySink for Arc<AdmissionRetryProbe> {
-        fn fold_usage(&self, _: &mut UsageSummary, _: &crate::thread::ThreadEffectBatch) {}
-        fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-        fn reserve_operation_output(
-            &self,
-            _: &str,
-            _: &str,
-            max: u64,
-        ) -> Result<u64, ColdStoreError> {
-            Ok(max)
-        }
-        fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-        fn release_operation_output(&self, _: &str, _: &str) {}
-        fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-            Some(self.changes.subscribe())
-        }
-        fn admit(&self, _: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-            self.admissions.fetch_add(1, Ordering::SeqCst);
-            if self.rejected.load(Ordering::SeqCst) {
-                return Err(ColdStoreError {
-                    source: Box::new(StorageAdmissionBackpressure("first batch delayed".into())),
-                });
-            }
-            self.durable.store(export.effect.sequence, Ordering::SeqCst);
-            Ok(())
-        }
-        fn pressure(&self, _: &str) -> StoragePressure {
-            StoragePressure {
-                durable_sequence: self.durable.load(Ordering::SeqCst),
-                ..Default::default()
-            }
-        }
-        fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-            StorageIdleStatus {
-                pressure: self.pressure(thread_id),
-                reclaimable_thread_bytes: Some(0),
-            }
-        }
-    }
-
-    async fn pressure_after_close_seal(purpose: ClosePurpose) {
-        let thread = AgentHost::start_current("pressure-close-seal".into(), None).unwrap();
-        let store = Arc::new(AdmissionRetryProbe {
-            rejected: AtomicBool::new(true),
-            admissions: AtomicUsize::new(0),
-            durable: AtomicU64::new(0),
-            changes: tokio::sync::watch::channel(()).0,
-        });
-        thread
-            .attach_history(HistorySinkHandle::new(store.clone()))
-            .await
-            .unwrap();
-        thread
-            .submit_input(
-                ThreadInput {
-                    id: "rejected-batch".into(),
-                    purpose: InputPurpose::Message,
-                    payload: OpaquePayload::text("pending deletion"),
-                    context: vec![],
-                },
-                None,
-            )
-            .await
-            .unwrap();
-        let before = thread.snapshot();
-        let admissions = store.admissions.load(Ordering::SeqCst);
-        assert!(
-            admissions > 0,
-            "the first batch must really have been offered"
-        );
-        let mut updates = thread.subscribe();
-        let mut preserving_close = Box::pin(thread.close());
-        match purpose {
-            ClosePurpose::Delete => thread.prepare_close_for_deletion(),
-            ClosePurpose::Preserve => assert!(futures::poll!(&mut preserving_close).is_pending()),
-        }
-        store.rejected.store(false, Ordering::SeqCst);
-        store.changes.send_replace(());
-        // Await the owner's real publication, rather than assuming a scheduler delay.
-        loop {
-            let update = updates.next().await.expect("pressure observation");
-            if update.observation_revision > before.observation_revision {
-                break;
-            }
-        }
-        if purpose == ClosePurpose::Delete {
-            assert_eq!(store.admissions.load(Ordering::SeqCst), admissions);
-            assert_eq!(
-                thread.snapshot().persistence.admitted_sequence,
-                before.persistence.admitted_sequence
-            );
-            assert_eq!(store.durable.load(Ordering::SeqCst), 0);
-            assert_eq!(
-                thread.snapshot().persistence.durable_sequence,
-                before.persistence.durable_sequence
-            );
-        } else {
-            assert!(store.admissions.load(Ordering::SeqCst) > admissions);
-            assert!(store.durable.load(Ordering::SeqCst) > 0);
-        }
-        match purpose {
-            ClosePurpose::Delete => thread.close_for_deletion().await.unwrap(),
-            ClosePurpose::Preserve => preserving_close.await.unwrap(),
-        }
-        if purpose == ClosePurpose::Delete {
-            assert_eq!(store.admissions.load(Ordering::SeqCst), admissions);
-            assert_eq!(store.durable.load(Ordering::SeqCst), 0);
-        }
-    }
-
     #[tokio::test]
-    async fn deletion_pressure_seal_does_not_readmit_a_rejected_pending_batch() {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            pressure_after_close_seal(ClosePurpose::Delete),
-        )
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn preserving_pressure_seal_still_retries_a_rejected_pending_batch() {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            pressure_after_close_seal(ClosePurpose::Preserve),
-        )
+    async fn preserving_close_fails_on_storage_fault_signal_and_succeeds_after_recovery() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let thread = AgentHost::start_current("faulted-preserve".into(), None).unwrap();
+            let (store, link) = SaveProbe::attach();
+            thread.attach_history(link).await.unwrap();
+            thread
+                .submit_input(
+                    ThreadInput {
+                        id: "owed-before-preserve".into(),
+                        purpose: InputPurpose::Message,
+                        payload: OpaquePayload::text("pending save"),
+                        context: vec![],
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            store.set_fault(true);
+            assert!(thread.close().await.is_err());
+            assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closing);
+            store.set_fault(false);
+            thread.close().await.unwrap();
+            assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closed);
+        })
         .await
         .unwrap();
     }

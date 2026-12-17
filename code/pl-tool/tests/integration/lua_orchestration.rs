@@ -2,11 +2,7 @@ use crate::binding_host as host;
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     model::{DynModelSession, ModelFactory, ModelSession},
-    thread::{
-        AgentHost, HistoryExport, ThreadEffectBatch, ToolDeliveryTarget, UsageSummary,
-        cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
-        history_sink::{HistorySink, HistorySinkHandle},
-    },
+    thread::{AgentHost, HistoryExport, ToolDeliveryTarget, history_sink::ThreadPersistenceLink},
     tool::{
         ToolOutput,
         opaque::{CallContext, ToolError, ToolExposure},
@@ -137,49 +133,6 @@ impl Tool for Child {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-struct RecordingSink(Arc<Mutex<Vec<Arc<HistoryExport>>>>);
-
-impl HistorySink for RecordingSink {
-    fn fold_usage(&self, summary: &mut UsageSummary, effect: &ThreadEffectBatch) {
-        let _ = (summary, effect);
-    }
-
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
-        Ok(max)
-    }
-
-    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn release_operation_output(&self, _: &str, _: &str) {}
-
-    fn pressure(&self, _: &str) -> StoragePressure {
-        StoragePressure::default()
-    }
-
-    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-        StorageIdleStatus {
-            pressure: self.pressure(thread_id),
-            reclaimable_thread_bytes: None,
-        }
-    }
-
-    fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-        None
-    }
-
-    fn admit(&self, _: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        self.0.lock().unwrap().push(write);
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn real_thread_retains_nested_originals_without_putting_them_into_model_history() {
     for (fail, denied, select_reference, full_return) in [
@@ -190,7 +143,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
         (false, true, false, false),
     ] {
         let expected_calls = if denied { 0 } else { 3 };
-        let sink = RecordingSink::default();
+        let (link, mut history_rx, _signal_tx) = ThreadPersistenceLink::channel();
         let calls = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let code = if fail || denied {
@@ -216,10 +169,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
         };
         let thread =
             AgentHost::start("lua-test".into(), DynModelSession::new(Projected(model))).unwrap();
-        thread
-            .attach_history(HistorySinkHandle::new(sink.clone()))
-            .await
-            .unwrap();
+        thread.attach_history(link).await.unwrap();
         let definition = ToolDefinition::json(
             "child",
             "Test child",
@@ -251,7 +201,10 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
             .await
             .unwrap();
         thread.close().await.unwrap();
-        let exports = sink.0.lock().unwrap().clone();
+        let mut exports: Vec<Arc<HistoryExport>> = Vec::new();
+        while let Ok(export) = history_rx.try_recv() {
+            exports.push(export);
+        }
         let deliveries: Vec<_> = exports
             .iter()
             .flat_map(|export| export.effect.deliveries.iter().cloned())

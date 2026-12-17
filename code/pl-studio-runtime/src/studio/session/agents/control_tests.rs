@@ -210,7 +210,7 @@ async fn old_native_tools_cannot_rebind_a_reactivated_member() {
         .close
         .sealed_agents
         .remove("native-root");
-    crate::studio::agent_close::commit(&owner.thread("native-root").unwrap())
+    crate::studio::agent_close::seal_execution(&owner.thread("native-root").unwrap())
         .await
         .unwrap();
     assert!(current.list(call("root-member")).await.is_err());

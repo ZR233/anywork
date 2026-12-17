@@ -46,11 +46,27 @@ impl StudioThreadFactory {
         leases: Vec<WorktreeLease>,
     ) -> Result<()> {
         let records = self.services.store.agent_closes().await?;
+        let catalog = self.services.store.product().catalog();
+        let mut orphaned_count = 0usize;
         for record in &records {
-            self.services
-                .directory_state
-                .commit_explicit_close(&record.agent_id)
-                .await?;
+            if catalog.agent_by_thread(&record.agent_id).is_some() {
+                self.services
+                    .directory_state
+                    .commit_explicit_close(&record.agent_id)
+                    .await?;
+            } else {
+                // Historical or cross-store skew can leave an agentClose row in studio.sqlite
+                // after its session is gone from catalog.toml. Skip directory projection without
+                // aborting startup, while still restoring or releasing any physical worktree seal.
+                orphaned_count += 1;
+                tracing::debug!(
+                    agent_id = %record.agent_id,
+                    root_id = %record.root_id,
+                    execution_closed = record.execution_closed,
+                    worktree_terminal = record.worktree_cleanup.is_terminal(),
+                    "skipping explicit-close directory projection for agent absent from catalog"
+                );
+            }
             if let Some(binding) = &record.worktree {
                 if record.worktree_cleanup.is_terminal() {
                     self.services
@@ -65,6 +81,12 @@ impl StudioThreadFactory {
                         .preserve_workspace_resources(&record.agent_id, binding.identity.clone());
                 }
             }
+        }
+        if orphaned_count > 0 {
+            tracing::warn!(
+                orphaned_count,
+                "skipped explicit-close directory projection for agentClose records absent from catalog"
+            );
         }
         // Pending physical seals must precede hydration so cleanupRequested is not downgraded.
         // Conversely, hydration's legacy-resource protection cannot revive a terminal member's

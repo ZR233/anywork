@@ -45,7 +45,6 @@ fn same_queue_material(
         && left.pending_operations == right.pending_operations
         && left.pending_bytes == right.pending_bytes
         && left.in_flight_bytes == right.in_flight_bytes
-        && left.pressure_paused == right.pressure_paused
         && left.last_error == right.last_error
         && timestamps_match(
             left.oldest_pending_age_millis,
@@ -67,7 +66,6 @@ fn same_queue_material(
                     && left.pending_bytes == right.pending_bytes
                     && left.in_flight_bytes == right.in_flight_bytes
                     && left.last_error == right.last_error
-                    && left.pressure_paused == right.pressure_paused
                     && timestamps_match(
                         left.oldest_pending_age_millis,
                         right.oldest_pending_age_millis,
@@ -90,7 +88,6 @@ pub(in crate::studio) fn persistence_health(
 ) -> crate::PersistenceStateSnapshot {
     use crate::studio::{BlockedPersistence, FlushingPersistence, PersistenceState};
     snapshot.revision = snapshot.revision.saturating_add(thread.health_revision);
-    snapshot.pressure_paused = thread.pressure_paused;
     snapshot.history_fault = thread.history_fault;
     let pending = snapshot
         .state
@@ -150,11 +147,7 @@ pub(in crate::studio) fn observe_persistence(
         move |_| std::future::ready(Ok(Some(read_persistence_state(&writer, &coordinator)))),
         |value| value.revision,
     )
-    .deduplicate(|a, b| {
-        a.state == b.state
-            && a.pressure_paused == b.pressure_paused
-            && a.history_fault == b.history_fault
-    })
+    .deduplicate(|a, b| a.state == b.state && a.history_fault == b.history_fault)
 }
 
 pub(in crate::studio) fn observe_persistence_queue(

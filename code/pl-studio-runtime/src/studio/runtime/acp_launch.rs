@@ -189,7 +189,7 @@ pub(super) async fn resolve_launch(
     if !cwd.is_absolute() || !cwd.is_dir() {
         return Err(AcpLaunchError::InvalidWorkingDirectory);
     }
-    let env = super::acp_worker::launch_environment(&definition.env);
+    let mut env = super::acp_worker::launch_environment(&definition.env);
     match &definition.launch {
         AcpLaunch::Command { command, args } => {
             // which 8 uses the supplied PATH and actual cwd for relative PATH entries.
@@ -207,6 +207,12 @@ pub(super) async fn resolve_launch(
             });
             let program = which::which_in(command, path, cwd)
                 .map_err(|_| AcpLaunchError::MissingExecutable)?;
+            // Studio 派生的 agy CLI 进程禁用它自己的后台自动更新：更新进程由 CLI
+            // 再派生，Windows 上会新开可见控制台窗口，Studio 侧创建标志管不到它。
+            // 额度查询沿用同一份冻结环境，因此同样生效。
+            if super::acp_accounts::strategy::agy_cli::is_cli_program(&program) {
+                super::acp_accounts::strategy::agy_cli::apply_cli_environment(&mut env);
+            }
             Ok(ResolvedAcpLaunch {
                 program,
                 args: args.clone(),
@@ -251,6 +257,81 @@ mod tests {
     fn process_disappeared(error: &std::io::Error) -> bool {
         // procfs can also return ESRCH if the process is reaped after the open.
         matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH))
+    }
+
+    #[tokio::test]
+    async fn agy_cli_launch_freezes_auto_update_disabled_environment() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = StudioPaths::resolve(Some(temp.path().join("home"))).unwrap();
+        let cwd = temp.path().join("workspace");
+        let bin = cwd.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["agy", "synthetic-agent"] {
+            let program = bin.join(name);
+            std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let cancel = CancellationToken::new();
+        let definition =
+            |command: &str, args: &[&str], env: BTreeMap<String, String>| AcpServiceDefinition {
+                billing_policy: None,
+                id: "fixture".into(),
+                display_name: "Fixture".into(),
+                enabled: true,
+                launch: AcpLaunch::Command {
+                    command: command.into(),
+                    args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                },
+                env,
+            };
+        let path_env = BTreeMap::from([("PATH".to_string(), "bin".to_string())]);
+        let key = std::ffi::OsStr::new("AGY_CLI_DISABLE_AUTO_UPDATE");
+
+        let agy = resolve_launch(
+            &paths,
+            &definition("agy", &["acp"], path_env.clone()),
+            &cwd,
+            &cancel,
+        )
+        .await
+        .ok()
+        .expect("resolve agy cli");
+        assert_eq!(
+            agy.env
+                .get(key)
+                .map(|value| value.to_string_lossy().into_owned()),
+            Some("true".to_string())
+        );
+
+        // 用户显式配置的同名变量被 Studio 的取值取代：禁用自动更新是无窗口保证的一部分。
+        let mut overridden = path_env.clone();
+        overridden.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "false".into());
+        let agy = resolve_launch(
+            &paths,
+            &definition("agy", &["acp"], overridden),
+            &cwd,
+            &cancel,
+        )
+        .await
+        .ok()
+        .expect("resolve agy cli with user override");
+        assert_eq!(
+            agy.env
+                .get(key)
+                .map(|value| value.to_string_lossy().into_owned()),
+            Some("true".to_string())
+        );
+
+        let generic = resolve_launch(
+            &paths,
+            &definition("synthetic-agent", &[], path_env),
+            &cwd,
+            &cancel,
+        )
+        .await
+        .ok()
+        .expect("resolve generic command");
+        assert_eq!(generic.env.get(key), None);
     }
 
     #[tokio::test]

@@ -80,15 +80,13 @@ impl Failure {
         let thread_error = error
             .chain()
             .find_map(|cause| cause.downcast_ref::<ThreadError>());
-        let storage = matches!(
-            thread_error,
-            Some(ThreadError::Storage(_) | ThreadError::StoragePressure)
-        ) || error.chain().any(|cause| {
-            matches!(
-                cause.downcast_ref::<ThreadAssemblyError>(),
-                Some(ThreadAssemblyError::Current(_))
-            )
-        });
+        let storage = matches!(thread_error, Some(ThreadError::Storage(_)))
+            || error.chain().any(|cause| {
+                matches!(
+                    cause.downcast_ref::<ThreadAssemblyError>(),
+                    Some(ThreadAssemblyError::Current(_))
+                )
+            });
         let recoverable = recoverable
             && !matches!(
                 thread_error,
@@ -652,7 +650,7 @@ impl AcpResources {
     }
 
     async fn close_driver_and_projections(&self) {
-        let (inactive, driver, measurement, activity, title, report) = {
+        let (inactive, driver, measurement, activity, title, report, association_pending) = {
             // The successful-open tail can still publish its remote identity and the
             // measurement worker can still settle its pre-cancellation queue.
             let _opening = self.open_publication.lock().await;
@@ -666,11 +664,11 @@ impl AcpResources {
                 owned.activity_join.take(),
                 owned.title_join.take(),
                 owned.report_join.take(),
+                owned.association.is_some(),
             )
         };
         // An unlaunched driver must settle opened() without ever sending protocol traffic.
         drop(inactive);
-        let association_pending = self.owned.lock().await.association.is_some();
         let driver = self.close_driver(driver).shared();
         tokio::join!(
             self.join_worker("activity", activity),

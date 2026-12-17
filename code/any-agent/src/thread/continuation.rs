@@ -372,12 +372,10 @@ impl Owner {
         {
             return Err(ThreadError::PendingInteraction);
         }
-        self.refresh_storage_pressure();
-        if self.state.persistence.pressure_paused {
-            return Err(ThreadError::StoragePressure);
-        }
-        if let Some(error) = &self.cold_error {
-            return Err(ThreadError::Storage(error.clone()));
+        self.admit_cold();
+        self.sync_storage_signal();
+        if self.cold_error.is_some() || self.state.persistence.resume_required {
+            return Err(self.storage_fault_error());
         }
         Ok(())
     }

@@ -25,19 +25,7 @@ impl StudioAccountsHandle<'_> {
         StudioRuntime::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
         let acceptance = self.runtime.accounts.acp_install.start(request)?;
-        Ok(AcpInstallCommandReply {
-            receipt: self.runtime.command_receipt(
-                operation_id,
-                acceptance.changed,
-                vec![
-                    self.runtime
-                        .resource_stamp("acp-install", acceptance.snapshot.revision),
-                ],
-                CommandEffectPoint::Immediate,
-                false,
-            ),
-            snapshot: acceptance.snapshot,
-        })
+        Ok(self.runtime.acp_install_reply(operation_id, acceptance))
     }
 
     /// 取消当前准备操作；终态仍由 owner 在资源收束后发布。
@@ -48,19 +36,7 @@ impl StudioAccountsHandle<'_> {
         StudioRuntime::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
         let acceptance = self.runtime.accounts.acp_install.cancel(request)?;
-        Ok(AcpInstallCommandReply {
-            receipt: self.runtime.command_receipt(
-                operation_id,
-                acceptance.changed,
-                vec![
-                    self.runtime
-                        .resource_stamp("acp-install", acceptance.snapshot.revision),
-                ],
-                CommandEffectPoint::Immediate,
-                false,
-            ),
-            snapshot: acceptance.snapshot,
-        })
+        Ok(self.runtime.acp_install_reply(operation_id, acceptance))
     }
 
     /// 显式检查受管 server 的大版本 `1` 新版；在后台执行并发布到 `acpInstall` topic。
@@ -71,18 +47,25 @@ impl StudioAccountsHandle<'_> {
         StudioRuntime::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
         let acceptance = self.runtime.accounts.acp_install.check_update(request)?;
-        Ok(AcpInstallCommandReply {
-            receipt: self.runtime.command_receipt(
+        Ok(self.runtime.acp_install_reply(operation_id, acceptance))
+    }
+}
+
+impl StudioRuntime {
+    fn acp_install_reply(
+        &self,
+        operation_id: String,
+        acceptance: pl_acp_install::acp_ops::TopicAcceptance<AcpInstallSnapshot>,
+    ) -> AcpInstallCommandReply {
+        AcpInstallCommandReply {
+            receipt: self.command_receipt(
                 operation_id,
                 acceptance.changed,
-                vec![
-                    self.runtime
-                        .resource_stamp("acp-install", acceptance.snapshot.revision),
-                ],
+                vec![self.resource_stamp("acp-install", acceptance.snapshot.revision)],
                 CommandEffectPoint::Immediate,
                 false,
             ),
             snapshot: acceptance.snapshot,
-        })
+        }
     }
 }

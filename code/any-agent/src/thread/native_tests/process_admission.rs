@@ -248,6 +248,7 @@ async fn cancellation_during_reservation_releases_it_before_any_pid_is_exposed()
 struct RetainingPolicy {
     retained: mpsc::UnboundedSender<TaskAccess>,
     deny: bool,
+    wait_fault: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl ExecutionPolicy for RetainingPolicy {
@@ -259,6 +260,9 @@ impl ExecutionPolicy for RetainingPolicy {
         let access = context.tasks.as_ref().unwrap().clone();
         assert!(access.take_process_bootstrap().is_none());
         self.retained.send(access).unwrap();
+        if let Some(wait_fault) = &self.wait_fault {
+            wait_fault.notified().await;
+        }
         if self.deny {
             Err(ToolError::new(ThreadError::ToolPermissionRevoked))
         } else {
@@ -267,56 +271,46 @@ impl ExecutionPolicy for RetainingPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum StartStorage {
-    Reject,
-    Delay,
-}
-
 #[derive(Debug)]
 struct ProcessHistory {
-    mode: StartStorage,
     admitted: AtomicU64,
     process_start: AtomicU64,
     released: AtomicBool,
-    changes: watch::Sender<()>,
+    signal: watch::Sender<history_sink::StorageSignal>,
 }
 
 impl ProcessHistory {
-    fn new(mode: StartStorage) -> Arc<Self> {
-        Arc::new(Self {
-            mode,
+    fn attach_delayed() -> (Arc<Self>, history_sink::ThreadPersistenceLink) {
+        let (link, mut commits, signal) = history_sink::ThreadPersistenceLink::channel();
+        let store = Arc::new(Self {
             admitted: AtomicU64::new(0),
             process_start: AtomicU64::new(0),
             released: AtomicBool::new(false),
-            changes: watch::channel(()).0,
-        })
+            signal,
+        });
+        let worker = Arc::clone(&store);
+        tokio::spawn(async move {
+            while let Some(export) = commits.recv().await {
+                if export
+                    .effect
+                    .tasks
+                    .iter()
+                    .any(|task| task.kind == task::TaskKind::Process && !task.status.is_terminal())
+                {
+                    worker
+                        .process_start
+                        .store(export.effect.sequence, Ordering::SeqCst);
+                }
+                worker
+                    .admitted
+                    .store(export.effect.sequence, Ordering::SeqCst);
+                worker.publish_durable();
+            }
+        });
+        (store, link)
     }
-}
 
-impl history_sink::HistorySink for Arc<ProcessHistory> {
-    fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), cold::ColdStoreError> {
-        Ok(())
-    }
-    fn reserve_operation_output(
-        &self,
-        _: &str,
-        _: &str,
-        max: u64,
-    ) -> Result<u64, cold::ColdStoreError> {
-        Ok(max)
-    }
-    fn charge_operation_output(
-        &self,
-        _: &str,
-        _: &str,
-        _: u64,
-    ) -> Result<(), cold::ColdStoreError> {
-        Ok(())
-    }
-    fn release_operation_output(&self, _: &str, _: &str) {}
-    fn pressure(&self, _: &str) -> cold::StoragePressure {
+    fn publish_durable(&self) {
         let admitted = self.admitted.load(Ordering::SeqCst);
         let start = self.process_start.load(Ordering::SeqCst);
         let durable_sequence = if start != 0 && !self.released.load(Ordering::SeqCst) {
@@ -324,41 +318,10 @@ impl history_sink::HistorySink for Arc<ProcessHistory> {
         } else {
             admitted
         };
-        cold::StoragePressure {
-            durable_sequence,
-            ..Default::default()
-        }
-    }
-    fn idle_status(&self, thread: &str) -> cold::StorageIdleStatus {
-        cold::StorageIdleStatus {
-            pressure: self.pressure(thread),
-            reclaimable_thread_bytes: Some(0),
-        }
-    }
-    fn subscribe_pressure(&self, _: &str) -> Option<watch::Receiver<()>> {
-        Some(self.changes.subscribe())
-    }
-    fn admit(&self, _: &str, export: Arc<HistoryExport>) -> Result<(), cold::ColdStoreError> {
-        if export
-            .effect
-            .tasks
-            .iter()
-            .any(|task| task.kind == task::TaskKind::Process && !task.status.is_terminal())
-        {
-            match self.mode {
-                StartStorage::Reject => {
-                    return Err(cold::ColdStoreError {
-                        source: Box::new(std::io::Error::other("process start write failed")),
-                    });
-                }
-                StartStorage::Delay => self
-                    .process_start
-                    .store(export.effect.sequence, Ordering::SeqCst),
-            }
-        }
-        self.admitted
-            .store(export.effect.sequence, Ordering::SeqCst);
-        Ok(())
+        self.signal.send_modify(|s| {
+            s.durable_sequence = durable_sequence;
+            s.idle_reclaimable = durable_sequence >= admitted;
+        });
     }
 }
 
@@ -370,14 +333,51 @@ async fn failed_execution_cannot_keep_a_reservation_alive_in_a_cloned_access() {
         (false, false, true),
     ] {
         let (thread, mut steps) = model_thread();
-        if fail_storage {
-            thread
-                .attach_history(history_sink::HistorySinkHandle::new(ProcessHistory::new(
-                    StartStorage::Reject,
-                )))
-                .await
-                .unwrap();
-        }
+        let wait_fault = if fail_storage {
+            let fault_ready = Arc::new(tokio::sync::Notify::new());
+            let (link, mut commits, signal) = history_sink::ThreadPersistenceLink::channel();
+            thread.attach_history(link).await.unwrap();
+            let thread_observer = thread.clone();
+            let fault_ready_worker = Arc::clone(&fault_ready);
+            tokio::spawn(async move {
+                let mut faulted = false;
+                while let Some(export) = commits.recv().await {
+                    if faulted {
+                        continue;
+                    }
+                    if export.effect.tasks.iter().any(|task| {
+                        task.kind == task::TaskKind::Process && !task.status.is_terminal()
+                    }) {
+                        faulted = true;
+                        let error = Arc::new(cold::ColdStoreError {
+                            source: Box::new(std::io::Error::other("process start write failed")),
+                        });
+                        signal.send_modify(|s| {
+                            s.fault = Some(history_sink::StorageFaultReport {
+                                kind: cold::StorageFaultKind::WriteFailed,
+                                generation: 1,
+                                error,
+                            });
+                        });
+                        let mut updates = thread_observer.subscribe();
+                        while thread_observer.snapshot().persistence.error.is_none() {
+                            if updates.next().await.is_none() {
+                                break;
+                            }
+                        }
+                        fault_ready_worker.notify_waiters();
+                    } else {
+                        let seq = export.effect.sequence;
+                        signal.send_modify(|s| {
+                            s.durable_sequence = s.durable_sequence.max(seq);
+                        });
+                    }
+                }
+            });
+            Some(fault_ready)
+        } else {
+            None
+        };
         let attempted = CancellationToken::new();
         let released = CancellationToken::new();
         let (retained_author, mut author_context) = mpsc::unbounded_channel();
@@ -400,6 +400,7 @@ async fn failed_execution_cannot_keep_a_reservation_alive_in_a_cloned_access() {
         .with_execution_policy(ExecutionPolicyHandle::new(RetainingPolicy {
             retained: retained_policy,
             deny,
+            wait_fault,
         }));
         let mut results = install_launcher(&thread, registration).await;
         let running = launch(&thread, &mut steps, "host-alias").await;
@@ -465,11 +466,8 @@ async fn failed_execution_cannot_keep_a_reservation_alive_in_a_cloned_access() {
 #[tokio::test(start_paused = true)]
 async fn author_runs_while_history_is_stalled() {
     let (thread, mut steps) = model_thread();
-    let store = ProcessHistory::new(StartStorage::Delay);
-    thread
-        .attach_history(history_sink::HistorySinkHandle::new(store.clone()))
-        .await
-        .unwrap();
+    let (store, link) = ProcessHistory::attach_delayed();
+    thread.attach_history(link).await.unwrap();
     let attempted = CancellationToken::new();
     let released = CancellationToken::new();
     let registration = AdmissionProbe {
@@ -492,7 +490,17 @@ async fn author_runs_while_history_is_stalled() {
         .unwrap()
         .unwrap()
         .unwrap();
-    let fence = store.process_start.load(Ordering::SeqCst);
+    let fence = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let fence = store.process_start.load(Ordering::SeqCst);
+            if fence > 0 {
+                break fence;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(fence > 0);
     tokio::time::timeout(Duration::from_secs(1), attempted.cancelled())
         .await
@@ -507,7 +515,7 @@ async fn author_runs_while_history_is_stalled() {
     assert!(settled.persistence.admitted_sequence >= fence);
     assert!(settled.persistence.durable_sequence < fence);
     store.released.store(true, Ordering::SeqCst);
-    store.changes.send_replace(());
+    store.publish_durable();
     assert!(released.is_cancelled());
     discard_test_thread(&thread, running).await;
 }

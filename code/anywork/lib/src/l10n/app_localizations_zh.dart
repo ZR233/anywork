@@ -799,9 +799,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get persistenceExecutionPaused => '保存失败，执行已暂停。';
 
   @override
-  String get persistenceSavingBackpressure => '存储压力较高，正在等待保存。';
-
-  @override
   String get persistenceNewWorkPaused => '保存失败，新工作已暂停，进行中的工作正在收束。';
 
   @override
@@ -862,9 +859,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get persistenceQueuePressurePaused => '存储压力下已暂停新的推理准入。';
-
-  @override
   String persistenceQueueError(String message) {
     return '最近错误：$message';
   }
@@ -880,9 +874,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get persistenceHistoryPaused => '会话历史保存已暂停';
-
-  @override
-  String get persistenceHistoryQueueFull => '历史队列已满';
 
   @override
   String get persistenceHistoryWriteFailed => '历史保存失败';
@@ -4145,9 +4136,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get conversationActivitySavePaused => '保存已暂停';
-
-  @override
-  String get conversationActivityStoragePressure => '存储受限';
 
   @override
   String get conversationActivityResumeReady => '已保存，等待继续执行';

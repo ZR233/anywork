@@ -671,10 +671,7 @@ impl ProvenanceLedger {
             if self.atom_starts.contains_key(&id) || placement.identity_is_terminal(&id) {
                 continue;
             }
-            let order = placement
-                .order_index_of()?
-                .reserve_observed(&start.attempt_id, &id)
-                .map_err(|error| ProjectionError::History(error.to_string()))?;
+            let order = placement.reserve_ordinal(&id);
             let item = ExecutionItem::new(
                 id.clone(),
                 crate::ItemStamp {
@@ -809,7 +806,7 @@ impl ProvenanceLedger {
                 let backgrounded = task.is_some_and(|task| task.acknowledgement.is_some())
                     || placement.completion_exists(
                         &super::super::order::tool_background_started_id(call_id),
-                    )?;
+                    );
                 let stage = if cancel_requested {
                     EmittedToolStage::CancelRequested
                 } else if waiting {

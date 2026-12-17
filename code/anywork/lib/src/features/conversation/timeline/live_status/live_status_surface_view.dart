@@ -486,13 +486,6 @@ class _StorageBlockedRow extends StatelessWidget {
         context.colors.error,
         true,
       ),
-      LiveStorageSeverity.pressure => (
-        detail ?? l10n.conversationActivityStoragePressure,
-        Icons.storage_outlined,
-        StudioTone.warning.indicator(context),
-        context.colors.onSurface,
-        false,
-      ),
       LiveStorageSeverity.resumeRequired => (
         detail ?? l10n.conversationActivityResumeRequired,
         Icons.sync_problem_outlined,

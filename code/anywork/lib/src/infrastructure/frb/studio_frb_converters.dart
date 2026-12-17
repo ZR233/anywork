@@ -420,7 +420,6 @@ PersistenceStateSnapshot _persistenceStateFromFrb(
 ) {
   return PersistenceStateSnapshot(
     revision: snapshot.revision.toInt(),
-    pressurePaused: snapshot.pressurePaused,
     historyFault: snapshot.historyFault,
     state: switch (snapshot.state) {
       frb.BridgePersistenceState_Ready(:final pendingCommits) =>
@@ -481,7 +480,6 @@ PersistenceQueueSnapshot _persistenceQueueFromFrb(
     inFlightBytes: snapshot.inFlightBytes.toInt(),
     oldestPendingAgeMillis: snapshot.oldestPendingAgeMillis?.toInt(),
     lastError: snapshot.lastError,
-    pressurePaused: snapshot.pressurePaused,
     threads: [
       for (final thread in snapshot.threads)
         ThreadPersistenceSnapshot(
@@ -509,7 +507,6 @@ PersistenceQueueSnapshot _persistenceQueueFromFrb(
           oldestPendingAgeMillis: thread.oldestPendingAgeMillis?.toInt(),
           inFlightBytes: thread.inFlightBytes.toInt(),
           lastError: thread.lastError,
-          pressurePaused: thread.pressurePaused,
         ),
     ],
   );

@@ -44,7 +44,6 @@ pub struct ConversationStore {
 struct ExecutionBinding {
     incarnation: usize,
     active: bool,
-    channel: std::sync::Weak<HistoryChannel>,
 }
 
 impl std::fmt::Debug for ConversationStore {
@@ -363,7 +362,6 @@ impl ConversationStore {
         *execution = ExecutionBinding {
             incarnation: binding.incarnation,
             active: true,
-            channel: Arc::downgrade(&binding.channel),
         };
         Ok(())
     }
@@ -381,22 +379,12 @@ impl ConversationStore {
 
 impl Drop for ConversationStore {
     fn drop(&mut self) {
-        // 先释放投影引用的身份索引，再发布最终预算，避免残留已释放索引的旧计数。
         drop(
             self.retained
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take(),
         );
-        if let Some(channel) = self
-            .execution
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .channel
-            .upgrade()
-        {
-            channel.release_projection_retention();
-        }
     }
 }
 

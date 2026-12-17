@@ -17,10 +17,7 @@ use crate::thread_projection::{
 use crate::timeline::{MetaEventBus, SessionMetaSnapshot};
 use any_agent::thread::{AgentHost, HistoryExport, ThreadSnapshot, UsageSummary};
 use anyhow::{Context, Result};
-use pl_studio_storage::thread_writer::{
-    HistoryChannel, HistoryStatus, PendingProjectionRetention, ProjectionRetention,
-    ProjectionTransfer,
-};
+use pl_studio_storage::thread_writer::{HistoryChannel, HistoryStatus};
 use std::sync::Arc;
 
 /// 同一稳定 Store 的串行执行驱动；借用投影，退出时将原批次归还 Store。
@@ -179,17 +176,12 @@ impl LiveOwner {
             let runtime_epoch = handle.runtime_epoch();
             conversation
                 .initialize_projection(Arc::new({
-                    let channel = channel.clone();
+                    let database_id = history.database_id().to_owned();
                     move || {
-                        let channel = channel.clone();
-                        let database_id = history.database_id().to_owned();
+                        let database_id = database_id.clone();
                         Box::pin(async move {
                             let mut projection = LiveProjection::new();
-                            projection.bind_execution(
-                                channel.order_index(),
-                                runtime_epoch,
-                                database_id,
-                            )?;
+                            projection.bind_execution(runtime_epoch, database_id)?;
                             projection.restore_current()?;
                             Ok(RetainedProjection {
                                 projection,
@@ -226,7 +218,6 @@ impl LiveOwner {
                 bus: bus.clone(),
                 slot,
             };
-            owner.publish_retained()?;
             Ok(owner)
         }
         .await;
@@ -245,31 +236,6 @@ impl LiveOwner {
                 }
             }
         }
-    }
-
-    /// Publishes how much this projection currently retains in its own tables.
-    ///
-    /// The projection owns the retained bodies and the Turn report accumulator, and both outlive
-    /// the batch the writer already committed. The reliable channel's budget is what pauses new
-    /// model/tool admission at a safe gap, so it has to see this number; nothing here waits for a
-    /// GUI, because the owner publishes whether or not anyone is subscribed.
-    fn retention(&self) -> ProjectionRetention {
-        ProjectionRetention {
-            resident_bytes: self.retained.projection.retained_bytes(),
-            pending: self
-                .retained
-                .pending
-                .as_ref()
-                .filter(|pending| pending.batch.stage() == BatchStage::Prepared)
-                .map(|pending| PendingProjectionRetention {
-                    sequence: pending.prepared.sequence,
-                    prepared_bytes: pending.prepared.retained_bytes(),
-                }),
-        }
-    }
-
-    fn publish_retained(&self) -> Result<()> {
-        self.channel.set_projection_retention(self.retention())
     }
 
     /// Projects the original cut once. Retry resumes the retained handoff.
@@ -450,9 +416,6 @@ impl LiveOwner {
         let Some(original) = pending.prepared.parent_report.clone() else {
             return Ok(());
         };
-        // Ordinary effects have no terminal material to transfer. Measure only after that
-        // qualification; the retained batch cannot change during these synchronous borrows.
-        let before = self.retention();
         let pending = self
             .retained
             .pending
@@ -465,23 +428,6 @@ impl LiveOwner {
         let authority = Arc::new(TerminalAuthority::capture(&pending.write.state)?);
         let finish = pending.prepared.parent_finish.clone();
         let bytes = terminal_material_bytes(&authority, &original, finish.as_deref());
-        let source = before
-            .pending
-            .context("terminal batch has no charged identity")?;
-        let prepared_bytes = source
-            .prepared_bytes
-            .checked_sub(pending.prepared.parent_report_retained_bytes())
-            .context("terminal report exceeds its prepared batch charge")?;
-        let transfer = ProjectionTransfer {
-            source,
-            after: ProjectionRetention {
-                resident_bytes: before.resident_bytes,
-                pending: Some(PendingProjectionRetention {
-                    sequence: source.sequence,
-                    prepared_bytes,
-                }),
-            },
-        };
         let sequence = pending.write.effect.sequence;
         let Some(prepared) = Arc::get_mut(&mut pending.prepared) else {
             anyhow::bail!(
@@ -493,7 +439,7 @@ impl LiveOwner {
         let retention = services
             .storage
             .thread_persistence()
-            .retain_terminal_material(&self.thread.id, &self.channel, bytes, Some(transfer))?;
+            .retain_terminal_material(&self.thread.id, &self.channel, bytes)?;
         history.terminal_retention = Some(retention.clone());
         pending.terminal = Some(Arc::new(TerminalDelivery {
             thread: self.thread.clone(),
@@ -512,9 +458,6 @@ impl LiveOwner {
             settlement: pending.prepared.parent_settlement,
             _material: Some(retention),
         }));
-        // The report moved from the pending-batch estimate to the managed terminal-material charge.
-        // Publish the new absolute projection value before attempting the synchronous handoff.
-        self.publish_retained()?;
         Ok(())
     }
 
@@ -627,9 +570,6 @@ impl LiveOwner {
                 "live Thread pending batch of commit {sequence} is unexpectedly shared before its handoff"
             );
         }
-        // The report is now part of the retained batch: the Thread budget sees it before any
-        // handoff attempt, and a refused handoff keeps the batch together with its report.
-        self.publish_retained()?;
         Ok(())
     }
 
@@ -938,7 +878,6 @@ impl LiveOwner {
             BatchStage::Prepared => {
                 // These are prepared against the original generation under the writer's
                 // normal qualification gate, only before the first successful admission.
-                self.publish_retained()?;
                 self.prepare_parent_report()?;
                 self.prepare_terminal_delivery(services)?;
                 self.prepare_handoff(services, snapshot)?;

@@ -1,0 +1,8 @@
+{
+  "id": "01-codebase-explore-modify",
+  "title": "跨模块代码库探索、BurstPool 路由扩展与幂等/排空缺陷修复",
+  "description": "多模块离线 Rust 调度引擎（dispatch_hub）：要求在无任何委派或模型提示下，完成跨模块调用链与隐含约束调研、实现 BurstPool 突发配额借用与优先级合并规则、修复重复提交幂等性与 Draining 节点误调度缺陷，并通过独立回归与边界测试验收。",
+  "language": "rust",
+  "seedCheckCommand": ["cargo", "test", "--offline"],
+  "oracleCommand": ["cargo", "test", "--offline", "--test", "burst_and_reconcile_oracle"]
+}

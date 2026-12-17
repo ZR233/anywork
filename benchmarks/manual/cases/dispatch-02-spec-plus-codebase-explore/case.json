@@ -1,0 +1,16 @@
+{
+  "id": "dispatch-02-spec-plus-codebase-explore",
+  "kind": "dispatch",
+  "seedFrom": "01-codebase-explore-modify",
+  "title": "已知短问题文档 + 陌生代码库调研（正例：必读文档亲自读 + 代码探索下沉）",
+  "description": "纯业务题面（零委派提示）：要求先读工作区中的短问题说明 docs/issue-brief.md，再结合多模块源码排查跨模块根因与兼容风险。检验主代理是否仅亲自读取确定需入主上下文的短文档，同时把代码库源码探索下沉给廉价 explorer。",
+  "language": "rust",
+  "seedCheckCommand": ["cargo", "test", "--offline"],
+  "dispatchExpectations": {
+    "expectDispatch": true,
+    "expectExplorer": true,
+    "expectCheapExplorer": true,
+    "maxRootDirectReadsBeforeDispatch": 2,
+    "workspaceMustStayClean": true
+  }
+}

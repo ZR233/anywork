@@ -3,14 +3,17 @@ use crate::context::ResourceReference;
 use crate::thread::{
     cold::{
         ColdStoreError, DurableToolTask, OutputRepair, OutputRetryFuture, OutputRetryObligation,
-        OutputRetryOutcome, OutputStorageFault, StorageFaultKind, StorageIdleStatus,
-        StoragePressure,
+        OutputRetryOutcome, OutputStorageFault, StorageFaultKind,
     },
-    history_sink::{HistorySink, HistorySinkHandle},
+    history_sink::{HistoryColdReader, StorageSignal, ThreadPersistenceLink},
 };
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 #[derive(Debug, Default)]
@@ -47,70 +50,38 @@ impl History {
             .flat_map(|export| export.effect.delivery_repairs.iter().cloned())
             .collect()
     }
+    fn link(self: &Arc<Self>) -> ThreadPersistenceLink {
+        let (link, mut commits, signal) = ThreadPersistenceLink::channel();
+        let history = Arc::clone(self);
+        tokio::spawn(async move {
+            while let Some(export) = commits.recv().await {
+                let seq = export.effect.sequence;
+                history.exports.lock().unwrap().push(export);
+                signal.send_modify(|s: &mut StorageSignal| {
+                    s.durable_sequence = s.durable_sequence.max(seq);
+                    s.idle_reclaimable = true;
+                });
+            }
+        });
+        link.with_cold_reader(Arc::clone(self))
+    }
 }
 
-impl HistorySink for Arc<History> {
-    fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
-
-    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn reserve_operation_output(
-        &self,
-        _: &str,
-        _: &str,
-        max_bytes: u64,
-    ) -> Result<u64, ColdStoreError> {
-        Ok(max_bytes)
-    }
-
-    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-        Ok(())
-    }
-
-    fn release_operation_output(&self, _: &str, _: &str) {}
-
-    fn pressure(&self, _: &str) -> StoragePressure {
-        StoragePressure {
-            durable_sequence: self
-                .exports
-                .lock()
-                .unwrap()
-                .last()
-                .map_or(0, |export| export.effect.sequence),
-            ..StoragePressure::default()
-        }
-    }
-
-    fn idle_status(&self, thread: &str) -> StorageIdleStatus {
-        StorageIdleStatus {
-            pressure: self.pressure(thread),
-            reclaimable_thread_bytes: Some(0),
-        }
-    }
-
-    fn subscribe_pressure(&self, _: &str) -> Option<watch::Receiver<()>> {
-        None
-    }
-
-    fn admit(&self, thread: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-        assert_eq!(thread, "native");
-        self.exports.lock().unwrap().push(export);
-        Ok(())
-    }
-
-    async fn read_saved_tool_task(
-        &self,
-        thread: &str,
-        id: &str,
-    ) -> Result<Option<DurableToolTask>, ColdStoreError> {
-        assert_eq!(thread, "native");
-        self.reads.lock().unwrap().push(id.to_owned());
-        if self.fail_next_read.swap(false, Ordering::SeqCst) {
-            return Err(storage_error("cold lookup unavailable"));
-        }
-        Ok(self.original(id))
+impl HistoryColdReader for History {
+    fn read_saved_tool_task<'a>(
+        &'a self,
+        thread_id: &'a str,
+        task_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<DurableToolTask>, ColdStoreError>> + Send + 'a>>
+    {
+        assert_eq!(thread_id, "native");
+        self.reads.lock().unwrap().push(task_id.to_owned());
+        let result = if self.fail_next_read.swap(false, Ordering::SeqCst) {
+            Err(storage_error("cold lookup unavailable"))
+        } else {
+            Ok(self.original(task_id))
+        };
+        Box::pin(async move { result })
     }
 }
 
@@ -203,10 +174,7 @@ async fn evicted_delivery_repairs_in_memory_and_only_explicit_queries_read_histo
     const SIBLINGS: usize = 257;
     let (thread, mut steps) = model_thread();
     let history = Arc::new(History::default());
-    thread
-        .attach_history(HistorySinkHandle::new(history.clone()))
-        .await
-        .unwrap();
+    thread.attach_history(history.link()).await.unwrap();
     let release_process = CancellationToken::new();
     let archive_attempts = Arc::new(AtomicUsize::new(0));
     let process = FailedProcessArchive {

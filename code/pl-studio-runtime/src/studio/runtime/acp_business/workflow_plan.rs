@@ -77,7 +77,15 @@ struct AcpWorkflowStateInner {
     unconfirmed_write: Option<Box<UnconfirmedWrite>>,
 }
 
+fn restore_plan(record: &PlanRecord) -> Result<Plan, AcpWorkflowPlanError> {
+    Plan::from_record(record.clone()).map_err(|err| AcpWorkflowPlanError(err.to_string()))
+}
+
 impl AcpWorkflowStateInner {
+    fn plan_snapshot_or_default(&self) -> PlanSnapshot {
+        restore_plan(&self.plan).unwrap_or_default().snapshot()
+    }
+
     fn workflow(&self) -> Result<&PersistedAcpWorkflow, AcpWorkflowPlanError> {
         self.workflow
             .as_ref()
@@ -287,9 +295,7 @@ impl AcpWorkflowPlanOwner {
         guard: &AcpWorkflowStateInner,
         modes: &crate::mode::ThreadModeRegistrySnapshot,
     ) -> AcpWorkflowStateSnapshot {
-        let plan_snapshot = Plan::from_record(guard.plan.clone())
-            .unwrap_or_default()
-            .snapshot();
+        let plan_snapshot = guard.plan_snapshot_or_default();
         let plan = Some(AgentSessionPlanRuntimeSnapshot::from(&plan_snapshot));
         let pending_interaction = guard.pending_interaction();
         if let Some(wf) = &guard.workflow {
@@ -335,9 +341,7 @@ impl AcpWorkflowPlanOwner {
         let thread_id = self.thread_id.clone();
         let modes = self.thread_modes.snapshot();
         self.commit_record(move |guard| {
-            let plan_snapshot = Plan::from_record(guard.plan.clone())
-                .unwrap_or_default()
-                .snapshot();
+            let plan_snapshot = guard.plan_snapshot_or_default();
             let Some(current) = guard.workflow.clone() else {
                 return Ok(PreparedRecord::Ready(None));
             };
@@ -410,25 +414,25 @@ impl AcpWorkflowPlanOwner {
         .await
     }
 
-    pub(crate) async fn workflow_current_json(&self) -> Result<Value, AcpWorkflowPlanError> {
+    pub(crate) fn workflow_current_json(&self) -> Result<Value, AcpWorkflowPlanError> {
         let machine = self.workflow_machine()?;
         serde_json::to_value(machine.current_snapshot())
             .map_err(|error| AcpWorkflowPlanError(error.to_string()))
     }
 
-    pub(crate) async fn workflow_next_json(&self) -> Result<Value, AcpWorkflowPlanError> {
+    pub(crate) fn workflow_next_json(&self) -> Result<Value, AcpWorkflowPlanError> {
         let machine = self.workflow_machine()?;
         serde_json::to_value(machine.next_snapshot())
             .map_err(|error| AcpWorkflowPlanError(error.to_string()))
     }
 
-    pub(crate) async fn workflow_graph_json(&self) -> Result<Value, AcpWorkflowPlanError> {
+    pub(crate) fn workflow_graph_json(&self) -> Result<Value, AcpWorkflowPlanError> {
         let machine = self.workflow_machine()?;
         serde_json::to_value(machine.graph_snapshot())
             .map_err(|error| AcpWorkflowPlanError(error.to_string()))
     }
 
-    pub(crate) async fn workflow_history_json(&self) -> Result<Value, AcpWorkflowPlanError> {
+    pub(crate) fn workflow_history_json(&self) -> Result<Value, AcpWorkflowPlanError> {
         let machine = self.workflow_machine()?;
         serde_json::to_value(machine.history_snapshot())
             .map_err(|error| AcpWorkflowPlanError(error.to_string()))
@@ -695,7 +699,7 @@ impl AcpWorkflowPlanOwner {
         guard
             .ensure_confirmed()
             .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        Plan::from_record(guard.plan.clone()).map_err(|err| AcpWorkflowPlanError(err.to_string()))
+        restore_plan(&guard.plan)
     }
 
     async fn transition_agent_plan_for_run(
@@ -775,8 +779,7 @@ fn apply_plan_transition(
     actor: PlanActor,
     now_ms: i64,
 ) -> Result<(PlanRecord, PlanTransitionOutcome)> {
-    let mut plan =
-        Plan::from_record(record.clone()).map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
+    let mut plan = restore_plan(record)?;
     let mut command = PlanTransitionCommand::from_args(args, actor, now_ms);
     command.idempotency_key.get_or_insert(identity);
     let outcome = plan.transition(command);
@@ -1091,7 +1094,7 @@ mod tests {
         assert!(!updates.has_changed().expect("workflow watch"));
         assert_eq!(std::fs::read(dir.path().join(WORKFLOW_FILE_NAME))?, before);
 
-        let current = owner.workflow_current_json().await?;
+        let current = owner.workflow_current_json()?;
         let rejected = owner
             .workflow_transition(
                 TransitionInput {
@@ -1155,7 +1158,7 @@ mod tests {
         let reopened = started_owner(dir.path()).await?;
         let mut updates = reopened.subscribe();
         updates.borrow_and_update();
-        assert_eq!(reopened.workflow_current_json().await?["runId"], new_run);
+        assert_eq!(reopened.workflow_current_json()?["runId"], new_run);
         let replay = reopened
             .workflow_restart(input, operation("restart"), "restart-args".into())
             .await?;

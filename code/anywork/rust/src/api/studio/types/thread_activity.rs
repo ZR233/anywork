@@ -97,10 +97,9 @@ pub struct BridgeThreadStorageState {
     pub accepted_sequence: Option<u64>,
     pub durable_sequence: Option<u64>,
     pub execution: BridgeThreadStorageExecution,
-    pub pressure_paused: bool,
     /// 硬故障是否仍闩住新准入，必须由用户显式 `resume_thread_history` 继续。
     ///
-    /// `pressure_paused` 是自动恢复的背压；本字段为 `true` 时重试保存成功也不会自动继续。
+    /// 本字段为 `true` 时重试保存成功也不会自动继续。
     pub resume_required: bool,
     /// 现在显式继续是否真的会被后端接受。
     ///
@@ -114,7 +113,6 @@ pub struct BridgeThreadStorageState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BridgeHistoryFault {
-    QueueFull,
     WriteFailed,
     WriterUnavailable,
     NoProgress,

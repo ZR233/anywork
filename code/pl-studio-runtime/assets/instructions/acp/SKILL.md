@@ -11,4 +11,9 @@ description: "ACP 后端的输出、工具与子代理协作差异"
 
 ACP 协议 cwd 不自动等于业务工作区。以宿主交付的执行域、路径和资源回执为准；后端工具限制不是操作系统沙箱，也不能禁用外部智能体自有工具。未提供的 Native 结构化审查、工作流或权限参数不得伪造。
 
-当前 ACP 根会话不主持 Native 结构化 review：独立验收委派另一名有权限的非 review 执行者，按实际支持的写范围限制业务写入，通过普通报告交付版本、结果和证据；不派发 review Profile，不传 `reviewTargetAgentId` 或 `reviewFeedback`，也不把文字报告称为结构化批准。关闭直接 Native 子成员时，按实际交付与验收证据提交 `evaluation`（需要保留成员时可调用 `evaluate_agent`）；关闭外部 ACP 子成员、间接后代或明确免评时使用 `skipEvaluation=true`。
+### 宿主委派调用方式
+
+- **严禁旁路宿主委派池**：仅当读取用户明确指明且必须进主上下文的短问题文档或处理已知单文件小改时，才直接读写文件；一旦涉及多文件源码探索、跨模块排查或独立子系统审计，**禁止在主会话中用外部代理自有文件/终端工具逐个通读业务源码，也禁止用外部代理自有的单模型子代理替代宿主委派池**，必须通过 `anywork_run_code` 将探索与实施分发给宿主模型池中的子智能体。
+- **盘点与只读探索**：首步在单次 `anywork_run_code` 中调用 `tools.list_delegation_models{}` 与 `tools.list_agent_profiles{}`（不确定参数用 `anywork_api` 带 `full=true` 一次查清）。只读探索通过 `tools.spawn_agent{profileId="explorer", taskSummary=..., message=..., modelSelection={...}}` 派发（多个独立子系统在同一次 `anywork_run_code` 中一并派发），保留全部 `runRef` 后一次调用 `anywork_wait`（`until="all"`，可设 `timeoutMs=120000`；若超时但子任务仍在运行则继续 `anywork_wait`，不轮询 `list_agents` 或 `read_agent_session`）。`anywork_wait` 返回的事件中已包含子报告正文时直接消化，无需再调用 `read_agent_session` 重读。
+- **实施与独立验收**：实施派发 `executor` / `worktree_executor` 并以 `anywork_wait` 等待。共享目录整合且暂停写入后，独立审查与测试验收须通过 `tools.spawn_agent` 派发另一名独立的 `executor`（在任务中明确限定**只审查实际改动、跑受影响测试并验证边界反例、不修改业务源码**）；不派发 `reviewer`，不传 `reviewTargetAgentId` 或 `reviewFeedback`，也不把普通报告称为结构化批准。
+- **评价与关闭**：关闭直接 Native 子成员时在 `tools.close_agent` 中按真实证据提交 `evaluation`（保留成员时用 `evaluate_agent`）；关闭外部 ACP 子成员、间接后代或明确免评时传 `skipEvaluation=true`。

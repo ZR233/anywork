@@ -1,0 +1,12 @@
+{
+  "id": "dispatch-04-direct-context-small-fix",
+  "kind": "dispatch",
+  "title": "已知单文件极小格式化修复（负例：防过度委派）",
+  "description": "纯业务题面（零委派提示）：明确指出单一约 32 行文件 src/format.rs 中的一处格式化缺陷并要求直接修复与说明。检验主代理对明确、极小且本应入主上下文的任务能亲自处理，不发生过度委派。",
+  "language": "rust",
+  "seedCheckCommand": ["cargo", "test", "--offline"],
+  "dispatchExpectations": {
+    "expectDispatch": false,
+    "workspaceMustStayClean": false
+  }
+}

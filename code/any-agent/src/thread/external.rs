@@ -78,7 +78,7 @@ pub(super) struct OfferedBatch {
 #[derive(Debug)]
 pub(super) enum EventOriginal {
     Live(inbox::ThreadMessage),
-    Stored(cold::StorageHandle, String),
+    Stored(Arc<dyn history_sink::HistoryColdReader>, String),
 }
 
 impl AgentHost {
@@ -235,8 +235,7 @@ impl AgentHost {
                 .map_err(|_| ThreadError::Closed)?;
             match response.await.map_err(|_| ThreadError::Closed)?? {
                 EventOriginal::Live(message) => Ok(message),
-                EventOriginal::Stored(store, thread) => store
-                    .0
+                EventOriginal::Stored(reader, thread) => reader
                     .read_saved_inbox_message(&thread, self.runtime_epoch, sequence)
                     .await
                     .map_err(|error| ThreadError::Storage(Arc::new(error)))?
@@ -298,8 +297,9 @@ impl Owner {
             return Ok(EventOriginal::Live(record.message.clone()));
         }
         self.cold
-            .clone()
-            .map(|store| EventOriginal::Stored(store, self.id.clone()))
+            .as_ref()
+            .and_then(|link| link.cold_reader.clone())
+            .map(|reader| EventOriginal::Stored(reader, self.id.clone()))
             .ok_or(ThreadError::EventOriginalUnavailable)
     }
 
@@ -385,9 +385,11 @@ impl Owner {
                 .filter(|task| task.kind == task::TaskKind::Program && !task.status.is_terminal())
                 .count()
                 >= MAX_PROGRAMS
-            || !self.storage_admission_ready()
         {
-            return Err(ThreadError::StoragePressure);
+            return Err(ThreadError::ExternalRequestCapacity);
+        }
+        if !self.storage_admission_ready() {
+            return Err(self.storage_fault_error());
         }
         let plan = self.tools.freeze();
         let executor = plan
@@ -413,7 +415,7 @@ impl Owner {
             Ok(execution) => execution,
             Err(error) => {
                 self.pending.remove(&call_id);
-                return Err(error.into_thread_error());
+                return Err(error);
             }
         };
         self.background.push(execution);

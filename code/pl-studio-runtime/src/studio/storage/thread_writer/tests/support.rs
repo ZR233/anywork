@@ -220,7 +220,6 @@ fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::J
         let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
         projection
             .bind_execution(
-                channel.order_index(),
                 RuntimeEpoch::new(),
                 store
                     .history(&thread.id)
@@ -292,7 +291,6 @@ pub(super) async fn live_projection(
     };
     let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
     projection.bind_execution(
-        sink.channel().order_index(),
         epoch,
         store
             .history(sink.thread_id())
@@ -404,7 +402,6 @@ pub(in crate::studio) async fn stage_terminal_report_with_run_id(
     let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
     let mut projection = pl_studio_session::thread_projection::LiveProjection::new();
     projection.bind_execution(
-        sink.channel().order_index(),
         run_id.unwrap_or_default(),
         store.history(&thread.id).await?.database_id().to_owned(),
     )?;

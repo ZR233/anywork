@@ -77,5 +77,5 @@ async fn assert_retention_gap(host: &AgentHost) {
     );
     let next = observer.next().await.unwrap().unwrap();
     assert_eq!(next.sequence(), next_available + 1);
-    assert!(!host.snapshot().persistence.pressure_paused);
+    assert!(!host.snapshot().persistence.resume_required);
 }

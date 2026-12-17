@@ -59,6 +59,24 @@ pub(crate) struct Profiles<'a> {
 
 pub(crate) use pl_studio_session::collaboration::ServiceError;
 
+fn project_profiles_for_delegation(
+    profiles: &[crate::AgentProfile],
+    delegation_mode: crate::DelegationMode,
+) -> Vec<crate::AgentProfile> {
+    let mut projected = profiles.to_vec();
+    for profile in &mut projected {
+        if let crate::AgentBinding::Native(native) = &mut profile.binding {
+            // Directory and profile-index projections omit full child instruction bodies.
+            native.system_instructions = None;
+            if delegation_mode == crate::DelegationMode::Automatic {
+                // A role's unused fixed route must not masquerade as the automatic choice.
+                native.route = None;
+            }
+        }
+    }
+    projected
+}
+
 impl super::agents::StudioAgentHost {
     pub(crate) fn query_services(
         &self,
@@ -92,15 +110,7 @@ impl super::agents::StudioAgentHost {
     ) -> Result<serde_json::Value, pl_tool::collaboration::control::ControlError> {
         self.query_services(&context, false)?;
         let delegation_mode = self.delegation().mode;
-        let mut profiles = self.catalog.profiles.clone();
-        if delegation_mode == crate::DelegationMode::Automatic {
-            for profile in &mut profiles {
-                if let crate::AgentBinding::Native(native) = &mut profile.binding {
-                    // A role's unused fixed route must not masquerade as the automatic choice.
-                    native.route = None;
-                }
-            }
-        }
+        let profiles = project_profiles_for_delegation(&self.catalog.profiles, delegation_mode);
         serde_json::to_value(Profiles {
             delegation_mode,
             profiles,
@@ -1410,5 +1420,48 @@ mod tests {
         fixture.shutdown().await?;
         store.product().close().await?;
         Ok(())
+    }
+
+    #[test]
+    fn list_agent_profiles_projection_omits_system_instructions_and_unused_automatic_routes() {
+        let route = crate::NewThreadModelRoute {
+            account_id: "deepseek".into(),
+            model_id: "deepseek-flash".into(),
+            effort: Some("low".into()),
+        };
+        let profile = crate::AgentProfile {
+            definition: pl_studio_protocol::AgentDefinitionSnapshot {
+                definition_id: "explorer".into(),
+                display_name: "探索者".into(),
+                description: "只读探索代码、文档和现场事实。".into(),
+                when_to_use: "需要快速定位边界、依赖、实现入口或验证事实时。".into(),
+                source: "studio-builtin".into(),
+                revision: "sha256:rev".into(),
+                content_hash: "sha256:hash".into(),
+            },
+            system: true,
+            enabled: true,
+            workspace_mode: crate::AgentWorkspaceMode::Unrestricted,
+            binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
+                route: Some(route.clone()),
+                system_instructions: Some("Long child system instructions body".into()),
+            }),
+        };
+
+        let auto_projected =
+            project_profiles_for_delegation(&[profile.clone()], crate::DelegationMode::Automatic);
+        let auto_json = serde_json::to_value(&auto_projected[0]).unwrap();
+        assert!(auto_json["binding"].get("systemInstructions").is_none());
+        assert!(auto_json["binding"].get("route").is_none());
+        assert_eq!(auto_json["definition"]["definitionId"], "explorer");
+
+        let fixed_projected =
+            project_profiles_for_delegation(&[profile], crate::DelegationMode::Profile);
+        let fixed_json = serde_json::to_value(&fixed_projected[0]).unwrap();
+        assert!(fixed_json["binding"].get("systemInstructions").is_none());
+        assert_eq!(
+            fixed_json["binding"]["route"],
+            serde_json::to_value(&route).unwrap()
+        );
     }
 }

@@ -106,7 +106,12 @@ impl super::super::SessionCommandOwner {
                 session_ids.insert(identity.session_id);
                 continue;
             }
-            match self.store.product().catalog().get_agent(&record.agent_id) {
+            match self
+                .store
+                .product()
+                .catalog()
+                .agent_by_thread(&record.agent_id)
+            {
                 Some(agent) => match crate::SessionId::new(agent.session_id) {
                     Ok(session_id) => {
                         session_ids.insert(session_id);

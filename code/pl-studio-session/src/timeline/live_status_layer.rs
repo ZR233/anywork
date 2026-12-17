@@ -497,16 +497,25 @@ impl LiveStatusDataLayer {
                 }
                 let already_stopping = same && state.stopping();
                 state.execution = Some(exec.clone());
-                state.turn_active = true;
                 if exec.phase == ExecutionPhase::Stopping {
+                    state.turn_active = true;
                     if already_stopping {
                         return None;
                     }
                     state.enter_stopping(now_ms);
+                } else if exec.phase == ExecutionPhase::AwaitingStorage {
+                    // Storage-paused execution must not enter or restart `Working` ("思考中").
+                    if matches!(state.current_phase(), LiveStatusPhase::Idle) && !state.turn_active
+                    {
+                        return None;
+                    }
+                    state.enter_idle();
                 } else if !same || matches!(state.current_phase(), LiveStatusPhase::Idle) {
+                    state.turn_active = true;
                     state.clear_stream_buffer();
                     state.enter_fresh_working(now_ms);
                 } else {
+                    state.turn_active = true;
                     return None;
                 }
                 state.revision += 1;

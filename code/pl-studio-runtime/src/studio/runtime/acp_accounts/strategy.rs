@@ -3,7 +3,7 @@ use crate::{AcpAuthAction, AcpUsageState};
 
 use crate::config::{AcpLaunch, AcpProvider, AcpServiceDefinition};
 
-pub(super) mod agy_cli;
+pub(in crate::studio::runtime) mod agy_cli;
 mod antigravity;
 
 #[derive(Clone, Copy)]

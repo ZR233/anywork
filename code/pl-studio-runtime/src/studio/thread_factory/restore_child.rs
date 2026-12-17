@@ -58,7 +58,7 @@ impl StudioThreadFactory {
             .await?;
         // Core Closed belongs to the previous owner (including graceful host shutdown).
         // Only Studio's durable explicit-close intent prohibits a new execution incarnation.
-        if crate::studio::agent_close::is_explicitly_closed(&restored)
+        if pl_studio_session::agent_close::is_explicitly_closed(&restored)
             .map_err(|error| resource_error("read child close intent", error))?
         {
             self.project_child_close(&protocol_thread, &restored)

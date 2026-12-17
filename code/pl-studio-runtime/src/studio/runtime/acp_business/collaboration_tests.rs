@@ -1382,7 +1382,7 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
         .parse()?;
     assert_eq!(
         event["messageId"],
-        crate::studio::agent_close::terminal_report_id(
+        pl_studio_session::native_report::terminal_report_id(
             identity.thread_id.as_str(),
             epoch,
             terminal_sequence.try_into()?,
@@ -1564,7 +1564,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
         .parse()?;
     assert_eq!(
         event["messageId"],
-        crate::studio::agent_close::terminal_report_id(
+        pl_studio_session::native_report::terminal_report_id(
             identity.thread_id.as_str(),
             epoch,
             terminal_sequence.try_into()?,

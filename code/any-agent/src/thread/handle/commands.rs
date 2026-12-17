@@ -393,7 +393,7 @@ pub(in crate::thread) enum LoopEvent {
         reply: oneshot::Sender<Result<ModelStepOutput, ThreadError>>,
     },
     AttachHistory(
-        super::super::history_sink::HistorySinkHandle,
+        super::super::history_sink::ThreadPersistenceLink,
         oneshot::Sender<Result<(), ThreadError>>,
     ),
     Capacity(ContextCapacity, oneshot::Sender<Result<(), ThreadError>>),

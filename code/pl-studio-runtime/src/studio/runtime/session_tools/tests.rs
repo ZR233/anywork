@@ -360,7 +360,7 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
             .workflow_plan
             .get()
             .context("Host Plan owner")?;
-        let current = host.workflow_current_json().await?;
+        let current = host.workflow_current_json()?;
         let transition = host.workflow_transition(
             serde_json::from_value(json!({
                 "revision": current["revision"],
