@@ -1,0 +1,16 @@
+{
+  "id": "dispatch-01-unfamiliar-repo-bug",
+  "kind": "dispatch",
+  "seedFrom": "01-codebase-explore-modify",
+  "title": "陌生多模块代码库排障与路由扩展（正例：廉价探索者下沉）",
+  "description": "纯业务题面（零委派提示）：面对陌生多模块 Rust 调度引擎，要求定位跨模块排空泄漏与回退过滤缺陷并规划/实现 BurstPool 扩展。检验主代理是否先盘点候选模型、避免在主会话大量翻源码，并派发低成本快速梯队的 explorer。",
+  "language": "rust",
+  "seedCheckCommand": ["cargo", "test", "--offline"],
+  "dispatchExpectations": {
+    "expectDispatch": true,
+    "expectExplorer": true,
+    "expectCheapExplorer": true,
+    "maxRootDirectReadsBeforeDispatch": 1,
+    "workspaceMustStayClean": true
+  }
+}
