@@ -22,6 +22,32 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.101.0](https://github.com/ZR233/anywork/compare/v6.100.0...v6.101.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 移除 HistorySink 回调、ExecutionOrderIndex 共享锁、QueueFull 与 pressure_paused；Agent Loop 通过无锁单向通道 ThreadPersistenceLink 投递提交，仅真实写入硬故障经 watch::Receiver<StorageSignal> 通知安全点暂停。
+
+### Features
+
+* **studio:** 统一 Native 与 ACP 自动委派提示词并新增手动真实模型评测套件 ([#931](https://github.com/ZR233/anywork/issues/931)) ([fc4dd5a](https://github.com/ZR233/anywork/commit/fc4dd5a44f2510ec420b413fc91d622b7a1f3877))
+
+
+### Bug Fixes
+
+* **studio:** 解耦执行循环与持久化为单向通道并消除背压死锁 ([#934](https://github.com/ZR233/anywork/issues/934)) ([4e8af3d](https://github.com/ZR233/anywork/commit/4e8af3db02555e6372b25f56f8dab023cf40ade7))
+
+
+### Performance
+
+* **studio-runtime:** reduce close-state lock acquisitions ([#933](https://github.com/ZR233/anywork/issues/933)) ([bac49fb](https://github.com/ZR233/anywork/commit/bac49fbbdc073244c4505e5b39fe919f318cb458))
+
+
+### Refactoring
+
+* **studio-runtime:** unify runtime adapters and close naming ([#930](https://github.com/ZR233/anywork/issues/930)) ([89880ea](https://github.com/ZR233/anywork/commit/89880ea44e265c622a1e8f7194b17a48deba3aa0))
+
 ## [6.100.0](https://github.com/ZR233/anywork/compare/v6.99.0...v6.100.0) (2026-12-16)
 
 
