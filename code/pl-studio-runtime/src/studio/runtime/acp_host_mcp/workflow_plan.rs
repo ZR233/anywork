@@ -310,47 +310,30 @@ impl pl_agent_tool::Tool for AcpWorkflowBindingTool {
         let value = match self.kind {
             WorkflowOperationKind::Current => {
                 let _: EmptyInput = input.decode()?;
-                self.owner
-                    .workflow_current_json()
-                    .await
-                    .map_err(ToolError::new)?
+                self.owner.workflow_current_json()
             }
             WorkflowOperationKind::Next => {
                 let _: EmptyInput = input.decode()?;
-                self.owner
-                    .workflow_next_json()
-                    .await
-                    .map_err(ToolError::new)?
+                self.owner.workflow_next_json()
             }
             WorkflowOperationKind::Graph => {
                 let _: EmptyInput = input.decode()?;
-                self.owner
-                    .workflow_graph_json()
-                    .await
-                    .map_err(ToolError::new)?
+                self.owner.workflow_graph_json()
             }
             WorkflowOperationKind::History => {
                 let _: EmptyInput = input.decode()?;
-                self.owner
-                    .workflow_history_json()
-                    .await
-                    .map_err(ToolError::new)?
+                self.owner.workflow_history_json()
             }
             WorkflowOperationKind::Transition => {
                 let args = TransitionInput::decode(&input)?;
-                self.owner
-                    .workflow_transition(args, op, arg_hash)
-                    .await
-                    .map_err(ToolError::new)?
+                self.owner.workflow_transition(args, op, arg_hash).await
             }
             WorkflowOperationKind::Restart => {
                 let args = RestartInput::decode(&input)?;
-                self.owner
-                    .workflow_restart(args, op, arg_hash)
-                    .await
-                    .map_err(ToolError::new)?
+                self.owner.workflow_restart(args, op, arg_hash).await
             }
-        };
+        }
+        .map_err(ToolError::new)?;
         json_output(&value)
     }
 }

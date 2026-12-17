@@ -72,8 +72,9 @@ pub(in crate::studio::session) async fn read_native_report(
         (1..=MAX_SLICE_MAX_BYTES).contains(&max_bytes),
         "maxBytes is out of range"
     );
-    let terminal = crate::studio::agent_close::terminal_report_sequence(thread_id, report_ref)
-        .context("reportRef does not identify a terminal report for the authorized target")?;
+    let terminal =
+        pl_studio_session::native_report::terminal_report_sequence(thread_id, report_ref)
+            .context("reportRef does not identify a terminal report for the authorized target")?;
     let event_id = format!("parent_report:{report_ref}");
     let reader = store.open_history_reader(thread_id).await?;
     let event = reader
@@ -130,10 +131,10 @@ pub(in crate::studio::session) async fn read_native_report(
         "frozen report message identity or source does not match reportRef"
     );
     anyhow::ensure!(
-        crate::studio::agent_close::terminal_report_matches(&message, thread_id, terminal),
+        pl_studio_session::native_report::terminal_report_matches(&message, thread_id, terminal),
         "frozen report payload does not authenticate the requested reportRef"
     );
-    if let Some(run_id) = crate::studio::agent_close::terminal_report_run_id(&message) {
+    if let Some(run_id) = pl_studio_session::native_report::terminal_report_run_id(&message) {
         anyhow::ensure!(
             event.run_id.as_deref() == Some(run_id.as_str()),
             "frozen History report run does not match the reportRef generation"

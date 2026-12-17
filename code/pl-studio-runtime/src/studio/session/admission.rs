@@ -30,7 +30,7 @@ impl StudioSessionOwner {
         }
         self.recovery.ensure_thread_execution_access(&record)?;
         anyhow::ensure!(
-            !crate::studio::agent_close::is_explicitly_closed(&snapshot)?,
+            !pl_studio_session::agent_close::is_explicitly_closed(&snapshot)?,
             "child is explicitly closed"
         );
         session.prepare_native_input(id, thread).await?;

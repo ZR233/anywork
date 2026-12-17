@@ -20,19 +20,7 @@ impl StudioAccountsHandle<'_> {
         StudioRuntime::validate_operation_id(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
         let acceptance = self.runtime.accounts.acp_detection.start(request)?;
-        Ok(AcpLocalDetectionCommandReply {
-            receipt: self.runtime.command_receipt(
-                operation_id,
-                acceptance.changed,
-                vec![
-                    self.runtime
-                        .resource_stamp("acp-local-detection", acceptance.snapshot.revision),
-                ],
-                CommandEffectPoint::Immediate,
-                false,
-            ),
-            snapshot: acceptance.snapshot,
-        })
+        Ok(self.runtime.acp_detection_reply(operation_id, acceptance))
     }
 
     pub fn cancel_acp_local_detection(
@@ -43,18 +31,25 @@ impl StudioAccountsHandle<'_> {
         StudioRuntime::validate_operation_id(&request.target_operation_id)?;
         let operation_id = request.operation_id.clone();
         let acceptance = self.runtime.accounts.acp_detection.cancel(request)?;
-        Ok(AcpLocalDetectionCommandReply {
-            receipt: self.runtime.command_receipt(
+        Ok(self.runtime.acp_detection_reply(operation_id, acceptance))
+    }
+}
+
+impl StudioRuntime {
+    fn acp_detection_reply(
+        &self,
+        operation_id: String,
+        acceptance: pl_acp_install::acp_ops::TopicAcceptance<AcpLocalDetectionSnapshot>,
+    ) -> AcpLocalDetectionCommandReply {
+        AcpLocalDetectionCommandReply {
+            receipt: self.command_receipt(
                 operation_id,
                 acceptance.changed,
-                vec![
-                    self.runtime
-                        .resource_stamp("acp-local-detection", acceptance.snapshot.revision),
-                ],
+                vec![self.resource_stamp("acp-local-detection", acceptance.snapshot.revision)],
                 CommandEffectPoint::Immediate,
                 false,
             ),
             snapshot: acceptance.snapshot,
-        })
+        }
     }
 }

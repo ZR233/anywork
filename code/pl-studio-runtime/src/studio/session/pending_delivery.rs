@@ -255,7 +255,7 @@ impl PendingNativeDelivery {
                     serde_json::from_str(self.message.payload.content())?;
                 let matches_report = !child_id.is_empty()
                     && *terminal_sequence > 0
-                    && crate::studio::agent_close::terminal_report_matches(
+                    && pl_studio_session::native_report::terminal_report_matches(
                         &self.message,
                         child_id,
                         *terminal_sequence,

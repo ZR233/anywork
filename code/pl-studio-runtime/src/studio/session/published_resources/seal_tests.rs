@@ -6,7 +6,7 @@ async fn sealed_cleanup_cannot_consume_the_preserve_disposition() -> Result<()> 
     let fixture = Fixture::new(store.clone())?;
     fixture.add("parent", None).await?;
     let child = fixture.add("child", Some("parent")).await?;
-    crate::studio::agent_close::commit(&child).await?;
+    crate::studio::agent_close::seal_execution(&child).await?;
     fixture
         .owner
         .freeze_agent_close_disposition("child", WorkspaceRelease::Preserve)?;

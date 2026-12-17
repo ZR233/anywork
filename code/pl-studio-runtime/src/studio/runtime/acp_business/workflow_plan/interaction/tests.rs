@@ -296,7 +296,7 @@ fn a_decided_question_is_replayed_only_in_its_origin_run() -> Result<()> {
 async fn owner_in_planning(dir: &Path) -> Result<Arc<AcpWorkflowPlanOwner>> {
     let owner = load_root(dir, "interaction-origin").await?;
     owner.reconcile_run_for_turn().await?;
-    let workflow = owner.workflow_current_json().await?;
+    let workflow = owner.workflow_current_json()?;
     let planning = owner
         .workflow_transition(
             crate::workflow_tool::machine::TransitionInput {

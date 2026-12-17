@@ -450,7 +450,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
         )?;
         let message = any_agent::thread::inbox::ThreadMessage {
             kind: AgentMessageKind::Report,
-            id: crate::studio::agent_close::legacy_terminal_report_id(
+            id: pl_studio_session::native_report::legacy_terminal_report_id(
                 "child",
                 sequence.try_into()?,
             ),
@@ -651,7 +651,10 @@ async fn save_pending_close(store: &StudioStore) -> Result<SavedClose> {
     )?;
     let message = any_agent::thread::inbox::ThreadMessage {
         kind: AgentMessageKind::Report,
-        id: crate::studio::agent_close::legacy_terminal_report_id("child", sequence.try_into()?),
+        id: pl_studio_session::native_report::legacy_terminal_report_id(
+            "child",
+            sequence.try_into()?,
+        ),
         source_id: "studio.child:child".into(),
         payload: OpaquePayload::new("pl.studio.turn-report", 3, content.clone())?,
         context: vec![ContextContent::Text {
@@ -983,14 +986,14 @@ async fn close_saved_child_handles_resident_closed_core_with_explicit_marker_ide
         .install_storage_only_member(&child, current, EntryPurpose::CloseStorage)?
         .thread;
     fixture.owner.attach_close_storage(&child.id).await?;
-    crate::studio::agent_close::commit(&installed).await?;
+    crate::studio::agent_close::seal_execution(&installed).await?;
     installed.close().await?;
     assert_eq!(
         installed.snapshot().lifecycle,
         any_agent::thread::ThreadLifecycle::Closed
     );
     assert!(
-        crate::studio::agent_close::is_explicitly_closed(&installed.snapshot())?,
+        pl_studio_session::agent_close::is_explicitly_closed(&installed.snapshot())?,
         "resident closed core must carry the explicit close marker"
     );
     assert!(
@@ -1041,7 +1044,8 @@ async fn same_terminal_sequence_in_two_epochs_persists_and_exact_reads_both_repo
             "second generation distinct complete report body",
         ),
     ] {
-        let report_ref = crate::studio::agent_close::terminal_report_id(&child.id, epoch, sequence);
+        let report_ref =
+            pl_studio_session::native_report::terminal_report_id(&child.id, epoch, sequence);
         let payload = serde_json::json!({
             "childId": child.id,
             "commitSequence": sequence.get(),
@@ -1088,7 +1092,7 @@ async fn same_terminal_sequence_in_two_epochs_persists_and_exact_reads_both_repo
     let payload_epoch = any_agent::thread::current::RuntimeEpoch::new();
     let row_epoch = any_agent::thread::current::RuntimeEpoch::new();
     let wrong_run_ref =
-        crate::studio::agent_close::terminal_report_id(&child.id, payload_epoch, sequence);
+        pl_studio_session::native_report::terminal_report_id(&child.id, payload_epoch, sequence);
     let wrong_run_message = any_agent::thread::inbox::ThreadMessage {
         kind: AgentMessageKind::Report,
         id: wrong_run_ref.clone(),
@@ -1126,7 +1130,8 @@ async fn same_terminal_sequence_in_two_epochs_persists_and_exact_reads_both_repo
         "source obligation recovery must reject a History run from another epoch"
     );
 
-    let legacy_ref = crate::studio::agent_close::legacy_terminal_report_id(&child.id, sequence);
+    let legacy_ref =
+        pl_studio_session::native_report::legacy_terminal_report_id(&child.id, sequence);
     let legacy = any_agent::thread::inbox::ThreadMessage {
         kind: AgentMessageKind::Report,
         id: legacy_ref.clone(),

@@ -4512,7 +4512,7 @@ async fn project_archive_cancels_unpublished_acp_preparation() -> Result<()> {
 }
 
 pub(super) async fn enter_acp_planning(owner: &super::AcpWorkflowPlanOwner) -> Result<()> {
-    let current = owner.workflow_current_json().await?;
+    let current = owner.workflow_current_json()?;
     let transition = owner
         .workflow_transition(
             serde_json::from_value(serde_json::json!({
@@ -5065,7 +5065,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
         .resident_acp(&target1.thread_id)?
         .context("resources1")?;
     let wp1 = resources1.workflow_plan.get().cloned().context("wp1")?;
-    let cur = wp1.workflow_current_json().await?;
+    let cur = wp1.workflow_current_json()?;
     let rev1 = cur["revision"].as_u64().context("rev1")?;
     wp1.workflow_transition(
         serde_json::from_value(serde_json::json!({
