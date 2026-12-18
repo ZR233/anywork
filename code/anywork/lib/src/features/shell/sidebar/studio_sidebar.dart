@@ -34,7 +34,6 @@ class StudioSidebar extends StatefulWidget {
     required this.threadBuilder,
     required this.onNewSession,
     required this.onAddProject,
-    required this.onSelectProject,
     required this.onNewProjectSession,
     required this.onSelectThread,
     required this.onProjectAction,
@@ -72,7 +71,6 @@ class StudioSidebar extends StatefulWidget {
   threadBuilder;
   final VoidCallback? onNewSession;
   final VoidCallback? onAddProject;
-  final ValueChanged<StudioProject> onSelectProject;
   final ValueChanged<StudioProject> onNewProjectSession;
   final ValueChanged<SessionDirectoryRow> onSelectThread;
   final void Function(StudioProject project, SidebarProjectAction action)
@@ -410,10 +408,12 @@ class _StudioSidebarState extends State<StudioSidebar> {
         pinned: widget.data.pinnedProjectIds.contains(project.id),
         touchMode: _touchInput,
         recoveryIssue: structure.recoveryIssue,
-        onToggle: () => _change(() {
-          if (!_expanded.remove(project.id)) _expanded.add(project.id);
-        }),
-        onSelect: () => widget.onSelectProject(project),
+        // 搜索、筛选或归档态强制展开全部项目；此时不写用户可见范围外的折叠状态。
+        onToggle: _filtered
+            ? null
+            : () => _change(() {
+                if (!_expanded.remove(project.id)) _expanded.add(project.id);
+              }),
         onNewSession: () => widget.onNewProjectSession(project),
         onAction: (action) => widget.onProjectAction(project, action),
       ),

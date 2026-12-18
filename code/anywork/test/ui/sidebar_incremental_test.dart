@@ -98,7 +98,6 @@ Widget _sidebar({
           ),
   onNewSession: () {},
   onAddProject: () {},
-  onSelectProject: (_) {},
   onNewProjectSession: (_) {},
   onSelectThread: (_) {},
   onProjectAction: (_, _) {},
@@ -755,9 +754,8 @@ void main() {
   ) async {
     const alias =
         'production-cluster-with-an-extremely-long-host-name.example.org';
-    var selected = false;
     var created = false;
-    var toggled = false;
+    var toggles = 0;
     await tester.pumpWidget(
       _host(
         SidebarProjectRow(
@@ -771,8 +769,7 @@ void main() {
           expanded: true,
           pinned: false,
           touchMode: true,
-          onToggle: () => toggled = true,
-          onSelect: () => selected = true,
+          onToggle: () => toggles++,
           onNewSession: () => created = true,
           onAction: (_) {},
         ),
@@ -793,11 +790,12 @@ void main() {
     expect(nameRect.left, greaterThanOrEqualTo(rowRect.left));
     expect(newSessionRect.right, lessThanOrEqualTo(rowRect.right));
     await tester.tap(find.text(_project.name));
-    expect(selected, isTrue);
+    expect(toggles, 1, reason: '项目名整行折叠，不需要命中小箭头');
     await tester.tap(newSession);
     expect(created, isTrue);
+    expect(toggles, 1, reason: '行内新建会话按钮不折叠项目');
     await tester.tap(find.byKey(StudioDriverKeys.projectExpand('p')));
-    expect(toggled, isTrue);
+    expect(toggles, 2, reason: '展开指示槽位仍然落在整行折叠热区内');
     await tester.longPress(find.text(alias));
     await tester.pumpAndSettle();
     expect(
@@ -808,8 +806,72 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('blocked project row still toggles and always keeps its menu', (
+    tester,
+  ) async {
+    var toggles = 0;
+    var created = 0;
+    await tester.pumpWidget(
+      _host(
+        SidebarProjectRow(
+          project: _project,
+          selected: false,
+          expanded: false,
+          pinned: false,
+          recoveryIssue: const StudioRecoveryIssue(
+            id: 'blocked-project',
+            scope: RecoveryIssueScope.project,
+            category: RecoveryIssueCategory.repository,
+            impact: RecoveryIssueImpact.accessBlocked,
+            availableActions: [RecoveryIssueAction.retry],
+            workspaceId: 'p',
+            detail: 'Project storage is unavailable',
+          ),
+          onToggle: () => toggles++,
+          onNewSession: () => created++,
+          onAction: (_) {},
+        ),
+      ),
+    );
+    final row = find.byKey(StudioDriverKeys.projectRow('p'));
+    final menu = find.byKey(StudioDriverKeys.projectMenu('p'));
+    expect(
+      tester
+          .widget<Visibility>(
+            find.ancestor(of: menu, matching: find.byType(Visibility)).first,
+          )
+          .visible,
+      isTrue,
+      reason: '阻塞恢复问题的项目行不靠悬停就保留更多菜单（含重试恢复）',
+    );
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(StudioDriverKeys.projectNewSession('p')),
+          )
+          .onPressed,
+      isNull,
+      reason: '访问受阻的项目不能新建会话',
+    );
+    expect(
+      tester
+          .widget<Semantics>(
+            find.descendant(of: row, matching: find.byType(Semantics)).first,
+          )
+          .properties
+          .expanded,
+      isFalse,
+    );
+
+    final rowRect = tester.getRect(row);
+    await tester.tapAt(Offset(rowRect.center.dx, rowRect.center.dy));
+    expect(toggles, 1, reason: '行内标题与操作之间的留白同样折叠项目');
+    expect(created, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
-    'hovered row actions follow the pointer without changing selection',
+    'hovered row actions follow the pointer without toggling the project',
     (tester) async {
       final first = _project;
       const second = StudioProject(
@@ -817,14 +879,13 @@ void main() {
         name: 'Second project',
         path: '/second',
       );
-      final selected = <String>[];
+      final toggled = <String>[];
       Widget projectRow(StudioProject project) => SidebarProjectRow(
         project: project,
         selected: false,
         expanded: false,
         pinned: false,
-        onToggle: () {},
-        onSelect: () => selected.add(project.id),
+        onToggle: () => toggled.add(project.id),
         onNewSession: () {},
         onAction: (_) {},
       );
@@ -893,7 +954,7 @@ void main() {
             .visible,
         isTrue,
       );
-      expect(selected, isEmpty);
+      expect(toggled, isEmpty, reason: '悬停只显示行内操作，不折叠项目');
       await mouse.moveTo(const Offset(290, 400));
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettle();

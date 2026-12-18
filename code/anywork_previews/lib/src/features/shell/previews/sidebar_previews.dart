@@ -94,8 +94,6 @@ Widget _wholeSidebar({required double width, double textScale = 1}) =>
               },
           onNewSession: () => recordSidebarPreviewIntent('new session'),
           onAddProject: () => recordSidebarPreviewIntent('add project'),
-          onSelectProject: (project) =>
-              recordSidebarPreviewIntent('select project ${project.id}'),
           onNewProjectSession: (project) =>
               recordSidebarPreviewIntent('new session in ${project.id}'),
           onSelectThread: (row) =>
@@ -211,7 +209,6 @@ Widget sidebarProjectRowPreview() => _sidebarPreviewHost(
       expanded: true,
       pinned: true,
       onToggle: () => recordSidebarPreviewIntent('toggle project'),
-      onSelect: () => recordSidebarPreviewIntent('select project'),
       onNewSession: () => recordSidebarPreviewIntent('new project session'),
       onAction: recordSidebarPreviewIntent,
     ),

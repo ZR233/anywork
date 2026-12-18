@@ -365,11 +365,15 @@ class _ReconnectingRowState extends State<_ReconnectingRow> {
             : '${spec.label}，${spec.meta}',
       );
       final interactiveHeader = hasExpandable
-          ? InkWell(
-              key: const ValueKey('live-reconnecting-toggle'),
-              onTap: () => setState(() => _expanded = !_expanded),
-              borderRadius: BorderRadius.circular(StudioRadii.md),
-              child: headerRow,
+          ? Semantics(
+              button: true,
+              expanded: _expanded,
+              child: InkWell(
+                key: const ValueKey('live-reconnecting-toggle'),
+                onTap: () => setState(() => _expanded = !_expanded),
+                borderRadius: BorderRadius.circular(StudioRadii.md),
+                child: headerRow,
+              ),
             )
           : headerRow;
 

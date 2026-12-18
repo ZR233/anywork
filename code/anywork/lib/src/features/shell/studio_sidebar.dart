@@ -184,12 +184,6 @@ class _SidebarState extends ConsumerState<_Sidebar> {
         retireNavigation();
         unawaited(showAddProjectDialog(context));
       },
-      onSelectProject: (project) => unawaited(
-        _navigate(
-          () => client.directoryCommands.selectProject(project.id),
-          () => client.selection.state.selectedProjectId == project.id,
-        ),
-      ),
       onNewProjectSession: (project) => unawaited(
         _navigate(
           () =>

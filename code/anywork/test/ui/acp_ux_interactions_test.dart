@@ -443,6 +443,69 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   });
 
+  testWidgets('折叠长消息的底部渐隐区点击即可展开', (tester) async {
+    final longPrompt = List.generate(
+      30,
+      (i) => '长消息行 #$i：用于验证底部渐隐遮罩本身就是展开热区。',
+    ).join('\n');
+    final rows = [
+      AcpTimelineMessageRow(
+        AcpTimelineUserMessage(
+          id: 'u-collapsed',
+          blocks: [AcpTextBlockPresentation(text: longPrompt)],
+        ),
+      ),
+      for (var i = 0; i < 12; i++)
+        AcpTimelineMessageRow(
+          AcpTimelineAssistantMessage(
+            id: 'a-$i',
+            blocks: [AcpTextBlockPresentation(text: '助手回复条目 $i\n正文补充行')],
+          ),
+        ),
+    ];
+
+    await tester.pumpWidget(
+      _zhApp(
+        SizedBox(
+          height: 500,
+          child: AcpConversationContentView(
+            threadId: 'msg-collapsed-thread',
+            header: const AcpTimelineHeaderViewState(
+              ready: true,
+              loading: false,
+              hasConversationalContent: true,
+            ),
+            rows: rows,
+            itemBuilder: _messageView,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(
+      const ValueKey('acp-user-bubble-toggle:u-collapsed'),
+    );
+    await tester.scrollUntilVisible(toggle, 300, scrollable: _messages);
+    await tester.pumpAndSettle();
+    expect(find.text('展开全部'), findsOneWidget);
+
+    final scrim = find.descendant(
+      of: find.byType(AcpCollapsibleUserBubble),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).gradient is LinearGradient,
+      ),
+    );
+    expect(scrim, findsOneWidget);
+    await tester.tap(scrim);
+    await tester.pumpAndSettle();
+    expect(find.text('收起'), findsOneWidget, reason: '渐隐遮罩本身就是展开热区');
+    expect(scrim, findsNothing, reason: '展开后不再渲染渐隐遮罩');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('ACP 同一回复持续增长，发送回显后定位到最新', (tester) async {
     final history = [
       for (var i = 0; i < 24; i++) _assistant('old-$i', '旧回复 $i'),

@@ -800,30 +800,33 @@ class _WorkflowGraphPanelState extends State<WorkflowGraphPanel>
           );
     return Tooltip(
       message: edgeData?.edge.guard ?? label.text,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-          decoration: BoxDecoration(
-            color: colors.surfaceContainerLowest.withValues(alpha: 0.96),
-            borderRadius: BorderRadius.circular(StudioRadii.xs),
-            border: Border.all(color: accent, width: 1.2),
-            boxShadow: [
-              BoxShadow(
-                color: colors.shadow.withValues(alpha: 0.08),
-                blurRadius: 6,
-                offset: const Offset(0, 2),
+      child: MouseRegion(
+        cursor: onTap != null ? SystemMouseCursors.click : MouseCursor.defer,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerLowest.withValues(alpha: 0.96),
+              borderRadius: BorderRadius.circular(StudioRadii.xs),
+              border: Border.all(color: accent, width: 1.2),
+              boxShadow: [
+                BoxShadow(
+                  color: colors.shadow.withValues(alpha: 0.08),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Text(
+              label.text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.text.labelSmall?.copyWith(
+                color: accent,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
               ),
-            ],
-          ),
-          child: Text(
-            label.text,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: context.text.labelSmall?.copyWith(
-              color: accent,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w600,
             ),
           ),
         ),

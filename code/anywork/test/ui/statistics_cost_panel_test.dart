@@ -400,4 +400,22 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('遥测覆盖标题整块可切换开关', (tester) async {
+    await tester.pumpWidget(_host(_panel(_projection([]))));
+    await tester.pumpAndSettle();
+    final panel = find.byType(CostStatisticsPanel);
+    final toggle = find.descendant(of: panel, matching: find.byType(Switch));
+    final l10n = AppLocalizations.of(tester.element(panel));
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+
+    await tester.tap(find.text(l10n.costTelemetryTitle));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).value, isTrue, reason: '点击标题即可打开覆盖说明');
+
+    await tester.tap(find.text(l10n.costTelemetryTitle));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    expect(tester.takeException(), isNull);
+  });
 }

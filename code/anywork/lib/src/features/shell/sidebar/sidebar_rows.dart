@@ -8,7 +8,6 @@ class SidebarProjectRow extends StatelessWidget {
     required this.expanded,
     required this.pinned,
     required this.onToggle,
-    required this.onSelect,
     required this.onNewSession,
     required this.onAction,
     this.recoveryIssue,
@@ -19,8 +18,9 @@ class SidebarProjectRow extends StatelessWidget {
   final bool selected;
   final bool expanded;
   final bool pinned;
-  final VoidCallback onToggle;
-  final VoidCallback onSelect;
+
+  /// 折叠或展开该项目；筛选/归档态强制展开时为空，避免写入用户不可见的折叠状态。
+  final VoidCallback? onToggle;
   final VoidCallback onNewSession;
   final ValueChanged<SidebarProjectAction> onAction;
   final StudioRecoveryIssue? recoveryIssue;
@@ -30,90 +30,104 @@ class SidebarProjectRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final issue = recoveryIssue;
     final target = touchMode ? 44.0 : 28.0;
+    final blocked = issue?.blocksAccess == true;
     return KeyedSubtree(
       key: StudioDriverKeys.projectRow(project.id),
-      child: _SidebarHoverDetail(
-        detailBuilder: (context) => Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _projectDetailCard(context),
-            if (issue != null) Text(context.recoveryIssueLabel(issue)),
-          ],
-        ),
-        child: _SidebarTile(
-          selected: selected,
-          emphasized: true,
-          title: project.name,
-          leadingPadding: 0,
-          leading: Row(
+      child: Semantics(
+        expanded: expanded,
+        child: _SidebarHoverDetail(
+          detailBuilder: (context) => Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _tileIconButton(
-                key: StudioDriverKeys.projectExpand(project.id),
-                tooltip: context.l10n.sidebarProjects,
-                icon: expanded ? Icons.expand_more : Icons.chevron_right,
-                minTarget: target,
-                onPressed: onToggle,
-              ),
-              SizedBox.square(
-                dimension: 16,
-                child: Center(
-                  child: Icon(
-                    project.sshAlias == null
-                        ? Icons.folder_outlined
-                        : Icons.dns_outlined,
-                    size: 16,
-                    color: context.colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
+              _projectDetailCard(context),
+              if (issue != null) Text(context.recoveryIssueLabel(issue)),
             ],
           ),
-          onTap: issue?.blocksAccess == true ? null : onSelect,
-          touchMode: touchMode,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (project.sshAlias != null)
-                Tooltip(
-                  message: project.sshAlias!,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 64),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 3),
-                      child: Text(
-                        project.sshAlias!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.text.labelSmall,
-                      ),
+          child: _SidebarTile(
+            selected: selected,
+            emphasized: true,
+            title: project.name,
+            leadingPadding: 0,
+            leading: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 展开指示槽位不是独立按钮：整行都可折叠，指示只负责视觉与命中定位。
+                SizedBox.square(
+                  key: StudioDriverKeys.projectExpand(project.id),
+                  dimension: target,
+                  child: Center(
+                    child: Icon(
+                      expanded ? Icons.expand_more : Icons.chevron_right,
+                      size: 16,
+                      color: context.colors.onSurfaceVariant,
                     ),
                   ),
                 ),
-              if (issue != null) RecoveryIssueIndicator(issue: issue, size: 16),
-              // 常驻新建入口：折叠热区与项目的行内操作互不干扰。
-              _tileIconButton(
-                key: StudioDriverKeys.projectNewSession(project.id),
-                tooltip: '${context.l10n.sidebarNewSession} · ${project.name}',
-                icon: Icons.add,
-                minTarget: target,
-                onPressed: issue?.blocksAccess == true ? null : onNewSession,
-              ),
-            ],
-          ),
-          actions: SidebarProjectMenu(
-            menuKey: StudioDriverKeys.projectMenu(project.id),
-            pinned: pinned,
-            minTarget: target,
-            recoveryIssueId: issue?.scope == RecoveryIssueScope.project
-                ? issue?.id
-                : null,
-            canRetryRecovery:
-                issue?.scope == RecoveryIssueScope.project &&
-                issue?.canRetry == true,
-            onAction: onAction,
+                SizedBox.square(
+                  dimension: 16,
+                  child: Center(
+                    child: Icon(
+                      project.sshAlias == null
+                          ? Icons.folder_outlined
+                          : Icons.dns_outlined,
+                      size: 16,
+                      color: context.colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+            ),
+            onTap: onToggle,
+            // 阻塞恢复问题的项目行即使整行可点，右侧更多菜单（含重试入口）仍常显。
+            alwaysShowActions: blocked,
+            showActionsWhenDisabled: false,
+            touchMode: touchMode,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (project.sshAlias != null)
+                  Tooltip(
+                    message: project.sshAlias!,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 64),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 3),
+                        child: Text(
+                          project.sshAlias!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.text.labelSmall,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (issue != null)
+                  RecoveryIssueIndicator(issue: issue, size: 16),
+                // 常驻新建入口：折叠热区与项目的行内操作互不干扰。
+                _tileIconButton(
+                  key: StudioDriverKeys.projectNewSession(project.id),
+                  tooltip:
+                      '${context.l10n.sidebarNewSession} · ${project.name}',
+                  icon: Icons.add,
+                  minTarget: target,
+                  onPressed: blocked ? null : onNewSession,
+                ),
+              ],
+            ),
+            actions: SidebarProjectMenu(
+              menuKey: StudioDriverKeys.projectMenu(project.id),
+              pinned: pinned,
+              minTarget: target,
+              recoveryIssueId: issue?.scope == RecoveryIssueScope.project
+                  ? issue?.id
+                  : null,
+              canRetryRecovery:
+                  issue?.scope == RecoveryIssueScope.project &&
+                  issue?.canRetry == true,
+              onAction: onAction,
+            ),
           ),
         ),
       ),

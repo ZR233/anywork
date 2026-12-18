@@ -510,46 +510,49 @@ class _ModeWorkflowCanvasState extends State<ModeWorkflowCanvas> {
     // breaks its UnboundedStack parent-data contract.
     final chip = Tooltip(
       message: edge?.guard ?? label.text,
-      child: GestureDetector(
-        key: ModeEditorKeys.edge(connection.id),
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 100),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          decoration: BoxDecoration(
-            color: selected
-                ? context.colors.primaryContainer
-                : context.colors.surfaceContainerLowest,
-            border: Border.all(
-              color: selected ? context.colors.primary : Colors.transparent,
-              width: selected ? 2 : 1,
-            ),
-            borderRadius: BorderRadius.circular(StudioRadii.xs),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.arrow_forward,
-                size: 11,
-                color: selected
-                    ? context.colors.onPrimaryContainer
-                    : context.colors.onSurfaceVariant,
+      child: MouseRegion(
+        cursor: onTap != null ? SystemMouseCursors.click : MouseCursor.defer,
+        child: GestureDetector(
+          key: ModeEditorKeys.edge(connection.id),
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 100),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: selected
+                  ? context.colors.primaryContainer
+                  : context.colors.surfaceContainerLowest,
+              border: Border.all(
+                color: selected ? context.colors.primary : Colors.transparent,
+                width: selected ? 2 : 1,
               ),
-              if (selected) const SizedBox(width: 4),
-              if (selected)
-                Flexible(
-                  child: Text(
-                    label.text,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.text.labelSmall?.copyWith(
-                      color: context.colors.onPrimaryContainer,
-                      fontWeight: FontWeight.w700,
+              borderRadius: BorderRadius.circular(StudioRadii.xs),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.arrow_forward,
+                  size: 11,
+                  color: selected
+                      ? context.colors.onPrimaryContainer
+                      : context.colors.onSurfaceVariant,
+                ),
+                if (selected) const SizedBox(width: 4),
+                if (selected)
+                  Flexible(
+                    child: Text(
+                      label.text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.text.labelSmall?.copyWith(
+                        color: context.colors.onPrimaryContainer,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

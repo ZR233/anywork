@@ -1171,6 +1171,49 @@ void main() {
     },
   );
 
+  testWidgets('summary model label expands the effort breakdown ', (
+    tester,
+  ) async {
+    final snapshot = _snapshot();
+    final summary = snapshot.summaries.single;
+    await _pumpStatistics(
+      tester,
+      _FixtureStatisticsRepository(snapshot),
+      logicalSize: const Size(1320, 2400),
+    );
+    await tester.pumpAndSettle();
+    Finder effortRow(String? effort) => find.byKey(
+      StudioDriverKeys.statisticsSummaryEffortRow(
+        'account-a',
+        'shared-model',
+        effort,
+      ),
+    );
+    expect(effortRow('high'), findsNothing);
+
+    await tester.tap(find.text('shared-model'));
+    await tester.pumpAndSettle();
+    expect(effortRow('high'), findsOneWidget, reason: '点击模型名称即可展开明细');
+
+    await tester.tap(find.text('shared-model'));
+    await tester.pumpAndSettle();
+    expect(effortRow('high'), findsNothing, reason: '再次点击模型名称收起明细');
+
+    final expand = find.byKey(
+      ValueKey('statistics-summary-expand:${summary.filterKey}'),
+    );
+    final records = find.byKey(
+      ValueKey('statistics-summary-history:${summary.filterKey}'),
+    );
+    expect(records, findsOneWidget);
+    expect(
+      find.descendant(of: expand, matching: records),
+      findsNothing,
+      reason: '查看记录是同一行的独立动作，不在展开热区内',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   for (final wide in [false, true]) {
     testWidgets(
       'summary action opens only that account model history and clears filters '

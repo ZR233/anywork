@@ -328,37 +328,68 @@ class _ModelLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final identity = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          statisticsIdentityLabel(context, summary.modelId),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        Text(
+          '${statisticsIdentityLabel(context, summary.accountDisplayName)} · ${statisticsIdentityLabel(context, summary.accountId)}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.labelSmall
+              ?.copyWith(color: context.colors.onSurfaceVariant),
+        ),
+      ],
+    );
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        if (summary.effortBreakdowns.isNotEmpty)
-          IconButton(
-            key: ValueKey('statistics-summary-expand:${summary.filterKey}'),
-            tooltip: context.l10n.statisticsEffortBreakdownTitle,
-            onPressed: onToggle,
-            icon: Icon(expanded ? Icons.expand_less : Icons.expand_more),
-          ),
         Flexible(
           fit: FlexFit.loose,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                statisticsIdentityLabel(context, summary.modelId),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              Text(
-                '${statisticsIdentityLabel(context, summary.accountDisplayName)} · ${statisticsIdentityLabel(context, summary.accountId)}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelSmall
-                    ?.copyWith(color: context.colors.onSurfaceVariant),
-              ),
-            ],
-          ),
+          child: summary.effortBreakdowns.isEmpty
+              ? identity
+              // 箭头与模型名、账号副标题同属一块热区：点名称即可展开明细。
+              : Semantics(
+                  button: true,
+                  expanded: expanded,
+                  child: InkWell(
+                    key: ValueKey(
+                      'statistics-summary-expand:${summary.filterKey}',
+                    ),
+                    borderRadius: BorderRadius.circular(StudioRadii.sm),
+                    onTap: onToggle,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Tooltip(
+                            message:
+                                context.l10n.statisticsEffortBreakdownTitle,
+                            excludeFromSemantics: true,
+                            child: Icon(
+                              expanded ? Icons.expand_less : Icons.expand_more,
+                              size: 18,
+                              color: context.colors.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(fit: FlexFit.loose, child: identity),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
         ),
         if (onOpenHistoryForModel != null)
           TextButton(
