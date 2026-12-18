@@ -23,6 +23,7 @@ impl PrimaryWork {
 }
 
 pub(super) enum PrimaryCompletion {
+    RequestTarget(Result<String, ThreadError>),
     Preparation(context_preparation::PreparationCompletion),
     PreparedModel {
         model: DynModelSession,
@@ -109,6 +110,8 @@ pub(super) struct ActiveRun {
     pub(super) attempt_seq: u32,
     pub(super) next_attempt: Option<String>,
     pub(super) recovery_used: bool,
+    pub(super) recovering_request: bool,
+    pub(super) request_selector: Option<extensions::ExtensionInputs>,
     pub(super) review_report_committed: bool,
     review_report_reminded: bool,
     pub(super) operation_id: Option<String>,
@@ -940,6 +943,8 @@ impl Owner {
             recovery_context: self.continuation_context(),
             next_attempt: Some(first.attempt_id),
             recovery_used: false,
+            recovering_request: false,
+            request_selector: None,
             review_report_committed: false,
             review_report_reminded: false,
             _cancellation: cancellation,

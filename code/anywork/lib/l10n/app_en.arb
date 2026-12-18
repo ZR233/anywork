@@ -814,7 +814,6 @@
     }
   },
   "statusModelRouteUnavailableFallback": "The current model route is unavailable. Check the account and model settings.",
-  "statusModelSwitchWhileRunning": "This session is running or waiting for input, so the model cannot be changed yet. Stop the current run or wait for it to finish.",
   "statusModelSwitchWhileInactive": "This session is closing, closed, or unavailable due to an error. Restore it before changing the model.",
   "statusModelNoticeDismiss": "Dismiss model notice",
   "statusExecutorModel": "Executor model",
@@ -3425,6 +3424,8 @@
     }
   },
   "acpPermissionCancel": "Cancel",
+  "acpPermissionAllowForSession": "Allow for session",
+  "acpPermissionAllowForSessionTooltip": "Remember this exact tool identity in memory for the current session only and auto-approve future matching requests once without modifying agent-wide settings.",
   "acpPermissionSubmitting": "Submitting decision…",
   "acpConfigModeFallbackLabel": "Mode",
   "acpConfigMoreLabel": "More settings",

@@ -3516,20 +3516,30 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
                 .await
                 .context("permission observation ended")?
             {
-                AcpSessionEvent::Permission { id, request } => {
+                AcpSessionEvent::Permission { id, request, .. } => {
                     assert_eq!(id.instance, run.instance);
                     assert_eq!(request.session_id.to_string(), "remote-one");
                     let invalid = fixture
                         .runtime
                         .acp()
-                        .answer_permission(recovered.target.clone(), id, Some("invalid".into()))
+                        .answer_permission(
+                            recovered.target.clone(),
+                            id,
+                            Some("invalid".into()),
+                            false,
+                        )
                         .await
                         .unwrap_err();
                     assert_eq!(invalid.kind, AcpBusinessFailureKind::InvalidOption);
                     fixture
                         .runtime
                         .acp()
-                        .answer_permission(recovered.target.clone(), id, Some("allow".into()))
+                        .answer_permission(
+                            recovered.target.clone(),
+                            id,
+                            Some("allow".into()),
+                            false,
+                        )
                         .await?;
                     permission_answered = true;
                 }
@@ -5278,5 +5288,232 @@ async fn first_acp_observation_subscribes_when_the_program_owner_is_ready() -> R
     })
     .await??;
     fixture.runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_worktree_root_publishes_preparation_and_supports_dirty_archive_restore_and_delete()
+-> Result<()> {
+    let fixture = Fixture::new("config").await?;
+    init_local_git(&fixture)?;
+    let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Worktree).await?;
+    let request = draft_request(&fixture, &draft, "acp-worktree-lifecycle");
+    let state = fixture.runtime.submit_session_draft(request, None).await?;
+    let crate::DraftStartState::AcpSettled { target, .. } = state else {
+        anyhow::bail!("unexpected state: {state:?}");
+    };
+    let preparation = fixture
+        .runtime
+        .store
+        .thread_preparation(&target.thread_id)
+        .await?
+        .context("acp worktree preparation record")?;
+    assert!(
+        preparation.published,
+        "published ACP root session must mark its thread_preparation published"
+    );
+
+    let lease = fixture
+        .runtime
+        .workspaces
+        .worktrees
+        .get(&target.thread_id)
+        .context("acp lease")?;
+    let wt_path = std::path::PathBuf::from(&lease.path);
+    let slot_dir = wt_path.parent().context("acp worktree slot")?.to_owned();
+
+    // Create a branch, commit once, then leave both tracked and untracked changes.
+    fixture
+        .runtime
+        .create_thread_worktree_branch(target.thread_id.clone(), "feat/acp-branch".into())
+        .await?;
+    std::fs::write(wt_path.join("committed.txt"), b"committed\n")?;
+    for args in [
+        vec!["add", "committed.txt"],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "acp commit",
+        ],
+    ] {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&wt_path)
+            .output()?;
+        anyhow::ensure!(out.status.success());
+    }
+    std::fs::write(wt_path.join("committed.txt"), b"edited after commit\n")?;
+    std::fs::write(wt_path.join("dirty_untracked.txt"), b"acp dirty\n")?;
+
+    fixture
+        .runtime
+        .archive_thread("arch-acp-dirty".into(), target.thread_id.clone())
+        .await?
+        .context("acp archive reply")?;
+    assert!(!wt_path.exists());
+    assert!(!slot_dir.exists(), "empty ACP worktree slot must be pruned");
+
+    fixture
+        .runtime
+        .restore_thread(target.thread_id.clone())
+        .await?;
+    assert_eq!(
+        std::fs::read(wt_path.join("committed.txt"))?,
+        b"edited after commit\n"
+    );
+    assert_eq!(
+        std::fs::read(wt_path.join("dirty_untracked.txt"))?,
+        b"acp dirty\n"
+    );
+
+    fixture
+        .runtime
+        .delete_thread("del-acp-dirty".into(), target.thread_id)
+        .await?
+        .context("acp delete reply")?;
+    assert!(!wt_path.exists());
+    assert!(!slot_dir.exists());
+    fixture.runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_worktree_root_deletes_dirty_warm_cold_missing_and_heals_unpublished_preparation()
+-> Result<()> {
+    for scenario in [
+        "warm_dirty_delete",
+        "cold_dirty_delete",
+        "missing_wt_delete",
+    ] {
+        let fixture = Fixture::new("config").await?;
+        init_local_git(&fixture)?;
+        let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Worktree).await?;
+        let request = draft_request(&fixture, &draft, &format!("acp-{scenario}"));
+        let state = fixture.runtime.submit_session_draft(request, None).await?;
+        let crate::DraftStartState::AcpSettled { target, .. } = state else {
+            anyhow::bail!("unexpected state: {state:?}");
+        };
+        let lease = fixture
+            .runtime
+            .workspaces
+            .worktrees
+            .get(&target.thread_id)
+            .context("acp lease")?;
+        let wt_path = std::path::PathBuf::from(&lease.path);
+        let slot_dir = wt_path.parent().context("acp worktree slot")?.to_owned();
+
+        match scenario {
+            "warm_dirty_delete" => {
+                std::fs::write(wt_path.join("dirty.txt"), b"acp dirty\n")?;
+                let ro = wt_path.join("ro_dir");
+                std::fs::create_dir_all(&ro)?;
+                let ro_file = ro.join("locked.txt");
+                std::fs::write(&ro_file, b"locked\n")?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&ro_file, std::fs::Permissions::from_mode(0o444))?;
+                    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555))?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let mut perms = std::fs::metadata(&ro_file)?.permissions();
+                    perms.set_readonly(true);
+                    std::fs::set_permissions(&ro_file, perms)?;
+                }
+                fixture
+                    .runtime
+                    .delete_thread(format!("del-{scenario}"), target.thread_id)
+                    .await?
+                    .context("acp warm delete reply")?;
+                fixture.runtime.shutdown_runtime().await?;
+            }
+            "cold_dirty_delete" => {
+                std::fs::write(wt_path.join("dirty.txt"), b"acp dirty\n")?;
+                let tid = target.thread_id.clone();
+                // Simulate a pre-fix persisted ACP root whose thread_preparation stayed unpublished.
+                use sea_orm::ConnectionTrait as _;
+                let row = fixture
+                    .runtime
+                    .store
+                    .database()
+                    .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                        sea_orm::DatabaseBackend::Sqlite,
+                        "SELECT payload_json FROM studio_objects \
+                         WHERE object_kind = 'threadPreparation' AND owner_id = ?",
+                        vec![tid.clone().into()],
+                    ))
+                    .await?
+                    .context("persisted threadPreparation row")?;
+                let payload_json: String = row.try_get("", "payload_json")?;
+                let mut payload: serde_json::Value = serde_json::from_str(&payload_json)?;
+                payload["published"] = serde_json::Value::Bool(false);
+                let updated_json = serde_json::to_string(&payload)?;
+                let updated_hash = any_agent::context::content_hash(updated_json.as_bytes());
+                fixture
+                    .runtime
+                    .store
+                    .database()
+                    .execute_raw(sea_orm::Statement::from_sql_and_values(
+                        sea_orm::DatabaseBackend::Sqlite,
+                        "UPDATE studio_objects SET payload_json = ?, payload_hash = ? \
+                         WHERE object_kind = 'threadPreparation' AND owner_id = ?",
+                        vec![updated_json.into(), updated_hash.into(), tid.clone().into()],
+                    ))
+                    .await?;
+                assert!(
+                    !fixture
+                        .runtime
+                        .store
+                        .thread_preparation(&tid)
+                        .await?
+                        .context("unpublished preparation")?
+                        .published
+                );
+                fixture.runtime.shutdown_runtime().await?;
+
+                let restarted = restart_fixture(&fixture).await?;
+                assert!(
+                    restarted
+                        .store
+                        .thread_preparation(&tid)
+                        .await?
+                        .context("healed preparation")?
+                        .published,
+                    "startup reconciliation must heal pre-existing published ACP root preparations"
+                );
+                restarted
+                    .archive_thread("arch-healed-acp".into(), tid.clone())
+                    .await?
+                    .context("healed acp cold archive reply")?;
+                assert!(!wt_path.exists());
+                restarted
+                    .delete_thread(format!("del-{scenario}"), tid)
+                    .await?
+                    .context("healed acp cold delete reply")?;
+                restarted.shutdown_runtime().await?;
+            }
+            "missing_wt_delete" => {
+                std::fs::remove_dir_all(&wt_path)?;
+                fixture
+                    .runtime
+                    .delete_thread(format!("del-{scenario}"), target.thread_id)
+                    .await?
+                    .context("acp missing wt delete reply")?;
+                fixture.runtime.shutdown_runtime().await?;
+            }
+            _ => unreachable!(),
+        }
+        assert!(!wt_path.exists(), "{scenario}: worktree should be gone");
+        assert!(
+            !slot_dir.exists(),
+            "{scenario}: empty slot should be pruned"
+        );
+    }
     Ok(())
 }

@@ -22,6 +22,10 @@ product-state-migration = ["pl-studio-migration/product-state-migration"]
 live-tests = []
 benchmarks = ["dep:criterion", "pl-studio-statistics/benchmarks", "pl-studio-session/test-support"]
 
+[[test]]
+name = "live_model_switch"
+required-features = ["live-tests"]
+
 [dev-dependencies]
 pl-studio-statistics = { workspace = true, features = ["test-support"] }
 pl-studio-session = { workspace = true, features = ["test-support"] }

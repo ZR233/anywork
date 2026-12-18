@@ -4127,7 +4127,7 @@ as AcpPermissionOptionTone,
 /// @nodoc
 mixin _$AcpPermissionRequestPresentation {
 
- String get id; String get title; String? get kindLabel; List<String> get locations; String? get argumentsPreview; List<TimelinePatchDocument> get diffs; List<AcpPermissionOptionPresentation> get options; bool get submitting;
+ String get id; String get title; String? get kindLabel; List<String> get locations; String? get argumentsPreview; List<TimelinePatchDocument> get diffs; List<AcpPermissionOptionPresentation> get options; String? get sessionAllowOptionId; bool get submitting;
 /// Create a copy of AcpPermissionRequestPresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -4139,20 +4139,20 @@ $AcpPermissionRequestPresentationCopyWith<AcpPermissionRequestPresentation> get 
 @override
 bool operator ==(Object other) {
   final _this = this as AcpPermissionRequestPresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpPermissionRequestPresentation&&(identical(other.id, _this.id) || other.id == _this.id)&&(identical(other.title, _this.title) || other.title == _this.title)&&(identical(other.kindLabel, _this.kindLabel) || other.kindLabel == _this.kindLabel)&&const DeepCollectionEquality().equals(other.locations, _this.locations)&&(identical(other.argumentsPreview, _this.argumentsPreview) || other.argumentsPreview == _this.argumentsPreview)&&const DeepCollectionEquality().equals(other.diffs, _this.diffs)&&const DeepCollectionEquality().equals(other.options, _this.options)&&(identical(other.submitting, _this.submitting) || other.submitting == _this.submitting));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpPermissionRequestPresentation&&(identical(other.id, _this.id) || other.id == _this.id)&&(identical(other.title, _this.title) || other.title == _this.title)&&(identical(other.kindLabel, _this.kindLabel) || other.kindLabel == _this.kindLabel)&&const DeepCollectionEquality().equals(other.locations, _this.locations)&&(identical(other.argumentsPreview, _this.argumentsPreview) || other.argumentsPreview == _this.argumentsPreview)&&const DeepCollectionEquality().equals(other.diffs, _this.diffs)&&const DeepCollectionEquality().equals(other.options, _this.options)&&(identical(other.sessionAllowOptionId, _this.sessionAllowOptionId) || other.sessionAllowOptionId == _this.sessionAllowOptionId)&&(identical(other.submitting, _this.submitting) || other.submitting == _this.submitting));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AcpPermissionRequestPresentation;
-  return Object.hash(runtimeType,_this.id,_this.title,_this.kindLabel,const DeepCollectionEquality().hash(_this.locations),_this.argumentsPreview,const DeepCollectionEquality().hash(_this.diffs),const DeepCollectionEquality().hash(_this.options),_this.submitting);
+  return Object.hash(runtimeType,_this.id,_this.title,_this.kindLabel,const DeepCollectionEquality().hash(_this.locations),_this.argumentsPreview,const DeepCollectionEquality().hash(_this.diffs),const DeepCollectionEquality().hash(_this.options),_this.sessionAllowOptionId,_this.submitting);
 }
 
 @override
 String toString() {
   final _this = this as AcpPermissionRequestPresentation;
-  return 'AcpPermissionRequestPresentation(id: ${_this.id}, title: ${_this.title}, kindLabel: ${_this.kindLabel}, locations: ${_this.locations}, argumentsPreview: ${_this.argumentsPreview}, diffs: ${_this.diffs}, options: ${_this.options}, submitting: ${_this.submitting})';
+  return 'AcpPermissionRequestPresentation(id: ${_this.id}, title: ${_this.title}, kindLabel: ${_this.kindLabel}, locations: ${_this.locations}, argumentsPreview: ${_this.argumentsPreview}, diffs: ${_this.diffs}, options: ${_this.options}, sessionAllowOptionId: ${_this.sessionAllowOptionId}, submitting: ${_this.submitting})';
 }
 
 
@@ -4163,7 +4163,7 @@ abstract mixin class $AcpPermissionRequestPresentationCopyWith<$Res>  {
   factory $AcpPermissionRequestPresentationCopyWith(AcpPermissionRequestPresentation value, $Res Function(AcpPermissionRequestPresentation) _then) = _$AcpPermissionRequestPresentationCopyWithImpl;
 @useResult
 $Res call({
- String id, String title, String? kindLabel, List<String> locations, String? argumentsPreview, List<TimelinePatchDocument> diffs, List<AcpPermissionOptionPresentation> options, bool submitting
+ String id, String title, String? kindLabel, List<String> locations, String? argumentsPreview, List<TimelinePatchDocument> diffs, List<AcpPermissionOptionPresentation> options, String? sessionAllowOptionId, bool submitting
 });
 
 
@@ -4180,7 +4180,7 @@ class _$AcpPermissionRequestPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AcpPermissionRequestPresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? title = null,Object? kindLabel = freezed,Object? locations = null,Object? argumentsPreview = freezed,Object? diffs = null,Object? options = null,Object? submitting = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? title = null,Object? kindLabel = freezed,Object? locations = null,Object? argumentsPreview = freezed,Object? diffs = null,Object? options = null,Object? sessionAllowOptionId = freezed,Object? submitting = null,}) {
   return _then(AcpPermissionRequestPresentation(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,title: null == title ? _self.title : title // ignore: cast_nullable_to_non_nullable
@@ -4189,7 +4189,8 @@ as String?,locations: null == locations ? _self.locations : locations // ignore:
 as List<String>,argumentsPreview: freezed == argumentsPreview ? _self.argumentsPreview : argumentsPreview // ignore: cast_nullable_to_non_nullable
 as String?,diffs: null == diffs ? _self.diffs : diffs // ignore: cast_nullable_to_non_nullable
 as List<TimelinePatchDocument>,options: null == options ? _self.options : options // ignore: cast_nullable_to_non_nullable
-as List<AcpPermissionOptionPresentation>,submitting: null == submitting ? _self.submitting : submitting // ignore: cast_nullable_to_non_nullable
+as List<AcpPermissionOptionPresentation>,sessionAllowOptionId: freezed == sessionAllowOptionId ? _self.sessionAllowOptionId : sessionAllowOptionId // ignore: cast_nullable_to_non_nullable
+as String?,submitting: null == submitting ? _self.submitting : submitting // ignore: cast_nullable_to_non_nullable
 as bool,
   ));
 }
@@ -4275,10 +4276,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  String title,  String? kindLabel,  List<String> locations,  String? argumentsPreview,  List<TimelinePatchDocument> diffs,  List<AcpPermissionOptionPresentation> options,  bool submitting)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  String title,  String? kindLabel,  List<String> locations,  String? argumentsPreview,  List<TimelinePatchDocument> diffs,  List<AcpPermissionOptionPresentation> options,  String? sessionAllowOptionId,  bool submitting)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpPermissionRequestPresentation() when $default != null:
-return $default(_that.id,_that.title,_that.kindLabel,_that.locations,_that.argumentsPreview,_that.diffs,_that.options,_that.submitting);case _:
+return $default(_that.id,_that.title,_that.kindLabel,_that.locations,_that.argumentsPreview,_that.diffs,_that.options,_that.sessionAllowOptionId,_that.submitting);case _:
   return orElse();
 
 }
@@ -4296,10 +4297,10 @@ return $default(_that.id,_that.title,_that.kindLabel,_that.locations,_that.argum
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  String title,  String? kindLabel,  List<String> locations,  String? argumentsPreview,  List<TimelinePatchDocument> diffs,  List<AcpPermissionOptionPresentation> options,  bool submitting)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  String title,  String? kindLabel,  List<String> locations,  String? argumentsPreview,  List<TimelinePatchDocument> diffs,  List<AcpPermissionOptionPresentation> options,  String? sessionAllowOptionId,  bool submitting)  $default,) {final _that = this;
 switch (_that) {
 case _AcpPermissionRequestPresentation():
-return $default(_that.id,_that.title,_that.kindLabel,_that.locations,_that.argumentsPreview,_that.diffs,_that.options,_that.submitting);case _:
+return $default(_that.id,_that.title,_that.kindLabel,_that.locations,_that.argumentsPreview,_that.diffs,_that.options,_that.sessionAllowOptionId,_that.submitting);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -4316,10 +4317,10 @@ return $default(_that.id,_that.title,_that.kindLabel,_that.locations,_that.argum
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  String title,  String? kindLabel,  List<String> locations,  String? argumentsPreview,  List<TimelinePatchDocument> diffs,  List<AcpPermissionOptionPresentation> options,  bool submitting)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  String title,  String? kindLabel,  List<String> locations,  String? argumentsPreview,  List<TimelinePatchDocument> diffs,  List<AcpPermissionOptionPresentation> options,  String? sessionAllowOptionId,  bool submitting)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpPermissionRequestPresentation() when $default != null:
-return $default(_that.id,_that.title,_that.kindLabel,_that.locations,_that.argumentsPreview,_that.diffs,_that.options,_that.submitting);case _:
+return $default(_that.id,_that.title,_that.kindLabel,_that.locations,_that.argumentsPreview,_that.diffs,_that.options,_that.sessionAllowOptionId,_that.submitting);case _:
   return null;
 
 }
@@ -4331,7 +4332,7 @@ return $default(_that.id,_that.title,_that.kindLabel,_that.locations,_that.argum
 
 
 class _AcpPermissionRequestPresentation implements AcpPermissionRequestPresentation {
-  const _AcpPermissionRequestPresentation({required this.id, required this.title, this.kindLabel,  List<String> locations = const <String>[], this.argumentsPreview,  List<TimelinePatchDocument> diffs = const <TimelinePatchDocument>[], required  List<AcpPermissionOptionPresentation> options, this.submitting = false}): _locations = locations,_diffs = diffs,_options = options;
+  const _AcpPermissionRequestPresentation({required this.id, required this.title, this.kindLabel,  List<String> locations = const <String>[], this.argumentsPreview,  List<TimelinePatchDocument> diffs = const <TimelinePatchDocument>[], required  List<AcpPermissionOptionPresentation> options, this.sessionAllowOptionId, this.submitting = false}): _locations = locations,_diffs = diffs,_options = options;
 
 
 @override final  String id;
@@ -4359,6 +4360,7 @@ class _AcpPermissionRequestPresentation implements AcpPermissionRequestPresentat
   return EqualUnmodifiableListView(_options);
 }
 
+@override final  String? sessionAllowOptionId;
 @override@JsonKey() final  bool submitting;
 
 /// Create a copy of AcpPermissionRequestPresentation
@@ -4371,18 +4373,18 @@ _$AcpPermissionRequestPresentationCopyWith<_AcpPermissionRequestPresentation> ge
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpPermissionRequestPresentation&&(identical(other.id, id) || other.id == id)&&(identical(other.title, title) || other.title == title)&&(identical(other.kindLabel, kindLabel) || other.kindLabel == kindLabel)&&const DeepCollectionEquality().equals(other.locations, _locations)&&(identical(other.argumentsPreview, argumentsPreview) || other.argumentsPreview == argumentsPreview)&&const DeepCollectionEquality().equals(other.diffs, _diffs)&&const DeepCollectionEquality().equals(other.options, _options)&&(identical(other.submitting, submitting) || other.submitting == submitting));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpPermissionRequestPresentation&&(identical(other.id, id) || other.id == id)&&(identical(other.title, title) || other.title == title)&&(identical(other.kindLabel, kindLabel) || other.kindLabel == kindLabel)&&const DeepCollectionEquality().equals(other.locations, _locations)&&(identical(other.argumentsPreview, argumentsPreview) || other.argumentsPreview == argumentsPreview)&&const DeepCollectionEquality().equals(other.diffs, _diffs)&&const DeepCollectionEquality().equals(other.options, _options)&&(identical(other.sessionAllowOptionId, sessionAllowOptionId) || other.sessionAllowOptionId == sessionAllowOptionId)&&(identical(other.submitting, submitting) || other.submitting == submitting));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,id,title,kindLabel,const DeepCollectionEquality().hash(_locations),argumentsPreview,const DeepCollectionEquality().hash(_diffs),const DeepCollectionEquality().hash(_options),submitting);
+    return Object.hash(runtimeType,id,title,kindLabel,const DeepCollectionEquality().hash(_locations),argumentsPreview,const DeepCollectionEquality().hash(_diffs),const DeepCollectionEquality().hash(_options),sessionAllowOptionId,submitting);
 }
 
 @override
 String toString() {
-    return 'AcpPermissionRequestPresentation(id: $id, title: $title, kindLabel: $kindLabel, locations: $locations, argumentsPreview: $argumentsPreview, diffs: $diffs, options: $options, submitting: $submitting)';
+    return 'AcpPermissionRequestPresentation(id: $id, title: $title, kindLabel: $kindLabel, locations: $locations, argumentsPreview: $argumentsPreview, diffs: $diffs, options: $options, sessionAllowOptionId: $sessionAllowOptionId, submitting: $submitting)';
 }
 
 
@@ -4393,7 +4395,7 @@ abstract mixin class _$AcpPermissionRequestPresentationCopyWith<$Res> implements
   factory _$AcpPermissionRequestPresentationCopyWith(_AcpPermissionRequestPresentation value, $Res Function(_AcpPermissionRequestPresentation) _then) = __$AcpPermissionRequestPresentationCopyWithImpl;
 @override @useResult
 $Res call({
- String id, String title, String? kindLabel, List<String> locations, String? argumentsPreview, List<TimelinePatchDocument> diffs, List<AcpPermissionOptionPresentation> options, bool submitting
+ String id, String title, String? kindLabel, List<String> locations, String? argumentsPreview, List<TimelinePatchDocument> diffs, List<AcpPermissionOptionPresentation> options, String? sessionAllowOptionId, bool submitting
 });
 
 
@@ -4410,7 +4412,7 @@ class __$AcpPermissionRequestPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AcpPermissionRequestPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? title = null,Object? kindLabel = freezed,Object? locations = null,Object? argumentsPreview = freezed,Object? diffs = null,Object? options = null,Object? submitting = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? title = null,Object? kindLabel = freezed,Object? locations = null,Object? argumentsPreview = freezed,Object? diffs = null,Object? options = null,Object? sessionAllowOptionId = freezed,Object? submitting = null,}) {
   return _then(_AcpPermissionRequestPresentation(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,title: null == title ? _self.title : title // ignore: cast_nullable_to_non_nullable
@@ -4419,7 +4421,8 @@ as String?,locations: null == locations ? _self._locations : locations // ignore
 as List<String>,argumentsPreview: freezed == argumentsPreview ? _self.argumentsPreview : argumentsPreview // ignore: cast_nullable_to_non_nullable
 as String?,diffs: null == diffs ? _self._diffs : diffs // ignore: cast_nullable_to_non_nullable
 as List<TimelinePatchDocument>,options: null == options ? _self._options : options // ignore: cast_nullable_to_non_nullable
-as List<AcpPermissionOptionPresentation>,submitting: null == submitting ? _self.submitting : submitting // ignore: cast_nullable_to_non_nullable
+as List<AcpPermissionOptionPresentation>,sessionAllowOptionId: freezed == sessionAllowOptionId ? _self.sessionAllowOptionId : sessionAllowOptionId // ignore: cast_nullable_to_non_nullable
+as String?,submitting: null == submitting ? _self.submitting : submitting // ignore: cast_nullable_to_non_nullable
 as bool,
   ));
 }

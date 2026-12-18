@@ -877,16 +877,21 @@ class BridgeAcpPermissionAnswerRequest {
   final BridgeAcpSessionTarget target;
   final BridgeAcpPermissionId permissionId;
   final BridgeAcpPermissionOptionId? optionId;
+  final bool rememberForSession;
 
   const BridgeAcpPermissionAnswerRequest({
     required this.target,
     required this.permissionId,
     this.optionId,
+    required this.rememberForSession,
   });
 
   @override
   int get hashCode =>
-      target.hashCode ^ permissionId.hashCode ^ optionId.hashCode;
+      target.hashCode ^
+      permissionId.hashCode ^
+      optionId.hashCode ^
+      rememberForSession.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -895,7 +900,8 @@ class BridgeAcpPermissionAnswerRequest {
           runtimeType == other.runtimeType &&
           target == other.target &&
           permissionId == other.permissionId &&
-          optionId == other.optionId;
+          optionId == other.optionId &&
+          rememberForSession == other.rememberForSession;
 }
 
 class BridgeAcpPermissionId {
@@ -1159,6 +1165,7 @@ sealed class BridgeAcpSessionEvent with _$BridgeAcpSessionEvent {
   const factory BridgeAcpSessionEvent.permission({
     required BridgeAcpPermissionId id,
     required BridgeAcpPermissionRequest request,
+    required bool canRememberForSession,
   }) = BridgeAcpSessionEvent_Permission;
   const factory BridgeAcpSessionEvent.configured({
     required List<BridgeAcpConfigOption> configOptions,

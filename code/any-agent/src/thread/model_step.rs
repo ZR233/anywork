@@ -141,11 +141,26 @@ impl Owner {
     }
 
     fn model_gate_open(&self) -> bool {
-        !self.has_pending_model_switch() && !self.has_pending_interaction()
+        !self.has_pending_interaction()
+            && (self.recovering_request() || !self.has_pending_model_switch())
+    }
+
+    fn recovering_request(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|run| run.recovering_request)
     }
 
     pub(super) fn candidate_gate_open(&self, interaction_generation: u64) -> bool {
-        self.interaction_generation == interaction_generation && self.model_gate_open()
+        self.interaction_generation == interaction_generation
+            && self.model_gate_open()
+            && self.active.as_ref().is_none_or(|run| {
+                run.recovering_request
+                    || run
+                        .request_selector
+                        .as_ref()
+                        .is_none_or(|inputs| inputs.validate(&self.state.extensions).is_ok())
+            })
     }
 
     async fn wait_model_boundary(
@@ -154,7 +169,9 @@ impl Owner {
         starting_next_step: bool,
     ) -> Result<(), ThreadError> {
         self.pump_until(io, |owner, _| {
-            owner.install_ready_bundle();
+            if !owner.recovering_request() {
+                owner.install_ready_bundle();
+            }
             if let Err(error) = owner.check_turn_terminal() {
                 return Some(Err(error));
             }
@@ -168,6 +185,65 @@ impl Owner {
             None
         })
         .await
+    }
+
+    // Never block the owner on a host callback. Pumping primary work lets the
+    // host stage matching tools/model, open the session and finish resource transfer.
+    async fn prepare_request_target(&mut self, io: &mut OwnerIo) -> Result<(), ThreadError> {
+        let Some(policy) = self.request_preparation.clone() else {
+            return Ok(());
+        };
+        if self.recovering_request() {
+            return Ok(());
+        }
+        let mut retried_stale = false;
+        loop {
+            let inputs =
+                extensions::ExtensionInputs::capture(&self.state.extensions, &[&policy.selector]);
+            let revision = self.state.runtime_bundle.revision;
+            let prepare = (policy.prepare)();
+            self.primary = Some(PrimaryWork::new(
+                self.model
+                    .as_ref()
+                    .is_some_and(DynModelSession::is_available),
+                async move { PrimaryCompletion::RequestTarget(prepare.await) },
+            ));
+            let PrimaryCompletion::RequestTarget(result) = self.wait_primary(io).await else {
+                unreachable!("request target owns the preparation");
+            };
+            // Opening succeeded, but authorization or fact installation can still fail.
+            // Inspect the receipt only after pumping the owner through installation.
+            let receipt = result
+                .as_ref()
+                .ok()
+                .and_then(|identity| self.pending_model_receipt(identity));
+            self.wait_model_boundary(io, false).await?;
+            if inputs.validate(&self.state.extensions).is_err() {
+                retried_stale = false;
+                continue;
+            }
+            if let Some(error) = receipt.and_then(|receipt| receipt.installation_error())
+                && !matches!(*error, ThreadError::StaleRuntimeBundle)
+            {
+                return Err(ThreadError::RuntimeInstallation(error));
+            }
+            match result {
+                Ok(target)
+                    if self.state.runtime_bundle.model_identity.as_deref() == Some(&target) =>
+                {
+                    self.active.as_mut().unwrap().request_selector = Some(inputs);
+                    return Ok(());
+                }
+                Ok(_) | Err(ThreadError::StaleRuntimeBundle) => (),
+                Err(error) => return Err(error),
+            }
+            // Allow a resample after an external invalidation, but don't spin forever
+            // when neither the selector nor the installed package makes progress.
+            if retried_stale && revision == self.state.runtime_bundle.revision {
+                return Err(ThreadError::StaleRuntimeBundle);
+            }
+            retried_stale = revision == self.state.runtime_bundle.revision;
+        }
     }
 
     fn allocate_step(&mut self, content: Vec<ContextContent>) -> Result<StepInput, ThreadError> {
@@ -196,6 +272,7 @@ impl Owner {
         mut starting_next_step: bool,
     ) -> Result<ModelStepOutput, ThreadError> {
         loop {
+            self.active.as_mut().unwrap().recovering_request = seed.recovery_error.is_some();
             // Join may have yielded before this boundary. Check the hold once more before
             // allocating a new Step, but keep admission across preparation and repair.
             self.wait_model_boundary(io, std::mem::take(&mut starting_next_step))
@@ -206,6 +283,7 @@ impl Owner {
                 unreachable!("model owns the admitted call");
             };
             self.model = Some(model);
+            self.active.as_mut().unwrap().recovering_request = false;
             let attempt_id = step.input.attempt_id.clone();
             let turn_id = step.input.turn_id.clone();
             let result = self.reduce_model_result(&step, exit);
@@ -273,6 +351,7 @@ impl Owner {
         let mut refreshed = false;
         loop {
             self.wait_model_boundary(io, false).await?;
+            self.prepare_request_target(io).await?;
             if seed.retry_of.is_none() {
                 self.prepare_inbox_delivery()?;
             }
@@ -363,6 +442,7 @@ impl Owner {
                         && !self.active.as_ref().unwrap().recovery_used =>
                 {
                     self.active.as_mut().unwrap().recovery_used = true;
+                    self.active.as_mut().unwrap().recovering_request = true;
                     seed.recovery_error = Some(Arc::new(error));
                     forced = true;
                 }
@@ -430,8 +510,9 @@ impl Owner {
     pub(super) async fn run_compact(&mut self, io: &mut OwnerIo) -> Result<(), ThreadError> {
         self.wait_model_boundary(io, false).await?;
         let input = self.allocate_step(Vec::new())?;
-        self.apply_pending_runtime_facts()?;
         loop {
+            self.prepare_request_target(io).await?;
+            self.apply_pending_runtime_facts()?;
             let mut step = self.freeze_step(&input, self.tools.freeze(), None)?;
             let result = self.prepare_context(io, &mut step, true).await;
             self.finish_step(&input.attempt_id);

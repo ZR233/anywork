@@ -58,11 +58,10 @@ pub use thread_model::migration;
 pub(crate) use thread_model::progress as model_part_identity;
 pub use thread_model::{
     ModelCallBinding, ModelFailureReceipt, ModelMemberReceipt, ModelMemberState,
-    ModelRequestReceipt, ModelResponseReceipt, TextCompactionBinding, ThreadCompaction,
-    ThreadCompactionDecision, ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel,
-    ToolAttachment, attachment_content, decode_attachment, location_attachment_content,
-    migrate_legacy_compaction, model_failure_receipt, model_member_receipt, model_request_receipt,
-    model_response_receipt,
+    ModelRequestReceipt, ModelResponseReceipt, ThreadCompaction, ThreadCompactionDecision,
+    ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel, ToolAttachment,
+    attachment_content, decode_attachment, location_attachment_content, migrate_legacy_compaction,
+    model_failure_receipt, model_member_receipt, model_request_receipt, model_response_receipt,
 };
 
 pub use billing::{

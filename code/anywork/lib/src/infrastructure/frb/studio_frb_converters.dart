@@ -1401,6 +1401,8 @@ StudioCommandReceipt _commandReceiptFromFrb(
   targets: [for (final target in value.targets) _resourceStampFromFrb(target)],
   effect: switch (value.effect) {
     frb_command.BridgeCommandEffectPoint.immediate => EffectPoint.immediate,
+    frb_command.BridgeCommandEffectPoint.nextModelRequest =>
+      EffectPoint.nextModelRequest,
     frb_command.BridgeCommandEffectPoint.nextTurn => EffectPoint.nextTurn,
     frb_command.BridgeCommandEffectPoint.futureSession =>
       EffectPoint.futureSession,

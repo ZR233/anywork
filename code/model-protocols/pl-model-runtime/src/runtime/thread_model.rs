@@ -17,10 +17,11 @@ use crate::completion::{ReasoningConfig, ToolSpec};
 
 mod compaction;
 pub use compaction::{
-    TextCompactionBinding, ThreadCompaction, ThreadCompactionDecision, ThreadCompactionOptions,
-    ThreadCompactionStrategy, migrate_legacy_compaction,
+    ThreadCompaction, ThreadCompactionDecision, ThreadCompactionOptions, ThreadCompactionStrategy,
+    migrate_legacy_compaction,
 };
 mod codec;
+mod history;
 mod media;
 pub(crate) mod member;
 pub use member::{ModelMemberReceipt, ModelMemberState, model_member_receipt};
@@ -138,7 +139,6 @@ impl ThreadModel {
             }
             encoded.tools.push(declaration);
         }
-        media::prepare(request, &mut encoded)?;
         encoded = self
             .runtime
             .prepare_request(encoded)

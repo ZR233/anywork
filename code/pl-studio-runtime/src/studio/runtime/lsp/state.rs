@@ -1,9 +1,6 @@
 use crate::studio::runtime::latest_observation::LatestObservation;
 use pl_lifecycle::CancellationToken;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, PoisonError},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
     ObservedResource, ObservedResourceCommand, ObservedResourceKind, StateError, StateOperation,
@@ -15,6 +12,7 @@ use pl_lsp::runtime::{
 use tokio::sync::{Mutex, RwLock};
 
 use crate::studio::ids::unix_seconds;
+use crate::studio::runtime::state_cell::StateCell;
 use crate::{
     LspAvailable, LspAvailableActivity, LspBusy, LspChecking, LspDisabled, LspIdle, LspIndexing,
     LspUnavailable, StudioLspHealth, StudioLspServer, StudioLspServerState, StudioLspStateSnapshot,
@@ -27,9 +25,9 @@ pl_bus::channel_family!(THREAD_LSP: String => (), Signal);
 pub(in crate::studio::runtime) struct LspStateRuntime {
     command_lock: Arc<Mutex<()>>,
     state: Arc<RwLock<StudioLspStateSnapshot>>,
-    updates: Arc<tokio::sync::watch::Sender<()>>,
+    updates: Arc<tokio::sync::watch::Sender<u64>>,
     thread_updates: pl_bus::Bus,
-    threads: Arc<std::sync::Mutex<ThreadLspStates>>,
+    threads: Arc<StateCell<ThreadLspStates>>,
     thread_refresh_lock: Arc<Mutex<()>>,
 }
 
@@ -92,9 +90,9 @@ impl LspStateRuntime {
             state: Arc::new(RwLock::new(StudioLspStateSnapshot {
                 state: ObservedResource::uninitialized(unix_seconds()),
             })),
-            updates: Arc::new(tokio::sync::watch::Sender::new(())),
+            updates: Arc::new(tokio::sync::watch::Sender::new(0u64)),
             thread_updates: pl_bus::Bus::new(),
-            threads: Arc::default(),
+            threads: Arc::new(StateCell::new(ThreadLspStates::default())),
             thread_refresh_lock: Arc::new(Mutex::new(())),
         }
     }
@@ -103,7 +101,7 @@ impl LspStateRuntime {
         self.command_lock.lock().await
     }
 
-    pub(in crate::studio::runtime) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+    pub(in crate::studio::runtime) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<u64> {
         self.updates.subscribe()
     }
 
@@ -221,7 +219,8 @@ impl LspStateRuntime {
             let decision = current.state.decide(command)?;
             if decision.changed {
                 current.state = decision.next_state;
-                self.updates.send_replace(());
+                self.updates
+                    .send_modify(|revision| *revision = revision.saturating_add(1));
             }
         }
         Ok(())
@@ -231,7 +230,7 @@ impl LspStateRuntime {
         &self,
         thread_id: &str,
     ) -> crate::StudioThreadLspStateSnapshot {
-        let threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+        let threads = self.threads.lock();
         threads
             .published
             .get(thread_id)
@@ -245,13 +244,7 @@ impl LspStateRuntime {
     }
 
     pub(super) fn thread_ids(&self) -> Vec<String> {
-        self.threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .published
-            .keys()
-            .cloned()
-            .collect()
+        self.threads.lock().published.keys().cloned().collect()
     }
 
     pub(super) async fn thread_refresh(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -265,7 +258,7 @@ impl LspStateRuntime {
         binding_id: Option<String>,
         servers: Vec<StudioLspServer>,
     ) {
-        let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut threads = self.threads.lock();
         match threads.published.get(thread_id) {
             Some(current) if current.binding_id == binding_id && current.servers == servers => {
                 return;

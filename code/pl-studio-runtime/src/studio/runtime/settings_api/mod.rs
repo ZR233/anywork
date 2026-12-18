@@ -817,6 +817,38 @@ pub(super) fn validated_route(
     model_id: &str,
     effort: Option<&str>,
 ) -> Result<ModelRouteConfig> {
+    validate_route(config, subject, account_id, model_id, effort, false)
+}
+
+/// A model change can carry a selection from the previous model. Keep a valid
+/// explicit effort, otherwise omit it so the target's own default/first candidate
+/// is chosen at binding. Direct edits of the current model stay strict.
+pub(super) fn validated_thread_route(
+    config: &crate::StudioConfig,
+    subject: &str,
+    previous: &ModelRouteConfig,
+    request: &crate::SetThreadModelRouteRequest,
+) -> Result<ModelRouteConfig> {
+    let switching = previous.account_id.as_str() != request.account_id.trim()
+        || previous.model_id != request.model_id.trim();
+    validate_route(
+        config,
+        subject,
+        &request.account_id,
+        &request.model_id,
+        request.effort.as_deref(),
+        switching,
+    )
+}
+
+fn validate_route(
+    config: &crate::StudioConfig,
+    subject: &str,
+    account_id: &str,
+    model_id: &str,
+    effort: Option<&str>,
+    switching: bool,
+) -> Result<ModelRouteConfig> {
     let account_id = account_id.trim();
     let model_id = model_id.trim();
     let account_key = AccountId::new(account_id)?;
@@ -835,20 +867,21 @@ pub(super) fn validated_route(
             ))
         })?;
     let resolved_effort = match effort.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => {
-            if !model
+        Some(value)
+            if model
                 .supported_efforts()
                 .iter()
-                .any(|candidate| candidate == value)
-            {
-                return Err(crate::StudioError::invalid_argument(format!(
-                    "{subject} uses unsupported effort '{value}' for model {account_id}.{model_id}"
-                ))
-                .into());
-            }
-            Some(value.to_string())
+                .any(|candidate| candidate == value) =>
+        {
+            Some(value.to_owned())
         }
-        None => None,
+        Some(value) if !switching => {
+            return Err(crate::StudioError::invalid_argument(format!(
+                "{subject} uses unsupported effort '{value}' for model {account_id}.{model_id}"
+            ))
+            .into());
+        }
+        _ => None,
     };
     Ok(ModelRouteConfig {
         account_id: account_key,
@@ -865,6 +898,67 @@ mod tests {
     use crate::config::{ConfigPaths, ConfigStore, StudioConfig};
     use crate::{StudioHostKind, StudioRuntimeOptions};
     use anyhow::Context;
+
+    #[test]
+    fn route_switch_uses_only_target_effort_candidates() -> Result<()> {
+        use pl_model::{config::AccountConfig, model::ModelDefinition};
+        let mut config = StudioConfig::default_config()?;
+        let target = AccountId::new("effort-target")?;
+        let previous = ModelRouteConfig {
+            account_id: AccountId::new("previous")?,
+            model_id: "reasoning".into(),
+            effort: Some(ReasoningEffort::new("max")),
+        };
+        let mut model = ModelDefinition::compatible("reasoning");
+        model.base.supported_reasoning_levels = Some(
+            ["low", "high"]
+                .into_iter()
+                .map(|effort| pl_model::model::ReasoningLevel {
+                    effort: effort.into(),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        model.base.default_reasoning_level = Some("high".into());
+        let mut first = model.clone();
+        first.base.slug = "first".into();
+        first.base.default_reasoning_level = None;
+        config.models.accounts.insert(
+            target.clone(),
+            AccountConfig::from_explicit_models(
+                pl_model::protocol::providers::openai::compatible_endpoint(
+                    "effort-target",
+                    "http://localhost/v1",
+                ),
+                vec![model, first, ModelDefinition::compatible("plain")],
+            ),
+        );
+        for (id, effort, expected) in [
+            ("reasoning", "low", Some("low")),
+            ("reasoning", "max", Some("high")),
+            ("first", "max", Some("low")),
+            ("plain", "max", None),
+        ] {
+            let request = crate::SetThreadModelRouteRequest {
+                operation_id: "select".into(),
+                expected_model_route_revision: 1,
+                account_id: target.to_string(),
+                model_id: id.into(),
+                effort: Some(effort.into()),
+                service_tier: None,
+            };
+            let model = validated_thread_route(&config, "root", &previous, &request)?;
+            let route = config
+                .models
+                .resolve_route(crate::config::root_agent_route_id(), &model)?;
+            assert_eq!(route.effort.as_ref().map(ReasoningEffort::as_str), expected);
+            if effort == "max" {
+                assert!(model.effort.is_none());
+                assert!(validated_thread_route(&config, "root", &model, &request).is_err());
+            }
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn withdrawn_thread_speed_can_be_cleared_without_writing_mode_defaults() -> Result<()> {
@@ -941,7 +1035,7 @@ mod tests {
             let reply = runtime
                 .save_thread_model_route(&id, request("standard", revision, None))
                 .await?;
-            assert_eq!(reply.receipt.effect, CommandEffectPoint::NextTurn);
+            assert_eq!(reply.receipt.effect, CommandEffectPoint::NextModelRequest);
             assert!(!reply.mode_default_saved);
             assert!(reply.warning.is_none());
             assert_eq!(reply.settings.config, settings);

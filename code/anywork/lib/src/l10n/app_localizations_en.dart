@@ -1812,10 +1812,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'The current model route is unavailable. Check the account and model settings.';
 
   @override
-  String get statusModelSwitchWhileRunning =>
-      'This session is running or waiting for input, so the model cannot be changed yet. Stop the current run or wait for it to finish.';
-
-  @override
   String get statusModelSwitchWhileInactive =>
       'This session is closing, closed, or unavailable due to an error. Restore it before changing the model.';
 
@@ -7122,6 +7118,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get acpPermissionCancel => 'Cancel';
+
+  @override
+  String get acpPermissionAllowForSession => 'Allow for session';
+
+  @override
+  String get acpPermissionAllowForSessionTooltip =>
+      'Remember this exact tool identity in memory for the current session only and auto-approve future matching requests once without modifying agent-wide settings.';
 
   @override
   String get acpPermissionSubmitting => 'Submitting decision…';

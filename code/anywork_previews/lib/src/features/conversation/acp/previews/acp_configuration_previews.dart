@@ -274,9 +274,11 @@ Widget acpPermissionDockPreview() => _acpPreviewShell(
             tone: AcpPermissionOptionTone.rejectOnce,
           ),
         ],
+        sessionAllowOptionId: 'allow-once',
       ),
     ),
     onSelectOption: (_, _) {},
+    onAllowForSession: (_, _) {},
     onCancel: (_) {},
   ),
 );

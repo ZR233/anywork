@@ -145,7 +145,18 @@ fn state(
             model_failure: facts,
         } => {
             let failure = match facts {
-                Some(facts) => model_failure_facts(facts),
+                Some(facts) => {
+                    let mut projected = model_failure_facts(facts);
+                    // A local route rejection precedes any provider receipt. Rebuilding
+                    // ModelError from facts alone would lose the recorded source message.
+                    if facts.details.is_none()
+                        && facts.kind == any_agent::model::ModelFailureKind::Unavailable
+                        && !description.is_empty()
+                    {
+                        projected.message.clone_from(description);
+                    }
+                    projected
+                }
                 None => failure(snapshot, &record.turn_id, description),
             };
             TurnState::Failed(crate::FailedTurnState::new(started, at, failure))

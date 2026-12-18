@@ -21,6 +21,7 @@ pub enum CommandDisposition {
 pub enum CommandEffectPoint {
     Immediate,
     NextTurn,
+    NextModelRequest,
     FutureSession,
 }
 

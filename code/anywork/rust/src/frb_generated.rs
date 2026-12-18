@@ -13539,10 +13539,12 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpPermissionA
         let mut var_optionId = <Option<
             crate::api::studio::types::acp_business::BridgeAcpPermissionOptionId,
         >>::sse_decode(deserializer);
+        let mut var_rememberForSession = <bool>::sse_decode(deserializer);
         return crate::api::studio::types::acp_business::BridgeAcpPermissionAnswerRequest {
             target: var_target,
             permission_id: var_permissionId,
             option_id: var_optionId,
+            remember_for_session: var_rememberForSession,
         };
     }
 }
@@ -14076,7 +14078,8 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                         deserializer,
                     );
                 let mut var_request = <crate::api::studio::types::acp_business::notification::BridgeAcpPermissionRequest>::sse_decode(deserializer);
-                return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id: var_id, request: var_request};
+                let mut var_canRememberForSession = <bool>::sse_decode(deserializer);
+                return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id: var_id, request: var_request, can_remember_for_session: var_canRememberForSession};
             }
             7 => {
                 let mut var_configOptions = <Vec<
@@ -17036,8 +17039,9 @@ impl SseDecode for crate::api::studio::types::command::BridgeCommandEffectPoint 
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
             0 => crate::api::studio::types::command::BridgeCommandEffectPoint::Immediate,
-            1 => crate::api::studio::types::command::BridgeCommandEffectPoint::NextTurn,
-            2 => crate::api::studio::types::command::BridgeCommandEffectPoint::FutureSession,
+            1 => crate::api::studio::types::command::BridgeCommandEffectPoint::NextModelRequest,
+            2 => crate::api::studio::types::command::BridgeCommandEffectPoint::NextTurn,
+            3 => crate::api::studio::types::command::BridgeCommandEffectPoint::FutureSession,
             _ => unreachable!("Invalid variant for BridgeCommandEffectPoint: {}", inner),
         };
     }
@@ -37000,6 +37004,7 @@ impl flutter_rust_bridge::IntoDart
             self.target.into_into_dart().into_dart(),
             self.permission_id.into_into_dart().into_dart(),
             self.option_id.into_into_dart().into_dart(),
+            self.remember_for_session.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -37712,9 +37717,10 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready{response} 
 response.into_into_dart().into_dart()].into_dart() }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Failed{failure} => { [5.into_dart(),
 failure.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request} => { [6.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request,can_remember_for_session} => { [6.into_dart(),
 id.into_into_dart().into_dart(),
-request.into_into_dart().into_dart()].into_dart() }
+request.into_into_dart().into_dart(),
+can_remember_for_session.into_into_dart().into_dart()].into_dart() }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options,meta} => { [7.into_dart(),
 config_options.into_into_dart().into_dart(),
 meta.into_into_dart().into_dart()].into_dart() }
@@ -41178,8 +41184,9 @@ impl flutter_rust_bridge::IntoDart
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Immediate => 0.into_dart(),
-            Self::NextTurn => 1.into_dart(),
-            Self::FutureSession => 2.into_dart(),
+            Self::NextModelRequest => 1.into_dart(),
+            Self::NextTurn => 2.into_dart(),
+            Self::FutureSession => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -57728,6 +57735,7 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpPermissionA
             self.option_id,
             serializer,
         );
+        <bool>::sse_encode(self.remember_for_session, serializer);
     }
 }
 
@@ -58123,8 +58131,9 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready{response} 
  }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Failed{failure} => { <i32>::sse_encode(5, serializer); <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_encode(failure, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request} => { <i32>::sse_encode(6, serializer); <crate::api::studio::types::acp_business::BridgeAcpPermissionId>::sse_encode(id, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request,can_remember_for_session} => { <i32>::sse_encode(6, serializer); <crate::api::studio::types::acp_business::BridgeAcpPermissionId>::sse_encode(id, serializer);
 <crate::api::studio::types::acp_business::notification::BridgeAcpPermissionRequest>::sse_encode(request, serializer);
+<bool>::sse_encode(can_remember_for_session, serializer);
  }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options,meta} => { <i32>::sse_encode(7, serializer); <Vec<crate::api::studio::types::acp_business::BridgeAcpConfigOption>>::sse_encode(config_options, serializer);
 <Option<std::collections::HashMap<String, crate::api::studio::types::acp_business::BridgeAcpJsonValue>>>::sse_encode(meta, serializer);
@@ -60336,8 +60345,9 @@ impl SseEncode for crate::api::studio::types::command::BridgeCommandEffectPoint 
         <i32>::sse_encode(
             match self {
                 crate::api::studio::types::command::BridgeCommandEffectPoint::Immediate => 0,
-                crate::api::studio::types::command::BridgeCommandEffectPoint::NextTurn => 1,
-                crate::api::studio::types::command::BridgeCommandEffectPoint::FutureSession => 2,
+                crate::api::studio::types::command::BridgeCommandEffectPoint::NextModelRequest => 1,
+                crate::api::studio::types::command::BridgeCommandEffectPoint::NextTurn => 2,
+                crate::api::studio::types::command::BridgeCommandEffectPoint::FutureSession => 3,
                 _ => {
                     unimplemented!("");
                 }

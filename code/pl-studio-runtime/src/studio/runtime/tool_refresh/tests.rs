@@ -273,7 +273,7 @@ async fn catalog_refresh_retries_previous_inputs_after_another_bundle_installs()
             let (_bot_updates, bot_config) = tokio::sync::watch::channel(0);
             let mut latest = SourceSubscriptions {
                 native,
-                models: [None, None],
+                model: None,
                 retry,
                 profiles: None,
                 executor: None,
@@ -283,7 +283,7 @@ async fn catalog_refresh_retries_previous_inputs_after_another_bundle_installs()
                 skills: None,
                 bot_config: Some(bot_config),
             };
-            let sources = latest.read_and_mark(Some((0, tools_enabled)), &[None, None]);
+            let sources = latest.read_and_mark(Some((0, tools_enabled)), &None);
             let before = thread.snapshot().runtime_bundle.revision;
             // The grant can be installed and visible before the original worker stores its
             // settlement. Reproduce that cut by keeping the last remembered attempt as-is.
@@ -424,7 +424,7 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
             let (_bot_updates, bot_config) = tokio::sync::watch::channel(0);
             let mut latest = SourceSubscriptions {
                 native,
-                models: [None, None],
+                model: None,
                 retry,
                 profiles: None,
                 executor: None,
@@ -434,7 +434,7 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
                 skills: None,
                 bot_config: Some(bot_config),
             };
-            let sources = latest.read_and_mark(Some((0, authorized)), &[None, None]);
+            let sources = latest.read_and_mark(Some((0, authorized)), &None);
             let before = thread.snapshot().runtime_bundle.revision;
             tokio::time::timeout(
                 REFRESH_TIMEOUT,
@@ -700,16 +700,24 @@ async fn unused_account_does_not_supersede_a_prepared_native_catalog() -> anyhow
                     .await?;
             }
         }
-        let replay = crate::context_preparation::replay_model_key(&thread.snapshot())
-            .context("replay source selected from an actual provider response")?;
-        assert_eq!(replay.account_id, other.as_str());
+        // The account that produced the latest response is no longer a dependency.
+        let key = model_dependency_key(&thread.snapshot())?.context("selected route")?;
+        assert_eq!(key.account_id, selected.as_str());
+        let selected_signal = config.subscribe_native_model(key, true)?;
+        let prepared = refresh.probe.prepared.load(Ordering::Relaxed);
         let before = thread.snapshot().runtime_bundle.revision;
         config.update(config.read()?.revision, |desired| {
             let mut next = desired.clone();
             next.models.accounts.get_mut(&other).unwrap().http_headers = None;
             Ok(next)
         })?;
+        assert!(!selected_signal.has_changed()?);
+        runtime
+            .session_commands
+            .thread_factory
+            .retry_tool_refresh(&record.id);
         wait_for_catalog_after(&thread, before).await?;
+        assert_eq!(refresh.probe.prepared.load(Ordering::Relaxed), prepared + 1);
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -923,14 +931,10 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
             .await?;
         wait_for_catalog_after(&text_thread, text_snapshot.runtime_bundle.revision).await?;
         let text_snapshot = text_thread.snapshot();
-        let text_key = model_dependency_keys(&text_snapshot)?[0]
-            .clone()
-            .context("text-only primary model")?;
+        let text_key = model_dependency_key(&text_snapshot)?.context("text-only primary model")?;
         assert_eq!(text_key.account_id, text_account.as_str());
         let text_primary = config.subscribe_native_model(text_key, true)?;
-        let key = model_dependency_keys(&thread.snapshot())?[0]
-            .clone()
-            .context("primary model")?;
+        let key = model_dependency_key(&thread.snapshot())?.context("primary model")?;
         let mut primary = config.subscribe_native_model(key.clone(), true)?;
         let replay = config.subscribe_native_model(key, false)?;
         let shared = config.subscribe_native_tools()?;
@@ -1041,8 +1045,8 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
 }
 
 #[test]
-fn refresh_reuses_model_keys_only_for_plain_result_appends() {
-    use any_agent::context::{ContextRecord, OpaquePayload};
+fn refresh_model_dependencies_ignore_all_history_appends() {
+    use any_agent::context::{ContextContent, ContextRecord, ContextSource, OpaquePayload};
 
     let mut snapshot = ThreadSnapshot::default();
     let result = ContextRecord {
@@ -1059,22 +1063,19 @@ fn refresh_reuses_model_keys_only_for_plain_result_appends() {
     let before = ModelInputs::read(&snapshot);
     snapshot.context.records.push(result.clone());
     let mut appended = ModelInputs::read(&snapshot);
-    assert!(appended.same_dependencies(&before));
+    assert!(appended == before);
     appended.route = Some(3);
-    assert!(!appended.same_dependencies(&before));
+    assert!(appended != before);
     appended.route = None;
     appended.profile = Some(2);
-    assert!(!appended.same_dependencies(&before));
-    appended.profile = None;
-    appended.receipt = Some(1);
-    assert!(!appended.same_dependencies(&before));
+    assert!(appended != before);
 
     snapshot.context.records.push(ContextRecord {
         id: "assistant".into(),
         source: ContextSource::Assistant,
         ..result.clone()
     });
-    assert!(!ModelInputs::read(&snapshot).same_dependencies(&before));
+    assert!(ModelInputs::read(&snapshot) == before);
     let assistant = ModelInputs::read(&snapshot);
     snapshot.context.records.push(ContextRecord {
         id: "opaque".into(),
@@ -1083,5 +1084,5 @@ fn refresh_reuses_model_keys_only_for_plain_result_appends() {
         }],
         ..result
     });
-    assert!(!ModelInputs::read(&snapshot).same_dependencies(&assistant));
+    assert!(ModelInputs::read(&snapshot) == assistant);
 }

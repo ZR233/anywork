@@ -536,6 +536,56 @@ void main() {
     expect(find.byIcon(Icons.edit_note_rounded), findsOneWidget);
     expect(find.text('允许一次'), findsOneWidget);
     expect(find.text('拒绝'), findsOneWidget);
+    expect(find.text('本次会话自动允许'), findsNothing);
+  });
+
+  testWidgets('权限审批栏在具备会话记忆资格时展示并触发本次会话自动允许', (tester) async {
+    String? rememberedPermission;
+    String? rememberedOption;
+    await tester.pumpWidget(
+      _zhApp(
+        AcpPermissionDock(
+          state: const AcpPermissionDockViewState(
+            pendingCount: 1,
+            activeRequest: AcpPermissionRequestPresentation(
+              id: 'perm-session',
+              title: 'MCP Tool external_list',
+              kindLabel: 'execute',
+              sessionAllowOptionId: 'allow',
+              options: [
+                AcpPermissionOptionPresentation(
+                  optionId: 'allow',
+                  name: 'Allow',
+                  tone: AcpPermissionOptionTone.allowOnce,
+                ),
+                AcpPermissionOptionPresentation(
+                  optionId: 'deny',
+                  name: 'Deny',
+                  tone: AcpPermissionOptionTone.rejectOnce,
+                ),
+              ],
+            ),
+          ),
+          onSelectOption: (_, _) {},
+          onAllowForSession: (permissionId, optionId) {
+            rememberedPermission = permissionId;
+            rememberedOption = optionId;
+          },
+          onCancel: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final button = find.byKey(
+      ValueKey(AcpViewKeyValues.permissionAllowForSession('perm-session')),
+    );
+    expect(button, findsOneWidget);
+    expect(find.text('本次会话自动允许'), findsOneWidget);
+    await tester.tap(button);
+    await tester.pump();
+    expect(rememberedPermission, 'perm-session');
+    expect(rememberedOption, 'allow');
   });
 
   testWidgets('外部历史会话支持按标题、路径和会话 ID 即时搜索过滤', (tester) async {

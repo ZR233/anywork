@@ -490,15 +490,18 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                 p::AcpSessionEvent::Failed { error } => BridgeAcpSessionEvent::Failed {
                     failure: failure(error)?,
                 },
-                p::AcpSessionEvent::Permission { id, request } => {
-                    BridgeAcpSessionEvent::Permission {
-                        id: BridgeAcpPermissionId {
-                            instance: id.instance,
-                            sequence: id.sequence,
-                        },
-                        request: notification::permission(request)?,
-                    }
-                }
+                p::AcpSessionEvent::Permission {
+                    id,
+                    request,
+                    can_remember_for_session,
+                } => BridgeAcpSessionEvent::Permission {
+                    id: BridgeAcpPermissionId {
+                        instance: id.instance,
+                        sequence: id.sequence,
+                    },
+                    request: notification::permission(request)?,
+                    can_remember_for_session,
+                },
                 p::AcpSessionEvent::Configured { response } => BridgeAcpSessionEvent::Configured {
                     config_options: many(response.config_options, config::config)?,
                     meta: json::opt_meta(response.meta)?,

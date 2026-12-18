@@ -182,7 +182,7 @@ async fn exercise(scenario: Scenario) {
 
         let allowance = cx.send_request(permission(&b_id, "independent")).block_task();
         let permission_id = next_permission(&mut events_b).await;
-        b.answer_permission(permission_id, Some("allow".into())).await.unwrap();
+        b.answer_permission(permission_id, Some("allow".into()), false).await.unwrap();
         assert!(matches!(
             allowance.await.unwrap().outcome,
             RequestPermissionOutcome::Selected(selection) if selection.option_id.0.as_ref() == "allow"

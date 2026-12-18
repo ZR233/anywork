@@ -1723,10 +1723,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusModelRouteUnavailableFallback => '当前模型路由不可用，请检查账号和模型设置。';
 
   @override
-  String get statusModelSwitchWhileRunning =>
-      '会话正在执行或等待处理，暂时无法切换模型。请停止当前执行或等待完成后重试。';
-
-  @override
   String get statusModelSwitchWhileInactive =>
       '会话正在关闭、已关闭或出现故障，无法切换模型。请恢复会话后重试。';
 
@@ -6753,6 +6749,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get acpPermissionCancel => '取消';
+
+  @override
+  String get acpPermissionAllowForSession => '本次会话自动允许';
+
+  @override
+  String get acpPermissionAllowForSessionTooltip =>
+      '仅在当前会话内存中记住该精确工具身份，后续同类调用自动单次放行，不修改对端全局配置。';
 
   @override
   String get acpPermissionSubmitting => '正在提交决定…';

@@ -378,6 +378,14 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
                 })?;
             let relative = pool_relative(anchor, Path::new(parent.as_str()))?;
             let root = self.path(anchor)?;
+            self.executor
+                .fs()
+                .create_dir(&root, true)
+                .await
+                .map_err(|source| WorktreeError::Target {
+                    operation: "create worktree pool anchor",
+                    source: source.into(),
+                })?;
             let files = self.files(root.as_str())?;
             // Only the managed pool suffix is created: a business repository never receives a
             // worktree pool directory or its ignore file.

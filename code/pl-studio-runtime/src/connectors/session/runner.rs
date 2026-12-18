@@ -206,7 +206,6 @@ mod tests {
                             content: vec![ContextContent::Text { text: text.into() }],
                             model: configured_model(
                                 &route,
-                                &config,
                                 None,
                                 None,
                                 crate::config::test_instructions(),

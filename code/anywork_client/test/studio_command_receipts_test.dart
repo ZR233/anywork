@@ -3262,7 +3262,7 @@ void main() {
           receipt: _receipt(x.operationId, [
             _stamp('thread-route:thread', 2),
             _stamp('settings', 2),
-          ], effect: EffectPoint.nextTurn),
+          ], effect: EffectPoint.nextModelRequest),
         ),
       );
       await changingX;
@@ -3270,6 +3270,10 @@ void main() {
       expect(y.operationId, isNot(x.operationId));
       expect(y.expectedRouteRevision, 2);
 
+      expect(
+        client.mutations.lookup(x.operationId)!.state.value.receipt?.effect,
+        EffectPoint.nextModelRequest,
+      );
       expect(
         client.mutations.lookup(x.operationId)!.state.value.observed,
         isTrue,
@@ -3287,7 +3291,7 @@ void main() {
           receipt: _receipt(y.operationId, [
             _stamp('thread-route:thread', 3),
             _stamp('settings', 3),
-          ], effect: EffectPoint.nextTurn),
+          ], effect: EffectPoint.nextModelRequest),
         ),
       );
       await changingY;

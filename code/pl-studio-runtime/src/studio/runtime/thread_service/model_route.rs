@@ -1,4 +1,4 @@
-use super::super::settings_api::validated_route;
+use super::super::settings_api::{validated_route, validated_thread_route};
 use crate::{CommandEffectPoint, SetThreadModelRouteRequest, ThreadModelRouteCommandReply};
 use anyhow::{Context, Result};
 
@@ -74,12 +74,12 @@ impl super::super::SessionCommandOwner {
         crate::mode::saved_registered_mode(&state)?
             .or_else(|| self.thread_factory.thread_modes().snapshot().mode(&mode))
             .context("current Thread Mode is unavailable")?;
-        let model = validated_route(
+        let previous_model = crate::studio::model_route::decode(&previous.payload)?.model;
+        let model = validated_thread_route(
             &settings.config,
             &format!("Thread {thread_id}"),
-            &request.account_id,
-            &request.model_id,
-            request.effort.as_deref(),
+            &previous_model,
+            &request,
         )?;
         let selector = crate::studio::model_route::ThreadModelSelection {
             model,
@@ -87,8 +87,7 @@ impl super::super::SessionCommandOwner {
         };
         // The session owns speed. Preserve the existing preference write only
         // when the user changes the model or effort, not on speed-only edits.
-        let update_mode_default =
-            crate::studio::model_route::decode(&previous.payload)?.model != selector.model;
+        let update_mode_default = previous_model != selector.model;
         let route = selector.resolve(&settings.config)?;
         crate::studio::delegation::validate_credential(&route)?;
         let committed = match thread
@@ -134,7 +133,7 @@ impl super::super::SessionCommandOwner {
                         &format!("Thread Mode {mode}"),
                         &request.account_id,
                         &request.model_id,
-                        request.effort.as_deref(),
+                        selector.model.effort.as_ref().map(|effort| effort.as_str()),
                     )
                     .map_err(|error| crate::PureError::ConfigError(error.to_string()))?;
                     let mut config = desired.clone();
@@ -176,7 +175,7 @@ impl super::super::SessionCommandOwner {
                 request.operation_id,
                 route_changed || default_changed,
                 targets,
-                CommandEffectPoint::NextTurn,
+                CommandEffectPoint::NextModelRequest,
                 false,
             ),
             settings: accounts.read_settings()?,

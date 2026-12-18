@@ -625,7 +625,7 @@ pub(in crate::studio) async fn cleanup_workspace(
         base_commit: lease.base_commit.clone(),
     };
     if lease.state == WorktreeLeaseState::Cleaned {
-        let (site, registered) = manager.child_cleanup_site(&handle).await?;
+        let (site, registered) = manager.removal_site(&handle).await?;
         anyhow::ensure!(
             site.is_none() && !registered,
             "terminal cleanup refuses a replacement checkout or registration"
@@ -635,7 +635,7 @@ pub(in crate::studio) async fn cleanup_workspace(
         return Ok(());
     }
     use pl_studio_storage::worktree_lease::LeaseGitPhase;
-    let (site, _) = match manager.child_cleanup_site(&handle).await {
+    let (site, _) = match manager.removal_site(&handle).await {
         Ok(site) => site,
         Err(error) => {
             lease.transition(WorktreeLeaseState::Preserved);
@@ -643,7 +643,6 @@ pub(in crate::studio) async fn cleanup_workspace(
             return Err(error.into());
         }
     };
-    let site = site.map(|s| s.site_id);
     if let LeaseGitPhase::RemovalRequested { site: previous } = &lease.git_phase {
         anyhow::ensure!(
             site.is_none() || previous == &site,

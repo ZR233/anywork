@@ -155,6 +155,7 @@ class FrbAcpBusinessPort implements acp_business.AcpBusinessPort {
           : frb_acp_types.BridgeAcpPermissionOptionId(
               value: request.optionId!.value,
             ),
+      rememberForSession: request.rememberForSession,
     );
     await ensureReady();
     await _acpBusinessCall(

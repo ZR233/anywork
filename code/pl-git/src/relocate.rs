@@ -151,6 +151,10 @@ fn make_writable(path: &Path, metadata: &std::fs::Metadata) -> Result<()> {
 #[cfg(not(unix))]
 fn make_writable(path: &Path, metadata: &std::fs::Metadata) -> Result<()> {
     let mut permissions = metadata.permissions();
+    #[allow(
+        clippy::permissions_set_readonly_false,
+        reason = "Unix uses owner-only permission bits in the separate Unix implementation"
+    )]
     permissions.set_readonly(false);
     std::fs::set_permissions(path, permissions)?;
     Ok(())

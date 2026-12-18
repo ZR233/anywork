@@ -45,8 +45,6 @@ fn decode_checkpoint(payload: &OpaquePayload) -> Result<NativeCheckpoint, ModelE
 pub enum ThreadCompactionStrategy {
     TextSummary,
     PreferNative,
-    /// Summarize for a different model without retaining the old turn's wire items.
-    PortableTextSummary,
 }
 
 /// Product wording and output budget; model adapters own all protocol conversion.
@@ -77,61 +75,7 @@ pub struct ThreadCompaction {
     pub implementation: ThreadCompactionStrategy,
 }
 
-/// Existing text-summary receipt provenance supplied by the host that owns the receipt.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextCompactionBinding {
-    pub inference_id: String,
-    pub binding: receipt::ModelCallBinding,
-    /// Last retained record in the committed replacement, not a generation timestamp.
-    /// Older receipts may omit this; available assistant/checkpoint provenance remains usable.
-    pub retained_through_record_id: Option<String>,
-    /// This summary has no replay-dependent assistant or tool tail.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub portable: bool,
-}
-
 impl ThreadModel {
-    /// Finds the latest generation whose committed history still belongs to its source route.
-    ///
-    /// A summary precedes its retained execution proof in context order, although it was generated
-    /// later. The existing summary receipt supplies that retention boundary; newly appended
-    /// assistant records after the boundary take precedence over the summary. A portable
-    /// summary at the boundary ends the search without requiring another handoff.
-    ///
-    /// # Errors
-    /// Rejects malformed model frames and native checkpoints. Missing old text-summary metadata
-    /// leaves provenance unknown without blocking ordinary text processing.
-    pub fn latest_replay_binding(
-        records: &pl_model_types::context::ContextRecords,
-        text_summary: Option<&TextCompactionBinding>,
-    ) -> Result<Option<receipt::ModelCallBinding>, ModelError> {
-        let summary = text_summary.and_then(|summary| {
-            records
-                .record_position(&format!("compaction:{}", summary.inference_id))
-                .map(|index| (index, summary))
-        });
-        let boundary = summary
-            .and_then(|(_, summary)| summary.retained_through_record_id.as_ref())
-            .and_then(|id| records.record_position(id));
-        for (index, record) in records.iter().enumerate().rev() {
-            if let Some((summary_index, summary)) = summary
-                && (index == summary_index || boundary.is_some_and(|boundary| index <= boundary))
-            {
-                return Ok((!summary.portable).then(|| summary.binding.clone()));
-            }
-            let binding = if record.source == ContextSource::Assistant {
-                super::codec::record_receipt(record)?.map(|receipt| receipt.binding)
-            } else {
-                checkpoint_record(record)?.map(|checkpoint| checkpoint.binding)
-            };
-            if let Some(binding) = binding {
-                return Ok(Some(binding));
-            }
-        }
-        Ok(None)
-    }
-
     /// Estimates a frozen model-owned encoding without opening or advancing a physical session.
     /// `previous` is accepted only when its origin matches the final prefix, tool plan and route.
     /// Native history retains measured input/output as a lower bound. Unmeasurable additions
@@ -205,12 +149,9 @@ impl ThreadModel {
         request: ModelRequest,
         options: ThreadCompactionOptions,
     ) -> Result<ThreadCompaction, ModelError> {
-        let portable = options.strategy == ThreadCompactionStrategy::PortableTextSummary;
         let mut encoded = self.encode_request(&request, None)?.completion;
         let has_attachments = !encoded.attachments.is_empty();
-        if !portable
-            && self.runtime.remote_compaction_policy
-                == crate::config::RemoteCompactionPolicy::Enabled
+        if self.runtime.remote_compaction_policy == crate::config::RemoteCompactionPolicy::Enabled
             && self.runtime.compaction_mode == crate::config::ResolvedCompactionMode::NativeRemoteV2
             && has_attachments
         {
@@ -283,11 +224,7 @@ impl ThreadModel {
                         summary.accounting,
                         summary.model_observation,
                         summary.timing,
-                        if portable {
-                            ThreadCompactionStrategy::PortableTextSummary
-                        } else {
-                            ThreadCompactionStrategy::TextSummary
-                        },
+                        ThreadCompactionStrategy::TextSummary,
                     )
                 })
         };
@@ -399,15 +336,16 @@ impl ThreadModel {
         });
         // The last complete tool batch is immediate execution evidence. Reducing it to prose
         // alone makes an aggressively compacted agent repeatedly verify the same operation.
-        let latest_batch = if portable {
-            None
-        } else {
-            request.context.records.iter().rposition(|record| {
-                record.source == ContextSource::Assistant
-                    && record.turn_id.as_deref() == Some(request.turn_id.as_str())
-                    && !record.tool_calls.is_empty()
-            })
-        };
+        let latest_batch = request.context.records.iter().rposition(|record| {
+            record.source == ContextSource::Assistant
+                && record.turn_id.as_deref() == Some(request.turn_id.as_str())
+                && !record.tool_calls.is_empty()
+                // The outbound request may have repaired an incomplete historical batch.
+                // Such a repair is not execution evidence and must never be committed.
+                && record.tool_calls.iter().all(|call| {
+                    call.rejection.is_none() && request.context.records.result(&call.call_id).is_some()
+                })
+        });
         // Delegated inputs and the active task survive independently of summarizer quality.
         records.extend(
             request
@@ -416,11 +354,16 @@ impl ThreadModel {
                 .iter()
                 .enumerate()
                 .filter(|(index, record)| {
-                    (!portable
-                        && record.source == ContextSource::User
+                    (record.source == ContextSource::User
                         && record.turn_id.as_deref() == Some(request.turn_id.as_str()))
                         || matches!(&record.source, ContextSource::AgentMessage { purpose, .. } if *purpose != pl_model_types::context::AgentMessageKind::Report)
-                        || (latest_batch.is_some_and(|start| *index >= start)
+                        || (latest_batch.is_some_and(|start| {
+                            match &record.source {
+                                ContextSource::Assistant if !record.tool_calls.is_empty() => *index == start,
+                                ContextSource::ToolResult { call_id, .. } => request.context.records.call_rank(call_id).is_some_and(|(position, _)| position == start),
+                                _ => *index >= start,
+                            }
+                        })
                             && !matches!(record.source, ContextSource::Instruction
                                 | ContextSource::InstructionSnapshot { .. }
                                 | ContextSource::RuntimeFact { .. }))
@@ -451,16 +394,7 @@ pub(super) fn decode(
         return Ok(None);
     };
     let target = super::receipt::ModelCallBinding::capture(runtime, "replay");
-    if !checkpoint.binding.native_context_compatible(
-        &target,
-        checkpoint.compatibility_family.as_deref(),
-        runtime
-            .model()
-            .extra
-            .capabilities
-            .native_context_family
-            .as_deref(),
-    ) {
+    if !checkpoint.binding.same_replay_origin(&target) {
         return Err(failure(
             ModelFailureKind::IncompatibleContext,
             AdapterError::Content(

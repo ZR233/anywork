@@ -7,7 +7,9 @@
 use std::path::{Component, Path, PathBuf};
 
 mod remove;
-pub use remove::{remove_dir_all_no_follow, remove_dir_all_no_follow_async};
+pub use remove::{
+    remove_dir_all_no_follow, remove_dir_all_no_follow_async, remove_dir_all_no_follow_force,
+};
 
 /// A failure while validating or safely traversing a host filesystem path.
 #[derive(Debug, thiserror::Error)]

@@ -306,7 +306,6 @@ impl StudioThreadFactory {
         let model = self.bind_native_model(
             id,
             &route,
-            &config,
             if model_available {
                 super::native_assembly::NativeModelAvailability::Bind
             } else {

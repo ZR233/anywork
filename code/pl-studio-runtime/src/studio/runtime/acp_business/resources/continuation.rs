@@ -6,13 +6,14 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::{Result, bail, ensure};
 use pl_acp::session::{RunId, schema};
 use tokio::sync::watch;
 
 use crate::AcpBusinessFailure;
+use crate::studio::runtime::state_cell::StateCell;
 
 pub(crate) type ContinuationFuture<T> =
     Pin<Box<dyn Future<Output = Result<T, AcpBusinessFailure>> + Send>>;
@@ -150,7 +151,7 @@ struct Inner {
 
 /// The single in-memory owner for one ACP member's park lifecycle.
 pub(crate) struct ContinuationOwner {
-    inner: Mutex<Inner>,
+    inner: StateCell<Inner>,
     changed: watch::Sender<u64>,
 }
 
@@ -158,7 +159,7 @@ impl Default for ContinuationOwner {
     fn default() -> Self {
         let (changed, _) = watch::channel(0);
         Self {
-            inner: Mutex::new(Inner {
+            inner: StateCell::new(Inner {
                 park: None,
                 version: 0,
             }),
@@ -179,10 +180,7 @@ impl ContinuationOwner {
         expected_instance: u64,
     ) -> Result<ParkRegistrationReceipt> {
         validate_registration(&registration, expected_generation, expected_instance)?;
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = self.inner.lock();
         if let Some(existing) = &inner.park {
             if equivalent(&existing.registration, &registration) {
                 return Ok(ParkRegistrationReceipt {
@@ -223,10 +221,7 @@ impl ContinuationOwner {
     }
 
     pub(crate) fn revoke(&self, _reason: ParkRevokeReason) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = self.inner.lock();
         if let Some(park) = &mut inner.park
             && !matches!(park.state, ParkState::Done | ParkState::Revoked)
         {
@@ -239,10 +234,7 @@ impl ContinuationOwner {
     /// Stop addresses the originating run, even after its ACP prompt ended.
     /// A stale run must never revoke the new prompt's continuation.
     pub(super) fn revoke_origin(&self, origin: RunId) -> bool {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = self.inner.lock();
         let Some(park) = &mut inner.park else {
             return false;
         };
@@ -263,10 +255,7 @@ impl ContinuationOwner {
     /// Reconciles the exact origin against the current SDK snapshot.  A park
     /// cannot be armed by a newer run or by a stopped/failed origin.
     pub(crate) fn reconcile(&self, snapshot: &pl_acp::session::Snapshot) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = self.inner.lock();
         let Some(park) = &mut inner.park else {
             return;
         };
@@ -317,10 +306,7 @@ impl ContinuationOwner {
     }
 
     pub(crate) fn candidate(&self) -> Option<Arc<ParkRegistration>> {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = self.inner.lock();
         let registration = {
             let park = inner.park.as_mut()?;
             if park.state != ParkState::Armed {
@@ -355,17 +341,13 @@ impl ContinuationOwner {
     pub(crate) fn state(&self) -> Option<(String, ParkState)> {
         self.inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .park
             .as_ref()
             .map(|park| (park.registration.park_id.clone(), park.state))
     }
 
     fn set_state(&self, registration: &ParkRegistration, state: ParkState, error: Option<String>) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = self.inner.lock();
         let Some(park) = &mut inner.park else {
             return;
         };
@@ -385,10 +367,7 @@ impl ContinuationOwner {
     }
 
     pub(crate) fn is_claimed(&self, registration: &ParkRegistration) -> bool {
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inner = self.inner.lock();
         inner.park.as_ref().is_some_and(|park| {
             park.state == ParkState::Claimed && equivalent(&park.registration, registration)
         })

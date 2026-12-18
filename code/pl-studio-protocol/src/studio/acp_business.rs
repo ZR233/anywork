@@ -417,6 +417,8 @@ pub enum AcpSessionEvent {
         id: AcpPermissionId,
 
         request: RequestPermissionRequest,
+        #[serde(default)]
+        can_remember_for_session: bool,
     },
     Configured {
         response: SetSessionConfigOptionResponse,

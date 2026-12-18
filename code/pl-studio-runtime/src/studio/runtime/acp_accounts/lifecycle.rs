@@ -1,7 +1,7 @@
 //! 账户期望状态、后台准备、退避与退役共用原 registry 和唯一驱动。
 //! 不持有第二份进程表；每个实例的实际退出仍由 AccountConnection 汇合。
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use crate::{
@@ -101,7 +101,6 @@ impl AcpAccountInner {
                 if account
                     .initialized_at
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
                     .is_some_and(|started| started.elapsed() >= Duration::from_secs(60))
                 {
                     slot.lifecycle.attempts = 0;
@@ -139,23 +138,13 @@ impl AcpAccountInner {
                     retryable: true,
                 }
             } else {
-                account
-                    .failure
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone()
-                    .unwrap_or(AcpFailure {
-                        code: AcpAuthFailureCode::Transport,
-                        stage: AcpAuthStage::Initialize,
-                        retryable: true,
-                    })
+                account.failure.lock().clone().unwrap_or(AcpFailure {
+                    code: AcpAuthFailureCode::Transport,
+                    stage: AcpAuthStage::Initialize,
+                    retryable: true,
+                })
             };
-            let intentional_upgrade = !cleanup
-                && account
-                    .pending_upgrade_version
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_some();
+            let intentional_upgrade = !cleanup && account.pending_upgrade_version.lock().is_some();
             // A cleanup owner with outstanding physical obligations stays registered.
             if account.settled.load(Ordering::Acquire) {
                 slot.connection.take();
@@ -266,13 +255,10 @@ impl AcpAccountRuntime {
                         changed = true;
                         continue;
                     }
-                    let running_version = slot.connection.as_ref().and_then(|connection| {
-                        connection
-                            .installed_version
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .clone()
-                    });
+                    let running_version = slot
+                        .connection
+                        .as_ref()
+                        .and_then(|connection| connection.installed_version.lock().clone());
                     if running_version
                         .as_deref()
                         .is_some_and(|v| v != installed_version)

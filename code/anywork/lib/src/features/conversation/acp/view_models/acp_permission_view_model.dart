@@ -43,6 +43,24 @@ AcpPermissionRequestPresentation _mapPermissionRequest(
       if (item case final AcpToolDiffView diff) mapAcpDiffPresentation(diff),
   ];
   final rawInput = formatAcpJsonText(fields.rawInput).trim();
+  final allowOnceOptions = event.request.options
+      .where((option) => option.kind == AcpPermissionOptionKindView.allowOnce)
+      .toList(growable: false);
+  final uniqueAllowOnce = allowOnceOptions.length == 1
+      ? allowOnceOptions.single.optionId
+      : null;
+  final ambiguousAllowOnce =
+      uniqueAllowOnce != null &&
+      event.request.options
+              .where((option) => option.optionId == uniqueAllowOnce)
+              .length >
+          1;
+  final sessionAllowOptionId =
+      event.canRememberForSession &&
+          uniqueAllowOnce != null &&
+          !ambiguousAllowOnce
+      ? uniqueAllowOnce.value
+      : null;
   return AcpPermissionRequestPresentation(
     id: idKey,
     title: title,
@@ -58,6 +76,7 @@ AcpPermissionRequestPresentation _mapPermissionRequest(
           tone: _mapOptionTone(option.kind),
         ),
     ],
+    sessionAllowOptionId: sessionAllowOptionId,
     submitting: submitting,
   );
 }
@@ -98,12 +117,19 @@ class AcpPermissionViewModel extends _$AcpPermissionViewModel {
   Future<void> answer(String permissionId, String optionId) =>
       _decide(permissionId, AcpPermissionOptionId(optionId));
 
+  Future<void> allowForSession(String permissionId, String optionId) => _decide(
+    permissionId,
+    AcpPermissionOptionId(optionId),
+    rememberForSession: true,
+  );
+
   Future<void> cancel(String permissionId) => _decide(permissionId, null);
 
   Future<void> _decide(
     String permissionId,
-    AcpPermissionOptionId? option,
-  ) async {
+    AcpPermissionOptionId? option, {
+    bool rememberForSession = false,
+  }) async {
     if (!ref.mounted) return;
     final currentState = ref
         .read(acpConversationStateProvider(threadId))
@@ -151,7 +177,11 @@ class AcpPermissionViewModel extends _$AcpPermissionViewModel {
       return;
     }
     try {
-      await owner.answerPermission(target.id, option);
+      await owner.answerPermission(
+        target.id,
+        option,
+        rememberForSession: rememberForSession,
+      );
       finish(null);
     } catch (error) {
       finish(formatAcpError(error));

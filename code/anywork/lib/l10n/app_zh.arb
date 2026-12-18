@@ -690,7 +690,6 @@
     }
   },
   "statusModelRouteUnavailableFallback": "当前模型路由不可用，请检查账号和模型设置。",
-  "statusModelSwitchWhileRunning": "会话正在执行或等待处理，暂时无法切换模型。请停止当前执行或等待完成后重试。",
   "statusModelSwitchWhileInactive": "会话正在关闭、已关闭或出现故障，无法切换模型。请恢复会话后重试。",
   "statusModelNoticeDismiss": "关闭模型提示",
   "statusExecutorModel": "执行者模型",
@@ -2838,6 +2837,8 @@
     }
   },
   "acpPermissionCancel": "取消",
+  "acpPermissionAllowForSession": "本次会话自动允许",
+  "acpPermissionAllowForSessionTooltip": "仅在当前会话内存中记住该精确工具身份，后续同类调用自动单次放行，不修改对端全局配置。",
   "acpPermissionSubmitting": "正在提交决定…",
   "acpConfigModeFallbackLabel": "模式",
   "acpConfigMoreLabel": "更多设置",

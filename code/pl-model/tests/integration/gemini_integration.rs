@@ -940,6 +940,8 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
         "functionCall":{"name":"lookup","args":{"q":"next"},"id":"provider-1"},
         "thoughtSignature":"SIG_STEP_2",
     });
+    let thought = json!({"thought":true,"text":"private plan","thoughtSignature":"SIG_THOUGHT"});
+    let visible = json!({"text":"public step","thoughtSignature":"SIG_TEXT"});
     let server = tokio::spawn(serve_gemini_sse(
         listener,
         vec![
@@ -949,10 +951,13 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
                 json!({"candidates":[{"content":{"role":"model","parts":[tail]},"finishReason":"STOP"}]}),
             ],
             vec![
-                json!({"candidates":[{"content":{"role":"model","parts":[next]},"finishReason":"STOP"}]}),
+                json!({"candidates":[{"content":{"role":"model","parts":[thought,visible,next]},"finishReason":"STOP"}]}),
             ],
             vec![
                 json!({"candidates":[{"content":{"role":"model","parts":[{"text":"Verified."}]},"finishReason":"STOP"}]}),
+            ],
+            vec![
+                json!({"candidates":[{"content":{"role":"model","parts":[{"text":"Switched."}]},"finishReason":"STOP"}]}),
             ],
         ],
     ));
@@ -965,7 +970,7 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
         .into_iter()
         .find(|model| model.base.slug == "gemini-4-hydrogen")
         .unwrap();
-    let runtime = new_with_account_id("acct-gemini", endpoint, model).unwrap();
+    let runtime = new_with_account_id("acct-gemini", endpoint.clone(), model).unwrap();
     let mut session = ModelFactory::new(ThreadModel::new(runtime, None))
         .open_session()
         .await
@@ -1070,6 +1075,48 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
         });
         records.extend(results.into_iter().rev());
     }
+    session.close().await.unwrap();
+    // Same account and native family, but a different model. An unanswered final
+    // call is closed on the wire only; no original signature can cross this boundary.
+    records.pop().unwrap();
+    let target = bundled_model_definition("gemini")
+        .unwrap()
+        .models
+        .into_iter()
+        .find(|model| model.base.slug == "gemini-4-neon")
+        .unwrap();
+    let mut switched = ModelFactory::new(ThreadModel::new(
+        new_with_account_id("acct-gemini", endpoint, target).unwrap(),
+        None,
+    ))
+    .open_session()
+    .await
+    .unwrap();
+    switched
+        .prepare(ModelRequest {
+            cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("gemini-thread"),
+            thread_id: "gemini-thread".into(),
+            turn_id: "turn".into(),
+            attempt_id: "switched".into(),
+            context: ContextSnapshot {
+                revision: 3,
+                records: records.into(),
+            },
+            tools,
+            tool_call_mode: ToolCallMode::Parallel,
+            solo_tool_ids: Default::default(),
+            committed_private_context: None,
+            resources: None,
+            cancellation: Default::default(),
+            progress: None,
+            members: None,
+        })
+        .await
+        .unwrap()
+        .execute()
+        .await
+        .unwrap();
+    switched.close().await.unwrap();
 
     let captured = tokio::time::timeout(Duration::from_secs(5), server)
         .await
@@ -1091,12 +1138,30 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
     assert_eq!(
         &final_request[continuation.len()..],
         [
-            json!({"role":"model","parts":[next]}),
+            json!({"role":"model","parts":[thought,visible,next]}),
             json!({"role":"user","parts":[
                 {"functionResponse":{"name":"lookup","id":"provider-1","response":{"result":"result next"}}},
             ]}),
         ]
     );
+    let foreign = &captured[3]["contents"];
+    assert!(!foreign.to_string().contains("SIG_"));
+    assert!(!foreign.to_string().contains("private plan"));
+    assert!(!foreign.to_string().contains("future"));
+    assert_eq!(foreign[3]["parts"][0], json!({"text":"public step"}));
+    assert_eq!(
+        foreign[4]["parts"][0]["functionResponse"],
+        json!({
+            "name":"lookup","id":"provider-1","response":{"error":"No result provided"}
+        })
+    );
+    for index in 0..4 {
+        let id = foreign[1]["parts"][index]["functionCall"]["id"]
+            .as_str()
+            .unwrap();
+        assert!(!id.is_empty() && !id.contains(':'));
+        assert_eq!(foreign[2]["parts"][index]["functionResponse"]["id"], id);
+    }
 }
 
 #[tokio::test]

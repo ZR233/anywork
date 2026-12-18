@@ -1,7 +1,7 @@
 //! 账户连接代次持有唯一进程和 SDK join；认证槽位与业务成员仅租用它。
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Result, ensure};
 use futures::FutureExt;
@@ -21,6 +21,7 @@ use crate::studio::runtime::acp_launch::AcpThroughputSource;
 use crate::studio::runtime::acp_worker::{
     AcpSpawnError, AcpSpawnRequest, AcpWorker, PROCESS_CLEANUP_LIMIT, Reclaim,
 };
+use crate::studio::runtime::state_cell::{AsyncStateCell, StateCell};
 use crate::{AcpAuthFailureCode, AcpAuthStage, AcpConnectionState};
 
 #[derive(Clone)]
@@ -39,21 +40,21 @@ pub(crate) struct AccountConnection {
     cancel: CancellationToken,
     pub(super) cleanup: pl_acp::auth::CleanupBudget,
     ready: watch::Receiver<Option<Result<PreparedConnection, AcpFailure>>>,
-    protocol: Mutex<Option<pl_acp::connection::Connection>>,
-    members: Mutex<Vec<Arc<AcpResources>>>,
+    protocol: StateCell<Option<pl_acp::connection::Connection>>,
+    members: StateCell<Vec<Arc<AcpResources>>>,
     // Even after a member closes, the official process can retain its helper image.
     mcp_source: crate::host_mcp_assets::HostMcpSource,
-    frontend: tokio::sync::Mutex<Frontend>,
+    frontend: AsyncStateCell<Frontend>,
     join: AcpTaskSlot,
     pub(super) settled: AtomicBool,
     pub(super) supervisor_finished: AtomicBool,
-    pub(super) failure: Mutex<Option<AcpFailure>>,
-    pub(super) initialized_at: Mutex<Option<tokio::time::Instant>>,
-    pub(super) installed_version: Mutex<Option<String>>,
-    pub(super) pending_upgrade_version: Mutex<Option<String>>,
+    pub(super) failure: StateCell<Option<AcpFailure>>,
+    pub(super) initialized_at: StateCell<Option<tokio::time::Instant>>,
+    pub(super) installed_version: StateCell<Option<String>>,
+    pub(super) pending_upgrade_version: StateCell<Option<String>>,
     pub(super) launch_now: tokio::sync::Notify,
     retirement_wake: Arc<tokio::sync::Notify>,
-    issue: Mutex<Option<String>>,
+    issue: StateCell<Option<String>>,
     retry: tokio::sync::Notify,
     member_close_changed: tokio::sync::Notify,
 }
@@ -70,7 +71,6 @@ impl AccountConnection {
             || self
                 .protocol
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .is_some_and(pl_acp::connection::Connection::is_closed)
     }
@@ -84,26 +84,17 @@ impl AccountConnection {
 
     fn close_members(&self) {
         self.cancel.cancel();
-        if let Some(protocol) = self
-            .protocol
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
+        if let Some(protocol) = self.protocol.lock().as_ref() {
             protocol.cancel();
         }
-        let members = self
-            .members
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let members = self.members.lock().clone();
         for member in members {
             member.begin_close(crate::session::ClosePurpose::Preserve);
         }
     }
 
     pub(crate) fn attach(&self, member: &Arc<AcpResources>) -> Result<()> {
-        let mut members = self.members.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut members = self.members.lock();
         ensure!(
             !self.cancel.is_cancelled(),
             "ACP account connection is closing"
@@ -115,29 +106,23 @@ impl AccountConnection {
 
     /// 在持 `members` 锁期间检查活跃成员并在非空时原子写入待升级目标版本，避免与成员关闭发生竞态。
     pub(super) fn mark_pending_upgrade_if_active(&self, version: &str) -> bool {
-        let mut members = self.members.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut members = self.members.lock();
         members.retain(|member| member.has_obligations());
         if members.is_empty() {
             return false;
         }
-        *self
-            .pending_upgrade_version
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(version.to_owned());
+        *self.pending_upgrade_version.lock() = Some(version.to_owned());
         true
     }
 
     pub(crate) fn notify_member_closed(&self) {
         let should_cancel = {
-            let mut members = self.members.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut members = self.members.lock();
             members.retain(|member| member.has_obligations());
             if !members.is_empty() {
                 false
             } else {
-                self.pending_upgrade_version
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_some()
+                self.pending_upgrade_version.lock().is_some()
             }
         };
         // The retirement supervisor is the sole waiter at this phase. Keep a permit
@@ -187,8 +172,7 @@ impl AccountConnection {
         let mut frontend = self.frontend.lock().await;
         if let Some(preparation) = frontend.preparation.as_mut() {
             if !matches!(preparation.await, Ok(Ok(_))) {
-                *self.issue.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some("ACP Host MCP preparation failed during shutdown".into());
+                *self.issue.lock() = Some("ACP Host MCP preparation failed during shutdown".into());
             }
             frontend.preparation.take();
         }
@@ -276,12 +260,7 @@ impl AccountConnection {
             self.retirement_wake.notify_one();
         }
         joined?;
-        if let Some(issue) = self
-            .issue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        {
+        if let Some(issue) = self.issue.lock().clone() {
             anyhow::bail!(issue);
         }
         ensure!(
@@ -406,20 +385,20 @@ impl AcpAccountRuntime {
                 cancel: CancellationToken::new(),
                 cleanup: pl_acp::auth::CleanupBudget::new(PROCESS_CLEANUP_LIMIT),
                 ready,
-                protocol: Mutex::new(None),
-                members: Mutex::new(Vec::new()),
+                protocol: StateCell::new(None),
+                members: StateCell::new(Vec::new()),
                 mcp_source: inner.mcp_source.clone(),
-                frontend: tokio::sync::Mutex::new(Frontend::default()),
+                frontend: AsyncStateCell::new(Frontend::default()),
                 join: AcpTaskSlot::default(),
                 settled: AtomicBool::new(false),
                 supervisor_finished: AtomicBool::new(false),
-                failure: Mutex::new(None),
-                initialized_at: Mutex::new(None),
-                installed_version: Mutex::new(None),
-                pending_upgrade_version: Mutex::new(None),
+                failure: StateCell::new(None),
+                initialized_at: StateCell::new(None),
+                installed_version: StateCell::new(None),
+                pending_upgrade_version: StateCell::new(None),
                 launch_now: tokio::sync::Notify::new(),
                 retirement_wake: inner.retirement_wake.clone(),
-                issue: Mutex::new(None),
+                issue: StateCell::new(None),
                 retry: tokio::sync::Notify::new(),
                 member_close_changed: tokio::sync::Notify::new(),
             });
@@ -519,28 +498,19 @@ async fn supervise(
     } = match launched {
         Ok(launch) => launch,
         Err(error) => {
-            *account
-                .failure
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
+            *account.failure.lock() = Some(error.clone());
             publish.send_replace(Some(Err(error)));
             account.cancel.cancel();
             account.settled.store(true, Ordering::Release);
             return;
         }
     };
-    *account
-        .installed_version
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = expected_version.clone();
+    *account.installed_version.lock() = expected_version.clone();
     let streams = worker.take_streams();
     if let Some((writer, reader)) = streams {
         let (protocol, driver) =
             pl_acp::connection::channel(expected_version.clone(), account.cleanup.clone());
-        *account
-            .protocol
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(protocol.clone());
+        *account.protocol.lock() = Some(protocol.clone());
         if account.cancel.is_cancelled() {
             protocol.cancel();
         }
@@ -568,11 +538,11 @@ async fn supervise(
                     initialized = true;
                     match result {
                         Ok(_) => {
-                            *account.initialized_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(tokio::time::Instant::now());
+                            *account.initialized_at.lock() = Some(tokio::time::Instant::now());
                             inner.connection_state(&account, AcpConnectionState::Ready);
                         }
                         Err(error) => {
-                            *account.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(super::mapping::map_auth_error(&pl_acp::auth::AuthError::from_connection(error)));
+                            *account.failure.lock() = Some(super::mapping::map_auth_error(&pl_acp::auth::AuthError::from_connection(error)));
                         }
                     }
                 }
@@ -599,18 +569,14 @@ async fn supervise(
                         cleanup_timed_out = exit.cleanup_timed_out,
                         "ACP SDK did not confirm transport cleanup"
                     );
-                    *account.issue.lock().unwrap_or_else(PoisonError::into_inner) =
+                    *account.issue.lock() =
                         Some("ACP SDK did not confirm transport cleanup".into());
                 } else if let Err(error) = exit.result {
-                    account
-                        .failure
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .get_or_insert_with(|| {
-                            super::mapping::map_auth_error(
-                                &pl_acp::auth::AuthError::from_connection(error),
-                            )
-                        });
+                    account.failure.lock().get_or_insert_with(|| {
+                        super::mapping::map_auth_error(&pl_acp::auth::AuthError::from_connection(
+                            error,
+                        ))
+                    });
                 }
             }
             Err(error) => {
@@ -620,8 +586,7 @@ async fn supervise(
                     panicked = error.is_panic(),
                     "ACP SDK task join failed"
                 );
-                *account.issue.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some("ACP SDK task join failed".into());
+                *account.issue.lock() = Some("ACP SDK task join failed".into());
             }
         }
     } else {
@@ -633,7 +598,7 @@ async fn supervise(
         match worker.reclaim().await {
             Reclaim::Stopped => break,
             Reclaim::Settled(issue) => {
-                *account.issue.lock().unwrap_or_else(PoisonError::into_inner) = Some(issue);
+                *account.issue.lock() = Some(issue);
                 break;
             }
             Reclaim::Pending(issue) => {
@@ -642,7 +607,7 @@ async fn supervise(
                     connection_revision = account.revision,
                     "ACP worker remains pending during process and pipe cleanup"
                 );
-                *account.issue.lock().unwrap_or_else(PoisonError::into_inner) = Some(issue);
+                *account.issue.lock() = Some(issue);
                 inner.connection_state(
                     &account,
                     AcpConnectionState::Blocked {
@@ -660,11 +625,7 @@ async fn supervise(
     }
     let mut retry_failed = false;
     loop {
-        let members = account
-            .members
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let members = account.members.lock().clone();
         let results = futures::future::join_all(members.iter().map(|member| async {
             if retry_failed {
                 member.close().await
@@ -701,11 +662,7 @@ async fn supervise(
             () = account.retry.notified() => true,
         };
     }
-    account
-        .members
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    account.members.lock().clear();
     account.close_frontend().await;
     account.settled.store(true, Ordering::Release);
 }

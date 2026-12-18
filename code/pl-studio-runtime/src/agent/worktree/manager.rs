@@ -222,6 +222,9 @@ impl WorktreeManager {
         preferred_branch: Option<&str>,
     ) -> Result<pl_git::RestoredWorktreeInfo, WorktreeError> {
         self.backend
+            .create_parent(&self.pool_root, target_path)
+            .await?;
+        self.backend
             .restore_snapshot(&self.repo_root, target_path, snapshot_ref, preferred_branch)
             .await
     }
@@ -676,7 +679,9 @@ impl WorktreeManager {
                     &self.repo_root,
                     &handle.path,
                     policy == WorktreeCleanupPolicy::Discard,
-                    observed.as_ref().map(|(head, _)| head.as_str()),
+                    observed
+                        .as_ref()
+                        .and_then(|(head, _)| (!head.is_empty()).then_some(head.as_str())),
                     observed.as_ref().map(|(_, site)| site.as_str()),
                 )
                 .await?;

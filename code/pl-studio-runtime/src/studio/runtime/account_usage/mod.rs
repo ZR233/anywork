@@ -4,7 +4,7 @@ mod cache;
 pub(crate) use cache::AccountUsageCacheMigrationError;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use crate::{
     AccountUsageFailure, AccountUsageFailureCode, AccountUsageObservation, AccountUsagePhase,
@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use crate::account_usage::{AccountUsageQueryOutcome, query_account_usage};
 use crate::config::{ConfigRuntime, ConfigRuntimeSnapshot};
 use crate::studio::ids::unix_seconds;
+use crate::studio::runtime::state_cell::{AsyncStateCell, StateCell};
 use crate::studio::store::settings::payload::KEY as CACHE_KEY;
 use pl_studio_storage::studio_store::StudioStorage;
 
@@ -29,10 +30,10 @@ use super::task_registry::{RetainedTaskRegistry, business_task_result};
 pub(crate) struct AccountUsageRuntime {
     storage: StudioStorage,
     config: ConfigRuntime,
-    state: Arc<Mutex<UsageState>>,
-    tasks: Arc<Mutex<UsageTasks>>,
-    commit: Arc<tokio::sync::Mutex<()>>,
-    updates: watch::Sender<()>,
+    state: Arc<StateCell<UsageState>>,
+    tasks: Arc<StateCell<UsageTasks>>,
+    commit: Arc<AsyncStateCell<()>>,
+    updates: watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -52,9 +53,9 @@ async fn wait_usage(task: &TaskCompletion<Result<()>>) -> Result<()> {
 }
 
 struct UsageConfigObserver {
-    state: Weak<Mutex<UsageState>>,
-    tasks: Weak<Mutex<UsageTasks>>,
-    updates: watch::Sender<()>,
+    state: Weak<StateCell<UsageState>>,
+    tasks: Weak<StateCell<UsageTasks>>,
+    updates: watch::Sender<u64>,
 }
 
 impl crate::config::SettingsCommitObserver for UsageConfigObserver {
@@ -62,7 +63,7 @@ impl crate::config::SettingsCommitObserver for UsageConfigObserver {
         let Some(state) = self.state.upgrade() else {
             return;
         };
-        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = state.lock();
         let mut changed = false;
         state.accounts.retain(|id, _| {
             let keep = snapshot.usage_query_revision(id).is_some();
@@ -92,11 +93,12 @@ impl crate::config::SettingsCommitObserver for UsageConfigObserver {
             state.revision = state.revision.saturating_add(1);
             state.updated_at = unix_seconds();
             // No IO/await/reentry while ConfigRuntime holds its command boundary.
-            let _ = self.updates.send(());
+            self.updates
+                .send_modify(|revision| *revision = revision.saturating_add(1));
         }
         drop(state);
         if let Some(tasks) = self.tasks.upgrade() {
-            let tasks = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            let tasks = tasks.lock();
             for (id, task) in tasks.active_pairs() {
                 if snapshot.usage_query_revision(id) != Some(task.payload) {
                     task.cancel.cancel();
@@ -111,14 +113,14 @@ impl AccountUsageRuntime {
         Self {
             storage,
             config,
-            updates: watch::channel(()).0,
-            state: Arc::new(Mutex::new(UsageState::default())),
-            tasks: Arc::new(Mutex::new(UsageTasks::default())),
-            commit: Arc::new(tokio::sync::Mutex::new(())),
+            updates: watch::channel(0u64).0,
+            state: Arc::new(StateCell::new(UsageState::default())),
+            tasks: Arc::new(StateCell::new(UsageTasks::default())),
+            commit: Arc::new(AsyncStateCell::new(())),
         }
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
         self.updates.subscribe()
     }
 
@@ -131,7 +133,7 @@ impl AccountUsageRuntime {
             let state = cache::load(&value, &config.config.models.accounts, |id| {
                 config.usage_query_revision(id)
             })?;
-            *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state;
+            *self.state.lock() = state;
         }
         self.config
             .install_settings_observer(Arc::new(UsageConfigObserver {
@@ -143,7 +145,7 @@ impl AccountUsageRuntime {
     }
 
     pub(crate) fn observations(&self) -> (u64, Vec<AccountUsageObservation>) {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = self.state.lock();
         (state.revision, state.accounts.values().cloned().collect())
     }
 
@@ -151,7 +153,7 @@ impl AccountUsageRuntime {
     pub(crate) async fn check(&self, account_id: &str) -> Result<()> {
         let id = AccountId::new(account_id)?;
         let finished = {
-            let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            let tasks = self.tasks.lock();
             tasks
                 .finished_ids()
                 .into_iter()
@@ -160,7 +162,7 @@ impl AccountUsageRuntime {
         };
         for (key, task) in finished {
             let outcome = wait_usage(&task).await;
-            let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut tasks = self.tasks.lock();
             if tasks.remove(key) && outcome.is_err() {
                 tracing::warn!(
                     "a completed usage operation failed; its typed failure remains observable"
@@ -182,11 +184,11 @@ impl AccountUsageRuntime {
         let task = {
             // The commit observer and admission share this short state boundary. An older caller
             // arriving after a newer generation must not cancel/overwrite that generation's slot.
-            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let state = self.state.lock();
             if state.accounts.get(&id).map(|entry| entry.query_revision) != Some(revision) {
                 return Ok(());
             }
-            let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut tasks = self.tasks.lock();
             if tasks.is_closing() {
                 return Err(stopped());
             }
@@ -241,7 +243,7 @@ impl AccountUsageRuntime {
         cancel: CancellationToken,
     ) -> Result<()> {
         let accepted = self.config.if_usage_query_current(&id, revision, || {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.state.lock();
             if let Some(entry) = state.accounts.get_mut(&id) {
                 entry.phase = AccountUsagePhase::Querying;
                 entry.operation_id = Some(operation_id.clone());
@@ -260,7 +262,7 @@ impl AccountUsageRuntime {
         };
         let _commit = self.commit.lock().await;
         let accepted = self.config.if_usage_query_current(&id, revision, || {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.state.lock();
             if let Some(entry) = state.accounts.get_mut(&id) {
                 complete_observation(entry, observed.clone());
                 self.publish_locked(&mut state);
@@ -269,7 +271,7 @@ impl AccountUsageRuntime {
         if !accepted {
             return Ok(());
         }
-        let encoded = cache::encode(&self.state.lock().unwrap_or_else(PoisonError::into_inner))?;
+        let encoded = cache::encode(&self.state.lock())?;
         // Worker is never aborted while this durable operation is in flight.
         self.storage
             .settings_store()
@@ -281,12 +283,13 @@ impl AccountUsageRuntime {
     fn publish_locked(&self, state: &mut UsageState) {
         state.revision = state.revision.saturating_add(1);
         state.updated_at = unix_seconds();
-        let _ = self.updates.send(());
+        self.updates
+            .send_modify(|revision| *revision = revision.saturating_add(1));
     }
 
     fn fail_query(&self, id: &AccountId, revision: u64) {
         let result = self.config.if_usage_query_current(id, revision, || {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.state.lock();
             if let Some(entry) = state.accounts.get_mut(id) {
                 entry.phase = AccountUsagePhase::Failed;
                 entry.failure = Some(AccountUsageFailure {
@@ -303,13 +306,13 @@ impl AccountUsageRuntime {
     }
 
     pub(crate) fn request_close(&self) {
-        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tasks = self.tasks.lock();
         let _ = tasks.begin_close();
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
         let retained = {
-            let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut tasks = self.tasks.lock();
             tasks.begin_close()
         };
         let mut failure = None;
@@ -321,7 +324,7 @@ impl AccountUsageRuntime {
         if let Some(error) = failure {
             return Err(error);
         }
-        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tasks = self.tasks.lock();
         tasks.clear();
         Ok(())
     }

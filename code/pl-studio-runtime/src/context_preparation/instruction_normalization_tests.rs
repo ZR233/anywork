@@ -302,9 +302,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
             &route,
             model,
             Some(manager),
-            &Default::default(),
             instructions,
-            None,
         )))
         .await?;
 

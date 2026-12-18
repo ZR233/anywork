@@ -3353,12 +3353,6 @@ abstract class AppLocalizations {
   /// **'The current model route is unavailable. Check the account and model settings.'**
   String get statusModelRouteUnavailableFallback;
 
-  /// No description provided for @statusModelSwitchWhileRunning.
-  ///
-  /// In en, this message translates to:
-  /// **'This session is running or waiting for input, so the model cannot be changed yet. Stop the current run or wait for it to finish.'**
-  String get statusModelSwitchWhileRunning;
-
   /// No description provided for @statusModelSwitchWhileInactive.
   ///
   /// In en, this message translates to:
@@ -12746,6 +12740,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Cancel'**
   String get acpPermissionCancel;
+
+  /// No description provided for @acpPermissionAllowForSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow for session'**
+  String get acpPermissionAllowForSession;
+
+  /// No description provided for @acpPermissionAllowForSessionTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember this exact tool identity in memory for the current session only and auto-approve future matching requests once without modifying agent-wide settings.'**
+  String get acpPermissionAllowForSessionTooltip;
 
   /// No description provided for @acpPermissionSubmitting.
   ///

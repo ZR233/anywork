@@ -21,6 +21,24 @@ fn protocol_error(message: impl Into<String>) -> PureError {
     .into()
 }
 
+// Pi google-shared.ts applies this only when constructing Parts. Native replay below
+// always uses the actual upstream id (including its absence), not a generated one.
+fn requires_tool_call_id(model: &str) -> bool {
+    if model.starts_with("claude-") || model.starts_with("gpt-oss-") {
+        return true;
+    }
+    let lower = model.to_ascii_lowercase();
+    lower
+        .match_indices("gemini-")
+        .find_map(|(index, prefix)| {
+            let suffix = &lower[index + prefix.len()..];
+            let version = suffix.strip_prefix("live-").unwrap_or(suffix);
+            let digits = version.bytes().take_while(u8::is_ascii_digit).count();
+            version[..digits].parse::<u32>().ok()
+        })
+        .is_some_and(|major| major >= 3)
+}
+
 pub fn validate_model_path_segment(model: &str) -> Result<String> {
     let trimmed = model.trim();
     if trimmed.is_empty()
@@ -68,6 +86,7 @@ pub fn build_http_request(
         .as_deref()
         .unwrap_or(&model.base.slug);
     let sent_model = validate_model_path_segment(raw_model)?;
+    let include_ids = requires_tool_call_id(&sent_model);
     let path_and_query = format!("/models/{sent_model}:streamGenerateContent?alt=sse");
 
     let replay_by_start: BTreeMap<_, _> = request
@@ -148,7 +167,8 @@ pub fn build_http_request(
                         let mut fc = Map::new();
                         fc.insert("name".into(), Value::String(call.name.clone()));
                         fc.insert("args".into(), args);
-                        let id = (!call.call_id.is_empty()).then_some(call.call_id.as_str());
+                        let id = (include_ids && !call.call_id.is_empty())
+                            .then_some(call.call_id.as_str());
                         if let Some(id) = id {
                             if !upstream_ids.insert(id) {
                                 return Err(protocol_error(
@@ -180,7 +200,12 @@ pub fn build_http_request(
                     let text = message_content_text(&message.content);
                     let mut fr = Map::new();
                     fr.insert("name".into(), Value::String(name.to_owned()));
-                    fr.insert("response".into(), json!({ "result": text }));
+                    let response = if message.is_tool_result_error() {
+                        json!({ "error": text })
+                    } else {
+                        json!({ "result": text })
+                    };
+                    fr.insert("response".into(), response);
                     if let Some(id) = id {
                         fr.insert("id".into(), Value::String(id.to_owned()));
                     }

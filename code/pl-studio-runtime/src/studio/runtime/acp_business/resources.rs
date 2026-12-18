@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use crate::studio::WorkspaceUsageLease;
 use crate::studio::runtime::acp_accounts::AccountConnection;
 use crate::studio::runtime::acp_host_mcp::{HostMcp, HostMcpLaunch};
+use crate::studio::runtime::state_cell::{AsyncStateCell, StateCell};
 use crate::studio::thread_factory::StudioThreadFactory;
 use crate::studio::thread_factory::mcp_index::ThreadMcpSlot;
 use crate::{
@@ -225,8 +226,8 @@ pub(crate) struct AcpResources {
     pub(crate) workspace_id: String,
     pub(super) account_summary: AcpAccountSummary,
     pub(super) protocol_cwd: OnceLock<String>,
-    turn_host_states: Arc<std::sync::Mutex<TurnHostStates>>,
-    ready_lsp_languages: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    turn_host_states: Arc<StateCell<TurnHostStates>>,
+    ready_lsp_languages: StateCell<std::collections::BTreeSet<String>>,
     pub(crate) completion: super::AcpSessionCompletion,
     /// Whether preparation starts parked, with no initiating display consumer.
     pub(super) opens_headless: bool,
@@ -235,18 +236,18 @@ pub(crate) struct AcpResources {
     permission_decisions: Arc<PermissionDecisions>,
     initial_configuration: AtomicBool,
     sdk_cleanup: pl_acp::auth::CleanupBudget,
-    close_machine: std::sync::Mutex<CloseMachine>,
+    close_machine: StateCell<CloseMachine>,
     close_delete: CancellationToken,
     pub(crate) thread_id: OnceLock<String>,
     /// The opener may still owe the directory association of a successful remote open.
     pub(super) open_publication: Mutex<()>,
-    owned: Mutex<Owned>,
+    owned: AsyncStateCell<Owned>,
     /// 绑定到本次执行的统计适配器；协议 hook 由此获得唯一统计 sink。
     statistics: OnceLock<Arc<AcpStatistics>>,
     interaction_wakeup_error: watch::Sender<Option<String>>,
     association_gate: Mutex<()>,
     obligations: AtomicBool,
-    host_mcp: std::sync::Mutex<Option<HostMcp>>,
+    host_mcp: StateCell<Option<HostMcp>>,
     host_preparation: Mutex<()>,
     /// This member's own MCP owner. Sibling ACP sessions sharing one account process each keep a
     /// separate slot, so their upstream connections never mix.
@@ -260,10 +261,10 @@ pub(crate) struct AcpResources {
     pub(in crate::studio::runtime) workflow_plan: OnceLock<Arc<super::AcpWorkflowPlanOwner>>,
     /// Member lease of the account-cached image; the account retains its own lease until
     /// the entire ACP process tree is joined, independently of this session's service.
-    mcp_frontend: std::sync::Mutex<Option<crate::host_mcp_assets::HostMcpAsset>>,
+    mcp_frontend: StateCell<Option<crate::host_mcp_assets::HostMcpAsset>>,
     mounted_mcp: OnceLock<MountedHostMcp>,
     report_delivery: OnceLock<AcpReportDelivery>,
-    report_slot: std::sync::Mutex<ReportSlot>,
+    report_slot: StateCell<ReportSlot>,
     report_retry: Arc<tokio::sync::Notify>,
     /// Publication may outlive the member operation permit (e.g. a queued replacement).
     prompt_publication: Arc<Mutex<()>>,
@@ -310,8 +311,8 @@ impl AcpResources {
             workspace_id,
             account_summary,
             protocol_cwd: OnceLock::new(),
-            turn_host_states: Arc::default(),
-            ready_lsp_languages: std::sync::Mutex::default(),
+            turn_host_states: Arc::new(StateCell::new(TurnHostStates::default())),
+            ready_lsp_languages: StateCell::new(std::collections::BTreeSet::new()),
             completion,
             opens_headless,
             session: OnceLock::new(),
@@ -319,11 +320,11 @@ impl AcpResources {
             cancellation,
             initial_configuration: AtomicBool::new(false),
             sdk_cleanup,
-            close_machine: Default::default(),
+            close_machine: StateCell::new(CloseMachine::default()),
             close_delete: CancellationToken::new(),
             thread_id: OnceLock::new(),
             open_publication: Mutex::new(()),
-            owned: Mutex::new(Owned {
+            owned: AsyncStateCell::new(Owned {
                 driver: None,
                 join: None,
                 exit: None,
@@ -341,7 +342,7 @@ impl AcpResources {
             interaction_wakeup_error: watch::channel(None).0,
             obligations: AtomicBool::new(true),
             association_gate: Mutex::new(()),
-            host_mcp: std::sync::Mutex::new(None),
+            host_mcp: StateCell::new(None),
             host_preparation: Mutex::new(()),
             mcp: ThreadMcpSlot::default(),
             mcp_factory: OnceLock::new(),
@@ -349,10 +350,10 @@ impl AcpResources {
             installer_abort: OnceLock::new(),
             workspace_tools: OnceLock::new(),
             workflow_plan: OnceLock::new(),
-            mcp_frontend: std::sync::Mutex::new(None),
+            mcp_frontend: StateCell::new(None),
             mounted_mcp: OnceLock::new(),
             report_delivery: OnceLock::new(),
-            report_slot: std::sync::Mutex::default(),
+            report_slot: StateCell::new(ReportSlot::default()),
             report_retry: Arc::default(),
             prompt_publication: Arc::default(),
             composer_receipts: Default::default(),
@@ -637,10 +638,7 @@ impl AcpResources {
             "ACP Host MCP preparation was closed"
         );
         ensure!(
-            self.host_mcp
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none(),
+            self.host_mcp.lock().is_none(),
             "ACP Host MCP was already prepared"
         );
         // Launch owns its partial resources until this guard parks them, including on drop.
@@ -736,13 +734,7 @@ impl AcpResources {
     pub(crate) fn program_history_for_test(
         &self,
     ) -> Option<Arc<crate::studio::storage::thread_writer::HistoryChannel>> {
-        self.host_mcp
-            .lock()
-            .unwrap()
-            .as_ref()?
-            .program
-            .history
-            .clone()
+        self.host_mcp.lock().as_ref()?.program.history.clone()
     }
 
     pub(crate) async fn host_mcp_frontend(&self) -> Result<crate::host_mcp_assets::HostMcpAsset> {
@@ -783,10 +775,7 @@ impl AcpResources {
     pub(super) fn host_context_observer(&self) -> pl_acp::session::OnHostContext {
         let states = self.turn_host_states.clone();
         Box::new(move |event| {
-            states
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .observe(event);
+            states.lock().observe(event);
         })
     }
 
@@ -800,9 +789,7 @@ impl AcpResources {
                 return;
             };
             host_state.run_sequence = Some(run.sequence);
-            let mut states = states
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut states = states.lock();
             if states.selected != Some(run) {
                 return;
             }
@@ -815,10 +802,7 @@ impl AcpResources {
         &self,
         languages: &std::collections::BTreeMap<String, bool>,
     ) -> std::collections::BTreeSet<String> {
-        let mut retained = self
-            .ready_lsp_languages
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut retained = self.ready_lsp_languages.lock();
         crate::context_preparation::update_ready_lsp_languages(languages, &mut retained)
     }
 
@@ -830,7 +814,6 @@ impl AcpResources {
         // Bound this read by the run visible in that SDK snapshot.
         self.turn_host_states
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .recent
             .iter()
             .find(|state| {
@@ -1010,12 +993,7 @@ impl AcpResources {
         if let Some(installer) = self.installer_abort.get() {
             installer.abort();
         }
-        if let Some(host) = self
-            .host_mcp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
+        if let Some(host) = self.host_mcp.lock().as_ref() {
             host.request_shutdown();
         }
         // Producer admission and the catalog installer close with the same cancellation that
@@ -1060,12 +1038,13 @@ impl AcpResources {
         &self,
         id: pl_acp::session::PermissionId,
         option: Option<sdk::PermissionOptionId>,
+        remember_for_session: bool,
         tool_decision: Option<PermissionDecision>,
     ) -> Result<(), pl_acp::session::Error> {
         let decisions = self.permission_decisions.clone();
         self.session()
             .map_err(|_| pl_acp::session::Error::NotReady)?
-            .answer_permission_with_receipt(id, option, move |wire| {
+            .answer_permission_with_receipt(id, option, remember_for_session, move |wire| {
                 use pl_acp::session::AcceptedPermission::Selected;
                 use sdk::PermissionOptionKind::{AllowAlways, AllowOnce, RejectAlways, RejectOnce};
                 // Only the tool path may deliberately use wire cancellation
@@ -1295,22 +1274,14 @@ struct HostPreparation<'a> {
 
 impl Drop for HostPreparation<'_> {
     fn drop(&mut self) {
-        let mut slot = self
-            .resources
-            .host_mcp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = self.resources.host_mcp.lock();
         if self.resources.cancellation.is_cancelled()
             && let Some(service) = &self.service
         {
             service.request_shutdown();
         }
         *slot = self.service.take();
-        *self
-            .resources
-            .mcp_frontend
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.frontend.take();
+        *self.resources.mcp_frontend.lock() = self.frontend.take();
     }
 }
 
