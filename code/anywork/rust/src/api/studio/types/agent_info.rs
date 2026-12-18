@@ -121,6 +121,7 @@ pub struct BridgeAcpAgentInfoSnapshot {
     pub latest_turn_host_state: Option<BridgeAcpLatestTurnHostState>,
     pub workspace: Option<BridgeAcpWorkspaceBindingSummary>,
     pub host_mcp: Option<BridgeAcpHostMcpSummary>,
+    pub active_mcp_servers: Vec<String>,
     pub snapshot_at: i64,
 }
 

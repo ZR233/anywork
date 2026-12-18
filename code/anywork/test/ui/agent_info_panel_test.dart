@@ -1174,6 +1174,94 @@ void main() {
       expect(selectedChild, 'thread-child-1');
     },
   );
+
+  testWidgets(
+    'ACP Agent Info renders active MCP servers with shared tag group and refreshes on threadMcp updates',
+    (tester) async {
+      _window(tester);
+      final harness = await AcpComponentHarness.create();
+      addTearDown(() => harness.close(tester));
+
+      var reads = 0;
+      harness.port.onReadAgentInfo = (_) async {
+        reads += 1;
+        return _acp(
+          activeMcpServers: reads == 1 ? const [] : const ['dart', 'github'],
+        );
+      };
+
+      harness.showThreadMcpPage();
+      await tester.pumpWidget(
+        harness.scope(const AcpWorkspaceConnector(threadId: 'thread')),
+      );
+      await pumpClientFuture(
+        tester,
+        harness.emitThreadMcp(
+          const ThreadMcpStateSnapshot(
+            threadId: 'thread',
+            scope: McpScope.host(),
+            generation: 1,
+            active: true,
+            servers: [],
+          ),
+        ),
+        'emit initial thread MCP snapshot',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(_entry);
+      await tester.pumpAndSettle();
+      expect(reads, 1);
+      expect(find.text('dart'), findsNothing);
+
+      // Background MCP server becomes ready -> generation increments -> panel refreshes.
+      await pumpClientFuture(
+        tester,
+        harness.emitThreadMcp(
+          const ThreadMcpStateSnapshot(
+            threadId: 'thread',
+            scope: McpScope.host(),
+            generation: 2,
+            active: true,
+            servers: [
+              ThreadMcpServerState(
+                id: 'dart',
+                effectiveSource: McpEffectiveSource.hostServer,
+                executionLocation: McpExecutionLocation.hostLocal(),
+                transport: 'stdio',
+                endpointSummary: 'dart mcp-server',
+                lifecycle: ThreadMcpLifecycleKind.available,
+                toolCount: 14,
+              ),
+            ],
+          ),
+        ),
+        'emit ready thread MCP snapshot',
+      );
+      await tester.pumpAndSettle();
+      expect(reads, 2);
+
+      await tester.scrollUntilVisible(
+        find.text('dart'),
+        200,
+        scrollable: find
+            .descendant(of: _panelScroll, matching: find.byType(Scrollable))
+            .first,
+      );
+      expect(find.text('dart'), findsOneWidget);
+      expect(find.text('github'), findsOneWidget);
+      expect(find.text('MCP'), findsOneWidget);
+      // Host MCP bridge summary remains visible alongside upstream MCP servers.
+      await tester.scrollUntilVisible(
+        find.text(_l10n(tester).agentInfoHostMcp),
+        200,
+        scrollable: find
+            .descendant(of: _panelScroll, matching: find.byType(Scrollable))
+            .first,
+      );
+      expect(find.text(_l10n(tester).agentInfoHostMcp), findsOneWidget);
+    },
+  );
 }
 
 void _window(WidgetTester tester) {
@@ -1331,6 +1419,7 @@ AcpAgentInfoSnapshot _acp({
   AgentModeSummary? hostMode,
   String? lastStopReason,
   AcpHostInstructionsState? instructionsState,
+  List<String> activeMcpServers = const [],
 }) => AcpAgentInfoSnapshot(
   threadId: cold ? 'cold-thread' : 'thread',
   role: 'root',
@@ -1376,6 +1465,7 @@ AcpAgentInfoSnapshot _acp({
           toolCount: 8,
           observedToolCalls: 4,
         ),
+  activeMcpServers: activeMcpServers,
   snapshotAt: 100,
 );
 

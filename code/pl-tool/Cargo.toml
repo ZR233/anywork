@@ -41,6 +41,7 @@ secrecy = { workspace = true }
 futures = { workspace = true }
 tokio-util = { workspace = true, features = ["rt"] }
 reqwest = { workspace = true }
+url = { workspace = true }
 which = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }

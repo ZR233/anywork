@@ -159,7 +159,7 @@ class _AcpStartedItemsConnector extends ConsumerWidget {
         startedMcpService(server),
     ];
     // 活跃态只取权威 owner 事实：会话阶段与空列表都无法区分“已启动且没有配置服务”
-    // 与“没有 owner（能力关闭、只读、受限或尚未就绪）”。
+    // 与“没有 owner（能力关闭、只读或尚未就绪）”。
     final active = mcp.value?.active ?? false;
     // 没有观察到事实时保留失败原因与重新取得的入口；它不冒充 MCP 重连命令。
     final retrySync = mcp.sync.phase == DomainSyncPhase.failed

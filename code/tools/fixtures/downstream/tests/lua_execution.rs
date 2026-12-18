@@ -19,10 +19,10 @@ impl lua::ToolHost for Host {
         &self,
         _name: String,
         arguments: String,
-    ) -> Result<Option<serde_json::Value>, lua::CallFailure> {
+    ) -> Result<Option<lua::HostValue>, lua::CallFailure> {
         let value: serde_json::Value = serde_json::from_str(&arguments)
             .map_err(|err| lua::CallFailure::from(err.to_string()))?;
-        Ok(Some(value))
+        Ok(Some(lua::HostValue::Json(value)))
     }
 }
 

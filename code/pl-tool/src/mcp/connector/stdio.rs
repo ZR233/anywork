@@ -56,9 +56,22 @@ pub(super) async fn connect(
         .stdin(pl_remote_helper::Stdio::Piped)
         .stdout(pl_remote_helper::Stdio::Piped)
         .stderr(pl_remote_helper::Stdio::Piped);
-    if let Some(cwd) = cwd {
+    if let Some(cwd) = &cwd {
         command.current_dir(cwd);
     }
+    let workspace_root_uri = if desktop_home.is_none() {
+        cwd.as_deref().and_then(|path| {
+            stdio_root_file_uri(
+                path,
+                matches!(
+                    request.server.execution_context,
+                    McpExecutionContext::Remote { .. }
+                ),
+            )
+        })
+    } else {
+        None
+    };
     let child = tokio::select! {
         biased;
         _=cancel.cancelled()=>return Err(connection_error(&request.server_id,"MCP stdio start cancelled")),
@@ -83,6 +96,9 @@ pub(super) async fn connect(
     let transport = AsyncRwTransport::new_client(stdout, stdin);
     let (protocol_version, lifecycle) = startup_lifecycle(config.startup_mode);
     let mut handler = client_handler(&request.server_id, protocol_version, tool_list_changed);
+    if let Some(root_uri) = workspace_root_uri {
+        handler = handler.with_workspace_root(root_uri);
+    }
     if let Some(home) = desktop_home {
         handler.info.capabilities.elicitation =
             Some(rmcp::model::ElicitationCapability::new().with_form(Default::default()));
@@ -155,4 +171,46 @@ async fn prepare_stdio_launch(
         }
     };
     Ok((command_name, program, arguments, cwd))
+}
+
+fn stdio_root_file_uri(path: &str, remote_posix: bool) -> Option<String> {
+    if remote_posix {
+        if !path.starts_with('/') {
+            return None;
+        }
+        let mut uri = url::Url::parse("file:///").ok()?;
+        let trimmed = path.trim_end_matches('/');
+        if !trimmed.is_empty() {
+            uri.path_segments_mut()
+                .ok()?
+                .clear()
+                .extend(trimmed.split('/').skip(1));
+        }
+        return Some(uri.into());
+    }
+    let normalized = dunce::simplified(std::path::Path::new(path));
+    if !normalized.is_absolute() {
+        return None;
+    }
+    url::Url::from_file_path(normalized).ok().map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stdio_root_file_uri;
+
+    #[test]
+    fn stdio_root_file_uri_encodes_remote_posix_and_local_paths() {
+        assert_eq!(
+            stdio_root_file_uri("/home/dev/my project/", true).as_deref(),
+            Some("file:///home/dev/my%20project")
+        );
+        assert_eq!(stdio_root_file_uri("/", true).as_deref(), Some("file:///"));
+        assert_eq!(stdio_root_file_uri("relative/dir", true), None);
+        assert_eq!(stdio_root_file_uri("relative/dir", false), None);
+
+        let local = std::env::temp_dir();
+        let uri = stdio_root_file_uri(&local.to_string_lossy(), false).expect("local file uri");
+        assert!(uri.starts_with("file://"), "{uri}");
+    }
 }

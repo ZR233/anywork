@@ -134,6 +134,8 @@ pub struct AcpAgentInfoSnapshot {
     pub latest_turn_host_state: Option<AcpLatestTurnHostState>,
     pub workspace: Option<AcpWorkspaceBindingSummary>,
     pub host_mcp: Option<AcpHostMcpSummary>,
+    #[serde(default)]
+    pub active_mcp_servers: Vec<String>,
     pub snapshot_at: i64,
 }
 

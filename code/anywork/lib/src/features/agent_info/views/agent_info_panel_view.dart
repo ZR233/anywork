@@ -1176,6 +1176,12 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
             ),
           ],
         ),
+        if (data.activeMcpServers.isNotEmpty)
+          _section(
+            context,
+            title: l10n.agentInfoActiveTools,
+            children: [_tagGroup(context, 'MCP', data.activeMcpServers)],
+          ),
         _section(
           context,
           title: l10n.agentInfoWorkspaceAndHost,

@@ -1,4 +1,7 @@
-use pl_tool_lua::{Binding, BindingKind, ExecInput, ExecTool, ToolHost, execute};
+use pl_tool_lua::{
+    Binding, BindingKind, ExecInput, ExecTool, HostValue, ToolHost, ValidatedRunCodeInput, execute,
+    execute_admitted,
+};
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
@@ -84,7 +87,7 @@ impl ToolHost for Host {
         &self,
         name: String,
         raw_arguments: String,
-    ) -> Result<Option<Value>, pl_tool_lua::CallFailure> {
+    ) -> Result<Option<HostValue>, pl_tool_lua::CallFailure> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.recorded_raw_args
             .lock()
@@ -122,15 +125,18 @@ impl ToolHost for Host {
             if raw_arguments.contains("\"absent\"") {
                 return Ok(None);
             }
+            if raw_arguments.contains("\"plain_text\"") {
+                return Ok(Some(HostValue::McpText("plain text output".into())));
+            }
             if raw_arguments.contains("\"json_null\"") {
-                return Ok(Some(Value::Null));
+                return Ok(Some(HostValue::Json(Value::Null)));
             }
             let parsed: Value = serde_json::from_str(&raw_arguments)
                 .map_err(|err| pl_tool_lua::CallFailure::from(format!("bad json: {err}")))?;
-            return Ok(Some(json!({"echo": parsed, "ok": true})));
+            return Ok(Some(HostValue::Json(json!({"echo": parsed, "ok": true}))));
         }
         if name == "patch_text" {
-            return Ok(Some(json!({"text": raw_arguments})));
+            return Ok(Some(HostValue::Json(json!({"text": raw_arguments}))));
         }
         let value: Value = serde_json::from_str(&raw_arguments)
             .map_err(|err| pl_tool_lua::CallFailure::from(format!("bad json: {err}")))?;
@@ -146,9 +152,9 @@ impl ToolHost for Host {
         if value == json!("absent") {
             return Ok(None);
         }
-        Ok(Some(
+        Ok(Some(HostValue::Json(
             json!({"name":name,"value":value,"unselected":"PRIVATE_INTERMEDIATE"}),
-        ))
+        )))
     }
 }
 
@@ -699,13 +705,39 @@ async fn mcp_call_raw_json_passthrough_args_json_and_error_contract() {
         json!({"id": "updated", "filters": [], "cursor": null})
     );
 
-    // Reject non-string args, unknown MCP name, mcp.other, and old tools.mcp__* before host calls
+    // Default omitted/nil JSON argument sends "{}" and plain text returns directly without JSON quoting
+    let omitted = execute(
+        input("local a = json.decode(mcp.call('mcp__srv__read')); local b = json.decode(mcp.call('mcp__srv__read', nil)); local t = mcp.call('mcp__srv__read', '{\"mode\":\"plain_text\"}'); assert(a.ok and b.ok and t == 'plain text output'); return t"),
+        host.clone(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(omitted.error, None, "{:?}", omitted.error);
+    assert_eq!(omitted.output, "plain text output");
+    assert_eq!(omitted.forwarded_nested_count, 0);
+
+    // Raw argument block passes complex JSON verbatim to mcp.call without Lua escaping
+    let raw_mcp = execute_admitted(
+        ValidatedRunCodeInput::parse_source(
+            "--! args=raw\nreturn mcp.call('mcp__srv__read', args.payload)\n--! arg payload\n{\"mode\":\"plain_text\",\"quote\":\"a\\\"b\"}\n",
+        )
+        .unwrap(),
+        host.clone(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(raw_mcp.error, None, "{:?}", raw_mcp.error);
+    assert_eq!(raw_mcp.output, "plain text output");
+
+    // Reject non-string args, extra third arg, unknown MCP name, mcp.other, and old tools.mcp__* before host calls
     let calls_before = host.calls.load(Ordering::SeqCst);
     for bad in [
         "return mcp.call('mcp__srv__read', '{malformed')",
         "return mcp.call('mcp__srv__read', {query='x'})",
         "return mcp.call('mcp__srv__read', 123)",
-        "return mcp.call('mcp__srv__read', nil)",
+        "return mcp.call('mcp__srv__read', '{}', 'text')",
         "return mcp.call('mcp__srv__missing', '{}')",
         "return mcp.list()",
         "return tools.mcp__srv__read({})",

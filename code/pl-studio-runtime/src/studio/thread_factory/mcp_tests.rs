@@ -170,6 +170,7 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
             ssh_profile: None,
             lsp_lease: None,
             lsp_binding_id: None,
+            mcp_owner: None,
         }))?;
     scope.mcp.attach(&owner);
     factory.bind_resource_scope(&owner.thread_id, &scope)?;

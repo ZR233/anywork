@@ -178,10 +178,12 @@ final class AcpAgentInfoSnapshot {
     this.latestTurnHostState,
     this.workspace,
     this.hostMcp,
+    Iterable<String> activeMcpServers = const [],
     required this.snapshotAt,
   }) : configOptions = configOptions == null
            ? null
-           : List.unmodifiable(configOptions);
+           : List.unmodifiable(configOptions),
+       activeMcpServers = List.unmodifiable(activeMcpServers);
 
   final String threadId;
   final String? agentId;
@@ -211,6 +213,7 @@ final class AcpAgentInfoSnapshot {
   final AcpLatestTurnHostState? latestTurnHostState;
   final AcpWorkspaceBindingSummary? workspace;
   final AcpHostMcpSummary? hostMcp;
+  final List<String> activeMcpServers;
 
   /// Unix time in seconds.
   final int snapshotAt;

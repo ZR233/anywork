@@ -107,7 +107,8 @@ fn render_hint(entry: &ToolCatalogEntry, search_index: Option<usize>) -> Hint<'_
         (signature(definition), None)
     };
     let description = definition.description().trim();
-    let summary = if detailed && description.chars().count() <= 600 {
+    let is_external_mcp = definition.name().starts_with(EXTERNAL_MCP_PREFIX);
+    let summary = if detailed && (!is_external_mcp || description.chars().count() <= 600) {
         Cow::Borrowed(description)
     } else {
         summary(entry)

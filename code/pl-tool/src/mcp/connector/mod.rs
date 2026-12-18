@@ -153,6 +153,8 @@ pub(super) struct McpClientHandler {
     identity: Arc<ConnectionIdentity>,
     server_id: Arc<std::sync::RwLock<String>>,
     tool_list_changed: Arc<std::sync::RwLock<Option<ToolListChangedSink>>>,
+    #[allow(deprecated)]
+    roots: Vec<Root>,
 }
 
 impl McpClientHandler {
@@ -178,13 +180,32 @@ impl McpClientHandler {
             identity: Arc::new(ConnectionIdentity::default()),
             server_id: Arc::new(std::sync::RwLock::new(server_id)),
             tool_list_changed: Arc::new(std::sync::RwLock::new(tool_list_changed)),
+            roots: Vec::new(),
         }
+    }
+
+    #[allow(deprecated)]
+    pub(super) fn with_workspace_root(mut self, uri: String) -> Self {
+        let mut roots = RootsCapabilities::default();
+        roots.list_changed = Some(false);
+        self.info.capabilities.roots = Some(roots);
+        self.roots.push(Root::new(uri));
+        self
     }
 }
 
 impl ClientHandler for McpClientHandler {
     fn get_info(&self) -> ClientConfig {
         self.info.clone()
+    }
+
+    #[allow(deprecated)]
+    fn list_roots(
+        &self,
+        _context: rmcp::service::RequestContext<RoleClient>,
+    ) -> impl Future<Output = std::result::Result<ListRootsResult, rmcp::ErrorData>> + Send + '_
+    {
+        std::future::ready(Ok(ListRootsResult::new(self.roots.clone())))
     }
 
     async fn create_elicitation(

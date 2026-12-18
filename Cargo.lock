@@ -5133,6 +5133,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "which",
  "windows",
  "windows-sys 0.61.2",

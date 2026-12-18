@@ -6,7 +6,10 @@ mod instructions;
 mod mode_workflow;
 mod targets;
 
-pub(crate) use capabilities::added_skills;
+pub(crate) use capabilities::{
+    McpCapabilityIndex, added_skills, format_acp_capability_index, query_lsp_languages,
+    update_ready_lsp_languages,
+};
 pub(crate) use compaction::preparer;
 pub(crate) use instructions::{decode_instruction_binding, instruction_binding};
 

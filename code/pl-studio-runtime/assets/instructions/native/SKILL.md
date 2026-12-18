@@ -19,7 +19,18 @@ return tools.apply_patch(args.patch)
 
 短命令用 `local pid = tools.exec{command='pwd'}; return proc.wait(pid)`。仅进程 PID 交给 `proc.wait`。用等号、单引号或双引号，不用反引号、const 或 await。
 
-独立工具 `api` 在 Lua 外接收 JSON。用 `{}` 查看分组，`query` 检索，`ids` 批量查签名，缺约束再加 `"full":true`。跨文件导航用 `{"group":"lsp"}`，若只有 `lsp_status` 可先做其他工作。复用完整句柄与返回对象，勿截短 ID 或按字节截断 UTF-8 文本。
+独立工具 `api` 在 Lua 外接收 JSON。用 `{}` 查看分组，`query` 检索，`ids` 批量查签名，缺约束再加 `"full":true`。跨文件导航用 `{"group":"lsp"}`，若只有 `lsp_status` 可先做其他工作。若宿主事实列出了与当前任务相关的 `mcp:<id>` 分组，用 `api` 传入 `{"group":"mcp:<id>"}` 查看并优先调用其专业工具。
+
+在 Lua 中调用外部 MCP 工具使用 `mcp.call(name, json_text)`（无参工具可省略第二参数，等价 `"{}"`）：上游提供 `structuredContent` 时返回其 JSON 字符串（需要解析字段时用 `json.decode`），否则直接返回拼接后的文本字符串，仅在纯媒体或空响应时返回 `nil`（媒体会自动保留交付）。对含引号、路径、多行或嵌套结构的 JSON 参数，使用 `--! args=raw` 与 `--! arg payload` 单独传入，避免 Lua 字符串转义：
+
+```lua
+--! args=raw
+return mcp.call("mcp__server__tool", args.payload)
+--! arg payload
+{"key": "value"}
+```
+
+配置变更后在 Lua 中用 `tools.refresh_mcp({})` 刷新，传输异常后用 `tools.reconnect_mcp({serverId=...})` 重连，再用 `api` 检查最新目录；两者均不会重放业务调用。复用完整句柄与返回对象，勿截短 ID 或按字节截断 UTF-8 文本。
 
 用户禁止 shell 时，禁止调用 `exec`，包括只读的 `cat`、`ls` 和脚本。允许本地操作不等于允许 shell。读本地文本时优先查 `{"group":"workspace"}`。允许用 shell 时可用 `exec` 并通过 `proc.wait` 取回内容。`show_files` 只向用户展示，网页和远程仓库工具不能读取本地文件，勿向它们发送本地路径。若用户禁用 shell 且工作区没有其他合适的读取工具，直接说明限制，请用户提供内容或允许只读命令，避免反复换词检索。
 

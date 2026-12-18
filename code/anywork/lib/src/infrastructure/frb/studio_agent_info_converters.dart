@@ -184,6 +184,7 @@ AcpAgentInfoSnapshot _acpAgentInfoSnapshotFromFrb(
   hostMcp: value.hostMcp == null
       ? null
       : _acpHostMcpSummaryFromFrb(value.hostMcp!),
+  activeMcpServers: value.activeMcpServers,
   snapshotAt: _agentInfoInt(value.snapshotAt, 'snapshotAt'),
 );
 

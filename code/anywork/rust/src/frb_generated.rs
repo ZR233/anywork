@@ -11158,6 +11158,7 @@ impl SseDecode for crate::api::studio::types::agent_info::BridgeAcpAgentInfoSnap
         let mut var_hostMcp = <Option<
             crate::api::studio::types::agent_info::BridgeAcpHostMcpSummary,
         >>::sse_decode(deserializer);
+        let mut var_activeMcpServers = <Vec<String>>::sse_decode(deserializer);
         let mut var_snapshotAt = <i64>::sse_decode(deserializer);
         return crate::api::studio::types::agent_info::BridgeAcpAgentInfoSnapshot {
             thread_id: var_threadId,
@@ -11186,6 +11187,7 @@ impl SseDecode for crate::api::studio::types::agent_info::BridgeAcpAgentInfoSnap
             latest_turn_host_state: var_latestTurnHostState,
             workspace: var_workspace,
             host_mcp: var_hostMcp,
+            active_mcp_servers: var_activeMcpServers,
             snapshot_at: var_snapshotAt,
         };
     }
@@ -34153,6 +34155,7 @@ impl flutter_rust_bridge::IntoDart
             self.latest_turn_host_state.into_into_dart().into_dart(),
             self.workspace.into_into_dart().into_dart(),
             self.host_mcp.into_into_dart().into_dart(),
+            self.active_mcp_servers.into_into_dart().into_dart(),
             self.snapshot_at.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -55925,6 +55928,7 @@ impl SseEncode for crate::api::studio::types::agent_info::BridgeAcpAgentInfoSnap
             self.host_mcp,
             serializer,
         );
+        <Vec<String>>::sse_encode(self.active_mcp_servers, serializer);
         <i64>::sse_encode(self.snapshot_at, serializer);
     }
 }

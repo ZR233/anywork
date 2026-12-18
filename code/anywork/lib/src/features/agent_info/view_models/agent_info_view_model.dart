@@ -34,11 +34,17 @@ typedef AcpAgentInfoMetadata = ({
   int? completedTurns,
   int? completedCompactions,
   AcpWorkflowStateView? workflow,
+  bool? mcpActive,
+  int? mcpGeneration,
 });
 
 /// Uses the workspace's existing observation. Merely reading the panel must
 /// never acquire the ACP conversation owner.
-AcpAgentInfoMetadata acpAgentInfoMetadata(AcpConversationState? state) {
+AcpAgentInfoMetadata acpAgentInfoMetadata(
+  AcpConversationState? state, {
+  bool? mcpActive,
+  int? mcpGeneration,
+}) {
   return (
     target: state?.target,
     openPending: state?.openPending,
@@ -55,6 +61,8 @@ AcpAgentInfoMetadata acpAgentInfoMetadata(AcpConversationState? state) {
     // The ACP observation replaces this object on each workflow update.
     // Its internal runtime revision is only available in the detail response.
     workflow: state?.workflowState,
+    mcpActive: mcpActive,
+    mcpGeneration: mcpGeneration,
   );
 }
 
@@ -258,6 +266,7 @@ AcpAgentInfoViewData acpAgentInfoViewData(
     hostMcpToolCount: hostMcp?.toolCount,
     observedToolCalls: hostMcp?.observedToolCalls ?? 0,
     hostMcpSummaryAvailable: hostMcp != null,
+    activeMcpServers: snapshot.activeMcpServers,
   );
 }
 

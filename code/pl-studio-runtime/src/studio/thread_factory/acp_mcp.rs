@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use pl_tool::mcp::McpRuntime;
-use pl_tool::workspace::{WorkspaceBoundary, WorkspaceMutability};
+use pl_tool::workspace::WorkspaceMutability;
 use tokio_util::sync::CancellationToken;
 
 use super::StudioThreadFactory;
@@ -39,22 +39,13 @@ impl StudioThreadFactory {
         tools: &Arc<WorkspaceTools>,
         request: AcpMcpRequest<'_>,
     ) -> Result<bool, ThreadAssemblyError> {
-        // Eligibility is decided before `required` admission: a disabled capability, a
-        // write-protected member or a workspace whose root is confined never spawns a configured
-        // command, never installs a tool and never waits on a handshake, so an ineligible member
-        // has no upstream side effect at all.
-        //
-        // `Confined` is rejected because it bounds this member's built-in workspace tools only.
-        // Configured MCP servers start as host-context stdio children, and no process or network
-        // sandbox enclosing them by that root is implemented or proven today; a bounded root on
-        // the tool layer therefore cannot stand in for a safety decision about those children.
-        // Worktree Threads under the Native backend keep their pre-existing eligibility; this gate
-        // covers the ACP member decided here.
+        // Eligibility is decided before `required` admission: a disabled capability or a
+        // write-protected member never spawns a configured command, never installs a tool and
+        // never waits on a handshake, so an ineligible member has no upstream side effect at all.
+        // Writable Directory and Worktree ACP members share the same Thread MCP eligibility as
+        // Native Threads.
         let assignment = tools.workspace().workspace();
-        if !tools.capabilities().mcp
-            || assignment.mutability() == WorkspaceMutability::ReadOnly
-            || assignment.boundary() == WorkspaceBoundary::Confined
-        {
+        if !tools.capabilities().mcp || assignment.mutability() == WorkspaceMutability::ReadOnly {
             return Ok(false);
         }
         let settings_revision = self

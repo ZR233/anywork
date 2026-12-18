@@ -95,6 +95,7 @@ void main() {
       expect(info.workspace?.protocolCwd, '/host/acp');
       expect(info.workspace?.businessWorkspaceRoot, '/remote/project');
       expect(info.hostMcp?.observedToolCalls, 5);
+      expect(info.activeMcpServers, ['dart']);
     }
     expect(
       api.targets,
@@ -232,6 +233,7 @@ wire.BridgeAcpAgentInfoSnapshot _acp({
     transport: 'stdio',
     observedToolCalls: BigInt.from(5),
   ),
+  activeMcpServers: const ['dart'],
   snapshotAt: 100,
 );
 

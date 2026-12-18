@@ -100,6 +100,7 @@ void main() {
         ),
       );
       for (final options in [null, <AcpConfigOptionDetail>[], options]) {
+        final activeMcp = ['dart', 'filesystem'];
         final snapshot = AcpAgentInfoSnapshot(
           threadId: target.threadId,
           role: 'root',
@@ -114,16 +115,20 @@ void main() {
             charCount: 0,
             byteCount: 0,
           ),
+          activeMcpServers: activeMcp,
           snapshotAt: 100,
         );
         final expectedCount = options?.length;
         options?.clear();
+        activeMcp.clear();
         port.onReadAgentInfo = (_) async => snapshot;
 
         final result = await client.readAgentInfo(target);
         expect(result.reportedModel, isNull);
         expect(result.reportedThoughtLevel, isNull);
         expect(result.configOptions?.length, expectedCount);
+        expect(result.activeMcpServers, ['dart', 'filesystem']);
+        expect(() => result.activeMcpServers.clear(), throwsUnsupportedError);
         if (expectedCount == 27) {
           expect(result.configOptions!.last.id, 'option-26');
           expect(() => result.configOptions!.clear(), throwsUnsupportedError);

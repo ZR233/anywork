@@ -256,7 +256,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
     let declaration =
         prepare_registration("binding.mcp", tool.definition(), ToolCallPolicy::DirectOnly)?;
     let untyped_code = format!(
-        "local bad_ok = pcall(mcp.call, {0:?}, '{{malformed'); assert(not bad_ok); local res = mcp.call({0:?}, [=[{{\"mode\":\"missing_structure\"}}]=]); assert(res == nil); return 'text-only-nil'",
+        "local bad_ok = pcall(mcp.call, {0:?}, '{{malformed'); assert(not bad_ok); local res = mcp.call({0:?}, [=[{{\"mode\":\"missing_structure\"}}]=]); assert(res == 'untyped:missing_structure', tostring(res)); return res",
         descriptor.exposed_name
     );
     let thread = AgentHost::start(
@@ -281,8 +281,11 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         .flat_map(|effect| effect.deliveries.iter())
         .find(|delivery| delivery.tool_id == pl_tool::lua::TOOL_RUN_CODE)
         .unwrap();
-    assert_eq!(parent.output.data().unwrap()["output"], "text-only-nil");
-    assert_model_completion(&thread, "text-only-nil");
+    assert_eq!(
+        parent.output.data().unwrap()["output"],
+        "untyped:missing_structure"
+    );
+    assert_model_completion(&thread, "untyped:missing_structure");
     let delivery = effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
@@ -566,7 +569,7 @@ for line in sys.stdin:
         ToolCallPolicy::DirectOnly,
     )?;
     let code = format!(
-        r#"local ok=pcall(mcp.call,{name:?},"{{}}","bad"); assert(not ok); local s=mcp.call({name:?},"{{}}","text"); assert(#s==16004); return s:sub(-3)"#
+        r#"local ok=pcall(mcp.call,{name:?},"{{}}","text"); assert(not ok); local s=mcp.call({name:?}); assert(#s==16004); return s:sub(-3)"#
     );
     let thread = AgentHost::start(
         "live-consent".into(),

@@ -203,7 +203,7 @@ pub(crate) fn install<H: ToolHost>(
     handoffs: Arc<RwLock<()>>,
     running: Arc<RwLock<bool>>,
     cancellation: tokio_util::sync::CancellationToken,
-    raw: bool,
+    raw_values: Option<Arc<[String]>>,
 ) -> mlua::Result<()> {
     let proc = lua.create_table()?;
     let wrap: Function = lua
@@ -237,12 +237,14 @@ pub(crate) fn install<H: ToolHost>(
         let handoffs = handoffs.clone();
         let cancellation = cancellation.clone();
         let running = running.clone();
+        let raw_values = raw_values.clone();
         let call =
             lua.create_async_function(move |lua, (slot, args): (mlua::Table, MultiValue)| {
                 let host = host.clone();
                 let handoffs = handoffs.clone();
                 let cancellation = cancellation.clone();
                 let running = running.clone();
+                let raw_values = raw_values.clone();
                 async move {
                     let raised = |mut error: ProcessError| {
                         error.diagnostic.suggestion.get_or_insert_with(|| {
@@ -251,7 +253,7 @@ pub(crate) fn install<H: ToolHost>(
                         let diagnostic = super::diagnostic::host_failure(
                             &format!("proc.{}", method.name()),
                             error.diagnostic.clone(),
-                            raw,
+                            raw_values.as_deref(),
                         );
                         let value = super::lua_error_value(&lua, &error)?;
                         if let Value::Table(table) = &value {

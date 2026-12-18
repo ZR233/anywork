@@ -136,7 +136,7 @@ struct HostResources {
     has_spawned_process: bool,
 }
 
-fn mcp_text(protocol: &serde_json::Value) -> Option<serde_json::Value> {
+fn mcp_text(protocol: &serde_json::Value) -> Option<String> {
     let blocks = protocol
         .get("content")?
         .as_array()?
@@ -144,7 +144,7 @@ fn mcp_text(protocol: &serde_json::Value) -> Option<serde_json::Value> {
         .filter(|part| part["type"] == "text")
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>();
-    (!blocks.is_empty()).then(|| serde_json::Value::String(blocks.join("\n")))
+    (!blocks.is_empty()).then(|| blocks.join("\n"))
 }
 
 impl Host {
@@ -152,12 +152,12 @@ impl Host {
         &self,
         name: String,
         arguments: String,
-        text: bool,
-    ) -> Result<Option<serde_json::Value>, Box<pl_tool_lua::CallFailure>> {
+    ) -> Result<Option<pl_tool_lua::HostValue>, Box<pl_tool_lua::CallFailure>> {
         let binding = self
             .bindings
             .get(&name)
             .ok_or_else(|| pl_tool_lua::CallFailure::from("unknown program tool"))?;
+        let is_mcp = binding.kind == BindingKind::McpJson;
         let arguments = match binding.kind {
             BindingKind::Text => OpaquePayload::text(arguments),
             BindingKind::JsonValue | BindingKind::McpJson => {
@@ -176,7 +176,9 @@ impl Host {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .has_spawned_process = true;
-                return Ok(Some(serde_json::Value::String(receipt.id)));
+                return Ok(Some(pl_tool_lua::HostValue::Json(
+                    serde_json::Value::String(receipt.id),
+                )));
             }
             ExecutionMode::Awaited => {}
             ExecutionMode::Inline => {
@@ -189,11 +191,7 @@ impl Host {
             .await
             .map_err(thread_failure)?;
         let observed = completion.output();
-        let output = if text {
-            observed.and_then(ToolOutput::details).and_then(mcp_text)
-        } else {
-            observed.and_then(ToolOutput::data).cloned()
-        };
+        let structured = observed.and_then(ToolOutput::data).cloned();
         let outcome = completion.outcome();
         let operation_failed = matches!(
             outcome,
@@ -211,6 +209,14 @@ impl Host {
                         .receipt_wake = Some(ticket.clone());
                 }
             }
+            let output = match structured {
+                Some(data) => Some(pl_tool_lua::HostValue::Json(data)),
+                None if is_mcp => observed
+                    .and_then(ToolOutput::details)
+                    .and_then(mcp_text)
+                    .map(pl_tool_lua::HostValue::McpText),
+                None => None,
+            };
             return Ok(output);
         };
         if let ToolOutcome::Cancelled | ToolOutcome::TimedOut | ToolOutcome::Interrupted = outcome
@@ -220,7 +226,10 @@ impl Host {
                 .message
                 .push_str(&format!(": {}", cause.diagnostic().message));
         }
-        Err(Box::new(pl_tool_lua::CallFailure { diagnostic, output }))
+        Err(Box::new(pl_tool_lua::CallFailure {
+            diagnostic,
+            output: structured,
+        }))
     }
 
     fn retain_resources<'a>(&self, content: impl IntoIterator<Item = &'a ContextContent>) {
@@ -260,19 +269,8 @@ impl pl_tool_lua::ToolHost for Host {
         &self,
         name: String,
         arguments: String,
-    ) -> Result<Option<serde_json::Value>, pl_tool_lua::CallFailure> {
-        self.invoke(name, arguments, false)
-            .await
-            .map_err(|error| *error)
-    }
-    async fn call_mcp_text(
-        &self,
-        name: String,
-        arguments: String,
-    ) -> Result<Option<serde_json::Value>, pl_tool_lua::CallFailure> {
-        self.invoke(name, arguments, true)
-            .await
-            .map_err(|error| *error)
+    ) -> Result<Option<pl_tool_lua::HostValue>, pl_tool_lua::CallFailure> {
+        self.invoke(name, arguments).await.map_err(|error| *error)
     }
 
     async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
@@ -459,8 +457,8 @@ mod tests {
     async fn discovered_call_form_round_trips_a_native_tool_name() {
         use super::{BindingKind, ExecInput, ToolDefinition};
         use any_agent::control::api::call_form;
-        use pl_tool_lua::{Binding, CallFailure, ToolHost};
-        use serde_json::{Value, json};
+        use pl_tool_lua::{Binding, CallFailure, HostValue, ToolHost};
+        use serde_json::json;
 
         let name = "搜索 \"a\\b\"\n\u{0}12";
 
@@ -474,8 +472,12 @@ mod tests {
                 }]
             }
 
-            async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
-                Ok(Some(json!(name)))
+            async fn call(
+                &self,
+                name: String,
+                _: String,
+            ) -> Result<Option<HostValue>, CallFailure> {
+                Ok(Some(HostValue::Json(json!(name))))
             }
         }
 

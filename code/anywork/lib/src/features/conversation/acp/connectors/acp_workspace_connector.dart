@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../presentation/providers/mcp_store.dart'
+    show threadMcpProvider;
 import '../../../../shared/studio_child_readonly_panel.dart';
 import '../../../../shared/studio_chrome.dart';
 import '../../../agent_info/connectors/agent_info_panel_connector.dart';
@@ -82,17 +84,29 @@ class AcpWorkspaceConnector extends ConsumerWidget {
             ? (_) => AcpWorkflowGraphPanelConnector(threadId: threadId)
             : null,
         agentInfoPanel: (_) => Consumer(
-          builder: (context, ref, _) => AcpAgentInfoPanelConnector(
-            key: ValueKey(threadId),
-            threadId: threadId,
-            metadata: ref.watch(
-              acpConversationStateProvider(threadId).select(
-                (state) => acpAgentInfoMetadata(
-                  state.isLoading ? null : state.asData?.value,
+          builder: (context, ref, _) {
+            final mcp = ref.watch(
+              threadMcpProvider(threadId).select(
+                (state) => (
+                  active: state.value?.active,
+                  generation: state.value?.generation,
                 ),
               ),
-            ),
-          ),
+            );
+            return AcpAgentInfoPanelConnector(
+              key: ValueKey(threadId),
+              threadId: threadId,
+              metadata: ref.watch(
+                acpConversationStateProvider(threadId).select(
+                  (state) => acpAgentInfoMetadata(
+                    state.isLoading ? null : state.asData?.value,
+                    mcpActive: mcp.active,
+                    mcpGeneration: mcp.generation,
+                  ),
+                ),
+              ),
+            );
+          },
         ),
         plan: pending || hasHostPlan
             ? ConversationWorkspacePlan(

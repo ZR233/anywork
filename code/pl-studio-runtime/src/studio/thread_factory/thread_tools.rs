@@ -47,6 +47,7 @@ pub(super) struct PreparedThreadTools {
     pub remote: Option<pl_tool::remote::SshWorkspaceBinding>,
     pub workspace: ToolWorkspace,
     pub lsp_lease: Option<pl_lsp::runtime::LspWorkspaceLease>,
+    pub mcp_owner: Option<std::sync::Weak<super::mcp::ThreadMcpOwner>>,
 }
 
 impl PreparedThreadTools {
@@ -68,6 +69,7 @@ impl PreparedThreadTools {
                 crate::studio::ids::new_id("lsp-binding")
             });
         binding.lsp_lease = self.lsp_lease.clone();
+        binding.mcp_owner = self.mcp_owner.clone();
         binding.remote = self.remote.clone();
         binding.added_skills = crate::context_preparation::added_skills(
             binding.catalog.as_ref().map(|catalog| catalog.snapshot()),
@@ -149,6 +151,7 @@ impl StudioThreadFactory {
             remote: None,
             lsp_lease: None,
             lsp_binding_id: None,
+            mcp_owner: None,
             ssh_profile: match &assembly.project.ssh_alias {
                 Some(alias) => self
                     .services
@@ -434,6 +437,7 @@ impl StudioThreadFactory {
                 config.runtime.tool_capabilities.ask_user && thread_id == root_thread_id,
             );
         tools = tools.with_tools(crate::plan_tool::plan_registrations(plan_options)?);
+        let mut mcp_owner = None;
         if config.runtime.tool_capabilities.mcp && workspace_unavailable.is_none() {
             let mcp_started = std::time::Instant::now();
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_mcp", "starting");
@@ -457,6 +461,7 @@ impl StudioThreadFactory {
             let owner = self
                 .mcp_owner(thread_id)
                 .ok_or(ThreadAssemblyError::Closed)?;
+            mcp_owner = Some(Arc::downgrade(&owner));
             tools = tools.with_tools(self.mcp_maintenance_registrations(&owner)?);
         }
         let mut skill_catalog = None;
@@ -581,6 +586,7 @@ impl StudioThreadFactory {
             remote,
             workspace,
             lsp_lease,
+            mcp_owner,
         })
     }
 }
