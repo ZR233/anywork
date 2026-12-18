@@ -145,16 +145,26 @@ class _AcpCollapsibleUserBubbleState extends State<AcpCollapsibleUserBubble> {
             right: 0,
             bottom: 0,
             height: 44,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      widget.bubbleColor.withValues(alpha: 0.0),
-                      widget.bubbleColor.withValues(alpha: 0.94),
-                    ],
+            // 渐隐遮罩本身就是展开热区；上方可见正文仍由文本选择手势处理。
+            child: Semantics(
+              button: true,
+              label: l10n.timelineOutcomeShowMore,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _expanded = true),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          widget.bubbleColor.withValues(alpha: 0.0),
+                          widget.bubbleColor.withValues(alpha: 0.94),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -177,8 +187,8 @@ class _AcpCollapsibleUserBubbleState extends State<AcpCollapsibleUserBubble> {
           onPressed: () => setState(() => _expanded = !_expanded),
           style: TextButton.styleFrom(
             visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            minimumSize: const Size(0, 26),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            minimumSize: const Size(0, 32),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             foregroundColor: context.colors.primary,
           ),

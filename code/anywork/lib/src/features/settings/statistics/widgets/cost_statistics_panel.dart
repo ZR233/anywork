@@ -3,6 +3,7 @@ import 'package:anywork_client/models.dart' show StudioAgentView;
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
+import '../../../../app/theme/studio_tokens.dart';
 import '../../../../domain/models/cost_ledger.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/billing/cost_format.dart';
@@ -237,19 +238,24 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                             ),
                         ],
                       ),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(l10n.costTelemetryTitle),
-                          Semantics(
-                            label: l10n.costTelemetryTitle,
-                            child: Switch(
-                              value: _showCoverage,
-                              onChanged: (value) =>
-                                  setState(() => _showCoverage = value),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(StudioRadii.md),
+                        onTap: () =>
+                            setState(() => _showCoverage = !_showCoverage),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(l10n.costTelemetryTitle),
+                            Semantics(
+                              label: l10n.costTelemetryTitle,
+                              child: Switch(
+                                value: _showCoverage,
+                                onChanged: (value) =>
+                                    setState(() => _showCoverage = value),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ],
                   ),

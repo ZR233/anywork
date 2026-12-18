@@ -946,4 +946,45 @@ void main() {
       }
     },
   );
+
+  testWidgets('账号卡片的状态徽章与留白都可打开账号详情', (tester) async {
+    var opened = 0;
+    final actions = <AccountRowAction>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        theme: pureStudioTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 420,
+              child: AccountListItem(
+                value: const AccountRowPresentation(
+                  key: first,
+                  name: 'Alpha',
+                  content: AccountRowContent.acp(
+                    status: 'Connected',
+                    usage: acp,
+                  ),
+                ),
+                layout: AccountItemLayout.stacked,
+                onOpen: () => opened++,
+                onAction: actions.add,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final card = find.byType(AccountListItem);
+    await tester.tap(find.text('Connected'));
+    expect(opened, 1, reason: '点击状态徽章即可打开账号详情');
+    final rect = tester.getRect(card);
+    await tester.tapAt(Offset(rect.right - 6, rect.center.dy));
+    expect(opened, 2, reason: '点击卡片留白同样打开账号详情');
+    expect(actions, isEmpty, reason: '详情热区不触发行内动作');
+    expect(tester.takeException(), isNull);
+  });
 }

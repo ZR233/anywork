@@ -50,21 +50,14 @@ class AccountListItem extends StatelessWidget {
       ].join(' · '),
     };
 
-    final detailTarget = InkWell(
-      key: ValueKey<String>(
-        AccountViewKeyValues.row(value.key.kind.name, value.key.id),
-      ),
-      borderRadius: BorderRadius.circular(12),
-      onTap: onOpen,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-        child: AccountIdentity(
-          name: value.name,
-          iconKey: value.iconKey,
-          isDefault: value.isDefault,
-          subtitle: subtitle,
-          subtitleLayout: AccountIdentitySubtitleLayout.singleLine,
-        ),
+    final detailTarget = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      child: AccountIdentity(
+        name: value.name,
+        iconKey: value.iconKey,
+        isDefault: value.isDefault,
+        subtitle: subtitle,
+        subtitleLayout: AccountIdentitySubtitleLayout.singleLine,
       ),
     );
 
@@ -101,7 +94,7 @@ class AccountListItem extends StatelessWidget {
           child: Text(label),
         );
 
-    // The menu is a sibling of the detail target so actions never navigate.
+    // 行内操作位于整卡详情热区之内，各自的手势先赢得竞技场，因此操作不会导航。
     final menu = AccountMenuButton(
       buttonKey: ValueKey<String>(
         AccountViewKeyValues.rowMenu(value.key.kind.name, value.key.id),
@@ -208,107 +201,114 @@ class AccountListItem extends StatelessWidget {
         side: BorderSide(color: borderColor, width: selected ? 1.5 : 1),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: layout == AccountItemLayout.columns ? 20 : 16,
-          vertical: 16,
+      child: InkWell(
+        key: ValueKey<String>(
+          AccountViewKeyValues.row(value.key.kind.name, value.key.id),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: layout == AccountItemLayout.columns
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(child: detailTarget),
-                            const SizedBox(width: 12),
-                            Padding(
-                              padding: const EdgeInsets.only(top: 6),
-                              child: statusBadge,
-                            ),
-                          ],
-                        )
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            detailTarget,
-                            const SizedBox(height: 8),
-                            Padding(
-                              padding: const EdgeInsets.only(left: 4),
-                              child: statusBadge,
-                            ),
-                          ],
-                        ),
-                ),
-                const SizedBox(width: 8),
-                menu,
+        borderRadius: BorderRadius.circular(16),
+        onTap: onOpen,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: layout == AccountItemLayout.columns ? 20 : 16,
+            vertical: 16,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: layout == AccountItemLayout.columns
+                        ? Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: detailTarget),
+                              const SizedBox(width: 12),
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: statusBadge,
+                              ),
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              detailTarget,
+                              const SizedBox(height: 8),
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4),
+                                child: statusBadge,
+                              ),
+                            ],
+                          ),
+                  ),
+                  const SizedBox(width: 8),
+                  menu,
+                ],
+              ),
+              if (value.operationError case final error?) ...[
+                const SizedBox(height: 10),
+                AccountInlineError(message: error),
               ],
-            ),
-            if (value.operationError case final error?) ...[
-              const SizedBox(height: 10),
-              AccountInlineError(message: error),
-            ],
-            if (showUpgradeBanner && acpContent?.upgrade != null) ...[
-              const SizedBox(height: 12),
-              AcpUpgradeBanner(
-                upgrade: acpContent!.upgrade!,
-                compact: true,
-                upgradeButtonKey: ValueKey<String>(
-                  AccountViewKeyValues.rowUpgrade(
-                    value.key.kind.name,
-                    value.key.id,
-                  ),
-                ),
-                cancelButtonKey: ValueKey<String>(
-                  AccountViewKeyValues.rowCancelUpgrade(
-                    value.key.kind.name,
-                    value.key.id,
-                  ),
-                ),
-                checkButtonKey: ValueKey<String>(
-                  AccountViewKeyValues.rowCheckUpdate(
-                    value.key.kind.name,
-                    value.key.id,
-                  ),
-                ),
-                onUpgrade: () => onAction(AccountRowAction.upgrade),
-                onCancel: () => onAction(AccountRowAction.cancelUpgrade),
-                onCheckUpdate: () => onAction(AccountRowAction.checkUpdate),
-              ),
-            ],
-            if (hasUsage) ...[
-              const SizedBox(height: 12),
-              AccountUsageRefreshFrame(
-                refreshing: switch (value.content) {
-                  NativeAccountRowContent(:final usage) =>
-                    usage.phase == AccountQueryPhase.loading,
-                  AcpAccountRowContent(:final usage) => usage?.busy ?? false,
-                },
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerLowest.withValues(
-                      alpha: 0.72,
-                    ),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: scheme.outlineVariant.withValues(alpha: 0.35),
+              if (showUpgradeBanner && acpContent?.upgrade != null) ...[
+                const SizedBox(height: 12),
+                AcpUpgradeBanner(
+                  upgrade: acpContent!.upgrade!,
+                  compact: true,
+                  upgradeButtonKey: ValueKey<String>(
+                    AccountViewKeyValues.rowUpgrade(
+                      value.key.kind.name,
+                      value.key.id,
                     ),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
+                  cancelButtonKey: ValueKey<String>(
+                    AccountViewKeyValues.rowCancelUpgrade(
+                      value.key.kind.name,
+                      value.key.id,
                     ),
-                    child: usage,
+                  ),
+                  checkButtonKey: ValueKey<String>(
+                    AccountViewKeyValues.rowCheckUpdate(
+                      value.key.kind.name,
+                      value.key.id,
+                    ),
+                  ),
+                  onUpgrade: () => onAction(AccountRowAction.upgrade),
+                  onCancel: () => onAction(AccountRowAction.cancelUpgrade),
+                  onCheckUpdate: () => onAction(AccountRowAction.checkUpdate),
+                ),
+              ],
+              if (hasUsage) ...[
+                const SizedBox(height: 12),
+                AccountUsageRefreshFrame(
+                  refreshing: switch (value.content) {
+                    NativeAccountRowContent(:final usage) =>
+                      usage.phase == AccountQueryPhase.loading,
+                    AcpAccountRowContent(:final usage) => usage?.busy ?? false,
+                  },
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerLowest.withValues(
+                        alpha: 0.72,
+                      ),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: scheme.outlineVariant.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      child: usage,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

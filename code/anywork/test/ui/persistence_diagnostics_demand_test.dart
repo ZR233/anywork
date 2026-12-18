@@ -316,6 +316,67 @@ void main() {
     await tester.pumpAndSettle();
     expect(banner, findsNothing);
   });
+
+  testWidgets('persistence banner expands diagnostics from its message text', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final transport = _PersistenceTransport();
+    final graph = testAppGraph(
+      transport: transport,
+      clientId: 'persistence-banner-text-test',
+      statisticsFeed: const TestStatisticsFeedPort(),
+    );
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      final report = await pumpClientFuture(
+        tester,
+        graph.close(budget: testCloseBudget()),
+        'close persistence banner test graph',
+      );
+      expect(report.complete, isTrue);
+    });
+
+    await pumpClientFuture(tester, graph.client.bootstrap(), 'shell bootstrap');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appGraphProvider.overrideWithValue(graph)],
+        child: MaterialApp(
+          theme: pureStudioTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            ...GlobalMaterialLocalizations.delegates,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const StudioShell(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    transport.commitHealth(historyFault: true);
+    await tester.pumpAndSettle();
+    final banner = find.byKey(const ValueKey('persistence-state-banner'));
+    final diagnostics = find.byKey(
+      StudioDriverKeys.persistenceQueueDiagnostics,
+    );
+    final message = find
+        .descendant(of: banner, matching: find.byType(Text))
+        .first;
+    expect(banner, findsOneWidget);
+    expect(diagnostics, findsNothing);
+
+    await tester.tap(message);
+    await tester.pumpAndSettle();
+    expect(diagnostics, findsOneWidget, reason: '点击单行原因文本即可展开诊断');
+
+    await tester.tap(message);
+    await tester.pumpAndSettle();
+    expect(diagnostics, findsNothing, reason: '再次点击原因文本收起诊断');
+    expect(tester.takeException(), isNull);
+  });
 }
 
 final class _PersistenceTransport extends RecordingDemoTransport {

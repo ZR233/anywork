@@ -20,6 +20,8 @@ class _SidebarTile extends StatefulWidget {
     this.leadingActions,
     this.leadingActionsAlwaysVisible = false,
     this.actions,
+    this.alwaysShowActions = false,
+    this.showActionsWhenDisabled = true,
     this.emphasized = false,
     this.touchMode = false,
   });
@@ -42,6 +44,14 @@ class _SidebarTile extends StatefulWidget {
 
   /// 最右侧在悬停或选中时出现的快捷操作（如更多菜单）；为 null 时不占位。
   final Widget? actions;
+
+  /// 无论悬停或选中与否都显示 [actions]。
+  ///
+  /// 阻塞恢复问题的项目行即使整行可点，右侧更多菜单（含重试入口）也必须常显。
+  final bool alwaysShowActions;
+
+  /// `onTap == null` 时是否默认常显最右侧操作（归档/阻塞会话行需要，过滤态强制展开的项目行不需要）。
+  final bool showActionsWhenDisabled;
 
   /// 触控输入模式：操作常显，行高与命中区按触控密度放大。
   final bool touchMode;
@@ -86,8 +96,9 @@ class _SidebarTileState extends State<_SidebarTile> {
               builder: (context, _) {
                 final showActions =
                     widget.touchMode ||
+                    widget.alwaysShowActions ||
                     widget.selected ||
-                    widget.onTap == null ||
+                    (widget.showActionsWhenDisabled && widget.onTap == null) ||
                     _statesController.value.contains(WidgetState.hovered) ||
                     _statesController.value.contains(WidgetState.focused);
                 return Padding(

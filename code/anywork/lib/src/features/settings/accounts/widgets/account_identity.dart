@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../shared/widgets/account_brand.dart';
 import 'account_sections.dart';
@@ -116,23 +117,35 @@ class AccountEnabledSwitch extends StatelessWidget {
     final label = enabled
         ? l10n.accountsDisableAccount
         : l10n.accountsEnableAccount;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          enabled ? l10n.settingsCapabilityEnabled : l10n.accountsDisabled,
-          style: Theme.of(context).textTheme.labelMedium,
-        ),
-        const SizedBox(width: 8),
-        Tooltip(
-          message: label,
-          excludeFromSemantics: true,
-          child: Semantics(
-            label: '${l10n.accountsEnableAccount} · $name',
-            child: Switch(value: enabled, onChanged: onChanged),
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(StudioRadii.md),
+        onTap: onChanged == null ? null : () => onChanged!(!enabled),
+        child: Padding(
+          padding: const EdgeInsets.only(left: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                enabled
+                    ? l10n.settingsCapabilityEnabled
+                    : l10n.accountsDisabled,
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
+                message: label,
+                excludeFromSemantics: true,
+                child: Semantics(
+                  label: '${l10n.accountsEnableAccount} · $name',
+                  child: Switch(value: enabled, onChanged: onChanged),
+                ),
+              ),
+            ],
           ),
         ),
-      ],
+      ),
     );
   }
 }

@@ -254,39 +254,65 @@ class _PersistenceStatusPanelState
           children: [
             Row(
               children: [
-                Icon(
-                  errorTone ? Icons.save_outlined : Icons.save_as_outlined,
-                  size: 18,
-                ),
-                const SizedBox(width: 8),
                 Expanded(
-                  // 主流程只有一行原因：窄窗口只做视觉省略，完整原因在悬浮提示里。
-                  child: Tooltip(
-                    message: message,
-                    child: Text(
-                      message,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      softWrap: false,
+                  // 整栏（图标、单行原因与箭头）都是展开/折叠诊断的热区；
+                  // 窄窗口只做视觉省略，完整原因在悬浮提示里。
+                  child: Semantics(
+                    button: true,
+                    expanded: expanded,
+                    child: InkWell(
+                      key: const ValueKey('persistence-diagnostics-toggle'),
+                      borderRadius: BorderRadius.circular(StudioRadii.sm),
+                      onTap: () => setState(() {
+                        _expandedDiagnosticsIdentity = expanded
+                            ? null
+                            : identity;
+                      }),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: [
+                            Icon(
+                              errorTone
+                                  ? Icons.save_outlined
+                                  : Icons.save_as_outlined,
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Tooltip(
+                                message: message,
+                                child: Text(
+                                  message,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  softWrap: false,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Tooltip(
+                              message: expanded
+                                  ? context.l10n.persistenceQueueHideDetails
+                                  : context.l10n.persistenceQueueShowDetails,
+                              excludeFromSemantics: true,
+                              child: SizedBox.square(
+                                dimension: 32,
+                                child: Center(
+                                  child: Icon(
+                                    expanded
+                                        ? Icons.expand_less
+                                        : Icons.expand_more,
+                                    size: 18,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-                IconButton(
-                  key: const ValueKey('persistence-diagnostics-toggle'),
-                  tooltip: expanded
-                      ? context.l10n.persistenceQueueHideDetails
-                      : context.l10n.persistenceQueueShowDetails,
-                  onPressed: () => setState(() {
-                    _expandedDiagnosticsIdentity = expanded ? null : identity;
-                  }),
-                  iconSize: 18,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 32,
-                    height: 32,
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(expanded ? Icons.expand_less : Icons.expand_more),
                 ),
                 ..._summaryAction(context, block: block, attention: attention),
               ],

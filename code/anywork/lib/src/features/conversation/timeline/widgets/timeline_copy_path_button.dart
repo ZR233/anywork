@@ -50,14 +50,20 @@ class _TimelineCopyPathButtonState extends State<TimelineCopyPathButton> {
       child: InkWell(
         onTap: _copy,
         borderRadius: const BorderRadius.all(Radius.circular(4)),
-        child: Padding(
-          padding: EdgeInsets.all(widget.padding),
-          child: Icon(
-            _copied ? Icons.check_rounded : Icons.content_copy_rounded,
-            size: 13,
-            color: _copied
-                ? context.colors.primary
-                : context.colors.onSurfaceVariant,
+        // 图标保持 13px 的紧凑视觉，命中区至少 28×28。
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          child: Center(
+            child: Padding(
+              padding: EdgeInsets.all(widget.padding),
+              child: Icon(
+                _copied ? Icons.check_rounded : Icons.content_copy_rounded,
+                size: 13,
+                color: _copied
+                    ? context.colors.primary
+                    : context.colors.onSurfaceVariant,
+              ),
+            ),
           ),
         ),
       ),

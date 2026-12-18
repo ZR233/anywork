@@ -133,21 +133,25 @@ class _BotDetailsViewState extends State<BotDetailsView> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  context.l10n.settingsBotsEnabled,
-                  style: Theme.of(context).textTheme.labelLarge
-                      ?.copyWith(color: context.colors.onSurfaceVariant),
-                ),
-                const SizedBox(width: 6),
-                Switch(
-                  key: StudioDriverKeys.botsEnabled,
-                  value: bot.enabled,
-                  onChanged: widget.busy ? null : widget.onEnabled,
-                ),
-              ],
+            InkWell(
+              borderRadius: BorderRadius.circular(StudioRadii.md),
+              onTap: widget.busy ? null : () => widget.onEnabled(!bot.enabled),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    context.l10n.settingsBotsEnabled,
+                    style: Theme.of(context).textTheme.labelLarge
+                        ?.copyWith(color: context.colors.onSurfaceVariant),
+                  ),
+                  const SizedBox(width: 6),
+                  Switch(
+                    key: StudioDriverKeys.botsEnabled,
+                    value: bot.enabled,
+                    onChanged: widget.busy ? null : widget.onEnabled,
+                  ),
+                ],
+              ),
             ),
             OutlinedButton.icon(
               key: StudioDriverKeys.botsEdit,
