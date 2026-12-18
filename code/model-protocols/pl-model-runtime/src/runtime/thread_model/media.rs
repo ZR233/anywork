@@ -160,60 +160,58 @@ pub(super) fn decode_location(
     Ok(Some(location))
 }
 
-pub(super) fn prepare(
-    request: &ModelRequest,
-    encoded: &mut CompletionRequest,
-) -> Result<(), ModelError> {
-    let mut attachments = BTreeMap::new();
-    for content in request
-        .context
-        .records
-        .iter()
-        .flat_map(|record| &record.content)
-    {
-        let ContextContent::Media { payload } = content else {
-            continue;
-        };
-        let (id, modality, media_type, reference) =
-            if let Some(location) = decode_location(payload)? {
-                (location.id, location.modality, location.media_type, None)
-            } else {
-                let retained = decode(payload)?;
-                (
-                    retained.reference.id().to_owned(),
-                    retained.modality,
-                    retained.reference.media_type().to_owned(),
-                    Some(retained.reference),
-                )
-            };
-        let fact = (modality, media_type, reference);
-        if attachments
-            .insert(id, fact.clone())
+/// Register only occurrences retained by the outbound projection. In particular, a
+/// historical image omitted for a text model must not require a reader or a URL.
+#[derive(Default)]
+pub(super) struct Attachments {
+    sources: BTreeMap<String, (AttachmentModality, String, Option<ResourceReference>)>,
+}
+
+impl Attachments {
+    pub(super) fn insert(
+        &mut self,
+        id: &str,
+        modality: AttachmentModality,
+        media_type: &str,
+        reference: Option<ResourceReference>,
+    ) -> Result<(), ModelError> {
+        let fact = (modality, media_type.to_owned(), reference);
+        if self
+            .sources
+            .insert(id.to_owned(), fact.clone())
             .is_some_and(|previous| previous != fact)
         {
             return Err(invalid("conflicting attachment identity"));
         }
+        Ok(())
     }
-    for (attachment_id, (modality, media_type, reference)) in attachments {
-        let source = match reference {
-            Some(reference) => AttachmentSource::Resource {
-                reference,
-                access: request
-                    .resources
-                    .clone()
-                    .ok_or_else(|| invalid("attachment resource reader is missing"))?,
-            },
-            None => AttachmentSource::Location,
-        };
-        encoded.attachments.push(AttachmentInput {
-            attachment_id,
-            modality,
-            media_type,
-            filename: None,
-            source,
-        });
+
+    pub(super) fn prepare(
+        self,
+        request: &ModelRequest,
+        encoded: &mut CompletionRequest,
+    ) -> Result<(), ModelError> {
+        for (attachment_id, (modality, media_type, reference)) in self.sources {
+            let source = match reference {
+                Some(reference) => AttachmentSource::Resource {
+                    reference,
+                    access: request
+                        .resources
+                        .clone()
+                        .ok_or_else(|| invalid("attachment resource reader is missing"))?,
+                },
+                None => AttachmentSource::Location,
+            };
+            encoded.attachments.push(AttachmentInput {
+                attachment_id,
+                modality,
+                media_type,
+                filename: None,
+                source,
+            });
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn invalid(message: &'static str) -> ModelError {

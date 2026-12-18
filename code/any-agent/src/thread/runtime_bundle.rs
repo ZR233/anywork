@@ -71,6 +71,26 @@ pub struct RuntimeBundleBase {
     pub extension_inputs: extensions::ExtensionInputs,
 }
 
+type RequestTargetFuture = futures::future::BoxFuture<'static, Result<String, ThreadError>>;
+
+/// Host-owned routing policy. Only the host interprets the selector. A refresh can
+/// stage a candidate and await opening, but cannot await installation: installation
+/// belongs to the owner after the preparation has returned.
+#[derive(Clone)]
+pub(super) struct RequestPreparation {
+    pub(super) selector: String,
+    pub(super) prepare: Arc<dyn Fn() -> RequestTargetFuture + Send + Sync>,
+}
+
+impl std::fmt::Debug for RequestPreparation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RequestPreparation")
+            .field("selector", &self.selector)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Frozen model factory and context policy. Core opens the session before installation.
 #[derive(Debug, Clone)]
 pub struct RuntimeModel {
@@ -182,6 +202,13 @@ enum InstallState {
 }
 
 impl RuntimeBundleReceipt {
+    pub(super) fn installation_error(&self) -> Option<Arc<ThreadError>> {
+        match &*self.0.borrow() {
+            InstallState::Finished(Err(error)) => Some(error.clone()),
+            _ => None,
+        }
+    }
+
     /// Waits for mandatory model opening without waiting for old tool leases to drain.
     pub async fn prepared(&mut self) -> Result<(), Arc<ThreadError>> {
         loop {
@@ -231,6 +258,12 @@ impl Owner {
     pub(super) fn has_pending_model_switch(&self) -> bool {
         self.pending_input_model()
             .is_some_and(|model| self.state.runtime_bundle.model_identity.as_ref() != Some(&model))
+    }
+
+    pub(super) fn pending_model_receipt(&self, identity: &str) -> Option<RuntimeBundleReceipt> {
+        let pending = self.pending_bundle.as_ref()?;
+        (self.pending_input_model().as_deref() == Some(identity))
+            .then(|| RuntimeBundleReceipt(pending.result.subscribe()))
     }
 
     pub(super) fn pending_input_model_generation(&self) -> Option<u64> {

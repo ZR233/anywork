@@ -66,6 +66,15 @@ pub struct CapturedUsageObservation {
 pub trait WireCodec: Send + Sync + std::fmt::Debug {
     fn supports_wire_api(&self, api: WireApi) -> bool;
 
+    /// Maps a foreign call's canonical identity to this wire's public correlation ID.
+    /// The runtime binds the result and any associated media to that same ID.
+    fn foreign_call_id(
+        &self,
+        model: &ModelDefinition,
+        source: WireApi,
+        call: &crate::completion::ToolCall,
+    ) -> String;
+
     fn validate_context_items(
         &self,
         api: WireApi,

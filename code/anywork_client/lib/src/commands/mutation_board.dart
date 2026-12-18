@@ -3,7 +3,7 @@ import '../observation/latest_value.dart';
 
 enum CommitDisposition { applied, noChange }
 
-enum EffectPoint { immediate, nextTurn, futureSession }
+enum EffectPoint { immediate, nextModelRequest, nextTurn, futureSession }
 
 enum OperationPhase {
   submitting,

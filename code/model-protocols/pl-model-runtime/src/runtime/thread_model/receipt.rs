@@ -61,22 +61,13 @@ impl ModelCallBinding {
         )
     }
 
-    /// 同一来源绑定可直接重放；跨模型必须携带产生时和目标共同声明的兼容族。
-    pub(super) fn native_context_compatible(
-        &self,
-        target: &Self,
-        source_family: Option<&str>,
-        target_family: Option<&str>,
-    ) -> bool {
-        let same_origin = self.account_id == target.account_id
+    /// Family, purpose and capacity describe a route; none authorize private replay.
+    pub(super) fn same_replay_origin(&self, target: &Self) -> bool {
+        self.account_id == target.account_id
             && self.isolation == target.isolation
             && self.protocol == target.protocol
-            && self.wire_api == target.wire_api;
-        same_origin
-            && (self.model_id == target.model_id
-                || source_family
-                    .filter(|family| !family.is_empty())
-                    .is_some_and(|family| Some(family) == target_family))
+            && self.wire_api == target.wire_api
+            && self.model_id == target.model_id
     }
 
     pub(super) fn capture(runtime: &ModelRuntime, purpose: &str) -> Self {

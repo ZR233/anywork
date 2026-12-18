@@ -415,7 +415,6 @@ impl StudioThreadFactory {
         let model = self.bind_native_model(
             &request.id,
             &profile.route,
-            &profile.config,
             super::native_assembly::NativeModelAvailability::Bind,
         )?;
         let spec = Self::compose_native_spec(super::native_assembly::NativeSpecParts {

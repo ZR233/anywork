@@ -366,6 +366,10 @@ pub(in crate::thread) enum LoopEvent {
         wake: inbox::MessageWake,
         reply: oneshot::Sender<Result<bool, ThreadError>>,
     },
+    RequestPreparation(
+        runtime_bundle::RequestPreparation,
+        oneshot::Sender<Result<(), ThreadError>>,
+    ),
     ContextPreparation(
         Option<context_preparation::ContextPreparer>,
         oneshot::Sender<Result<(), ThreadError>>,
@@ -455,7 +459,8 @@ impl LoopEvent {
             Self::Message(_, _, reply) | Self::MessageWithExtensions { reply, .. } => closed(reply),
             Self::MutateExtensions(_, reply) => closed(reply),
             Self::WakeAcceptedMessage { reply, .. } => closed(reply),
-            Self::ContextPreparation(_, reply)
+            Self::RequestPreparation(_, reply)
+            | Self::ContextPreparation(_, reply)
             | Self::Resources(_, reply)
             | Self::AttachHistory(_, reply)
             | Self::Capacity(_, reply) => closed(reply),

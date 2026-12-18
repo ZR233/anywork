@@ -66,6 +66,15 @@ fn prepare_protected_chat(
 }
 
 impl WireCodec for OpenAiWireCodec {
+    fn foreign_call_id(
+        &self,
+        model: &ModelDefinition,
+        source: WireApi,
+        call: &crate::completion::ToolCall,
+    ) -> String {
+        crate::openai::foreign_call_id(model.extra.binding.transport.protocol, source, call)
+    }
+
     fn supports_wire_api(&self, api: WireApi) -> bool {
         api == WireApi::ChatCompletions
             || (api == WireApi::Responses && self.chat_only_body.is_none())

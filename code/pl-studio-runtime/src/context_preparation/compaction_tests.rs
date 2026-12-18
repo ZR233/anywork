@@ -1,4 +1,4 @@
-//! A source-side handoff below the target's automatic compaction threshold.
+//! Target-bound context preparation, ordinary compaction and recovery.
 
 use super::*;
 use crate::instruction::load_builtin_catalog;
@@ -329,9 +329,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
                 &route,
                 model,
                 with_mode.then_some(modes),
-                &config.models,
                 instructions.clone(),
-                None,
             )))
             .await?;
         release_failure.notify_one();
@@ -450,25 +448,17 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
 }
 
 #[tokio::test]
-async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() -> Result<()> {
+async fn larger_model_replays_history_directly_even_after_target_failure() -> Result<()> {
     let ledger = "prior ledger marker";
     let mut reported = responses_text("source answer", "source-turn", "source");
     reported.last_mut().unwrap()["response"]["usage"]["input_tokens"] = json!(37);
     let instructions = Arc::new(load_builtin_catalog());
-    let options = policy(&instructions);
-    let source = FixtureServer::start(vec![
-        Step::prompt(Protocol::ResponsesHttp, ledger, 0, Reply::Sse(reported)),
-        Step::prompt(
-            Protocol::ResponsesHttp,
-            format!("{}\n\n{}", options.instructions, options.requirement),
-            1,
-            Reply::Sse(responses_text(
-                "source handoff summary",
-                "summary",
-                "source",
-            )),
-        ),
-    ])
+    let source = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        ledger,
+        0,
+        Reply::Sse(reported),
+    )])
     .await?;
     let target = FixtureServer::start(vec![
         Step::prompt(
@@ -639,14 +629,8 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
             .await?,
         pl_model::runtime::ThreadCompactionDecision::Keep
     );
-    let model = crate::agent_host::configured_model(
-        &target_route,
-        &config,
-        Some(modes),
-        None,
-        instructions,
-        None,
-    )?;
+    let model =
+        crate::agent_host::configured_model(&target_route, Some(modes), None, instructions, None)?;
     let update = any_agent::thread::RuntimeBundle::model_only(&thread, &thread.snapshot(), model);
     thread
         .apply_runtime_update(update)
@@ -661,14 +645,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
     assert!(failed.to_string().contains("fixture target error"));
     thread.run_turn(turn("retry-turn", "TARGET_RETRY")).await?;
     let after = thread.snapshot();
-    let saved = after
-        .extensions
-        .get(LATEST_RECEIPT)
-        .context("source summary must precede target continuation")?;
-    let receipt = decode_receipt(saved.payload.version(), saved.payload.content())?;
-    assert_eq!(receipt.binding.account_id, "source");
-    assert_eq!(receipt.accounting.usage.input_tokens, Some(11));
-    assert!(receipt.context_summary.context("summary origin")?.portable);
+    assert!(!after.extensions.contains_key(LATEST_RECEIPT));
     assert_eq!(
         after.last_attempt_usage.as_ref().unwrap().input_tokens,
         Some(11),
@@ -676,17 +653,15 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
     );
     thread.close().await?;
     let source_requests = source.finish().await?;
-    assert_eq!(source_requests.len(), 2);
-    let summary = source_requests[1].body.to_string();
-    assert!(summary.contains("SOURCE_BASE") && summary.contains(ledger));
-    assert!(!summary.contains("TARGET_BASE") && !summary.contains("TARGET_PENDING_INPUT_ONLY"));
+    assert_eq!(source_requests.len(), 1);
     let target_requests = target.finish().await?;
     assert_eq!(target_requests.len(), 2);
     for request in target_requests {
         let continuation = request.body.to_string();
-        assert!(continuation.contains("source handoff summary"));
+        assert!(continuation.contains("source answer"));
         assert!(continuation.contains("TARGET_BASE"));
-        assert!(!continuation.contains(ledger));
+        assert!(continuation.contains(ledger));
+        assert!(!continuation.contains("SOURCE_BASE"));
     }
     Ok(())
 }
@@ -748,9 +723,7 @@ async fn studio_projects_one_sdk_snapshot_across_twenty_turns_on_both_wire_proto
                 &route,
                 model,
                 None,
-                &config.models,
                 Arc::new(load_builtin_catalog()),
-                None,
             )))
             .await?;
         for index in 0..20 {
@@ -1021,9 +994,7 @@ async fn studio_exec_and_patch_programs_reuse_the_reference_on_both_protocols() 
                     &route,
                     model,
                     None,
-                    &config.models,
                     Arc::new(load_builtin_catalog()),
-                    None,
                 )))
                 .await?;
             let mut input = turn("sdk-chain", "execute fixture chain");

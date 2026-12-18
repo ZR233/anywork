@@ -1,0 +1,427 @@
+//! Exercise the actual Thread receipt, projection, estimate, summary and outbound HTTP paths.
+use super::{chat_events, model};
+use pl_model::{
+    completion::AttachmentModality,
+    model::{ModelTransportProfile, ReasoningInterleaved, reasoning_fields},
+    protocol::{HistoryInstructionRole, providers::openai},
+    runtime::{
+        ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel, attachment_content,
+        location_attachment_content, new_with_account_id,
+    },
+};
+use pl_model_types::{
+    context::{
+        ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload,
+        ResourceReference, content_hash,
+    },
+    model::{
+        CacheScopeId, ModelFactory, ModelRequest, ModelStepOutput, ModelToolDeclaration,
+        ToolCallMode,
+    },
+};
+use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
+use serde_json::json;
+
+fn text(value: &str) -> ContextContent {
+    ContextContent::Text { text: value.into() }
+}
+
+fn user(id: &str) -> ContextRecord {
+    ContextRecord {
+        id: id.into(),
+        turn_id: Some("turn".into()),
+        source: ContextSource::User,
+        content: vec![text(id)],
+        tool_calls: vec![],
+        tool_data: Default::default(),
+    }
+}
+
+fn request() -> ModelRequest {
+    let mut request = ModelRequest {
+        cache_scope_id: CacheScopeId::for_thread("projection"),
+        thread_id: "projection".into(),
+        turn_id: "turn".into(),
+        attempt_id: "first".into(),
+        context: Default::default(),
+        tools: [
+            pl_agent_tool::ToolDefinition::json(
+                "lookup",
+                "lookup",
+                json!({"type":"object","properties":{"q":{"type":"integer"}}}),
+            )
+            .unwrap(),
+            pl_agent_tool::ToolDefinition::text("edit", "edit text").unwrap(),
+        ]
+        .map(|definition| ModelToolDeclaration {
+            tool_id: definition.name().to_owned(),
+            definition,
+            allow_programmatic: false,
+            presentation_contract: None,
+        })
+        .into(),
+        tool_call_mode: ToolCallMode::Parallel,
+        solo_tool_ids: Default::default(),
+        committed_private_context: None,
+        resources: None,
+        cancellation: Default::default(),
+        progress: None,
+        members: None,
+    };
+    request.context.records.push(user("start"));
+    request
+}
+
+async fn run(model: &ThreadModel, request: &ModelRequest, attempt: &str) -> ContextRecord {
+    let mut session = ModelFactory::new(model.clone())
+        .open_session()
+        .await
+        .unwrap();
+    let ModelStepOutput {
+        content,
+        tool_calls,
+        ..
+    } = session
+        .prepare(ModelRequest {
+            attempt_id: attempt.into(),
+            ..request.clone()
+        })
+        .await
+        .unwrap()
+        .execute()
+        .await
+        .unwrap();
+    session.close().await.unwrap();
+    assert!(tool_calls.iter().all(|call| call.rejection.is_none()));
+    ContextRecord {
+        id: format!("{attempt}:output"),
+        turn_id: Some("turn".into()),
+        source: ContextSource::Assistant,
+        content,
+        tool_calls,
+        tool_data: Default::default(),
+    }
+}
+
+fn source_reply() -> Reply {
+    let output = json!([
+        {"type":"reasoning","id":"rs_source","encrypted_content":"private-state",
+         "summary":[{"type":"summary_text","text":"private-summary"}]},
+        {"type":"message","role":"assistant","id":"msg_source","phase":"commentary",
+         "content":[{"type":"output_text","text":"public plan","annotations":[]}]},
+        {"type":"function_call","id":"fc_1","call_id":"call/a","name":"lookup",
+         "arguments":"{\"q\":1}","signature":"private-signature","status":"completed",
+         "caller":{"type":"program","caller_id":"private-caller"}},
+        {"type":"custom_tool_call","id":"ctc_2","call_id":"call+a","name":"edit",
+         "input":"edit text","status":"completed"}
+    ]);
+    Reply::Sse(vec![
+        json!({"type":"response.completed","response":{"id":"first-response","output": output}}),
+    ])
+}
+
+fn responses(fixture: &FixtureServer, id: &str) -> ThreadModel {
+    let mut info = model(id, ModelTransportProfile::responses_http());
+    info.extra.capabilities.native_context_family = Some("same-family".into());
+    info.extra.capabilities.instruction_snapshot_overrides = true;
+    let mut endpoint = openai::compatible_endpoint("fixture", fixture.base_url());
+    if id == "source" {
+        endpoint.tool_wire_policy = pl_model::protocol::ToolWirePolicy::NativeCustomTools;
+        info.extra.capabilities.tools.custom_tools = true;
+        info.extra.capabilities.tools.freeform_tools = true;
+    }
+    endpoint.service_capabilities.history_instruction_role = HistoryInstructionRole::Developer;
+    ThreadModel::new(
+        new_with_account_id("account", endpoint, info).unwrap(),
+        None,
+    )
+}
+
+#[tokio::test]
+async fn mixed_history_projects_each_frame_and_switching_back_recovers_native_replay() {
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(Protocol::ResponsesHttp, "start", 0, source_reply()),
+        Step::prompt(
+            Protocol::Chat,
+            "continue",
+            1,
+            Reply::Sse(chat_events("public answer", "chat")),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "continue",
+            2,
+            Reply::Sse(responses_text("done", "last", "source")),
+        ),
+        Step::prompt(
+            Protocol::Chat,
+            "continue",
+            3,
+            Reply::Sse(chat_events("done", "chat")),
+        ),
+        Step::prompt(
+            Protocol::Chat,
+            "continue",
+            4,
+            Reply::Sse(chat_events("done", "chat")),
+        ),
+    ])
+    .await
+    .unwrap();
+    let source = responses(&fixture, "source");
+    let chat = |account: &str| {
+        let mut info = model("chat", ModelTransportProfile::chat_completions_http());
+        info.extra.capabilities.interleaved = Some(ReasoningInterleaved {
+            field: reasoning_fields::REASONING_CONTENT,
+        });
+        ThreadModel::new(
+            new_with_account_id(
+                account,
+                openai::compatible_endpoint("fixture", fixture.base_url()),
+                info,
+            )
+            .unwrap(),
+            None,
+        )
+    };
+    let target = chat("account");
+    let mut history = request();
+    let first = run(&source, &history, "first").await;
+    assert_eq!(first.tool_calls.len(), 2);
+    let failed = ContextRecord {
+        source: ContextSource::Assistant,
+        content: vec![
+            text("private-partial-output"),
+            ContextContent::Opaque {
+                payload: OpaquePayload::new("pl.model.failure-diagnostic", 1, "aborted").unwrap(),
+            },
+        ],
+        ..user("aborted")
+    };
+    let result = ContextRecord {
+        source: ContextSource::ToolResult {
+            call_id: first.tool_calls[0].call_id.clone(),
+            tool_id: first.tool_calls[0].tool_id.clone(),
+        },
+        ..user("tool answer")
+    };
+    // A partial call in an otherwise well-formed envelope invalidates its entire batch,
+    // including any results. Neither its private output nor synthetic errors are input.
+    let mut incomplete = first.clone();
+    let payload = incomplete
+        .content
+        .iter_mut()
+        .find_map(|part| match part {
+            ContextContent::Opaque { payload } => Some(payload),
+            _ => None,
+        })
+        .unwrap();
+    let mut frame: serde_json::Value = serde_json::from_str(payload.content()).unwrap();
+    frame["receipt"]["response"]["replay"]["output"][2]["status"] = json!("incomplete");
+    *payload = OpaquePayload::new(payload.format(), payload.version(), frame.to_string()).unwrap();
+    let mut interrupted = history.clone();
+    interrupted
+        .context
+        .records
+        .extend([incomplete, result.clone()]);
+    assert_eq!(
+        target
+            .estimate_input(&interrupted, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .tokens,
+        target
+            .estimate_input(&history, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .tokens,
+    );
+    history
+        .context
+        .records
+        .extend([failed, first, result, user("continue")]);
+    assert!(history.context.validate_complete().is_err());
+    assert!(
+        target
+            .estimate_input(&history, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let next = run(&target, &history, "next").await;
+    history.context.records.push(next);
+    let original = history.context.clone();
+    run(&source, &history, "back").await;
+    run(&target, &history, "same-chat").await;
+    run(&chat("other-account"), &history, "other-chat").await;
+    assert_eq!(history.context, original);
+    let captured = fixture.finish().await.unwrap();
+    let messages = &captured[1].body["messages"];
+    assert!(!messages.to_string().contains("private-"));
+    assert_eq!(messages[1]["content"], "public plan");
+    let calls = &messages[1]["tool_calls"];
+    assert_eq!(calls[0]["id"], "call_a_fc_1");
+    assert_eq!(calls[1]["id"], "call_a_ctc_2");
+    assert_eq!(
+        calls[1]["function"]["arguments"],
+        r#"{"input":"edit text"}"#
+    );
+    assert_eq!(
+        messages[2],
+        json!({"role":"tool","tool_call_id":"call_a_fc_1","content":"tool answer"})
+    );
+    assert_eq!(
+        messages[3],
+        json!({"role":"tool","tool_call_id":"call_a_ctc_2","content":"No result provided"})
+    );
+    assert_eq!(messages[4]["content"], "continue");
+    let restored = captured[2].body["input"].to_string();
+    for expected in [
+        "private-state",
+        "private-signature",
+        "private-caller",
+        "public answer",
+    ] {
+        assert!(restored.contains(expected), "{expected}: {restored}");
+    }
+    assert!(!restored.contains("thinking "));
+    let same = &captured[3].body["messages"][5];
+    assert_eq!(same["reasoning_content"], "thinking ");
+    let other = &captured[4].body["messages"][5];
+    assert_eq!(other["content"], "public answer");
+    assert!(other.get("reasoning_content").is_none());
+}
+
+#[tokio::test]
+async fn same_family_switch_defers_system_repairs_missing_results_and_downgrades_images() {
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(Protocol::ResponsesHttp, "start", 0, source_reply()),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "start",
+            1,
+            Reply::Sse(responses_text("done", "target", "target")),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "compress\n\nsummarize",
+            2,
+            Reply::Sse(responses_text("summary", "summary", "target")),
+        ),
+    ])
+    .await
+    .unwrap();
+    let source = responses(&fixture, "source");
+    let target = responses(&fixture, "target");
+    let mut history = request();
+    let image = attachment_content(
+        ResourceReference::new("image".into(), 12, "image/png".into()).unwrap(),
+        AttachmentModality::Image,
+    )
+    .unwrap();
+    let location = location_attachment_content(
+        "location".into(),
+        "image/png".into(),
+        AttachmentModality::Image,
+    )
+    .unwrap();
+    let mut original = user("start");
+    original
+        .content
+        .extend([image.clone(), location, text("between"), image.clone()]);
+    let first = run(&source, &history, "first").await;
+    let snapshot = ContextRecord {
+        source: ContextSource::InstructionSnapshot {
+            revision: 1,
+            content_hash: content_hash(b"updated"),
+            replaces: None,
+        },
+        ..user("updated")
+    };
+    let result = ContextRecord {
+        source: ContextSource::ToolResult {
+            call_id: first.tool_calls[1].call_id.clone(),
+            tool_id: first.tool_calls[1].tool_id.clone(),
+        },
+        content: vec![text("actual result"), image.clone(), image.clone()],
+        ..user("result")
+    };
+    history.context.records = [original, first, snapshot, result].into();
+    let mut with_new = history.clone();
+    with_new.context.records.push(ContextRecord {
+        content: vec![image],
+        ..user("new")
+    });
+    assert!(target.estimate_input(&with_new, None).await.is_err());
+    let before = history.context.clone();
+    assert!(
+        target
+            .estimate_input(&history, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    run(&target, &history, "target").await;
+    let summary = target
+        .compact(
+            history.clone(),
+            ThreadCompactionOptions {
+                strategy: ThreadCompactionStrategy::TextSummary,
+                instructions: "compress".into(),
+                requirement: "summarize".into(),
+                summary_prefix: "kept".into(),
+                max_output_tokens: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(summary.binding.model_id, "target");
+    let replacement = ContextSnapshot {
+        revision: summary.replacement.expected_revision,
+        records: summary.replacement.records.clone().into(),
+    };
+    replacement.validate_complete().unwrap();
+    assert!(!replacement.records.contains_id("first:output"));
+    assert!(!replacement.records.contains_id("result"));
+    assert!(
+        summary
+            .replacement
+            .records
+            .contains(&history.context.records[0])
+    );
+    assert_eq!(history.context, before);
+    let captured = fixture.finish().await.unwrap();
+    let input = captured[1].body["input"].as_array().unwrap();
+    assert_eq!(input.len(), 7);
+    let user_note = "(image omitted: model does not support images)";
+    assert_eq!(input[0]["content"][1]["text"], user_note);
+    assert_eq!(input[0]["content"][2]["text"], "between");
+    assert_eq!(input[0]["content"][3]["text"], user_note);
+    assert_eq!(input[1]["content"][0]["text"], "public plan");
+    assert_eq!(input[2]["call_id"], "call_a");
+    assert_ne!(input[2]["call_id"], input[3]["call_id"]);
+    for index in [2, 3] {
+        assert_eq!(input[index]["type"], "function_call");
+        assert_eq!(input[index]["call_id"], input[index + 2]["call_id"]);
+        assert!(input[index].get("id").is_none());
+    }
+    assert_eq!(input[4]["output"][0]["text"], "No result provided");
+    assert_eq!(
+        input[5]["output"],
+        json!([
+            {"type":"input_text","text":"actual result"},
+            {"type":"input_text","text":"(tool image omitted: model does not support images)"}
+        ])
+    );
+    assert_eq!(input[6]["role"], "developer");
+    assert!(input[6].to_string().contains("updated"));
+    assert_eq!(
+        &captured[2].body["input"].as_array().unwrap()[..input.len()],
+        input.as_slice()
+    );
+    for request in &captured[1..] {
+        assert!(!request.body.to_string().contains("private-"));
+    }
+}

@@ -196,7 +196,7 @@ impl ContextSnapshot {
     /// # Errors
     /// Rejects identity conflicts, forged call attribution, unmatched results and unfinished pairs.
     pub fn validate_complete(&self) -> Result<(), ContextError> {
-        if !self.validate_relationships()?.is_empty() {
+        if !self.validate_relationships(false)?.is_empty() {
             return Err(ContextError::PendingCalls);
         }
         Ok(())
@@ -208,10 +208,19 @@ impl ContextSnapshot {
     /// Rejects identity conflicts, invalid call sources and unmatched results.
     pub fn pending_calls(&self) -> Result<Vec<crate::model::ModelToolCall>, ContextError> {
         Ok(self
-            .validate_relationships()?
+            .validate_relationships(false)?
             .into_values()
             .cloned()
             .collect())
+    }
+
+    /// Validates a read-only model projection, not a commit or a resumption of tool work.
+    /// Instructions may be deferred and missing results synthesized by the outbound codec.
+    ///
+    /// # Errors
+    /// Rejects duplicate identities, forged attribution, and results outside their call batch.
+    pub fn validate_for_replay(&self) -> Result<(), ContextError> {
+        self.validate_relationships(true).map(|_| ())
     }
 
     // The persistent indexes point at the first occurrence. Compare positions rather than
@@ -219,11 +228,20 @@ impl ContextSnapshot {
     // Only the currently unfinished assistant batch needs temporary storage.
     fn validate_relationships(
         &self,
+        replay: bool,
     ) -> Result<std::collections::BTreeMap<&str, &crate::model::ModelToolCall>, ContextError> {
         let mut pending = std::collections::BTreeMap::new();
         for (position, record) in self.records.iter().enumerate() {
             if !pending.is_empty() && !matches!(record.source, ContextSource::ToolResult { .. }) {
-                return Err(ContextError::InterruptedBatch(record.id.clone()));
+                if !replay {
+                    return Err(ContextError::InterruptedBatch(record.id.clone()));
+                }
+                if !matches!(
+                    record.source,
+                    ContextSource::Instruction | ContextSource::InstructionSnapshot { .. }
+                ) {
+                    pending.clear();
+                }
             }
 
             if record.id.is_empty() || self.records.record_position(&record.id) != Some(position) {

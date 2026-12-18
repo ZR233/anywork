@@ -49,9 +49,7 @@ pub(crate) fn preparer(
     route: &ResolvedModelRoute,
     model: ThreadModel,
     modes: Option<crate::mode::ThreadModeManager>,
-    models: &pl_model::config::AgentModelConfig,
     instructions: Arc<InstructionCatalog>,
-    config_owner: Option<crate::config::ConfigRuntime>,
 ) -> ContextPreparer {
     let instruction_binding = instruction_binding(route, &model);
     ContextPreparer::new(StudioCompaction {
@@ -73,9 +71,6 @@ pub(crate) fn preparer(
         wire_api: route.model.extra.binding.transport.protocol,
         instruction_binding,
         supports_function_calling: route.model.extra.capabilities.supports_function_calling(),
-        models: models.clone(),
-        config_owner,
-        role: route.role.clone(),
     })
 }
 
@@ -90,9 +85,6 @@ struct StudioCompaction {
     wire_api: pl_model::protocol::WireApi,
     instruction_binding: InstructionBinding,
     supports_function_calling: bool,
-    models: pl_model::config::AgentModelConfig,
-    config_owner: Option<crate::config::ConfigRuntime>,
-    role: pl_model::config::AgentRoleId,
 }
 impl std::fmt::Debug for StudioCompaction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -245,19 +237,14 @@ impl StudioCompaction {
                 "studio.workspace",
             ],
         );
-        // Source summarization must see committed instructions before target repair.
-        let mut source_context = request.committed_context.clone();
+        let previous_records = request.committed_context.records.clone();
         let LocalProjection {
             mode,
             excluded_tool_ids,
-            mut instruction_repair,
+            instruction_repair,
         } = self.project_local(&mut request, None)?;
-        let repaired_instructions = !request
-            .committed_context
-            .records
-            .ptr_eq(&source_context.records);
-        let repaired_document =
-            super::facts::reconcile_project_document(&mut request, &mut source_context);
+        let repaired_instructions = !request.committed_context.records.ptr_eq(&previous_records);
+        let repaired_document = super::facts::reconcile_project_document(&mut request);
         let mut facts = current_facts(
             &request,
             mode.as_deref(),
@@ -273,18 +260,9 @@ impl StudioCompaction {
             super::capabilities::refresh(&request, &mut facts).await;
         }
         inputs.include_keys(&frozen, &[LATEST_RECEIPT]);
-        let (previous_summary, handoff) = if request.compaction_applied {
-            (None, None)
-        } else {
-            // Resolve source provenance before the target encodes old tool calls or checkpoints.
-            let summary = active_text_summary(&source_context.records, &request.extensions);
-            let handoff = self.handoff_source(&source_context.records, summary.as_ref())?;
-            (summary, handoff)
-        };
-        let keep = if handoff.is_some() {
-            false
-        } else if request.compaction_applied
-            || source_context
+        let keep = if request.compaction_applied
+            || request
+                .committed_context
                 .records
                 .iter()
                 .all(|record| record.source == any_agent::context::ContextSource::Instruction)
@@ -323,21 +301,6 @@ impl StudioCompaction {
                 mutations: instruction_repair.mutations,
             });
         }
-        let (compactor, reasoning_effort, context_window) = match &handoff {
-            Some((model, route)) => (
-                model,
-                route
-                    .effort
-                    .as_ref()
-                    .map(|effort| effort.as_str().to_owned()),
-                route.context.context_window,
-            ),
-            None => (
-                &self.model,
-                self.reasoning_effort.clone(),
-                self.context_window,
-            ),
-        };
         let (inference_id, members) = request
             .enter_model_compacting()
             .await
@@ -345,14 +308,8 @@ impl StudioCompaction {
         let call = CompactionCall {
             inference_id,
             turn_id: request.model.turn_id.clone(),
-            context_window,
-            reasoning_effort,
-            effort_source: if handoff.is_some() {
-                CompactionEffortSource::CurrentModelDefault
-            } else {
-                CompactionEffortSource::FrozenRoute
-            },
-            previous_summary,
+            context_window: self.context_window,
+            reasoning_effort: self.reasoning_effort.clone(),
         };
         let previous = request
             .extensions
@@ -364,11 +321,7 @@ impl StudioCompaction {
         // preparation keeps its activation set, and historical Skill Items stay durable.
         let skill_clears = skill_activation_clears(&request.extensions);
         let mut model_request = request.model.clone();
-        model_request.context = if handoff.is_some() {
-            source_context
-        } else {
-            request.committed_context.clone()
-        };
+        model_request.context = request.committed_context.clone();
         model_request.context.records = model_request.context.records.filtered(|record| {
                 use crate::agent_host::tools::{PLATFORM_SOURCE, SESSION_FILES_SOURCE};
                 use crate::instruction::PROJECT_INSTRUCTIONS_SOURCE;
@@ -382,15 +335,12 @@ impl StudioCompaction {
             });
         model_request.attempt_id = call.inference_id.clone();
         model_request.members = Some(members);
-        let mut options = self.options.clone();
-        if handoff.is_some() {
-            options.strategy = ThreadCompactionStrategy::PortableTextSummary;
-            // Only committed source history is exposed to the auxiliary request.
-            model_request.tools = Default::default();
-            model_request.solo_tool_ids = Default::default();
-        }
-        match compactor.compact(model_request, options).await {
-            Ok(mut result) => {
+        match self
+            .model
+            .compact(model_request, self.options.clone())
+            .await
+        {
+            Ok(result) => {
                 let mut receipt = call.receipt(CompactionAccounting {
                     binding: result.binding,
                     accounting: result.accounting,
@@ -399,58 +349,14 @@ impl StudioCompaction {
                 });
                 receipt.implementation = Some(
                     match result.implementation {
-                        ThreadCompactionStrategy::TextSummary
-                        | ThreadCompactionStrategy::PortableTextSummary => "textSummary",
+                        ThreadCompactionStrategy::TextSummary => "textSummary",
                         ThreadCompactionStrategy::PreferNative => "native",
                     }
                     .into(),
                 );
-                receipt.retained_through_record_id = result
-                    .replacement
-                    .records
-                    .last()
-                    .map(|record| record.id.clone());
-                if handoff.is_some() {
-                    request.committed_context.records =
-                        std::mem::take(&mut result.replacement.records).into();
-                    request.model.context.records = request.committed_context.records.clone();
-                    match restore_current_instructions(
-                        &mut request,
-                        &self.instructions,
-                        &self.base_instructions,
-                        self.wire_api,
-                        &self.instruction_binding,
-                        mode.as_deref(),
-                        Vec::new(),
-                    ) {
-                        Ok(repair) => {
-                            result.replacement.records = request.committed_context.records.to_vec();
-                            if repair.binding.is_some() {
-                                instruction_repair.binding = repair.binding;
-                            }
-                        }
-                        Err(error) => {
-                            receipt.error = Some(error.to_string());
-                            return failure_with_receipt(error, previous, receipt);
-                        }
-                    }
-                }
                 let mut rejected = receipt.clone();
                 rejected.error =
                     Some("context preparation candidate was cancelled or rejected".into());
-                receipt.context_summary = match result.implementation {
-                    ThreadCompactionStrategy::TextSummary
-                    | ThreadCompactionStrategy::PortableTextSummary => {
-                        Some(pl_model::runtime::TextCompactionBinding {
-                            inference_id: receipt.inference_id.clone(),
-                            binding: receipt.binding.clone(),
-                            retained_through_record_id: receipt.retained_through_record_id.clone(),
-                            portable: result.implementation
-                                == ThreadCompactionStrategy::PortableTextSummary,
-                        })
-                    }
-                    ThreadCompactionStrategy::PreferNative => None,
-                };
                 let rejected_mutations = vec![receipt_mutation(previous, rejected)?];
                 let mutation = receipt_mutation(previous, receipt)?;
                 Ok(ContextPreparation::Prepared {
@@ -483,61 +389,6 @@ impl StudioCompaction {
             }
         }
     }
-    fn handoff_source(
-        &self,
-        records: &any_agent::context::ContextRecords,
-        summary: Option<&pl_model::runtime::TextCompactionBinding>,
-    ) -> Result<Option<(ThreadModel, ResolvedModelRoute)>, any_agent::model::ModelError> {
-        use pl_model::config::{AccountId, ModelRouteConfig, ReasoningEffort};
-        let Some(binding) = ThreadModel::latest_replay_binding(records, summary)? else {
-            return Ok(None);
-        };
-        let source_identity = binding.route_identity();
-        if source_identity == self.model.route_identity() {
-            return Ok(None);
-        }
-        let resolve = || -> anyhow::Result<_> {
-            let account_id = AccountId::new(binding.account_id.clone())?;
-            let account = self
-                .models
-                .accounts
-                .get(&account_id)
-                .ok_or_else(|| anyhow::anyhow!("compaction source account is unavailable"))?;
-            let entry = account
-                .effective_catalog(None)?
-                .into_iter()
-                .find(|entry| entry.model.base.slug == binding.model_id)
-                .ok_or_else(|| anyhow::anyhow!("compaction source model is unavailable"))?;
-            let route = self.models.resolve_route(
-                self.role.clone(),
-                &ModelRouteConfig {
-                    account_id,
-                    model_id: binding.model_id.clone(),
-                    effort: entry.model.default_effort().map(ReasoningEffort::new),
-                },
-            )?;
-            crate::studio::delegation::validate_credential(&route)?;
-            let runtime = match &self.config_owner {
-                Some(owner) => owner.bind_model_route(&route)?,
-                None => pl_model::runtime::from_route(&route)?,
-            };
-            let model = ThreadModel::new(runtime, route.reasoning_config());
-            anyhow::ensure!(
-                model.route_identity() == source_identity,
-                "compaction source route no longer matches the committed context"
-            );
-            Ok((model, route))
-        };
-        resolve()
-            .map(Some)
-            .map_err(|source| any_agent::model::ModelError {
-                context_recovery: None,
-                kind: any_agent::model::ModelFailureKind::Unavailable,
-                details: None,
-                usage: Default::default(),
-                source: Some(source.into()),
-            })
-    }
 }
 
 struct CompactionCall {
@@ -545,8 +396,6 @@ struct CompactionCall {
     turn_id: String,
     context_window: Option<u64>,
     reasoning_effort: Option<String>,
-    effort_source: CompactionEffortSource,
-    previous_summary: Option<pl_model::runtime::TextCompactionBinding>,
 }
 
 struct CompactionAccounting {
@@ -563,7 +412,7 @@ impl CompactionCall {
             binding: result.binding,
             reasoning_effort: self.reasoning_effort,
             requested_service_tier: Some("notApplicable".into()),
-            reasoning_effort_source: Some(self.effort_source),
+            reasoning_effort_source: Some(CompactionEffortSource::FrozenRoute),
             context_window: self.context_window,
             turn_id: self.turn_id,
             accounting: result.accounting,
@@ -571,46 +420,8 @@ impl CompactionCall {
             timing: result.timing,
             implementation: None,
             error: None,
-            retained_through_record_id: None,
-            context_summary: self.previous_summary,
         }
     }
-}
-
-pub(crate) fn replay_model_key(
-    snapshot: &any_agent::thread::ThreadSnapshot,
-) -> Option<pl_model::config::AccountModelKey> {
-    let records = &snapshot.context.records;
-    let summary = active_text_summary(records, &snapshot.extensions);
-    let binding = ThreadModel::latest_replay_binding(records, summary.as_ref()).ok()??;
-    Some(pl_model::config::AccountModelKey {
-        account_id: binding.account_id,
-        model_id: binding.model_id,
-    })
-}
-
-fn active_text_summary(
-    records: &any_agent::context::ContextRecords,
-    extensions: &BTreeMap<String, ExtensionRecord>,
-) -> Option<pl_model::runtime::TextCompactionBinding> {
-    let record = extensions.get(LATEST_RECEIPT)?;
-    // Historical text diagnostics are optional; their absence is not a native replay failure.
-    let receipt = decode_receipt(record.payload.version(), record.payload.content()).ok()?;
-    // A successful old envelope itself is sufficient provenance; failed old envelopes cannot
-    // establish the source of a different summary. Never infer that source from its selector.
-    let origin = receipt.context_summary.or_else(|| {
-        (receipt.error.is_none() && receipt.implementation.as_deref() == Some("textSummary"))
-            .then_some(pl_model::runtime::TextCompactionBinding {
-                inference_id: receipt.inference_id,
-                binding: receipt.binding,
-                retained_through_record_id: receipt.retained_through_record_id,
-                portable: false,
-            })
-    });
-    origin.filter(|origin| records.get_by_id(&format!("compaction:{}", origin.inference_id)).is_some_and(|record| {
-        matches!(&record.source, any_agent::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
-            && record.content.iter().any(|content| matches!(content, any_agent::context::ContextContent::Text { .. }))
-    }))
 }
 
 // Reliable admission must complete before the auxiliary model can run.
@@ -655,7 +466,7 @@ fn skill_activation_clears(
         .collect()
 }
 
-/// Distinguishes the current source-model default from the admitted target route's effort.
+/// Existing receipts may record a historical source-model default.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum CompactionEffortSource {
@@ -684,13 +495,6 @@ pub(crate) struct CompactionReceipt {
     pub model_observation: Option<crate::InferenceModelObservation>,
     pub implementation: Option<String>,
     pub error: Option<String>,
-    /// The replacement's retained tail predates this summary, despite appearing after it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retained_through_record_id: Option<String>,
-    /// At most one successful text-summary origin still present in the committed context.
-    /// A later failed auxiliary call must not overwrite the provenance of unchanged history.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_summary: Option<pl_model::runtime::TextCompactionBinding>,
 }
 
 impl CompactionReceipt {
@@ -728,8 +532,8 @@ pub(super) fn receipt_error(
     }
 }
 
-/// Ordinary consumers only accept the prepared current receipt.
-pub(crate) fn decode_receipt(version: u32, content: &str) -> anyhow::Result<CompactionReceipt> {
+#[cfg(test)]
+fn decode_receipt(version: u32, content: &str) -> anyhow::Result<CompactionReceipt> {
     anyhow::ensure!(
         version == CompactionReceipt::VERSION,
         "unsupported compaction receipt version"

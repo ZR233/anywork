@@ -8,6 +8,7 @@ mod request;
 pub mod sse;
 pub mod usage;
 
+pub(super) use identity::foreign_call_id;
 pub use pl_model_wire::wire_codec::VisibleOutputProtocol;
 use request::build_openai_request_body;
 pub(super) use request::build_protected_chat;

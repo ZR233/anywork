@@ -1,22 +1,22 @@
-//! Native root route changes through the same CAS and submission used by the composer.
+//! A committed Native root route takes effect when the waiting Program returns in the same Turn.
 use crate::support;
 
 use anyhow::{Context, Result, ensure};
 use pl_model::model::ModelTransportProfile;
-use pl_provider_fixture::ReplyStage;
+use pl_provider_fixture::{Protocol, Step};
 use pl_studio_runtime::{
-    CommandEffectPoint, SetThreadModelRouteRequest, StopThreadRequest, StudioPromptInput,
-    SubmitPromptRequest, ThreadActivityTaskKind, ThreadActivityToolState, ThreadWorkspaceMode,
-    TurnCancellationCause, TurnState, timeline::ConversationEvent,
+    CommandEffectPoint, InteractionContent, InteractionResolution, InteractionStatus,
+    SetThreadModelRouteRequest, ThreadActivityTaskKind, ThreadActivityToolState,
+    ThreadWorkspaceMode, TurnState, UserInputAnswer, UserInputResolution,
+    timeline::ConversationEvent,
 };
 use serde_json::{Value, json};
-use support::{Environment, prompt_step, reached, text_reply, tool_reply};
+use std::collections::HashMap;
+use support::{Environment, prompt_step, text_reply, tool_reply};
 
-const OLD_INPUT: &str = "Keep the source-only program pending until I stop the turn.";
-const NEW_INPUT: &str = "Continue with the newly selected model.";
-const PROGRAM_CALL: &str = "source-only-held-program";
-const SUMMARY: &str =
-    "Portable handoff: the source program was cancelled; continue the user's work.";
+const OLD_INPUT: &str = "Ask for the code and continue when the tool returns.";
+const PROGRAM_CALL: &str = "source-held-program";
+const ANSWER: &str = "released-after-route-commit";
 
 fn verify_source_program_receipt(input: &[Value], task_id: &str) -> Result<()> {
     let call = input
@@ -43,7 +43,7 @@ fn verify_source_program_receipt(input: &[Value], task_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn verify_program_cancellation(input: &[Value], task_id: &str) -> Result<()> {
+fn verify_program_completion(input: &[Value], task_id: &str) -> Result<()> {
     let mut terminals = input.iter().filter_map(|item| {
         let header = item["content"].as_array()?.first()?;
         if item["role"] != "user" || header["type"] != "input_text" {
@@ -57,49 +57,29 @@ fn verify_program_cancellation(input: &[Value], task_id: &str) -> Result<()> {
         .with_context(|| format!("Program terminal event for {task_id} missing"))?;
     ensure!(terminals.next().is_none(), "source Program settled twice");
     ensure!(
-        terminal["kind"] == "program"
-            && matches!(terminal["status"].as_str(), Some("failed" | "cancelled")),
+        terminal["kind"] == "program" && terminal["status"] == "succeeded",
         "unexpected source Program terminal event: {terminal}"
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn active_root_route_save_then_stop_and_submit_hands_off_the_cancelled_program() -> Result<()>
-{
-    let summary_stage = ReplyStage::new();
+async fn active_root_route_save_continues_the_same_turn_after_tool_completion() -> Result<()> {
     let env = Environment::with_transport(
-        vec![
-            prompt_step(
-                OLD_INPUT,
-                0,
-                tool_reply(
-                    "run_code",
-                    PROGRAM_CALL,
-                    json!({"input": format!("--! wake_ms=-1\n{}", "sleep(300000)")}),
-                ),
-            ),
-            prompt_step(
-                "请根据以上完整上下文生成压缩摘要。",
-                1,
-                summary_stage.gated(
-                    vec![json!({"type":"response.created","response":{
-                        "id":"source-summary","model":support::MODEL
-                    }})],
-                    pl_provider_fixture::responses_text(SUMMARY, "source-summary", support::MODEL)
-                        .into_iter()
-                        .skip(1)
-                        .collect(),
-                ),
-            ),
-        ],
         vec![prompt_step(
-            NEW_INPUT,
+            OLD_INPUT,
             0,
-            text_reply(
-                "Target accepted the new input and portable summary.",
-                "target-turn",
+            tool_reply(
+                "run_code",
+                PROGRAM_CALL,
+                json!({"input": "--! wake_ms=-1\nreturn tools.request_user_input{questions={{id='q1',header='Probe',question='Code?'}}}"}),
             ),
+        )],
+        vec![Step::delivery(
+            Protocol::ResponsesHttp,
+            "task_completed",
+            0,
+            text_reply("Target accepted the tool output.", "target-response"),
         )],
         ModelTransportProfile::responses_http(),
     )
@@ -109,10 +89,19 @@ async fn active_root_route_save_then_stop_and_submit_hands_off_the_cancelled_pro
         let id = &started.thread.id;
         let feed = env.runtime.open_conversation_feed(id, 64).await?;
         let source_input = format!("input-{OLD_INPUT}");
-        let (held, task_id) = loop {
+        let (held, task_id, question) = loop {
             let meta = feed.session_meta_snapshot();
             if let Some(turn) = meta.active_turn.as_ref()
                 && turn.input_id.as_deref() == Some(&source_input)
+                && let Some(question) = meta
+                    .interactions
+                    .iter()
+                    .find(|item| {
+                        item.status() == InteractionStatus::Pending
+                            && item.scope.turn_id == turn.id
+                            && matches!(&item.content, InteractionContent::UserInput(_))
+                    })
+                    .cloned()
                 && let Some(activity) = meta.activity.as_ref()
                 && let Some(task_id) = activity.tools.active.iter().find_map(|tool| {
                     (tool.kind == ThreadActivityTaskKind::Program
@@ -122,7 +111,7 @@ async fn active_root_route_save_then_stop_and_submit_hands_off_the_cancelled_pro
                     .flatten()
                 })
             {
-                break (meta, task_id);
+                break (meta, task_id, question);
             }
             ensure!(
                 feed.next_event().await.is_some(),
@@ -158,7 +147,7 @@ async fn active_root_route_save_then_stop_and_submit_hands_off_the_cancelled_pro
             .context("route save receipt has no Thread route target")?
             .revision;
         ensure!(saved_revision > revision);
-        ensure!(saved.receipt.effect == CommandEffectPoint::NextTurn);
+        ensure!(saved.receipt.effect == CommandEffectPoint::NextModelRequest);
         ensure!(saved.runtime.thread_id == *id);
 
         // Match the composer's authority: the save receipt acknowledges the command,
@@ -179,120 +168,54 @@ async fn active_root_route_save_then_stop_and_submit_hands_off_the_cancelled_pro
         feed.close().await;
         ensure!(selected.revision == saved_revision && selected.account_id == "child-fixture");
 
-        // Composer input is delivered into an active Turn. Stop the observed execution
-        // explicitly so the next input starts a new Turn and carries the terminal notification.
-        let execution = held
-            .runtime
-            .as_ref()
-            .and_then(|runtime| runtime.execution.as_ref())
-            .context("original execution")?;
-        let stopped = env
-            .runtime
-            .sessions()
-            .stop_thread(
+        ensure!(env.root_provider.recorded().len() == 1);
+        ensure!(env.child_provider.recorded().is_empty());
+        env.runtime
+            .resolve_interaction(
+                "release-source-program".into(),
                 id.clone(),
-                StopThreadRequest {
-                    operation_id: "stop-source-program-for-handoff".into(),
-                    expected_execution_id: execution.id().to_owned(),
-                },
+                question.revision,
+                question.interaction_id,
+                InteractionResolution::UserInput(UserInputResolution {
+                    answers: HashMap::from([(
+                        "q1".into(),
+                        UserInputAnswer {
+                            answers: vec![ANSWER.into()],
+                        },
+                    )]),
+                }),
             )
             .await?;
-        ensure!(stopped.stopped, "source execution did not accept the stop");
-        let old = support::completed_prompt(&env.runtime, id, OLD_INPUT).await?;
-        ensure!(
-            old.id == source_turn.id
-                && matches!(&old.state, TurnState::Cancelled(state)
-                    if *state.cause() == TurnCancellationCause::UserRequested),
-            "explicit stop did not cancel the original Turn as user-requested: {:?}",
-            old.state
-        );
 
-        let accepted = env
-            .runtime
-            .sessions()
-            .submit_prompt_command(
-                id.clone(),
-                SubmitPromptRequest {
-                    input: StudioPromptInput {
-                        input_id: format!("input-{NEW_INPUT}"),
-                        text: NEW_INPUT.into(),
-                        attachments: Vec::new(),
-                    },
-                    expected_model_route_revision: selected.revision,
-                },
-            )
-            .await
-            .context("new input rejected after source cancellation")?;
-        ensure!(accepted.thread_id == *id && accepted.input_id == format!("input-{NEW_INPUT}"));
-        tokio::select! {
-            result = reached(&summary_stage) => result?,
-            terminal = support::completed_prompt(&env.runtime, id, NEW_INPUT) => {
-                anyhow::bail!("new Turn ended before source summarization: {:?}", terminal?.state);
-            }
-        }
+        let target = support::completed_prompt(&env.runtime, id, OLD_INPUT).await?;
         ensure!(
-            env.child_provider.recorded().is_empty(),
-            "target ran before the source summary finished"
-        );
-        let source = env.root_provider.recorded();
-        ensure!(source.len() == 2 && source.iter().all(|request| request.accepted));
-        let summary_input = &source[1].body;
-        ensure!(summary_input["input"].to_string().contains(OLD_INPUT));
-        verify_source_program_receipt(
-            summary_input["input"]
-                .as_array()
-                .context("source Responses input")?,
-            &task_id,
-        )?;
-        ensure!(
-            !summary_input["input"].to_string().contains(NEW_INPUT),
-            "new input leaked into old-context summary"
-        );
-        summary_stage.release();
-
-        let target = support::completed_prompt(&env.runtime, id, NEW_INPUT).await?;
-        ensure!(
-            target.id != source_turn.id && matches!(target.state, TurnState::Completed(_)),
-            "new Turn failed: {:?}",
+            target.id == source_turn.id && matches!(target.state, TurnState::Completed(_)),
+            "original Turn did not complete on the target: {:?}",
             target.state
         );
         let target_requests = env.child_provider.recorded();
         ensure!(target_requests.len() == 1 && target_requests[0].accepted);
         let target_input = &target_requests[0].body["input"];
-        ensure!(
-            target_input.to_string().contains(SUMMARY),
-            "target lost the portable summary"
-        );
-        ensure!(
-            target_input.to_string().contains(NEW_INPUT),
-            "target lost the new user input"
-        );
         let target_items = target_input.as_array().context("target Responses input")?;
-        // The summary reads committed source history. The queued task notification arrives
-        // through the target's regular Inbox consumption after that summary.
-        verify_program_cancellation(target_items, &task_id)?;
+        verify_source_program_receipt(target_items, &task_id)?;
+        verify_program_completion(target_items, &task_id)?;
         ensure!(
-            !target_input.to_string().contains(OLD_INPUT),
-            "target replayed old user history instead of its summary"
+            target_input.to_string().contains(OLD_INPUT),
+            "original user message missing"
         );
         ensure!(
-            target_items.iter().all(|item| {
-                !matches!(
-                    item["type"].as_str(),
-                    Some("function_call" | "function_call_output")
-                )
-            }),
-            "target replayed old tool calls/results"
+            target_input.to_string().contains(ANSWER),
+            "tool result missing"
         );
+        let source = env.root_provider.recorded();
         ensure!(
-            env.root_provider.recorded().len() == 2,
-            "new input was sent back to A"
+            source.len() == 1 && source[0].accepted,
+            "source received an extra inference or handoff summary request"
         );
         Ok(())
     })
     .await
     .context("active model handoff integration watchdog")
     .and_then(std::convert::identity);
-    summary_stage.release();
     env.finish(result).await
 }

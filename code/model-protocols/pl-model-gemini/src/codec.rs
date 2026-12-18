@@ -15,6 +15,26 @@ pub static GEMINI_WIRE_CODEC: GeminiWireCodec = GeminiWireCodec;
 pub struct GeminiWireCodec;
 
 impl WireCodec for GeminiWireCodec {
+    fn foreign_call_id(
+        &self,
+        _model: &ModelDefinition,
+        source: WireApi,
+        call: &pl_model_wire::completion::ToolCall,
+    ) -> String {
+        let id = if source == WireApi::Responses {
+            format!("{}|{}", call.call_id, call.id)
+        } else {
+            call.call_id.clone()
+        };
+        id.encode_utf16()
+            .take(64)
+            .map(|unit| match char::from_u32(u32::from(unit)) {
+                Some(c) if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') => c,
+                _ => '_',
+            })
+            .collect()
+    }
+
     fn supports_wire_api(&self, api: WireApi) -> bool {
         api == WireApi::GeminiGenerateContent
     }

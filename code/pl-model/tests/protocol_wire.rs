@@ -25,6 +25,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+#[path = "integration/history_projection.rs"]
+mod history_projection;
+
 fn user(text: &str) -> Message {
     Message {
         presentation: Default::default(),
@@ -4437,7 +4440,7 @@ async fn empty_native_checkpoint_is_rejected_before_commit_and_keeps_usage() {
 }
 
 #[tokio::test]
-async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_family() {
+async fn native_checkpoint_replay_requires_exact_origin_even_with_explicit_model_family() {
     use pl_model::runtime::{
         ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel, migrate_legacy_compaction,
     };
@@ -4628,9 +4631,8 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
         pl_model::runtime::new_with_account_id("source", endpoint, info).unwrap(),
         None,
     );
-    explicit.validate_context_origin(&context).unwrap();
-    // A mismatched family with a different target model stays rejected; the matching
-    // explicit family above is the only cross-model allowance.
+    assert!(explicit.validate_context_origin(&context).is_err());
+    // No family declaration can grant access to another model's checkpoint.
     let mut mismatched = serde_json::from_str::<Value>(&legacy_content).unwrap();
     mismatched["compatibilityFamily"] = json!("other-family");
     let mismatched_context = ContextSnapshot {
@@ -4659,8 +4661,8 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
             .validate_context_origin(&mismatched_context)
             .is_err()
     );
-    // The same explicit family allows the migrated legacy record to replay.
-    explicit.validate_context_origin(&legacy_context).unwrap();
+    assert!(explicit.validate_context_origin(&legacy_context).is_err());
+    source.validate_context_origin(&mismatched_context).unwrap();
     let mut duplicate = context.clone();
     duplicate.records.push(ContextRecord {
         id: "second-native".into(),

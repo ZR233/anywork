@@ -158,6 +158,70 @@ fn probe_bundle(thread: &AgentHost, model: &ProbeModel) -> RuntimeBundle {
 }
 
 #[tokio::test]
+async fn committed_selector_supersedes_an_unsent_preview_without_a_catalog_observer() {
+    use any_agent::thread::extensions::ExtensionMutation;
+
+    let host = support::start_current("request-target".into(), None)
+        .await
+        .unwrap();
+    let (closed, _closes) = mpsc::unbounded_channel();
+    let original = ProbeModel {
+        label: "original",
+        reader: host.runtime_binding(),
+        requests: Default::default(),
+        closed,
+        open: None,
+        fails: false,
+    };
+    installed(
+        host.apply_runtime_update(probe_bundle(&host, &original))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let target = ProbeModel {
+        label: "target",
+        ..original.clone()
+    };
+    let (started, mut preparations) = mpsc::unbounded_channel();
+    host.set_model_request_preparation("selector", move || {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        started.send(reply).unwrap();
+        async move { result.await.unwrap() }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let route = async {
+            let old = preparations.recv().await.unwrap();
+            host.mutate_extensions(vec![ExtensionMutation::Put {
+                id: "selector".into(),
+                expected_revision: None,
+                payload: OpaquePayload::text("target"),
+            }])
+            .await
+            .unwrap();
+            // No runtime bundle is pending yet. Merely checking the install queue
+            // would let this stale preview through.
+            old.send(Ok("original".to_owned())).unwrap();
+            let new = preparations.recv().await.unwrap();
+            let mut next = probe_bundle(&host, &target);
+            next.wait_for_model_before_input = true;
+            let mut receipt = host.apply_runtime_update(next).await.unwrap();
+            receipt.prepared().await.unwrap();
+            new.send(Ok("target".to_owned())).unwrap();
+            installed(receipt).await;
+        };
+        let (result, ()) = tokio::join!(host.run_turn(support::turn("route")), route);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(*original.requests.lock().unwrap(), ["target"]);
+    host.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn requests_see_whole_installed_bundles_and_stale_opening_is_retired() {
     let thread = crate::support::start_current("atomic".into(), None)
         .await
