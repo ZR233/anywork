@@ -60,7 +60,11 @@ impl SessionRuntime {
             if let Some(binding) = &initial_binding {
                 thread.register_owned_resource(binding.lifetime.commands.clone())?;
             }
-            if spec.parent_id.is_none() && self.0.state().host.agent_services.is_some() {
+            // Standalone hosts install their own model and have no factory gate for replacements.
+            if initial_binding.is_some()
+                && spec.parent_id.is_none()
+                && self.0.state().host.agent_services.is_some()
+            {
                 self.install_request_preparation(&spec.id, thread, resources)
                     .await?;
             }

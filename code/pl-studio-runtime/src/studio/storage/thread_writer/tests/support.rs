@@ -140,30 +140,15 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
     let thread_modes = crate::mode::ThreadModeManager::default();
     let mode_registry = crate::config::test_thread_mode_registry(thread_modes.clone());
-    let config_paths = crate::config::ConfigPaths::from_config_dir(
-        store.product().paths().home().join("isolated-test-config"),
-    );
-    let config_store =
-        crate::config::ConfigStore::new(config_paths, crate::config::test_config_environment());
-    config_store.load_or_default()?;
-    let mut desired = crate::config::StudioConfig::default_config()?;
-    let archive = pl_model::config::AccountId::new("archive-fixture")?;
-    let mut fixture_account = desired
-        .models
-        .accounts
-        .get(&pl_model::config::AccountId::new("deepseek")?)
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("missing bundled deepseek fixture account"))?;
-    fixture_account.name = "Archive fixture".into();
-    fixture_account.base_url = "http://127.0.0.1:1".into();
-    fixture_account.bearer_token = Some("archive-fixture-token".into());
-    desired
-        .models
-        .accounts
-        .insert(archive.clone(), fixture_account);
-    config_store.save(&desired)?;
-    let config =
-        crate::config::ConfigRuntime::initialize_current_for_test(config_store, mode_registry)?;
+    let config = crate::config::ConfigRuntime::initialize_current_for_test(
+        crate::config::ConfigStore::new(
+            crate::config::ConfigPaths::from_config_dir(
+                store.product().paths().home().join("isolated-test-config"),
+            ),
+            crate::config::test_config_environment(),
+        ),
+        mode_registry,
+    )?;
     let source = crate::worker_assets::RemoteHelperSource::External;
     #[cfg(feature = "bot")]
     let bots = pl_studio_connectors::manager::ConnectorManager::new(

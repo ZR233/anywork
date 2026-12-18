@@ -95,8 +95,7 @@ pub(crate) fn archive_test_spec(
     parent_id: Option<String>,
     root: &std::path::Path,
 ) -> StudioThreadSpec {
-    let bundled = pl_model::model::bundled_model_definition("deepseek").unwrap();
-    let info = pl_model::model::ModelDefinition::compatible(&bundled.suggested_model);
+    let info = pl_model::model::ModelDefinition::compatible("archive-fixture");
     let account_id = pl_model::config::AccountId::new("archive-fixture").unwrap();
     let route = pl_model::config::ResolvedModelRoute {
         billing_context: unknown_billing_context(&account_id, &info.base.slug),
@@ -104,10 +103,10 @@ pub(crate) fn archive_test_spec(
         account_id,
         endpoint: pl_model::protocol::providers::openai::compatible_endpoint(
             "archive fixture",
-            "http://127.0.0.1:1",
+            "http://127.0.0.1:0",
         ),
         context: info.resolve_context(None, pl_model::model::AutoCompactDefaultPolicy::Bundled),
-        model: info.clone(),
+        model: info,
         effort: None,
         service_tier: None,
         remote_compaction_policy: pl_model::config::RemoteCompactionPolicy::Auto,
@@ -120,7 +119,7 @@ pub(crate) fn archive_test_spec(
         when_to_use: String::new(),
         system_instructions: String::new(),
         account_id: "archive-fixture".into(),
-        model_id: info.base.slug.clone(),
+        model_id: "archive-fixture".into(),
         effort: None,
         source: "fixture".into(),
         revision: "1".into(),

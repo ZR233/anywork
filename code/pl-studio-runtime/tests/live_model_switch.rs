@@ -267,8 +267,8 @@ async fn exercise(
          starting with q1. Only call run_code, using this Lua for q1:\n\
          return tools.request_user_input{{questions={{{{id='q1',header='Probe',question='Code?'}}}}}}\n\
          Wait for each result. If more codes are needed, increment the id (q2, q3) and put the \
-         previous returned code in the next question. Never repeat a call. After {count} answers, \
-         reply with just the original tag and all returned codes in order."
+         previous returned code in the next question. Never repeat a call. After {count} answers, stop calling tools immediately. Do not use any other tools at any step. \
+         Reply with just the original tag and all returned codes in order."
     );
     let created = Box::pin(runtime.create_thread_command(
         project.id,
