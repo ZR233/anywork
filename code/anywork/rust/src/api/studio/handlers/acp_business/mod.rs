@@ -240,6 +240,7 @@ pub async fn answer_acp_permission(
             request.target.into(),
             request.permission_id.into(),
             request.option_id.map(|id| id.value.into()),
+            request.remember_for_session,
         )
         .await
         .map_err(convert::business_error)

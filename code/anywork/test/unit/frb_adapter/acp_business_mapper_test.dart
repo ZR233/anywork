@@ -767,11 +767,13 @@ void main() {
             ],
             meta: meta,
           ),
+          canRememberForSession: true,
         ),
       ) as AcpPermissionEventView;
       expect(permission.id.instance, run.instance);
       expect(permission.id.instance, isNot(accepted.target.instance));
       expect(permission.id.sequence, maxU64);
+      expect(permission.canRememberForSession, isTrue);
       expect(
         permission.request.options.single.optionId.value,
         'permission-option',

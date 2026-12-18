@@ -346,6 +346,7 @@ void main() {
         target: _target,
         permissionId: permission,
         optionId: const AcpPermissionOptionId('option-id'),
+        rememberForSession: true,
       ),
     );
     final answer = api.calls.last.request as b.BridgeAcpPermissionAnswerRequest;
@@ -355,13 +356,14 @@ void main() {
     expect(answer.permissionId.instance, isNot(_target.instance));
     expect(answer.permissionId.instance, isNot(_run.instance));
     expect(answer.optionId!.value, 'option-id');
+    expect(answer.rememberForSession, isTrue);
     await port.answerPermission(
       AcpPermissionAnswerRequestView(target: _target, permissionId: permission),
     );
-    expect(
-      (api.calls.last.request as b.BridgeAcpPermissionAnswerRequest).optionId,
-      isNull,
-    );
+    final cancelledAnswer =
+        api.calls.last.request as b.BridgeAcpPermissionAnswerRequest;
+    expect(cancelledAnswer.optionId, isNull);
+    expect(cancelledAnswer.rememberForSession, isFalse);
 
     final listed = await port.list(
       AcpListRequestView(

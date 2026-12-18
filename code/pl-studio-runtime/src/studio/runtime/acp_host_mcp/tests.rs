@@ -216,6 +216,7 @@ mod host_mcp_match {
                     PermissionToolCall {
                         name,
                         meta,
+                        request_meta: None,
                         wrapped_mcp_server: None
                     },
                     &tools
@@ -224,6 +225,39 @@ mod host_mcp_match {
                 "{label}"
             );
         }
+        let gemini_cli = meta(serde_json::json!({
+            "gemini-cli": {"serverName": "anywork"},
+        }));
+        let gemini_cli_other = meta(serde_json::json!({
+            "gemini-cli": {"serverName": "other"},
+        }));
+        assert!(matches_host_mcp_tool_call(
+            PermissionToolCall {
+                name: None,
+                meta: Some(&gemini_cli),
+                request_meta: None,
+                wrapped_mcp_server: None,
+            },
+            &tools
+        ));
+        assert!(matches_host_mcp_tool_call(
+            PermissionToolCall {
+                name: None,
+                meta: None,
+                request_meta: Some(&server_only),
+                wrapped_mcp_server: None,
+            },
+            &tools
+        ));
+        assert!(!matches_host_mcp_tool_call(
+            PermissionToolCall {
+                name: None,
+                meta: Some(&server_only),
+                request_meta: Some(&gemini_cli_other),
+                wrapped_mcp_server: None,
+            },
+            &tools
+        ));
     }
 }
 

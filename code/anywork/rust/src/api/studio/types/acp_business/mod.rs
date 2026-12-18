@@ -254,6 +254,7 @@ pub struct BridgeAcpPermissionAnswerRequest {
     pub target: BridgeAcpSessionTarget,
     pub permission_id: BridgeAcpPermissionId,
     pub option_id: Option<BridgeAcpPermissionOptionId>,
+    pub remember_for_session: bool,
 }
 #[derive(Debug, Clone)]
 pub struct BridgeAcpListRequest {
@@ -529,6 +530,7 @@ pub enum BridgeAcpSessionEvent {
     Permission {
         id: BridgeAcpPermissionId,
         request: BridgeAcpPermissionRequest,
+        can_remember_for_session: bool,
     },
     Configured {
         config_options: Vec<BridgeAcpConfigOption>,

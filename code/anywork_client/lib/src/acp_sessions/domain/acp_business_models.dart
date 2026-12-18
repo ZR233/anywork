@@ -510,9 +510,14 @@ final class AcpFailedEventView extends AcpSessionEventView {
 }
 
 final class AcpPermissionEventView extends AcpSessionEventView {
-  const AcpPermissionEventView({required this.id, required this.request});
+  const AcpPermissionEventView({
+    required this.id,
+    required this.request,
+    this.canRememberForSession = false,
+  });
   final AcpPermissionIdView id;
   final AcpPermissionRequestView request;
+  final bool canRememberForSession;
 }
 
 final class AcpConfiguredEventView extends AcpSessionEventView {
@@ -766,10 +771,12 @@ final class AcpPermissionAnswerRequestView {
     required this.target,
     required this.permissionId,
     this.optionId,
+    this.rememberForSession = false,
   });
   final AcpSessionTargetView target;
   final AcpPermissionIdView permissionId;
   final AcpPermissionOptionId? optionId;
+  final bool rememberForSession;
 }
 
 sealed class AcpHostInteractionAnswerView {

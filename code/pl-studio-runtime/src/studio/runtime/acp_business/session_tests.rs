@@ -3516,20 +3516,30 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
                 .await
                 .context("permission observation ended")?
             {
-                AcpSessionEvent::Permission { id, request } => {
+                AcpSessionEvent::Permission { id, request, .. } => {
                     assert_eq!(id.instance, run.instance);
                     assert_eq!(request.session_id.to_string(), "remote-one");
                     let invalid = fixture
                         .runtime
                         .acp()
-                        .answer_permission(recovered.target.clone(), id, Some("invalid".into()))
+                        .answer_permission(
+                            recovered.target.clone(),
+                            id,
+                            Some("invalid".into()),
+                            false,
+                        )
                         .await
                         .unwrap_err();
                     assert_eq!(invalid.kind, AcpBusinessFailureKind::InvalidOption);
                     fixture
                         .runtime
                         .acp()
-                        .answer_permission(recovered.target.clone(), id, Some("allow".into()))
+                        .answer_permission(
+                            recovered.target.clone(),
+                            id,
+                            Some("allow".into()),
+                            false,
+                        )
                         .await?;
                     permission_answered = true;
                 }

@@ -1823,13 +1823,13 @@ async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     match observation.recv().await.context("ACP observation closed")? {
-                        AcpSessionEvent::Permission { id, request } => {
+                        AcpSessionEvent::Permission { id, request, .. } => {
                             ensure!(!auto_allowed, "{case} unexpectedly required confirmation");
                             ensure!(!manual && request.tool_call.tool_call_id.0.as_ref() == case);
                             fixture
                                 .runtime
                                 .acp()
-                                .answer_permission(open.target.clone(), id, None)
+                                .answer_permission(open.target.clone(), id, None, false)
                                 .await?;
                             manual = true;
                         }

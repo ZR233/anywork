@@ -1028,12 +1028,13 @@ impl AcpResources {
         &self,
         id: pl_acp::session::PermissionId,
         option: Option<sdk::PermissionOptionId>,
+        remember_for_session: bool,
         tool_decision: Option<PermissionDecision>,
     ) -> Result<(), pl_acp::session::Error> {
         let decisions = self.permission_decisions.clone();
         self.session()
             .map_err(|_| pl_acp::session::Error::NotReady)?
-            .answer_permission_with_receipt(id, option, move |wire| {
+            .answer_permission_with_receipt(id, option, remember_for_session, move |wire| {
                 use pl_acp::session::AcceptedPermission::Selected;
                 use sdk::PermissionOptionKind::{AllowAlways, AllowOnce, RejectAlways, RejectOnce};
                 // Only the tool path may deliberately use wire cancellation

@@ -22,6 +22,9 @@ class AcpPermissionConnector extends ConsumerWidget {
       state: state,
       onSelectOption: (permissionId, optionId) =>
           unawaited(ref.read(provider.notifier).answer(permissionId, optionId)),
+      onAllowForSession: (permissionId, optionId) => unawaited(
+        ref.read(provider.notifier).allowForSession(permissionId, optionId),
+      ),
       onCancel: (permissionId) =>
           unawaited(ref.read(provider.notifier).cancel(permissionId)),
     );

@@ -323,7 +323,7 @@ impl Session<'_> {
                         };
                     }
                     Event::Permission { id, .. } => {
-                        let _ = session.answer_permission(id, None).await;
+                        let _ = session.answer_permission(id, None, false).await;
                     }
                     Event::Gap(_) => return ProbeReport::Failed(ProbeFailure::ResourceLimit),
                     Event::Failed(_) => return ProbeReport::Failed(ProbeFailure::Transport),

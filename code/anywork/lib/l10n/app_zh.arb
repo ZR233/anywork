@@ -2837,6 +2837,8 @@
     }
   },
   "acpPermissionCancel": "取消",
+  "acpPermissionAllowForSession": "本次会话自动允许",
+  "acpPermissionAllowForSessionTooltip": "仅在当前会话内存中记住该精确工具身份，后续同类调用自动单次放行，不修改对端全局配置。",
   "acpPermissionSubmitting": "正在提交决定…",
   "acpConfigModeFallbackLabel": "模式",
   "acpConfigMoreLabel": "更多设置",

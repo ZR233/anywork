@@ -449,7 +449,7 @@ async fn check_event(
         AcpSessionEvent::Permission { id, .. } => {
             let rejected = runtime
                 .acp()
-                .answer_permission(target.clone(), id, None)
+                .answer_permission(target.clone(), id, None, false)
                 .await;
             Err(Failure {
                 code: 3,

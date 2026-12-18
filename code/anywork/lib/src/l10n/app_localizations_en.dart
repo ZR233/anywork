@@ -7120,6 +7120,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpPermissionCancel => 'Cancel';
 
   @override
+  String get acpPermissionAllowForSession => 'Allow for session';
+
+  @override
+  String get acpPermissionAllowForSessionTooltip =>
+      'Remember this exact tool identity in memory for the current session only and auto-approve future matching requests once without modifying agent-wide settings.';
+
+  @override
   String get acpPermissionSubmitting => 'Submitting decision…';
 
   @override

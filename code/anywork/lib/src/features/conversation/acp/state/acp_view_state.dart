@@ -36,6 +36,8 @@ abstract final class AcpViewKeyValues {
   ) => ('acp-permission-option', permissionId, optionId);
   static (String, String) permissionCancel(String permissionId) =>
       ('acp-permission-cancel', permissionId);
+  static (String, String) permissionAllowForSession(String permissionId) =>
+      ('acp-permission-allow-session', permissionId);
   static (String, String) planCard(String threadId) => ('acp-plan', threadId);
   static (String, String) toolCard(String toolCallId) =>
       ('acp-tool', toolCallId);
@@ -319,6 +321,7 @@ abstract class AcpPermissionRequestPresentation
     String? argumentsPreview,
     @Default(<TimelinePatchDocument>[]) List<TimelinePatchDocument> diffs,
     required List<AcpPermissionOptionPresentation> options,
+    String? sessionAllowOptionId,
     @Default(false) bool submitting,
   }) = _AcpPermissionRequestPresentation;
 }
