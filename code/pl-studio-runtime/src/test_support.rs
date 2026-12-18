@@ -95,7 +95,8 @@ pub(crate) fn archive_test_spec(
     parent_id: Option<String>,
     root: &std::path::Path,
 ) -> StudioThreadSpec {
-    let info = pl_model::model::ModelDefinition::compatible("deepseek-flash");
+    let bundled = pl_model::model::bundled_model_definition("deepseek").unwrap();
+    let info = pl_model::model::ModelDefinition::compatible(&bundled.suggested_model);
     let account_id = pl_model::config::AccountId::new("archive-fixture").unwrap();
     let route = pl_model::config::ResolvedModelRoute {
         billing_context: unknown_billing_context(&account_id, &info.base.slug),

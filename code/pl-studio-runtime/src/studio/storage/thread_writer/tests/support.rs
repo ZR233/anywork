@@ -161,10 +161,6 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         .models
         .accounts
         .insert(archive.clone(), fixture_account);
-    desired.mode_model_routes.values_mut().for_each(|route| {
-        route.account_id = archive.clone();
-        route.model_id = "deepseek-flash".into();
-    });
     config_store.save(&desired)?;
     let config =
         crate::config::ConfigRuntime::initialize_current_for_test(config_store, mode_registry)?;
