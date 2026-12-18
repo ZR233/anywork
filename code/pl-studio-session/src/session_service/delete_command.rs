@@ -17,6 +17,7 @@ use futures::future::BoxFuture;
 use pl_studio_protocol::{CommandEffectPoint, SessionDirectoryRow, StudioCommandReceipt};
 use pl_studio_statistics::service::StatisticsService;
 use pl_studio_storage::{
+    studio_store::directory::DirectoryDelta,
     thread_delete::{DeleteMember, DeletePhase, ThreadDeleteOperation},
     thread_preparation::{PreparationBinding, PreparationIdentity, ThreadPreparationRecord},
     workspace_identity::WorkspaceIdentity,
@@ -101,6 +102,38 @@ impl<G: DeleteGeneration> SessionService<G> {
             .as_ref()
             .is_some_and(|operation| operation.phase == DeletePhase::Published)
         {
+            // A crash can happen after the durable deletion journal is marked Published but
+            // before the directory projection commit becomes visible. Reconcile that projection
+            // on the next retry instead of permanently treating the stale row as a no-op.
+            if self.reads.directory.directory_member(&root_id)?.is_some() {
+                let committed = self
+                    .reads
+                    .directory
+                    .commit_directory(DirectoryDelta::delete_threads(
+                        previous.as_ref().unwrap().thread_ids.clone(),
+                    ))
+                    .await?
+                    .context("deletion recovery did not publish its thread directory result")?;
+                self.reads.directory.drain_directory_writes().await?;
+                return Ok(Some(DeleteThreadCommandReply {
+                    result: StudioDeleteThreadResult {
+                        deleted_root_id: root_id,
+                        deleted_thread_ids: previous.unwrap().thread_ids,
+                        next_root: None,
+                    },
+                    receipt: command_receipt(
+                        operation_id,
+                        true,
+                        vec![resource_stamp(
+                            &self.owner_epoch,
+                            "thread-directory",
+                            committed.revision,
+                        )],
+                        CommandEffectPoint::Immediate,
+                        false,
+                    ),
+                }));
+            }
             return Ok(None);
         }
         let root = self
