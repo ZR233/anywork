@@ -157,7 +157,10 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     fixture_account.name = "Archive fixture".into();
     fixture_account.base_url = "http://127.0.0.1:1".into();
     fixture_account.bearer_token = Some("archive-fixture-token".into());
-    desired.models.accounts.insert(archive, fixture_account);
+    desired
+        .models
+        .accounts
+        .insert(archive.clone(), fixture_account);
     desired.mode_model_routes.values_mut().for_each(|route| {
         route.account_id = archive.clone();
         route.model_id = "deepseek-flash".into();
