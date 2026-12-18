@@ -148,11 +148,20 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
     config_store.load_or_default()?;
     let mut desired = crate::config::StudioConfig::default_config()?;
     let archive = pl_model::config::AccountId::new("archive-fixture")?;
-    let mut fixture_account = pl_model::config::AccountConfig::deepseek_template();
+    let mut fixture_account = desired
+        .models
+        .accounts
+        .get(&pl_model::config::AccountId::new("deepseek")?)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("missing bundled deepseek fixture account"))?;
     fixture_account.name = "Archive fixture".into();
     fixture_account.base_url = "http://127.0.0.1:1".into();
     fixture_account.bearer_token = Some("archive-fixture-token".into());
     desired.models.accounts.insert(archive, fixture_account);
+    desired.mode_model_routes.values_mut().for_each(|route| {
+        route.account_id = archive.clone();
+        route.model_id = "deepseek-flash".into();
+    });
     config_store.save(&desired)?;
     let config =
         crate::config::ConfigRuntime::initialize_current_for_test(config_store, mode_registry)?;

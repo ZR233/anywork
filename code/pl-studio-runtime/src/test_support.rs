@@ -103,7 +103,7 @@ pub(crate) fn archive_test_spec(
         account_id,
         endpoint: pl_model::protocol::providers::openai::compatible_endpoint(
             "archive fixture",
-            "http://127.0.0.1:1",
+            "https://api.deepseek.com",
         ),
         context: info.resolve_context(None, pl_model::model::AutoCompactDefaultPolicy::Bundled),
         model: info.clone(),
