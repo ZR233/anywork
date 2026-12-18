@@ -161,29 +161,52 @@ fn host_mcp_tool_from_name(name: &str) -> Option<&str> {
         .filter(|tool| !tool.is_empty())
 }
 
-fn matches_host_mcp_tool_call(
-    tool_call: PermissionToolCall<'_>,
-    tools: &BTreeMap<String, HostBinding>,
-) -> bool {
-    let meta = tool_call.meta;
-    if let Some(flag) = meta.and_then(|meta| meta.get("is_mcp_tool_call"))
+fn check_meta_server_declarations(meta: &schema::Meta, declared: &mut bool) -> bool {
+    if let Some(flag) = meta.get("is_mcp_tool_call")
         && flag.as_bool() != Some(true)
     {
         return false;
     }
-    let meta_server = match meta.and_then(|meta| meta.get("mcp")) {
-        Some(mcp) => match mcp.get("server") {
-            Some(server) => Some(server),
-            None => return false,
-        },
-        None => None,
-    };
+    if let Some(mcp) = meta.get("mcp") {
+        let Some(server) = mcp.get("server") else {
+            return false;
+        };
+        if server.as_str() != Some(SERVER_NAME) {
+            return false;
+        }
+        *declared = true;
+    }
+    if let Some(gemini_cli) = meta
+        .get("gemini-cli")
+        .and_then(serde_json::Value::as_object)
+    {
+        for key in ["server", "serverName", "server_name"] {
+            if let Some(server) = gemini_cli.get(key) {
+                if server.as_str() != Some(SERVER_NAME) {
+                    return false;
+                }
+                *declared = true;
+            }
+        }
+    }
+    true
+}
+
+fn matches_host_mcp_tool_call(
+    tool_call: PermissionToolCall<'_>,
+    tools: &BTreeMap<String, HostBinding>,
+) -> bool {
     // Every explicit declaration must identify our service. Tool policy belongs to the host.
     let mut declared = false;
-    for server in [meta_server, tool_call.wrapped_mcp_server]
+    for meta in [tool_call.meta, tool_call.request_meta]
         .into_iter()
         .flatten()
     {
+        if !check_meta_server_declarations(meta, &mut declared) {
+            return false;
+        }
+    }
+    if let Some(server) = tool_call.wrapped_mcp_server {
         if server.as_str() != Some(SERVER_NAME) {
             return false;
         }

@@ -931,7 +931,7 @@ async fn protocol_approval_is_pending_in_both_reads_and_only_uses_once_options()
         let permission = runtime.session_reads().acp_pending_permissions(&reopened.target)?[0].id;
         runtime.acp().answer_permission(reopened.target.clone(), crate::AcpPermissionId {
             instance: permission.instance, sequence: permission.sequence,
-        }, Some("persist".into())).await?;
+        }, Some("persist".into()), false).await?;
         let desktop_replay = call(&decide, "desktop-replay", json!({
             "sessionId": thread, "interactionId": pending["pending"][0]["interactionId"], "approve": true
         })).await?;
@@ -986,11 +986,11 @@ async fn desktop_cancellation_and_wire_fallback_have_distinct_permission_receipt
             };
             let (cancelled, approved, reason, wire) = match attempt {
                 "desktop-cancel" => {
-                    runtime.acp().answer_permission(opened.target.clone(), permission, None).await?;
+                    runtime.acp().answer_permission(opened.target.clone(), permission, None, false).await?;
                     (true, false, None, json!({"outcome": "cancelled"}))
                 }
                 "desktop-reject" => {
-                    runtime.acp().answer_permission(opened.target.clone(), permission, Some("deny".into())).await?;
+                    runtime.acp().answer_permission(opened.target.clone(), permission, Some("deny".into()), false).await?;
                     (false, false, None, json!({"outcome": "selected", "optionId": "deny"}))
                 }
                 "bot-fallback" => {
@@ -999,7 +999,7 @@ async fn desktop_cancellation_and_wire_fallback_have_distinct_permission_receipt
                     (false, false, Some("deny once"), json!({"outcome": "cancelled"}))
                 }
                 _ => {
-                    let desktop = runtime.acp().answer_permission(opened.target.clone(), permission, None);
+                    let desktop = runtime.acp().answer_permission(opened.target.clone(), permission, None, false);
                     let bot = call(&decide, attempt, args(true, None));
                     let (desktop, bot) = if attempt == "race-cancel-first" {
                         tokio::join!(biased; desktop, bot)

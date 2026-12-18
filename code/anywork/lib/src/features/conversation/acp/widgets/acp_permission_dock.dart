@@ -19,11 +19,13 @@ class AcpPermissionDock extends StatelessWidget {
     required this.state,
     required this.onSelectOption,
     required this.onCancel,
+    this.onAllowForSession,
   });
 
   final AcpPermissionDockViewState state;
   final void Function(String permissionId, String optionId) onSelectOption;
   final ValueChanged<String> onCancel;
+  final void Function(String permissionId, String optionId)? onAllowForSession;
 
   @override
   Widget build(BuildContext context) {
@@ -56,6 +58,21 @@ class AcpPermissionDock extends StatelessWidget {
               onPressed: locked ? null : () => onCancel(request.id),
               child: Text(l10n.acpPermissionCancel),
             ),
+            if (request.sessionAllowOptionId case final sessionOptionId?
+                when onAllowForSession != null)
+              Tooltip(
+                message: l10n.acpPermissionAllowForSessionTooltip,
+                child: FilledButton.tonalIcon(
+                  key: ValueKey(
+                    AcpViewKeyValues.permissionAllowForSession(request.id),
+                  ),
+                  onPressed: locked
+                      ? null
+                      : () => onAllowForSession!(request.id, sessionOptionId),
+                  icon: const Icon(Icons.verified_user_outlined, size: 16),
+                  label: Text(l10n.acpPermissionAllowForSession),
+                ),
+              ),
             for (final option in request.options)
               _PermissionOptionButton(
                 key: ValueKey(

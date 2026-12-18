@@ -151,12 +151,17 @@ impl AcpSessionObservation {
                     performance: projection::text_performance(sample.performance),
                     run: projection::run(sample.run),
                 },
-                Some(Event::Permission { id, request }) => AcpSessionEvent::Permission {
+                Some(Event::Permission {
+                    id,
+                    request,
+                    can_remember_for_session,
+                }) => AcpSessionEvent::Permission {
                     id: AcpPermissionId {
                         instance: id.instance,
                         sequence: id.sequence,
                     },
                     request,
+                    can_remember_for_session,
                 },
                 Some(Event::Configured(response)) => AcpSessionEvent::Configured { response },
                 Some(Event::ModeSet(mode_id)) => AcpSessionEvent::ModeSet { mode_id },

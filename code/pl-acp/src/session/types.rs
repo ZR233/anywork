@@ -33,10 +33,37 @@ pub type PrepareOpen = Arc<dyn Fn(AgentCapabilities) -> OpenSetupFuture + Send +
 pub struct PermissionToolCall<'a> {
     /// Programmatic tool name resolved from this permission request or earlier updates for the same `toolCallId`.
     pub name: Option<&'a str>,
-    /// Top-level `ServerName` from an explicit `call_mcp_tool` request, including malformed values.
+    /// Top-level `ServerName` / `serverName` / `server_name` from an explicit `call_mcp_tool`
+    /// request, including malformed or conflicting values.
     pub wrapped_mcp_server: Option<&'a serde_json::Value>,
     /// Optional structured protocol metadata attached to the permission request's tool call.
     pub meta: Option<&'a Meta>,
+    /// Optional structured protocol metadata attached to the top-level permission request.
+    pub request_meta: Option<&'a Meta>,
+}
+
+const WRAPPED_MCP_SERVER_KEYS: [&str; 3] = ["ServerName", "serverName", "server_name"];
+const WRAPPED_MCP_TOOL_KEYS: [&str; 3] = ["ToolName", "toolName", "tool_name"];
+static CONFLICTING_WRAPPED_VALUE: serde_json::Value = serde_json::Value::Null;
+
+fn extract_consistent_object_field<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<&'a serde_json::Value> {
+    let mut found: Option<&'a serde_json::Value> = None;
+    for key in keys {
+        let Some(value) = object.get(*key) else {
+            continue;
+        };
+        if let Some(existing) = found {
+            if existing != value {
+                return Some(&CONFLICTING_WRAPPED_VALUE);
+            }
+        } else {
+            found = Some(value);
+        }
+    }
+    found
 }
 
 pub(super) fn wrapped_mcp_server(request: &RequestPermissionRequest) -> Option<&serde_json::Value> {
@@ -45,7 +72,26 @@ pub(super) fn wrapped_mcp_server(request: &RequestPermissionRequest) -> Option<&
     if fields.name.as_deref() != Some("call_mcp_tool") {
         return None;
     }
-    fields.raw_input.as_ref()?.get("ServerName")
+    let object = fields.raw_input.as_ref()?.as_object()?;
+    extract_consistent_object_field(object, &WRAPPED_MCP_SERVER_KEYS)
+}
+
+pub(super) fn wrapped_mcp_tool_identity(
+    request: &RequestPermissionRequest,
+) -> Option<(&str, &str)> {
+    let fields = &request.tool_call.fields;
+    // Never interpret an unrelated tool's input based on a cached name.
+    if fields.name.as_deref() != Some("call_mcp_tool") {
+        return None;
+    }
+    let object = fields.raw_input.as_ref()?.as_object()?;
+    let server = extract_consistent_object_field(object, &WRAPPED_MCP_SERVER_KEYS)?
+        .as_str()
+        .filter(|value| !value.trim().is_empty())?;
+    let tool = extract_consistent_object_field(object, &WRAPPED_MCP_TOOL_KEYS)?
+        .as_str()
+        .filter(|value| !value.trim().is_empty())?;
+    Some((server, tool))
 }
 
 /// Matches a tool call's structural identity against the host's session-scoped policy.

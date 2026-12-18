@@ -15874,14 +15874,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   dco_decode_bridge_acp_permission_answer_request(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return BridgeAcpPermissionAnswerRequest(
       target: dco_decode_bridge_acp_session_target(arr[0]),
       permissionId: dco_decode_bridge_acp_permission_id(arr[1]),
       optionId: dco_decode_opt_box_autoadd_bridge_acp_permission_option_id(
         arr[2],
       ),
+      rememberForSession: dco_decode_bool(arr[3]),
     );
   }
 
@@ -16258,6 +16259,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeAcpSessionEvent_Permission(
           id: dco_decode_box_autoadd_bridge_acp_permission_id(raw[1]),
           request: dco_decode_box_autoadd_bridge_acp_permission_request(raw[2]),
+          canRememberForSession: dco_decode_bool(raw[3]),
         );
       case 7:
         return BridgeAcpSessionEvent_Configured(
@@ -34823,10 +34825,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_decode_opt_box_autoadd_bridge_acp_permission_option_id(
           deserializer,
         );
+    var var_rememberForSession = sse_decode_bool(deserializer);
     return BridgeAcpPermissionAnswerRequest(
       target: var_target,
       permissionId: var_permissionId,
       optionId: var_optionId,
+      rememberForSession: var_rememberForSession,
     );
   }
 
@@ -35263,9 +35267,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_request = sse_decode_box_autoadd_bridge_acp_permission_request(
           deserializer,
         );
+        var var_canRememberForSession = sse_decode_bool(deserializer);
         return BridgeAcpSessionEvent_Permission(
           id: var_id,
           request: var_request,
+          canRememberForSession: var_canRememberForSession,
         );
       case 7:
         var var_configOptions = sse_decode_list_bridge_acp_config_option(
@@ -57821,6 +57827,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.optionId,
       serializer,
     );
+    sse_encode_bool(self.rememberForSession, serializer);
   }
 
   @protected
@@ -58180,6 +58187,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeAcpSessionEvent_Permission(
         id: final id,
         request: final request,
+        canRememberForSession: final canRememberForSession,
       ):
         sse_encode_i_32(6, serializer);
         sse_encode_box_autoadd_bridge_acp_permission_id(id, serializer);
@@ -58187,6 +58195,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           request,
           serializer,
         );
+        sse_encode_bool(canRememberForSession, serializer);
       case BridgeAcpSessionEvent_Configured(
         configOptions: final configOptions,
         meta: final meta,

@@ -1236,8 +1236,9 @@ final class AcpConversationSession {
   /// A null option is the existing formal boundary's Cancelled response.
   Future<void> answerPermission(
     AcpPermissionIdView id,
-    AcpPermissionOptionId? optionId,
-  ) async {
+    AcpPermissionOptionId? optionId, {
+    bool rememberForSession = false,
+  }) async {
     final target = _requireTarget();
     final permission = _permissions.where((p) => p.id == id).firstOrNull;
     if (permission == null) {
@@ -1253,6 +1254,33 @@ final class AcpConversationSession {
         message: 'The ACP permission option was not offered',
       );
     }
+    if (rememberForSession) {
+      final hasAllowAlways = permission.request.options.any(
+        (o) => o.kind == AcpPermissionOptionKindView.allowAlways,
+      );
+      final allowOnceOptions = permission.request.options
+          .where((o) => o.kind == AcpPermissionOptionKindView.allowOnce)
+          .toList(growable: false);
+      final uniqueAllowOnce = allowOnceOptions.length == 1
+          ? allowOnceOptions.single.optionId
+          : null;
+      final ambiguousAllowOnce =
+          uniqueAllowOnce != null &&
+          permission.request.options
+                  .where((o) => o.optionId == uniqueAllowOnce)
+                  .length >
+              1;
+      if (!permission.canRememberForSession ||
+          hasAllowAlways ||
+          uniqueAllowOnce == null ||
+          ambiguousAllowOnce ||
+          optionId != uniqueAllowOnce) {
+        throw AcpBusinessFailureView(
+          kind: AcpBusinessFailureKindView.invalidOption,
+          message: 'This ACP permission cannot be remembered for the session',
+        );
+      }
+    }
     if (!_answering.add(id)) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.busy,
@@ -1265,6 +1293,7 @@ final class AcpConversationSession {
           target: target,
           permissionId: id,
           optionId: optionId,
+          rememberForSession: rememberForSession,
         ),
       );
       if (!_disposing && _permissions.any((p) => identical(p, permission))) {

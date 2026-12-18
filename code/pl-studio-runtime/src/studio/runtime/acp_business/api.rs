@@ -444,10 +444,11 @@ impl StudioAcpHandle<'_> {
         target: AcpSessionTarget,
         id: AcpPermissionId,
         option: Option<PermissionOptionId>,
+        remember_for_session: bool,
     ) -> Result<(), AcpBusinessFailure> {
         self.runtime
             .session_commands
-            .answer_acp_permission(target, id, option)
+            .answer_acp_permission(target, id, option, remember_for_session)
             .await
     }
 
@@ -891,6 +892,7 @@ impl SessionCommandOwner {
         target: AcpSessionTarget,
         id: AcpPermissionId,
         option: Option<PermissionOptionId>,
+        remember_for_session: bool,
     ) -> Result<(), AcpBusinessFailure> {
         self.answer_acp_permission_inner(
             target,
@@ -899,6 +901,7 @@ impl SessionCommandOwner {
                 sequence: id.sequence,
             },
             option,
+            remember_for_session,
             None,
         )
         .await
@@ -911,7 +914,7 @@ impl SessionCommandOwner {
         option: Option<PermissionOptionId>,
         decision: super::PermissionDecision,
     ) -> Result<(), AcpBusinessFailure> {
-        self.answer_acp_permission_inner(target, id, option, Some(decision))
+        self.answer_acp_permission_inner(target, id, option, false, Some(decision))
             .await
     }
 
@@ -920,10 +923,11 @@ impl SessionCommandOwner {
         target: AcpSessionTarget,
         id: sdk::PermissionId,
         option: Option<PermissionOptionId>,
+        remember_for_session: bool,
         tool_decision: Option<super::PermissionDecision>,
     ) -> Result<(), AcpBusinessFailure> {
         self.business_resources(&target)?
-            .answer_permission(id, option, tool_decision)
+            .answer_permission(id, option, remember_for_session, tool_decision)
             .await
             .map_err(projection::failure)
     }

@@ -44,6 +44,8 @@ const PERMISSIONS: usize = 64;
 const PERMISSION_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TRACKED_TOOL_NAMES: usize = 256;
 const MAX_TRACKED_TOOL_NAME_BYTES: usize = 64 * 1024;
+const MAX_SESSION_ALLOW_ONCE: usize = 128;
+const MAX_SESSION_ALLOW_KEY_BYTES: usize = 512;
 
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
 type ReplySlot<T> = Arc<Mutex<Option<Reply<T>>>>;
@@ -128,6 +130,7 @@ enum Command {
     Permission(
         PermissionId,
         Option<PermissionOptionId>,
+        bool,
         Option<OnPermissionAnswered>,
         Reply<()>,
     ),
@@ -472,13 +475,17 @@ impl Session {
     }
 
     /// None 表示 Cancelled；Some 必须是本次权限请求的合法 optionId。
+    /// `remember_for_session` 为 true 时仅允许搭配唯一的 `allow_once` 选项，并在当前会话内存中记忆该精确工具身份。
     pub async fn answer_permission(
         &self,
         permission: PermissionId,
         option: Option<PermissionOptionId>,
+        remember_for_session: bool,
     ) -> Result<(), Error> {
-        self.call(|reply| Command::Permission(permission, option, None, reply))
-            .await
+        self.call(|reply| {
+            Command::Permission(permission, option, remember_for_session, None, reply)
+        })
+        .await
     }
 
     /// Like [`Self::answer_permission`], with a callback for committing a host
@@ -489,10 +496,17 @@ impl Session {
         &self,
         permission: PermissionId,
         option: Option<PermissionOptionId>,
+        remember_for_session: bool,
         on_answered: impl FnOnce(AcceptedPermission) + Send + 'static,
     ) -> Result<(), Error> {
         self.call(|reply| {
-            Command::Permission(permission, option, Some(Box::new(on_answered)), reply)
+            Command::Permission(
+                permission,
+                option,
+                remember_for_session,
+                Some(Box::new(on_answered)),
+                reply,
+            )
         })
         .await
     }
@@ -826,6 +840,8 @@ fn make_channel<O>(
         statistics,
         next_run: 0,
         allow_once_for_tool: None,
+        session_allow_once: HashSet::new(),
+        session_allow_once_order: VecDeque::new(),
         project_observed_tool_call: None,
         on_permission_cancelled: None,
         permission_sequence: 0,
@@ -967,11 +983,58 @@ impl Active {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SessionAllowKey {
+    NamedTool(String),
+    McpTool {
+        name: String,
+        server: String,
+        tool: String,
+    },
+}
+
+fn unique_allow_once_option_id(options: &[PermissionOption]) -> Option<&PermissionOptionId> {
+    let mut allow_once = options
+        .iter()
+        .filter(|option| option.kind == PermissionOptionKind::AllowOnce);
+    let selected = allow_once.next()?;
+    if allow_once.next().is_some() {
+        return None;
+    }
+    let ambiguous_id = options
+        .iter()
+        .filter(|option| option.option_id == selected.option_id)
+        .nth(1)
+        .is_some();
+    (!ambiguous_id).then_some(&selected.option_id)
+}
+
+fn has_allow_always_option(options: &[PermissionOption]) -> bool {
+    options
+        .iter()
+        .any(|option| option.kind == PermissionOptionKind::AllowAlways)
+}
+
+fn meta_mcp_identity(meta: &Meta) -> Option<(&str, &str)> {
+    let mcp = meta.get("mcp")?.as_object()?;
+    let server = mcp
+        .get("server")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())?;
+    let tool = mcp
+        .get("tool")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())?;
+    Some((server, tool))
+}
+
 struct Permission {
     pending: PendingPermission,
     run: RunId,
     responder: PermissionReply,
     position: usize,
+    session_allow_key: Option<SessionAllowKey>,
+    can_remember_for_session: bool,
     _bytes: OwnedSemaphorePermit,
 }
 
@@ -1011,6 +1074,8 @@ pub(crate) struct State {
     statistics: watch::Sender<StatisticsSettlement>,
     next_run: u64,
     allow_once_for_tool: Option<AllowOnceForTool>,
+    session_allow_once: HashSet<SessionAllowKey>,
+    session_allow_once_order: VecDeque<SessionAllowKey>,
     project_observed_tool_call: Option<ProjectObservedToolCall>,
     on_permission_cancelled: Option<OnPermissionCancelled>,
     permission_sequence: u64,
@@ -1518,35 +1583,110 @@ impl State {
         self.reply_permission(responder, RequestPermissionOutcome::Cancelled);
     }
 
-    fn automatic_permission_option(
-        &self,
-        request: &RequestPermissionRequest,
-    ) -> Option<PermissionOptionId> {
-        let matches_tool = self.allow_once_for_tool.as_ref()?;
-        let name = request.tool_call.fields.name.as_deref().or_else(|| {
+    fn resolved_permission_tool_name<'a>(
+        &'a self,
+        request: &'a RequestPermissionRequest,
+    ) -> Option<&'a str> {
+        request.tool_call.fields.name.as_deref().or_else(|| {
             self.active
                 .as_ref()
                 .and_then(|run| run.tool_name(&request.tool_call.tool_call_id))
-        });
-        if !matches_tool(PermissionToolCall {
-            name,
-            wrapped_mcp_server: wrapped_mcp_server(request),
-            meta: request.tool_call.meta.as_ref(),
-        }) {
+        })
+    }
+
+    fn session_allow_key_for_request(
+        &self,
+        request: &RequestPermissionRequest,
+    ) -> Option<SessionAllowKey> {
+        let name = self.resolved_permission_tool_name(request);
+        if name == Some("call_mcp_tool") {
+            let (server, tool) = wrapped_mcp_tool_identity(request)?;
+            let bytes = "call_mcp_tool"
+                .len()
+                .saturating_add(server.len())
+                .saturating_add(tool.len());
+            if bytes > MAX_SESSION_ALLOW_KEY_BYTES {
+                return None;
+            }
+            return Some(SessionAllowKey::McpTool {
+                name: "call_mcp_tool".to_owned(),
+                server: server.to_owned(),
+                tool: tool.to_owned(),
+            });
+        }
+        if let Some(name) = name.filter(|name| !name.trim().is_empty()) {
+            if name.len() > MAX_SESSION_ALLOW_KEY_BYTES {
+                return None;
+            }
+            return Some(SessionAllowKey::NamedTool(name.to_owned()));
+        }
+        let tool_meta_id = request.tool_call.meta.as_ref().and_then(meta_mcp_identity);
+        let req_meta_id = request.meta.as_ref().and_then(meta_mcp_identity);
+        let (server, tool) = match (tool_meta_id, req_meta_id) {
+            (Some(a), Some(b)) if a != b => return None,
+            (Some(a), _) => a,
+            (None, Some(b)) => b,
+            (None, None) => return None,
+        };
+        if server.len().saturating_add(tool.len()) > MAX_SESSION_ALLOW_KEY_BYTES {
             return None;
         }
-        let mut allow_once = request
-            .options
-            .iter()
-            .filter(|option| option.kind == PermissionOptionKind::AllowOnce);
-        let selected = allow_once.next()?;
-        let ambiguous_id = request
-            .options
-            .iter()
-            .filter(|option| option.option_id == selected.option_id)
-            .nth(1)
-            .is_some();
-        (allow_once.next().is_none() && !ambiguous_id).then(|| selected.option_id.clone())
+        Some(SessionAllowKey::McpTool {
+            name: String::new(),
+            server: server.to_owned(),
+            tool: tool.to_owned(),
+        })
+    }
+
+    fn remember_session_allow_once(&mut self, key: SessionAllowKey) {
+        if self.session_allow_once.contains(&key) {
+            return;
+        }
+        while self.session_allow_once.len() >= MAX_SESSION_ALLOW_ONCE {
+            let Some(oldest) = self.session_allow_once_order.pop_front() else {
+                break;
+            };
+            self.session_allow_once.remove(&oldest);
+        }
+        self.session_allow_once_order.push_back(key.clone());
+        self.session_allow_once.insert(key);
+    }
+
+    fn automatic_permission_option(
+        &self,
+        request: &RequestPermissionRequest,
+        session_allow_key: Option<&SessionAllowKey>,
+    ) -> Option<PermissionOptionId> {
+        let name = self.resolved_permission_tool_name(request);
+        let wrapped = wrapped_mcp_server(request);
+        let host_matched = self
+            .allow_once_for_tool
+            .as_ref()
+            .is_some_and(|matches_tool| {
+                matches_tool(PermissionToolCall {
+                    name,
+                    wrapped_mcp_server: wrapped,
+                    meta: request.tool_call.meta.as_ref(),
+                    request_meta: request.meta.as_ref(),
+                })
+            });
+        let session_matched = !host_matched
+            && session_allow_key.is_some_and(|key| self.session_allow_once.contains(key));
+        if !host_matched && !session_matched {
+            if self.allow_once_for_tool.is_some() {
+                tracing::debug!(
+                    tool_call_id = %request.tool_call.tool_call_id.0,
+                    tool_name = ?name,
+                    has_wrapped_server = wrapped.is_some(),
+                    has_tool_meta = request.tool_call.meta.is_some(),
+                    has_request_meta = request.meta.is_some(),
+                    option_count = request.options.len(),
+                    "ACP permission request did not match automatic allow-once policy"
+                );
+            }
+            return None;
+        }
+        unique_allow_once_option_id(&request.options).cloned()
     }
 
     pub(crate) fn permission(
@@ -1585,7 +1725,12 @@ impl State {
                 request.tool_call.fields.name.as_deref(),
             );
         }
-        let automatic_option = self.automatic_permission_option(&request);
+        let session_allow_key = self.session_allow_key_for_request(&request);
+        let automatic_option =
+            self.automatic_permission_option(&request, session_allow_key.as_ref());
+        let can_remember_for_session = session_allow_key.is_some()
+            && !has_allow_always_option(&request.options)
+            && unique_allow_once_option_id(&request.options).is_some();
         let observation_run = self.tool_observation_run();
         if let Some(project) = self.project_observed_tool_call.as_mut()
             && project(
@@ -1683,10 +1828,14 @@ impl State {
                 pending_request.tool_call.fields.raw_input = Some(raw_input.clone());
             }
         }
-        if let Some(position) = self
-            .events
-            .send(Event::Permission { id, request }, Some(delivery))
-        {
+        if let Some(position) = self.events.send(
+            Event::Permission {
+                id,
+                request,
+                can_remember_for_session,
+            },
+            Some(delivery),
+        ) {
             self.permissions.push(Permission {
                 pending: PendingPermission {
                     id,
@@ -1695,6 +1844,8 @@ impl State {
                 run,
                 responder,
                 position,
+                session_allow_key,
+                can_remember_for_session,
                 _bytes: permit,
             });
             self.publish_activity();
@@ -2423,8 +2574,9 @@ impl Driver {
                 self.configure(connection, owner, id, value, reply);
             }
             Command::Mode(id, reply) => self.mode(connection, owner, id, reply),
-            Command::Permission(id, option, on_answered, reply) => {
-                let result = answer_permission(owner, id, option, on_answered);
+            Command::Permission(id, option, remember_for_session, on_answered, reply) => {
+                let result =
+                    answer_permission(owner, id, option, remember_for_session, on_answered);
                 let _ = reply.send(result);
             }
             Command::List(request, reply) => {
@@ -2789,6 +2941,7 @@ fn answer_permission(
     owner: &mut State,
     id: PermissionId,
     option: Option<PermissionOptionId>,
+    remember_for_session: bool,
     on_answered: Option<OnPermissionAnswered>,
 ) -> Result<(), Error> {
     if owner.events.gap().is_some() {
@@ -2817,6 +2970,16 @@ fn answer_permission(
                 .ok_or(Error::InvalidOption)
         })
         .transpose()?;
+    if remember_for_session {
+        let valid_session_allow = permission.can_remember_for_session
+            && permission.session_allow_key.is_some()
+            && option.as_ref().is_some_and(|selected| {
+                unique_allow_once_option_id(&permission.pending.request.options) == Some(selected)
+            });
+        if !valid_session_allow {
+            return Err(Error::InvalidOption);
+        }
+    }
     let permission = owner.permissions.remove(index);
     owner.events.retire_permission(permission.position);
     let result = permission
@@ -2828,6 +2991,9 @@ fn answer_permission(
             None => RequestPermissionOutcome::Cancelled,
         }));
     if result.is_ok() {
+        if remember_for_session && let Some(key) = permission.session_allow_key {
+            owner.remember_session_allow_once(key);
+        }
         if let Some(on_answered) = on_answered {
             on_answered(kind.map_or(AcceptedPermission::Cancelled, AcceptedPermission::Selected));
         }
@@ -2978,7 +3144,7 @@ fn reject_unready(command: Command) {
         Command::Interrupt(_, _, reply)
         | Command::Config(_, _, reply)
         | Command::Mode(_, reply)
-        | Command::Permission(_, _, _, reply)
+        | Command::Permission(_, _, _, _, reply)
         | Command::Close(reply) => {
             let _ = reply.send(Err(Error::NotReady));
         }

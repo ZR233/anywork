@@ -61,7 +61,7 @@ final class AcpPermissionViewModelProvider
 }
 
 String _$acpPermissionViewModelHash() =>
-    r'6704dce51e768a77f590fe32330e496dbe21c82e';
+    r'de02001e1fdec2cffac1aba49c12d095b0c3c53e';
 
 final class AcpPermissionViewModelFamily extends $Family
     with

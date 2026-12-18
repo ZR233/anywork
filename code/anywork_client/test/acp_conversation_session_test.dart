@@ -1496,10 +1496,60 @@ void main() {
     expect(answer.target, same(_target));
     expect(answer.permissionId, same(_permissionId));
     expect(answer.optionId, const AcpPermissionOptionId('reject'));
+    expect(answer.rememberForSession, isFalse);
     await expectLater(
       owner.answerPermission(_permissionId, null),
       throwsA(isA<AcpBusinessFailureView>()),
     );
+    // Ineligible permission rejects rememberForSession without crossing port.
+    _push(source, _event(permission));
+    await owner.source.waitFor((s) => s.pendingPermissions.isNotEmpty);
+    await expectLater(
+      owner.answerPermission(
+        _permissionId,
+        const AcpPermissionOptionId('once'),
+        rememberForSession: true,
+      ),
+      throwsA(
+        isA<AcpBusinessFailureView>().having(
+          (e) => e.kind,
+          'kind',
+          AcpBusinessFailureKindView.invalidOption,
+        ),
+      ),
+    );
+    await owner.answerPermission(_permissionId, null);
+    // Eligible permission allows rememberForSession with unique allowOnce only.
+    final rememberable = AcpPermissionEventView(
+      id: _permissionId,
+      request: permission.request,
+      canRememberForSession: true,
+    );
+    _push(source, _event(rememberable));
+    await owner.source.waitFor((s) => s.pendingPermissions.isNotEmpty);
+    await expectLater(
+      owner.answerPermission(
+        _permissionId,
+        const AcpPermissionOptionId('reject'),
+        rememberForSession: true,
+      ),
+      throwsA(
+        isA<AcpBusinessFailureView>().having(
+          (e) => e.kind,
+          'kind',
+          AcpBusinessFailureKindView.invalidOption,
+        ),
+      ),
+    );
+    await owner.answerPermission(
+      _permissionId,
+      const AcpPermissionOptionId('once'),
+      rememberForSession: true,
+    );
+    final rememberedAnswer =
+        port.calls.last.$2 as AcpPermissionAnswerRequestView;
+    expect(rememberedAnswer.optionId, const AcpPermissionOptionId('once'));
+    expect(rememberedAnswer.rememberForSession, isTrue);
     _push(source, _event(permission));
     await owner.source.waitFor((s) => s.pendingPermissions.isNotEmpty);
     await owner.interrupt();

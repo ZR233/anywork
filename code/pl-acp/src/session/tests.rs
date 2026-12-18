@@ -1713,7 +1713,11 @@ async fn text_performance_counts_only_the_active_pure_text_turn() {
             let Event::Permission { id, .. } = harness.event().await else {
                 panic!("expected permission request");
             };
-            harness.session.answer_permission(id, None).await.unwrap();
+            harness
+                .session
+                .answer_permission(id, None, false)
+                .await
+                .unwrap();
         }
         tokio::time::advance(Duration::from_millis(200)).await;
         harness
@@ -2967,7 +2971,7 @@ async fn history_and_pending_reads_leave_the_original_observer_and_permission_in
     assert_eq!(harness.session.pending_permissions()[0].id, pending[0].id);
     harness
         .session
-        .answer_permission(pending[0].id, Some("allow".into()))
+        .answer_permission(pending[0].id, Some("allow".into()), false)
         .await
         .unwrap();
     harness
@@ -3034,7 +3038,8 @@ async fn prompt_busy_permissions_cancel_tail_replacement_and_stale_interrupt() {
                     instance: permission.instance + 1,
                     ..permission
                 },
-                Some("allow".into())
+                Some("allow".into()),
+                false,
             )
             .await,
         Err(Error::Stale)
@@ -3042,13 +3047,13 @@ async fn prompt_busy_permissions_cancel_tail_replacement_and_stale_interrupt() {
     assert!(matches!(
         harness
             .session
-            .answer_permission(permission, Some("wrong".into()))
+            .answer_permission(permission, Some("wrong".into()), false)
             .await,
         Err(Error::InvalidOption)
     ));
     harness
         .session
-        .answer_permission(permission, Some("allow".into()))
+        .answer_permission(permission, Some("allow".into()), false)
         .await
         .unwrap();
     assert_eq!(*activity.borrow_and_update(), Some(PromptActivity::Running));
@@ -3432,7 +3437,7 @@ async fn pending_config_does_not_block_prompt_permission_or_interrupt() {
     };
     harness
         .session
-        .answer_permission(id, Some("allow".into()))
+        .answer_permission(id, Some("allow".into()), false)
         .await
         .unwrap();
     harness
@@ -3486,7 +3491,7 @@ async fn slow_observer_keeps_permission_eligibility_until_the_prompt_completes()
     );
     harness
         .session
-        .answer_permission(id, Some("allow".into()))
+        .answer_permission(id, Some("allow".into()), false)
         .await
         .unwrap();
     harness.complete(StopReason::EndTurn).await;
@@ -3517,7 +3522,7 @@ async fn slow_observer_keeps_permission_eligibility_until_the_prompt_completes()
     }
     assert_eq!(received, 64);
     assert!(matches!(
-        harness.session.answer_permission(id, None).await,
+        harness.session.answer_permission(id, None, false).await,
         Err(Error::Stale)
     ));
     assert_eq!(
@@ -3617,7 +3622,7 @@ async fn permission_pending_count_is_bounded_after_consumption_and_reusable_afte
     );
     harness
         .session
-        .answer_permission(ids[0], Some("allow".into()))
+        .answer_permission(ids[0], Some("allow".into()), false)
         .await
         .unwrap();
     harness
@@ -3632,7 +3637,11 @@ async fn permission_pending_count_is_bounded_after_consumption_and_reusable_afte
         Event::Permission { id, .. } => id,
         event => panic!("{event:?}"),
     };
-    harness.session.answer_permission(id, None).await.unwrap();
+    harness
+        .session
+        .answer_permission(id, None, false)
+        .await
+        .unwrap();
     harness.session.interrupt(run).await.unwrap();
     harness
         .wait(|state| state.permission_results.len() == 66 && state.cancels == 1)
@@ -3640,7 +3649,7 @@ async fn permission_pending_count_is_bounded_after_consumption_and_reusable_afte
     assert!(matches!(
         harness
             .session
-            .answer_permission(ids[1], Some("allow".into()))
+            .answer_permission(ids[1], Some("allow".into()), false)
             .await,
         Err(Error::Stale)
     ));
@@ -3697,7 +3706,7 @@ async fn permission_pending_bytes_are_bounded_after_consumption_and_released_on_
             .await
             .unwrap();
         match harness.event().await {
-            Event::Permission { id, request } => {
+            Event::Permission { id, request, .. } => {
                 assert_eq!(request.options[0].option_id, options[0].option_id);
                 ids.push(id);
             }
@@ -3730,7 +3739,7 @@ async fn permission_pending_bytes_are_bounded_after_consumption_and_released_on_
     );
     harness
         .session
-        .answer_permission(ids[0], None)
+        .answer_permission(ids[0], None, false)
         .await
         .unwrap();
     harness
@@ -3745,7 +3754,11 @@ async fn permission_pending_bytes_are_bounded_after_consumption_and_released_on_
         Event::Permission { id, .. } => id,
         event => panic!("{event:?}"),
     };
-    harness.session.answer_permission(id, None).await.unwrap();
+    harness
+        .session
+        .answer_permission(id, None, false)
+        .await
+        .unwrap();
     harness.session.interrupt(run).await.unwrap();
     harness
         .wait(|state| state.permission_results.len() == 4 && state.cancels == 1)
@@ -3789,7 +3802,7 @@ async fn reading_permissions_releases_payload_bytes_and_keeps_responders_answera
             ))
             .await
             .unwrap();
-        let Event::Permission { id, request } = harness.event().await else {
+        let Event::Permission { id, request, .. } = harness.event().await else {
             panic!("a previous delivered raw input must not use the remaining payload budget");
         };
         assert_eq!(
@@ -3823,7 +3836,7 @@ async fn reading_permissions_releases_payload_bytes_and_keeps_responders_answera
     for id in pending {
         harness
             .session
-            .answer_permission(id, Some("allow".into()))
+            .answer_permission(id, Some("allow".into()), false)
             .await
             .unwrap();
     }
@@ -3871,7 +3884,7 @@ async fn close_cancels_permission_and_waits_for_real_prompt_tail() {
     assert!(matches!(
         harness
             .session
-            .answer_permission(id, Some("allow".into()))
+            .answer_permission(id, Some("allow".into()), false)
             .await,
         Err(Error::Closed)
     ));
@@ -4663,7 +4676,11 @@ async fn snapshot_retains_latest_usage_cost_speed_server_info_and_turns() {
     let Event::Permission { id, .. } = harness.event().await else {
         panic!("expected permission");
     };
-    harness.session.answer_permission(id, None).await.unwrap();
+    harness
+        .session
+        .answer_permission(id, None, false)
+        .await
+        .unwrap();
     harness
         .updates(vec![update(
             "business",
@@ -5656,7 +5673,7 @@ async fn automatic_permission_resolves_delta_tool_name_and_respects_overrides() 
         .await
         .unwrap();
     let permission = match harness.event().await {
-        Event::Permission { id, request } => {
+        Event::Permission { id, request, .. } => {
             assert_eq!(request.tool_call.tool_call_id.0.as_ref(), "tc-delta");
             id
         }
@@ -5664,7 +5681,7 @@ async fn automatic_permission_resolves_delta_tool_name_and_respects_overrides() 
     };
     harness
         .session
-        .answer_permission(permission, None)
+        .answer_permission(permission, None, false)
         .await
         .unwrap();
     harness
@@ -5695,7 +5712,7 @@ async fn automatic_permission_resolves_delta_tool_name_and_respects_overrides() 
         .await
         .unwrap();
     let permission = match harness.event().await {
-        Event::Permission { id, request } => {
+        Event::Permission { id, request, .. } => {
             assert_eq!(request.tool_call.tool_call_id.0.as_ref(), "tc-override");
             id
         }
@@ -5703,7 +5720,7 @@ async fn automatic_permission_resolves_delta_tool_name_and_respects_overrides() 
     };
     harness
         .session
-        .answer_permission(permission, Some("allow".into()))
+        .answer_permission(permission, Some("allow".into()), false)
         .await
         .unwrap();
     harness
@@ -5777,7 +5794,7 @@ async fn automatic_permission_clears_tool_name_on_terminal_status_and_run_bounda
         .await
         .unwrap();
     let permission = match harness.event().await {
-        Event::Permission { id, request } => {
+        Event::Permission { id, request, .. } => {
             assert_eq!(request.tool_call.tool_call_id.0.as_ref(), "tc-done");
             id
         }
@@ -5785,7 +5802,7 @@ async fn automatic_permission_clears_tool_name_on_terminal_status_and_run_bounda
     };
     harness
         .session
-        .answer_permission(permission, None)
+        .answer_permission(permission, None, false)
         .await
         .unwrap();
     harness
@@ -5808,7 +5825,7 @@ async fn automatic_permission_clears_tool_name_on_terminal_status_and_run_bounda
         .await
         .unwrap();
     let permission = match harness.event().await {
-        Event::Permission { id, request } => {
+        Event::Permission { id, request, .. } => {
             assert_eq!(request.tool_call.tool_call_id.0.as_ref(), "tc-cross");
             id
         }
@@ -5816,7 +5833,7 @@ async fn automatic_permission_clears_tool_name_on_terminal_status_and_run_bounda
     };
     harness
         .session
-        .answer_permission(permission, None)
+        .answer_permission(permission, None, false)
         .await
         .unwrap();
     harness
@@ -5936,6 +5953,7 @@ async fn automatic_permission_requires_one_unambiguous_allow_once() {
             Event::Permission {
                 id: permission_id,
                 request,
+                ..
             } => {
                 assert_eq!(request.tool_call.tool_call_id.0.as_ref(), id);
                 permission_id
@@ -5944,7 +5962,7 @@ async fn automatic_permission_requires_one_unambiguous_allow_once() {
         };
         harness
             .session
-            .answer_permission(permission, None)
+            .answer_permission(permission, None, false)
             .await
             .unwrap();
         harness
@@ -6016,5 +6034,373 @@ fn active_tool_name_cache_bounds_entries_and_bytes() {
     assert_eq!(
         active.tool_name(&ToolCallId::new("big-4")),
         Some(chunk.as_str())
+    );
+}
+
+#[tokio::test]
+async fn session_allow_for_session_remembers_exact_tool_and_blocks_bare_wrapper() {
+    let mut harness = Harness::new(Open::New, Scenario::default());
+    harness.ready().await;
+
+    harness
+        .session
+        .submit(input("session allow"))
+        .await
+        .unwrap();
+    harness.wait(|state| state.prompt_requests.len() == 1).await;
+
+    let options = || {
+        vec![
+            PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
+        ]
+    };
+
+    // 1. Regular named tool: first call asks, user selects remember_for_session = true.
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-bash-1",
+                ToolCallUpdateFields::new().name("bash"),
+            )),
+            options(),
+        ))
+        .await
+        .unwrap();
+    let perm_id = match harness.event().await {
+        Event::Permission {
+            id,
+            can_remember_for_session,
+            ..
+        } => {
+            assert!(can_remember_for_session);
+            id
+        }
+        other => panic!("expected Event::Permission, got {other:?}"),
+    };
+    harness
+        .session
+        .answer_permission(perm_id, Some("allow".into()), true)
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 1)
+        .await;
+
+    // 2. Second call to the exact same tool is auto-approved once without emitting Event::Permission.
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-bash-2",
+                ToolCallUpdateFields::new().name("bash"),
+            )),
+            options(),
+        ))
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 2)
+        .await;
+    assert!(matches!(
+        &peer_lock(&harness.state).permission_results[1],
+        RequestPermissionOutcome::Selected(selected) if selected.option_id.0.as_ref() == "allow"
+    ));
+
+    // 3. Wrapped call_mcp_tool remembers exact (server, tool) pair only.
+    let gh_list = serde_json::json!({
+        "ServerName": "github",
+        "ToolName": "list_issues",
+        "Arguments": {},
+    });
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-mcp-1",
+                ToolCallUpdateFields::new()
+                    .name("call_mcp_tool")
+                    .raw_input(gh_list.clone()),
+            )),
+            options(),
+        ))
+        .await
+        .unwrap();
+    let mcp_perm_id = match harness.event().await {
+        Event::Permission {
+            id,
+            can_remember_for_session,
+            ..
+        } => {
+            assert!(can_remember_for_session);
+            id
+        }
+        other => panic!("expected Event::Permission for wrapped MCP, got {other:?}"),
+    };
+    harness
+        .session
+        .answer_permission(mcp_perm_id, Some("allow".into()), true)
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 3)
+        .await;
+
+    // Same (github, list_issues) auto-approves.
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-mcp-2",
+                ToolCallUpdateFields::new()
+                    .name("call_mcp_tool")
+                    .raw_input(gh_list),
+            )),
+            options(),
+        ))
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 4)
+        .await;
+    assert!(matches!(
+        &peer_lock(&harness.state).permission_results[3],
+        RequestPermissionOutcome::Selected(selected) if selected.option_id.0.as_ref() == "allow"
+    ));
+
+    // Different tool on same server MUST still prompt!
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-mcp-3",
+                ToolCallUpdateFields::new()
+                    .name("call_mcp_tool")
+                    .raw_input(serde_json::json!({
+                        "ServerName": "github",
+                        "ToolName": "delete_repo",
+                    })),
+            )),
+            options(),
+        ))
+        .await
+        .unwrap();
+    let other_tool_perm = match harness.event().await {
+        Event::Permission {
+            id,
+            can_remember_for_session,
+            ..
+        } => {
+            assert!(can_remember_for_session);
+            id
+        }
+        other => panic!("expected Event::Permission for github/delete_repo, got {other:?}"),
+    };
+    harness
+        .session
+        .answer_permission(other_tool_perm, None, false)
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 5)
+        .await;
+
+    // Bare call_mcp_tool without ToolName MUST NOT allow session memory!
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-mcp-bare",
+                ToolCallUpdateFields::new()
+                    .name("call_mcp_tool")
+                    .raw_input(serde_json::json!({ "ServerName": "github" })),
+            )),
+            options(),
+        ))
+        .await
+        .unwrap();
+    let bare_perm = match harness.event().await {
+        Event::Permission {
+            id,
+            can_remember_for_session,
+            ..
+        } => {
+            assert!(!can_remember_for_session);
+            id
+        }
+        other => panic!("expected Event::Permission for bare call_mcp_tool, got {other:?}"),
+    };
+    assert!(matches!(
+        harness
+            .session
+            .answer_permission(bare_perm, Some("allow".into()), true)
+            .await,
+        Err(Error::InvalidOption)
+    ));
+    harness
+        .session
+        .answer_permission(bare_perm, Some("allow".into()), false)
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 6)
+        .await;
+
+    harness.complete(StopReason::EndTurn).await;
+    assert!(matches!(harness.event().await, Event::Completed(_)));
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn session_allow_for_session_rejects_when_allow_always_offered_or_reject_selected() {
+    let mut harness = Harness::new(Open::New, Scenario::default());
+    harness.ready().await;
+
+    harness.session.submit(input("reject cases")).await.unwrap();
+    harness.wait(|state| state.prompt_requests.len() == 1).await;
+
+    // 1. Peer already offers allow_always -> can_remember_for_session is false.
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-always",
+                ToolCallUpdateFields::new().name("bash"),
+            )),
+            vec![
+                PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+                PermissionOption::new("always", "Always", PermissionOptionKind::AllowAlways),
+                PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
+            ],
+        ))
+        .await
+        .unwrap();
+    let perm_always = match harness.event().await {
+        Event::Permission {
+            id,
+            can_remember_for_session,
+            ..
+        } => {
+            assert!(!can_remember_for_session);
+            id
+        }
+        other => panic!("expected Event::Permission, got {other:?}"),
+    };
+    assert!(matches!(
+        harness
+            .session
+            .answer_permission(perm_always, Some("allow".into()), true)
+            .await,
+        Err(Error::InvalidOption)
+    ));
+    harness
+        .session
+        .answer_permission(perm_always, Some("allow".into()), false)
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 1)
+        .await;
+
+    // 2. Selecting reject_once or cancelled with remember_for_session = true fails without consuming permission.
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-reject",
+                ToolCallUpdateFields::new().name("bash"),
+            )),
+            vec![
+                PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+                PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
+            ],
+        ))
+        .await
+        .unwrap();
+    let perm_reject = match harness.event().await {
+        Event::Permission {
+            id,
+            can_remember_for_session,
+            ..
+        } => {
+            assert!(can_remember_for_session);
+            id
+        }
+        other => panic!("expected Event::Permission, got {other:?}"),
+    };
+    assert!(matches!(
+        harness
+            .session
+            .answer_permission(perm_reject, Some("deny".into()), true)
+            .await,
+        Err(Error::InvalidOption)
+    ));
+    assert!(matches!(
+        harness
+            .session
+            .answer_permission(perm_reject, None, true)
+            .await,
+        Err(Error::InvalidOption)
+    ));
+    // Permission is still pending and can be answered normally afterwards.
+    harness
+        .session
+        .answer_permission(perm_reject, Some("deny".into()), false)
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 2)
+        .await;
+
+    harness.complete(StopReason::EndTurn).await;
+    assert!(matches!(harness.event().await, Event::Completed(_)));
+    harness.finish().await;
+}
+
+#[test]
+fn wrapped_mcp_server_accepts_camel_snake_aliases_and_rejects_conflicts() {
+    let make_req = |raw_input: serde_json::Value| {
+        RequestPermissionRequest::new(
+            "sess",
+            ToolCallUpdate::new(
+                "tc",
+                ToolCallUpdateFields::new()
+                    .name("call_mcp_tool")
+                    .raw_input(raw_input),
+            ),
+            vec![],
+        )
+    };
+    assert_eq!(
+        wrapped_mcp_server(&make_req(serde_json::json!({"ServerName": "anywork"})))
+            .and_then(|v| v.as_str()),
+        Some("anywork")
+    );
+    assert_eq!(
+        wrapped_mcp_server(&make_req(serde_json::json!({"serverName": "anywork"})))
+            .and_then(|v| v.as_str()),
+        Some("anywork")
+    );
+    assert_eq!(
+        wrapped_mcp_server(&make_req(serde_json::json!({"server_name": "anywork"})))
+            .and_then(|v| v.as_str()),
+        Some("anywork")
+    );
+    assert_eq!(
+        wrapped_mcp_server(&make_req(serde_json::json!({
+            "ServerName": "anywork",
+            "serverName": "other",
+        })))
+        .and_then(|v| v.as_str()),
+        None
+    );
+    assert!(
+        wrapped_mcp_server(&make_req(serde_json::json!({
+            "ServerName": "anywork",
+            "serverName": "other",
+        })))
+        .is_some(),
+        "conflicting aliases must return a non-matching sentinel instead of None"
     );
 }

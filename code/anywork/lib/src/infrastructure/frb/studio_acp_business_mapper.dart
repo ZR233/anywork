@@ -661,9 +661,14 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
       b.BridgeAcpSessionEvent_Failed(:final failure) => AcpFailedEventView(
         acpFailureFromFrb(failure),
       ),
-      b.BridgeAcpSessionEvent_Permission(:final id, :final request) =>
+      b.BridgeAcpSessionEvent_Permission(
+        :final id,
+        :final request,
+        :final canRememberForSession,
+      ) =>
         AcpPermissionEventView(
           id: AcpPermissionIdView(instance: id.instance, sequence: id.sequence),
+          canRememberForSession: canRememberForSession,
           request: AcpPermissionRequestView(
             sessionId: AcpRemoteSessionId(request.sessionId.value),
             toolCall: _toolUpdate(request.toolCall),

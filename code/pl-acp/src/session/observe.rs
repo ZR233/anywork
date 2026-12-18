@@ -41,6 +41,7 @@ pub enum Event {
     Permission {
         id: PermissionId,
         request: RequestPermissionRequest,
+        can_remember_for_session: bool,
     },
     Configured(SetSessionConfigOptionResponse),
     ModeSet(SessionModeId),
@@ -893,7 +894,14 @@ mod tests {
             vec![],
         );
         sender
-            .send(Event::Permission { id, request }, None)
+            .send(
+                Event::Permission {
+                    id,
+                    request,
+                    can_remember_for_session: false,
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(lock(&sender.feed).deliveries.len(), 1);
         let mut observer = sender.reobserve(

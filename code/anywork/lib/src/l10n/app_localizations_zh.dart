@@ -6751,6 +6751,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpPermissionCancel => '取消';
 
   @override
+  String get acpPermissionAllowForSession => '本次会话自动允许';
+
+  @override
+  String get acpPermissionAllowForSessionTooltip =>
+      '仅在当前会话内存中记住该精确工具身份，后续同类调用自动单次放行，不修改对端全局配置。';
+
+  @override
   String get acpPermissionSubmitting => '正在提交决定…';
 
   @override

@@ -408,7 +408,7 @@ mod tests {
     async fn permission(observer: &mut session::Observer, expected: &str) -> session::PermissionId {
         loop {
             match observer.recv().await.expect("live observer") {
-                session::Event::Permission { id, request } => {
+                session::Event::Permission { id, request, .. } => {
                     assert_eq!(request.session_id.to_string(), expected);
                     return id;
                 }
@@ -599,10 +599,10 @@ mod tests {
             let permission_a = permission(&mut updates_a, "/a").await;
             let permission_b = permission(&mut updates_b, "/b").await;
             assert!(matches!(
-                b.answer_permission(permission_a, None).await,
+                b.answer_permission(permission_a, None, false).await,
                 Err(session::Error::Stale)
             ));
-            a.answer_permission(permission_a, None).await.unwrap();
+            a.answer_permission(permission_a, None, false).await.unwrap();
             let config_session = a.clone();
             let config = tokio::spawn(async move {
                 config_session
@@ -701,7 +701,7 @@ mod tests {
                 auth::AuthFailureKind::Cancelled
             );
             assert!(!connection.is_closed());
-            b.answer_permission(permission_b, Some("once".into()))
+            b.answer_permission(permission_b, Some("once".into()), false)
                 .await
                 .unwrap();
             let (unknown_done, unknown) = oneshot::channel();
