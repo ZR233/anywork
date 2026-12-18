@@ -41,6 +41,7 @@ class BridgeAcpAgentInfoSnapshot {
   final BridgeAcpLatestTurnHostState? latestTurnHostState;
   final BridgeAcpWorkspaceBindingSummary? workspace;
   final BridgeAcpHostMcpSummary? hostMcp;
+  final List<String> activeMcpServers;
   final PlatformInt64 snapshotAt;
 
   const BridgeAcpAgentInfoSnapshot({
@@ -70,6 +71,7 @@ class BridgeAcpAgentInfoSnapshot {
     this.latestTurnHostState,
     this.workspace,
     this.hostMcp,
+    required this.activeMcpServers,
     required this.snapshotAt,
   });
 
@@ -101,6 +103,7 @@ class BridgeAcpAgentInfoSnapshot {
       latestTurnHostState.hashCode ^
       workspace.hashCode ^
       hostMcp.hashCode ^
+      activeMcpServers.hashCode ^
       snapshotAt.hashCode;
 
   @override
@@ -134,6 +137,7 @@ class BridgeAcpAgentInfoSnapshot {
           latestTurnHostState == other.latestTurnHostState &&
           workspace == other.workspace &&
           hostMcp == other.hostMcp &&
+          activeMcpServers == other.activeMcpServers &&
           snapshotAt == other.snapshotAt;
 }
 

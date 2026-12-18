@@ -1,6 +1,6 @@
 use super::{
-    Binding, CallFailure, ExecContext, ExecError, ExecOutput, ExecTool, ProcessCall, ProcessError,
-    ProcessOutput, ReadEncoding, ToolHost, ValidatedRunCodeInput, WakeDirective,
+    Binding, CallFailure, ExecContext, ExecError, ExecOutput, ExecTool, HostValue, ProcessCall,
+    ProcessError, ProcessOutput, ReadEncoding, ToolHost, ValidatedRunCodeInput, WakeDirective,
 };
 use mlua::{Lua, LuaSerdeExt};
 use pl_agent_tool::{InputFormat, Tool};
@@ -182,19 +182,35 @@ struct CommandMock(Arc<Mutex<Vec<String>>>);
 
 impl ToolHost for CommandMock {
     fn bindings(&self) -> Vec<Binding> {
-        vec![Binding {
-            name: "exec".into(),
-            parallel: false,
-            kind: super::BindingKind::JsonValue,
-        }]
+        vec![
+            Binding {
+                name: "exec".into(),
+                parallel: false,
+                kind: super::BindingKind::JsonValue,
+            },
+            Binding {
+                name: "mcp__server__tool".into(),
+                parallel: false,
+                kind: super::BindingKind::McpJson,
+            },
+        ]
     }
 
-    async fn call(&self, name: String, arguments: String) -> Result<Option<Value>, CallFailure> {
+    async fn call(
+        &self,
+        name: String,
+        arguments: String,
+    ) -> Result<Option<HostValue>, CallFailure> {
+        if name == "mcp__server__tool" {
+            let mut commands = self.0.lock().expect("command recording");
+            commands.push(arguments);
+            return Ok(Some(HostValue::McpText("ok".into())));
+        }
         assert_eq!(name, "exec");
         let input: Value = serde_json::from_str(&arguments).expect("tool arguments");
         let mut commands = self.0.lock().expect("command recording");
         commands.push(input["command"].as_str().expect("command text").into());
-        Ok(Some(json!(commands.len().to_string())))
+        Ok(Some(HostValue::Json(json!(commands.len().to_string()))))
     }
 
     async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
@@ -231,23 +247,31 @@ async fn tool_description_examples_execute_verbatim() {
         .map(|tail| tail.split_once("\n```").expect("closed Lua example").0)
         .collect();
     let expected = [
-        ["python3 - <<'PY' || exit $?\nrows = [[1, 2]]\nprint(rows[0][-1:])\nPY"],
-        ["ls -la"],
+        (
+            "python3 - <<'PY' || exit $?\nrows = [[1, 2]]\nprint(rows[0][-1:])\nPY",
+            false,
+        ),
+        ("ls -la", false),
+        (r#"{"key": "value"}"#, true),
     ];
     assert_eq!(blocks.len(), expected.len());
-    for (index, (source, expected)) in blocks.into_iter().zip(expected).enumerate() {
+    for (index, (source, (expected, is_mcp))) in blocks.into_iter().zip(expected).enumerate() {
         let host = CommandMock::default();
         let result = run_raw(source, host.clone()).await;
         assert_eq!(result.error, None, "example {}", index + 1);
-        assert_eq!(*host.0.lock().expect("recorded commands"), expected);
+        assert_eq!(*host.0.lock().expect("recorded commands"), [expected]);
         assert_eq!(
             result.forwarded_nested_count, 0,
-            "proc.wait has no independent nested receipt"
+            "proc.wait and plain-text MCP results have no independent nested forwarding"
         );
-        assert_eq!(
-            serde_json::from_str::<Value>(&result.output).expect("process result"),
-            json!({"status":"exited","code":0,"signal":null})
-        );
+        if is_mcp {
+            assert_eq!(result.output, "ok");
+        } else {
+            assert_eq!(
+                serde_json::from_str::<Value>(&result.output).expect("process result"),
+                json!({"status":"exited","code":0,"signal":null})
+            );
+        }
     }
 }
 
@@ -373,10 +397,10 @@ async fn broken_patch_wrapper_suggests_a_direct_call_and_preserves_raw_text_on_r
             &self,
             name: String,
             arguments: String,
-        ) -> Result<Option<Value>, CallFailure> {
+        ) -> Result<Option<HostValue>, CallFailure> {
             assert_eq!(name, "apply_patch");
             self.0.lock().unwrap().push(arguments);
-            Ok(Some(json!({"ok":true})))
+            Ok(Some(HostValue::Json(json!({"ok":true}))))
         }
     }
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -464,7 +488,7 @@ async fn raw_mode_runtime_and_callback_errors_do_not_echo_raw_arguments() {
             &self,
             _name: String,
             arguments: String,
-        ) -> Result<Option<Value>, CallFailure> {
+        ) -> Result<Option<HostValue>, CallFailure> {
             let mut diagnostic = pl_agent_tool::ToolDiagnostic::new(
                 "invalid_argument",
                 format!("downstream rejected input: {arguments}"),
@@ -502,6 +526,43 @@ async fn raw_mode_runtime_and_callback_errors_do_not_echo_raw_arguments() {
     );
     assert!(error.contains("dynamic error text omitted"), "{error}");
     assert!(!error.contains(secret), "{error}");
+
+    // Non-echoing tool validation failures in args=raw mode keep their actionable diagnostic.
+    struct SchemaFailMock;
+    impl ToolHost for SchemaFailMock {
+        fn bindings(&self) -> Vec<Binding> {
+            vec![Binding {
+                name: "mcp__srv__check".into(),
+                parallel: false,
+                kind: super::BindingKind::McpJson,
+            }]
+        }
+        async fn call(
+            &self,
+            _name: String,
+            _arguments: String,
+        ) -> Result<Option<HostValue>, CallFailure> {
+            let mut diagnostic = pl_agent_tool::ToolDiagnostic::new(
+                "mcp_tool_error",
+                "Required property \"roots\" is missing at path #root",
+            );
+            diagnostic.path = Some("roots".into());
+            Err(CallFailure {
+                diagnostic,
+                output: None,
+            })
+        }
+    }
+    let schema_script = format!(
+        "--! args=raw\nreturn mcp.call('mcp__srv__check', args.payload)\n--! arg payload\n{{\"secret\":\"{secret}\"}}"
+    );
+    let schema_output = run_raw(&schema_script, SchemaFailMock).await;
+    let schema_error = schema_output.error.expect("schema failure");
+    assert!(
+        schema_error.contains("Required property \"roots\" is missing"),
+        "{schema_error}"
+    );
+    assert!(!schema_error.contains(secret), "{schema_error}");
 
     // Multiline raw value masquerading as a Lua VM prefix must never be echoed.
     let multiline_marker = "RAW_MARKER_MULTILINE_737";
@@ -612,7 +673,7 @@ impl ToolHost for ResultMock {
         }]
     }
 
-    async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
+    async fn call(&self, name: String, _: String) -> Result<Option<HostValue>, CallFailure> {
         assert_eq!(name, self.name);
         let output = Some(self.receipt.as_ref().clone());
         if self.fails {
@@ -621,7 +682,7 @@ impl ToolHost for ResultMock {
                 output,
             })
         } else {
-            Ok(output)
+            Ok(output.map(HostValue::Json))
         }
     }
 }
@@ -908,7 +969,7 @@ impl ToolHost for ProcessHost {
         Vec::new()
     }
 
-    async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
+    async fn call(&self, name: String, _: String) -> Result<Option<HostValue>, CallFailure> {
         panic!("unexpected business call {name}")
     }
 
@@ -1112,7 +1173,7 @@ impl ToolHost for WaitingHost {
         Vec::new()
     }
 
-    async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
+    async fn call(&self, name: String, _: String) -> Result<Option<HostValue>, CallFailure> {
         panic!("unexpected business call {name}")
     }
 
@@ -1212,7 +1273,7 @@ async fn sealed_wait_keeps_its_frame_through_a_manual_coroutine_close() {
         fn bindings(&self) -> Vec<Binding> {
             vec![]
         }
-        async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
+        async fn call(&self, name: String, _: String) -> Result<Option<HostValue>, CallFailure> {
             panic!("unexpected tool {name}")
         }
         async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {

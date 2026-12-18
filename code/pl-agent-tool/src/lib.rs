@@ -90,7 +90,7 @@ pub enum BindingKind {
     JsonValue,
     /// Raw UTF-8 text-input tool exposed on `tools.<name>(text)` returning structured program values.
     Text,
-    /// External MCP tool exposed via `mcp.call(name, json_text) -> json_text | nil` with raw UTF-8 JSON strings.
+    /// External MCP tool exposed via `mcp.call(name, json_text?) -> string | nil` with raw UTF-8 JSON strings.
     McpJson,
 }
 

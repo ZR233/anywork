@@ -110,6 +110,22 @@ impl From<&str> for CallFailure {
     }
 }
 
+/// Result returned by a host tool call into Lua.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostValue {
+    /// Structured JSON value. Native tools convert to Lua values; MCP tools serialize to JSON text.
+    Json(serde_json::Value),
+    /// Plain text returned by an MCP tool that provided no `structuredContent`.
+    /// Passed directly to Lua as a string without extra JSON quoting and excluded from nested forwarding.
+    McpText(String),
+}
+
+impl From<serde_json::Value> for HostValue {
+    fn from(value: serde_json::Value) -> Self {
+        Self::Json(value)
+    }
+}
+
 /// A capability scoped to a single program. The host authorizes and retains every call.
 pub trait ToolHost: Send + Sync + 'static {
     fn bindings(&self) -> Vec<Binding>;
@@ -118,16 +134,7 @@ pub trait ToolHost: Send + Sync + 'static {
         &self,
         name: String,
         arguments: String,
-    ) -> impl Future<Output = Result<Option<serde_json::Value>, CallFailure>> + Send;
-
-    /// Request original MCP text blocks without changing structured result semantics.
-    fn call_mcp_text(
-        &self,
-        _name: String,
-        _arguments: String,
-    ) -> impl Future<Output = Result<Option<serde_json::Value>, CallFailure>> + Send {
-        std::future::ready(Err("MCP text output is unavailable on this host".into()))
-    }
+    ) -> impl Future<Output = Result<Option<HostValue>, CallFailure>> + Send;
 
     /// Publishes accepted print output without waiting for a host observer.
     fn output_preview(&self) -> Option<watch::Sender<Arc<str>>> {
@@ -268,10 +275,16 @@ Short command (only process IDs go to proc.wait):
 local pid = tools.exec{{command='ls -la'}}
 return proc.wait(pid)
 ```
+External MCP: `mcp.call(name, json_text)` (omit `json_text` for `"{{}}"`) returns structured JSON text when provided, otherwise joined text blocks, or `nil` for media-only/empty results (media is retained automatically). Use `json.decode` when parsing JSON text. Pass complex, multiline, or quoted JSON via `--! args=raw` and `--! arg payload` (or `json.encode(...)`):
+```lua
+--! args=raw
+return mcp.call("mcp__server__tool", args.payload)
+--! arg payload
+{{"key": "value"}}
+```
 Submit code without fences. Raw mode starts with --! args=raw. Each --! arg NAME at column 1 starts args.NAME (unique ASCII Lua identifiers, no trailing spaces). A separator consumes one preceding line break. Add a blank line to preserve it. Last value runs to EOF. Prefix literal separator lines with an extra backslash.
 
 {discovery} Call {task_tool} outside Lua. Awaited tools return results directly. No require, io or os. Use print or return (multiple values form an array), pcall to catch errors, string.sub(s,-500) for ASCII tails. Missing fields are nil, JSON null is truthy json.null.
-External MCP: mcp.call(name, json_text) returns structured JSON text or nil. Use json.encode/decode. Optional third argument "text" returns joined original text blocks or nil. Both retain images.
 parallel({{function() return proc.wait(pid1) end, function() return proc.wait(pid2) end}}) preserves order. sleep(ms) takes positive integers.
 proc.ps() lists this agent's commands (filters pid, domain, activeOnly). Use proc.wait(pid,{{timeoutMs=60000}}), proc.kill(pid), proc.read(pid,fd,{{cursor?,limit?,encoding?}}). Check status before code or signal. timedOut=true leaves the process running. For interactive=true use proc.write(pid,0,data), check writtenBytes, then proc.close(pid,0) before waiting. Output fds 1/2 are stdout/stderr. PIDs retain their domain.
 Submit user questions or plan confirmations separately. The host pauses deadlines and wakeups until answered.
@@ -411,6 +424,12 @@ async fn run<H: ToolHost>(
     )
     .map_err(|e| ExecError::Worker(e.to_string()))?;
     let raw = matches!(&source, InputSource::RawText(Some(_)));
+    let raw_values: Option<Arc<[String]>> = match &source {
+        InputSource::RawText(Some(args)) => {
+            Some(Arc::from(args.values().cloned().collect::<Vec<_>>()))
+        }
+        _ => None,
+    };
     let result: mlua::Result<usize> = async {
         let protected = diagnostic::protector(&lua, raw)?;
         let globals = lua.globals();
@@ -450,55 +469,66 @@ async fn run<H: ToolHost>(
             let permits = permits.clone();
             let admission = admission.clone();
             let forwarding = forwarding.clone();
+            let raw_values = raw_values.clone();
             let name = binding.name.clone();
             let kind = binding.kind;
             let is_mcp = kind == BindingKind::McpJson;
             if is_mcp {
                 mcp_names.insert(binding.name.clone());
             }
-            let callback = lua.create_async_function(move |lua, (value, text): (Value,Option<bool>)| {
+            let callback = lua.create_async_function(move |lua, value: Value| {
                 let host = host.clone(); let gate = gate.clone(); let name = name.clone();
                 let permits = permits.clone(); let admission = admission.clone();
-                let forwarding = forwarding.clone();
+                let forwarding = forwarding.clone(); let raw_values = raw_values.clone();
                 async move {
-                    let text = kind == BindingKind::McpJson && text == Some(true);
                     let arguments = match kind {
                         BindingKind::JsonValue => {
                             let value = lua_to_json(value, raw)?;
                             serde_json::to_string(&value).map_err(mlua::Error::external)?
                         }
-                        BindingKind::Text | BindingKind::McpJson => {
+                        BindingKind::Text => {
                             let Value::String(text) = value else {
-                                let msg = if kind == BindingKind::McpJson {
-                                    "mcp.call requires a raw JSON string argument; pass [=[...]=] or json.encode(...)"
-                                } else {
-                                    "this tool requires a string argument"
-                                };
-                                return Err(mlua::Error::RuntimeError(msg.into()));
+                                return Err(mlua::Error::RuntimeError(
+                                    "this tool requires a string argument".into(),
+                                ));
                             };
-                            let raw = text
-                                .to_str()
+                            text.to_str()
                                 .map_err(|_| {
                                     mlua::Error::RuntimeError("argument must be valid UTF-8".into())
                                 })?
-                                .to_owned();
-                            if kind == BindingKind::McpJson {
-                                serde_json::from_str::<serde::de::IgnoredAny>(&raw).map_err(
+                                .to_owned()
+                        }
+                        BindingKind::McpJson => match value {
+                            Value::Nil => "{}".to_owned(),
+                            Value::String(text) => {
+                                let raw_json = text
+                                    .to_str()
+                                    .map_err(|_| {
+                                        mlua::Error::RuntimeError(
+                                            "argument must be valid UTF-8".into(),
+                                        )
+                                    })?
+                                    .to_owned();
+                                serde_json::from_str::<serde::de::IgnoredAny>(&raw_json).map_err(
                                     |err| {
                                         mlua::Error::RuntimeError(format!(
                                             "mcp.call requires a valid JSON string argument: {err}"
                                         ))
                                     },
                                 )?;
+                                raw_json
                             }
-                            raw
-                        }
+                            _ => {
+                                return Err(mlua::Error::RuntimeError(
+                                    "mcp.call requires a JSON string argument (or omit for '{}'); pass --! args=raw with --! arg payload, [=[...]=], or json.encode(...)".into(),
+                                ));
+                            }
+                        },
                     };
                     let _permit = permits.acquire().await.map_err(mlua::Error::external)?;
                     let index = forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).begin();
                     let invoke = async {
                         if admission.load(Ordering::Acquire) != 0 { Err("parallel batch stopped after an unhandled error".into()) }
-                        else if text { host.call_mcp_text(name.clone(), arguments).await }
                         else { host.call(name.clone(), arguments).await }
                     };
                     let result = if binding.parallel {
@@ -511,24 +541,30 @@ async fn run<H: ToolHost>(
                     match result {
                         Ok(value) => {
                             let (lua_value, lua_view) = match value {
-                                Some(value) if kind == BindingKind::McpJson && !text => {
+                                Some(HostValue::Json(value)) if kind == BindingKind::McpJson => {
                                     let raw = serde_json::to_string(&value).map_err(mlua::Error::external)?;
                                     (Value::String(lua.create_string(&raw)?), Some(serde_json::Value::String(raw)))
                                 }
-                                Some(value) => {
+                                Some(HostValue::Json(value)) => {
                                     (json_to_lua(&lua, &value)?, Some(value))
+                                }
+                                Some(HostValue::McpText(text)) => {
+                                    (Value::String(lua.create_string(&text)?), None)
                                 }
                                 None => (Value::Nil, None),
                             };
                             if let Some(index) = index {
-                                forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).complete(index, if text {None} else {lua_view});
+                                forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).complete(index, lua_view);
                             }
                             Ok((true, lua_value))
                         }
                         Err(mut error) => {
-                            let report =
-                                diagnostic::host_failure(&name, error.diagnostic.clone(), raw);
-                            if kind == BindingKind::McpJson && !text && let Some(output) = &mut error.output {
+                            let report = diagnostic::host_failure(
+                                &name,
+                                error.diagnostic.clone(),
+                                raw_values.as_deref(),
+                            );
+                            if kind == BindingKind::McpJson && let Some(output) = &mut error.output {
                                 let raw = serde_json::to_string(output).map_err(mlua::Error::external)?;
                                 *output = serde_json::Value::String(raw);
                             }
@@ -561,7 +597,7 @@ async fn run<H: ToolHost>(
         globals.set("tools", tools.clone())?;
         let handoffs = Arc::new(tokio::sync::RwLock::new(()));
         let running = Arc::new(tokio::sync::RwLock::new(true));
-        process::install(&lua, host.clone(), handoffs.clone(), running.clone(), cancellation.clone(), raw)?;
+        process::install(&lua, host.clone(), handoffs.clone(), running.clone(), cancellation.clone(), raw_values.clone())?;
         globals.set("sleep", lua.create_async_function(|_, mut args: mlua::MultiValue| async move {
             if args.len() != 1 {
                 return Err(mlua::Error::external("sleep requires one millisecond argument"));
@@ -572,8 +608,11 @@ async fn run<H: ToolHost>(
             Ok(())
         })?)?;
         let mcp_wrap: Function = lua.load(
-            r#"return function(handlers, native)
-                return function(name, payload, mode)
+            r##"return function(handlers, native)
+                return function(name, payload, ...)
+                    if select("#", ...) > 0 then
+                        error("mcp.call accepts at most 2 arguments: (name, json_text)", 0)
+                    end
                     if type(name) ~= "string" then
                         error("mcp.call requires a string tool name", 0)
                     end
@@ -584,17 +623,14 @@ async fn run<H: ToolHost>(
                         end
                         error(string.format("mcp.call(%q, ...) is absent from this program's frozen bindings. Use api to inspect available calls.", name), 0)
                     end
-                    if type(payload) ~= "string" then
-                        error("mcp.call requires a raw JSON string argument; pass [=[...]=] or json.encode(...)", 0)
+                    if payload ~= nil and type(payload) ~= "string" then
+                        error("mcp.call requires a JSON string argument (or omit for '{}'); pass --! args=raw with --! arg payload, [=[...]=], or json.encode(...)", 0)
                     end
-                    if mode ~= nil and mode ~= "text" then
-                        error('mcp.call output mode must be "text" or omitted', 0)
-                    end
-                    local ok, value = fn(payload, mode == "text")
+                    local ok, value = fn(payload)
                     if not ok then error(value, 0) end
                     return value
                 end
-            end"#,
+            end"##,
         ).eval()?;
         let mcp = lua.create_table()?;
         mcp.set("call", mcp_wrap.call::<Function>((mcp_handlers, tools))?)?;

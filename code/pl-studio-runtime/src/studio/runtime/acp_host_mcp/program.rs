@@ -176,7 +176,7 @@ impl Operation {
                 }
                 ToolDefinition::json(
                     "task",
-                    "List top-level Programs, inspect status, read original output pages, or request cancellation. list and cancel apply only to top-level Programs; get and read also accept nested child task IDs (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. A successful Program lists every call it made in details.nestedCallIds; prefix such a call ID with task: to read that call's full text or media, which is how an MCP tool that returned no structured output is recovered. Check child status before replaying side effects. Use readEvent with the messageRef to read an Inbox original. Use anywork_wait to observe new Program and child agent events.",
+                    "List top-level Programs, inspect status, read original output pages, or request cancellation. list and cancel apply only to top-level Programs; get and read also accept nested child task IDs (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. A successful Program lists every call it made in details.nestedCallIds; prefix such a call ID with task: to read that call's full original output or media (for example after truncation or media-only output). Check child status before replaying side effects. Use readEvent with the messageRef to read an Inbox original. Use anywork_wait to observe new Program and child agent events.",
                     schema,
                 )?
             }

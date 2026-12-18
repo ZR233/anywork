@@ -142,14 +142,35 @@ pub(super) fn json_conversion_error(path: String, error: mlua::Error, raw: bool)
     mlua::Error::external(diagnostic)
 }
 
+fn contains_raw_argument(text: &str, raw_values: &[String]) -> bool {
+    raw_values.iter().any(|raw| {
+        if !raw.is_empty() && text.contains(raw.as_str()) {
+            return true;
+        }
+        raw.lines()
+            .map(str::trim)
+            .filter(|line| line.len() >= 8)
+            .any(|line| text.contains(line))
+    })
+}
+
 pub(super) fn host_failure(
     tool: &str,
     mut failure: ToolDiagnostic,
-    raw: bool,
+    raw_values: Option<&[String]>,
 ) -> ProgramDiagnostic {
-    if raw {
-        failure.path = None;
-        failure.message = "Tool call failed in args=raw mode (dynamic error text omitted to avoid echoing raw arguments).".into();
+    if let Some(raw_values) = raw_values {
+        if failure
+            .path
+            .as_deref()
+            .is_some_and(|path| contains_raw_argument(path, raw_values))
+        {
+            failure.path = None;
+        }
+        if contains_raw_argument(&failure.message, raw_values) {
+            failure.path = None;
+            failure.message = "Tool call failed in args=raw mode (dynamic error text omitted to avoid echoing raw arguments).".into();
+        }
     }
     failure.suggestion.get_or_insert_with(|| {
         "Inspect the failure and the child task receipt before retrying.".into()

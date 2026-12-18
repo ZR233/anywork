@@ -308,7 +308,7 @@ pub(super) fn assign_tool_descriptors(servers: &mut BTreeMap<String, RuntimeServ
                 let computer_use = server.configured.source_kind == McpServerSourceKind::ComputerUse;
                 let mut description = definition.description.as_deref().unwrap_or_default().to_string();
                 if computer_use {
-                    description.push_str(" Use mcp.call(name, json_text, \"text\") to read all text blocks. Read cua_get_api_reference first. Inspect before acting, prefer accessibility actions, and verify the result. Use relative:true (0..999) for screenshot coordinates. Stop on denial. Never retry a potentially executed action blindly.");
+                    description.push_str(" Read cua_get_api_reference first. Inspect before acting, prefer accessibility actions, and verify the result. Use relative:true (0..999) for screenshot coordinates. Stop on denial. Never retry a potentially executed action blindly.");
                 }
                 McpRuntimeToolDescriptor {
                     computer_use,

@@ -154,6 +154,7 @@ impl From<p::AcpAgentInfoSnapshot> for BridgeAcpAgentInfoSnapshot {
             latest_turn_host_state: value.latest_turn_host_state.map(Into::into),
             workspace: value.workspace.map(Into::into),
             host_mcp: value.host_mcp.map(Into::into),
+            active_mcp_servers: value.active_mcp_servers,
             snapshot_at: value.snapshot_at,
         }
     }

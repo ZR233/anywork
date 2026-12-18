@@ -226,6 +226,7 @@ pub(crate) struct AcpResources {
     pub(super) account_summary: AcpAccountSummary,
     pub(super) protocol_cwd: OnceLock<String>,
     turn_host_states: Arc<std::sync::Mutex<TurnHostStates>>,
+    ready_lsp_languages: std::sync::Mutex<std::collections::BTreeSet<String>>,
     pub(crate) completion: super::AcpSessionCompletion,
     /// Whether preparation starts parked, with no initiating display consumer.
     pub(super) opens_headless: bool,
@@ -310,6 +311,7 @@ impl AcpResources {
             account_summary,
             protocol_cwd: OnceLock::new(),
             turn_host_states: Arc::default(),
+            ready_lsp_languages: std::sync::Mutex::default(),
             completion,
             opens_headless,
             session: OnceLock::new(),
@@ -807,6 +809,17 @@ impl AcpResources {
             states.selected = None;
             states.pending = Some((run, host_state));
         }
+    }
+
+    pub(super) fn update_ready_lsp_languages(
+        &self,
+        languages: &std::collections::BTreeMap<String, bool>,
+    ) -> std::collections::BTreeSet<String> {
+        let mut retained = self
+            .ready_lsp_languages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::context_preparation::update_ready_lsp_languages(languages, &mut retained)
     }
 
     pub(super) fn latest_turn_host_state(

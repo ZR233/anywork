@@ -3,7 +3,7 @@ name: acp-host-run-code
 description: "ACP 宿主 Lua Program 执行、等待、恢复与事件读取说明"
 ---
 
-Use anywork_api to find authorized tools and their exact Lua calls. For cross-file definitions or references, use anywork_api with {"group":"lsp"}. If only lsp_status is listed, continue other work and check again once the service is ready.
+Use anywork_api to find authorized tools and their exact Lua calls. For cross-file definitions or references, use anywork_api with {"group":"lsp"}. If only lsp_status is listed, continue other work and check again once the service is ready. When `[Studio Host State]` lists ready `mcp:<id>` tool groups relevant to the task, inspect them with `anywork_api` (`{"group":"mcp:<id>"}`) and prefer those specialized tools.
 
 For work that depends on the result, call anywork_run_code in its default auto mode with Lua in input and a stable clientRequestId. Consume the returned result directly. For long tasks, prefer an explicit reminder in the first line of Lua input. Choose the next useful check (e.g. `--! idle_ms=300000`), or `--! wake_ms=-1` for completion only. A task_tick means the Program is still running. Inspect progress and resume observing the same task rather than resubmitting it. Detach only when you have independent work to do while the Program runs. If a Program is already detached, use the default observe mode of anywork_wait with its exact taskId. Set timeoutMs only for a genuine observation deadline. Observation timeout or disconnect does not stop a Program.
 After a lost response, recover the accepted Program with the same clientRequestId and source (use detach if you need the task ID); do not replay side effects. Pass the last cursor you actually received to the next anywork_run_code or anywork_wait.

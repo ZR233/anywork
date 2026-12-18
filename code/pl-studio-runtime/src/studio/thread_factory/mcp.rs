@@ -255,6 +255,14 @@ impl ThreadMcpOwner {
         self.observation.is_current(self.incarnation)
     }
 
+    /// Reads the latest projected MCP server states without starting or waiting on handshakes.
+    pub(crate) fn current_snapshot(&self) -> ThreadMcpStateSnapshot {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     fn announce_catalog(&self) {
         self.catalog.send_modify(|revision| {
             *revision = revision.saturating_add(1);

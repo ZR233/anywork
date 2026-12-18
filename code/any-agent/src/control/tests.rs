@@ -533,3 +533,70 @@ fn discovery_prioritizes_exact_mcp_suffix_and_rejects_incidental_substrings() {
     assert_eq!(search("threadRead")[0], "mcp__app__threadRead");
     assert_eq!(search("read"), ["mcp__app__threadRead", "a_reader"]);
 }
+
+#[test]
+fn discovery_expands_long_builtin_descriptions_but_bounds_external_mcp_previews() {
+    let long_builtin = format!(
+        "Run builtin diagnostic.\n\n{}",
+        "Detailed builtin rule with verified semantics. "
+            .repeat(20)
+            .trim_end()
+    );
+    let long_external = format!(
+        "Run external tool.\n\n{}",
+        "Verbose third-party explanation text. "
+            .repeat(25)
+            .trim_end()
+    );
+    assert!(long_builtin.chars().count() > 600);
+    assert!(long_external.chars().count() > 600);
+
+    let catalog = [
+        discovery_entry(
+            "builtin_diag",
+            "workspace",
+            &long_builtin,
+            json!({"type": "object"}),
+        ),
+        discovery_entry(
+            "mcp__third__diag",
+            "mcp:third",
+            &long_external,
+            json!({"type": "object"}),
+        ),
+    ];
+
+    let search = api::discover(
+        api::ApiInput {
+            query: Some("diag".into()),
+            ..Default::default()
+        },
+        &catalog,
+    )
+    .unwrap();
+    let tools = search.data().unwrap()["tools"].as_array().unwrap();
+    let builtin = tools
+        .iter()
+        .find(|t| t["id"] == "builtin_diag")
+        .expect("builtin hit");
+    let external = tools
+        .iter()
+        .find(|t| t["id"] == "mcp__third__diag")
+        .expect("external hit");
+    assert_eq!(builtin["summary"], json!(long_builtin));
+    assert_eq!(external["summary"], json!("Run external tool."));
+
+    let full = api::discover(
+        api::ApiInput {
+            ids: Some(vec!["mcp__third__diag".into()]),
+            full: true,
+            ..Default::default()
+        },
+        &catalog,
+    )
+    .unwrap();
+    assert_eq!(
+        full.data().unwrap()["tools"][0]["description"],
+        json!(long_external)
+    );
+}

@@ -217,6 +217,18 @@ impl super::super::SessionReadOwner {
             .as_ref()
             .and_then(|snapshot| snapshot.last_completed.as_ref())
             .and_then(|completed| completed.result.as_ref().ok());
+        let active_mcp_servers = if resources.is_some() {
+            factory
+                .read_thread_mcp(&target.thread_id)
+                .await?
+                .servers
+                .into_iter()
+                .filter(|server| server.lifecycle == crate::ThreadMcpLifecycleKind::Available)
+                .map(|server| server.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut info = AcpAgentInfoSnapshot {
             thread_id: target.thread_id,
             agent_id: Some(target.agent_id),
@@ -267,6 +279,7 @@ impl super::super::SessionReadOwner {
             host_mcp: resources
                 .as_ref()
                 .map(|resources| resources.host_mcp_summary()),
+            active_mcp_servers,
             snapshot_at: crate::studio::unix_seconds(),
         };
         if let Some(resources) = &resources {

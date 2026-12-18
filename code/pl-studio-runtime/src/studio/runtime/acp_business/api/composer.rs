@@ -551,7 +551,7 @@ impl ComposerChannel for AcpChannel<'_> {
                 let (host_context, host_state) = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
-                    prepared = workflow_host_context(&resources) => prepared?,
+                    prepared = turn_host_context(&resources) => prepared?,
                 };
                 let publication = match studio.store.record_attachments(&target.thread_id, records, authorities).await {
                     Ok(publication) => publication,

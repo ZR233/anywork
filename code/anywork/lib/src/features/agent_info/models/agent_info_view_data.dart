@@ -153,6 +153,7 @@ final class AcpAgentInfoViewData extends AgentInfoViewData {
     this.hostMcpToolCount,
     this.observedToolCalls = 0,
     this.hostMcpSummaryAvailable = false,
+    this.activeMcpServers = const [],
     super.threadId,
     super.parentThreadId,
     super.snapshotAt,
@@ -190,6 +191,7 @@ final class AcpAgentInfoViewData extends AgentInfoViewData {
   final int? hostMcpToolCount;
   final int observedToolCalls;
   final bool hostMcpSummaryAvailable;
+  final List<String> activeMcpServers;
 }
 
 final class AgentPromptBlockViewData {

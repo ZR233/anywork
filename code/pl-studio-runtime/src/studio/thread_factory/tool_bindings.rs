@@ -45,6 +45,7 @@ pub(crate) struct ToolBinding {
     pub remote: Option<pl_tool::remote::SshWorkspaceBinding>,
     pub lsp_lease: Option<pl_lsp::runtime::LspWorkspaceLease>,
     pub lsp_binding_id: Option<String>,
+    pub mcp_owner: Option<std::sync::Weak<super::mcp::ThreadMcpOwner>>,
     pub ssh_profile: Option<pl_tool::remote::SshServerProfile>,
 }
 

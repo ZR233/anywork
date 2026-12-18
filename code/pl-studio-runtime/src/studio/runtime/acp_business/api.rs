@@ -1209,15 +1209,65 @@ async fn recover_resident(
     )))
 }
 
-async fn workflow_host_context(
+async fn acp_capability_index(resources: &AcpResources) -> Option<String> {
+    let workspace_tools = resources.workspace_tools()?;
+    if workspace_tools.closed.is_cancelled() {
+        return None;
+    }
+    let mcp = if let Some((snapshot, lease)) = workspace_tools.mcp_catalog() {
+        let state = snapshot.owner.current_snapshot();
+        crate::context_preparation::McpCapabilityIndex::from_lease_and_snapshot(
+            &lease,
+            Some(&state),
+        )
+    } else {
+        crate::context_preparation::McpCapabilityIndex::default()
+    };
+    let ready_lsp = if let Some(lsp) = &workspace_tools.binding.lsp
+        && !lsp.lease.is_closed()
+        && !workspace_tools.closed.is_cancelled()
+    {
+        let languages = crate::context_preparation::query_lsp_languages(&lsp.lease).await;
+        if lsp.lease.is_closed() || workspace_tools.closed.is_cancelled() {
+            std::collections::BTreeSet::new()
+        } else {
+            resources.update_ready_lsp_languages(&languages)
+        }
+    } else {
+        std::collections::BTreeSet::new()
+    };
+    crate::context_preparation::format_acp_capability_index(&mcp, &ready_lsp)
+}
+
+async fn turn_host_context(
     resources: &AcpResources,
 ) -> Result<(Vec<ContentBlock>, Option<AcpLatestTurnHostState>), AcpBusinessFailure> {
-    if let Some(wp) = resources.workflow_plan.get()
-        && let Some(host_state) = wp
-            .reconcile_run_for_turn()
+    let workflow_state = if let Some(wp) = resources.workflow_plan.get() {
+        wp.reconcile_run_for_turn()
             .await
             .map_err(|error| projection::preparation(&error.to_string()))?
-    {
+    } else {
+        None
+    };
+    let capability_index = acp_capability_index(resources).await;
+    let host_state = match (workflow_state, capability_index) {
+        (Some(mut state), Some(capabilities)) => {
+            if !state.content.ends_with('\n') {
+                state.content.push('\n');
+            }
+            state.content.push_str(&capabilities);
+            state.content.push('\n');
+            Some(state)
+        }
+        (Some(state), None) => Some(state),
+        (None, Some(capabilities)) => Some(AcpLatestTurnHostState {
+            content: format!("[Studio Host State]\n{capabilities}\n"),
+            workflow_revision: None,
+            run_sequence: None,
+        }),
+        (None, None) => None,
+    };
+    if let Some(host_state) = host_state {
         let context = ContentBlock::Text(
             sdk::schema::TextContent::new(host_state.content.clone()).annotations(
                 sdk::schema::Annotations::new().audience(vec![sdk::schema::Role::Assistant]),
@@ -1275,14 +1325,14 @@ pub(super) async fn submit_acp_prompt(
         match prompt {
             AcpPrompt::User(content) => (
                 content,
-                workflow_host_context(resources).await?,
+                turn_host_context(resources).await?,
                 None,
                 None,
                 None,
             ),
             AcpPrompt::Replace { content, run } => (
                 content,
-                workflow_host_context(resources).await?,
+                turn_host_context(resources).await?,
                 None,
                 None,
                 Some(run),

@@ -14279,8 +14279,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 27)
-      throw Exception('unexpected arr length: expect 27 but see ${arr.length}');
+    if (arr.length != 28)
+      throw Exception('unexpected arr length: expect 28 but see ${arr.length}');
     return BridgeAcpAgentInfoSnapshot(
       threadId: dco_decode_String(arr[0]),
       agentId: dco_decode_opt_String(arr[1]),
@@ -14322,7 +14322,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             arr[24],
           ),
       hostMcp: dco_decode_opt_box_autoadd_bridge_acp_host_mcp_summary(arr[25]),
-      snapshotAt: dco_decode_i_64(arr[26]),
+      activeMcpServers: dco_decode_list_String(arr[26]),
+      snapshotAt: dco_decode_i_64(arr[27]),
     );
   }
 
@@ -32825,6 +32826,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_hostMcp = sse_decode_opt_box_autoadd_bridge_acp_host_mcp_summary(
       deserializer,
     );
+    var var_activeMcpServers = sse_decode_list_String(deserializer);
     var var_snapshotAt = sse_decode_i_64(deserializer);
     return BridgeAcpAgentInfoSnapshot(
       threadId: var_threadId,
@@ -32853,6 +32855,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       latestTurnHostState: var_latestTurnHostState,
       workspace: var_workspace,
       hostMcp: var_hostMcp,
+      activeMcpServers: var_activeMcpServers,
       snapshotAt: var_snapshotAt,
     );
   }
@@ -56232,6 +56235,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.hostMcp,
       serializer,
     );
+    sse_encode_list_String(self.activeMcpServers, serializer);
     sse_encode_i_64(self.snapshotAt, serializer);
   }
 
