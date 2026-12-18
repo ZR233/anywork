@@ -1,3 +1,4 @@
+#![allow(clippy::permissions_set_readonly_false)]
 //! Synchronous Git operations for execution on the machine owning the checkout.
 use git2::{ErrorCode, IndexAddOption, Oid, Repository, RepositoryInitOptions, RepositoryState};
 use std::path::{Path, PathBuf};
