@@ -1,7 +1,7 @@
 //! Per-agent ACP Workflow and Plan ownership, atomic persistence, and state push.
 use crate::mode::SavedThreadModeExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, ensure};
 use pl_tool_plan::{
@@ -18,6 +18,7 @@ use crate::plan_tool::AgentSessionPlanRuntimeSnapshot;
 use crate::protocol::{
     AcpLatestTurnHostState, AcpPendingInteraction, AcpWorkflowStateSnapshot, AgentModeSummary,
 };
+use crate::studio::runtime::state_cell::StateCell;
 use crate::workflow_tool::machine::{
     RestartInput, TransitionInput, WorkflowMachine, WorkflowOperation,
 };
@@ -118,7 +119,7 @@ pub(crate) struct AcpWorkflowPlanOwner {
     is_root: bool,
     resources_dir: PathBuf,
     thread_modes: ThreadModeManager,
-    inner: Arc<Mutex<AcpWorkflowStateInner>>,
+    inner: Arc<StateCell<AcpWorkflowStateInner>>,
     /// Shared by the owner task that writes, commits memory, and notifies.
     /// Caller cancellation abandons only the wait, not this transaction.
     persist_gate: Arc<AsyncMutex<()>>,
@@ -198,7 +199,7 @@ impl AcpWorkflowPlanOwner {
             is_root,
             resources_dir,
             thread_modes,
-            inner: Arc::new(Mutex::new(AcpWorkflowStateInner {
+            inner: Arc::new(StateCell::new(AcpWorkflowStateInner {
                 workflow,
                 plan,
                 interactions,
@@ -284,10 +285,7 @@ impl AcpWorkflowPlanOwner {
 
     pub(crate) fn snapshot(&self) -> AcpWorkflowStateSnapshot {
         let modes = self.thread_modes.snapshot();
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.inner.lock();
         Self::snapshot_locked(&guard, &modes)
     }
 
@@ -489,20 +487,14 @@ impl AcpWorkflowPlanOwner {
     }
 
     fn workflow_machine(&self) -> Result<WorkflowMachine, AcpWorkflowPlanError> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.inner.lock();
         guard.workflow()?.machine()
     }
 
     async fn persist_workflow(&self) -> Result<()> {
         let _gate = self.persist_gate.lock().await;
         let payload = {
-            let guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self.inner.lock();
             let Some(wf) = &guard.workflow else {
                 return Ok(());
             };
@@ -524,12 +516,7 @@ impl AcpWorkflowPlanOwner {
     /// Confirms the original replacement, if one is awaiting confirmation.
     /// Call after subscribing to interaction changes so a later failed write is observable.
     pub(in crate::studio::runtime) async fn repair_persistence(&self) -> Result<()> {
-        let unconfirmed = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .unconfirmed_write
-            .is_some();
+        let unconfirmed = self.inner.lock().unconfirmed_write.is_some();
         if unconfirmed {
             self.commit_record(|_| Ok(PreparedRecord::Ready(())))
                 .await?;
@@ -582,18 +569,13 @@ impl AcpWorkflowPlanOwner {
                 closing || !closed.is_cancelled(),
                 "ACP session state owner is closed"
             );
-            let uncertain = inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .unconfirmed_write
-                .as_ref()
-                .map(|pending| {
-                    (
-                        resources_dir.join(pending.record.install.file_name()),
-                        pending.record.bytes.clone(),
-                        pending.previous.clone(),
-                    )
-                });
+            let uncertain = inner.lock().unconfirmed_write.as_ref().map(|pending| {
+                (
+                    resources_dir.join(pending.record.install.file_name()),
+                    pending.record.bytes.clone(),
+                    pending.previous.clone(),
+                )
+            });
             if let Some((path, bytes, previous)) = uncertain {
                 #[cfg(test)]
                 ensure!(
@@ -601,9 +583,7 @@ impl AcpWorkflowPlanOwner {
                     "injected failure while confirming ACP state replacement"
                 );
                 persistence::confirm(path, bytes, previous).await?;
-                let mut guard = inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = inner.lock();
                 let pending = guard
                     .unconfirmed_write
                     .take()
@@ -613,9 +593,7 @@ impl AcpWorkflowPlanOwner {
                     .publish(&mut guard, &updates, &interaction_wakes);
             }
             let prepared = {
-                let mut guard = inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = inner.lock();
                 prepare(&mut guard)?
             };
             let PreparedWrite { record, value } = match prepared {
@@ -630,17 +608,13 @@ impl AcpWorkflowPlanOwner {
             let fail_after_install = false;
             match persistence::install(path, record.bytes.clone(), fail_after_install).await? {
                 persistence::Attempt::Durable => {
-                    let mut guard = inner
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut guard = inner.lock();
                     record.publish(&mut guard, &updates, &interaction_wakes);
                     Ok(value)
                 }
                 persistence::Attempt::Unconfirmed { previous, error } => {
-                    inner
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .unconfirmed_write = Some(Box::new(UnconfirmedWrite { record, previous }));
+                    inner.lock().unconfirmed_write =
+                        Some(Box::new(UnconfirmedWrite { record, previous }));
                     // A subscriber can now repair the candidate even when no tool or UI
                     // caller returns. This is not an admitted ACP reminder.
                     interaction_wakes.send_modify(|version| *version += 1);
@@ -692,10 +666,7 @@ impl AcpWorkflowPlanOwner {
         self.repair_persistence()
             .await
             .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.inner.lock();
         guard
             .ensure_confirmed()
             .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;

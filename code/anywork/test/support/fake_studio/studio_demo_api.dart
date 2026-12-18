@@ -2255,6 +2255,16 @@ class DemoStudioTransport extends StudioTransport
     if (restored == null) {
       throw StateError('unknown demo Thread $threadId');
     }
+    final worktree = _worktrees[threadId];
+    if (worktree != null && worktree.inspection == WorktreeInspection.missing) {
+      // 归档恢复会重建受管检出点；有快照时未提交改动随之回到工作区。
+      worktree.inspection = WorktreeInspection.available;
+      worktree.state = 'active';
+      if (worktree.hasSnapshot) {
+        worktree.dirty = true;
+        worktree.changedCount ??= 1;
+      }
+    }
     _emitThreadDirectoryUpdate(restored);
     return _directoryRowOf(restored);
   }
@@ -3060,6 +3070,172 @@ class DemoStudioTransport extends StudioTransport
     }
   }
 
+  /// 演示用工作树事实：每个 `worktree` 会话各自持有一份，缺省从会话目录行派生。
+  final Map<String, _DemoWorktree> _worktrees = {};
+
+  _DemoWorktree? _demoWorktreeOf(String threadId) {
+    final known = _worktrees[threadId];
+    if (known != null) return known;
+    final thread = _demoDirectoryThreads()[threadId];
+    if (thread == null || !thread.workspaceMode.isWorktree) return null;
+    final projectPath =
+        _demoProjectDirectory().values
+            .where((project) => project.id == thread.workspaceId)
+            .firstOrNull
+            ?.path ??
+        thread.workspacePath;
+    return _worktrees[threadId] = _DemoWorktree(
+      repositoryRoot: projectPath,
+      path: thread.workspacePath,
+      baseCommit: _demoCommitId('$projectPath:HEAD'),
+    );
+  }
+
+  ThreadWorktreeStatus _demoWorktreeStatusOf(_DemoWorktree worktree) =>
+      ThreadWorktreeStatus(
+        inspection: worktree.inspection,
+        path: worktree.path,
+        repositoryRoot: worktree.repositoryRoot,
+        baseRef: worktree.baseRef,
+        baseCommit: worktree.baseCommit,
+        headCommit: worktree.headCommit,
+        branchName: worktree.branchName,
+        dirty: worktree.dirty,
+        changedCount: worktree.changedCount,
+        hasSnapshot: worktree.hasSnapshot,
+        migrationState: worktree.migrationState,
+        state: worktree.state,
+      );
+
+  /// 把一个已创建的会话工作树标记为「受管目录已丢失」，供界面测试演练重建入口。
+  @protected
+  void markDemoWorktreeMissing(String threadId) {
+    final worktree = _demoWorktreeOf(threadId);
+    if (worktree == null) return;
+    worktree.inspection = WorktreeInspection.missing;
+    worktree.dirty = null;
+    worktree.changedCount = null;
+    worktree.state = 'preserved';
+  }
+
+  /// 把未提交改动注入演示工作树，归档时会据此产生恢复快照。
+  @protected
+  void markDemoWorktreeDirty(String threadId, {int changedCount = 1}) {
+    final worktree = _demoWorktreeOf(threadId);
+    if (worktree == null) return;
+    worktree.dirty = changedCount > 0;
+    worktree.changedCount = changedCount;
+  }
+
+  @override
+  Future<RepositoryBranchListing> listWorkspaceBranches(
+    String workspaceId,
+  ) async {
+    final project = _demoProjectDirectory().values
+        .where((candidate) => candidate.id == workspaceId)
+        .firstOrNull;
+    if (project == null) {
+      throw StateError('unknown demo project $workspaceId');
+    }
+    final head = _demoCommitId('${project.path}:main');
+    return RepositoryBranchListing(
+      currentBranch: 'main',
+      headCommit: head,
+      branches: [
+        BranchInfo(name: 'main', commit: head, isHead: true),
+        BranchInfo(
+          name: 'feature/worktree-pool',
+          commit: _demoCommitId('${project.path}:feature/worktree-pool'),
+          isHead: false,
+        ),
+        BranchInfo(
+          name: 'fix/timeline-layout',
+          commit: _demoCommitId('${project.path}:fix/timeline-layout'),
+          isHead: false,
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<ThreadWorktreeStatus?> getThreadWorktreeStatus(String threadId) async {
+    final worktree = _demoWorktreeOf(threadId);
+    return worktree == null ? null : _demoWorktreeStatusOf(worktree);
+  }
+
+  @override
+  Future<ThreadWorktreeStatus> createThreadWorktreeBranch(
+    String threadId,
+    String branchName,
+  ) async {
+    final worktree = _demoWorktreeOf(threadId);
+    if (worktree == null) {
+      throw StateError('thread $threadId has no demo worktree');
+    }
+    final name = branchName.trim();
+    if (name.isEmpty) {
+      throw ArgumentError.value(branchName, 'branchName', 'empty');
+    }
+    if (worktree.inspection == WorktreeInspection.missing) {
+      throw StateError('the demo worktree directory is missing');
+    }
+    worktree.branchName = name;
+    worktree.headCommit ??= worktree.baseCommit;
+    worktree.state = 'active';
+    return _demoWorktreeStatusOf(worktree);
+  }
+
+  @override
+  Future<ThreadWorktreeStatus> recreateThreadWorktree(
+    String threadId, {
+    String? baseRef,
+  }) async {
+    final worktree = _demoWorktreeOf(threadId);
+    if (worktree == null) {
+      throw StateError('thread $threadId has no demo worktree');
+    }
+    if (worktree.inspection != WorktreeInspection.missing) {
+      throw StateError('the demo worktree directory still exists');
+    }
+    worktree.inspection = WorktreeInspection.available;
+    worktree.state = 'active';
+    if (worktree.hasSnapshot) {
+      // 归档快照还原后，未提交改动重新出现在检出点里。
+      worktree.dirty =
+          worktree.changedCount != null && worktree.changedCount! > 0;
+      return _demoWorktreeStatusOf(worktree);
+    }
+    final requested = baseRef?.trim();
+    worktree.headCommit = requested == null || requested.isEmpty
+        ? worktree.baseCommit
+        : _demoCommitId('${worktree.repositoryRoot}:$requested');
+    worktree.baseRef = requested == null || requested.isEmpty
+        ? null
+        : requested;
+    worktree.dirty = false;
+    worktree.changedCount = 0;
+    return _demoWorktreeStatusOf(worktree);
+  }
+
+  @override
+  Future<ThreadWorktreeStatus?> retryWorktreeMigration({
+    required String ownerKind,
+    required String ownerThreadId,
+  }) async {
+    if (ownerKind != WorktreeOwnerKind.session.id &&
+        ownerKind != WorktreeOwnerKind.child.id) {
+      throw ArgumentError.value(
+        ownerKind,
+        'ownerKind',
+        'must be session or child',
+      );
+    }
+    final worktree = _demoWorktreeOf(ownerThreadId);
+    if (worktree == null) return null;
+    if (worktree.migrationState != 'none') worktree.migrationState = 'none';
+    return _demoWorktreeStatusOf(worktree);
+  }
+
   @override
   Future<StudioProject> renameProject(String workspaceId, String name) async {
     final project = _demoProjectDirectory().values.firstWhere(
@@ -3236,6 +3412,7 @@ class DemoStudioTransport extends StudioTransport
     required DelegationMode delegationMode,
     required DelegationPreference delegationPreference,
     String? workspaceMode,
+    String? worktreeBaseRef,
   }) async* {
     try {
       final projects = _demoProjectDirectory().values;
@@ -3302,6 +3479,15 @@ class DemoStudioTransport extends StudioTransport
             ? _demoWorktreePath(projectPath, threadId)
             : projectPath,
       );
+      if (requestedWorkspaceMode == ThreadWorkspaceMode.worktree) {
+        final baseRef = worktreeBaseRef?.trim();
+        _worktrees[threadId] = _DemoWorktree(
+          repositoryRoot: projectPath,
+          path: thread.workspacePath,
+          baseRef: baseRef == null || baseRef.isEmpty ? null : baseRef,
+          baseCommit: _demoCommitId('$projectPath:${baseRef ?? 'HEAD'}'),
+        );
+      }
       yield NewThreadStartProgress(
         ThreadPreparationProgress(
           workspaceId: workspaceId,
@@ -3876,6 +4062,15 @@ class DemoStudioTransport extends StudioTransport
     }.toList();
     _archivedThreadIds.add(row.sessionId);
     if (_selectedThreadId == threadId) _selectedThreadId = nextRoot?.threadId;
+    final worktree = _worktrees[threadId];
+    if (worktree != null) {
+      // 归档先把未提交改动收进隐藏快照，再移除受管检出点。
+      worktree.hasSnapshot = worktree.dirty ?? false;
+      worktree.inspection = WorktreeInspection.missing;
+      worktree.dirty = null;
+      worktree.changedCount = null;
+      worktree.state = 'cleaned';
+    }
     _threadDirectoryRevision += 1;
     _notifyDirectoryListeners(removedThreadIds);
     _publishObservation(StudioObservation.sessionCosts, row.sessionId);
@@ -3956,6 +4151,7 @@ class DemoStudioTransport extends StudioTransport
     _pendingItems.removeWhere((id, _) => deletedThreadIds.contains(id));
     _promptGenerations.removeWhere((id, _) => deletedThreadIds.contains(id));
     _threadModes.removeWhere((id, _) => deletedThreadIds.contains(id));
+    _worktrees.removeWhere((id, _) => deletedThreadIds.contains(id));
     _demoContinuationPoints.removeWhere(
       (id, _) => deletedThreadIds.contains(id),
     );
@@ -7749,8 +7945,54 @@ String _demoProvisionalThreadTitle(String prompt) {
 }
 
 /// demo `worktree` 会话地址：与项目目录同级的 `worktrees` 目录，仅供 GUI 验收展示。
-String _demoWorktreePath(String projectPath, String threadId) =>
-    '${projectPath.replaceAll('\\', '/')}-worktrees/$threadId';
+/// 新用户池布局：`<home>/.anywork/worktrees/<threadId>/<projectName>`。
+String _demoWorktreePath(String projectPath, String threadId) {
+  final segments = projectPath
+      .replaceAll('\\', '/')
+      .split('/')
+      .where((segment) => segment.isNotEmpty)
+      .toList();
+  final projectName = segments.isEmpty ? 'project' : segments.last;
+  return '/home/user/.anywork/worktrees/$threadId/$projectName';
+}
+
+/// 演示用会话工作树事实；只有目录行处于 `worktree` 模式的会话才有该记录。
+class _DemoWorktree {
+  _DemoWorktree({
+    required this.repositoryRoot,
+    required this.path,
+    required this.baseCommit,
+    this.baseRef,
+  }) : headCommit = baseCommit;
+
+  final String repositoryRoot;
+  final String path;
+  final String baseCommit;
+  String? baseRef;
+  String? headCommit;
+  String? branchName;
+  bool? dirty;
+  int? changedCount;
+  bool hasSnapshot = false;
+  WorktreeInspection inspection = WorktreeInspection.available;
+  String migrationState = 'none';
+  String state = 'active';
+}
+
+/// 稳定的 40 位十六进制演示提交；同一 seed 始终投影同一提交。
+String _demoCommitId(String seed) {
+  var hash = 0x811c9dc5;
+  final buffer = StringBuffer();
+  for (var round = 0; round < 5; round += 1) {
+    for (final unit in '$seed:$round'.codeUnits) {
+      hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
+    }
+    for (var shift = 0; shift < 8; shift += 1) {
+      buffer.write(((hash >> (shift * 4)) & 0xf).toRadixString(16));
+    }
+  }
+  return buffer.toString();
+}
 
 ObservedResource<T> _demoReadyResource<T>(int revision, T value) {
   return ReadyObservedResource(

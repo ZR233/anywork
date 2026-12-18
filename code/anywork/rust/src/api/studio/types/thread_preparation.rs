@@ -15,6 +15,8 @@ pub struct BridgeStartNewThreadRequest {
     pub effort: Option<String>,
     pub service_tier: Option<String>,
     pub workspace_mode: Option<String>,
+    /// `worktree` 会话的起始分支或引用；`None` 使用仓库当前 `HEAD`。
+    pub worktree_base_ref: Option<String>,
     pub delegation_mode: BridgeDelegationMode,
     pub delegation_preference: BridgeDelegationPreference,
 }

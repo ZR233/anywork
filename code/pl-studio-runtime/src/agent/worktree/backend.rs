@@ -9,6 +9,25 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 pub use pl_git::Registration as RegisteredWorktree;
 use pl_remote_helper::git::{Action, Response};
+
+/// Backends that only serve part of the worktree surface report the gap explicitly.
+macro_rules! unsupported_backend {
+    ($operation:literal) => {
+        Err(WorktreeError::Embedded(pl_git::Failure::Unsupported(
+            $operation.into(),
+        )))
+    };
+}
+
+/// Target-side path of one managed location relative to the pool's anchor directory.
+fn pool_relative(anchor: &Path, path: &Path) -> Result<String, WorktreeError> {
+    path.strip_prefix(anchor)
+        .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+        .map_err(|_| {
+            WorktreeError::InvalidResource("worktree path is outside the managed pool".into())
+        })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeStatus {
     pub head: String,
@@ -34,13 +53,13 @@ pub trait WorktreeBackend: fmt::Debug + Send + Sync {
 
     fn create_parent<'a>(
         &'a self,
-        repo_root: &'a Path,
+        pool_root: &'a Path,
         target_path: &'a Path,
     ) -> BoxFuture<'a, Result<(), WorktreeError>>;
 
     fn path_exists<'a>(
         &'a self,
-        repo_root: &'a Path,
+        pool_root: &'a Path,
         path: &'a Path,
     ) -> BoxFuture<'a, Result<bool, WorktreeError>>;
 
@@ -105,6 +124,71 @@ pub trait WorktreeBackend: fmt::Debug + Send + Sync {
         path: &'a Path,
         common_dir: &'a str,
     ) -> BoxFuture<'a, Result<String, WorktreeError>>;
+
+    /// Resolves a starting reference in the repository, defaulting to its `HEAD`.
+    fn resolve_ref<'a>(
+        &'a self,
+        _repo_root: &'a Path,
+        _base_ref: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<String, WorktreeError>> {
+        async move { unsupported_backend!("resolve starting reference") }.boxed()
+    }
+
+    /// Lists the repository's branches and its current checkout with one read.
+    fn list_branches<'a>(
+        &'a self,
+        _repo_root: &'a Path,
+    ) -> BoxFuture<'a, Result<pl_git::RepositoryBranchListing, WorktreeError>> {
+        async move { unsupported_backend!("list repository branches") }.boxed()
+    }
+
+    /// Creates a named branch at one managed checkout's current commit.
+    fn create_branch<'a>(
+        &'a self,
+        _worktree_path: &'a Path,
+        _branch: &'a str,
+    ) -> BoxFuture<'a, Result<pl_git::BranchInfo, WorktreeError>> {
+        async move { unsupported_backend!("create branch in checkout") }.boxed()
+    }
+
+    /// Captures a managed checkout into the hidden archive snapshot ref.
+    fn capture_snapshot<'a>(
+        &'a self,
+        _worktree_path: &'a Path,
+        _snapshot_ref: &'a str,
+    ) -> BoxFuture<'a, Result<pl_git::WorktreeSnapshotInfo, WorktreeError>> {
+        async move { unsupported_backend!("capture worktree snapshot") }.boxed()
+    }
+
+    /// Rebuilds one managed checkout from its hidden archive snapshot ref.
+    fn restore_snapshot<'a>(
+        &'a self,
+        _repo_root: &'a Path,
+        _target_path: &'a Path,
+        _snapshot_ref: &'a str,
+        _preferred_branch: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<pl_git::RestoredWorktreeInfo, WorktreeError>> {
+        async move { unsupported_backend!("restore worktree snapshot") }.boxed()
+    }
+
+    /// Deletes one hidden archive snapshot ref, reporting whether it existed.
+    fn delete_snapshot<'a>(
+        &'a self,
+        _repo_root: &'a Path,
+        _snapshot_ref: &'a str,
+    ) -> BoxFuture<'a, Result<bool, WorktreeError>> {
+        async move { unsupported_backend!("delete worktree snapshot") }.boxed()
+    }
+
+    /// Moves one registered checkout to its new managed location, repairing both Git links.
+    fn move_worktree<'a>(
+        &'a self,
+        _repo_root: &'a Path,
+        _old_path: &'a Path,
+        _new_path: &'a Path,
+    ) -> BoxFuture<'a, Result<pl_git::MovedWorktreeInfo, WorktreeError>> {
+        async move { unsupported_backend!("move worktree") }.boxed()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -274,11 +358,13 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
 
     fn create_parent<'a>(
         &'a self,
-        repo_root: &'a Path,
+        pool_root: &'a Path,
         target_path: &'a Path,
     ) -> BoxFuture<'a, Result<(), WorktreeError>> {
         async move {
-            let root = self.path(repo_root)?;
+            let anchor = super::manager::pool_anchor(pool_root).ok_or_else(|| {
+                WorktreeError::InvalidResource("worktree pool root has no anchor".into())
+            })?;
             let target = self.path(target_path)?;
             let parent = self
                 .executor
@@ -290,11 +376,24 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
                 .ok_or_else(|| {
                     WorktreeError::InvalidResource("worktree target has no parent".into())
                 })?;
-            self.files(root.as_str())?
-                .create_directory(parent.as_str().into(), None)
+            let relative = pool_relative(anchor, Path::new(parent.as_str()))?;
+            let root = self.path(anchor)?;
+            self.executor
+                .fs()
+                .create_dir(&root, true)
+                .await
+                .map_err(|source| WorktreeError::Target {
+                    operation: "create worktree pool anchor",
+                    source: source.into(),
+                })?;
+            let files = self.files(root.as_str())?;
+            // Only the managed pool suffix is created: a business repository never receives a
+            // worktree pool directory or its ignore file.
+            files
+                .create_directory(relative, None)
                 .await
                 .map_err(|source| WorktreeError::File {
-                    operation: "create worktree parent",
+                    operation: "create worktree pool parent",
                     source,
                 })
         }
@@ -303,14 +402,18 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
 
     fn path_exists<'a>(
         &'a self,
-        repo_root: &'a Path,
+        pool_root: &'a Path,
         path: &'a Path,
     ) -> BoxFuture<'a, Result<bool, WorktreeError>> {
         async move {
-            let root = self.path(repo_root)?;
+            let anchor = super::manager::pool_anchor(pool_root).ok_or_else(|| {
+                WorktreeError::InvalidResource("worktree pool root has no anchor".into())
+            })?;
             let target = self.path(path)?;
+            let relative = pool_relative(anchor, Path::new(target.as_str()))?;
+            let root = self.path(anchor)?;
             self.files(root.as_str())?
-                .inspect_path(target.as_str().into(), None)
+                .inspect_path(relative, None)
                 .await
                 .map(|stat| stat.is_some())
                 .map_err(|source| WorktreeError::Target {
@@ -447,5 +550,159 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
         path: &'a Path,
     ) -> BoxFuture<'a, Result<String, WorktreeError>> {
         self.git_path(path, Action::Common).boxed()
+    }
+
+    fn resolve_ref<'a>(
+        &'a self,
+        repo_root: &'a Path,
+        base_ref: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<String, WorktreeError>> {
+        async move {
+            match self
+                .request(
+                    repo_root,
+                    Action::ResolveRef {
+                        base_ref: base_ref.map(str::to_owned),
+                    },
+                )
+                .await?
+            {
+                Response::Resolved(commit) => Ok(commit),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
+        }
+        .boxed()
+    }
+
+    fn list_branches<'a>(
+        &'a self,
+        repo_root: &'a Path,
+    ) -> BoxFuture<'a, Result<pl_git::RepositoryBranchListing, WorktreeError>> {
+        async move {
+            match self.request(repo_root, Action::ListBranches).await? {
+                Response::Branches(listing) => Ok(listing),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
+        }
+        .boxed()
+    }
+
+    fn create_branch<'a>(
+        &'a self,
+        worktree_path: &'a Path,
+        branch: &'a str,
+    ) -> BoxFuture<'a, Result<pl_git::BranchInfo, WorktreeError>> {
+        async move {
+            match self
+                .request(
+                    worktree_path,
+                    Action::CreateBranch {
+                        branch: branch.to_owned(),
+                    },
+                )
+                .await?
+            {
+                Response::Branch(info) => Ok(info),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
+        }
+        .boxed()
+    }
+
+    fn capture_snapshot<'a>(
+        &'a self,
+        worktree_path: &'a Path,
+        snapshot_ref: &'a str,
+    ) -> BoxFuture<'a, Result<pl_git::WorktreeSnapshotInfo, WorktreeError>> {
+        async move {
+            match self
+                .request(
+                    worktree_path,
+                    Action::CaptureSnapshot {
+                        snapshot_ref: snapshot_ref.to_owned(),
+                    },
+                )
+                .await?
+            {
+                Response::Snapshot(info) => Ok(info),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
+        }
+        .boxed()
+    }
+
+    fn restore_snapshot<'a>(
+        &'a self,
+        repo_root: &'a Path,
+        target_path: &'a Path,
+        snapshot_ref: &'a str,
+        preferred_branch: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<pl_git::RestoredWorktreeInfo, WorktreeError>> {
+        async move {
+            let target = self.path(target_path)?.as_str().to_owned();
+            match self
+                .request(
+                    repo_root,
+                    Action::RestoreSnapshot {
+                        target,
+                        snapshot_ref: snapshot_ref.to_owned(),
+                        preferred_branch: preferred_branch.map(str::to_owned),
+                    },
+                )
+                .await?
+            {
+                Response::Restored(info) => Ok(info),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
+        }
+        .boxed()
+    }
+
+    fn delete_snapshot<'a>(
+        &'a self,
+        repo_root: &'a Path,
+        snapshot_ref: &'a str,
+    ) -> BoxFuture<'a, Result<bool, WorktreeError>> {
+        async move {
+            match self
+                .request(
+                    repo_root,
+                    Action::DeleteSnapshot {
+                        snapshot_ref: snapshot_ref.to_owned(),
+                    },
+                )
+                .await?
+            {
+                Response::Deleted(deleted) => Ok(deleted),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
+        }
+        .boxed()
+    }
+
+    fn move_worktree<'a>(
+        &'a self,
+        repo_root: &'a Path,
+        old_path: &'a Path,
+        new_path: &'a Path,
+    ) -> BoxFuture<'a, Result<pl_git::MovedWorktreeInfo, WorktreeError>> {
+        async move {
+            let old = self.path(old_path)?.as_str().to_owned();
+            let new = self.path(new_path)?.as_str().to_owned();
+            match self
+                .request(
+                    repo_root,
+                    Action::MoveWorktree {
+                        old_path: old,
+                        new_path: new,
+                    },
+                )
+                .await?
+            {
+                Response::Moved(info) => Ok(info),
+                _ => Err(WorktreeError::OutcomeUnknown),
+            }
+        }
+        .boxed()
     }
 }

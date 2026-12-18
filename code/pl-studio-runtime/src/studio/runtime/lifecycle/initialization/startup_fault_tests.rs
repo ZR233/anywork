@@ -1318,6 +1318,7 @@ async fn startup_skips_orphaned_agent_close_directory_projection_while_keeping_s
     lease.root_thread_id = "deleted-root".into();
     lease.workspace_id = "project-cold".into();
     let owned_path = crate::agent::worktree::WorktreeManager::allocate_path(
+        &repo.join(".anywork/worktrees"),
         &repo,
         "deleted-root",
         &crate::agent::worktree::WorktreeOwnership::Child {

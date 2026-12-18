@@ -173,6 +173,46 @@ pub async fn safe_path(paths: &StudioPaths, candidate: &Path) -> Result<()> {
         .with_context(|| format!("unsafe storage path: {}", candidate.display()))
 }
 
+/// Rewrites the saved workspace location of one existing Thread manifest.
+///
+/// A manifest already names its Thread and Workspace, so only `workspacePath` follows the
+/// checkout that moved; a manifest of another identity is rejected instead of being rewritten.
+/// The rewrite is atomic and leaves every other field untouched, which keeps the next
+/// [`persist_session_manifest`] commit of the same facts free of a stale `workspacePath`. A
+/// manifest that does not exist yet stays absent, because that commit writes it in full.
+pub async fn update_session_manifest_workspace_path(
+    paths: &StudioPaths,
+    workspace_id: &str,
+    thread_id: &str,
+    workspace_path: &str,
+) -> Result<()> {
+    ensure!(
+        !workspace_id.is_empty() && !thread_id.is_empty() && !workspace_path.is_empty(),
+        "invalid session manifest"
+    );
+    let path = paths
+        .session_paths(workspace_id, thread_id)?
+        .session_manifest();
+    safe_path(paths, &path).await?;
+    let content = match tokio::fs::read_to_string(&path).await {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut existing: SessionManifest = toml::from_str(&content)?;
+    ensure!(
+        existing.schema_version == SESSION_MANIFEST_SCHEMA_VERSION
+            && existing.workspace_id == workspace_id
+            && existing.thread_id == thread_id,
+        "session manifest belongs to another Thread"
+    );
+    if existing.workspace_path == workspace_path {
+        return Ok(());
+    }
+    existing.workspace_path = workspace_path.to_owned();
+    write_manifest(&path, &encode_session(&existing)?).await
+}
+
 pub async fn write_manifest(path: &Path, content: &str) -> Result<()> {
     let path = path.to_owned();
     let bytes = content.as_bytes().to_vec();

@@ -41,6 +41,16 @@ pub(crate) fn file_error(error: impl std::fmt::Display) -> pl_protocol::PureErro
     tool_error("file", error)
 }
 
+fn is_already_exists(error: &ExecutionError) -> bool {
+    match error {
+        ExecutionError::TargetIo(error) => {
+            error.kind == pl_remote_helper::IoErrorKind::AlreadyExists
+        }
+        ExecutionError::Io { source, .. } => source.kind() == std::io::ErrorKind::AlreadyExists,
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ExecutorWorkspaceFileBackend {
     executor: Executor,
@@ -208,11 +218,7 @@ impl ExecutorWorkspaceFileBackend {
             .await
             .map_err(file_error)?;
         self.ensure_writable(&path).await?;
-        self.executor
-            .fs()
-            .create_dir(&path, true)
-            .await
-            .map_err(file_error)
+        self.ensure_dir_within_root(&path).await
     }
     pub async fn write_bytes_atomic(
         &self,
@@ -283,11 +289,65 @@ impl ExecutorWorkspaceFileBackend {
     }
     async fn create_parent(&self, target: &TargetPath) -> Result<()> {
         if let Some(parent) = self.executor.parent_path(target).map_err(file_error)? {
-            self.executor
+            self.ensure_dir_within_root(&parent).await?;
+        }
+        Ok(())
+    }
+
+    /// Creates directories below `self.root` one component at a time using non-recursive `mkdir`,
+    /// so creating a relative subdirectory (such as `.anywork/sessions/...`) can never recreate a
+    /// deleted workspace/worktree root directory even under a concurrent `remove_dir_all`.
+    async fn ensure_dir_within_root(&self, dir: &TargetPath) -> Result<()> {
+        let Ok(Some(relative)) = self.executor.relative_path(&self.root, dir) else {
+            return self
+                .executor
                 .fs()
-                .create_dir(&parent, true)
+                .create_dir(dir, true)
                 .await
+                .map_err(file_error);
+        };
+        let segments: Vec<&str> = relative
+            .split(['/', '\\'])
+            .filter(|segment| !segment.is_empty() && *segment != ".")
+            .collect();
+        if segments.is_empty() {
+            let exists = self
+                .executor
+                .fs()
+                .metadata(&self.root)
+                .await
+                .map_err(file_error)?
+                .is_some_and(|stat| stat.is_dir);
+            if !exists {
+                return Err(file_error(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "workspace directory does not exist",
+                )));
+            }
+            return Ok(());
+        }
+        let mut current = self.root.clone();
+        for segment in segments {
+            current = self
+                .executor
+                .join_path(&current, segment)
                 .map_err(file_error)?;
+            match self.executor.fs().create_dir(&current, false).await {
+                Ok(()) => {}
+                Err(error) if is_already_exists(&error) => {
+                    let is_dir = self
+                        .executor
+                        .fs()
+                        .metadata(&current)
+                        .await
+                        .map_err(file_error)?
+                        .is_some_and(|stat| stat.is_dir);
+                    if !is_dir {
+                        return Err(file_error(error));
+                    }
+                }
+                Err(error) => return Err(file_error(error)),
+            }
         }
         Ok(())
     }
@@ -523,5 +583,32 @@ fn target_collision(collision: PathCollision) -> pl_remote_helper::fs::PathColli
     match collision {
         PathCollision::FailIfExists => pl_remote_helper::fs::PathCollision::FailIfExists,
         PathCollision::Overwrite => pl_remote_helper::fs::PathCollision::Overwrite,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn create_directory_never_resurrects_a_deleted_workspace_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("deleted-worktree");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let backend = ExecutorWorkspaceFileBackend::local(workspace.clone(), false)
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(&workspace).unwrap();
+
+        assert!(
+            backend
+                .create_directory(".anywork/sessions/thread-1/scratch".into(), None)
+                .await
+                .is_err()
+        );
+        assert!(
+            !workspace.exists(),
+            "creating a relative directory inside a deleted workspace must not recreate the root"
+        );
     }
 }

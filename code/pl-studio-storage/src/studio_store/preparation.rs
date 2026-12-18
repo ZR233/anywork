@@ -53,6 +53,18 @@ impl StudioStorage {
         self.db.bind_thread_preparation(id, identity).await
     }
 
+    /// Moves one preparation's frozen physical binding onto the checkout it now describes.
+    pub async fn relocate_thread_preparation_binding(
+        &self,
+        id: &str,
+        from: &WorkspaceIdentity,
+        to: &WorkspaceIdentity,
+    ) -> Result<()> {
+        self.db
+            .relocate_thread_preparation_binding(id, from, to)
+            .await
+    }
+
     pub async fn require_preparation_save(
         &self,
         id: &str,

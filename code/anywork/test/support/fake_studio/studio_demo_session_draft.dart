@@ -196,6 +196,7 @@ mixin _DemoSessionDraft on StudioTransport implements SessionDraftTransport {
         project.mode,
         route: backend.route!,
         workspaceMode: project.workspaceMode.id,
+        worktreeBaseRef: project.worktreeBaseRef,
         serviceTier: backend.serviceTier,
         delegationMode:
             project.delegationModeOverride ?? DelegationMode.profile,

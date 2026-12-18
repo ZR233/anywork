@@ -283,7 +283,14 @@ impl StudioThreadFactory {
         let workspace =
             workspace.with_lsp_runtime(lsp_host.as_ref().map(|host| host.registry.clone()));
         let project_fact = if workspace_unavailable.is_none() {
-            super::session_files::prepare_bound_session_files(&workspace, &execution).await?;
+            if matches!(preparation, CatalogPreparation::Refresh { .. }) {
+                super::session_files::prepare_bound_session_files_for_refresh(
+                    &workspace, &execution,
+                )
+                .await?;
+            } else {
+                super::session_files::prepare_bound_session_files(&workspace, &execution).await?;
+            }
             match &remote {
                 Some(remote) => Some(
                     super::thread_seed::remote_project_fact(remote, &config.instructions).await?,

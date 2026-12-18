@@ -4,6 +4,7 @@ Future<bool?> _confirmThreadRemoval(
   BuildContext context,
   SessionDirectoryRow row, {
   required bool deleting,
+  bool worktreeMissing = false,
 }) {
   return showDialog<bool>(
     context: context,
@@ -15,6 +16,8 @@ Future<bool?> _confirmThreadRemoval(
           : context.l10n.sidebarArchiveSessionConfirmTitle,
       body: deleting
           ? context.l10n.sidebarDeleteSessionConfirmBody
+          : worktreeMissing
+          ? context.l10n.sidebarArchiveWorktreeMissingConfirmBody
           : context.l10n.sidebarArchiveSessionConfirmBody,
       actionLabel: deleting
           ? context.l10n.sidebarDeleteSessionConfirmAction
@@ -25,6 +28,85 @@ Future<bool?> _confirmThreadRemoval(
       danger: deleting,
     ),
   );
+}
+
+/// 归档/删除的确认与执行；侧栏菜单与会话详情的工作树警示条共用同一条路径。
+Future<void> removeThreadFromShell(
+  BuildContext context,
+  AnyworkClient client,
+  SessionDirectoryRow row, {
+  required bool deleting,
+  VoidCallback? showActiveSessions,
+  VoidCallback? onNavigate,
+  bool Function()? ownsClient,
+}) async {
+  final commands = client.threadCommands;
+  if (commands.isThreadRemovalPending(row.threadId)) return;
+  final messenger = ScaffoldMessenger.of(context);
+  final worktreeMissing = deleting
+      ? false
+      : await _threadWorktreeIsMissing(client, row);
+  if (!context.mounted) return;
+  final confirmed = await _confirmThreadRemoval(
+    context,
+    row,
+    deleting: deleting,
+    worktreeMissing: worktreeMissing,
+  );
+  if (confirmed != true || !context.mounted) return;
+  if (ownsClient != null && !ownsClient()) return;
+  if (commands.isThreadRemovalPending(row.threadId)) return;
+
+  final l10n = context.l10n;
+  showActiveSessions?.call();
+  onNavigate?.call();
+
+  Object? failure;
+  try {
+    await (deleting
+        ? commands.deleteThread(row.threadId)
+        : commands.archiveThread(row.threadId));
+  } catch (error) {
+    failure = error;
+  }
+  if (!messenger.mounted || client.isClosed) return;
+  final String message;
+  if (failure == null) {
+    message = deleting
+        ? l10n.sidebarDeleteSessionSucceeded(row.title)
+        : l10n.sidebarArchiveSessionSucceeded(row.title);
+  } else {
+    final reason = context.mounted
+        ? context.recoveryIssueFailureLabel(failure)
+        : failure.toString();
+    message = deleting
+        ? l10n.sidebarDeleteSessionResultFailed(row.title, reason)
+        : l10n.sidebarArchiveSessionResultFailed(row.title, reason);
+  }
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text(message),
+      behavior: SnackBarBehavior.floating,
+      showCloseIcon: true,
+      duration: Duration(seconds: failure == null ? 5 : 8),
+    ),
+  );
+}
+
+/// 归档说明需要知道受管目录是否已经不在；读取失败按「仍存在」处理。
+Future<bool> _threadWorktreeIsMissing(
+  AnyworkClient client,
+  SessionDirectoryRow row,
+) async {
+  if (!row.workspaceMode.isWorktree || row.archived) return false;
+  try {
+    final status = await client.threadCommands.readThreadWorktreeStatus(
+      row.threadId,
+    );
+    return status?.isMissing ?? false;
+  } on Object {
+    return false;
+  }
 }
 
 class ThreadDestructiveActionDialog extends StatelessWidget {

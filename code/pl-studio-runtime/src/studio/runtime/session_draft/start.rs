@@ -83,6 +83,7 @@ impl FirstInputDriver {
                         delegation_mode: content.delegation_mode,
                         delegation_preference: content.delegation_preference,
                         workspace_mode: content.workspace_mode,
+                        worktree_base_ref: content.worktree_base_ref,
                         options: StudioSubmitPromptOptions::default(),
                         preparation_observer: observer,
                     },

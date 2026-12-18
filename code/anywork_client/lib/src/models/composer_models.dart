@@ -320,6 +320,9 @@ class StartSessionDraft {
   StartSessionProjectDraft forProject(String? workspaceId) =>
       workspaceId == null ? const StartSessionProjectDraft() : project;
 
+  /// `worktree` 会话的起始分支或引用；null 使用仓库当前 `HEAD`。
+  String? get worktreeBaseRef => project.worktreeBaseRef;
+
   StartSessionModelIntent? modelIntentFor(ThreadModeId mode) =>
       modelIntents[mode.id];
 
@@ -382,6 +385,7 @@ class StartSessionProjectDraft {
     this.text = '',
     this.mode = ThreadModeId.auto,
     this.workspaceMode = ThreadWorkspaceMode.local,
+    this.worktreeBaseRef,
     this.delegationModeOverride,
     this.delegationPreferenceOverride,
     this.acpAccountId,
@@ -390,6 +394,9 @@ class StartSessionProjectDraft {
   final String text;
   final ThreadModeId mode;
   final ThreadWorkspaceMode workspaceMode;
+
+  /// `worktree` 会话的起始分支或引用；null 使用仓库当前 `HEAD`。
+  final String? worktreeBaseRef;
   final DelegationMode? delegationModeOverride;
   final DelegationPreference? delegationPreferenceOverride;
   final String? acpAccountId;
@@ -404,6 +411,7 @@ class StartSessionProjectDraft {
     String? text,
     ThreadModeId? mode,
     ThreadWorkspaceMode? workspaceMode,
+    Object? worktreeBaseRef = _delegationUnchanged,
     Object? delegationModeOverride = _delegationUnchanged,
     Object? delegationPreferenceOverride = _delegationUnchanged,
     Object? acpAccountId = _delegationUnchanged,
@@ -412,6 +420,9 @@ class StartSessionProjectDraft {
       text: text ?? this.text,
       mode: mode ?? this.mode,
       workspaceMode: workspaceMode ?? this.workspaceMode,
+      worktreeBaseRef: identical(worktreeBaseRef, _delegationUnchanged)
+          ? this.worktreeBaseRef
+          : worktreeBaseRef as String?,
       acpAccountId: identical(acpAccountId, _delegationUnchanged)
           ? this.acpAccountId
           : acpAccountId as String?,
@@ -435,13 +446,15 @@ class StartSessionProjectDraft {
           acpAccountId == other.acpAccountId &&
           delegationModeOverride == other.delegationModeOverride &&
           delegationPreferenceOverride == other.delegationPreferenceOverride &&
-          workspaceMode == other.workspaceMode;
+          workspaceMode == other.workspaceMode &&
+          worktreeBaseRef == other.worktreeBaseRef;
 
   @override
   int get hashCode => Object.hash(
     text,
     mode,
     workspaceMode,
+    worktreeBaseRef,
     acpAccountId,
     delegationModeOverride,
     delegationPreferenceOverride,

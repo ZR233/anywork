@@ -1091,8 +1091,9 @@ async fn factory_missing_error_stays_typed_and_recovery_never_calls_missing_deta
                 == serde_json::to_vec(&history.current)?,
             "rejected input changed the saved Current"
         );
-        // Existing archive remains available for a missing worktree, but visibility restoration
-        // must never recreate it or change the original path to the main project.
+        // Existing archive remains available for a missing worktree. Visibility restoration keeps
+        // the original managed path and rebuilds the checkout there from the repository commit; no
+        // archive snapshot exists, so no local work returns.
         env.runtime
             .archive_thread("archive-missing-identity".into(), root.thread.id.clone())
             .await?
@@ -1100,7 +1101,8 @@ async fn factory_missing_error_stays_typed_and_recovery_never_calls_missing_deta
         let restored = env.runtime.restore_thread(root.thread.id.clone()).await?;
         ensure!(
             restored.workspace_path == root.thread.workspace_path
-                && !Path::new(&restored.workspace_path).exists()
+                && Path::new(&restored.workspace_path).exists(),
+            "restoration changed the original managed path or left it unbuilt"
         );
         ensure!(
             public_history(&env.runtime, &root.thread.id).await? == original_page,
@@ -1842,9 +1844,9 @@ async fn undelivered_worktree_close_preserves_admission_then_exact_delivery_can_
         );
         ensure!(child_path.exists());
 
-        let root_checkout = env.repo.join(".anywork/worktrees").join(&root.thread.id).join("session");
-        ensure!(git(&root_checkout, &["rev-parse", "HEAD"])? != delivered);
-        git(&root_checkout, &["merge", "--ff-only", &delivered])?;
+        let root_checkout = Path::new(&root.thread.workspace_path);
+        ensure!(git(root_checkout, &["rev-parse", "HEAD"])? != delivered);
+        git(root_checkout, &["merge", "--ff-only", &delivered])?;
         env.root_provider.extend_script(vec![
             prompt_step(
                 "close-after-delivery",

@@ -31,10 +31,7 @@ impl AcpResources {
             return Err(Error::Busy);
         }
         if let Some(completed) = snapshot.last_completed {
-            let slot = self
-                .report_slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let slot = self.report_slot.lock();
             if completed.completion_sequence > slot.delivered_sequence {
                 // A coalesced hint is all we need: never queue submissions or
                 // await a parent that might need the calling member's permit.
@@ -49,12 +46,7 @@ impl AcpResources {
     }
 
     pub(crate) fn delivery_error(&self) -> Option<String> {
-        let error = self
-            .report_slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .error
-            .clone();
+        let error = self.report_slot.lock().error.clone();
         error.as_ref().map(ToString::to_string)
     }
 
@@ -63,11 +55,7 @@ impl AcpResources {
         &self,
         sequence: u64,
     ) -> bool {
-        self.report_slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .delivered_sequence
-            >= sequence
+        self.report_slot.lock().delivered_sequence >= sequence
     }
 
     pub(super) async fn settle_reports(
@@ -97,10 +85,7 @@ impl AcpResources {
         };
         let sequence = completed.completion_sequence;
         {
-            let mut slot = self
-                .report_slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut slot = self.report_slot.lock();
             if sequence <= slot.delivered_sequence {
                 return Ok(());
             }
@@ -109,10 +94,7 @@ impl AcpResources {
             slot.writing = true;
         }
         let result = delivery(completed).await.map_err(Arc::new);
-        let mut slot = self
-            .report_slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = self.report_slot.lock();
         slot.writing = false;
         slot.error = result.as_ref().err().cloned();
         if result.is_ok() {

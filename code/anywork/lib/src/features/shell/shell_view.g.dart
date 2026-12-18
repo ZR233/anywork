@@ -526,7 +526,7 @@ final class SidebarThreadViewProvider
   }
 }
 
-String _$sidebarThreadViewHash() => r'e9df734a40d49cbbae71560270a26aa4be1a243e';
+String _$sidebarThreadViewHash() => r'e2dde9493cfd566d2fc044ff2051dd1b61955870';
 
 /// Read-only, per-identity projection; no list overlay or runtime subscription.
 

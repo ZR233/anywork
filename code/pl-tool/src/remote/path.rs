@@ -39,6 +39,29 @@ pub fn normalize_remote_absolute_path(path: &str) -> Result<String, RemotePathEr
     })
 }
 
+/// 已连接执行目标的主目录，按该目标自身的路径契约校验后返回。
+///
+/// 远端目标必须报告绝对 POSIX 路径并经 [`normalize_remote_absolute_path`] 规范化；本地目标
+/// 保留宿主拼写但必须是绝对路径。返回 `None` 表示目标没有报告可用主目录：调用方不得改用
+/// 桌面宿主主目录或进程当前目录替代远端身份。
+pub fn target_home_dir(
+    executor: &pl_remote_helper::Executor,
+) -> Result<Option<String>, RemotePathError> {
+    let Some(home) = executor.target_info().home.as_deref() else {
+        return Ok(None);
+    };
+    if executor.is_local() {
+        return if Path::new(home).is_absolute() {
+            Ok(Some(home.to_owned()))
+        } else {
+            Err(RemotePathError::Relative {
+                path: home.to_owned(),
+            })
+        };
+    }
+    Ok(Some(normalize_remote_absolute_path(home)?))
+}
+
 pub(crate) fn relative_workspace_path(root: &str, path: &Path) -> Result<String, ()> {
     let root = normalize_remote_absolute_path(root).map_err(|_| ())?;
     let path = path.to_string_lossy().replace('\\', "/");
@@ -79,4 +102,20 @@ fn normalized_components(path: &str) -> Result<Vec<&str>, ()> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 本地目标保留宿主拼写；远端目标的规范化契约由 `normalize_remote_absolute_path` 的用例覆盖。
+    #[test]
+    fn a_local_target_reports_its_own_home_spelling() {
+        let executor = pl_remote_helper::Executor::local().unwrap();
+        let reported = executor.target_info().home.clone();
+        match target_home_dir(&executor).unwrap() {
+            Some(home) => assert_eq!(Some(home), reported),
+            None => assert!(reported.is_none()),
+        }
+    }
 }

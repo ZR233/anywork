@@ -3,6 +3,11 @@
 //! Pool `.gitignore` files (`*\n`) are created only when absent; existing ignore
 //! bytes are left untouched. Callers reuse [`WorkspaceFileBackend`] rather than a
 //! second filesystem router.
+//!
+//! Managed worktrees live in the user-level pool below the Studio home. The
+//! in-repository pool (`<repo>/.anywork/worktrees/`) is retired: its constants stay here
+//! only so cleanup can still recognise and remove old locations, and no ignore file is
+//! written into a business repository for new worktrees.
 
 use std::path::{Path, PathBuf};
 
@@ -20,8 +25,17 @@ pub const POOL_GITIGNORE: &str = "*\n";
 /// Relative path of the sessions pool inside a workspace.
 pub const SESSIONS_POOL: &str = ".anywork/sessions";
 
-/// Relative path of the worktree run pool inside a repository.
+/// Retired relative path of the worktree run pool inside a repository.
+///
+/// Current managed worktrees live in the user-level pool; this constant only identifies
+/// legacy locations for cleanup.
 pub const WORKTREES_POOL: &str = ".anywork/worktrees";
+
+/// Directory name of the managed worktree pool below a Studio home (`~/.anywork/worktrees`).
+pub const WORKTREES_HOME_DIR: &str = "worktrees";
+
+/// Directory name of the nested child pool inside one session slot.
+pub const WORKTREE_CHILDREN_DIR: &str = "children";
 
 /// Prepares one Thread's execution-side directories through an existing file backend.
 ///
@@ -43,7 +57,10 @@ where
     Ok(())
 }
 
-/// Prepares the worktree run pool and its non-overwriting ignore file.
+/// Prepares the retired in-repository worktree pool and its non-overwriting ignore file.
+///
+/// Only cleanup of legacy locations needs this: new worktrees are never created inside a
+/// business repository.
 ///
 /// # Errors
 /// Returns backend I/O or workspace-escape errors from the underlying file backend.
@@ -52,6 +69,80 @@ where
     B: WorkspaceFileBackend,
 {
     ensure_pool_gitignore(backend, WORKTREES_POOL).await
+}
+
+/// Absolute parent directory of one managed worktree in the user-level pool below `home`.
+///
+/// Root sessions use `<home>/worktrees/<thread-slot>`; child worktrees use
+/// `<home>/worktrees/<thread-slot>/children/<child-slot>`. Slots are the caller's stable
+/// directory keys and must each be a single path component.
+///
+/// # Errors
+/// Returns a tool error when a slot is not one plain path component or `home` is not absolute.
+pub fn worktree_pool_parent(
+    home: &Path,
+    thread_slot: &str,
+    child_slot: Option<&str>,
+) -> Result<PathBuf> {
+    if !home.is_absolute() {
+        return Err(crate::tool_error(
+            "workspace",
+            "the worktree pool home must be an absolute path",
+        ));
+    }
+    let parent = home
+        .join(WORKTREES_HOME_DIR)
+        .join(checked_slot(thread_slot)?);
+    Ok(match child_slot {
+        Some(child) => parent
+            .join(WORKTREE_CHILDREN_DIR)
+            .join(checked_slot(child)?),
+        None => parent,
+    })
+}
+
+/// Prepares one worktree pool parent directory through the execution-side file backend.
+///
+/// `backend` is rooted at the managed pool and `parent` is one
+/// [`worktree_pool_parent`] location inside it. Only the missing suffix below that root is
+/// created, so this never writes an ignore file into a business repository.
+///
+/// # Errors
+/// Returns a tool error for a parent outside the pool root and backend I/O or confinement
+/// errors from the underlying file backend.
+pub async fn prepare_worktree_pool_parent<B>(
+    backend: &B,
+    pool_root: &Path,
+    parent: &Path,
+) -> Result<()>
+where
+    B: WorkspaceFileBackend,
+{
+    let relative = parent.strip_prefix(pool_root).map_err(|_| {
+        crate::tool_error(
+            "workspace",
+            format!(
+                "worktree pool path '{}' is outside the managed pool",
+                parent.display()
+            ),
+        )
+    })?;
+    create_directory(backend, relative.to_path_buf()).await
+}
+
+fn checked_slot(slot: &str) -> Result<&str> {
+    let mut components = Path::new(slot).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(name)), None)
+            if name.to_str() == Some(slot) && !slot.is_empty() =>
+        {
+            Ok(slot)
+        }
+        _ => Err(crate::tool_error(
+            "workspace",
+            format!("worktree pool slot '{slot}' is not one directory name"),
+        )),
+    }
 }
 
 /// Ensures a command capture parent directory and the sessions pool exist before first write.

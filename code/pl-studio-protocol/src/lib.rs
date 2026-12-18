@@ -21,6 +21,7 @@ pub mod time;
 pub mod updater_types;
 pub mod workflow_types;
 pub mod workspace_types;
+pub mod worktree_types;
 
 pub mod prelude {
     pub use super::{
@@ -109,6 +110,7 @@ pub use updater_types::{
     StudioUpdateStateKind, StudioUpdateStateSnapshot, UpToDateUpdateState, VerifyingUpdateState,
 };
 pub use workspace_types::WorkspaceRecord;
+pub use worktree_types::{BranchInfoDto, RepositoryBranchListingDto, ThreadWorktreeStatusDto};
 
 pub mod mode {
     pub use crate::mode_types::*;

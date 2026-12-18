@@ -695,7 +695,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sidebarArchiveSessionConfirmBody =>
-      '归档将停止该会话及其子会话，删除专属工作树及其中的未提交内容，并清理临时文件。会话历史与附件将保留。';
+      '归档将停止该会话及其子会话，先保存当前工作区快照，再移除受管工作树并清理临时文件。取消归档时会自动重建并还原快照。会话历史与附件将保留。';
 
   @override
   String get sidebarArchiveSessionConfirmAction => '归档';
@@ -720,7 +720,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sidebarDeleteSessionConfirmBody =>
-      '这将永久删除该会话树的聊天记录、附件与资源、笔记与计划、报告与评价、调用统计、临时文件、产物及专属工作树，且无法恢复。普通项目目录不受影响。';
+      '这将永久删除该会话树的聊天记录、附件与资源、笔记与计划、报告与评价、调用统计、临时文件、产物、受管工作树及归档恢复快照，且无法恢复。普通项目目录不受影响。';
 
   @override
   String get sidebarDeleteSessionConfirmAction => '永久删除';
@@ -764,6 +764,117 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sidebarSessionWorktree => '会话工作树';
+
+  @override
+  String get sidebarWorktreeIssue => '工作树异常';
+
+  @override
+  String get sidebarArchiveWorktreeMissingConfirmBody =>
+      '工作树目录已不存在，归档将直接停止该会话及其子会话并清理临时文件，不再保存工作区快照。会话历史与附件将保留。';
+
+  @override
+  String get composerWorktreeBaseTooltip => '工作树起始分支';
+
+  @override
+  String get composerWorktreeBaseDefault => '默认（当前 HEAD）';
+
+  @override
+  String get composerWorktreeBaseSearch => '搜索分支';
+
+  @override
+  String get composerWorktreeBaseRefresh => '刷新分支列表';
+
+  @override
+  String get composerWorktreeBaseUnborn => '仓库尚无提交';
+
+  @override
+  String get worktreeStatusHeadTag => 'HEAD';
+
+  @override
+  String worktreeStatusDetached(String commit) {
+    return 'detached @ $commit';
+  }
+
+  @override
+  String worktreeStatusChangedCount(int count) {
+    return '+$count';
+  }
+
+  @override
+  String worktreeStatusBaseline(String ref, String commit) {
+    return '基线 $ref · $commit';
+  }
+
+  @override
+  String get worktreeStatusMissing => '工作树缺失';
+
+  @override
+  String get worktreeStatusAnomaly => '工作树异常';
+
+  @override
+  String get worktreeStatusMigrationPending => '迁移待处理';
+
+  @override
+  String get worktreeStatusCreateBranch => '在此创建分支…';
+
+  @override
+  String get worktreeStatusRefresh => '刷新状态';
+
+  @override
+  String get worktreeStatusCopyPath => '复制工作树路径';
+
+  @override
+  String get worktreeStatusCopyOriginalPath => '复制原路径';
+
+  @override
+  String get worktreeStatusRecreate => '重新创建工作树';
+
+  @override
+  String get worktreeStatusRetryMigration => '重试迁移工作树';
+
+  @override
+  String get worktreeStatusRecreated => '工作树已重新创建';
+
+  @override
+  String get worktreeStatusMigrationRetried => '工作树迁移已完成';
+
+  @override
+  String get worktreeStatusPathCopied => '已复制工作树路径';
+
+  @override
+  String get worktreeCreateBranchTitle => '在此创建分支';
+
+  @override
+  String get worktreeCreateBranchHint => 'feat/my-branch';
+
+  @override
+  String get worktreeCreateBranchConfirm => '创建';
+
+  @override
+  String get worktreeCreateBranchEmpty => '分支名不能为空。';
+
+  @override
+  String get worktreeCreateBranchInvalid => '分支名不能包含空格。';
+
+  @override
+  String worktreeCreateBranchSucceeded(String name) {
+    return '已创建分支 $name';
+  }
+
+  @override
+  String get missingWorktreeTitle => '工作树目录已不存在';
+
+  @override
+  String get missingWorktreeSnapshotTag => '含恢复快照';
+
+  @override
+  String get missingWorktreeArchive => '归档会话';
+
+  @override
+  String get missingWorktreeRecreate => '重新创建工作树';
+
+  @override
+  String get missingWorktreeComposerBlocked => '工作树缺失，重新创建后才能发送';
 
   @override
   String get sidebarOpenProject => '打开项目';

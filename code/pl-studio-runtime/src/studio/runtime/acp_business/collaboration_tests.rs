@@ -2054,7 +2054,15 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
             ..Default::default()
         }).await?;
         let mut lease = runtime.workspaces.worktrees.get(parent_id).context("parent lease")?;
-        let child_path = parent_path.with_file_name(child_id);
+        let child_path = crate::agent::worktree::WorktreeManager::allocate_path(
+            &runtime.store.product().paths().worktrees_dir(),
+            std::path::Path::new(&lease.repository_root),
+            &lease.root_thread_id,
+            &crate::agent::worktree::WorktreeOwnership::Child {
+                child_id: child_id.into(),
+            },
+        );
+        std::fs::create_dir_all(child_path.parent().context("child worktree slot")?)?;
         let child_path_str = child_path.to_str().context("fixture checkout path")?;
         git(root, &["worktree", "add", "--detach", child_path_str, &lease.base_commit])?;
         lease.owner_thread_id = child_id.into();

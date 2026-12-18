@@ -17,6 +17,11 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     return _lane.join();
   }
 
+  /// 列出 Project 仓库的本地分支与当前检出点，供起始页选择工作树起点。
+  Future<RepositoryBranchListing> listWorkspaceBranches(String workspaceId) {
+    return _lane.run(() => _api.listWorkspaceBranches(workspaceId));
+  }
+
   Future<void> openProject(String path) {
     return _navigate((intent) async {
       _throwIfAccessBlocked(workspaceId: null);

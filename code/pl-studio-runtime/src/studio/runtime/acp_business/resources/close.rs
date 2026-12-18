@@ -251,9 +251,7 @@ impl AcpResources {
     pub(crate) const CLOSE_OBSERVATION: Duration = Duration::from_secs(5);
 
     pub(super) fn lock_close(&self) -> std::sync::MutexGuard<'_, CloseMachine> {
-        self.close_machine
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.close_machine.lock()
     }
 
     pub(crate) fn close_release(&self) -> AcpCloseRelease {
@@ -475,10 +473,7 @@ impl AcpResources {
                 ReleaseState::Retained
             };
             let account = if matches!(status, CloseStatus::Complete) {
-                self.mcp_frontend
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
+                self.mcp_frontend.lock().take();
                 self.obligations.store(false, Ordering::Release);
                 owned.account.take()
             } else {
@@ -594,10 +589,7 @@ impl AcpResources {
     async fn close_host_and_workspace(&self) {
         let mut host = {
             let _preparation = self.host_preparation.lock().await;
-            self.host_mcp
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
+            self.host_mcp.lock().take()
         };
         let tools_complete = {
             let (transport, program, tools) = match host.as_mut() {
@@ -643,10 +635,7 @@ impl AcpResources {
         if tools_complete {
             host = None;
         }
-        *self
-            .host_mcp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = host;
+        *self.host_mcp.lock() = host;
     }
 
     async fn close_driver_and_projections(&self) {

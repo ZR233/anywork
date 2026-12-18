@@ -6,7 +6,7 @@ pub(crate) mod receipts;
 use crate::{ExecutionError, Executor, TargetPath, executor::ExecutorBackend};
 pub use pl_git::{Failure, Operation};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
@@ -38,6 +38,28 @@ pub enum Action {
         expected_head: Option<String>,
         expected_site: Option<String>,
     },
+    ListBranches,
+    ResolveRef {
+        base_ref: Option<String>,
+    },
+    CreateBranch {
+        branch: String,
+    },
+    CaptureSnapshot {
+        snapshot_ref: String,
+    },
+    RestoreSnapshot {
+        target: String,
+        snapshot_ref: String,
+        preferred_branch: Option<String>,
+    },
+    DeleteSnapshot {
+        snapshot_ref: String,
+    },
+    MoveWorktree {
+        old_path: String,
+        new_path: String,
+    },
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Response {
@@ -48,6 +70,13 @@ pub enum Response {
     Status(pl_git::WorktreeStatus, String),
     List(Vec<pl_git::Registration>),
     Contains(bool),
+    Branches(pl_git::RepositoryBranchListing),
+    Resolved(String),
+    Branch(pl_git::BranchInfo),
+    Snapshot(pl_git::WorktreeSnapshotInfo),
+    Restored(pl_git::RestoredWorktreeInfo),
+    Deleted(bool),
+    Moved(pl_git::MovedWorktreeInfo),
     Done,
 }
 
@@ -135,8 +164,14 @@ impl Executor {
     }
 }
 
-use crate::path_safety::{is_link_or_reparse, remove_dir_all_no_follow, validate_existing_path};
-use pl_git::{Checkout, Error};
+use crate::path_safety::{
+    is_link_or_reparse, remove_dir_all_no_follow, remove_dir_all_no_follow_force,
+    validate_existing_path, validate_path_for_write,
+};
+use pl_git::{
+    Checkout, Error, capture_worktree_snapshot, create_branch_here, delete_snapshot_ref,
+    list_branches, move_worktree, resolve_ref_commit, restore_worktree_from_snapshot,
+};
 
 fn site_identity(path: &Path) -> Result<String, Error> {
     use crate::fs::transfer::directory_identity;
@@ -151,21 +186,144 @@ fn site_identity(path: &Path) -> Result<String, Error> {
     ))
 }
 
-fn checked_target<'a>(root: &Path, target: &'a str) -> Result<&'a Path, Error> {
-    let path = Path::new(target);
-    let relative = path
-        .strip_prefix(root.join(".anywork/worktrees"))
-        .map_err(|_| Error::Changed)?;
-    if relative.components().count() != 2
-        || !relative
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
+/// Directory name of a managed worktree pool: `<pool>/<thread-slot>/<repo-name>` for a
+/// root session and `<pool>/<thread-slot>/children/<child-slot>/<repo-name>` for a child.
+const WORKTREES_POOL_DIR: &str = "worktrees";
+
+/// Splits one absolute managed target into its pool directory and the leaf below it.
+///
+/// The pool directory is the nearest ancestor named `worktrees`; anything below it must be
+/// one of the two managed leaf shapes, so neither `..` nor an unrelated directory can be
+/// named by a caller. The absolute prefix above the pool is the location the host chose — a
+/// drive and root directory on Windows, `/` on POSIX, and the directories leading to a custom
+/// Studio home — so it accepts every plain component and only rejects `.` and `..`.
+fn split_managed_pool(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    use std::path::Component;
+    let components: Vec<_> = path.components().collect();
+    if components
+        .iter()
+        .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
     {
+        return None;
+    }
+    let pool = components
+        .iter()
+        .rposition(|component| component.as_os_str() == WORKTREES_POOL_DIR)?;
+    // The pool is always selected below an absolute root, never by the first component alone.
+    if !components[..pool]
+        .iter()
+        .any(|component| matches!(component, Component::RootDir))
+    {
+        return None;
+    }
+    let mut root = PathBuf::new();
+    for component in &components[..=pool] {
+        root.push(component.as_os_str());
+    }
+    let leaf: PathBuf = components[pool + 1..].iter().collect();
+    Some((root, leaf))
+}
+
+/// Whether `leaf` is exactly one managed worktree leaf below its pool directory.
+fn managed_pool_leaf(leaf: &Path) -> bool {
+    let components: Vec<_> = leaf.components().collect();
+    if components
+        .iter()
+        .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return false;
+    }
+    let named = |index: usize, name: &str| {
+        components
+            .get(index)
+            .and_then(|component| component.as_os_str().to_str())
+            == Some(name)
+    };
+    // `<thread-slot>/<repo-name>` is a root session leaf whatever the repository is called;
+    // only the four-component child shape carries the `children` container below its slot.
+    match components.len() {
+        2 => true,
+        4 => named(1, "children"),
+        _ => false,
+    }
+}
+
+/// Reliable storage below `.anywork/data` is never a worktree target.
+fn is_reliable_storage_path(path: &Path) -> bool {
+    let components: Vec<_> = path
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .collect();
+    components
+        .windows(2)
+        .any(|pair| pair[0] == ".anywork" && pair[1] == "data")
+}
+
+/// The directory a managed target's real-path validation starts from.
+///
+/// New worktrees live in a user-level pool chosen by the host (the Studio home locally, the
+/// remote home on an SSH target), so the helper validates the managed leaf shape instead of
+/// assuming a repository-internal location. The retired in-repository pool is still accepted so
+/// an old checkout can be cleaned up in place; it is anchored on its repository root.
+fn managed_target_anchor(root: &Path, path: &Path) -> Result<PathBuf, Error> {
+    if is_reliable_storage_path(path) {
         return Err(Error::Invalid("managed worktree target"));
     }
-    validate_existing_path(root, path.parent().ok_or(Error::Changed)?)
+    if let Ok(relative) = path.strip_prefix(root.join(".anywork/worktrees")) {
+        if relative.components().count() != 2
+            || !relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(Error::Invalid("managed worktree target"));
+        }
+        return Ok(root.to_path_buf());
+    }
+    let (pool, leaf) = split_managed_pool(path).ok_or(Error::Invalid("managed worktree target"))?;
+    if !managed_pool_leaf(&leaf) {
+        return Err(Error::Invalid("managed worktree target"));
+    }
+    Ok(pool)
+}
+
+/// Accepts one existing managed worktree target owned by the caller-supplied repository.
+fn checked_target<'a>(root: &Path, target: &'a str) -> Result<&'a Path, Error> {
+    let path = Path::new(target);
+    let anchor = managed_target_anchor(root, path)?;
+    validate_existing_path(&anchor, path.parent().ok_or(Error::Changed)?)
         .map_err(|_| Error::Changed)?;
     Ok(path)
+}
+
+fn check_worktree_git_file(root: &Path) -> Result<(), Error> {
+    let dot_git = root.join(".git");
+    let metadata = dot_git
+        .symlink_metadata()
+        .map_err(|_| Error::Unsupported("nested or redirected Git metadata"))?;
+    if !metadata.is_file() || is_link_or_reparse(&metadata) {
+        return Err(Error::Unsupported("nested or redirected Git metadata"));
+    }
+    Ok(())
+}
+
+/// Removes empty pool slot directories strictly below a user-level `worktrees` pool
+/// after a managed checkout leaf is removed (e.g. `<pool>/<thread-slot>` or
+/// `<pool>/<thread-slot>/children/<child-slot>`). Never touches the pool root itself
+/// or any non-empty directory.
+fn prune_empty_pool_ancestors(anchor: &Path, target: &Path) {
+    if anchor.file_name() != Some(std::ffi::OsStr::new(WORKTREES_POOL_DIR)) {
+        return;
+    }
+    let mut current = target.parent();
+    while let Some(dir) = current {
+        if dir == anchor || !dir.starts_with(anchor) {
+            break;
+        }
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        current = dir.parent();
+    }
 }
 
 fn check_nested(root: &Path) -> Result<(), Error> {
@@ -206,7 +364,9 @@ impl Action {
             | Self::Site
             | Self::Status
             | Self::List
+            | Self::ListBranches
             | Self::Contains { .. } => Access::Shared,
+            Self::ResolveRef { .. } => Access::Shared,
             Self::Tool(
                 Operation::Init(_)
                 | Operation::Add(_)
@@ -215,7 +375,12 @@ impl Action {
                 | Operation::Merge(_),
             )
             | Self::Create { .. }
-            | Self::Remove { .. } => Access::Exclusive,
+            | Self::Remove { .. }
+            | Self::CreateBranch { .. }
+            | Self::CaptureSnapshot { .. }
+            | Self::RestoreSnapshot { .. }
+            | Self::DeleteSnapshot { .. }
+            | Self::MoveWorktree { .. } => Access::Exclusive,
         }
     }
 
@@ -232,8 +397,8 @@ impl Action {
                 let site_id = site_identity(root)?;
                 let head = Checkout::open(root)?
                     .head_id()?
-                    .ok_or(Error::Changed)?
-                    .to_string();
+                    .map(|id| id.to_string())
+                    .unwrap_or_default();
                 if site_id != site_identity(root)? {
                     return Err(Error::Changed);
                 }
@@ -270,27 +435,120 @@ impl Action {
                 expected_head,
                 expected_site,
             } => {
-                let path = checked_target(root, &target)?;
                 let repo = Checkout::open(root)?;
-                if !path.try_exists()? && force && expected_head.is_none() {
-                    repo.prune_absent_target(path)
+                let candidate = Path::new(&target);
+                // An absent checkout protects nothing, so releasing its stale registration never
+                // needs the retired pool directory above it: an earlier lease of the same pool may
+                // already have removed that shell. Only the managed target shape is still proven,
+                // and the registration is matched by Git itself.
+                if force && expected_head.is_none() && !candidate.try_exists()? {
+                    let anchor = managed_target_anchor(root, candidate)?;
+                    repo.prune_absent_target(candidate)
                         .map_err(|e| Error::Partial(Box::new(e)))?;
+                    prune_empty_pool_ancestors(&anchor, candidate);
                     return Ok(Response::Done);
                 }
-                validate_existing_path(root, path).map_err(|_| Error::Changed)?;
-                check_nested(path)?;
+                let path = checked_target(root, &target)?;
+                // A managed checkout is validated below the pool it belongs to, which is no
+                // longer necessarily inside the repository.
+                let anchor = managed_target_anchor(root, path)?;
+                validate_existing_path(&anchor, path).map_err(|_| Error::Changed)?;
+                if force {
+                    check_worktree_git_file(path)?;
+                } else {
+                    check_nested(path)?;
+                }
                 let name = repo.removal_registration(path, force, expected_head.as_deref())?;
                 if expected_site.as_deref() != Some(site_identity(path)?.as_str()) {
                     return Err(Error::Changed);
                 }
-                remove_dir_all_no_follow(root, path)
-                    .map_err(|_| Error::Partial(Box::new(Error::Changed)))?;
+                let removed = if force {
+                    remove_dir_all_no_follow_force(&anchor, path)
+                } else {
+                    remove_dir_all_no_follow(&anchor, path)
+                };
+                removed.map_err(|_| Error::Partial(Box::new(Error::Changed)))?;
                 repo.prune_missing(&name, path)
                     .map_err(|e| Error::Partial(Box::new(e)))?;
+                prune_empty_pool_ancestors(&anchor, path);
                 Ok(Response::Done)
             }
+            Self::ListBranches => list_branches(root).map(Response::Branches),
+            Self::ResolveRef { base_ref } => {
+                resolve_ref_commit(root, base_ref.as_deref()).map(Response::Resolved)
+            }
+            Self::CreateBranch { branch } => {
+                create_branch_here(root, &branch).map(Response::Branch)
+            }
+            Self::CaptureSnapshot { snapshot_ref } => {
+                capture_worktree_snapshot(root, &snapshot_ref).map(Response::Snapshot)
+            }
+            Self::RestoreSnapshot {
+                target,
+                snapshot_ref,
+                preferred_branch,
+            } => {
+                let path = restore_target(root, &target)?;
+                restore_worktree_from_snapshot(
+                    root,
+                    path,
+                    &snapshot_ref,
+                    preferred_branch.as_deref(),
+                )
+                .map(Response::Restored)
+            }
+            Self::DeleteSnapshot { snapshot_ref } => {
+                delete_snapshot_ref(root, &snapshot_ref).map(Response::Deleted)
+            }
+            Self::MoveWorktree { old_path, new_path } => move_targets(root, &old_path, &new_path)
+                .and_then(|(old, new)| move_worktree(root, old, new).map(Response::Moved)),
         }
     }
+}
+
+/// Every managed worktree path is an absolute execution-side path chosen by the host.
+fn absolute_worktree_path(path: &str) -> Result<&Path, Error> {
+    let candidate = Path::new(path);
+    if path.contains('\0') || !candidate.is_absolute() {
+        return Err(Error::Invalid("absolute worktree path"));
+    }
+    Ok(candidate)
+}
+
+/// A restored checkout lives in the caller's user-level pool, which is no longer inside the
+/// repository. The host owns the pool layout and passes one exact managed leaf, so the helper
+/// validates its shape instead of assuming repository containment.
+fn restore_target<'a>(root: &Path, target: &'a str) -> Result<&'a Path, Error> {
+    let path = absolute_worktree_path(target)?;
+    if path.try_exists()? {
+        return Err(Error::Invalid("occupied worktree target"));
+    }
+    let anchor = managed_target_anchor(root, path)?;
+    validate_path_for_write(&anchor, path).map_err(|_| Error::Changed)?;
+    let parent = path
+        .parent()
+        .ok_or(Error::Invalid("worktree target parent"))?;
+    match crate::path_safety::metadata_if_real(parent).map_err(|_| Error::Changed)? {
+        Some(metadata) if metadata.is_dir() => Ok(path),
+        _ => Err(Error::Invalid("worktree target parent")),
+    }
+}
+
+/// Validates both sides of one controlled move with the same rules as every other managed
+/// target: the retired checkout must exist below a managed pool, and the destination must be one
+/// managed leaf whose real ancestors stay inside its own pool.
+fn move_targets<'a>(
+    root: &Path,
+    old_path: &'a str,
+    new_path: &'a str,
+) -> Result<(&'a Path, &'a Path), Error> {
+    let old = absolute_worktree_path(old_path)?;
+    let new = absolute_worktree_path(new_path)?;
+    let old_anchor = managed_target_anchor(root, old)?;
+    validate_existing_path(&old_anchor, old).map_err(|_| Error::Changed)?;
+    let new_anchor = managed_target_anchor(root, new)?;
+    validate_path_for_write(&new_anchor, new).map_err(|_| Error::Changed)?;
+    Ok((old, new))
 }
 
 #[cfg(test)]
@@ -329,6 +587,10 @@ mod tests {
             Action::Site,
             Action::Status,
             Action::List,
+            Action::ListBranches,
+            Action::ResolveRef {
+                base_ref: Some("main".into()),
+            },
             Action::Contains {
                 ancestor: "a".into(),
                 descendant: "b".into(),
@@ -359,6 +621,24 @@ mod tests {
                 expected_head: None,
                 expected_site: None,
             },
+            Action::CreateBranch {
+                branch: "feature".into(),
+            },
+            Action::CaptureSnapshot {
+                snapshot_ref: "refs/anywork/snapshots/thread".into(),
+            },
+            Action::RestoreSnapshot {
+                target: "target".into(),
+                snapshot_ref: "refs/anywork/snapshots/thread".into(),
+                preferred_branch: None,
+            },
+            Action::DeleteSnapshot {
+                snapshot_ref: "refs/anywork/snapshots/thread".into(),
+            },
+            Action::MoveWorktree {
+                old_path: "old".into(),
+                new_path: "new".into(),
+            },
         ];
         for action in shared {
             assert_eq!(action.access(), Access::Shared, "{action:?}");
@@ -370,6 +650,117 @@ mod tests {
 
     fn target(executor: &Executor, path: &Path) -> TargetPath {
         executor.path(path.to_str().unwrap()).unwrap()
+    }
+
+    /// Renders one path with `/` so assertions read the same on both platforms.
+    fn render(path: &Path) -> String {
+        path.components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// Pool directory and leaf of one absolute managed path.
+    fn split(path: &Path) -> Option<(String, String)> {
+        let (pool, leaf) = split_managed_pool(path)?;
+        Some((render(&pool), render(&leaf)))
+    }
+
+    fn target_text(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn managed_pools_split_below_any_absolute_prefix() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join("home");
+        // The retired `.anywork/worktrees` spelling under a Studio home.
+        let posix_pool = home.join(".anywork/worktrees");
+        assert_eq!(
+            split(&posix_pool.join("thread-1/repo")),
+            Some((render(&posix_pool), "thread-1/repo".into()))
+        );
+        // A custom Studio home keeps `worktrees` directly below itself.
+        let custom_pool = home.join("worktrees");
+        assert_eq!(
+            split(&custom_pool.join("thread-1/repo")),
+            Some((render(&custom_pool), "thread-1/repo".into()))
+        );
+        // Child worktrees nest one `children/<child-slot>` container below their thread slot.
+        assert_eq!(
+            split(&custom_pool.join("thread-1/children/child-1/repo")),
+            Some((
+                render(&custom_pool),
+                "thread-1/children/child-1/repo".into()
+            ))
+        );
+        assert!(managed_pool_leaf(Path::new("thread-1/repo")));
+        // A repository may be called `children`; only the child container is structural.
+        assert!(managed_pool_leaf(Path::new("thread-1/children")));
+        assert!(managed_pool_leaf(Path::new(
+            "thread-1/children/child-1/repo"
+        )));
+        assert!(!managed_pool_leaf(Path::new("thread-1")));
+        assert!(!managed_pool_leaf(Path::new("thread-1/other/child-1/repo")));
+        assert!(!managed_pool_leaf(Path::new("thread-1/children/child-1")));
+    }
+
+    #[test]
+    fn managed_targets_refuse_traversal_and_reliable_storage() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join("home");
+        let repository = home.join("repo");
+        let pool = home.join("worktrees");
+        assert_eq!(split(&pool.join("thread-1/../repo")), None);
+        assert_eq!(
+            split(&home.join("worktrees/../worktrees/thread-1/repo")),
+            None
+        );
+        assert_eq!(split(&Path::new("worktrees").join("thread-1/repo")), None);
+        assert_eq!(split(&pool), Some((render(&pool), String::new())));
+
+        std::fs::create_dir_all(pool.join("thread-1")).unwrap();
+        assert!(
+            checked_target(&repository, &target_text(&pool.join("thread-1/repo"))).is_ok(),
+            "a managed root leaf is accepted below its real slot"
+        );
+        assert!(
+            checked_target(&repository, &target_text(&pool.join("thread-1"))).is_err(),
+            "a missing leaf shape is rejected"
+        );
+        assert!(
+            checked_target(
+                &repository,
+                &target_text(&home.join("worktrees/thread-2/repo"))
+            )
+            .is_err(),
+            "a leaf whose slot does not exist is rejected"
+        );
+        assert!(matches!(
+            checked_target(&repository, &target_text(&pool.join("thread-1/../repo"))),
+            Err(Error::Invalid("managed worktree target"))
+        ));
+
+        // Nothing below Studio reliable storage is ever a worktree target.
+        let data = home.join(".anywork/data/worktrees/thread-1");
+        std::fs::create_dir_all(&data).unwrap();
+        assert!(matches!(
+            checked_target(&repository, &target_text(&data.join("repo"))),
+            Err(Error::Invalid("managed worktree target"))
+        ));
+
+        // The retired in-repository pool stays accepted so an old checkout can be cleaned up.
+        let legacy = repository.join(".anywork/worktrees/thread-1/session");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        assert!(checked_target(&repository, &target_text(&legacy)).is_ok());
+        assert!(
+            checked_target(
+                &repository,
+                &target_text(&repository.join(".anywork/worktrees/thread-1"))
+            )
+            .is_err(),
+            "the retired pool requires its own leaf depth"
+        );
     }
 
     fn head(reply: Result<Reply, ExecutionError>) -> Response {

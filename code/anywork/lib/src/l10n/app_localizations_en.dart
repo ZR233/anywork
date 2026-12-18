@@ -734,7 +734,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sidebarArchiveSessionConfirmBody =>
-      'Archiving stops this session and its child sessions, removes their dedicated worktrees including uncommitted content, and clears temporary files. Conversation history and attachments are kept.';
+      'Archiving stops this session and its child sessions, saves a snapshot of the current workspace, then removes the managed worktree and clears temporary files. Unarchiving rebuilds it and restores the snapshot. Conversation history and attachments are kept.';
 
   @override
   String get sidebarArchiveSessionConfirmAction => 'Archive';
@@ -759,7 +759,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sidebarDeleteSessionConfirmBody =>
-      'This permanently deletes the tree’s chat history, attachments and resources, notes and plans, reports and evaluations, call statistics, temporary files, artifacts, and dedicated worktree. This cannot be undone. The ordinary project directory is not affected.';
+      'This permanently deletes the tree’s chat history, attachments and resources, notes and plans, reports and evaluations, call statistics, temporary files, artifacts, the managed worktree, and its archive restore snapshot. This cannot be undone. The ordinary project directory is not affected.';
 
   @override
   String get sidebarDeleteSessionConfirmAction => 'Delete permanently';
@@ -804,6 +804,119 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sidebarSessionWorktree => 'Session worktree';
+
+  @override
+  String get sidebarWorktreeIssue => 'Worktree issue';
+
+  @override
+  String get sidebarArchiveWorktreeMissingConfirmBody =>
+      'The worktree directory no longer exists, so archiving stops this session and its child sessions and clears temporary files without saving a workspace snapshot. Conversation history and attachments are kept.';
+
+  @override
+  String get composerWorktreeBaseTooltip => 'Worktree base branch';
+
+  @override
+  String get composerWorktreeBaseDefault => 'Default (current HEAD)';
+
+  @override
+  String get composerWorktreeBaseSearch => 'Search branches';
+
+  @override
+  String get composerWorktreeBaseRefresh => 'Refresh branch list';
+
+  @override
+  String get composerWorktreeBaseUnborn => 'The repository has no commits yet';
+
+  @override
+  String get worktreeStatusHeadTag => 'HEAD';
+
+  @override
+  String worktreeStatusDetached(String commit) {
+    return 'detached @ $commit';
+  }
+
+  @override
+  String worktreeStatusChangedCount(int count) {
+    return '+$count';
+  }
+
+  @override
+  String worktreeStatusBaseline(String ref, String commit) {
+    return 'Base $ref · $commit';
+  }
+
+  @override
+  String get worktreeStatusMissing => 'Worktree missing';
+
+  @override
+  String get worktreeStatusAnomaly => 'Worktree issue';
+
+  @override
+  String get worktreeStatusMigrationPending => 'Migration pending';
+
+  @override
+  String get worktreeStatusCreateBranch => 'Create branch here…';
+
+  @override
+  String get worktreeStatusRefresh => 'Refresh status';
+
+  @override
+  String get worktreeStatusCopyPath => 'Copy worktree path';
+
+  @override
+  String get worktreeStatusCopyOriginalPath => 'Copy original path';
+
+  @override
+  String get worktreeStatusRecreate => 'Recreate worktree';
+
+  @override
+  String get worktreeStatusRetryMigration => 'Retry worktree migration';
+
+  @override
+  String get worktreeStatusRecreated => 'Worktree recreated';
+
+  @override
+  String get worktreeStatusMigrationRetried => 'Worktree migration completed';
+
+  @override
+  String get worktreeStatusPathCopied => 'Worktree path copied';
+
+  @override
+  String get worktreeCreateBranchTitle => 'Create branch here';
+
+  @override
+  String get worktreeCreateBranchHint => 'feat/my-branch';
+
+  @override
+  String get worktreeCreateBranchConfirm => 'Create';
+
+  @override
+  String get worktreeCreateBranchEmpty => 'Branch name cannot be empty.';
+
+  @override
+  String get worktreeCreateBranchInvalid =>
+      'Branch name cannot contain spaces.';
+
+  @override
+  String worktreeCreateBranchSucceeded(String name) {
+    return 'Created branch $name';
+  }
+
+  @override
+  String get missingWorktreeTitle => 'The worktree directory no longer exists';
+
+  @override
+  String get missingWorktreeSnapshotTag => 'Restore snapshot available';
+
+  @override
+  String get missingWorktreeArchive => 'Archive session';
+
+  @override
+  String get missingWorktreeRecreate => 'Recreate worktree';
+
+  @override
+  String get missingWorktreeComposerBlocked =>
+      'The worktree is missing; recreate it before sending';
 
   @override
   String get sidebarOpenProject => 'Open project';

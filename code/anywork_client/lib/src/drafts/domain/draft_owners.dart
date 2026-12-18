@@ -50,6 +50,9 @@ abstract interface class StartSessionDraftOwner {
   Future<void> reopenRejectedStart();
   void setMode(String workspaceId, ThreadModeId mode);
   void setWorkspaceMode(String workspaceId, ThreadWorkspaceMode mode);
+
+  /// 选择 `worktree` 会话的起始分支或引用；切到 `local` 或切换项目后自动清空。
+  void setWorktreeBaseRef(String workspaceId, String? baseRef);
   void setDelegationModeOverride(String workspaceId, DelegationMode? mode);
   void setDelegationPreferenceOverride(
     String workspaceId,

@@ -13,12 +13,14 @@ use crate::api::studio::convert::{
     thread_stream::{
         bridge_session_row, bridge_thread, runtime_snapshot, workflow_runtime_graph_snapshot,
     },
+    worktree::{bridge_branch_listing, bridge_thread_worktree_status},
 };
 use crate::api::studio::types::{
     BridgeArchiveThreadCommandReply, BridgeDeleteThreadCommandReply, BridgeError,
-    BridgeNewThreadStartEvent, BridgeRenameThreadCommandReply, BridgeSessionDirectoryRow,
-    BridgeSetThreadModelRouteRequest, BridgeStartNewThreadRequest, BridgeThreadModeCommandReply,
-    BridgeThreadModelRouteCommandReply, BridgeWorkflowRuntimeGraphSnapshot, StartNewThreadResponse,
+    BridgeNewThreadStartEvent, BridgeRenameThreadCommandReply, BridgeRepositoryBranchListingDto,
+    BridgeSessionDirectoryRow, BridgeSetThreadModelRouteRequest, BridgeStartNewThreadRequest,
+    BridgeThreadModeCommandReply, BridgeThreadModelRouteCommandReply,
+    BridgeThreadWorktreeStatusDto, BridgeWorkflowRuntimeGraphSnapshot, StartNewThreadResponse,
     SubmitPromptResponse,
 };
 use pl_studio_runtime::mode::ThreadModeId;
@@ -47,6 +49,7 @@ pub async fn start_new_thread(
         workspace_mode,
         delegation_mode,
         delegation_preference,
+        worktree_base_ref,
     } = request;
     // One invocation owns both observation and the final command outcome. A closed sink
     // only loses observation; the existing creation owner still settles all resources.
@@ -66,26 +69,26 @@ pub async fn start_new_thread(
         let bridge = active_bridge().await?;
         let response = bridge
             .studio
-            .create_thread_command(
+            .start_new_thread(pl_studio_runtime::StudioStartNewThreadRequest {
                 workspace_id,
-                pl_studio_runtime::CreateThreadRequest {
-                    title: None,
-                    input: input.into(),
-                    mode: mode.as_str().to_string(),
-                    route: pl_studio_runtime::NewThreadModelRoute {
-                        account_id,
-                        model_id,
-                        effort,
-                    },
-                    service_tier,
-                    workspace_mode,
-                    delegation_mode: Some(delegation_mode.into()),
-                    delegation_preference: Some(delegation_preference.into()),
+                title: None,
+                input: input.into(),
+                mode,
+                route: pl_studio_runtime::NewThreadModelRoute {
+                    account_id,
+                    model_id,
+                    effort,
                 },
-                Some(Arc::new(move |progress| {
+                service_tier,
+                delegation_mode: Some(delegation_mode.into()),
+                delegation_preference: Some(delegation_preference.into()),
+                workspace_mode,
+                worktree_base_ref,
+                options: pl_studio_runtime::StudioSubmitPromptOptions::default(),
+                preparation_observer: Some(Arc::new(move |progress| {
                     let _ = progress_sink.add(BridgeNewThreadStartEvent::Progress(progress.into()));
                 })),
-            )
+            })
             .await?;
         Ok(StartNewThreadResponse {
             thread: bridge_thread(thread_from_record(response.thread)),
@@ -241,4 +244,77 @@ pub async fn get_thread_workflow_graph(
         .thread_workflow_graph(&thread_id)
         .await?
         .map(workflow_runtime_graph_snapshot))
+}
+
+/// Lists one Project's local branches together with its current checkout.
+pub async fn list_workspace_branches(
+    workspace_id: String,
+) -> Result<BridgeRepositoryBranchListingDto, BridgeError> {
+    let bridge = active_bridge().await?;
+    Ok(bridge_branch_listing(
+        bridge.studio.list_workspace_branches(workspace_id).await?,
+    ))
+}
+
+/// Reports one Thread's worktree facts; `None` means the Thread has no worktree lease.
+pub async fn get_thread_worktree_status(
+    thread_id: String,
+) -> Result<Option<BridgeThreadWorktreeStatusDto>, BridgeError> {
+    let bridge = active_bridge().await?;
+    Ok(bridge
+        .studio
+        .get_thread_worktree_status(thread_id)
+        .await?
+        .map(bridge_thread_worktree_status))
+}
+
+/// Turns the managed checkout's detached `HEAD` into a named branch at the same commit.
+pub async fn create_thread_worktree_branch(
+    thread_id: String,
+    branch_name: String,
+) -> Result<BridgeThreadWorktreeStatusDto, BridgeError> {
+    let bridge = active_bridge().await?;
+    Ok(bridge_thread_worktree_status(
+        bridge
+            .studio
+            .create_thread_worktree_branch(thread_id, branch_name)
+            .await?,
+    ))
+}
+
+/// Rebuilds a session worktree whose managed directory disappeared.
+///
+/// An archive recovery snapshot is preferred; without one the checkout is rebuilt from the
+/// requested base reference, the last recorded `HEAD`, the frozen base commit or the repository
+/// `HEAD`, in that order.
+pub async fn recreate_thread_worktree(
+    thread_id: String,
+    base_ref: Option<String>,
+) -> Result<BridgeThreadWorktreeStatusDto, BridgeError> {
+    let bridge = active_bridge().await?;
+    Ok(bridge_thread_worktree_status(
+        bridge
+            .studio
+            .recreate_thread_worktree(thread_id, base_ref)
+            .await?,
+    ))
+}
+
+/// Repeats a failed or pending one-time relocation of a legacy worktree checkout.
+pub async fn retry_worktree_migration(
+    owner_kind: String,
+    owner_thread_id: String,
+) -> Result<Option<BridgeThreadWorktreeStatusDto>, BridgeError> {
+    let bridge = active_bridge().await?;
+    let owner_kind = pl_studio_runtime::StudioRecoveryWorktreeOwner::from_label(owner_kind.trim())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "worktree migration requires ownerKind session or child, received {owner_kind:?}"
+            )
+        })?;
+    Ok(bridge
+        .studio
+        .retry_worktree_migration(owner_kind, owner_thread_id)
+        .await?
+        .map(bridge_thread_worktree_status))
 }

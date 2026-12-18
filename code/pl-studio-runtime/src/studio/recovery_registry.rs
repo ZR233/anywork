@@ -22,7 +22,7 @@ impl RemovedIssue {
         match self {
             Self::Issue(id) => *id == issue.id,
             Self::Worktree(lease) => {
-                issue.id == format!("worktree-lease-{}", lease.owner_thread_id)
+                issue.id == StudioRecoveryRegistry::worktree_issue_id(&lease.owner_thread_id)
                     && issue.thread_id.as_deref() == Some(&lease.owner_thread_id)
                     && issue.workspace_id.as_deref() == Some(&lease.workspace_id)
                     && issue.worktree.as_ref().is_some_and(|preview| {
@@ -123,6 +123,16 @@ impl pl_studio_session::session_reads::RecoveryReadFacts for StudioRecoveryRegis
 }
 
 impl StudioRecoveryRegistry {
+    /// Issue id of one owner's worktree lease entry; this is its only spelling.
+    pub(crate) fn worktree_issue_id(owner_thread_id: &str) -> String {
+        format!("worktree-lease-{owner_thread_id}")
+    }
+
+    /// Issue id of one Thread's execution workspace entry.
+    pub(crate) fn execution_workspace_issue_id(thread_id: &str) -> String {
+        format!("execution-workspace:{thread_id}")
+    }
+
     pub(crate) fn observe_recovery_state(
         &self,
         owner_epoch: &str,
@@ -183,7 +193,7 @@ impl StudioRecoveryRegistry {
         thread: &crate::Thread,
         error: Option<&anyhow::Error>,
     ) {
-        let id = format!("execution-workspace:{}", thread.id);
+        let id = Self::execution_workspace_issue_id(&thread.id);
         let issue = error.map(|error| Self::execution_workspace_issue(thread, error));
         self.update_if_current(&id, issue, || true);
     }
@@ -193,7 +203,7 @@ impl StudioRecoveryRegistry {
         error: &anyhow::Error,
     ) -> StudioRecoveryIssue {
         StudioRecoveryIssue {
-            id: format!("execution-workspace:{}", thread.id),
+            id: Self::execution_workspace_issue_id(&thread.id),
             scope: crate::StudioRecoveryIssueScope::Thread,
             category: crate::StudioRecoveryIssueCategory::Repository,
             impact: crate::StudioRecoveryImpact::ExecutionBlocked,
@@ -393,6 +403,13 @@ mod binding_confirmation_tests {
 
     fn lease(id: &str) -> WorktreeLease {
         WorktreeLease {
+            base_ref: None,
+            head_commit: None,
+            branch_name: None,
+            snapshot_ref: None,
+            snapshot_commit: None,
+            migration_state: pl_studio_storage::worktree_lease::WorktreeMigrationState::None,
+            legacy_path: None,
             git_phase: pl_studio_storage::worktree_lease::LeaseGitPhase::Bound,
             revision: 4,
             state: WorktreeLeaseState::Active,

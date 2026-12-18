@@ -80,6 +80,7 @@ pub(crate) mod settings_api;
 mod shutdown_progress;
 mod skill_catalog;
 mod ssh;
+mod state_cell;
 mod state_query;
 pub(in crate::studio) mod statistics;
 #[cfg(test)]
@@ -143,6 +144,8 @@ pub struct StudioStartNewThreadRequest {
     pub delegation_mode: Option<crate::DelegationMode>,
     pub delegation_preference: Option<crate::DelegationPreference>,
     pub workspace_mode: crate::ThreadWorkspaceMode,
+    /// `worktree` 会话的起始分支或引用；`None` 使用仓库当前 `HEAD`。
+    pub worktree_base_ref: Option<String>,
     pub options: StudioSubmitPromptOptions,
     pub preparation_observer: Option<ThreadPreparationObserver>,
 }

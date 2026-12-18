@@ -1,5 +1,5 @@
 use crate::studio::worktree::worktree_lease::WorktreeLeasePhysical;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -9,8 +9,8 @@ use crate::agent::worktree::{WorktreeError, WorktreeHandle, WorktreeManager};
 use crate::studio::worktree::worktree_lease::{WorktreeLease, WorktreeLeaseState};
 use crate::studio::{
     StudioRecoveryImpact, StudioRecoveryIssue, StudioRecoveryIssueAction,
-    StudioRecoveryIssueCategory, StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner,
-    StudioWorktreeInspection,
+    StudioRecoveryIssueCategory, StudioRecoveryIssueScope, StudioRecoveryRegistry,
+    StudioRecoveryWorktreeOwner, StudioWorktreeInspection,
 };
 use pl_tool::workspace::resolve_workspace_root;
 
@@ -187,47 +187,57 @@ impl WorkspaceRecovery {
             .snapshot()
             .into_iter()
             .filter(|lease| lease.state != WorktreeLeaseState::Cleaned)
-            .map(|lease| normalized_local_path(Path::new(&lease.path)))
+            .flat_map(|lease| {
+                [
+                    Some(normalized_local_path(Path::new(&lease.path))),
+                    lease
+                        .legacy_path
+                        .as_deref()
+                        .map(|path| normalized_local_path(Path::new(path))),
+                ]
+            })
+            .flatten()
             .collect::<BTreeSet<_>>();
+        // Managed checkouts live in the user-level pool, never inside a business repository.
+        let pool = normalized_local_path(&self.store.product().paths().worktrees_dir());
+        let mut found = BTreeSet::new();
+        collect_pool_leaves(&pool, &mut found).await?;
+        let mut registered_owners = BTreeMap::new();
         for project in self.directory.project_snapshot().await {
             if project.ssh_alias.is_some() {
                 continue;
             }
             let project_path = PathBuf::from(&project.path);
-            let Some((root, registered)) =
+            let Some((_, registered)) =
                 tokio::task::spawn_blocking(move || pl_git::registrations(&project_path)).await??
             else {
                 continue;
             };
-            let root = normalized_local_path(&root);
-            let managed = root.join(".anywork/worktrees");
-            let mut found = BTreeSet::new();
-            if let Ok(mut parents) = tokio::fs::read_dir(&managed).await {
-                while let Some(parent) = parents.next_entry().await? {
-                    if !parent.file_type().await?.is_dir() {
-                        continue;
-                    }
-                    let mut children = tokio::fs::read_dir(parent.path()).await?;
-                    while let Some(child) = children.next_entry().await? {
-                        found.insert(normalized_local_path(&child.path()));
-                    }
-                }
-            }
             for path in registered {
                 let path = normalized_local_path(&path);
-                if path.starts_with(&managed) {
+                if path.starts_with(&pool) {
+                    registered_owners
+                        .entry(path.clone())
+                        .or_insert_with(|| project.id.clone());
                     found.insert(path);
                 }
             }
-            for path in found.difference(&known) {
-                issues.push(StudioRecoveryIssue {
-                    id: format!("unregistered-worktree:{}:{}", project.id, any_agent::context::content_hash(path.to_string_lossy().as_bytes())),
-                    scope: StudioRecoveryIssueScope::Project, category: StudioRecoveryIssueCategory::Repository,
-                    impact: StudioRecoveryImpact::Advisory,
-                    action: StudioRecoveryIssueAction::Retry, workspace_id: Some(project.id.clone()), thread_id: None,
-                    message: format!("Unregistered worktree preserved at {}; ownership must be inspected before explicit cleanup", path.display()), worktree: None,
-                });
-            }
+        }
+        for path in found.difference(&known) {
+            issues.push(StudioRecoveryIssue {
+                id: format!(
+                    "unregistered-worktree:{}",
+                    any_agent::context::content_hash(path.to_string_lossy().as_bytes())
+                ),
+                scope: StudioRecoveryIssueScope::Project,
+                category: StudioRecoveryIssueCategory::Repository,
+                impact: StudioRecoveryImpact::Advisory,
+                action: StudioRecoveryIssueAction::Retry,
+                workspace_id: registered_owners.get(path).cloned(),
+                thread_id: None,
+                message: format!("Unregistered worktree preserved at {}; ownership must be inspected before explicit cleanup", path.display()),
+                worktree: None,
+            });
         }
         Ok(())
     }
@@ -358,7 +368,7 @@ impl WorkspaceRecovery {
             WorktreeLeaseState::Cleaned | WorktreeLeaseState::CleanupRequested
         ) && !self.worktrees.is_creating(&lease.owner_thread_id);
         StudioRecoveryIssue {
-            id: worktree_issue_id(&lease.owner_thread_id),
+            id: StudioRecoveryRegistry::worktree_issue_id(&lease.owner_thread_id),
             scope: StudioRecoveryIssueScope::Thread,
             category: StudioRecoveryIssueCategory::Repository,
             impact: StudioRecoveryImpact::Advisory,
@@ -509,8 +519,10 @@ impl WorkspaceRecovery {
         );
         let project_root =
             crate::studio::worktree::workspace_preparation::resolved_project_root(&project)?;
+        let home = self.store.product().paths().home().to_owned();
         let (repository, manager, endpoint) =
             crate::studio::worktree::workspace_preparation::repository_manager(
+                &home,
                 &self.ssh_manager,
                 project.ssh_alias.as_deref(),
                 &project_root,
@@ -545,7 +557,7 @@ impl WorkspaceRecovery {
             return Err(error);
         }
         self.recovery
-            .remove_issue(&worktree_issue_id(owner_thread_id));
+            .remove_issue(&StudioRecoveryRegistry::worktree_issue_id(owner_thread_id));
         Ok(())
     }
 }
@@ -611,6 +623,30 @@ impl WorkspaceRecovery {
             .update_if_current(&issue_id, Some(issue), || true);
     }
 
+    /// Settles one owner's worktree Recovery entry after an explicit repair command.
+    ///
+    /// The command has just rewritten the recorded lease, so the entry is re-derived from
+    /// those facts instead of the pre-repair snapshot: a checkout which verifies again
+    /// clears its entry at once, and a defect which survived the command keeps one current
+    /// description for the user.
+    pub(in crate::studio::runtime) async fn settle_worktree_repair(&self, owner_thread_id: &str) {
+        let Some(lease) = self.worktrees.get(owner_thread_id) else {
+            self.recovery
+                .remove_issue(&StudioRecoveryRegistry::worktree_issue_id(owner_thread_id));
+            return;
+        };
+        match self.worktree_recovery_issue(&lease).await {
+            Some(issue) => {
+                let issue_id = issue.id.clone();
+                self.recovery
+                    .update_if_current(&issue_id, Some(issue), || true);
+            }
+            None => self
+                .recovery
+                .remove_issue(&StudioRecoveryRegistry::worktree_issue_id(owner_thread_id)),
+        }
+    }
+
     async fn worktree_manager(&self, lease: &WorktreeLease) -> Result<WorktreeManager> {
         crate::studio::worktree::workspace_preparation::manager_from_lease(
             &self.store,
@@ -674,7 +710,7 @@ impl WorkspaceRecovery {
         thread: &crate::Thread,
         error: &anyhow::Error,
     ) {
-        let issue_id = worktree_issue_id(&thread.id);
+        let issue_id = StudioRecoveryRegistry::worktree_issue_id(&thread.id);
         let without_lease = || StudioRecoveryIssue {
             id: issue_id.clone(),
             scope: StudioRecoveryIssueScope::Thread,
@@ -773,11 +809,9 @@ impl super::super::SessionCommandOwner {
                 )
                 .await;
             if let Err(error) = result {
-                issues.push(
-                    crate::studio::StudioRecoveryRegistry::execution_workspace_issue(
-                        &thread, &error,
-                    ),
-                );
+                issues.push(StudioRecoveryRegistry::execution_workspace_issue(
+                    &thread, &error,
+                ));
             }
         }
         Ok(())
@@ -795,6 +829,43 @@ fn normalized_local_path(path: &Path) -> PathBuf {
     dunce::simplified(path).to_path_buf()
 }
 
+/// Every managed leaf currently present below the user-level pool.
+///
+/// The pool is `<pool>/<thread-slot>/<repo-name>` for root sessions and
+/// `<pool>/<thread-slot>/children/<child-slot>/<repo-name>` for child worktrees, so only those
+/// exact shapes are inspected; unknown user directories are never enumerated as sessions.
+async fn collect_pool_leaves(pool: &Path, found: &mut BTreeSet<PathBuf>) -> Result<()> {
+    let Ok(mut slots) = tokio::fs::read_dir(pool).await else {
+        return Ok(());
+    };
+    while let Some(slot) = slots.next_entry().await? {
+        if !slot.file_type().await?.is_dir() {
+            continue;
+        }
+        let mut children = tokio::fs::read_dir(slot.path()).await?;
+        while let Some(entry) = children.next_entry().await? {
+            if !entry.file_type().await?.is_dir() {
+                continue;
+            }
+            if entry.file_name() == crate::agent::worktree::WORKTREE_CHILDREN_DIR {
+                let mut child_slots = tokio::fs::read_dir(entry.path()).await?;
+                while let Some(child) = child_slots.next_entry().await? {
+                    if !child.file_type().await?.is_dir() {
+                        continue;
+                    }
+                    let mut leaves = tokio::fs::read_dir(child.path()).await?;
+                    while let Some(leaf) = leaves.next_entry().await? {
+                        found.insert(normalized_local_path(&leaf.path()));
+                    }
+                }
+            } else {
+                found.insert(normalized_local_path(&entry.path()));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn recovery_owner(
     owner_kind: crate::studio::worktree::worktree_lease::WorktreeLeaseOwnerKind,
 ) -> StudioRecoveryWorktreeOwner {
@@ -803,10 +874,6 @@ fn recovery_owner(
         WorktreeLeaseOwnerKind::Session => StudioRecoveryWorktreeOwner::Session,
         WorktreeLeaseOwnerKind::Child => StudioRecoveryWorktreeOwner::Child,
     }
-}
-
-fn worktree_issue_id(owner_thread_id: &str) -> String {
-    format!("worktree-lease-{owner_thread_id}")
 }
 
 /// Preview facts of one durable lease; the single source for every worktree Recovery

@@ -26,7 +26,7 @@
 //! 也不改基线。
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pl_acp::session::{
@@ -43,6 +43,8 @@ use pl_studio_statistics::{
     TerminalObservation, TimingObservation, UsageCosts, UsageCounters, UsageReportStatus,
 };
 use tokio::sync::mpsc;
+
+use crate::studio::runtime::state_cell::StateCell;
 use tokio_util::sync::CancellationToken;
 
 use super::super::agy_telemetry::TurnUsage;
@@ -72,7 +74,7 @@ pub(super) struct AcpStatistics {
     /// 本实例内单调的来源序号，供 Live 差分与费用报告排序。
     sequence: AtomicU64,
     /// 当前 run 的 Live 基线：最近一次报告的 elapsed 与缺 start 时暂存的上下文占用。
-    live: Mutex<LiveBaseline>,
+    live: StateCell<LiveBaseline>,
     /// 接管会话是否已经报告过一次费用。
     /// AGY 测量 worker 的有界队列；`None` 表示源不可识别或 worker 尚未就位。
     measurement: OnceLock<mpsc::Sender<MeasurementRequest>>,
@@ -106,7 +108,7 @@ impl AcpStatistics {
             session_origin,
             remote_session: OnceLock::new(),
             sequence: AtomicU64::new(0),
-            live: Mutex::new(LiveBaseline::default()),
+            live: StateCell::new(LiveBaseline::default()),
             measurement: OnceLock::new(),
             cancellation,
         })
@@ -157,10 +159,7 @@ impl AcpStatistics {
     fn started(&self, started: &PromptStarted) {
         // 锁内只读写基线并预留序号；受理在锁外，hook 永不阻塞。
         let sample = {
-            let mut live = self
-                .live
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut live = self.live.lock();
             if live.is_stale(started.run) {
                 return;
             }
@@ -181,10 +180,7 @@ impl AcpStatistics {
         let elapsed_ms = progress.performance.response_millis;
         // 锁内只读写基线并预留序号；受理在锁外，hook 永不阻塞。
         let (sequence, context) = {
-            let mut live = self
-                .live
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut live = self.live.lock();
             if live.is_stale(progress.run) {
                 return;
             }
@@ -211,10 +207,7 @@ impl AcpStatistics {
         // it still owns this notification. Assign sequences under the same lock
         // as prompt start/finish so stale usage cannot replace current context.
         let (context, sample) = {
-            let mut live = self
-                .live
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut live = self.live.lock();
             if update.run.is_some_and(|run| live.is_stale(run)) {
                 (None, None)
             } else {
@@ -533,10 +526,7 @@ impl AcpStatistics {
     /// 终态已受理：这个 run 不再报告 Live，迟到的进度/占用不能附到别的 run 上；它成为
     /// 水位，不比它新的 start/usage/progress 都是迟到旧事实。
     fn forget_run(&self, run: RunId) {
-        let mut live = self
-            .live
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut live = self.live.lock();
         if matches!(live.run, Some((current, _)) if current == run) {
             live.run = None;
         }

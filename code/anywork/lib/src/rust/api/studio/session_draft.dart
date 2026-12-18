@@ -371,6 +371,9 @@ class BridgeSessionDraft {
 class BridgeSessionDraftContent {
   final String? workspaceId;
   final BridgeAcpWorkspaceMode workspaceMode;
+
+  /// `worktree` 会话的起始分支或引用；`local` 模式与切换项目后为空。
+  final String? worktreeBaseRef;
   final String mode;
   final BridgeDelegationMode? delegationMode;
   final BridgeDelegationPreference? delegationPreference;
@@ -380,6 +383,7 @@ class BridgeSessionDraftContent {
   const BridgeSessionDraftContent({
     this.workspaceId,
     required this.workspaceMode,
+    this.worktreeBaseRef,
     required this.mode,
     this.delegationMode,
     this.delegationPreference,
@@ -391,6 +395,7 @@ class BridgeSessionDraftContent {
   int get hashCode =>
       workspaceId.hashCode ^
       workspaceMode.hashCode ^
+      worktreeBaseRef.hashCode ^
       mode.hashCode ^
       delegationMode.hashCode ^
       delegationPreference.hashCode ^
@@ -404,6 +409,7 @@ class BridgeSessionDraftContent {
           runtimeType == other.runtimeType &&
           workspaceId == other.workspaceId &&
           workspaceMode == other.workspaceMode &&
+          worktreeBaseRef == other.worktreeBaseRef &&
           mode == other.mode &&
           delegationMode == other.delegationMode &&
           delegationPreference == other.delegationPreference &&

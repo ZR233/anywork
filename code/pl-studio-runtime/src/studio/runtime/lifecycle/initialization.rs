@@ -439,12 +439,34 @@ impl StudioRuntime {
             }
         }
         match leases {
-            Ok(leases) => self
-                .session_commands
-                .thread_factory
-                .restore_workspace_admission(leases)
-                .await
-                .map_err(|error| StudioStartupError::input("restore_workspace_admission", error))?,
+            Ok(leases) => {
+                // One-time relocation of retired in-repository checkouts happens before any
+                // workspace admission is restored, so every saved fact already names the pool.
+                let (leases, failed) = crate::studio::worktree::migration::migrate_local_leases(
+                    &self.store,
+                    &self.workspaces.worktrees,
+                    &self.workspaces.directory_state,
+                    &self.workspaces.ssh_manager,
+                    leases,
+                )
+                .await;
+                for lease in &failed {
+                    self.workspaces
+                        .workspace_recovery
+                        .publish_worktree_recovery(
+                            Some("the legacy worktree could not be moved into the worktree pool"),
+                            lease,
+                        )
+                        .await;
+                }
+                self.session_commands
+                    .thread_factory
+                    .restore_workspace_admission(leases)
+                    .await
+                    .map_err(|error| {
+                        StudioStartupError::input("restore_workspace_admission", error)
+                    })?;
+            }
             Err(error) => failures.push(StudioStartupError::input("worktree_leases", error)),
         }
         // Global SSH config is outside the product backup boundary; its diagnostic is independent.
@@ -454,6 +476,7 @@ impl StudioRuntime {
         if let Some(error) = failures.into_iter().reduce(prefer_environment) {
             return Err(error);
         }
+        self.reconcile_published_acp_root_preparations().await;
         if let Err(error) = self.migrate_legacy_draft_scope().await {
             tracing::warn!(%error, "Legacy first input scope could not be migrated");
         }
@@ -513,6 +536,34 @@ impl StudioRuntime {
             self.start_recovery_scan().await;
         }
         Ok(())
+    }
+
+    /// Heals pre-existing published ACP root sessions whose `thread_preparation` record was
+    /// left unpublished before ACP root publication marked it durable.
+    async fn reconcile_published_acp_root_preparations(&self) {
+        let catalog = self.store.product().catalog();
+        for agent in catalog.agents() {
+            if !matches!(agent.backend, crate::AgentBackend::Acp { .. })
+                || agent.parent_agent_id.is_some()
+            {
+                continue;
+            }
+            let Ok(Some(record)) = self.store.thread_preparation(&agent.thread_id).await else {
+                continue;
+            };
+            if !record.published
+                && !record.stopped
+                && record.disposition
+                    == crate::studio::store::thread_preparation::PreparationDisposition::Pending
+                && let Err(error) = self.store.publish_preparation(&agent.thread_id).await
+            {
+                tracing::warn!(
+                    thread_id = %agent.thread_id,
+                    %error,
+                    "failed to reconcile published ACP root preparation"
+                );
+            }
+        }
     }
 
     pub(super) async fn dispose_startup(&self) -> Result<(), StudioStartupError> {

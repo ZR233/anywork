@@ -437,7 +437,13 @@ impl StudioThreadFactory {
         let resolver = backend.as_ref();
         let repository_root =
             WorktreeManager::resolve_repository_root(resolver, project_root).await?;
-        let repository = WorktreeManager::new(repository_root.clone(), backend);
+        let home = self.services.store.product().paths().home().to_owned();
+        let pool_root =
+            crate::studio::worktree::workspace_preparation::worktree_pool_root(&home, &executor)
+                .map_err(|_| {
+                    ReviewWorkspaceError::Unconfirmed("worktree pool home is unavailable")
+                })?;
+        let repository = WorktreeManager::new(pool_root, repository_root.clone(), backend);
         Ok((repository_root, repository))
     }
 }

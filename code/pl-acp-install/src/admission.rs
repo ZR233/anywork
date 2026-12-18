@@ -43,7 +43,7 @@ impl AcpInstallRuntime {
     }
 
     /// 订阅 canonical 安装状态的变化信号。
-    pub fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+    pub fn subscribe_state(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.updates.subscribe()
     }
 

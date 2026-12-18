@@ -109,6 +109,7 @@ impl StudioThreadFactory {
             crate::studio::worktree::workspace_preparation::root_session_workspace_root(
                 &self.services.store,
                 &self.services.worktrees,
+                &self.services.directory_state,
                 &self.services.ssh_manager,
                 &root_thread,
                 &project,

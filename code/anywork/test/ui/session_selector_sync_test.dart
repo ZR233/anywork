@@ -1953,6 +1953,7 @@ class _ComposerStartTransport extends TestDemoStudioTransport {
     required DelegationMode delegationMode,
     required DelegationPreference delegationPreference,
     String? workspaceMode,
+    String? worktreeBaseRef,
   }) {
     if (!failPreparation) {
       return super.startNewThread(
@@ -1964,6 +1965,7 @@ class _ComposerStartTransport extends TestDemoStudioTransport {
         delegationMode: delegationMode,
         delegationPreference: delegationPreference,
         workspaceMode: workspaceMode,
+        worktreeBaseRef: worktreeBaseRef,
       );
     }
     failedWorkspaceModes.add(workspaceMode);

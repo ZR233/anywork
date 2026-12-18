@@ -364,25 +364,33 @@ impl StudioThreadFactory {
         binding: &OwnedWorktreeBinding,
     ) -> Result<WorktreeManager> {
         let root = PathBuf::from(&binding.lease.repository_root);
-        let backend: Arc<dyn WorktreeBackend> = match &binding.identity.endpoint {
-            WorkspaceEndpoint::Local => Arc::new(ExecutorWorktreeBackend::new(
-                pl_remote_helper::Executor::local()?,
-            )),
-            WorkspaceEndpoint::Ssh { .. } => {
-                let host = super::ssh_binding::open_frozen_workspace(
-                    &self.services.ssh_manager,
-                    &binding.identity.endpoint,
-                    &root.to_string_lossy(),
-                    "frozen close SSH endpoint is not configured",
-                    "frozen close endpoint or repository canonical identity changed",
-                )
-                .await?;
-                Arc::new(ExecutorWorktreeBackend::new(
-                    host.files().executor().clone(),
-                ))
-            }
-        };
-        Ok(WorktreeManager::new(root, backend))
+        let home = self.services.store.product().paths().home().to_owned();
+        let (backend, pool_root): (Arc<dyn WorktreeBackend>, PathBuf) =
+            match &binding.identity.endpoint {
+                WorkspaceEndpoint::Local => {
+                    let executor = pl_remote_helper::Executor::local()?;
+                    let pool = crate::studio::worktree::workspace_preparation::worktree_pool_root(
+                        &home, &executor,
+                    )?;
+                    (Arc::new(ExecutorWorktreeBackend::new(executor)), pool)
+                }
+                WorkspaceEndpoint::Ssh { .. } => {
+                    let host = super::ssh_binding::open_frozen_workspace(
+                        &self.services.ssh_manager,
+                        &binding.identity.endpoint,
+                        &root.to_string_lossy(),
+                        "frozen close SSH endpoint is not configured",
+                        "frozen close endpoint or repository canonical identity changed",
+                    )
+                    .await?;
+                    let executor = host.files().executor().clone();
+                    let pool = crate::studio::worktree::workspace_preparation::worktree_pool_root(
+                        &home, &executor,
+                    )?;
+                    (Arc::new(ExecutorWorktreeBackend::new(executor)), pool)
+                }
+            };
+        Ok(WorktreeManager::new(pool_root, root, backend))
     }
 
     async fn ensure_close_storage_outside(&self, identity: &WorkspaceIdentity) -> Result<()> {

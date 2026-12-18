@@ -14,3 +14,4 @@ pub(crate) mod records;
 pub(crate) mod runtime;
 pub(crate) mod settings;
 pub(crate) mod thread_stream;
+pub(crate) mod worktree;

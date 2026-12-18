@@ -40,6 +40,9 @@ class BridgeStartNewThreadRequest {
   final String? effort;
   final String? serviceTier;
   final String? workspaceMode;
+
+  /// `worktree` 会话的起始分支或引用；`None` 使用仓库当前 `HEAD`。
+  final String? worktreeBaseRef;
   final BridgeDelegationMode delegationMode;
   final BridgeDelegationPreference delegationPreference;
 
@@ -52,6 +55,7 @@ class BridgeStartNewThreadRequest {
     this.effort,
     this.serviceTier,
     this.workspaceMode,
+    this.worktreeBaseRef,
     required this.delegationMode,
     required this.delegationPreference,
   });
@@ -66,6 +70,7 @@ class BridgeStartNewThreadRequest {
       effort.hashCode ^
       serviceTier.hashCode ^
       workspaceMode.hashCode ^
+      worktreeBaseRef.hashCode ^
       delegationMode.hashCode ^
       delegationPreference.hashCode;
 
@@ -82,6 +87,7 @@ class BridgeStartNewThreadRequest {
           effort == other.effort &&
           serviceTier == other.serviceTier &&
           workspaceMode == other.workspaceMode &&
+          worktreeBaseRef == other.worktreeBaseRef &&
           delegationMode == other.delegationMode &&
           delegationPreference == other.delegationPreference;
 }

@@ -1451,3 +1451,45 @@ SettingsCommandReply _settingsCommandReplyFromFrb(
       ),
   ],
 );
+
+WorktreeInspection _worktreeInspectionFromFrb(
+  frb.BridgeWorktreeInspection value,
+) => switch (value) {
+  frb.BridgeWorktreeInspection.available => WorktreeInspection.available,
+  frb.BridgeWorktreeInspection.missing => WorktreeInspection.missing,
+  frb.BridgeWorktreeInspection.identityMismatch =>
+    WorktreeInspection.identityMismatch,
+  frb.BridgeWorktreeInspection.unavailable => WorktreeInspection.unavailable,
+};
+
+RepositoryBranchListing _repositoryBranchListingFromFrb(
+  frb.BridgeRepositoryBranchListingDto listing,
+) => RepositoryBranchListing(
+  currentBranch: listing.currentBranch,
+  headCommit: listing.headCommit,
+  branches: [
+    for (final branch in listing.branches)
+      BranchInfo(
+        name: branch.name,
+        commit: branch.commit,
+        isHead: branch.isHead,
+      ),
+  ],
+);
+
+ThreadWorktreeStatus _threadWorktreeStatusFromFrb(
+  frb.BridgeThreadWorktreeStatusDto status,
+) => ThreadWorktreeStatus(
+  inspection: _worktreeInspectionFromFrb(status.inspection),
+  path: status.path,
+  repositoryRoot: status.repositoryRoot,
+  baseRef: status.baseRef,
+  baseCommit: status.baseCommit,
+  headCommit: status.headCommit,
+  branchName: status.branchName,
+  dirty: status.dirty,
+  changedCount: status.changedCount?.toInt(),
+  hasSnapshot: status.hasSnapshot,
+  migrationState: status.migrationState,
+  state: status.state,
+);

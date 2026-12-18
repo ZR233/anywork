@@ -16,6 +16,7 @@ impl FirstInputDriver {
         defaults: crate::DelegationSettings,
         project: &WorkspaceRecord,
         mode: ThreadWorkspaceMode,
+        worktree_base_ref: Option<&str>,
         report: &(impl Fn(ThreadPreparationStage, Option<&str>, Option<&str>) + Send + Sync),
     ) -> Result<(FrozenRoot, String, Option<WorktreeLease>)> {
         let root = draft
@@ -27,6 +28,7 @@ impl FirstInputDriver {
                 project,
                 root.identity.thread_id.as_str(),
                 mode,
+                worktree_base_ref,
                 report,
                 draft,
             )
@@ -39,6 +41,7 @@ impl FirstInputDriver {
         project: &crate::studio::WorkspaceRecord,
         thread_id: &str,
         mode: crate::ThreadWorkspaceMode,
+        worktree_base_ref: Option<&str>,
         report: &(impl Fn(ThreadPreparationStage, Option<&str>, Option<&str>) + Send + Sync),
         draft: &std::sync::Arc<DraftStart>,
     ) -> Result<(
@@ -97,6 +100,7 @@ impl FirstInputDriver {
             &self.ssh_manager,
             project,
             thread_id,
+            worktree_base_ref,
             report,
         )
         .await
