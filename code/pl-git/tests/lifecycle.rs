@@ -377,3 +377,85 @@ fn cross_filesystem_moves_copy_then_cut_over_and_keep_the_old_checkout_on_failur
         "mine"
     );
 }
+
+#[test]
+fn managed_worktree_lifecycle_ignores_hooks_filters_and_force_removes_submodules_and_unborn_head() {
+    let (dir, git, repo) = setup();
+    write(
+        dir.path(),
+        ".gitattributes",
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    write(dir.path(), "asset.bin", "binary-payload");
+    write(dir.path(), "tracked.txt", "base\n");
+    write(
+        dir.path(),
+        ".gitmodules",
+        "[submodule \"sub\"]\n\tpath = sub\n\turl = https://example.invalid/sub.git\n",
+    );
+    let mut index = repo.index().unwrap();
+    index
+        .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+        .unwrap();
+    index.write().unwrap();
+    let tree_id = index.write_tree().unwrap();
+    let tree = repo.find_tree(tree_id).unwrap();
+    let sig = repo.signature().unwrap();
+    let base = repo
+        .commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+
+    // Install a post-checkout hook; managed worktree creation and archive snapshots must not fail.
+    let hooks_dir = dir.path().join(".git/hooks");
+    fs::create_dir_all(&hooks_dir).unwrap();
+    write(&hooks_dir, "post-checkout", "#!/bin/sh\nexit 0\n");
+
+    let pool = tempdir().unwrap();
+    let worktree = pool.path().join("session");
+    fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git.create_detached("session", &worktree, base).unwrap();
+
+    write(&worktree, "tracked.txt", "edited\n");
+    write(&worktree, "untracked.txt", "new\n");
+    let snapshot_ref = format!("{WORKTREE_SNAPSHOT_REF_PREFIX}hooks-lfs");
+    let captured = capture_worktree_snapshot(&worktree, &snapshot_ref).unwrap();
+    assert!(captured.has_uncommitted_changes);
+
+    let restored_path = pool.path().join("restored");
+    restore_worktree_from_snapshot(dir.path(), &restored_path, &snapshot_ref, None).unwrap();
+    assert_eq!(
+        fs::read_to_string(restored_path.join("tracked.txt")).unwrap(),
+        "edited\n"
+    );
+    assert_eq!(
+        fs::read_to_string(restored_path.join("untracked.txt")).unwrap(),
+        "new\n"
+    );
+
+    // Safe removal still refuses `.gitmodules`, while forced discard accepts it.
+    let main = Checkout::open(dir.path()).unwrap();
+    assert!(
+        main.removal_registration(&worktree, false, Some(&base.to_string()))
+            .is_err()
+    );
+    assert_eq!(
+        main.removal_registration(&worktree, true, Some(&base.to_string()))
+            .unwrap(),
+        "session"
+    );
+
+    // Switch the linked worktree to an unborn HEAD; forced removal with no expected_head accepts it.
+    let linked_repo = Repository::open(&worktree).unwrap();
+    linked_repo.set_head("refs/heads/orphan-branch").unwrap();
+    assert!(
+        Checkout::open(&worktree)
+            .unwrap()
+            .head_id()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        main.removal_registration(&worktree, true, None).unwrap(),
+        "session"
+    );
+}

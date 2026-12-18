@@ -31,17 +31,14 @@ impl Checkout {
         {
             return Err(Error::Invalid("worktree name or occupied target"));
         }
-        self.preflight(&["post-checkout", "reference-transaction"])?;
+        // Managed worktrees isolate themselves from repository hooks and clean/smudge filters
+        // (matching Codex worktree semantics); libgit2 never executes hooks or external filters.
+        self.preflight(&[])?;
         let commit = self.0.find_commit(base)?;
         let tree = commit.tree()?;
         let mut unsupported = None;
-        tree.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
-            if let Ok(name) = entry.name() {
-                if let Err(error) = self.check_attributes(&Path::new(dir).join(name), false) {
-                    unsupported = Some(error);
-                    return git2::TreeWalkResult::Abort;
-                }
-            } else {
+        tree.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
+            if entry.name().is_err() {
                 unsupported = Some(Error::Unsupported("non-UTF8 checkout path"));
                 return git2::TreeWalkResult::Abort;
             }
@@ -238,23 +235,24 @@ impl Checkout {
         {
             return Err(Error::Changed);
         }
-        let head = linked.head()?.peel_to_commit()?;
-        if expected_head.is_some_and(|id| id != head.id().to_string()) {
-            return Err(Error::Changed);
+        if let Some(expected) = expected_head {
+            let head = linked.head()?.peel_to_commit()?;
+            if expected != head.id().to_string() {
+                return Err(Error::Changed);
+            }
         }
-        // Explicit discard must work even with a corrupt index. Check the committed
-        // tree for gitlinks and let the filesystem owner reject nested repositories.
-        let mut gitlink = false;
-        head.tree()?
-            .walk(git2::TreeWalkMode::PreOrder, |_, entry| {
-                gitlink |= entry.kind() == Some(git2::ObjectType::Commit);
-                git2::TreeWalkResult::Ok
-            })?;
-        if gitlink || target.join(".gitmodules").try_exists()? {
-            return Err(Error::Unsupported("submodule checkout"));
-        }
-        drop(head);
         if !force {
+            let head = linked.head()?.peel_to_commit()?;
+            let mut gitlink = false;
+            head.tree()?
+                .walk(git2::TreeWalkMode::PreOrder, |_, entry| {
+                    gitlink |= entry.kind() == Some(git2::ObjectType::Commit);
+                    git2::TreeWalkResult::Ok
+                })?;
+            if gitlink || target.join(".gitmodules").try_exists()? {
+                return Err(Error::Unsupported("submodule checkout"));
+            }
+            drop(head);
             let status = Self(linked).inspect()?;
             // Normal child close accepts ignored files. Recovery Safe separately
             // protects them in WorktreeManager before granting removal.
