@@ -80,6 +80,7 @@ pub(crate) mod settings_api;
 mod shutdown_progress;
 mod skill_catalog;
 mod ssh;
+mod state_cell;
 mod state_query;
 pub(in crate::studio) mod statistics;
 #[cfg(test)]

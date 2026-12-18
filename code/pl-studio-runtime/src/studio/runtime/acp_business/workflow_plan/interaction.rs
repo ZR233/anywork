@@ -1,7 +1,7 @@
 //! Durable business interactions owned by the original ACP session.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use anyhow::{Context, Result, ensure};
 use pl_acp::session::{Error as SessionError, RunId};
@@ -17,6 +17,7 @@ use super::{
     PreparedRecord, apply_plan_transition, write_plan,
 };
 use crate::protocol::{AcpHostInteractionAnswer, AcpPendingInteraction};
+use crate::studio::runtime::state_cell::StateCell;
 use crate::{
     InteractionCommand, InteractionRequest, InteractionScope, ResolveUserInput, UserInputAnswer,
 };
@@ -594,10 +595,7 @@ impl AcpWorkflowPlanOwner {
         &self,
     ) -> Result<Vec<InteractionReceiptSummary>> {
         self.repair_persistence().await?;
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.inner.lock();
         ensure!(
             !self.persistence_closed.is_cancelled(),
             "ACP session state owner is closed"
@@ -632,10 +630,7 @@ impl AcpWorkflowPlanOwner {
             !cancellation.is_cancelled(),
             "ACP interaction query cancelled"
         );
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.inner.lock();
         ensure!(
             !self.persistence_closed.is_cancelled(),
             "ACP session state owner is closed"
@@ -664,7 +659,7 @@ impl AcpWorkflowPlanOwner {
         &self,
         id: &str,
     ) -> Option<serde_json::Value> {
-        let state = self.inner.try_lock().ok()?;
+        let state = self.inner.try_lock()?;
         state.ensure_confirmed().ok()?;
         let record = state.interactions.iter().find(|record| record.id() == id)?;
         if !matches!(record.view, AcpPendingInteraction::Question { .. }) {
@@ -678,7 +673,7 @@ impl AcpWorkflowPlanOwner {
         &self,
         test: impl FnOnce(),
     ) {
-        let _held = self.inner.lock().unwrap();
+        let _held = self.inner.lock();
         test();
     }
 
@@ -689,10 +684,7 @@ impl AcpWorkflowPlanOwner {
         id: &str,
         answer: Option<&AcpHostInteractionAnswer>,
     ) -> Result<Option<crate::InteractionStatus>> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.inner.lock();
         let record = guard
             .interactions
             .iter()
@@ -831,10 +823,7 @@ impl AcpWorkflowPlanOwner {
     }
 
     pub(in crate::studio::runtime) fn claim_interaction_wake(&self) -> Option<String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.inner.lock();
         if guard.wake_claim.is_some() || guard.unconfirmed_write.is_some() {
             return None;
         }
@@ -897,10 +886,7 @@ impl AcpWorkflowPlanOwner {
     ) -> Result<()> {
         if !sent {
             let needs_rearm = {
-                let mut guard = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = self.inner.lock();
                 if let Some(claim) = guard
                     .wake_claim
                     .as_mut()
@@ -918,10 +904,7 @@ impl AcpWorkflowPlanOwner {
                     .await?;
             }
         }
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.inner.lock();
         if guard
             .wake_claim
             .as_ref()
@@ -961,7 +944,7 @@ pub(super) fn prepare_wake_rearm(
 /// Host admission to one SDK prompt, retained across the registry's scheduling boundary.
 #[derive(Clone)]
 pub(in crate::studio::runtime) struct AcpInteractionRun {
-    owner: Weak<Mutex<AcpWorkflowStateInner>>,
+    owner: Weak<StateCell<AcpWorkflowStateInner>>,
     run: Option<RunId>,
     lifetime: Result<CancellationToken, SessionError>,
 }

@@ -1,8 +1,9 @@
 //! The only discovery path: one resolution and two read-only supervised commands.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
+use crate::studio::runtime::state_cell::StateCell;
 use crate::{AcpLocalDetectionFailureKind as FailureKind, AcpLocalDetectionState};
 use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
@@ -35,7 +36,7 @@ pub(super) fn local_definition() -> AcpServiceDefinition {
 /// inside this bounded probe, to classify an explicit unsupported-subcommand
 /// response; it is never published or logged.
 struct Output {
-    data: Mutex<OutputData>,
+    data: StateCell<OutputData>,
     exceeded: CancellationToken,
 }
 
@@ -48,13 +49,13 @@ struct OutputData {
 impl Output {
     fn new() -> Self {
         Self {
-            data: Mutex::new(OutputData::default()),
+            data: StateCell::new(OutputData::default()),
             exceeded: CancellationToken::new(),
         }
     }
 
     fn record(&self, bytes: &[u8], stderr: bool) {
-        let mut data = self.data.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut data = self.data.lock();
         let remaining = OUTPUT_LIMIT.saturating_sub(data.total);
         if stderr {
             data.stderr
@@ -67,19 +68,11 @@ impl Output {
     }
 
     fn reset_stderr(&self) {
-        self.data
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stderr
-            .clear();
+        self.data.lock().stderr.clear();
     }
 
     fn stderr(&self) -> Vec<u8> {
-        self.data
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stderr
-            .clone()
+        self.data.lock().stderr.clone()
     }
 }
 

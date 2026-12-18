@@ -1,4 +1,5 @@
 //! ACP workspace resources and invocation policy for the common Program runtime.
+use crate::studio::runtime::state_cell::StateCell;
 use crate::studio::thread_factory::PreparedAcpWorkspace;
 use crate::studio::thread_factory::StudioThreadFactory;
 use crate::studio::thread_factory::mcp::ThreadMcpOwner;
@@ -22,14 +23,13 @@ pub(in crate::studio) struct WorkspaceTools {
     permission_mode: crate::approval::PermissionMode,
     pub(super) closed: CancellationToken,
     /// This member's own MCP generation; `None` when MCP is not eligible for the member.
-    mcp: std::sync::Mutex<Option<AcpMcpCatalog>>,
+    mcp: StateCell<Option<AcpMcpCatalog>>,
     /// One authorization identity per `(tool, domain)` for this instance's whole lifetime.
     ///
     /// A reinstalled catalog must reuse the identity an in-flight Program already froze;
     /// otherwise a legitimate next workspace call is rejected as unauthorized.
-    policies: std::sync::Mutex<
-        BTreeMap<PolicyKey, any_agent::tool::execution_policy::ExecutionPolicyHandle>,
-    >,
+    policies:
+        StateCell<BTreeMap<PolicyKey, any_agent::tool::execution_policy::ExecutionPolicyHandle>>,
 }
 
 type PolicyKey = (String, OperationDomain);
@@ -83,8 +83,8 @@ impl WorkspaceTools {
             capabilities: config.runtime.tool_capabilities.clone(),
             permission_mode: config.runtime.permission_mode,
             closed: CancellationToken::new(),
-            mcp: std::sync::Mutex::new(None),
-            policies: std::sync::Mutex::new(BTreeMap::new()),
+            mcp: StateCell::new(None),
+            policies: StateCell::new(BTreeMap::new()),
         })
     }
 
@@ -96,10 +96,7 @@ impl WorkspaceTools {
         lease: pl_tool::mcp::McpTurnLease,
         changes: tokio::sync::watch::Receiver<u64>,
     ) {
-        *self
-            .mcp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(AcpMcpCatalog {
+        *self.mcp.lock() = Some(AcpMcpCatalog {
             factory,
             owner,
             lease,
@@ -111,10 +108,7 @@ impl WorkspaceTools {
     pub(super) fn mcp_catalog(
         &self,
     ) -> Option<(AcpMcpCatalogSnapshot, pl_tool::mcp::McpTurnLease)> {
-        let mcp = self
-            .mcp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mcp = self.mcp.lock();
         let mcp = mcp.as_ref()?;
         Some((
             AcpMcpCatalogSnapshot {
@@ -132,10 +126,7 @@ impl WorkspaceTools {
         owner: &Arc<ThreadMcpOwner>,
         lease: pl_tool::mcp::McpTurnLease,
     ) -> bool {
-        let mut mcp = self
-            .mcp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut mcp = self.mcp.lock();
         let Some(mcp) = mcp.as_mut() else {
             return false;
         };
@@ -264,10 +255,7 @@ impl WorkspaceTools {
         domain: OperationDomain,
     ) -> any_agent::tool::execution_policy::ExecutionPolicyHandle {
         let key = (name.to_owned(), domain);
-        let mut policies = self
-            .policies
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut policies = self.policies.lock();
         policies
             .entry(key)
             .or_insert_with(|| {

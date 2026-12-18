@@ -47,12 +47,7 @@ async fn studio_receipt_keeps_answers_for_the_original_owner() -> Result<()> {
                 .into(),
         )?,
     );
-    owner
-        .inner
-        .lock()
-        .unwrap()
-        .interactions
-        .push(record.clone());
+    owner.inner.lock().interactions.push(record.clone());
     let (model, _) = owner
         .interaction_status(Some(id.into()), None, &CancellationToken::new())?
         .into_parts()?;
