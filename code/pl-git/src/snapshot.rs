@@ -78,36 +78,22 @@ pub fn capture_worktree_snapshot(
 ) -> Result<WorktreeSnapshotInfo> {
     check_snapshot_ref(snapshot_ref)?;
     let checkout = Checkout::open(worktree_root)?;
-    checkout.preflight(&["post-checkout", "reference-transaction"])?;
+    // The internal archive snapshot never runs hooks, external filters, or modifies user branches.
+    checkout.preflight(&[])?;
     let repo = &checkout.0;
     let head = checkout.head()?.ok_or(Error::Invalid("unborn HEAD"))?;
     let head_commit = head.id();
     let branch_name = checkout.current_branch_name()?;
     let head_tree = head.tree()?;
 
-    // Start from the committed tree so staged, unstaged, deleted and untracked work all show
-    // up as differences of the worktree against `HEAD`. `write()` is never called, so the
-    // checkout's real `.git/index` is never rewritten.
+    // Start from the committed tree in a pure in-memory index so staged, unstaged, deleted and
+    // untracked work all show up as differences of the worktree against `HEAD`. Neither reading
+    // nor writing touches `.git/index`, so a corrupt disposable index never blocks archiving.
+    let mut index = git2::Index::new()?;
+    repo.set_index(&mut index)?;
     let mut index = repo.index()?;
-    index.read(true)?;
     index.read_tree(&head_tree)?;
-    let mut rejected = None;
-    let result = index.add_all(
-        ["*"],
-        IndexAddOption::DEFAULT,
-        Some(&mut |path, _| {
-            if let Err(error) = checkout.check_attributes(path, false) {
-                rejected = Some(error);
-                return -1;
-            }
-            0
-        }),
-    );
-    if let Some(error) = rejected {
-        drop(index);
-        return Err(error);
-    }
-    result?;
+    index.add_all(["*"], IndexAddOption::DEFAULT, None)?;
     let tree_id = index.write_tree_to(repo)?;
     drop(index);
     let tree = repo.find_tree(tree_id)?;

@@ -510,6 +510,19 @@ impl AcpBusinessOwner {
                             .publish_acp_child_resources(identity.thread_id.as_str())
                             .map_err(|error| projection::preparation(&error.to_string()))?;
                     } else {
+                        if let Some(record) = business
+                            .store
+                            .thread_preparation(identity.thread_id.as_str())
+                            .await
+                            .map_err(|error| projection::preparation(&error.to_string()))?
+                            && !record.published
+                        {
+                            business
+                                .store
+                                .publish_preparation(identity.thread_id.as_str())
+                                .await
+                                .map_err(|error| projection::preparation(&error.to_string()))?;
+                        }
                         resources
                             .start_title_projection(
                                 events.clone(),

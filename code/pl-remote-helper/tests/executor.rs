@@ -1058,3 +1058,168 @@ async fn linux_helper_process_runs_git_workflow_with_empty_path() {
     .await
     .expect("helper did not complete and exit");
 }
+
+#[tokio::test]
+async fn forced_worktree_remove_cleans_nested_git_readonly_unborn_head_and_empty_pool_slot() {
+    use pl_remote_helper::git::{Action, Response};
+    let executor = Executor::local().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let root = executor.path(repo_dir.to_str().unwrap()).unwrap();
+    let run = |action| executor.git(&root, action);
+
+    let init: pl_git::Init = serde_json::from_value(serde_json::json!({})).unwrap();
+    run(Action::Tool(pl_git::Operation::Init(init)))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(repo_dir.join(".git/config"))
+        .unwrap();
+    std::io::Write::write_all(
+        &mut config,
+        b"\n[user]\n name = Test\n email = test@example.org\n",
+    )
+    .unwrap();
+    std::fs::write(repo_dir.join("tracked.txt"), "base\n").unwrap();
+    run(Action::Tool(pl_git::Operation::Add(pl_git::Paths {
+        pathspec: vec!["tracked.txt".into()],
+    })))
+    .await
+    .unwrap()
+    .unwrap();
+    let Response::Tool(committed) = run(Action::Tool(pl_git::Operation::Commit(pl_git::Commit {
+        message: "base".into(),
+        allow_empty: false,
+    })))
+    .await
+    .unwrap()
+    .unwrap() else {
+        panic!("expected commit tool output");
+    };
+    let base = committed["commit"].as_str().unwrap().to_owned();
+
+    // User-level pool layout: <home>/worktrees/<thread-slot>/<repo-name>
+    let pool = dir.path().join("home/worktrees");
+    let slot = pool.join("thread-slot");
+    let leaf = slot.join("repo");
+    std::fs::create_dir_all(&slot).unwrap();
+    let target = leaf.to_str().unwrap().to_owned();
+    run(Action::Create {
+        target: target.clone(),
+        base: base.clone(),
+    })
+    .await
+    .unwrap()
+    .unwrap();
+
+    // Populate with nested `.git`, read-only directory/file, and uncommitted edit.
+    std::fs::write(leaf.join("tracked.txt"), "dirty\n").unwrap();
+    std::fs::create_dir_all(leaf.join("nested/.git")).unwrap();
+    std::fs::write(leaf.join("nested/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let ro_dir = leaf.join("ro_dir");
+    std::fs::create_dir_all(&ro_dir).unwrap();
+    let ro_file = ro_dir.join("locked.txt");
+    std::fs::write(&ro_file, "readonly\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&ro_file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        let mut perms = std::fs::metadata(&ro_file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_file, perms).unwrap();
+    }
+
+    let leaf_path = executor.path(&target).unwrap();
+    let Response::Site { head, site_id } = executor
+        .git(&leaf_path, Action::Site)
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected site response");
+    };
+    assert_eq!(head, base);
+
+    // Safe (force: false) still rejects nested `.git`.
+    assert!(
+        run(Action::Remove {
+            target: target.clone(),
+            force: false,
+            expected_head: Some(head.clone()),
+            expected_site: Some(site_id.clone()),
+        })
+        .await
+        .unwrap()
+        .is_err()
+    );
+    assert!(leaf.exists());
+
+    // Forced removal clears read-only permissions, removes nested `.git`, prunes registration,
+    // and removes the empty `<pool>/<thread-slot>` parent directory without removing `<pool>`.
+    run(Action::Remove {
+        target: target.clone(),
+        force: true,
+        expected_head: Some(head),
+        expected_site: Some(site_id),
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!leaf.exists());
+    assert!(!slot.exists(), "empty pool slot should be pruned");
+    assert!(pool.exists(), "pool root itself must remain");
+    assert!(
+        matches!(run(Action::List).await.unwrap().unwrap(), Response::List(list) if list.is_empty())
+    );
+
+    // Second checkout with unborn HEAD: Action::Site returns empty head, forced removal succeeds.
+    let slot2 = pool.join("thread-unborn");
+    let leaf2 = slot2.join("repo");
+    std::fs::create_dir_all(&slot2).unwrap();
+    let target2 = leaf2.to_str().unwrap().to_owned();
+    run(Action::Create {
+        target: target2.clone(),
+        base,
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let admin2 = pl_git::Checkout::open(&leaf2).unwrap().admin().unwrap();
+    std::fs::write(
+        std::path::PathBuf::from(admin2).join("HEAD"),
+        "ref: refs/heads/orphan-branch\n",
+    )
+    .unwrap();
+
+    let leaf2_path = executor.path(&target2).unwrap();
+    let Response::Site {
+        head: unborn_head,
+        site_id: unborn_site,
+    } = executor
+        .git(&leaf2_path, Action::Site)
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected site response for unborn head");
+    };
+    assert!(unborn_head.is_empty());
+    run(Action::Remove {
+        target: target2,
+        force: true,
+        expected_head: None,
+        expected_site: Some(unborn_site),
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!leaf2.exists());
+    assert!(!slot2.exists());
+}

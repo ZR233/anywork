@@ -40,8 +40,8 @@ impl ArchivePhysical {
         lease: &WorktreeLease,
         handle: &WorktreeHandle,
     ) -> Result<WorktreeLease> {
-        match manager.preview(handle).await {
-            Ok(_) => {}
+        match manager.verify(handle).await {
+            Ok(()) => {}
             Err(WorktreeError::Missing) => return Ok(lease.clone()),
             Err(error) => {
                 tracing::warn!(
@@ -175,8 +175,18 @@ impl ArchivePhysical {
                 !real_home.starts_with(&real_target),
                 "cannot remove a worktree containing Studio reliable storage"
             );
-            pl_tool::workspace::path_safety::remove_dir_all_no_follow(&pool, &target)
+            pl_tool::workspace::path_safety::remove_dir_all_no_follow_force(&pool, &target)
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
+            let mut current = target.parent();
+            while let Some(dir) = current {
+                if dir == pool.as_path() || !dir.starts_with(&pool) {
+                    break;
+                }
+                if std::fs::remove_dir(dir).is_err() {
+                    break;
+                }
+                current = dir.parent();
+            }
             Ok(true)
         })
         .await??;

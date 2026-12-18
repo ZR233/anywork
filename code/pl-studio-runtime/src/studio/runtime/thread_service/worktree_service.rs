@@ -290,7 +290,7 @@ impl StudioRuntime {
                 return Ok(());
             }
         };
-        if manager.preview(&handle(&lease)).await.is_ok() {
+        if manager.verify(&handle(&lease)).await.is_ok() {
             if lease.state != WorktreeLeaseState::Active {
                 self.remember_lease(&lease, |lease| {
                     lease.transition(WorktreeLeaseState::Active);

@@ -165,7 +165,8 @@ impl Executor {
 }
 
 use crate::path_safety::{
-    is_link_or_reparse, remove_dir_all_no_follow, validate_existing_path, validate_path_for_write,
+    is_link_or_reparse, remove_dir_all_no_follow, remove_dir_all_no_follow_force,
+    validate_existing_path, validate_path_for_write,
 };
 use pl_git::{
     Checkout, Error, capture_worktree_snapshot, create_branch_here, delete_snapshot_ref,
@@ -294,6 +295,37 @@ fn checked_target<'a>(root: &Path, target: &'a str) -> Result<&'a Path, Error> {
     Ok(path)
 }
 
+fn check_worktree_git_file(root: &Path) -> Result<(), Error> {
+    let dot_git = root.join(".git");
+    let metadata = dot_git
+        .symlink_metadata()
+        .map_err(|_| Error::Unsupported("nested or redirected Git metadata"))?;
+    if !metadata.is_file() || is_link_or_reparse(&metadata) {
+        return Err(Error::Unsupported("nested or redirected Git metadata"));
+    }
+    Ok(())
+}
+
+/// Removes empty pool slot directories strictly below a user-level `worktrees` pool
+/// after a managed checkout leaf is removed (e.g. `<pool>/<thread-slot>` or
+/// `<pool>/<thread-slot>/children/<child-slot>`). Never touches the pool root itself
+/// or any non-empty directory.
+fn prune_empty_pool_ancestors(anchor: &Path, target: &Path) {
+    if anchor.file_name() != Some(std::ffi::OsStr::new(WORKTREES_POOL_DIR)) {
+        return;
+    }
+    let mut current = target.parent();
+    while let Some(dir) = current {
+        if dir == anchor || !dir.starts_with(anchor) {
+            break;
+        }
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        current = dir.parent();
+    }
+}
+
 fn check_nested(root: &Path) -> Result<(), Error> {
     let mut dirs = vec![root.to_owned()];
     while let Some(dir) = dirs.pop() {
@@ -365,8 +397,8 @@ impl Action {
                 let site_id = site_identity(root)?;
                 let head = Checkout::open(root)?
                     .head_id()?
-                    .ok_or(Error::Changed)?
-                    .to_string();
+                    .map(|id| id.to_string())
+                    .unwrap_or_default();
                 if site_id != site_identity(root)? {
                     return Err(Error::Changed);
                 }
@@ -410,9 +442,10 @@ impl Action {
                 // already have removed that shell. Only the managed target shape is still proven,
                 // and the registration is matched by Git itself.
                 if force && expected_head.is_none() && !candidate.try_exists()? {
-                    managed_target_anchor(root, candidate)?;
+                    let anchor = managed_target_anchor(root, candidate)?;
                     repo.prune_absent_target(candidate)
                         .map_err(|e| Error::Partial(Box::new(e)))?;
+                    prune_empty_pool_ancestors(&anchor, candidate);
                     return Ok(Response::Done);
                 }
                 let path = checked_target(root, &target)?;
@@ -420,15 +453,24 @@ impl Action {
                 // longer necessarily inside the repository.
                 let anchor = managed_target_anchor(root, path)?;
                 validate_existing_path(&anchor, path).map_err(|_| Error::Changed)?;
-                check_nested(path)?;
+                if force {
+                    check_worktree_git_file(path)?;
+                } else {
+                    check_nested(path)?;
+                }
                 let name = repo.removal_registration(path, force, expected_head.as_deref())?;
                 if expected_site.as_deref() != Some(site_identity(path)?.as_str()) {
                     return Err(Error::Changed);
                 }
-                remove_dir_all_no_follow(&anchor, path)
-                    .map_err(|_| Error::Partial(Box::new(Error::Changed)))?;
+                let removed = if force {
+                    remove_dir_all_no_follow_force(&anchor, path)
+                } else {
+                    remove_dir_all_no_follow(&anchor, path)
+                };
+                removed.map_err(|_| Error::Partial(Box::new(Error::Changed)))?;
                 repo.prune_missing(&name, path)
                     .map_err(|e| Error::Partial(Box::new(e)))?;
+                prune_empty_pool_ancestors(&anchor, path);
                 Ok(Response::Done)
             }
             Self::ListBranches => list_branches(root).map(Response::Branches),

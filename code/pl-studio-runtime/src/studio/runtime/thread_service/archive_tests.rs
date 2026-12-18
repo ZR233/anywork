@@ -1529,4 +1529,277 @@ mod worktree_relocation {
         fixture.runtime.shutdown_runtime().await?;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn native_worktree_archive_and_delete_succeed_with_hooks_lfs_and_large_ignored_trees()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let _provider = configure(&home).await?;
+        let repository = temp.path().join("repository");
+        tokio::fs::create_dir(&repository).await?;
+        git_fixture(&repository, &["init", "--quiet", "-b", "main"]).await?;
+        tokio::fs::write(repository.join("tracked.txt"), b"initial\n").await?;
+        tokio::fs::write(repository.join("to_delete.txt"), b"bye\n").await?;
+        tokio::fs::write(
+            repository.join(".gitattributes"),
+            b"*.bin filter=lfs diff=lfs merge=lfs -text\n",
+        )
+        .await?;
+        tokio::fs::write(repository.join("asset.bin"), b"binary\n").await?;
+        tokio::fs::write(repository.join(".gitignore"), b"big_ignored/\n").await?;
+        git_fixture(&repository, &["add", "."]).await?;
+        git_fixture(
+            &repository,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--quiet",
+                "-m",
+                "init",
+            ],
+        )
+        .await?;
+        tokio::fs::write(
+            repository.join(".git/hooks/post-checkout"),
+            b"#!/bin/sh\nexit 0\n",
+        )
+        .await?;
+
+        let repository = dunce::canonicalize(repository)?;
+        let runtime = StudioRuntime::initialize(options(&home)).await?;
+        let project = runtime.open_project(&repository).await?;
+        let started = runtime
+            .start_new_thread(crate::StudioStartNewThreadRequest {
+                workspace_id: project.id.clone(),
+                title: Some("native-hooks-lfs-large".into()),
+                input: crate::StudioPromptInput {
+                    input_id: "input-hooks-lfs-large".into(),
+                    text: "hello".into(),
+                    attachments: vec![],
+                },
+                mode: crate::mode::ThreadModeId::auto(),
+                route: crate::NewThreadModelRoute {
+                    account_id: "standalone-fixture".into(),
+                    model_id: "standalone-model".into(),
+                    effort: None,
+                },
+                service_tier: None,
+                delegation_mode: None,
+                delegation_preference: None,
+                workspace_mode: crate::ThreadWorkspaceMode::Worktree,
+                worktree_base_ref: None,
+                options: Default::default(),
+                preparation_observer: None,
+            })
+            .await?;
+        let thread_id = started.thread.id.clone();
+        let wt_path = PathBuf::from(&started.thread.workspace_path);
+        let slot_dir = wt_path.parent().context("worktree slot dir")?.to_owned();
+        let handle = runtime.ensure_thread_owner(&thread_id).await?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            if handle
+                .snapshot()
+                .turns
+                .iter()
+                .all(|t| t.state != any_agent::thread::TurnState::Running)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // Edit tracked file, delete tracked file, add untracked file, and create >128KB of
+        // ignored paths so `preview()` status output would exceed its cap while `verify()` passes.
+        tokio::fs::write(wt_path.join("tracked.txt"), b"edited\n").await?;
+        tokio::fs::remove_file(wt_path.join("to_delete.txt")).await?;
+        tokio::fs::write(wt_path.join("untracked.txt"), b"new\n").await?;
+        let big = wt_path.join("big_ignored/a_reasonably_long_directory_name_for_build_cache");
+        tokio::fs::create_dir_all(&big).await?;
+        for i in 0..2500 {
+            std::fs::write(
+                big.join(format!("artifact_object_file_number_{i:05}.o")),
+                b"x",
+            )?;
+        }
+
+        runtime
+            .archive_thread("arch-hooks-lfs".into(), thread_id.clone())
+            .await?
+            .context("archive reply")?;
+        assert!(!wt_path.exists());
+        assert!(!slot_dir.exists(), "empty worktree slot must be pruned");
+        assert_eq!(
+            super::worktree_settlement::snapshot_refs(&repository).await?,
+            vec![format!("refs/anywork/snapshots/{thread_id}")],
+            "archive snapshot must still be captured despite hooks, LFS filter, and large ignored trees"
+        );
+
+        runtime.restore_thread(thread_id.clone()).await?;
+        assert_eq!(
+            tokio::fs::read(wt_path.join("tracked.txt")).await?,
+            b"edited\n"
+        );
+        assert_eq!(
+            tokio::fs::read(wt_path.join("untracked.txt")).await?,
+            b"new\n"
+        );
+        assert!(!wt_path.join("to_delete.txt").exists());
+
+        runtime
+            .delete_thread("del-hooks-lfs".into(), thread_id)
+            .await?
+            .context("delete reply")?;
+        assert!(!wt_path.exists());
+        assert!(!slot_dir.exists());
+        assert!(
+            super::worktree_settlement::snapshot_refs(&repository)
+                .await?
+                .is_empty()
+        );
+        runtime.shutdown_runtime().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_worktree_force_delete_cleans_readonly_nested_git_submodules_and_unborn_head()
+    -> Result<()> {
+        for scenario in [
+            "readonly_and_nested_git",
+            "submodules_and_unborn_head",
+            "cold_restart_dirty",
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = temp.path().join("home");
+            let _provider = configure(&home).await?;
+            let repository = temp.path().join("repository");
+            tokio::fs::create_dir(&repository).await?;
+            git_fixture(&repository, &["init", "--quiet", "-b", "main"]).await?;
+            tokio::fs::write(repository.join("tracked.txt"), b"initial\n").await?;
+            if scenario == "submodules_and_unborn_head" {
+                tokio::fs::write(
+                    repository.join(".gitmodules"),
+                    b"[submodule \"sub\"]\n\tpath = sub\n\turl = https://example.invalid/sub.git\n",
+                )
+                .await?;
+            }
+            git_fixture(&repository, &["add", "."]).await?;
+            git_fixture(
+                &repository,
+                &[
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "init",
+                ],
+            )
+            .await?;
+            let repository = dunce::canonicalize(repository)?;
+            let runtime = StudioRuntime::initialize(options(&home)).await?;
+            let project = runtime.open_project(&repository).await?;
+            let started = runtime
+                .start_new_thread(crate::StudioStartNewThreadRequest {
+                    workspace_id: project.id.clone(),
+                    title: Some(format!("native-{scenario}")),
+                    input: crate::StudioPromptInput {
+                        input_id: format!("input-{scenario}"),
+                        text: "hello".into(),
+                        attachments: vec![],
+                    },
+                    mode: crate::mode::ThreadModeId::auto(),
+                    route: crate::NewThreadModelRoute {
+                        account_id: "standalone-fixture".into(),
+                        model_id: "standalone-model".into(),
+                        effort: None,
+                    },
+                    service_tier: None,
+                    delegation_mode: None,
+                    delegation_preference: None,
+                    workspace_mode: crate::ThreadWorkspaceMode::Worktree,
+                    worktree_base_ref: None,
+                    options: Default::default(),
+                    preparation_observer: None,
+                })
+                .await?;
+            let thread_id = started.thread.id.clone();
+            let wt_path = PathBuf::from(&started.thread.workspace_path);
+            let slot_dir = wt_path.parent().context("worktree slot dir")?.to_owned();
+            let handle = runtime.ensure_thread_owner(&thread_id).await?;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            while tokio::time::Instant::now() < deadline {
+                if handle
+                    .snapshot()
+                    .turns
+                    .iter()
+                    .all(|t| t.state != any_agent::thread::TurnState::Running)
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+
+            tokio::fs::write(wt_path.join("tracked.txt"), b"dirty edit\n").await?;
+            match scenario {
+                "readonly_and_nested_git" => {
+                    let nested = wt_path.join("subrepo");
+                    tokio::fs::create_dir_all(&nested).await?;
+                    git_fixture(&nested, &["init", "--quiet"]).await?;
+                    tokio::fs::write(nested.join("a.txt"), b"nested\n").await?;
+                    let ro = wt_path.join("ro_dir");
+                    tokio::fs::create_dir_all(&ro).await?;
+                    let ro_file = ro.join("f.txt");
+                    tokio::fs::write(&ro_file, b"locked\n").await?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(&ro_file, std::fs::Permissions::from_mode(0o444))?;
+                        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555))?;
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let mut perms = std::fs::metadata(&ro_file)?.permissions();
+                        perms.set_readonly(true);
+                        std::fs::set_permissions(&ro_file, perms)?;
+                    }
+                    runtime
+                        .delete_thread(format!("del-{scenario}"), thread_id)
+                        .await?
+                        .context("delete reply")?;
+                    runtime.shutdown_runtime().await?;
+                }
+                "submodules_and_unborn_head" => {
+                    git_fixture(&wt_path, &["checkout", "--orphan", "empty-orphan"]).await?;
+                    runtime
+                        .delete_thread(format!("del-{scenario}"), thread_id)
+                        .await?
+                        .context("delete reply")?;
+                    runtime.shutdown_runtime().await?;
+                }
+                "cold_restart_dirty" => {
+                    runtime.shutdown_runtime().await?;
+                    let restarted = StudioRuntime::initialize(options(&home)).await?;
+                    restarted
+                        .delete_thread(format!("del-{scenario}"), thread_id)
+                        .await?
+                        .context("cold delete reply")?;
+                    restarted.shutdown_runtime().await?;
+                }
+                _ => unreachable!(),
+            }
+            assert!(!wt_path.exists(), "{scenario}: worktree should be removed");
+            assert!(
+                !slot_dir.exists(),
+                "{scenario}: empty worktree slot should be pruned"
+            );
+        }
+        Ok(())
+    }
 }
