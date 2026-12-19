@@ -15,7 +15,7 @@ pub(super) struct BatchFailure {
 pub(super) struct MaterialChanges {
     pub(super) performance: bool,
     pub(super) costs: bool,
-    pub(super) usage: Option<usage::UsageChange>,
+    pub(super) usage: Vec<usage::UsageChange>,
     pub(super) native_cost: Option<crate::TerminalObservation>,
     pub(super) acp_cost: Option<cost_material::AcpCostChange>,
     pub(super) new_billing: bool,
@@ -65,7 +65,7 @@ pub(super) async fn apply_material_batch(
             CallMutation::Billing(record) => Some(record.thread_id.as_str()),
             CallMutation::Native(event) => Some(event.thread_id.as_ref()),
             CallMutation::AcpTerminal(fact) => Some(fact.thread_id.as_str()),
-            CallMutation::AcpMeasurement(fact) => Some(fact.thread_id.as_str()),
+            CallMutation::AcpGeneration(fact) => Some(fact.thread_id.as_str()),
             CallMutation::AcpCost(fact) => Some(fact.thread_id.as_str()),
         };
         let agent = entry.mutation.agent();
@@ -130,7 +130,7 @@ pub(super) async fn apply_material_batch(
         .await
         {
             Ok(change) => {
-                if let Some(change) = change.usage {
+                for change in change.usage {
                     let agent = agent.context("usage contribution requires an attributed Agent")?;
                     cost_batch.agents.apply(&tx, agent, change).await?;
                 }
@@ -250,7 +250,7 @@ async fn apply_mutation(
             .await
         }
         CallMutation::AcpTerminal(fact) => acp::apply_terminal(&tx, fact).await,
-        CallMutation::AcpMeasurement(fact) => acp::apply_measurement(&tx, fact).await,
+        CallMutation::AcpGeneration(fact) => acp::apply_generation(&tx, fact).await,
         CallMutation::AcpCost(fact) => acp::apply_cost(&tx, fact, state).await,
     };
     match result {
@@ -349,7 +349,7 @@ async fn apply_billing(
     let mut changes = MaterialChanges {
         new_billing: true,
         costs: true,
-        usage,
+        usage: usage.into_iter().collect(),
         ..Default::default()
     };
     if record.status == CallStatus::Committed.as_str()

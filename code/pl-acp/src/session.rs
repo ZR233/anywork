@@ -1185,6 +1185,7 @@ impl State {
                 StatisticsObservation::SessionClosed(SessionClosed {
                     run: run.id,
                     started_at: run.started_at,
+                    text: run.prompt_text,
                     model: run.model.clone(),
                     effort: run.effort.clone(),
                     reason,
@@ -2836,6 +2837,7 @@ fn start_prompt(
                         StatisticsObservation::PromptCompleted(Box::new(PromptCompleted {
                             run: id,
                             started_at: active.started_at,
+                            text: active.prompt_text,
                             completed_at,
                             outcome,
                             model: active.model.clone(),
@@ -2881,6 +2883,7 @@ fn start_prompt(
             StatisticsObservation::PromptStarted(PromptStarted {
                 run: id,
                 started_at: active.started_at,
+                text: active.prompt_text,
                 model: active.model.clone(),
                 effort: active.effort.clone(),
             })

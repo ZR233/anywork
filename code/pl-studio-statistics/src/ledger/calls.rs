@@ -65,7 +65,7 @@ mod usage;
 
 // 这些合同由运行时统计服务在受理时构造；存储层测试同样直接构造它们。
 pub(crate) use acp::{
-    AcpCostFact, AcpEstimateSample, AcpMeasuredIdentity, AcpMeasurementFact, AcpTerminalFact,
+    AcpCostFact, AcpEstimateSample, AcpGenerationFact, AcpGenerationSample, AcpTerminalFact,
 };
 pub(crate) use agent_read::{AgentHistoryRow, AgentMaterial};
 use identity::ensure_thread_owner;
@@ -1179,10 +1179,10 @@ impl CallsStore {
         self.admit_mutation(CallMutation::AcpTerminal(Box::new(fact)))
     }
 
-    /// 受理同一 ACP 终态的 AGY 实测补全；终态必须已先入队。
-    pub(crate) fn admit_acp_measurement(&self, fact: AcpMeasurementFact) -> Result<u64> {
+    /// 受理一条已归属的 AGY 生成明细；它可以先于所属 prompt 终态入队。
+    pub(crate) fn admit_acp_generation(&self, fact: AcpGenerationFact) -> Result<u64> {
         fact.validate()?;
-        self.admit_mutation(CallMutation::AcpMeasurement(Box::new(fact)))
+        self.admit_mutation(CallMutation::AcpGeneration(Box::new(fact)))
     }
 
     /// 受理对端累计费用快照；金额非法时在受理前拒绝，不进入队列。

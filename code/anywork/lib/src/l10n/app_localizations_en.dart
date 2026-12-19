@@ -9213,6 +9213,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statisticsUnitAcpPrompt => 'ACP prompt';
 
   @override
+  String get statisticsUnitAcpGeneration => 'ACP generation';
+
+  @override
+  String statisticsUnitAcpGenerationCalls(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count calls',
+      one: '1 call',
+    );
+    return 'ACP generation · $_temp0';
+  }
+
+  @override
   String get composerCancelPreparation => 'Cancel preparation';
 
   @override

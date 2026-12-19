@@ -1,11 +1,13 @@
 //! FRB pull handle and immutable read-scope handles for the latest statistics feed.
 
 use super::convert::{
-    bridge_effort_page, bridge_header, bridge_history_page, bridge_summary_page, statistics_error,
+    bridge_effort_page, bridge_header, bridge_history_change_page, bridge_history_page,
+    bridge_summary_change_page, bridge_summary_page, statistics_error,
 };
 use super::types::{
-    BridgeStatisticsEffortPage, BridgeStatisticsFeedHeader, BridgeStatisticsHistoryPage,
-    BridgeStatisticsScopeIdentity, BridgeStatisticsSummaryPage,
+    BridgeStatisticsEffortPage, BridgeStatisticsFeedHeader, BridgeStatisticsHistoryChangePage,
+    BridgeStatisticsHistoryPage, BridgeStatisticsScopeIdentity, BridgeStatisticsSummaryChangePage,
+    BridgeStatisticsSummaryPage,
 };
 use crate::api::studio::bridge_runtime::active_bridge;
 use crate::api::studio::observation::factory::BridgeObservationFactory;
@@ -155,6 +157,30 @@ impl BridgeStatisticsReadScope {
 
     pub async fn close(&self) -> Result<(), BridgeError> {
         self.scope.close().await.map_err(statistics_error)
+    }
+
+    /// Reads one page of stable-identity summary changes of this exact publication.
+    pub fn read_summary_changes(
+        &self,
+        offset: u64,
+        limit: u32,
+    ) -> Result<BridgeStatisticsSummaryChangePage, BridgeError> {
+        self.scope
+            .read_summary_changes(offset, limit)
+            .map(bridge_summary_change_page)
+            .map_err(statistics_error)
+    }
+
+    /// Reads one page of stable-identity history changes of this exact publication.
+    pub fn read_history_changes(
+        &self,
+        offset: u64,
+        limit: u32,
+    ) -> Result<BridgeStatisticsHistoryChangePage, BridgeError> {
+        self.scope
+            .read_history_changes(offset, limit)
+            .map(bridge_history_change_page)
+            .map_err(statistics_error)
     }
 }
 

@@ -130,6 +130,18 @@ final class _TestStatisticsScope implements StatisticsReadScope {
   ) async => _emptyPage(offset, _identity.summariesRevision);
 
   @override
+  Future<StatisticsPage<StatisticsSummaryChange>> readSummaryChanges(
+    int offset,
+    int limit,
+  ) async => _emptyPage(offset, _identity.summariesRevision);
+
+  @override
+  Future<StatisticsPage<StatisticsHistoryChange>> readHistoryChanges(
+    int offset,
+    int limit,
+  ) async => _emptyPage(offset, _identity.historyRevision);
+
+  @override
   Future<void> close() async {
     _closed = true;
   }

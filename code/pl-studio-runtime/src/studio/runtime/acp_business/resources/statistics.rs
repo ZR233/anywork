@@ -29,35 +29,48 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
 use pl_acp::session::{
-    CostSnapshot, OnStatisticsObservation, PromptCompleted, PromptOutcome, PromptStarted, RunId,
-    SessionClosed, StatisticsObservation, SuccessfulPromptWindow, TimedTextPerformance,
-    UsageObservation, UsageSnapshot,
+    CostSnapshot, OnStatisticsObservation, PromptCompleted, PromptOutcome, PromptStarted,
+    PromptTextFingerprints, RunId, SessionClosed, StatisticsObservation, SuccessfulPromptWindow,
+    TimedTextPerformance, UsageObservation, UsageSnapshot,
 };
 use pl_protocol::FirstOutputSource;
 use pl_studio_statistics::{
-    AcpCostClassification, AcpCostCoverageScope, AcpCostObservation, AcpMeasurement,
+    AcpCostClassification, AcpCostCoverageScope, AcpCostObservation, AcpGeneration,
     AcpPromptCostScope, AcpRemoteSession, ContextObservation, CostEvidence, Currency, Evidence,
-    LiveObservation, MeasurementWindow, ObservationUnit, Outcome, ReportedCostKind, RunCorrelation,
-    Source, StatisticsAdmissionError, StatisticsGapKind, StatisticsInput, StatisticsPhase,
+    LiveObservation, ObservationUnit, Outcome, ReportedCostKind, RunCorrelation, Source,
+    StatisticsAdmissionError, StatisticsGapKind, StatisticsInput, StatisticsPhase,
     TerminalObservation, TimingObservation, UsageCosts, UsageCounters, UsageReportStatus,
+    acp_generation_record_id,
 };
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 
 use crate::studio::runtime::state_cell::StateCell;
 use tokio_util::sync::CancellationToken;
 
-use super::super::agy_telemetry::TurnUsage;
+use super::super::agy_telemetry::GenerationUsage;
 use crate::AgentThreadIdentity;
 use crate::studio::runtime::statistics::{StatisticsService, StatisticsSink};
 use pl_studio_statistics::ledger::calls::AcpCostSessionOrigin;
 
-/// 一条已受理终态的 AGY 测量申请：只带冻结的身份与时间窗口，不带 prompt 正文。
-pub(super) struct MeasurementRequest {
+/// 本实例已派发 prompt 的冻结边界；生成明细按它们归属，不保留正文。
+#[derive(Debug, Clone)]
+pub(super) struct PromptWindow {
+    pub(super) run: RunId,
     pub(super) record_id: String,
-    pub(super) run_id: String,
-    pub(super) window: SuccessfulPromptWindow,
+    pub(super) started_at: SystemTime,
+    /// `None` 表示该 prompt 仍在进行。
+    pub(super) finished_at: Option<SystemTime>,
+    pub(super) text: Option<PromptTextFingerprints>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
 }
+
+/// 每个执行实例保留的 prompt 边界数；与统计租约保留的候选终态数同量级。
+const WINDOW_LIMIT: usize = 32;
 
 /// 绑定到一次 ACP 执行实例的统计适配器；由 [`super::AcpResources`] 持有，随实例关闭。
 pub(super) struct AcpStatistics {
@@ -75,10 +88,13 @@ pub(super) struct AcpStatistics {
     sequence: AtomicU64,
     /// 当前 run 的 Live 基线：最近一次报告的 elapsed 与缺 start 时暂存的上下文占用。
     live: StateCell<LiveBaseline>,
-    /// 接管会话是否已经报告过一次费用。
-    /// AGY 测量 worker 的有界队列；`None` 表示源不可识别或 worker 尚未就位。
-    measurement: OnceLock<mpsc::Sender<MeasurementRequest>>,
-    /// 执行实例的取消令牌：关闭开始后不再准入新的测量申请。
+    /// 本实例已派发 prompt 的冻结边界（有界）；生成明细按它们归属。
+    windows: Mutex<VecDeque<PromptWindow>>,
+    /// 观察事件与终态唤醒测量 worker；空闲时不扫描。
+    activity: Arc<Notify>,
+    /// 已出终态的 prompt 数；worker 用它识别需要补读的终态。
+    settled: AtomicU64,
+    /// 执行实例的取消令牌：关闭开始后不再准入新的生成明细。
     cancellation: CancellationToken,
 }
 
@@ -109,7 +125,9 @@ impl AcpStatistics {
             remote_session: OnceLock::new(),
             sequence: AtomicU64::new(0),
             live: StateCell::new(LiveBaseline::default()),
-            measurement: OnceLock::new(),
+            windows: Mutex::new(VecDeque::new()),
+            activity: Arc::new(Notify::new()),
+            settled: AtomicU64::new(0),
             cancellation,
         })
     }
@@ -123,14 +141,6 @@ impl AcpStatistics {
     /// 远端会话已建立：之后的费用报告按它归属。
     pub(super) fn retain_remote_session(&self, remote_session_id: &str) {
         let _ = self.remote_session.set(remote_session_id.to_owned());
-    }
-
-    /// AGY 测量 worker 已就位；重复安装被拒绝，首个 worker 保持队列所有权。
-    pub(super) fn retain_measurement_queue(
-        &self,
-        requests: mpsc::Sender<MeasurementRequest>,
-    ) -> bool {
-        self.measurement.set(requests).is_ok()
     }
 
     /// 执行实例的生产者已经结算：结束它的 live 基线并封闭准入。
@@ -157,6 +167,16 @@ impl AcpStatistics {
     /// 的 elapsed，占用也已随进度报告过，迟到的 start 不再产生样本、不重置基线。已结束
     /// 或比当前 run 更旧的 start 是迟到旧事实，不能重置前台。
     fn started(&self, started: &PromptStarted) {
+        self.record_window(PromptWindow {
+            run: started.run,
+            record_id: self.record_id(started.run),
+            started_at: started.started_at,
+            finished_at: None,
+            text: started.text,
+            model: started.model.clone(),
+            effort: started.effort.clone(),
+        });
+        self.activity.notify_one();
         // 锁内只读写基线并预留序号；受理在锁外，hook 永不阻塞。
         let sample = {
             let mut live = self.live.lock();
@@ -177,6 +197,7 @@ impl AcpStatistics {
     }
 
     fn text_progress(&self, progress: &TimedTextPerformance) {
+        self.activity.notify_one();
         let elapsed_ms = progress.performance.response_millis;
         // 锁内只读写基线并预留序号；受理在锁外，hook 永不阻塞。
         let (sequence, context) = {
@@ -202,6 +223,7 @@ impl AcpStatistics {
     }
 
     fn usage_update(&self, update: &UsageObservation) {
+        self.activity.notify_one();
         // The protocol reports occupancy even between prompts. Keep the current
         // execution's reading in statistics, and feed the running attempt when
         // it still owns this notification. Assign sequences under the same lock
@@ -296,16 +318,22 @@ impl AcpStatistics {
             acp_cost_scope: self.remote_scope(),
         };
         self.forget_run(done.run);
+        self.record_window(PromptWindow {
+            run: done.run,
+            record_id: self.record_id(done.run),
+            started_at: done.started_at,
+            finished_at: Some(done.completed_at),
+            text: done.text,
+            model: done.model.clone(),
+            effort: done.effort.clone(),
+        });
+        self.settled.fetch_add(1, Ordering::Relaxed);
+        self.activity.notify_one();
         if let Err(error) = self
             .sink
             .try_submit(StatisticsInput::Terminal(Box::new(terminal)))
         {
             self.sink.mark_gap(gap_kind(error));
-            return;
-        }
-        // 只有服务已受理的成功终态才值得实测；无窗口（工具轮、无正文）没有可配对的日志。
-        if let Some(window) = done.successful_prompt_window.filter(|_| done.success()) {
-            self.request_measurement(done.run, window);
         }
     }
 
@@ -339,6 +367,17 @@ impl AcpStatistics {
             acp_cost_scope: self.remote_scope(),
         };
         self.forget_run(closed.run);
+        self.record_window(PromptWindow {
+            run: closed.run,
+            record_id: self.record_id(closed.run),
+            started_at: closed.started_at,
+            finished_at: Some(closed.closed_at),
+            text: closed.text,
+            model: closed.model.clone(),
+            effort: closed.effort.clone(),
+        });
+        self.settled.fetch_add(1, Ordering::Relaxed);
+        self.activity.notify_one();
         if let Err(error) = self
             .sink
             .try_submit(StatisticsInput::Terminal(Box::new(terminal)))
@@ -417,66 +456,108 @@ impl AcpStatistics {
         costs
     }
 
-    pub(super) fn request_measurement(&self, run: RunId, window: SuccessfulPromptWindow) {
-        // 源不可识别或 worker 未就位：没有可用的实测来源，估算保持原样，不算缺口。
-        let Some(requests) = self.measurement.get() else {
-            return;
-        };
-        // 关闭已经开始：先停止测量准入，在途的实测按 cleanup budget 收束。
-        if self.cancellation.is_cancelled() {
-            return;
-        }
-        let request = MeasurementRequest {
-            record_id: self.record_id(run),
-            run_id: run_id(run),
-            window,
-        };
-        // 队满或 worker 已退出：终态已经受理不受影响，只标记测量缺口、保留估算。
-        if requests.try_send(request).is_err() {
-            self.sink
-                .mark_gap(StatisticsGapKind::MeasurementUnavailable);
-        }
+    /// 本实例已派发 prompt 的冻结边界快照。
+    pub(super) fn prompt_windows(&self) -> Vec<PromptWindow> {
+        let windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        windows.iter().cloned().collect()
     }
 
-    /// worker 交回一条申请的结果：验证通过则补全同一 record，否则只标记测量缺口。
-    pub(super) fn complete_measurement(
-        &self,
-        request: MeasurementRequest,
-        usage: Option<TurnUsage>,
-    ) {
-        let Some(usage) = usage else {
+    /// 是否有仍在进行的 prompt；空闲时测量 worker 不扫描。
+    pub(super) fn has_open_prompt(&self) -> bool {
+        let windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        windows.iter().any(|window| window.finished_at.is_none())
+    }
+
+    /// 已出终态的 prompt 数；worker 用它识别需要补读的终态。
+    pub(super) fn settled_prompts(&self) -> u64 {
+        self.settled.load(Ordering::Relaxed)
+    }
+
+    /// 观察事件与终态的唤醒信号。
+    pub(super) fn activity(&self) -> &Notify {
+        &self.activity
+    }
+
+    /// 测量不可用或无法归属：只标记测量缺口，不阻塞对话。
+    pub(super) fn mark_measurement_gap(&self) {
+        self.sink
+            .mark_gap(StatisticsGapKind::MeasurementUnavailable);
+    }
+
+    /// 一条已验证的生成明细：生成完成即可入账，不等待所属 prompt 的终态。
+    ///
+    /// 关闭开始后封闭准入：迟到的明细只记测量缺口，不写账本。
+    pub(super) fn submit_generation(&self, window: &PromptWindow, usage: &GenerationUsage) {
+        if self.cancellation.is_cancelled() {
             self.sink
                 .mark_gap(StatisticsGapKind::MeasurementUnavailable);
             return;
+        }
+        let conversation_id = usage.conversation_uuid.to_string();
+        let record_id =
+            acp_generation_record_id(&self.account_id, &conversation_id, usage.generation_index);
+        // 首 token 与流式耗时只在该生成自身证据一致时成对记录；矛盾时保持未知。
+        let (ttft_millis, decode_millis) = match usage.ttft_millis {
+            Some(ttft)
+                if ttft <= usage.response_millis
+                    && usage
+                        .streaming_millis
+                        .is_none_or(|streaming| streaming <= usage.response_millis - ttft) =>
+            {
+                (Some(ttft), Some(usage.response_millis - ttft))
+            }
+            _ => (None, None),
         };
-        let measurement = AcpMeasurement {
-            record_id: request.record_id,
-            run_id: request.run_id,
-            window: MeasurementWindow {
-                started_at_millis: unix_millis(request.window.started_at),
-                finished_at_millis: unix_millis(request.window.finished_at),
-            },
+        let generation = AcpGeneration {
+            record_id,
+            prompt_record_id: window.record_id.clone(),
+            run_id: run_id(window.run),
             agent: self.sink.execution().agent.clone(),
             account_id: self.account_id.clone(),
-            conversation_id: usage.conversation_uuid.to_string(),
+            account_name: Some(self.account_name.clone()),
+            conversation_id,
+            generation_index: usage.generation_index,
             prompt_index: usage.prompt_index,
+            completed_at: usage.completed_at,
             usage: usage.counters,
-            response_millis: usage.response_millis,
-            calls: usage.calls,
-            reported_model: usage.reported_model,
-            // AGY's token counters do not attest to a settlement amount.
-            costs: None,
+            timing: TimingObservation {
+                ttft_millis,
+                decode_millis,
+                response_millis: Some(usage.response_millis),
+                first_output_source: FirstOutputSource::Unobserved,
+            },
+            reported_model: usage.reported_model.clone(),
+            configured_model: window.model.clone(),
+            effort: window.effort.clone(),
         };
         if let Err(error) = self
             .sink
-            .try_submit(StatisticsInput::AcpMeasurement(measurement))
+            .try_submit(StatisticsInput::AcpGeneration(Box::new(generation)))
         {
             self.sink.mark_gap(match error {
                 StatisticsAdmissionError::Conflict { .. } => StatisticsGapKind::Conflict,
-                // 执行已结束后迟到的实测只是没补上；估算仍在，不是账本丢失。
+                // 执行已结束后迟到的明细只是没补上；不是账本丢失。
                 StatisticsAdmissionError::Closed => StatisticsGapKind::MeasurementUnavailable,
                 error => gap_kind(error),
             });
+        }
+    }
+
+    fn record_window(&self, window: PromptWindow) {
+        let mut windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        windows.retain(|current| current.run != window.run);
+        windows.push_back(window);
+        while windows.len() > WINDOW_LIMIT {
+            windows.pop_front();
         }
     }
 
@@ -575,7 +656,7 @@ impl LiveBaseline {
     }
 }
 
-fn run_id(run: RunId) -> String {
+pub(super) fn run_id(run: RunId) -> String {
     format!("{}:{}", run.instance, run.sequence)
 }
 
@@ -584,13 +665,6 @@ fn unix_seconds(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .unwrap_or(0)
-}
-
-fn unix_millis(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
         .unwrap_or(0)
 }
 
@@ -776,6 +850,7 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
         StatisticsObservation::PromptStarted(PromptStarted {
             run: run(sequence),
             started_at: at(EPOCH + sequence * 10),
+            text: Some(unmatched_text()),
             model: Some(MODEL.into()),
             effort: Some("high".into()),
         })
@@ -829,6 +904,7 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
         StatisticsObservation::PromptCompleted(Box::new(PromptCompleted {
             run: run(sequence),
             started_at,
+            text: Some(unmatched_text()),
             completed_at: started_at + Duration::from_millis(window_millis.unwrap_or(0)),
             outcome,
             model: Some(MODEL.into()),
@@ -859,6 +935,7 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
         StatisticsObservation::SessionClosed(SessionClosed {
             run: run(sequence),
             started_at: at(EPOCH + sequence * 10),
+            text: Some(unmatched_text()),
             model: Some(MODEL.into()),
             effort: Some("high".into()),
             reason: SessionCloseReason::Closed,
@@ -880,6 +957,7 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
     }
 
     /// A 2 s window that matches no AGY log.
+    #[allow(dead_code)]
     pub(in crate::studio::runtime::acp_business::resources) fn unmatched_window()
     -> SuccessfulPromptWindow {
         SuccessfulPromptWindow {
@@ -926,19 +1004,38 @@ mod tests {
     use super::test_support::*;
     use super::*;
     use crate::studio::runtime::acp_business::agy_telemetry::fixture;
-    use crate::studio::runtime::acp_business::resources::throughput::MEASUREMENT_QUEUE;
 
-    /// 已验证的 AGY 轮次事实：120 tokens、1 s、3 次调用。
-    fn measured() -> TurnUsage {
-        fixture::usage(120, 1_000, 3, 5)
+    /// 一条已验证的生成明细事实。
+    fn usage(index: u64, prompt_index: u64, output_tokens: u64) -> GenerationUsage {
+        GenerationUsage {
+            generation_index: index,
+            prompt_index,
+            owner_run_id: "7:1".into(),
+            counters: pl_studio_statistics::UsageCounters {
+                input_tokens: Some(100),
+                output_tokens: Some(output_tokens),
+                cache_read_tokens: Some(10),
+                cache_write_tokens: Some(0),
+                reasoning_tokens: Some(5),
+                total_tokens: Some(110 + output_tokens),
+            },
+            ttft_millis: Some(100),
+            streaming_millis: Some(900),
+            response_millis: 1_000,
+            completed_at: 1_700_000_000,
+            reported_model: Some("gemini-3-pro".into()),
+            conversation_uuid: uuid::Uuid::parse_str(fixture::CONVERSATION_ID).unwrap(),
+        }
     }
 
-    fn request(sequence: u64, window: SuccessfulPromptWindow) -> MeasurementRequest {
-        MeasurementRequest {
-            record_id: record(sequence),
-            run_id: format!("7:{sequence}"),
-            window,
-        }
+    /// 该 run 已冻结的 prompt 边界；生成明细按它归属。
+    fn window_of(harness: &Harness, sequence: u64) -> PromptWindow {
+        harness
+            .statistics
+            .prompt_windows()
+            .into_iter()
+            .find(|window| window.run == run(sequence))
+            .expect("the prompt window is recorded")
     }
 
     /// 历史按时间倒序：`(record, outcome, evidence, source, call_count)`。
@@ -1483,14 +1580,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn measurement_replaces_the_estimate_group_and_rejects_foreign_evidence() -> Result<()> {
+    async fn generations_book_their_own_rows_and_retract_the_estimate() -> Result<()> {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
+        harness.statistics.observe(started(1));
         harness.statistics.observe(completed(
             1,
             PromptOutcome::Succeeded,
             Some(2_000),
             Some((320, 2_000)),
         ));
+        harness.statistics.observe(started(2));
         harness.statistics.observe(completed(
             2,
             PromptOutcome::Succeeded,
@@ -1500,109 +1599,104 @@ mod tests {
         let snapshot = harness.snapshot().await?;
         assert_eq!(snapshot.totals.estimated.output_tokens.known, 120);
 
-        // AGY 实测：同一 record 的补充证据，成组替换估算，不新建第二笔。
+        // 生成明细：按自身证据入账，撤回所属轮次的整轮估算，不新建第二笔轮次。
+        let window = window_of(&harness, 1);
         harness
             .statistics
-            .complete_measurement(request(1, unmatched_window()), Some(measured()));
+            .submit_generation(&window, &usage(0, 2, 120));
         let snapshot = harness.snapshot().await?;
         assert_eq!(snapshot.totals.measured.output_tokens.known, 120);
         assert_eq!(
             snapshot.totals.estimated.output_tokens.known, 40,
-            "the estimate of record 1 is replaced, not summed"
+            "record 1 的估算被撤回，而不是与明细相加"
         );
         assert_eq!(
             snapshot.totals.measured.output_tokens.completeness,
             Completeness::Complete
         );
-        assert_eq!(snapshot.totals.known_internal_api_calls.known, 3);
+        assert_eq!(snapshot.totals.known_internal_api_calls.known, 1);
         assert_eq!(
             snapshot.totals.acp_prompts.succeeded, 2,
-            "still two prompts"
+            "仍然是两轮 prompt"
         );
-        assert_eq!(
-            snapshot
-                .last_completed
-                .as_ref()
-                .map(|done| done.record_id.as_str()),
-            Some(record(2).as_str()),
-            "an older record never displaces the latest completion"
-        );
-        let page = harness
-            .service
-            .query_history(harness.agent.clone(), HistoryQuery::default())
-            .await?;
-        assert_eq!(page.items.len(), 2);
-        let upgraded = &page.items[1].observation;
-        assert_eq!(upgraded.record_id, record(1));
-        assert_eq!(upgraded.evidence, Evidence::Measured);
-        assert_eq!(upgraded.source, Source::AgYLog);
-        assert_eq!(upgraded.call_count, Some(3));
-        assert_eq!(upgraded.usage.output_tokens, Some(120));
-        assert_eq!(upgraded.timing.response_millis, Some(1_000));
         assert!(!snapshot.health.statistics_gap);
         assert!(!snapshot.health.measurement_unavailable);
+
+        // 明细先于终态的轮次：终态照常结算，但不再叠加整轮估算。
+        harness.statistics.observe(started(3));
+        let early = window_of(&harness, 3);
+        harness
+            .statistics
+            .submit_generation(&early, &usage(1, 3, 60));
+        harness.statistics.observe(completed(
+            3,
+            PromptOutcome::Succeeded,
+            Some(2_000),
+            Some((160, 2_000)),
+        ));
+        let snapshot = harness.snapshot().await?;
+        assert_eq!(snapshot.totals.measured.output_tokens.known, 180);
+        assert_eq!(snapshot.totals.estimated.output_tokens.known, 40);
+        assert_eq!(snapshot.totals.acp_prompts.succeeded, 3);
 
         // 重放同一证据：no-op。
         harness
             .statistics
-            .complete_measurement(request(1, unmatched_window()), Some(measured()));
-        let snapshot = harness.snapshot().await?;
-        assert!(!snapshot.health.statistics_gap);
-        assert_eq!(snapshot.totals.measured.output_tokens.known, 120);
-        assert_eq!(history(&harness).await.len(), 2);
+            .submit_generation(&window, &usage(0, 2, 120));
+        let replayed = harness.snapshot().await?;
+        assert_eq!(replayed.totals.measured.output_tokens.known, 180);
+        assert!(!replayed.health.statistics_gap);
 
-        // 同一外部证据归到另一 prompt：拒绝并标缺口，估算保持。
+        // 已结算字段变化：冲突并标缺口，已结算账本不被覆盖。
         harness
             .statistics
-            .complete_measurement(request(2, unmatched_window()), Some(measured()));
-        let snapshot = harness.snapshot().await?;
-        assert!(snapshot.health.statistics_gap);
-        assert_eq!(snapshot.totals.measured.output_tokens.known, 120);
-        assert_eq!(snapshot.totals.estimated.output_tokens.known, 40);
+            .submit_generation(&window, &usage(0, 2, 999));
+        let conflicted = harness.snapshot().await?;
+        assert!(conflicted.health.statistics_gap);
+        assert_eq!(conflicted.totals.measured.output_tokens.known, 180);
+
         let rows = history(&harness).await;
-        assert_eq!(rows[0].0, record(2));
-        assert_eq!(rows[0].2, Evidence::Estimated);
-        assert_eq!(rows[0].3, Source::AcpProtocol);
+        assert!(
+            rows.iter().any(
+                |(record, _, evidence, source, _)| record.starts_with("agy:")
+                    && *evidence == Evidence::Measured
+                    && *source == Source::AgYLog
+            ),
+            "{rows:?}"
+        );
         harness.close().await
     }
 
     #[tokio::test]
-    async fn a_full_measurement_queue_keeps_the_terminal_and_marks_the_gap() -> Result<()> {
+    async fn an_unattributable_or_failed_measurement_only_marks_the_gap() -> Result<()> {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
-        let (requests, _pending) = mpsc::channel::<MeasurementRequest>(MEASUREMENT_QUEUE);
-        assert!(harness.statistics.retain_measurement_queue(requests));
-        // 受理的成功终态自动申请实测；把队列填满后再多一条。
+        harness.statistics.observe(started(1));
         harness.statistics.observe(completed(
             1,
             PromptOutcome::Succeeded,
             Some(2_000),
             Some((320, 2_000)),
         ));
-        for sequence in 2..=u64::try_from(MEASUREMENT_QUEUE)? {
-            harness
-                .statistics
-                .request_measurement(run(sequence), unmatched_window());
-        }
-        harness
-            .statistics
-            .request_measurement(run(33), unmatched_window());
         let snapshot = harness.snapshot().await?;
-        assert!(
-            snapshot.health.measurement_unavailable,
-            "the lost optional measurement is a measurement gap"
-        );
-        assert!(!snapshot.health.statistics_gap, "no durable fact was lost");
-        assert_eq!(snapshot.totals.acp_prompts.succeeded, 1);
         assert_eq!(snapshot.totals.estimated.output_tokens.known, 80);
 
-        // 关闭开始后不再准入测量，也不算缺口：cleanup 会结算在途申请。
+        // 归属无法证明或读取失败：只标记测量缺口，估算保持原样，不中断对话。
+        harness.statistics.mark_measurement_gap();
+        let snapshot = harness.snapshot().await?;
+        assert!(snapshot.health.measurement_unavailable);
+        assert!(!snapshot.health.statistics_gap, "没有持久事实丢失");
+        assert_eq!(snapshot.totals.estimated.output_tokens.known, 80);
+        assert_eq!(snapshot.totals.acp_prompts.succeeded, 1);
+
+        // 关闭开始后不再准入新的明细；迟到的明细只记测量缺口。
         harness.cancellation.cancel();
+        let window = window_of(&harness, 1);
         harness
             .statistics
-            .request_measurement(run(34), unmatched_window());
+            .submit_generation(&window, &usage(0, 2, 120));
         let snapshot = harness.snapshot().await?;
+        assert_eq!(snapshot.totals.measured.output_tokens.known, 0);
         assert!(!snapshot.health.statistics_gap);
-        assert_eq!(snapshot.totals.acp_prompts.succeeded, 1);
         harness.close().await
     }
 

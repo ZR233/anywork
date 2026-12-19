@@ -435,10 +435,19 @@ pub(super) async fn migration_uncovered_costs(
     ))
     .await?
     .iter()
-    .map(|row| {
-        let observation = ledger_row(row)?.observation;
-        observation.validate()?;
-        Ok(observation)
+    .filter_map(|row| {
+        let observation = match ledger_row(row) {
+            Ok(row) => row.observation,
+            Err(error) => return Some(Err(error)),
+        };
+        // 生成明细不参与费用归属。
+        if observation.unit == crate::ObservationUnit::AcpGeneration {
+            return None;
+        }
+        Some((|| -> Result<TerminalObservation> {
+            observation.validate()?;
+            Ok(observation)
+        })())
     })
     .collect()
 }
@@ -469,7 +478,12 @@ async fn apply_ledger_terminals(
         .await?;
     tracing::debug!(operation = "cost_query_ledger", ledger_rows = ledger.len());
     for row in ledger {
-        state.apply_terminal(ledger_row(&row)?.observation)?;
+        let observation = ledger_row(&row)?.observation;
+        // 生成明细不携带费用证据；其所属 prompt 拥有费用归属，重复计入只会制造假缺口。
+        if observation.unit == crate::ObservationUnit::AcpGeneration {
+            continue;
+        }
+        state.apply_terminal(observation)?;
     }
     Ok(())
 }
@@ -514,11 +528,16 @@ pub(super) async fn read_agent_completed_sample(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
 ) -> Result<Option<AgentLatestRow>> {
+    // 生成明细是轮次的内部调用，不是「最近完成的 prompt」；但同秒轮次仍按数值顺序取最大序号。
+    const NOT_GENERATION: &str = " AND NOT (kind='acp' AND COALESCE(json_extract(
+            COALESCE(effective_observation_json,observation_json),'$.unit'),'')='acpGeneration')";
     let row = db
         .query_one_raw(statement(
-            "SELECT recorded_at,kind,inference_id,run_id,instance_id,COALESCE(effective_observation_json,observation_json) AS observation_json,billing_json
-             FROM api_call_ledger WHERE session_id=? AND agent_id=?
-             ORDER BY recorded_at DESC,kind,inference_id DESC LIMIT 1",
+            &format!(
+                "SELECT recorded_at,kind,inference_id,run_id,instance_id,COALESCE(effective_observation_json,observation_json) AS observation_json,billing_json
+                 FROM api_call_ledger WHERE session_id=? AND agent_id=?{NOT_GENERATION}
+                 ORDER BY recorded_at DESC,kind,inference_id DESC LIMIT 1"
+            ),
             agent_values(agent),
         ))
         .await?;
@@ -550,10 +569,12 @@ pub(super) async fn read_agent_completed_sample(
     ]);
     let row = db
         .query_one_raw(statement(
-            "SELECT recorded_at,kind,inference_id,run_id,instance_id,COALESCE(effective_observation_json,observation_json) AS observation_json,billing_json
-             FROM api_call_ledger WHERE session_id=? AND agent_id=? AND recorded_at=?
-               AND kind='acp' AND inference_id>=? AND inference_id<? AND instance_id=?
-             ORDER BY length(inference_id) DESC,inference_id DESC LIMIT 1",
+            &format!(
+                "SELECT recorded_at,kind,inference_id,run_id,instance_id,COALESCE(effective_observation_json,observation_json) AS observation_json,billing_json
+                 FROM api_call_ledger WHERE session_id=? AND agent_id=? AND recorded_at=?
+                   AND kind='acp' AND inference_id>=? AND inference_id<? AND instance_id=?{NOT_GENERATION}
+                 ORDER BY length(inference_id) DESC,inference_id DESC LIMIT 1"
+            ),
             values,
         ))
         .await?;

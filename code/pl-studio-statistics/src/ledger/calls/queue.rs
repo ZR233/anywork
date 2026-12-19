@@ -9,8 +9,8 @@ pub(super) enum CallMutation {
     Native(Box<native::NativeCall>),
     /// 一个 ACP prompt 的终态（含可选正文估算样本）。
     AcpTerminal(Box<acp::AcpTerminalFact>),
-    /// 同一 ACP 终态的 AGY 实测补全。
-    AcpMeasurement(Box<acp::AcpMeasurementFact>),
+    /// 一条已归属的 AGY 生成明细；可以先于所属 prompt 终态入队。
+    AcpGeneration(Box<acp::AcpGenerationFact>),
     /// 对端累计费用的最新快照。
     AcpCost(Box<acp::AcpCostFact>),
 }
@@ -21,7 +21,7 @@ impl CallMutation {
             Self::Native(event) => event.identity.as_ref().map(|identity| &identity.agent),
             Self::Billing(record) => record.identity.as_ref().map(|identity| &identity.agent),
             Self::AcpTerminal(fact) => Some(&fact.agent),
-            Self::AcpMeasurement(fact) => Some(&fact.agent),
+            Self::AcpGeneration(fact) => Some(&fact.agent),
             Self::AcpCost(fact) => Some(&fact.agent),
             #[cfg(test)]
             Self::Records(_) => None,
@@ -61,7 +61,7 @@ impl CallMutation {
             Self::Billing(record) => record.retained_bytes(),
             Self::Native(event) => event.retained_bytes(),
             Self::AcpTerminal(fact) => fact.retained_bytes(),
-            Self::AcpMeasurement(fact) => fact.retained_bytes(),
+            Self::AcpGeneration(fact) => fact.retained_bytes(),
             Self::AcpCost(fact) => fact.retained_bytes(),
         }
     }

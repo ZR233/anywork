@@ -132,6 +132,11 @@ enum ObservationUnit {
 
   /// One ACP prompt whatever happened internally; never an API request count.
   acpPrompt,
+
+  /// One verified generation of an ACP conversation archive; the counted unit
+  /// of ACP measurement. It belongs to exactly one prompt and is never a
+  /// prompt itself.
+  acpGeneration,
 }
 
 /// Final result of one terminal.

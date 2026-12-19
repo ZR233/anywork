@@ -16,16 +16,18 @@ mod snapshot;
 
 pub use agent::{AgentExecutionKey, AgentKey};
 pub use feed::{
-    StatisticsEffortPage, StatisticsError, StatisticsFeed, StatisticsFeedHeader,
-    StatisticsHistoryPage, StatisticsPublisher, StatisticsReadScope, StatisticsSummary,
-    StatisticsSummaryPage,
+    StatisticsCallIdentity, StatisticsChanges, StatisticsDelivery, StatisticsEffortPage,
+    StatisticsError, StatisticsFeed, StatisticsFeedHeader, StatisticsHistoryChange,
+    StatisticsHistoryChangePage, StatisticsHistoryPage, StatisticsPublisher, StatisticsReadScope,
+    StatisticsSummary, StatisticsSummaryChange, StatisticsSummaryChangePage,
+    StatisticsSummaryIdentity, StatisticsSummaryMaterial, StatisticsSummaryPage,
 };
 pub use input::{
     AcpCostClassification, AcpCostCoverageScope, AcpCostInterval, AcpCostObservation,
-    AcpCostSessionOrigin, AcpMeasurement, AcpPromptCostScope, AcpRemoteSession, ContextObservation,
-    CostCoverageUnit, Evidence, LiveObservation, MeasurementWindow, ObservationUnit, Outcome,
-    ReportedCostKind, RunCorrelation, Source, StatisticsAdmissionError, StatisticsInput,
-    StatisticsPhase, TerminalObservation, TimingObservation, UsageCounters,
+    AcpCostSessionOrigin, AcpGeneration, AcpPromptCostScope, AcpRemoteSession, ContextObservation,
+    CostCoverageUnit, Evidence, LiveObservation, ObservationUnit, Outcome, ReportedCostKind,
+    RunCorrelation, Source, StatisticsAdmissionError, StatisticsInput, StatisticsPhase,
+    TerminalObservation, TimingObservation, UsageCounters, acp_generation_record_id,
 };
 pub use models::{
     MetricAvailability, ModelMatchState, StudioModelPerformanceEffortSummary,

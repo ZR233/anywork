@@ -218,6 +218,30 @@ final class _DemoStatisticsScope implements StatisticsReadScope {
     );
   }
 
+  /// The demo source publishes one complete baseline; it has no predecessor to project
+  /// changes against, exactly like a native baseline publication.
+  @override
+  Future<StatisticsPage<StatisticsSummaryChange>> readSummaryChanges(
+    int offset,
+    int limit,
+  ) async => _noChanges();
+
+  @override
+  Future<StatisticsPage<StatisticsHistoryChange>> readHistoryChanges(
+    int offset,
+    int limit,
+  ) async => _noChanges();
+
+  Never _noChanges() {
+    _ensureOpen();
+    throw StatisticsFailure.local(
+      category: StatisticsFailureCategory.protocol,
+      code: StudioFailureCode.protocol,
+      message: 'Demo statistics baseline has no change projection',
+      retryable: false,
+    );
+  }
+
   StatisticsPage<T> _page<T>(
     List<T> values,
     int offset,

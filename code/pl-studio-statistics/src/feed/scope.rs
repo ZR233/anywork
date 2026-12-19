@@ -7,8 +7,47 @@ use crate::CostSummary;
 
 use super::{
     FeedInner, MAX_PAGE_ITEMS, MAX_SOURCE_PAGE_BYTES, StatisticsEffortPage, StatisticsError,
-    StatisticsHistoryPage, StatisticsPublication, StatisticsSummary, StatisticsSummaryPage,
+    StatisticsHistoryChange, StatisticsHistoryPage, StatisticsPublication, StatisticsSummary,
+    StatisticsSummaryChange, StatisticsSummaryPage,
 };
+
+/// One page of stable-identity summary changes of an immutable publication.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatisticsSummaryChangePage {
+    pub owner_epoch: String,
+    pub feed_id: String,
+    pub scope_id: String,
+    pub publication_revision: u64,
+    pub material_revision: u64,
+    /// Material revision the changes of this page apply onto.
+    pub base_material_revision: u64,
+    pub offset: u64,
+    pub total_count: u64,
+    pub next_offset: Option<u64>,
+    /// Number of bytes in the source-encoded page, not a wire or process-memory estimate.
+    pub source_bytes: u64,
+    pub items: Vec<StatisticsSummaryChange>,
+}
+
+/// One page of stable-identity history changes of an immutable publication.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatisticsHistoryChangePage {
+    pub owner_epoch: String,
+    pub feed_id: String,
+    pub scope_id: String,
+    pub publication_revision: u64,
+    pub material_revision: u64,
+    /// Material revision the changes of this page apply onto.
+    pub base_material_revision: u64,
+    pub offset: u64,
+    pub total_count: u64,
+    pub next_offset: Option<u64>,
+    /// Number of bytes in the source-encoded page, not a wire or process-memory estimate.
+    pub source_bytes: u64,
+    pub items: Vec<StatisticsHistoryChange>,
+}
 
 struct ScopeState {
     closed: bool,
@@ -151,6 +190,70 @@ impl StatisticsReadScope {
         })
     }
 
+    /// Reads one page of stable-identity summary changes of this exact publication.
+    ///
+    /// A baseline publication has no predecessor to project against; reading its changes is a
+    /// typed reference error instead of an empty page that a consumer could mistake for
+    /// "nothing changed".
+    pub fn read_summary_changes(
+        &self,
+        offset: u64,
+        limit: u32,
+    ) -> Result<StatisticsSummaryChangePage, StatisticsError> {
+        let _page = self.inner.begin_page()?;
+        self.inner.ensure_continuous()?;
+        let page = read_page(
+            &self.inner.publication.changes.summaries,
+            offset,
+            limit,
+            Clone::clone,
+        )?;
+        self.inner.ensure_open()?;
+        Ok(StatisticsSummaryChangePage {
+            owner_epoch: self.inner.publication.owner_epoch.clone(),
+            feed_id: self.inner.feed_id()?,
+            scope_id: self.inner.id.clone(),
+            publication_revision: self.inner.publication.publication_revision,
+            material_revision: self.inner.publication.summaries_revision,
+            base_material_revision: self.inner.publication.base_summaries_revision,
+            offset,
+            total_count: page.total_count,
+            next_offset: page.next_offset,
+            source_bytes: page.source_bytes,
+            items: page.items,
+        })
+    }
+
+    /// Reads one page of stable-identity history changes of this exact publication.
+    pub fn read_history_changes(
+        &self,
+        offset: u64,
+        limit: u32,
+    ) -> Result<StatisticsHistoryChangePage, StatisticsError> {
+        let _page = self.inner.begin_page()?;
+        self.inner.ensure_continuous()?;
+        let page = read_page(
+            &self.inner.publication.changes.history,
+            offset,
+            limit,
+            Clone::clone,
+        )?;
+        self.inner.ensure_open()?;
+        Ok(StatisticsHistoryChangePage {
+            owner_epoch: self.inner.publication.owner_epoch.clone(),
+            feed_id: self.inner.feed_id()?,
+            scope_id: self.inner.id.clone(),
+            publication_revision: self.inner.publication.publication_revision,
+            material_revision: self.inner.publication.history_revision,
+            base_material_revision: self.inner.publication.base_history_revision,
+            offset,
+            total_count: page.total_count,
+            next_offset: page.next_offset,
+            source_bytes: page.source_bytes,
+            items: page.items,
+        })
+    }
+
     pub fn request_close(&self) {
         self.inner.request_close();
     }
@@ -213,6 +316,15 @@ impl ReadScopeInner {
             Err(StatisticsError::Closed)
         } else {
             Ok(())
+        }
+    }
+
+    /// Change pages exist only for publications projected against a predecessor.
+    fn ensure_continuous(&self) -> Result<(), StatisticsError> {
+        if self.publication.continuous {
+            Ok(())
+        } else {
+            Err(StatisticsError::InvalidReference)
         }
     }
 

@@ -21,6 +21,7 @@ pub const EVIDENCE_ESTIMATED: &str = "estimated";
 pub const EVIDENCE_UNKNOWN: &str = "unknown";
 pub const UNIT_API_ATTEMPT: &str = "apiAttempt";
 pub const UNIT_ACP_PROMPT: &str = "acpPrompt";
+pub const UNIT_ACP_GENERATION: &str = "acpGeneration";
 pub const UNIT_UNKNOWN: &str = "unknown";
 
 /// 一条成功调用样本；未测得的时延保持 `None`，绝不折叠成零时延。
@@ -51,24 +52,6 @@ pub struct PerformanceSample {
     pub evidence: &'static str,
     pub unit: &'static str,
     /// 一个 ACP prompt 内已验证的内部模型调用数；Native 单次 API 调用与估算样本为 `None`。
-    pub call_count: Option<i64>,
-}
-
-/// 已验证的 AGY 实测：替换同一 `(thread_id,call_id)` 的估算样本，或在估算缺失时补建样本。
-#[derive(Debug, Clone)]
-pub struct MeasuredAcpSample {
-    pub thread_id: String,
-    pub call_id: String,
-    /// 原终态的观测时间，不是补全入库时间；保持与被替换估算相同的裁剪位置。
-    pub completed_at: i64,
-    pub session_id: String,
-    pub agent_id: String,
-    pub account_id: String,
-    pub account_display_name: String,
-    pub reported_model: Option<String>,
-    pub effort: Option<String>,
-    pub output_tokens: i64,
-    pub response_millis: i64,
     pub call_count: Option<i64>,
 }
 
@@ -129,78 +112,6 @@ pub async fn record(db: &impl ConnectionTrait, sample: &PerformanceSample) -> Re
     ))
     .await?;
     Ok(())
-}
-
-/// 同一 `(thread_id,call_id)` 成组替换为实测：tokens/耗时/质量/来源一起换，绝不产生第二行。
-///
-/// 估算与实测的时间基准不同，因此不保留估算的任何数值或模型身份；`model_id` 保持未知，
-/// AGY 日志不证明每次实际调用的模型。估算缺失时按同一终态时间补建样本。
-pub async fn replace_with_measurement(
-    db: &impl ConnectionTrait,
-    sample: &MeasuredAcpSample,
-) -> Result<()> {
-    let updated = db
-        .execute_raw(statement(
-            "UPDATE performance_samples SET
-                account_id=?,account_display_name=?,model_id=NULL,sent_model=NULL,reported_model=?,
-                effort=?,output_tokens=?,ttft_millis=NULL,decode_millis=NULL,response_millis=?,
-                purpose=NULL,usage_status=?,first_output_source=?,throughput_valid=1,
-                requested_service_tier='notApplicable',session_id=?,agent_id=?,
-                source=?,evidence=?,unit=?,call_count=?
-             WHERE thread_id=? AND call_id=?",
-            vec![
-                sample.account_id.clone().into(),
-                sample.account_display_name.clone().into(),
-                sample.reported_model.clone().into(),
-                sample.effort.clone().into(),
-                sample.output_tokens.into(),
-                sample.response_millis.into(),
-                enum_text(UsageStatus::Partial)?.into(),
-                enum_text(FirstOutputSource::Unobserved)?.into(),
-                sample.session_id.clone().into(),
-                sample.agent_id.clone().into(),
-                SOURCE_AGY_LOG.into(),
-                EVIDENCE_MEASURED.into(),
-                UNIT_ACP_PROMPT.into(),
-                sample.call_count.into(),
-                sample.thread_id.clone().into(),
-                sample.call_id.clone().into(),
-            ],
-        ))
-        .await?;
-    if updated.rows_affected() > 0 {
-        return Ok(());
-    }
-    record(
-        db,
-        &PerformanceSample {
-            thread_id: sample.thread_id.clone(),
-            call_id: sample.call_id.clone(),
-            purpose: None,
-            usage_status: UsageStatus::Partial,
-            first_output_source: FirstOutputSource::Unobserved,
-            throughput_valid: true,
-            completed_at: sample.completed_at,
-            account_id: Some(sample.account_id.clone()),
-            account_display_name: Some(sample.account_display_name.clone()),
-            model_id: None,
-            sent_model: None,
-            reported_model: sample.reported_model.clone(),
-            effort: sample.effort.clone(),
-            requested_service_tier: Some("notApplicable".into()),
-            output_tokens: Some(sample.output_tokens),
-            ttft_millis: None,
-            decode_millis: None,
-            response_millis: Some(sample.response_millis),
-            session_id: Some(sample.session_id.clone()),
-            agent_id: Some(sample.agent_id.clone()),
-            source: SOURCE_AGY_LOG,
-            evidence: EVIDENCE_MEASURED,
-            unit: UNIT_ACP_PROMPT,
-            call_count: sample.call_count,
-        },
-    )
-    .await
 }
 
 fn enum_text(value: impl serde::Serialize) -> Result<String> {
@@ -308,7 +219,7 @@ pub async fn read_summary(
         .query_all_raw(statement(
             "WITH eligible AS (
                 SELECT *, CASE WHEN source='agyLog' AND evidence='measured'
-                    AND unit='acpPrompt' AND reported_model IS NOT NULL
+                    AND unit IN ('acpPrompt','acpGeneration') AND reported_model IS NOT NULL
                     AND TRIM(reported_model)<>'' THEN reported_model END AS agy_model
                 FROM performance_samples
                 WHERE account_id IS NOT NULL AND account_id<>''

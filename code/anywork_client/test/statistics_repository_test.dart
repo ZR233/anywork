@@ -85,6 +85,9 @@ void main() {
             ),
             closeGate: closeGate,
           ),
+          StatisticsConnectionPlan(
+            initial: _publication(ownerEpoch: 'owner-3'),
+          ),
         ]);
         final repository = _repository(port, 'refresh-same-revisions');
         repository.refresh();
@@ -102,6 +105,8 @@ void main() {
           repository.state.connection.phase,
           StatisticsConnectionPhase.reconnecting,
         );
+        // The in-flight publication is never abandoned; repeated intents merge into one
+        // fresh baseline after this attempt settles.
         repository.refresh();
         repository.refresh();
         pageGate.release.complete();
@@ -111,27 +116,33 @@ void main() {
         ackGate.release.complete();
         await closeGate.entered.future;
         repository.refresh();
-        expect(repository.state.snapshot, same(first.snapshot));
         expect(port.openCalls, 2);
         closeGate.release.complete();
         final refreshed = await _waitForState(
           repository,
-          (state) => state.connection.phase == StatisticsConnectionPhase.ready,
+          (state) =>
+              state.connection.phase == StatisticsConnectionPhase.ready &&
+              state.snapshot?.ownerEpoch == 'owner-3',
         );
-        expect(refreshed.snapshot, first.snapshot);
         expect(refreshed.snapshot, isNot(same(first.snapshot)));
         expect(connection.summaryOffsets, [0]);
         expect(connection.historyOffsets, [0]);
         expect(connection.acknowledgedSequences, [1]);
         expect(connection.isClosed, isTrue);
-        expect(port.openCalls, 2);
+        expect(port.openCalls, 3);
         demand.release();
+        // Leaving the page closes the feed and settles to idle; a refresh without visible
+        // demand must not open a replacement.
+        await _waitForState(
+          repository,
+          (state) => state.connection.phase == StatisticsConnectionPhase.idle,
+        );
         repository.refresh();
         expect(
           repository.state.connection.phase,
           StatisticsConnectionPhase.idle,
         );
-        expect(port.openCalls, 2);
+        expect(port.openCalls, 3);
         expect((await repository.close(budget: _budget())).complete, isTrue);
       },
     );
@@ -281,10 +292,13 @@ void main() {
       final repository = _repository(port, 'scope-owner');
       final demand = repository.acquireVisibleDemand();
       final connection = await port.waitForConnection(1);
-      await scopeCloseGate.entered.future;
-      expect(repository.state.snapshot, isNull);
+      await _waitForState(
+        repository,
+        (state) => state.connection.phase == StatisticsConnectionPhase.ready,
+      );
       expect(connection.acknowledgedSequences, [1]);
       expect(connection.closeCalls, 0);
+      // The consumed scope stays owned by this attempt until its release is confirmed.
       final timedOut = await repository.close(
         budget: ClientCloseBudget(Duration.zero),
       );
@@ -306,34 +320,310 @@ void main() {
       expect(connection.closeCalls, 1);
       expect(connection.isClosed, isTrue);
       expect(port.openCalls, 1);
-      expect(repository.state.snapshot, isNull);
       demand.release();
     });
 
-    test('one visible read closes its feed before becoming ready', () async {
-      final pageGate = StatisticsTestGate();
+    test(
+      'a visible demand keeps observing and reduces later publications',
+      () async {
+        final pageGate = StatisticsTestGate();
+        final port = ControlledStatisticsFeedPort([
+          StatisticsConnectionPlan(
+            initial: _publication(historyGate: pageGate),
+          ),
+        ]);
+        final repository = _repository(port, 'continuous');
+        final demand = repository.acquireVisibleDemand();
+        final connection = await port.waitForConnection(1);
+        await pageGate.entered.future;
+        // A publication that arrives while the baseline is still materializing is not dropped.
+        connection.emit(_publication(sequence: 2, publicationRevision: 2));
+        pageGate.release.complete();
+        final second = await _waitForState(
+          repository,
+          (state) =>
+              state.connection.phase == StatisticsConnectionPhase.ready &&
+              state.snapshot?.publicationRevision == 2,
+        );
+        try {
+          expect(second.snapshot!.publicationRevision, 2);
+          expect(connection.acknowledgedSequences, [1, 2]);
+          expect(connection.scopeOpenCalls, 2);
+          // The feed stays open while the page is visible.
+          expect(connection.isClosed, isFalse);
+        } finally {
+          demand.release();
+          await _waitForState(
+            repository,
+            (state) => state.connection.phase == StatisticsConnectionPhase.idle,
+          );
+          expect(connection.isClosed, isTrue);
+          expect((await repository.close(budget: _budget())).complete, isTrue);
+        }
+      },
+    );
+
+    test('a change projection reduces onto the held material and reuses unchanged rows', () async {
       final port = ControlledStatisticsFeedPort([
-        StatisticsConnectionPlan(initial: _publication(historyGate: pageGate)),
+        StatisticsConnectionPlan(
+          initial: _publication(
+            summaries: [_summaryItem('model-1'), _summaryItem('model-2')],
+            history: [_sample(0), _sample(1)],
+          ),
+        ),
       ]);
-      final repository = _repository(port, 'one-read');
+      final repository = _repository(port, 'changes');
       final demand = repository.acquireVisibleDemand();
       final connection = await port.waitForConnection(1);
-      await pageGate.entered.future;
-      connection.emit(_publication(sequence: 2, publicationRevision: 2));
-      pageGate.release.complete();
+      final baseline = await _waitForState(
+        repository,
+        (state) => state.connection.phase == StatisticsConnectionPhase.ready,
+      );
+
+      connection.emit(
+        _publication(
+          sequence: 2,
+          publicationRevision: 2,
+          summariesRevision: 2,
+          historyRevision: 2,
+          summaries: [_summaryItem('model-1')],
+          history: [_sample(0), _sample(2)],
+          delivery: StatisticsDelivery.changes,
+          baseSummariesRevision: 1,
+          baseHistoryRevision: 1,
+          summaryChanges: [
+            StatisticsSummaryChange(
+              accountId: 'account-model-1',
+              modelId: 'model-1',
+              position: 0,
+              summary: StatisticsSummary(
+                accountId: 'account-model-1',
+                accountDisplayName: 'Account model-1',
+                modelId: 'model-1',
+                sampleCount: 9,
+                completionTokens: 20,
+                totalTtftMillis: 40,
+                ttftSampleCount: 1,
+                totalResponseMillis: 200,
+                tokensPerSecond: 100,
+                averageTtftMillis: 40,
+                averageResponseMillis: 200,
+              ),
+            ),
+            const StatisticsSummaryChange(
+              accountId: 'account-model-2',
+              modelId: 'model-2',
+            ),
+          ],
+          historyChanges: [
+            StatisticsHistoryChange(
+              threadId: 'thread-statistics',
+              callId: 'call-2',
+              position: 1,
+              sample: _sample(2),
+            ),
+            const StatisticsHistoryChange(
+              threadId: 'thread-statistics',
+              callId: 'call-1',
+            ),
+          ],
+        ),
+      );
+
+      final reduced = await _waitForState(
+        repository,
+        (state) =>
+            state.connection.phase == StatisticsConnectionPhase.ready &&
+            state.snapshot?.publicationRevision == 2,
+      );
+      expect(reduced.snapshot!.summaries, hasLength(1));
+      expect(reduced.snapshot!.summaries.single.modelId, 'model-1');
+      expect(reduced.snapshot!.summaries.single.sampleCount, 9);
+      expect(reduced.snapshot!.history.map((sample) => sample.callId), [
+        'call-0',
+        'call-2',
+      ]);
+      // Unchanged rows keep the exact objects the consumer already held.
+      expect(
+        identical(
+          reduced.snapshot!.history.first,
+          baseline.snapshot!.history.first,
+        ),
+        isTrue,
+      );
+      // Only the changed material was read; the baseline is not retransmitted.
+      expect(connection.summaryOffsets, [0]);
+      expect(connection.summaryChangeOffsets, [0]);
+      expect(connection.historyChangeOffsets, [0]);
+      expect(connection.acknowledgedSequences, [1, 2]);
+
+      demand.release();
+      expect((await repository.close(budget: _budget())).complete, isTrue);
+    });
+
+    test(
+      'a projection this consumer cannot apply re-reads the complete baseline',
+      () async {
+        final port = ControlledStatisticsFeedPort([
+          StatisticsConnectionPlan(
+            initial: _publication(
+              summaries: [_summaryItem('model-1')],
+              history: [_sample(0)],
+            ),
+          ),
+        ]);
+        final repository = _repository(port, 'discontinuity');
+        final demand = repository.acquireVisibleDemand();
+        final connection = await port.waitForConnection(1);
+        await _waitForState(
+          repository,
+          (state) => state.connection.phase == StatisticsConnectionPhase.ready,
+        );
+
+        connection.emit(
+          _publication(
+            sequence: 2,
+            publicationRevision: 2,
+            summariesRevision: 3,
+            historyRevision: 3,
+            summaries: [_summaryItem('model-2')],
+            history: [_sample(1)],
+            delivery: StatisticsDelivery.changes,
+            // The base revisions do not identify the material this consumer holds.
+            baseSummariesRevision: 2,
+            baseHistoryRevision: 2,
+            summaryChanges: const [],
+            historyChanges: const [],
+          ),
+        );
+
+        final recovered = await _waitForState(
+          repository,
+          (state) =>
+              state.connection.phase == StatisticsConnectionPhase.ready &&
+              state.snapshot?.publicationRevision == 2,
+        );
+        expect(recovered.snapshot!.summaries.single.modelId, 'model-2');
+        expect(recovered.snapshot!.history.single.callId, 'call-1');
+        // Continuity was lost, so the complete bounded material was read again.
+        expect(connection.summaryOffsets, [0, 0]);
+        expect(connection.historyOffsets, [0, 0]);
+        expect(connection.summaryChangeOffsets, isEmpty);
+
+        demand.release();
+        expect((await repository.close(budget: _budget())).complete, isTrue);
+      },
+    );
+
+    test('a status header that does not identify the held material recovers the baseline before ACK', () async {
+      final historyGate = StatisticsTestGate();
+      final port = ControlledStatisticsFeedPort([
+        StatisticsConnectionPlan(
+          initial: _publication(
+            summaries: [_summaryItem('model-1')],
+            history: [_sample(0)],
+          ),
+        ),
+      ]);
+      final repository = _repository(port, 'status-validation');
+      final demand = repository.acquireVisibleDemand();
+      final connection = await port.waitForConnection(1);
       await _waitForState(
         repository,
         (state) => state.connection.phase == StatisticsConnectionPhase.ready,
       );
-      try {
-        expect(connection.isClosed, isTrue);
-        expect(repository.state.snapshot!.publicationRevision, 1);
-        expect(connection.acknowledgedSequences, [1]);
-        expect(connection.scopeOpenCalls, 1);
-      } finally {
-        demand.release();
-        expect((await repository.close(budget: _budget())).complete, isTrue);
-      }
+
+      // The header claims another material size than the one this consumer holds, so the
+      // status-only fast path must not acknowledge it.
+      connection.emit(
+        _publication(
+          sequence: 2,
+          publicationRevision: 2,
+          summaries: [_summaryItem('model-1'), _summaryItem('model-2')],
+          history: [_sample(0)],
+          delivery: StatisticsDelivery.changes,
+          baseSummariesRevision: 1,
+          baseHistoryRevision: 1,
+          historyGate: historyGate,
+        ),
+      );
+
+      await historyGate.entered.future;
+      // Validation precedes the acknowledgement: the delivery is still unacknowledged while
+      // the complete baseline is recovered from the scope of this same delivery.
+      expect(connection.acknowledgedSequences, [1]);
+      expect(connection.scopeOpenCalls, 2);
+      expect(connection.summaryChangeOffsets, isEmpty);
+      historyGate.release.complete();
+
+      final recovered = await _waitForState(
+        repository,
+        (state) =>
+            state.connection.phase == StatisticsConnectionPhase.ready &&
+            state.snapshot?.publicationRevision == 2,
+      );
+      expect(recovered.snapshot!.summaries, hasLength(2));
+      expect(connection.acknowledgedSequences, [1, 2]);
+
+      demand.release();
+      expect((await repository.close(budget: _budget())).complete, isTrue);
+    });
+
+    test('a status-only publication reads no material and keeps the held rows', () async {
+      final summaries = [_summaryItem('model-1'), _summaryItem('model-2')];
+      final history = [_sample(0), _sample(1)];
+      final port = ControlledStatisticsFeedPort([
+        StatisticsConnectionPlan(
+          initial: _publication(summaries: summaries, history: history),
+        ),
+      ]);
+      final repository = _repository(port, 'status-only');
+      final demand = repository.acquireVisibleDemand();
+      final connection = await port.waitForConnection(1);
+      final baseline = await _waitForState(
+        repository,
+        (state) => state.connection.phase == StatisticsConnectionPhase.ready,
+      );
+
+      connection.emit(
+        _publication(
+          sequence: 2,
+          publicationRevision: 2,
+          summaries: summaries,
+          history: history,
+          delivery: StatisticsDelivery.changes,
+          baseSummariesRevision: 1,
+          baseHistoryRevision: 1,
+          statisticsPending: true,
+        ),
+      );
+
+      final status = await _waitForState(
+        repository,
+        (state) =>
+            state.connection.phase == StatisticsConnectionPhase.ready &&
+            state.snapshot?.publicationRevision == 2,
+      );
+      expect(status.snapshot!.statisticsPending, isTrue);
+      // The header changed; the material objects are the ones the consumer already held.
+      expect(
+        identical(status.snapshot!.summaries, baseline.snapshot!.summaries),
+        isTrue,
+      );
+      expect(
+        identical(status.snapshot!.history, baseline.snapshot!.history),
+        isTrue,
+      );
+      // No scope was opened and no page was read for a status-only publication.
+      expect(connection.scopeOpenCalls, 1);
+      expect(connection.summaryOffsets, [0]);
+      expect(connection.historyOffsets, [0]);
+      expect(connection.summaryChangeOffsets, isEmpty);
+      expect(connection.historyChangeOffsets, isEmpty);
+      expect(connection.acknowledgedSequences, [1, 2]);
+
+      demand.release();
+      expect((await repository.close(budget: _budget())).complete, isTrue);
     });
 
     test(
@@ -348,7 +638,8 @@ void main() {
           if (state.connection.phase != StatisticsConnectionPhase.ready ||
               closing.isCompleted)
             return;
-          expect(port.connections.single.isClosed, isTrue);
+          // The feed stays open while the page is visible.
+          expect(port.connections.single.isClosed, isFalse);
           repository.refresh();
           closing.complete(repository.close(budget: _budget()));
         });
@@ -440,7 +731,7 @@ void main() {
           [0, 128],
         );
         expect(connection.acknowledgedSequences, [1]);
-        expect(connection.isClosed, isTrue);
+        expect(connection.isClosed, isFalse);
         expect(
           () => baseline.snapshot!.history.clear(),
           throwsUnsupportedError,
@@ -566,7 +857,7 @@ void main() {
             state.snapshot?.ownerEpoch == 'new-owner',
       );
       expect(newReady.snapshot!.feedId, 'new-feed');
-      expect(port.connections.last.isClosed, isTrue);
+      expect(port.connections.last.isClosed, isFalse);
       secondDemand.release();
       expect((await repository.close(budget: _budget())).complete, isTrue);
     });
@@ -639,10 +930,13 @@ void main() {
     );
 
     test(
-      'connecting observation may refresh without opening a second feed',
+      'connecting observation may refresh and merges into one fresh baseline',
       () async {
         final port = ControlledStatisticsFeedPort([
           StatisticsConnectionPlan(initial: _publication()),
+          StatisticsConnectionPlan(
+            initial: _publication(ownerEpoch: 'owner-2'),
+          ),
         ]);
         final repository = _repository(port, 'connecting-retry-reentry');
         var retried = false;
@@ -655,19 +949,18 @@ void main() {
         });
         final demand = repository.acquireVisibleDemand();
 
-        final call = port.waitForOpenCall(1);
-        await call.timeout(const Duration(seconds: 5));
-        final connection = await port
-            .waitForConnection(1)
-            .timeout(const Duration(seconds: 5));
+        await port.waitForOpenCall(1).timeout(const Duration(seconds: 5));
         final ready = await _waitForState(
           repository,
-          (state) => state.connection.phase == StatisticsConnectionPhase.ready,
+          (state) =>
+              state.connection.phase == StatisticsConnectionPhase.ready &&
+              state.snapshot?.ownerEpoch == 'owner-2',
         );
 
         expect(retried, isTrue);
         expect(ready.snapshot, isNotNull);
-        expect(port.openCalls, 1);
+        // The first delivery was not abandoned; exactly one fresh baseline replaced it.
+        expect(port.openCalls, 2);
         expect(
           repository.state.connection.phase,
           StatisticsConnectionPhase.ready,
@@ -676,7 +969,6 @@ void main() {
         demand.release();
         expect((await repository.close(budget: _budget())).complete, isTrue);
         observation.cancel();
-        expect(connection.isClosed, isTrue);
       },
     );
 
@@ -931,7 +1223,8 @@ void main() {
       expect(second.state.snapshot!.feedId, 'feed-b');
 
       firstDemand.release();
-      expect(connectionA.isClosed, isTrue);
+      // One lease of two still observes the same feed.
+      expect(connectionA.isClosed, isFalse);
       secondDemand.release();
       await _waitForState(
         first,
@@ -939,7 +1232,7 @@ void main() {
       );
       expect(connectionA.isClosed, isTrue);
       expect(second.state.connection.phase, StatisticsConnectionPhase.ready);
-      expect(connectionB.isClosed, isTrue);
+      expect(connectionB.isClosed, isFalse);
 
       otherGraphDemand.release();
       expect((await first.close(budget: _budget())).complete, isTrue);
@@ -957,8 +1250,17 @@ void main() {
         final connection = await port.waitForConnection(1);
         await _waitForState(
           repository,
-          (state) => state.connection.phase == StatisticsConnectionPhase.failed,
+          (state) => state.connection.phase == StatisticsConnectionPhase.ready,
         );
+        // Leaving the page retires the feed; its close stays unconfirmed.
+        demand.release();
+        // The same owner is retained: an explicit cleanup retry joins the admitted
+        // retirement instead of opening a replacement, and reports its unconfirmed close.
+        final hidden = await repository.retryCleanup(budget: _budget());
+        expect(hidden.complete, isFalse);
+        expect(hidden.unresolved, hasLength(1));
+        expect(connection.closeCalls, 1);
+        expect(port.openCalls, 1);
 
         final unresolved = await repository.close(budget: _budget());
         expect(unresolved.complete, isFalse);
@@ -994,18 +1296,22 @@ void main() {
         ]);
         final repository = _repository(port, 'refresh-cleanup');
         final demand = repository.acquireVisibleDemand();
-        final lastGood = await _waitForState(
+        await _waitForState(
           repository,
           (state) => state.connection.phase == StatisticsConnectionPhase.ready,
         );
         repository.refresh();
         final connection = await port.waitForConnection(2);
-        await closeGate.entered.future;
-        expect(repository.state.snapshot, same(lastGood.snapshot));
-        expect(
-          repository.state.connection.phase,
-          StatisticsConnectionPhase.reconnecting,
+        final discarded = await _waitForState(
+          repository,
+          (state) =>
+              state.connection.phase == StatisticsConnectionPhase.ready &&
+              state.snapshot?.ownerEpoch == 'discarded',
         );
+        // Retiring the same owner keeps its resources until a cleanup retry confirms them.
+        repository.refresh();
+        await closeGate.entered.future;
+        expect(repository.state.snapshot, same(discarded.snapshot));
         repository.refresh();
         repository.refresh();
         expect(port.openCalls, 2);
@@ -1014,7 +1320,7 @@ void main() {
           repository,
           (state) => state.connection.phase == StatisticsConnectionPhase.failed,
         );
-        expect(firstFailure.snapshot, same(lastGood.snapshot));
+        expect(firstFailure.snapshot, same(discarded.snapshot));
         expect(connection.closeCalls, 1);
         repository.refresh();
         final secondFailure = await _waitForState(
@@ -1023,7 +1329,7 @@ void main() {
               state.connection.phase == StatisticsConnectionPhase.failed &&
               state.connection.failure != firstFailure.connection.failure,
         );
-        expect(secondFailure.snapshot, same(lastGood.snapshot));
+        expect(secondFailure.snapshot, same(discarded.snapshot));
         expect(connection.closeCalls, 2);
         expect(port.openCalls, 2);
         repository.refresh();
@@ -1047,9 +1353,9 @@ void main() {
       final repository = _repository(port, 'hide-reopen-supervision');
       final firstDemand = repository.acquireVisibleDemand();
       final connection = await port.waitForConnection(1);
-      await _waitForState(
+      final ready = await _waitForState(
         repository,
-        (state) => state.connection.phase == StatisticsConnectionPhase.failed,
+        (state) => state.connection.phase == StatisticsConnectionPhase.ready,
       );
 
       firstDemand.release();
@@ -1064,7 +1370,7 @@ void main() {
             state.connection.failure?.category ==
                 StatisticsFailureCategory.cleanup,
       );
-      expect(reopenedFailure.snapshot, isNull);
+      expect(reopenedFailure.snapshot, same(ready.snapshot));
       expect(connection.closeCalls, greaterThanOrEqualTo(2));
       expect(port.openCalls, 1);
 
@@ -1117,6 +1423,11 @@ StatisticsPublicationFixture _publication({
   Iterable<StatisticsSummaryPageItem>? summaries,
   Iterable<StatisticsSample>? history,
   Map<int, Iterable<StatisticsEffortSummary>> efforts = const {},
+  StatisticsDelivery delivery = StatisticsDelivery.baseline,
+  int baseSummariesRevision = 0,
+  int baseHistoryRevision = 0,
+  Iterable<StatisticsSummaryChange> summaryChanges = const [],
+  Iterable<StatisticsHistoryChange> historyChanges = const [],
   bool statisticsPending = false,
   bool statisticsGap = false,
   bool readFailed = false,
@@ -1130,6 +1441,8 @@ StatisticsPublicationFixture _publication({
 }) {
   final summaryItems = summaries?.toList() ?? [_summaryItem('model-1')];
   final historyItems = history?.toList() ?? [_sample(0)];
+  final summaryChangeItems = summaryChanges.toList();
+  final historyChangeItems = historyChanges.toList();
   return StatisticsPublicationFixture(
     identity: StatisticsFeedIdentity(
       ownerEpoch: ownerEpoch,
@@ -1143,9 +1456,16 @@ StatisticsPublicationFixture _publication({
       statisticsPending: statisticsPending,
       statisticsGap: statisticsGap,
       readFailed: readFailed,
+      delivery: delivery,
+      baseSummariesRevision: baseSummariesRevision,
+      baseHistoryRevision: baseHistoryRevision,
+      summaryChangeCount: summaryChangeItems.length,
+      historyChangeCount: historyChangeItems.length,
     ),
     summaries: summaryItems,
     history: historyItems,
+    summaryChanges: summaryChangeItems,
+    historyChanges: historyChangeItems,
     efforts: efforts,
     summaryGate: summaryGate,
     historyGate: historyGate,

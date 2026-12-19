@@ -22,6 +22,7 @@ mod session_costs;
 mod sink;
 #[cfg(test)]
 mod tests;
+mod wake;
 
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
@@ -50,6 +51,7 @@ use agent_projection::{
 };
 use ingress::Ingress;
 use sink::Lease;
+use wake::{StatisticsWakeBus, StatisticsWakeScope};
 
 /// 每次物化执行唯一的实例 id；禁止用可重复的小序号。
 fn new_instance_id() -> String {
@@ -241,6 +243,8 @@ struct ServiceInner {
     ingress: Ingress,
     projection: Arc<AgentProjection>,
     global: GlobalStatisticsProjection,
+    /// 提交与受理后的按域唤醒；信号不承载事实，观察者先登记再读取权威材料。
+    wake_bus: StatisticsWakeBus,
     /// 已登记的执行租约；永久删除、关闭按 Agent 撤销。
     leases: Mutex<HashMap<AgentExecutionKey, Arc<Lease>>>,
     /// thread → Agent 的不可变绑定：同一 thread 在本 owner 内只能属于一个 Agent，
@@ -329,14 +333,11 @@ impl ServiceInner {
             }
             StatisticsInput::Terminal(observation) => {
                 let fact = acp::terminal_fact(lease, &observation)?;
-                if acp::measurement_candidate(&observation) {
-                    lease.retain_candidate(*observation);
-                }
                 self.admit_for_execution(lease, || self.ingress.terminal(fact))
             }
-            StatisticsInput::AcpMeasurement(measurement) => {
-                let fact = acp::measurement_fact(lease, &measurement)?;
-                self.admit_for_execution(lease, || self.ingress.measurement(fact))
+            StatisticsInput::AcpGeneration(generation) => {
+                let fact = acp::generation_fact(lease, &generation)?;
+                self.admit_for_execution(lease, || self.ingress.generation(fact))
             }
             StatisticsInput::AcpCost(observation) => {
                 let fact = acp::cost_fact(lease, &observation)?;
@@ -435,11 +436,17 @@ impl StatisticsService {
         owner_epoch: String,
         directory: Arc<dyn AgentDirectory>,
     ) -> Self {
-        let global = GlobalStatisticsProjection::new(calls.clone(), owner_epoch.clone());
+        let wake_bus = StatisticsWakeBus::new();
+        let global = GlobalStatisticsProjection::with_wake(
+            calls.clone(),
+            owner_epoch.clone(),
+            wake_bus.clone(),
+        );
         let inner = Arc::new(ServiceInner {
             ingress: Ingress::new(calls.clone()),
             projection: Arc::new(AgentProjection::new(calls.clone(), owner_epoch)),
             global,
+            wake_bus,
             calls,
             directory,
             leases: Mutex::new(HashMap::new()),
@@ -864,6 +871,7 @@ impl StatisticsService {
         drop(leases);
         self.inner.cancellation.cancel();
         self.inner.wake.notify_one();
+        self.inner.wake_bus.close();
         self.inner.global.request_close();
     }
 
@@ -905,10 +913,13 @@ impl StatisticsService {
 ///
 /// 任务只持 `Weak`：服务释放即退出，不留下持有已关闭数据库的后台任务。
 async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToken) {
-    let Some((mut materials, wake)) = weak
-        .upgrade()
-        .map(|inner| (inner.calls.subscribe_materials(), inner.wake.clone()))
-    else {
+    let Some((mut materials, wake, wake_bus)) = weak.upgrade().map(|inner| {
+        (
+            inner.calls.subscribe_materials(),
+            inner.wake.clone(),
+            inner.wake_bus.clone(),
+        )
+    }) else {
         return;
     };
     let mut timer: Option<Pin<Box<tokio::time::Sleep>>> = None;
@@ -924,7 +935,11 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
         };
         let flush_live = tokio::select! {
             _ = cancellation.cancelled() => break,
-            _ = wake.notified() => false,
+            _ = wake.notified() => {
+                // 受理与状态变化同样是本 owner 的提交事实：按域唤醒全局读端。
+                wake_bus.notify(StatisticsWakeScope::Committed);
+                false
+            }
             Some(agent) = reads.next(), if !reads.is_empty() => {
                 refreshing.remove(&agent);
                 false
@@ -934,6 +949,8 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
                     break;
                 }
                 materials.borrow_and_update();
+                // 写入器完成实际事务后按域唤醒；信号可合并，不携带事实。
+                wake_bus.notify(StatisticsWakeScope::Committed);
                 false
             }
             _ = live_wait => live_deadline.is_some_and(|deadline| deadline <= std::time::Instant::now()),

@@ -57,7 +57,19 @@ abstract class BridgeStatisticsReadScope implements RustOpaqueInterface {
     required int limit,
   });
 
+  /// Reads one page of stable-identity history changes of this exact publication.
+  Future<BridgeStatisticsHistoryChangePage> readHistoryChanges({
+    required BigInt offset,
+    required int limit,
+  });
+
   Future<BridgeStatisticsSummaryPage> readSummaries({
+    required BigInt offset,
+    required int limit,
+  });
+
+  /// Reads one page of stable-identity summary changes of this exact publication.
+  Future<BridgeStatisticsSummaryChangePage> readSummaryChanges({
     required BigInt offset,
     required int limit,
   });

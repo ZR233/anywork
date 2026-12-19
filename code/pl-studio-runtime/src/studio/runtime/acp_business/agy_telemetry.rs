@@ -1,4 +1,14 @@
-//! Best-effort reader for the private Antigravity conversation formats.
+//! Best-effort incremental reader for the private Antigravity conversation formats.
+//!
+//! The reader counts **generations** (`gen_metadata` rows), never steps: steps only verify and
+//! supplement a generation. A generation may reference several steps — a model step plus the
+//! tool steps of the same turn — so references are never required to be model steps and never
+//! required to be a single reference.
+//!
+//! Reading is incremental per conversation: the caller passes the highest generation index it
+//! has already settled plus the indices it still has to retry. Nothing is written to the
+//! archive, no other conversation is scanned, and a generation whose owning prompt cannot be
+//! proven stays pending instead of being attributed to the nearest prompt.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -9,7 +19,7 @@ use pl_acp::session::PromptTextFingerprint;
 use pl_studio_statistics::UsageCounters;
 use prost::Message;
 use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sea_orm::sqlx::{Connection, Row, query};
+use sea_orm::sqlx::{Connection, QueryBuilder, Row, Sqlite, query};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -21,34 +31,31 @@ mod tests;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_millis(150);
 const QUERY_TIMEOUT: Duration = Duration::from_millis(350);
 const BUSY_TIMEOUT: Duration = Duration::from_millis(50);
-const STEP_ROWS: i64 = 512;
 const STEP_BLOB_BYTES: i64 = 16 * 1024;
 const PROMPT_BLOB_BYTES: i64 = 1024 * 1024;
+const PROMPT_ROWS: i64 = 128;
 const GENERATION_ROWS: i64 = 256;
 const GENERATION_BLOB_BYTES: i64 = 1024 * 1024;
 const GENERATION_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+/// Boundaries are matched against archive timestamps; the archive clock may drift slightly.
+const BOUNDARY_SLACK: Duration = Duration::from_secs(2);
 const USER_INPUT: i64 = 14;
 const PLANNER_RESPONSE: i64 = 15;
 const DONE: i64 = 3;
 
-/// One verified turn of the source conversation.
-///
-/// `conversation_uuid` and `prompt_index` identify the external evidence together with the
-/// account: the same log fact must never be attributed to two ACP prompts across rescans or
-/// recoveries. Both are proven by the reader (the database name must equal the trajectory
-/// identity, and the prompt index is the located user-input step) or no turn is returned.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct TurnUsage {
-    pub(super) counters: UsageCounters,
-    pub(super) response_millis: u64,
-    pub(super) calls: u64,
-    pub(super) reported_model: Option<String>,
-    /// Index of the user-input step that opened the measured turn.
-    pub(super) prompt_index: u64,
-    pub(super) conversation_uuid: Uuid,
+/// One frozen prompt boundary of this execution instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PromptBoundary {
+    /// Run of the prompt; the owning terminal record is derived from it by the adapter.
+    pub(super) run_id: String,
+    pub(super) record_id: String,
+    pub(super) started_at: SystemTime,
+    /// `None` while the prompt is still running.
+    pub(super) finished_at: Option<SystemTime>,
+    pub(super) prompt: PromptMatch,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PromptMatch {
     LastUserText(PromptTextFingerprint),
     SpaceJoinedText(PromptTextFingerprint),
@@ -62,40 +69,72 @@ impl PromptMatch {
     }
 }
 
-pub(super) async fn read_turn(
+/// One verified generation of the source conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GenerationUsage {
+    /// `gen_metadata` row index; with the account and conversation it identifies the fact.
+    pub(super) generation_index: u64,
+    /// `steps` index of the user-input step that opened the owning prompt.
+    pub(super) prompt_index: u64,
+    /// Run of the boundary that owns this generation; proven by the prompt fingerprint.
+    pub(super) owner_run_id: String,
+    pub(super) counters: UsageCounters,
+    /// This generation's own first-token wait, when the archive proves it.
+    pub(super) ttft_millis: Option<u64>,
+    /// This generation's own streaming duration, when the archive proves it.
+    pub(super) streaming_millis: Option<u64>,
+    /// This generation's own total generation time.
+    pub(super) response_millis: u64,
+    /// Original observation time in UTC seconds.
+    pub(super) completed_at: i64,
+    pub(super) reported_model: Option<String>,
+    pub(super) conversation_uuid: Uuid,
+}
+
+/// Result of one incremental read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct GenerationScan {
+    /// Verified generations in archive order.
+    pub(super) generations: Vec<GenerationUsage>,
+    /// Highest generation index that must not be scanned again.
+    pub(super) cursor: Option<i64>,
+    /// Generations whose owning prompt is not proven yet; they must be retried, never guessed.
+    pub(super) pending: Vec<i64>,
+    /// Generations that failed verification and are settled as measurement gaps.
+    pub(super) skipped: Vec<i64>,
+}
+
+/// Read every generation after `after_index` plus the explicit `retry` indices.
+///
+/// Returns `None` when the archive cannot be identified or read at all; the caller keeps its
+/// cursor and retries later.
+pub(super) async fn read_generations(
     database: &Path,
-    started_at: SystemTime,
-    finished_at: SystemTime,
-    prompt: PromptMatch,
-) -> Option<TurnUsage> {
-    let fingerprint = prompt.fingerprint();
-    if started_at >= finished_at
-        || fingerprint.bytes == 0
-        || fingerprint.bytes > PROMPT_BLOB_BYTES as usize
-    {
-        return None;
+    boundaries: &[PromptBoundary],
+    after_index: Option<i64>,
+    retry: &[i64],
+) -> Option<GenerationScan> {
+    if boundaries.is_empty() {
+        return Some(GenerationScan::default());
     }
     let name = database.file_stem()?.to_str()?;
     let conversation = hyphenated_uuid(name)?;
     if database.extension()?.to_str()? != "db" {
         return None;
     }
-
     let mut connection = tokio::time::timeout(ACQUIRE_TIMEOUT, open_connection(database))
         .await
         .ok()??;
-    // After acquisition, SQLite interrupts its own queries. Keep awaiting the
-    // connection through rollback and worker shutdown, even on an invalid turn.
-    let usage = read_turn_snapshot(
+    let scan = read_snapshot(
         &mut connection,
         conversation,
-        started_at,
-        finished_at,
-        prompt,
+        boundaries,
+        after_index,
+        retry,
     )
     .await;
     connection.close().await.ok()?;
-    usage
+    scan
 }
 
 async fn open_connection(database: &Path) -> Option<SqliteConnection> {
@@ -115,13 +154,13 @@ async fn open_connection(database: &Path) -> Option<SqliteConnection> {
     SqliteConnection::connect_with(&options).await.ok()
 }
 
-async fn read_turn_snapshot(
+async fn read_snapshot(
     connection: &mut SqliteConnection,
     conversation: Uuid,
-    started_at: SystemTime,
-    finished_at: SystemTime,
-    prompt: PromptMatch,
-) -> Option<TurnUsage> {
+    boundaries: &[PromptBoundary],
+    after_index: Option<i64>,
+    retry: &[i64],
+) -> Option<GenerationScan> {
     let deadline = Instant::now() + QUERY_TIMEOUT;
     connection
         .lock_handle()
@@ -129,21 +168,21 @@ async fn read_turn_snapshot(
         .ok()?
         .set_progress_handler(1024, move || Instant::now() < deadline);
 
-    // The trajectory identity, steps, and generation records must come from the same
-    // SQLite snapshot. The separate writer may commit as soon as ACP returns.
+    // Identity, prompts, steps and generations must come from one SQLite snapshot: the
+    // separate writer may commit while this read is in flight.
     let mut snapshot = connection.begin().await.ok()?;
-    let usage = read_snapshot(&mut snapshot, conversation, started_at, finished_at, prompt).await;
+    let scan = scan_generations(&mut snapshot, conversation, boundaries, after_index, retry).await;
     snapshot.rollback().await.ok()?;
-    usage.filter(|_| Instant::now() < deadline)
+    scan.filter(|_| Instant::now() < deadline)
 }
 
-async fn read_snapshot(
+async fn scan_generations(
     snapshot: &mut SqliteConnection,
     conversation: Uuid,
-    started_at: SystemTime,
-    finished_at: SystemTime,
-    prompt: PromptMatch,
-) -> Option<TurnUsage> {
+    boundaries: &[PromptBoundary],
+    after_index: Option<i64>,
+    retry: &[i64],
+) -> Option<GenerationScan> {
     let identities = query(
         "SELECT CASE WHEN typeof(cascade_id) = 'text' AND length(cascade_id) = 36
                      THEN cascade_id END AS cascade_id
@@ -160,9 +199,73 @@ async fn read_snapshot(
         return None;
     }
 
-    let mut turn = current_steps(snapshot, conversation, started_at, finished_at).await?;
-    verify_prompt(snapshot, turn.prompt_index, prompt).await?;
-    pair_generations(snapshot, conversation, &mut turn).await
+    let prompts = prompt_steps(snapshot, conversation, boundaries).await?;
+    let raw = new_generations(snapshot, after_index, retry, prompts.oldest_matched()).await?;
+
+    let mut scan = GenerationScan::default();
+    let mut consumed_model_steps = BTreeSet::new();
+    let mut scanned_max = after_index;
+    for (index, generation) in raw {
+        scanned_max = Some(scanned_max.map_or(index, |current| current.max(index)));
+        let owner = generation
+            .step_indices
+            .iter()
+            .copied()
+            .min()
+            .and_then(|minimum| prompts.owner(minimum));
+        if !owner.is_some_and(|owner| prompts.is_matched(owner)) {
+            // The owning prompt is not proven yet; never attribute to the nearest prompt.
+            scan.pending.push(index);
+            continue;
+        }
+        match verify_generation(
+            snapshot,
+            conversation,
+            &prompts,
+            index,
+            &generation,
+            &mut consumed_model_steps,
+        )
+        .await
+        {
+            Some(usage) => scan.generations.push(usage),
+            // The owner is proven, so a failed generation is settled as a measurement gap
+            // instead of being retried forever.
+            None => scan.skipped.push(index),
+        }
+    }
+    scan.cursor = scanned_max;
+    Some(scan)
+}
+
+/// 当前会话库中已可读的生成索引（只读、静态 SQL）；用于测量「首次可读」时刻。
+#[cfg(test)]
+pub(super) async fn readable_generation_indices(database: &Path) -> Option<Vec<i64>> {
+    let name = database.file_stem()?.to_str()?;
+    let conversation = hyphenated_uuid(name)?;
+    if database.extension()?.to_str()? != "db" {
+        return None;
+    }
+    let mut connection = tokio::time::timeout(ACQUIRE_TIMEOUT, open_connection(database))
+        .await
+        .ok()??;
+    let rows = query("SELECT idx FROM main.gen_metadata ORDER BY idx ASC LIMIT ?")
+        .bind(GENERATION_ROWS)
+        .fetch_all(&mut connection)
+        .await
+        .ok()?;
+    let mut indices = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let idx: i64 = row.try_get::<Option<i64>, _>("idx").ok()??;
+        if idx < 0 {
+            continue;
+        }
+        indices.push(idx);
+    }
+    connection.close().await.ok()?;
+    // 身份必须与库名一致，避免把别的会话当成当前会话。
+    let _ = conversation;
+    Some(indices)
 }
 
 fn hyphenated_uuid(value: &str) -> Option<Uuid> {
@@ -172,287 +275,449 @@ fn hyphenated_uuid(value: &str) -> Option<Uuid> {
     Uuid::try_parse(value).ok()
 }
 
-struct ModelStep {
-    usage: ModelUsage,
-    elapsed: Duration,
-    paired_usage: Option<UsageCounters>,
+/// Proven prompt boundaries of this conversation plus every user-input step index.
+struct PromptSteps {
+    /// Boundary run id → `steps` index of its user-input step.
+    matched: BTreeMap<String, i64>,
+    /// Every user-input step index, matched or not; a generation may never span one.
+    all: BTreeSet<i64>,
 }
 
-struct CurrentTurn {
-    prompt_index: i64,
-    step_indices: BTreeSet<i64>,
-    models: BTreeMap<i64, ModelStep>,
+impl PromptSteps {
+    /// 最早派发边界对应的用户输入步；首次读取据此定位当前轮次，不回扫旧库。
+    fn oldest_matched(&self) -> Option<i64> {
+        self.matched.values().copied().min()
+    }
+
+    /// The user-input step that owns a generation whose first referenced step is `minimum`.
+    fn owner(&self, minimum: i64) -> Option<i64> {
+        self.all
+            .iter()
+            .copied()
+            .filter(|idx| *idx < minimum)
+            .next_back()
+    }
+
+    /// Whether that owner is a boundary this execution instance actually dispatched.
+    fn is_matched(&self, prompt_index: i64) -> bool {
+        self.matched
+            .values()
+            .any(|matched| *matched == prompt_index)
+    }
+
+    /// The dispatched boundary that owns `prompt_index`.
+    fn run_of(&self, prompt_index: i64) -> Option<&str> {
+        self.matched
+            .iter()
+            .find(|(_, matched)| **matched == prompt_index)
+            .map(|(run, _)| run.as_str())
+    }
 }
 
-async fn current_steps(
+async fn prompt_steps(
     snapshot: &mut SqliteConnection,
     conversation: Uuid,
-    started_at: SystemTime,
-    finished_at: SystemTime,
-) -> Option<CurrentTurn> {
-    // Limit the primary-key scan before checking step types. Only the two relevant
-    // types need metadata, and overlarge cells never leave SQLite.
+    boundaries: &[PromptBoundary],
+) -> Option<PromptSteps> {
     let mut rows = query(
-        "SELECT idx, step_type, status,
-            CASE WHEN step_type IN (?, ?) AND typeof(metadata) = 'blob'
-                      AND length(metadata) <= ? THEN metadata END AS metadata
-         FROM main.steps ORDER BY idx DESC LIMIT ?",
-    )
-    .bind(USER_INPUT)
-    .bind(PLANNER_RESPONSE)
-    .bind(STEP_BLOB_BYTES)
-    .bind(STEP_ROWS + 1)
-    .fetch(snapshot);
-
-    // Walk backwards until the previous local prompt establishes the lower boundary.
-    // Record every step between the current prompt and the next prompt,
-    // including tool steps that may be referenced alongside a model step.
-    let mut step_indices = BTreeSet::new();
-    let mut models = BTreeMap::new();
-    let mut prompt = None;
-    let mut last_prompt_time = None;
-    let mut scanned = 0;
-    while let Some(row) = rows.try_next().await.ok()? {
-        if scanned == STEP_ROWS {
-            return None;
-        }
-        scanned += 1;
-        let step_type: i64 = row.try_get::<Option<i64>, _>("step_type").ok()??;
-        if step_type != USER_INPUT && prompt.is_some() {
-            continue;
-        }
-        let idx: i64 = row.try_get::<Option<i64>, _>("idx").ok()??;
-        if idx < 0 {
-            return None;
-        }
-        if !matches!(step_type, USER_INPUT | PLANNER_RESPONSE) {
-            if !step_indices.insert(idx) {
-                return None;
-            }
-            continue;
-        }
-        let metadata: Option<&[u8]> = row.try_get("metadata").ok()?;
-        let metadata = StepMetadata::decode(metadata?).ok()?;
-        if let Some(source) = &metadata.source {
-            if let Some(origin) = &source.conversation_id
-                && hyphenated_uuid(origin)? != conversation
-            {
-                if step_type == USER_INPUT && prompt.is_none() {
-                    step_indices.clear();
-                    models.clear();
-                }
-                continue;
-            }
-            if source.step_index.is_some_and(|origin| origin != idx) {
-                return None;
-            }
-        }
-        let status: Option<i64> = row.try_get("status").ok()?;
-        if step_type == USER_INPUT {
-            let created = metadata.created_at?.timestamp()?;
-            if last_prompt_time.is_some_and(|newer| created > newer) {
-                return None;
-            }
-            last_prompt_time = Some(created);
-            if created > finished_at {
-                step_indices.clear();
-                models.clear();
-            } else if created < started_at {
-                break;
-            } else if status != Some(DONE) || prompt.replace((idx, created)).is_some() {
-                return None;
-            }
-            continue;
-        }
-
-        if !step_indices.insert(idx) {
-            return None;
-        }
-        models.insert(idx, (status, metadata));
-    }
-
-    let (prompt_index, prompt_time) = prompt?;
-    let mut current_models = BTreeMap::new();
-    for (idx, (status, metadata)) in models {
-        let created = metadata.created_at?.timestamp()?;
-        let finished = metadata.finished_generating_at?.timestamp()?;
-        let completed = metadata.completed_at?.timestamp()?;
-        if status != Some(DONE)
-            || created < prompt_time
-            || finished > completed
-            || completed > finished_at
-        {
-            return None;
-        }
-        let elapsed = finished.duration_since(created).ok()?;
-        if elapsed.is_zero() {
-            return None;
-        }
-        current_models.insert(
-            idx,
-            ModelStep {
-                usage: metadata.usage?,
-                elapsed,
-                paired_usage: None,
-            },
-        );
-    }
-    (!current_models.is_empty()).then_some(CurrentTurn {
-        prompt_index,
-        step_indices,
-        models: current_models,
-    })
-}
-
-async fn verify_prompt(
-    snapshot: &mut SqliteConnection,
-    idx: i64,
-    prompt: PromptMatch,
-) -> Option<()> {
-    // Fetch exactly the identified user's payload. Other prompts and model replies
-    // are irrelevant to this check and their payloads never leave SQLite.
-    let row = query(
-        "SELECT CASE WHEN step_format = 0 AND typeof(step_payload) = 'blob'
+        "SELECT idx, status,
+            CASE WHEN typeof(metadata) = 'blob' AND length(metadata) <= ? THEN metadata END AS metadata,
+            CASE WHEN step_format = 0 AND typeof(step_payload) = 'blob'
                       AND length(step_payload) <= ? THEN step_payload END AS payload
-         FROM main.steps WHERE idx = ? AND step_type = ? LIMIT 1",
+         FROM main.steps WHERE step_type = ? ORDER BY idx DESC LIMIT ?",
     )
+    .bind(STEP_BLOB_BYTES)
     .bind(PROMPT_BLOB_BYTES)
-    .bind(idx)
     .bind(USER_INPUT)
-    .fetch_one(snapshot)
-    .await
-    .ok()?;
-    let data: Option<&[u8]> = row.try_get("payload").ok()?;
-    let input = PromptPayload::decode(data?).ok()?.input?;
-    let text = match prompt {
-        PromptMatch::LastUserText(_) => input.last_user_text()?,
-        PromptMatch::SpaceJoinedText(_) => input.space_joined_text()?,
-    };
-    let fingerprint = prompt.fingerprint();
-    if text.len() != fingerprint.bytes {
-        return None;
+    .bind(PROMPT_ROWS)
+    .fetch(snapshot);
+
+    let mut all = BTreeSet::new();
+    let mut candidates: Vec<(i64, SystemTime, Option<String>, Option<String>)> = Vec::new();
+    while let Some(row) = rows.try_next().await.ok()? {
+        let Some(idx) = row.try_get::<Option<i64>, _>("idx").ok().flatten() else {
+            continue;
+        };
+        if idx < 0 {
+            continue;
+        }
+        // 未知或无法解码的用户步仍然是轮次隔断：单行无效不能整批失败，也不能让两轮串账。
+        all.insert(idx);
+        let status: Option<i64> = row.try_get("status").ok().flatten();
+        if status != Some(DONE) {
+            continue;
+        }
+        let metadata = row
+            .try_get::<Option<&[u8]>, _>("metadata")
+            .ok()
+            .flatten()
+            .and_then(|bytes| StepMetadata::decode(bytes).ok());
+        let Some(metadata) = metadata else {
+            continue;
+        };
+        if let Some(source) = &metadata.source
+            && let Some(origin) = &source.conversation_id
+            && hyphenated_uuid(origin) != Some(conversation)
+        {
+            continue;
+        }
+        let Some(created) = metadata.created_at.as_ref().and_then(ProtoTime::timestamp) else {
+            continue;
+        };
+        let payload = row.try_get::<Option<&[u8]>, _>("payload").ok().flatten();
+        let input = payload
+            .and_then(|bytes| PromptPayload::decode(bytes).ok())
+            .and_then(|payload| payload.input);
+        let Some(input) = input else {
+            continue;
+        };
+        candidates.push((
+            idx,
+            created,
+            input.last_user_text().map(str::to_owned),
+            input.space_joined_text().map(str::to_owned),
+        ));
     }
-    let digest: [u8; 32] = Sha256::digest(text).into();
-    (digest == fingerprint.sha256).then_some(())
+
+    // 候选行来自倒序查询；唯一归属必须按 steps.idx 升序比较，先还原顺序。
+    candidates.sort_by_key(|(idx, _, _, _)| *idx);
+    // 同文连续轮次在 ±slack 内会同时命中多个候选：按发送顺序与已关联索引唯一归属，
+    // 既不猜测最近一轮，也不把同一用户步分给两个边界。
+    let mut ordered: Vec<&PromptBoundary> = boundaries.iter().collect();
+    ordered.sort_by(|left, right| {
+        left.started_at
+            .cmp(&right.started_at)
+            .then_with(|| left.run_id.cmp(&right.run_id))
+    });
+    let mut matched = BTreeMap::new();
+    let mut used: BTreeSet<i64> = BTreeSet::new();
+    let mut last_assigned: Option<i64> = None;
+    for boundary in ordered {
+        let fingerprint = boundary.prompt.fingerprint();
+        let mut hits = candidates
+            .iter()
+            .filter(|(_, created, last, joined)| {
+                let text = match boundary.prompt {
+                    PromptMatch::LastUserText(_) => last.as_deref(),
+                    PromptMatch::SpaceJoinedText(_) => joined.as_deref(),
+                };
+                let Some(text) = text else {
+                    return false;
+                };
+                if text.len() != fingerprint.bytes {
+                    return false;
+                }
+                let digest: [u8; 32] = Sha256::digest(text).into();
+                if digest != fingerprint.sha256 {
+                    return false;
+                }
+                let after_start = boundary
+                    .started_at
+                    .checked_sub(BOUNDARY_SLACK)
+                    .is_none_or(|earliest| *created >= earliest);
+                let before_finish = boundary.finished_at.is_none_or(|finished| {
+                    finished
+                        .checked_add(BOUNDARY_SLACK)
+                        .is_none_or(|latest| *created <= latest)
+                });
+                after_start && before_finish
+            })
+            .map(|(idx, _, _, _)| *idx)
+            .filter(|idx| !used.contains(idx) && last_assigned.is_none_or(|last| *idx > last));
+        if let Some(idx) = hits.next() {
+            used.insert(idx);
+            last_assigned = Some(idx);
+            matched.insert(boundary.run_id.clone(), idx);
+        }
+    }
+    Some(PromptSteps { matched, all })
 }
 
-async fn pair_generations(
+async fn new_generations(
     snapshot: &mut SqliteConnection,
-    conversation: Uuid,
-    turn: &mut CurrentTurn,
-) -> Option<TurnUsage> {
-    let mut rows = query(
-        "SELECT CASE WHEN typeof(data) = 'blob' AND length(data) <= ?
-                     THEN data END AS data
-         FROM main.gen_metadata ORDER BY idx DESC LIMIT ?",
-    )
-    .bind(GENERATION_BLOB_BYTES)
-    .bind(GENERATION_ROWS + 1)
-    .fetch(snapshot);
-    let mut scanned = 0;
-    let mut bytes = 0;
-    let mut reported_models = BTreeSet::new();
-    // Generation indices follow append order. Reaching the row budget is safe only
-    // when references have already reached an earlier turn.
-    let mut older_boundary = false;
-    while let Some(row) = rows.try_next().await.ok()? {
-        if scanned == GENERATION_ROWS {
-            if !older_boundary {
-                return None;
-            }
-            break;
-        }
-        scanned += 1;
-        let data: Option<&[u8]> = row.try_get("data").ok()?;
-        let data = data?;
+    after_index: Option<i64>,
+    retry: &[i64],
+    oldest_prompt_step: Option<i64>,
+) -> Option<Vec<(i64, Generation)>> {
+    let mut generations = Vec::new();
+    let mut bytes = 0usize;
+    let mut push = |generations: &mut Vec<(i64, Generation)>, idx: i64, data: &[u8]| {
         bytes += data.len();
         if bytes > GENERATION_TOTAL_BYTES {
             return None;
         }
-        let generation = Generation::decode(data).ok()?;
-        if generation.step_indices.iter().any(|&idx| idx < 0) {
-            return None;
-        }
-        let mut referenced_models = generation
-            .step_indices
-            .iter()
-            .copied()
-            .filter(|idx| turn.models.contains_key(idx));
-        let Some(idx) = referenced_models.next() else {
-            older_boundary |= !generation.step_indices.is_empty()
-                && generation
-                    .step_indices
-                    .iter()
-                    .all(|&idx| idx < turn.prompt_index);
-            continue;
-        };
-        if older_boundary
-            || referenced_models.next().is_some()
-            || generation
-                .step_indices
-                .iter()
-                .any(|idx| !turn.step_indices.contains(idx))
-        {
-            return None;
-        }
-
-        let step = turn.models.get_mut(&idx)?;
-        let chat = generation.chat?;
-        let chat_usage = chat.usage.as_ref()?;
-        let output_tokens = step.usage.total_output()?;
-        if step.paired_usage.is_some()
-            || !chat.matches_conversation(conversation)
-            || chat_usage.total_output()? != output_tokens
-            || chat.time_to_first_token.as_ref()?.duration()? > step.elapsed
-        {
-            return None;
-        }
-        if let Some(streaming) = &chat.streaming_duration
-            && streaming.duration()? > step.elapsed
-        {
-            return None;
-        }
-        reported_models.insert(chat.concrete_reported_model());
-        step.paired_usage = Some(step.usage.paired_counters(chat_usage, output_tokens));
-    }
-
-    let mut elapsed = Duration::ZERO;
-    for step in turn.models.values() {
-        step.paired_usage.as_ref()?;
-        elapsed = elapsed.checked_add(step.elapsed)?;
-    }
-    // A prompt total for a counter is known only when every matched generation
-    // contributed that counter. Never report a partial sum as a complete record.
-    let sum = |counter: fn(&UsageCounters) -> Option<u64>| {
-        turn.models.values().try_fold(0_u64, |total, step| {
-            total.checked_add(counter(step.paired_usage.as_ref()?)?)
-        })
+        generations.push((idx, Generation::decode(data).ok()?));
+        Some(())
     };
-    let input_tokens = sum(|usage| usage.input_tokens);
-    let output_tokens = sum(|usage| usage.output_tokens)?;
-    let response_millis = u64::try_from(elapsed.as_millis()).ok()?;
-    if response_millis == 0 {
+    match after_index {
+        Some(after) => {
+            let mut rows = query(
+                "SELECT idx,
+                    CASE WHEN typeof(data) = 'blob' AND length(data) <= ? THEN data END AS data
+                 FROM main.gen_metadata WHERE idx > ? ORDER BY idx ASC LIMIT ?",
+            )
+            .bind(GENERATION_BLOB_BYTES)
+            .bind(after)
+            .bind(GENERATION_ROWS)
+            .fetch(&mut *snapshot);
+            while let Some(row) = rows.try_next().await.ok()? {
+                let idx: i64 = row.try_get::<Option<i64>, _>("idx").ok()??;
+                if idx < 0 {
+                    return None;
+                }
+                let data: Option<&[u8]> = row.try_get("data").ok()?;
+                push(&mut generations, idx, data?)?;
+            }
+        }
+        None => {
+            // 首次读取只定位当前轮次：从最新生成向后读，遇到完全早于最早派发边界的生成即停，
+            // 不回扫旧库；有界行数内未遇到更早轮次时，结果仍只覆盖已读范围。
+            let mut rows = query(
+                "SELECT idx,
+                    CASE WHEN typeof(data) = 'blob' AND length(data) <= ? THEN data END AS data
+                 FROM main.gen_metadata ORDER BY idx DESC LIMIT ?",
+            )
+            .bind(GENERATION_BLOB_BYTES)
+            .bind(GENERATION_ROWS)
+            .fetch(&mut *snapshot);
+            while let Some(row) = rows.try_next().await.ok()? {
+                let idx: i64 = row.try_get::<Option<i64>, _>("idx").ok()??;
+                if idx < 0 {
+                    return None;
+                }
+                let data: Option<&[u8]> = row.try_get("data").ok()?;
+                let data = data?;
+                let generation = Generation::decode(data).ok()?;
+                if oldest_prompt_step.is_some_and(|oldest| {
+                    !generation.step_indices.is_empty()
+                        && generation.step_indices.iter().all(|step| *step < oldest)
+                }) {
+                    break;
+                }
+                push(&mut generations, idx, data)?;
+            }
+            generations.reverse();
+        }
+    }
+    if !retry.is_empty() {
+        // 重试索引可能位于游标之下；用 QueryBuilder 静态绑定，不拼接动态 SQL。
+        let mut seen: BTreeSet<i64> = generations.iter().map(|(idx, _)| *idx).collect();
+        for chunk in retry.chunks(32) {
+            let mut builder = QueryBuilder::<Sqlite>::new(
+                "SELECT idx, CASE WHEN typeof(data) = 'blob' AND length(data) <= ",
+            );
+            builder.push_bind(GENERATION_BLOB_BYTES);
+            builder.push(" THEN data END AS data FROM main.gen_metadata WHERE idx IN (");
+            {
+                let mut separated = builder.separated(", ");
+                for index in chunk {
+                    separated.push_bind(*index);
+                }
+            }
+            builder.push(") ORDER BY idx ASC");
+            let mut rows = builder.build().fetch(&mut *snapshot);
+            while let Some(row) = rows.try_next().await.ok()? {
+                let idx: i64 = row.try_get::<Option<i64>, _>("idx").ok()??;
+                let data: Option<&[u8]> = row.try_get("data").ok()?;
+                let data = data?;
+                if seen.insert(idx) {
+                    push(&mut generations, idx, data)?;
+                }
+            }
+        }
+        generations.sort_by_key(|(idx, _)| *idx);
+    }
+    Some(generations)
+}
+
+async fn verify_generation(
+    snapshot: &mut SqliteConnection,
+    conversation: Uuid,
+    prompts: &PromptSteps,
+    generation_index: i64,
+    generation: &Generation,
+    consumed_model_steps: &mut BTreeSet<i64>,
+) -> Option<GenerationUsage> {
+    if generation.step_indices.is_empty() || generation.step_indices.iter().any(|&idx| idx < 0) {
         return None;
     }
-    Some(TurnUsage {
+    let minimum = generation.step_indices.iter().copied().min()?;
+    let maximum = generation.step_indices.iter().copied().max()?;
+    // The owning prompt is the latest user-input step before the generation's first step;
+    // no user-input step may lie inside the generation's own span.
+    let prompt_index = prompts.owner(minimum)?;
+    if !prompts.is_matched(prompt_index)
+        || prompts
+            .all
+            .iter()
+            .any(|idx| *idx > prompt_index && *idx <= maximum)
+    {
+        return None;
+    }
+
+    let steps = referenced_steps(snapshot, conversation, &generation.step_indices).await?;
+    let chat = generation.chat.as_ref()?;
+    let chat_usage = chat.usage.as_ref()?;
+    let output_tokens = chat_usage.total_output()?;
+    if !chat.matches_conversation(conversation) {
+        return None;
+    }
+    // steps 只用于校验与补充，计数始终按这一条生成。引用可以包含多个模型步（以及工具步）；
+    // 只有与本生成输出一致的模型步才提供输入侧证据，冲突或缺失只让相关计数保持未知。
+    let mut model_steps = Vec::new();
+    for step in steps
+        .iter()
+        .filter(|step| step.step_type == PLANNER_RESPONSE)
+    {
+        if step.status != Some(DONE) {
+            continue;
+        }
+        let Some(metadata) = step.metadata.as_ref() else {
+            continue;
+        };
+        let Some(usage) = metadata.usage.as_ref() else {
+            continue;
+        };
+        model_steps.push((step, metadata, usage));
+    }
+    // 没有任何已完成模型步时既无计时也无归属时间，无法入账。
+    let (step, metadata, step_usage) = model_steps
+        .iter()
+        .find(|(_, _, usage)| usage.total_output() == Some(output_tokens))
+        .or_else(|| model_steps.first())
+        .copied()?;
+    // 同一模型步被两条生成配对会重复计数；这是显式冲突，不是无故丢弃。
+    if !consumed_model_steps.insert(step.idx) {
+        return None;
+    }
+    let created = metadata.created_at.as_ref()?.timestamp()?;
+    let finished = metadata.finished_generating_at.as_ref()?.timestamp()?;
+    let completed = metadata.completed_at.as_ref()?.timestamp()?;
+    if finished < created || completed < finished {
+        return None;
+    }
+    let elapsed = finished.duration_since(created).ok()?;
+    if elapsed.is_zero() {
+        return None;
+    }
+    let ttft = chat
+        .time_to_first_token
+        .as_ref()
+        .and_then(ProtoTime::duration);
+    let streaming = chat
+        .streaming_duration
+        .as_ref()
+        .and_then(ProtoTime::duration);
+    if ttft.is_some_and(|ttft| ttft > elapsed) || streaming.is_some_and(|value| value > elapsed) {
+        return None;
+    }
+
+    let counters = if step_usage.total_output() == Some(output_tokens) {
+        step_usage.paired_counters(chat_usage, output_tokens)
+    } else {
+        // 输出与耗时已由本生成确认；输入侧没有可配对证据，保持未知而不是零。
+        chat_only_counters(chat_usage, output_tokens)
+    };
+    let total_tokens = counters
+        .input_tokens
+        .and_then(|input| input.checked_add(output_tokens));
+    Some(GenerationUsage {
+        generation_index: u64::try_from(generation_index).ok()?,
+        prompt_index: u64::try_from(prompt_index).ok()?,
+        owner_run_id: prompts.run_of(prompt_index)?.to_owned(),
         counters: UsageCounters {
-            input_tokens,
-            output_tokens: Some(output_tokens),
-            cache_read_tokens: sum(|usage| usage.cache_read_tokens),
-            cache_write_tokens: sum(|usage| usage.cache_write_tokens),
-            reasoning_tokens: sum(|usage| usage.reasoning_tokens),
-            total_tokens: input_tokens.and_then(|input| input.checked_add(output_tokens)),
+            total_tokens,
+            ..counters
         },
-        response_millis,
-        calls: u64::try_from(turn.models.len()).ok()?,
-        reported_model: if reported_models.len() == 1 {
-            reported_models.pop_first().flatten()
-        } else {
-            None
-        },
-        prompt_index: u64::try_from(turn.prompt_index).ok()?,
+        ttft_millis: ttft.and_then(millis),
+        streaming_millis: streaming.and_then(millis),
+        response_millis: millis(elapsed)?,
+        completed_at: i64::try_from(completed.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?,
+        reported_model: chat.concrete_reported_model(),
         conversation_uuid: conversation,
     })
+}
+
+/// 本生成自身报告的输入侧证据；没有任何输入标量时保持未知，不宣称输入或缓存为零。
+fn chat_only_counters(generation: &ModelUsage, output_tokens: u64) -> UsageCounters {
+    let fields = [
+        generation.uncached_input_tokens,
+        generation.cache_read_tokens,
+        generation.cache_write_tokens,
+    ];
+    let default = fields.iter().any(Option::is_some).then_some(0);
+    let [uncached, cache_read_tokens, cache_write_tokens] = fields.map(|value| value.or(default));
+    let input_tokens = uncached
+        .zip(cache_read_tokens)
+        .zip(cache_write_tokens)
+        .and_then(|((uncached, read), write)| uncached.checked_add(read)?.checked_add(write));
+    UsageCounters {
+        input_tokens,
+        output_tokens: Some(output_tokens),
+        cache_read_tokens,
+        cache_write_tokens,
+        reasoning_tokens: generation.reasoning_tokens(),
+        total_tokens: None,
+    }
+}
+
+fn millis(duration: Duration) -> Option<u64> {
+    u64::try_from(duration.as_millis()).ok()
+}
+
+struct ReferencedStep {
+    idx: i64,
+    step_type: i64,
+    status: Option<i64>,
+    metadata: Option<StepMetadata>,
+}
+
+async fn referenced_steps(
+    snapshot: &mut SqliteConnection,
+    conversation: Uuid,
+    indices: &[i64],
+) -> Option<Vec<ReferencedStep>> {
+    let mut steps = Vec::with_capacity(indices.len());
+    for chunk in indices.chunks(32) {
+        let mut builder = QueryBuilder::<Sqlite>::new(
+            "SELECT idx, step_type, status,
+                CASE WHEN typeof(metadata) = 'blob' AND length(metadata) <= ",
+        );
+        builder.push_bind(STEP_BLOB_BYTES);
+        builder.push(" THEN metadata END AS metadata FROM main.steps WHERE idx IN (");
+        {
+            let mut separated = builder.separated(", ");
+            for index in chunk {
+                separated.push_bind(*index);
+            }
+        }
+        builder.push(")");
+        let rows = builder.build().fetch_all(&mut *snapshot).await.ok()?;
+        for row in &rows {
+            let idx: i64 = row.try_get::<Option<i64>, _>("idx").ok()??;
+            let step_type: i64 = row.try_get::<Option<i64>, _>("step_type").ok()??;
+            let status: Option<i64> = row.try_get("status").ok()?;
+            let metadata: Option<&[u8]> = row.try_get("metadata").ok()?;
+            let metadata = match metadata {
+                Some(bytes) => Some(StepMetadata::decode(bytes).ok()?),
+                None => None,
+            };
+            if let Some(source) = metadata.as_ref().and_then(|meta| meta.source.as_ref())
+                && let Some(origin) = &source.conversation_id
+                && hyphenated_uuid(origin)? != conversation
+            {
+                return None;
+            }
+            steps.push(ReferencedStep {
+                idx,
+                step_type,
+                status,
+                metadata,
+            });
+        }
+    }
+    // Every referenced step must exist; a missing reference proves nothing.
+    (steps.len() == indices.len()).then_some(steps)
 }
 
 #[derive(Message)]

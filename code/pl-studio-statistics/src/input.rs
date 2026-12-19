@@ -5,8 +5,7 @@
 //! distinguishable through persistence and into the published snapshot.
 
 use pl_model_types::model::{
-    CostAssessment, CostEvidence, CostKind, CostValue, Currency, Decimal, UsageCosts,
-    decimal_string,
+    CostEvidence, CostKind, CostValue, Currency, Decimal, UsageCosts, decimal_string,
 };
 use pl_protocol::FirstOutputSource;
 use serde::{Deserialize, Serialize};
@@ -27,8 +26,9 @@ pub enum StatisticsInput {
     /// Final state of one API attempt or ACP prompt; the durable billing fact. Boxed so the
     /// high-frequency live samples do not pay for the terminal's size.
     Terminal(Box<TerminalObservation>),
-    /// Verified measurement completing an already admitted ACP terminal with the same record id.
-    AcpMeasurement(AcpMeasurement),
+    /// One verified generation of an ACP conversation archive; it may precede the prompt
+    /// terminal and never replaces it.
+    AcpGeneration(Box<AcpGeneration>),
     /// Cumulative cost an ACP peer reported for a remote session.
     AcpCost(AcpCostObservation),
     /// The bound execution finished: its live baseline ends and its admission closes.
@@ -80,6 +80,9 @@ pub enum ObservationUnit {
     ApiAttempt,
     /// One ACP prompt whatever happened internally; never an API request count.
     AcpPrompt,
+    /// One verified generation of an ACP conversation archive; the counted unit of ACP
+    /// measurement. It belongs to exactly one prompt and is never a prompt itself.
+    AcpGeneration,
 }
 
 /// Final result of one terminal.
@@ -223,6 +226,8 @@ impl TerminalObservation {
         match self.unit {
             ObservationUnit::ApiAttempt => CostCoverageUnit::NativeAttempt,
             ObservationUnit::AcpPrompt => CostCoverageUnit::AcpPrompt,
+            // A generation carries no cost evidence of its own; its prompt owns cost.
+            ObservationUnit::AcpGeneration => CostCoverageUnit::AcpGeneration,
         }
     }
 
@@ -307,134 +312,106 @@ impl LiveObservation {
     }
 }
 
-/// Fixed time window of one measurement read, in UTC milliseconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MeasurementWindow {
-    pub started_at_millis: i64,
-    pub finished_at_millis: i64,
-}
-
-/// Verified measurement that completes an ACP terminal with the same record id.
+/// One verified generation of an ACP conversation archive.
 ///
-/// Only the counters the source log proves are carried; missing counters stay unknown.
-/// A model is reported only when all verified steps agree.
+/// Generations are the counted unit of ACP measurement: one prompt may produce several of
+/// them, each with its own identity, usage, timing and reported model. A generation is
+/// admitted as soon as its own evidence is verified, so it may precede the prompt terminal;
+/// a late revision of the same generation completes previously unknown fields and never
+/// creates a second record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcpMeasurement {
-    /// Frozen `record_id` of the ACP terminal this measurement completes.
+pub struct AcpGeneration {
+    /// Stable call identity of this generation row.
     pub record_id: String,
-    /// Run the measured prompt window belongs to.
+    /// Prompt terminal this generation belongs to (`acp:{generation}:{sequence}`).
+    pub prompt_record_id: String,
+    /// Run of the owning prompt.
     pub run_id: String,
-    pub window: MeasurementWindow,
-    /// Agent the measured prompt belonged to; must equal the key of the admitting sink.
+    /// Agent the owning prompt belonged to; must equal the key of the admitting sink.
     pub agent: AgentKey,
     pub account_id: String,
-    /// UUID of the source conversation; with the account and prompt index it identifies the
-    /// measured fact uniquely across rescans and recoveries.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub account_name: Option<String>,
+    /// UUID of the source conversation; with the account and the generation index it
+    /// identifies the measured fact uniquely across rescans and recoveries.
     pub conversation_id: String,
+    /// Row index of this generation in the source archive.
+    pub generation_index: u64,
+    /// Step index of the user-input step that opened the owning prompt.
     pub prompt_index: u64,
-    /// Totals of the verified model steps. Output is required and includes reasoning.
-    /// Input includes cache reads and writes; both are also recorded separately when known.
+    /// Original observation time in UTC seconds, not the storage time.
+    pub completed_at: i64,
+    /// Only the counters this generation proves; missing counters stay unknown.
     pub usage: UsageCounters,
-    /// Sum of the verified model generation times, not the prompt wall time.
-    pub response_millis: u64,
-    /// Number of verified model steps.
-    pub calls: u64,
-    /// One concrete source-reported identifier shared by every verified generation.
+    /// This generation's own first-token, post-first-token and total response time.
+    pub timing: TimingObservation,
+    /// Source-reported model of this generation; never the configured model.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reported_model: Option<String>,
-    /// Re-evaluation from verified evidence and the original billing context.
-    /// An unknown dimension does not erase existing evidence.
-    pub costs: Option<Box<UsageCosts>>,
+    /// Configured model identity frozen when the owning prompt was dispatched.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub configured_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub effort: Option<String>,
 }
 
-impl AcpMeasurement {
+/// Stable call identity of one generation detail, derived only from its external evidence.
+///
+/// The same `(account, conversation, generation_index)` always yields the same record id, so a
+/// rescan, a recovery or a second execution instance addressing the same archive row converges
+/// on one ledger record instead of creating a second one.
+pub fn acp_generation_record_id(
+    account_id: &str,
+    conversation_id: &str,
+    generation_index: u64,
+) -> String {
+    format!("agy:{account_id}:{conversation_id}:{generation_index}")
+}
+
+impl AcpGeneration {
     /// # Errors
     ///
-    /// Returns [`StatisticsAdmissionError::Invalid`] for blank identities, missing or zero
-    /// output, a zero duration, or an invalid cost.
+    /// Returns [`StatisticsAdmissionError::Invalid`] for blank identities, a negative
+    /// observation time, missing or zero output, or a response time that cannot pair with
+    /// its output tokens.
     pub fn validate(&self) -> Result<(), StatisticsAdmissionError> {
         if self.record_id.trim().is_empty()
+            || self.prompt_record_id.trim().is_empty()
             || self.run_id.trim().is_empty()
             || self.account_id.trim().is_empty()
             || self.conversation_id.trim().is_empty()
         {
             return Err(StatisticsAdmissionError::Invalid {
-                reason: "measurement identity is empty",
+                reason: "generation identity is empty",
             });
         }
-        if self.response_millis == 0 {
+        if self.completed_at < 0 {
             return Err(StatisticsAdmissionError::Invalid {
-                reason: "measurement response time must be positive",
+                reason: "generation observation time is negative",
             });
         }
         if !matches!(self.usage.output_tokens, Some(output) if output > 0) {
             return Err(StatisticsAdmissionError::Invalid {
-                reason: "measurement output tokens must be positive",
+                reason: "generation output tokens must be positive",
             });
         }
-        if let Some(costs) = &self.costs {
-            validate_costs(costs)?;
+        if !self.timing.has_throughput_sample() {
+            return Err(StatisticsAdmissionError::Invalid {
+                reason: "generation timing cannot pair with its output tokens",
+            });
         }
         Ok(())
     }
 
-    /// Projects `terminal` with this measurement, replacing the estimate as one group.
-    /// Use the reducer when comparing this candidate against already settled evidence.
-    ///
-    /// Usage, response time, call count, evidence and source change together because
-    /// the estimate and the measurement use different time bases. The source-reported model,
-    /// when known, is recorded separately from the configured model.
+    /// The normalized terminal this generation contributes to the ledger.
     ///
     /// # Errors
     ///
-    /// Returns [`StatisticsAdmissionError::Conflict`] when the record id or the account differs:
-    /// the measurement then belongs to another prompt and must not be attached here.
-    pub fn upgrade(
-        &self,
-        terminal: &TerminalObservation,
-    ) -> Result<TerminalObservation, StatisticsAdmissionError> {
+    /// Returns [`StatisticsAdmissionError::Invalid`] when the generation itself is invalid.
+    pub fn observation(&self) -> Result<TerminalObservation, StatisticsAdmissionError> {
         self.validate()?;
-        if terminal.record_id != self.record_id {
-            return Err(StatisticsAdmissionError::Conflict {
-                reason: "measurement record id differs from the terminal",
-            });
-        }
-        if let Some(account_id) = &terminal.account_id
-            && account_id != &self.account_id
-        {
-            return Err(StatisticsAdmissionError::Conflict {
-                reason: "measurement account differs from the terminal",
-            });
-        }
-        if terminal.unit != ObservationUnit::AcpPrompt
-            || terminal
-                .correlation
-                .run_id
-                .as_ref()
-                .is_some_and(|run| run != &self.run_id)
-            || terminal
-                .acp_cost_scope
-                .as_ref()
-                .is_some_and(|scope| scope.session.account_id != self.account_id)
-        {
-            return Err(StatisticsAdmissionError::Conflict {
-                reason: "measurement scope differs from the terminal",
-            });
-        }
-        let mut upgraded = terminal.clone();
-        upgraded.source = Source::AgYLog;
-        upgraded.evidence = Evidence::Measured;
-        upgraded.call_count = Some(self.calls);
-        if let Some(model) = &self.reported_model {
-            upgraded.reported_model = Some(model.clone());
-        }
-        upgraded.usage = self.usage;
-        upgraded.timing.ttft_millis = None;
-        upgraded.timing.decode_millis = None;
-        upgraded.timing.response_millis = Some(self.response_millis);
-        upgraded.usage_status = if [
+        let usage_status = if [
             self.usage.input_tokens,
             self.usage.cache_read_tokens,
             self.usage.cache_write_tokens,
@@ -448,11 +425,34 @@ impl AcpMeasurement {
         } else {
             UsageReportStatus::Partial
         };
-        if let Some(costs) = &self.costs {
-            upgraded.costs.standard = upgraded_cost(&terminal.costs.standard, &costs.standard);
-            upgraded.costs.actual = upgraded_cost(&terminal.costs.actual, &costs.actual);
-        }
-        Ok(upgraded)
+        Ok(TerminalObservation {
+            record_id: self.record_id.clone(),
+            unit: ObservationUnit::AcpGeneration,
+            source: Source::AgYLog,
+            outcome: Outcome::Succeeded,
+            completed_at: self.completed_at,
+            purpose: None,
+            account_id: Some(self.account_id.clone()),
+            account_name: self.account_name.clone(),
+            configured_model: self.configured_model.clone(),
+            sent_model: None,
+            reported_model: self.reported_model.clone(),
+            effort: self.effort.clone(),
+            requested_service_tier: None,
+            correlation: RunCorrelation {
+                turn_id: None,
+                run_id: Some(self.run_id.clone()),
+            },
+            call_count: None,
+            usage: self.usage,
+            timing: self.timing,
+            usage_status,
+            evidence: Evidence::Measured,
+            // An archive's token counters never attest to a settlement amount; the owning
+            // prompt keeps its own cost state.
+            costs: UsageCosts::default(),
+            acp_cost_scope: None,
+        })
     }
 }
 
@@ -472,19 +472,6 @@ pub(crate) fn cost_rank(value: &CostValue) -> u8 {
             cost_evidence_rank(*evidence)
         }
         CostValue::Unknown { .. } => 0,
-    }
-}
-
-fn upgraded_cost(original: &CostAssessment, candidate: &CostAssessment) -> CostAssessment {
-    let rank = cost_rank(&candidate.value);
-    // Verified usage may replace an estimate based on unverified usage, but cannot
-    // contradict an already confirmed terminal charge.
-    if rank > 0
-        && (rank > cost_rank(&original.value) || rank == 1 && cost_rank(&original.value) == 1)
-    {
-        candidate.clone()
-    } else {
-        original.clone()
     }
 }
 
@@ -512,6 +499,8 @@ impl ReportedCostKind {
 pub enum CostCoverageUnit {
     NativeAttempt,
     AcpPrompt,
+    /// Generation details carry no cost evidence of their own; their prompt owns coverage.
+    AcpGeneration,
     SessionCumulativeReport,
 }
 
@@ -665,7 +654,7 @@ impl StatisticsInput {
         match self {
             Self::Live(observation) => observation.validate(),
             Self::Terminal(observation) => observation.validate(),
-            Self::AcpMeasurement(measurement) => measurement.validate(),
+            Self::AcpGeneration(generation) => generation.validate(),
             Self::AcpCost(observation) => observation.validate(),
             Self::Context(_) | Self::ExecutionEnded => Ok(()),
         }

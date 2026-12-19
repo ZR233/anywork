@@ -15,6 +15,10 @@ import '../view_models/statistics_view_model.dart';
 import '../views/statistics_view.dart';
 
 /// Connects shell-provided visibility to the SDK-only repository demand lease.
+///
+/// Every panel subscribes to its own projection and keeps the pure child it
+/// already built while that projection is unchanged, so a publication that
+/// touches one partition never rebuilds another panel or an unchanged row.
 class StatisticsConnector extends ConsumerStatefulWidget {
   const StatisticsConnector({required this.visible, super.key});
 
@@ -63,14 +67,34 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
     });
   }
 
+  void _onGroupByChanged(UsageCostGroupBy value) =>
+      setState(() => _groupBy = value);
+
+  void _onPeriodChanged(CostPeriod value) => setState(() => _period = value);
+
+  void _refresh() {
+    final section = ref.read(statisticsViewModelProvider).section;
+    final isCosts = section == StatisticsSection.costs;
+    if (widget.visible && isCosts) ref.invalidate(costLedgerProvider(_query));
+    setState(
+      () => _endUtc = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
+    );
+    if (!isCosts) ref.read(statisticsViewModelProvider.notifier).refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(statisticsViewModelProvider);
-    final viewModel = ref.read(statisticsViewModelProvider.notifier);
+    // The shell subscribes to the partition and the window only; the ledger
+    // demand follows the costs partition and never the performance material.
+    final section = ref.watch(
+      statisticsViewModelProvider.select((state) => state.section),
+    );
+    final window = ref.watch(
+      statisticsViewModelProvider.select((state) => state.window),
+    );
+    final showsCosts = widget.visible && section == StatisticsSection.costs;
     final query = _query;
-    final ledger = widget.visible && state.section == StatisticsSection.costs
-        ? ref.watch(costLedgerProvider(query))
-        : null;
+    final ledger = showsCosts ? ref.watch(costLedgerProvider(query)) : null;
     if (ledger?.value case final projection?) {
       _lastProjection = projection;
       _lastGroupBy = _groupBy;
@@ -91,39 +115,233 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
         ? ref.watch(projectStoreProvider).agents?.values.toList() ??
               const <StudioAgentView>[]
         : const <StudioAgentView>[];
-    return StatisticsView(
-      costRefreshing: ledger?.isLoading ?? false,
-      costStatistics: ledger == null
+    return StatisticsPageScaffold(
+      header: _StatisticsHeaderSlot(
+        visible: widget.visible,
+        costRefreshing: ledger?.isLoading ?? false,
+        onRefresh: _refresh,
+      ),
+      toolbar: const _StatisticsToolbarSlot(),
+      footer: section == StatisticsSection.costs
           ? null
-          : CostStatisticsPanel(
-              projection: ledger.value ?? _lastProjection,
-              snapshotGroupBy: ledger.value == null ? _lastGroupBy : _groupBy,
-              accountNames: accountNames,
-              agents: agents,
-              loading: ledger.isLoading,
-              error: ledger.hasError,
-              groupBy: _groupBy,
-              period: _period,
-              onGroupByChanged: (value) => setState(() => _groupBy = value),
-              onPeriodChanged: (value) => setState(() => _period = value),
-            ),
-      state: state,
-      visible: widget.visible,
-      onModelChanged: viewModel.selectModel,
-      onEffortChanged: viewModel.selectEffort,
-      onServiceTierChanged: viewModel.selectServiceTier,
-      onObservationFiltersChanged: viewModel.selectObservations,
-      onMismatchesOnlyChanged: viewModel.setMismatchesOnly,
-      onRefresh: () {
-        if (ledger != null) ref.invalidate(costLedgerProvider(query));
-        setState(
-          () => _endUtc = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
-        );
-        if (state.section != StatisticsSection.costs) viewModel.refresh();
-      },
-      onSectionChanged: viewModel.selectSection,
-      onPageChanged: viewModel.selectPage,
-      onOpenHistoryForModel: viewModel.openHistoryForModel,
+          : const _StatisticsPaginationSlot(),
+      child: _StatisticsBodySlot(
+        window: window,
+        costStatistics: ledger == null
+            ? null
+            : CostStatisticsPanel(
+                projection: ledger.value ?? _lastProjection,
+                snapshotGroupBy: ledger.value == null ? _lastGroupBy : _groupBy,
+                accountNames: accountNames,
+                agents: agents,
+                loading: ledger.isLoading,
+                error: ledger.hasError,
+                groupBy: _groupBy,
+                period: _period,
+                onGroupByChanged: _onGroupByChanged,
+                onPeriodChanged: _onPeriodChanged,
+              ),
+      ),
     );
+  }
+}
+
+/// Status header of the page; it reads the connection and health projection.
+class _StatisticsHeaderSlot extends ConsumerStatefulWidget {
+  const _StatisticsHeaderSlot({
+    required this.visible,
+    required this.costRefreshing,
+    required this.onRefresh,
+  });
+
+  final bool visible;
+  final bool costRefreshing;
+  final VoidCallback onRefresh;
+
+  @override
+  ConsumerState<_StatisticsHeaderSlot> createState() =>
+      _StatisticsHeaderSlotState();
+}
+
+class _StatisticsHeaderSlotState extends ConsumerState<_StatisticsHeaderSlot> {
+  StatisticsStatusProjection? _status;
+  bool? _isCosts;
+  bool? _visible;
+  bool? _costRefreshing;
+  VoidCallback? _onRefresh;
+  Widget? _child;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = ref.watch(
+      statisticsViewModelProvider.select((state) => state.status),
+    );
+    final isCosts = ref.watch(
+      statisticsViewModelProvider.select(
+        (state) => state.section == StatisticsSection.costs,
+      ),
+    );
+    if (_child == null ||
+        !identical(status, _status) ||
+        _isCosts != isCosts ||
+        _visible != widget.visible ||
+        _costRefreshing != widget.costRefreshing ||
+        _onRefresh != widget.onRefresh) {
+      _status = status;
+      _isCosts = isCosts;
+      _visible = widget.visible;
+      _costRefreshing = widget.costRefreshing;
+      _onRefresh = widget.onRefresh;
+      _child = StatisticsHeaderView(
+        status: status,
+        visible: widget.visible,
+        refreshing: isCosts ? widget.costRefreshing : status.isRefreshing,
+        showPerformanceStatus: !isCosts,
+        onRefresh: widget.onRefresh,
+      );
+    }
+    return _child!;
+  }
+}
+
+/// Section switch and filter bar; it reads the partition and its filters.
+class _StatisticsToolbarSlot extends ConsumerStatefulWidget {
+  const _StatisticsToolbarSlot();
+
+  @override
+  ConsumerState<_StatisticsToolbarSlot> createState() =>
+      _StatisticsToolbarSlotState();
+}
+
+class _StatisticsToolbarSlotState
+    extends ConsumerState<_StatisticsToolbarSlot> {
+  StatisticsSection? _section;
+  StatisticsFiltersProjection? _filters;
+  Object? _notifier;
+  Widget? _child;
+
+  @override
+  Widget build(BuildContext context) {
+    final section = ref.watch(
+      statisticsViewModelProvider.select((state) => state.section),
+    );
+    final filters = ref.watch(
+      statisticsViewModelProvider.select((state) => state.filters),
+    );
+    final viewModel = ref.read(statisticsViewModelProvider.notifier);
+    if (_child == null ||
+        _section != section ||
+        !identical(filters, _filters) ||
+        !identical(viewModel, _notifier)) {
+      _section = section;
+      _filters = filters;
+      _notifier = viewModel;
+      _child = StatisticsToolbarView(
+        section: section,
+        filters: filters,
+        onSectionChanged: viewModel.selectSection,
+        onModelChanged: viewModel.selectModel,
+        onEffortChanged: viewModel.selectEffort,
+        onServiceTierChanged: viewModel.selectServiceTier,
+        onObservationFiltersChanged: viewModel.selectObservations,
+        onMismatchesOnlyChanged: viewModel.setMismatchesOnly,
+      );
+    }
+    return _child!;
+  }
+}
+
+/// Page window of the visible partition.
+class _StatisticsPaginationSlot extends ConsumerStatefulWidget {
+  const _StatisticsPaginationSlot();
+
+  @override
+  ConsumerState<_StatisticsPaginationSlot> createState() =>
+      _StatisticsPaginationSlotState();
+}
+
+class _StatisticsPaginationSlotState
+    extends ConsumerState<_StatisticsPaginationSlot> {
+  StatisticsPaginationProjection? _pagination;
+  Object? _notifier;
+  Widget? _child;
+
+  @override
+  Widget build(BuildContext context) {
+    final pagination = ref.watch(
+      statisticsViewModelProvider.select((state) => state.pagination),
+    );
+    final viewModel = ref.read(statisticsViewModelProvider.notifier);
+    if (_child == null ||
+        !identical(pagination, _pagination) ||
+        !identical(viewModel, _notifier)) {
+      _pagination = pagination;
+      _notifier = viewModel;
+      _child = StatisticsPaginationView(
+        pagination: pagination,
+        onPageChanged: viewModel.selectPage,
+      );
+    }
+    return _child!;
+  }
+}
+
+/// Body of the visible partition.
+class _StatisticsBodySlot extends ConsumerStatefulWidget {
+  const _StatisticsBodySlot({
+    required this.window,
+    required this.costStatistics,
+  });
+
+  final StatisticsWindow window;
+  final Widget? costStatistics;
+
+  @override
+  ConsumerState<_StatisticsBodySlot> createState() =>
+      _StatisticsBodySlotState();
+}
+
+class _StatisticsBodySlotState extends ConsumerState<_StatisticsBodySlot> {
+  Object? _projection;
+  StatisticsWindow? _window;
+  Widget? _costStatistics;
+  Object? _notifier;
+  Widget? _child;
+
+  @override
+  Widget build(BuildContext context) {
+    final projection = ref.watch(
+      statisticsViewModelProvider.select(
+        (state) => (
+          section: state.section,
+          status: state.status,
+          summaries: state.summaries,
+          history: state.history,
+          mismatchesOnly: state.filters.mismatchesOnly,
+        ),
+      ),
+    );
+    final viewModel = ref.read(statisticsViewModelProvider.notifier);
+    if (_child == null ||
+        _projection != projection ||
+        _window != widget.window ||
+        !identical(_costStatistics, widget.costStatistics) ||
+        !identical(viewModel, _notifier)) {
+      _projection = projection;
+      _window = widget.window;
+      _costStatistics = widget.costStatistics;
+      _notifier = viewModel;
+      _child = StatisticsBodyView(
+        window: widget.window,
+        section: projection.section,
+        status: projection.status,
+        summaries: projection.summaries,
+        history: projection.history,
+        mismatchesOnly: projection.mismatchesOnly,
+        costStatistics: widget.costStatistics,
+        onOpenHistoryForModel: viewModel.openHistoryForModel,
+      );
+    }
+    return _child!;
   }
 }

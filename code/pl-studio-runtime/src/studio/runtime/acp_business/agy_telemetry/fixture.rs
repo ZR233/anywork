@@ -8,13 +8,10 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pl_acp::session::PromptTextFingerprint;
-use pl_studio_statistics::UsageCounters;
 use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sea_orm::sqlx::{Connection, query};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
-
-use super::TurnUsage;
 
 pub const CONVERSATION_ID: &str = "9d42a54b-f216-4ca3-bea2-11c23345f678";
 pub const START: u64 = 100;
@@ -105,6 +102,7 @@ impl Fixture {
             .unwrap();
     }
 
+    #[allow(dead_code)]
     pub async fn model(&mut self, idx: i64, start: u8, finish: u8, output: u8) {
         self.model_with_counters(idx, start, finish, output, &[])
             .await;
@@ -144,10 +142,12 @@ impl Fixture {
         self.step(idx, 15, 3, &metadata).await;
     }
 
+    #[allow(dead_code)]
     pub async fn generation(&mut self, idx: i64, steps: &[u8], output: u8) {
         self.generation_with_model(idx, steps, output, None).await;
     }
 
+    #[allow(dead_code)]
     pub async fn generation_with_model(
         &mut self,
         idx: i64,
@@ -209,20 +209,4 @@ pub fn fingerprint(text: &str) -> PromptTextFingerprint {
 
 pub fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
-}
-
-/// The expected verified usage of a fixture turn.
-pub fn usage(output_tokens: u64, response_millis: u64, calls: u64, prompt_index: u64) -> TurnUsage {
-    TurnUsage {
-        counters: UsageCounters {
-            output_tokens: Some(output_tokens),
-            reasoning_tokens: Some(10 * calls),
-            ..UsageCounters::default()
-        },
-        response_millis,
-        calls,
-        reported_model: None,
-        prompt_index,
-        conversation_uuid: uuid::Uuid::parse_str(CONVERSATION_ID).unwrap(),
-    }
 }

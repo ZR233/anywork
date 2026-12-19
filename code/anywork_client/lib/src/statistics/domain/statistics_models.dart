@@ -492,6 +492,15 @@ final class StatisticsSnapshot {
   );
 }
 
+/// How one delivered publication may be consumed.
+enum StatisticsDelivery {
+  /// No predecessor exists in this owner: read the complete bounded material.
+  baseline,
+
+  /// Stable-identity updates and removals relative to the base material revisions.
+  changes,
+}
+
 /// Feed identity and material watermarks are independent version domains.
 final class StatisticsFeedIdentity {
   const StatisticsFeedIdentity({
@@ -506,6 +515,11 @@ final class StatisticsFeedIdentity {
     required this.statisticsPending,
     required this.statisticsGap,
     required this.readFailed,
+    this.delivery = StatisticsDelivery.baseline,
+    this.baseSummariesRevision = 0,
+    this.baseHistoryRevision = 0,
+    this.summaryChangeCount = 0,
+    this.historyChangeCount = 0,
   });
 
   final String ownerEpoch;
@@ -519,4 +533,11 @@ final class StatisticsFeedIdentity {
   final bool statisticsPending;
   final bool statisticsGap;
   final bool readFailed;
+
+  /// Complete baseline or stable-identity changes relative to the base revisions.
+  final StatisticsDelivery delivery;
+  final int baseSummariesRevision;
+  final int baseHistoryRevision;
+  final int summaryChangeCount;
+  final int historyChangeCount;
 }

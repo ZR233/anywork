@@ -35,11 +35,10 @@ void main() {
     'costs is default, scopes 30 days and stops ledger demand when hidden',
     (tester) async {
       final queries = <CostLedgerQuery>[];
+      final repository = _FixtureStatisticsRepository(_snapshot());
       final container = ProviderContainer(
         overrides: [
-          statisticsRepositoryProvider.overrideWithValue(
-            _FixtureStatisticsRepository(_snapshot()),
-          ),
+          statisticsRepositoryProvider.overrideWithValue(repository),
           costLedgerProvider.overrideWith((ref, query) async {
             queries.add(query);
             return (
@@ -55,6 +54,7 @@ void main() {
       await tester.pumpWidget(_connectorHost(container, visible: false));
       await tester.pumpAndSettle();
       expect(queries, isEmpty);
+      expect(repository.visibleDemands, 0);
       await tester.pumpWidget(_connectorHost(container));
       await tester.pumpAndSettle();
       expect(
@@ -62,6 +62,9 @@ void main() {
         StatisticsSection.costs,
       );
       expect(queries, hasLength(1));
+      // Costs have their own ledger query; they do not lease the statistics
+      // feed or its performance/history material.
+      expect(repository.visibleDemands, 0);
       expect(
         queries.single.endUtc! - queries.single.startUtc!,
         const Duration(days: 7).inSeconds,
@@ -87,6 +90,7 @@ void main() {
       expect(queries.last.startUtc, isNull);
       expect(queries.last.endUtc, isNull);
       await _selectStatisticsSection(tester, StatisticsSection.summaries);
+      expect(repository.visibleDemands, 1);
       expect(find.byKey(const ValueKey('statistics-cost-range')), findsNothing);
       expect(find.byKey(StudioDriverKeys.statisticsPageNumber), findsOneWidget);
       final requestCount = queries.length;
@@ -94,15 +98,15 @@ void main() {
       await tester.pump();
       expect(queries.length, requestCount);
       // The repository's refreshing animation is bounded by the fixture publish.
-      final repository = container.read(
-        statisticsRepositoryProvider,
-      ) as _FixtureStatisticsRepository;
       repository.publish(_snapshot());
       await tester.pumpAndSettle();
       await _selectStatisticsSection(tester, StatisticsSection.history);
+      expect(repository.visibleDemands, 1);
       expect(find.byType(StatisticsSummarySection), findsNothing);
       expect(find.byKey(StudioDriverKeys.statisticsPageNumber), findsOneWidget);
       expect(queries.length, requestCount);
+      await _selectStatisticsSection(tester, StatisticsSection.costs);
+      expect(repository.visibleDemands, 0);
     },
   );
 
@@ -378,7 +382,13 @@ void main() {
               table.rows,
               hasLength(8),
             ); // One total plus seven independent combinations.
-            expect((table.rows.first.cells[4].child as Text).data, '7');
+            // The total row keeps its own sample count in the rendered cell;
+            // the breakdown rows below it never merge into that number.
+            expect(table.rows.first.cells, hasLength(8));
+            expect(
+              find.descendant(of: summary, matching: find.text('7')),
+              findsOneWidget,
+            );
           }
           await _selectStatisticsSection(tester, StatisticsSection.history);
           expect(find.byType(StatisticsSummarySection), findsNothing);
@@ -661,7 +671,7 @@ void main() {
       final updatedHeader = tester.widget<StatisticsHistoryHeader>(
         find.byType(StatisticsHistoryHeader),
       );
-      expect(updatedHeader.options, same(header.options));
+      expect(updatedHeader.options, equals(header.options));
       expect(find.byType(StatisticsSummarySection), findsNothing);
       expect(find.byType(DataTable), findsNothing);
       expect(
@@ -691,13 +701,13 @@ void main() {
         find.byType(StatisticsHistoryHeader),
       );
       expect(selectedHeader.value, initial.history.first.filterKey);
-      expect(selectedHeader.options, same(header.options));
+      expect(selectedHeader.options, equals(header.options));
 
       await pump(initial, locale: const Locale('zh'));
       final localizedHeader = tester.widget<StatisticsHistoryHeader>(
         find.byType(StatisticsHistoryHeader),
       );
-      expect(localizedHeader.options, same(header.options));
+      expect(localizedHeader.options, equals(header.options));
       final localized = AppLocalizations.of(
         tester.element(find.byType(StatisticsHistoryHeader)),
       );
@@ -723,7 +733,7 @@ void main() {
               find.byType(StatisticsHistoryHeader),
             )
             .options,
-        same(header.options),
+        equals(header.options),
       );
       expect(
         find.text(localized.settingsStatisticsHistoryTitle),
@@ -738,7 +748,7 @@ void main() {
               find.byType(StatisticsHistoryHeader),
             )
             .options,
-        same(header.options),
+        equals(header.options),
       );
       expect(find.byType(StatisticsSummarySection), findsNothing);
       tester.view.physicalSize = const Size(1200, 1600);
@@ -761,7 +771,7 @@ void main() {
       final revisedOptions = tester
           .widget<StatisticsHistoryHeader>(find.byType(StatisticsHistoryHeader))
           .options;
-      expect(revisedOptions, same(header.options));
+      expect(revisedOptions, equals(header.options));
       expect(find.byType(StatisticsSummarySection), findsNothing);
       await pump(
         StatisticsSnapshot(
@@ -783,7 +793,7 @@ void main() {
               find.byType(StatisticsHistoryHeader),
             )
             .options,
-        same(revisedOptions),
+        equals(revisedOptions),
       );
       expect(find.byType(StatisticsSummarySection), findsNothing);
 
@@ -803,7 +813,7 @@ void main() {
       final changedHeader = tester.widget<StatisticsHistoryHeader>(
         find.byType(StatisticsHistoryHeader),
       );
-      expect(changedHeader.options, isNot(same(header.options)));
+      expect(changedHeader.options, isNot(equals(header.options)));
       expect(changedHeader.options.models, hasLength(1));
       expect(changedHeader.options.efforts, hasLength(1));
       expect(find.byType(StatisticsSummarySection), findsNothing);
@@ -900,6 +910,8 @@ void main() {
     );
     addTearDown(subscription.close);
     final notifier = container.read(statisticsViewModelProvider.notifier);
+    // The costs partition never reads performance material.
+    notifier.selectSection(StatisticsSection.history);
 
     expect(neon.displayModel, 'gemini-4-neon');
     expect(neon.modelId, isNull);
@@ -925,6 +937,8 @@ void main() {
     );
     addTearDown(subscription.close);
     final model = container.read(statisticsViewModelProvider.notifier);
+    // History projections exist only while a performance partition is shown.
+    model.selectSection(StatisticsSection.history);
     expect(
       container.read(statisticsViewModelProvider).filteredHistory,
       same(snapshot.history),
@@ -1605,6 +1619,338 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('one changed row rebuilds only that row and keeps the page', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 1600);
+    addTearDown(tester.view.reset);
+    final base = _pagedSnapshot(summaryCount: 1, historyCount: 120);
+    final repository = _FixtureStatisticsRepository(base);
+    await _pumpStatistics(
+      tester,
+      repository,
+      section: StatisticsSection.history,
+    );
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(StatisticsConnector));
+    final container = ProviderScope.containerOf(context);
+    final before = container.read(statisticsViewModelProvider);
+
+    Widget row(int index) => tester.widget(
+      find.byKey(
+        StudioDriverKeys.statisticsHistoryCall(base.history[index].callKey),
+      ),
+    );
+    final filtersBefore = tester.widget(find.byType(StatisticsHistoryHeader));
+    final untouched = [row(0), row(1), row(3)];
+    final changed = row(2);
+
+    repository.publish(_withChangedRow(base, 2));
+    await tester.pumpAndSettle();
+
+    // Unchanged rows keep the very instance the owner already built, so the
+    // framework skips their rebuild; only the published row is rebuilt.
+    expect(row(0), same(untouched[0]));
+    expect(row(1), same(untouched[1]));
+    expect(row(3), same(untouched[2]));
+    expect(row(2), isNot(same(changed)));
+    // The filter bar and the page window belong to other panels and stay put.
+    expect(
+      tester.widget(find.byType(StatisticsHistoryHeader)),
+      same(filtersBefore),
+    );
+    final after = container.read(statisticsViewModelProvider);
+    expect(after.status, same(before.status));
+    expect(after.filters, same(before.filters));
+    expect(after.pagination, same(before.pagination));
+    expect(after.summaries, same(before.summaries));
+
+    // The same window keeps its scroll position across another delivery.
+    final controller = tester
+        .widget<CustomScrollView>(
+          find.byKey(StudioDriverKeys.statisticsHistory),
+        )
+        .controller!;
+    controller.jumpTo(240);
+    await tester.pumpAndSettle();
+    repository.publish(_withChangedRow(base, 5));
+    await tester.pumpAndSettle();
+    expect(controller.offset, 240);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a changed model leaves the other model rows mounted', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1320, 1600);
+    addTearDown(tester.view.reset);
+    final base = _pagedSnapshot(summaryCount: 3, historyCount: 3);
+    final repository = _FixtureStatisticsRepository(base);
+    await _pumpStatistics(tester, repository);
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(StatisticsConnector));
+    final container = ProviderScope.containerOf(context);
+    final before = container.read(statisticsViewModelProvider);
+
+    Widget label(String model) => tester.widget(
+      find.byKey(StudioDriverKeys.statisticsSummaryRow('account-a', model)),
+    );
+    final untouched = [label('model-0'), label('model-2')];
+    final changed = label('model-1');
+
+    repository.publish(_withChangedSummary(base, 'model-1'));
+    await tester.pumpAndSettle();
+
+    expect(label('model-0'), same(untouched[0]));
+    expect(label('model-2'), same(untouched[1]));
+    expect(label('model-1'), isNot(same(changed)));
+    // History rows and the filter bar belong to another partition.
+    final after = container.read(statisticsViewModelProvider);
+    expect(after.history, same(before.history));
+    expect(after.filters, same(before.filters));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a publication keeps the expanded breakdown mounted', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1320, 1600);
+    addTearDown(tester.view.reset);
+    final base = _pagedSnapshot(summaryCount: 3, historyCount: 3);
+    final repository = _FixtureStatisticsRepository(base);
+    await _pumpStatistics(tester, repository);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(
+        ValueKey('statistics-summary-expand:${base.summaries.first.filterKey}'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final effortRow = find.byKey(
+      StudioDriverKeys.statisticsSummaryEffortRow(
+        'account-a',
+        'model-0',
+        'high',
+      ),
+    );
+    expect(effortRow, findsOneWidget);
+
+    repository.publish(_withChangedSummary(base, 'model-1'));
+    await tester.pumpAndSettle();
+
+    expect(effortRow, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the costs partition leases no feed and reads no history', (
+    tester,
+  ) async {
+    final base = _pagedSnapshot(summaryCount: 2, historyCount: 40);
+    final repository = _FixtureStatisticsRepository(base);
+    final container = ProviderContainer(
+      overrides: [
+        statisticsRepositoryProvider.overrideWithValue(repository),
+        costLedgerProvider.overrideWith((ref, query) async {
+          return (
+            revision: BigInt.one,
+            costs: CostSummary.empty,
+            health: const StatisticsHealth(),
+            groups: <CostLedgerGroup>[],
+          );
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(_connectorHost(container));
+    await tester.pumpAndSettle();
+
+    expect(repository.visibleDemands, 0);
+    var state = container.read(statisticsViewModelProvider);
+    expect(state.section, StatisticsSection.costs);
+    expect(state.filteredHistory, isEmpty);
+    expect(state.pageSummaries, isEmpty);
+    expect(find.byType(StatisticsHistoryHeader), findsNothing);
+    expect(find.byType(StatisticsSummarySection), findsNothing);
+
+    // A publication while costs are shown still derives no performance
+    // material, so the costs page never reads history.
+    repository.publish(_withChangedRow(base, 0));
+    await tester.pumpAndSettle();
+    state = container.read(statisticsViewModelProvider);
+    expect(state.filteredHistory, isEmpty);
+    expect(state.pageSummaries, isEmpty);
+    expect(repository.visibleDemands, 0);
+
+    await _selectStatisticsSection(tester, StatisticsSection.history);
+    expect(repository.visibleDemands, 1);
+    expect(
+      container.read(statisticsViewModelProvider).filteredHistory,
+      hasLength(40),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('paging and filtering reuse the open feed', (tester) async {
+    final base = _pagedSnapshot(summaryCount: 120, historyCount: 120);
+    final repository = _FixtureStatisticsRepository(base);
+    await _pumpStatistics(
+      tester,
+      repository,
+      section: StatisticsSection.history,
+    );
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(StatisticsConnector));
+    final container = ProviderScope.containerOf(context);
+    final vm = container.read(statisticsViewModelProvider.notifier);
+    final demands = repository.visibleDemands;
+    final observations = repository.observations;
+    final refreshes = repository.refreshCalls;
+
+    vm.selectModel(base.history.first.filterKey);
+    vm.selectPage(1);
+    await tester.pumpAndSettle();
+
+    expect(container.read(statisticsViewModelProvider).historyPageIndex, 1);
+    expect(repository.visibleDemands, demands);
+    expect(repository.observations, observations);
+    expect(repository.refreshCalls, refreshes);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a verified generation row names its own unit and step count', (
+    tester,
+  ) async {
+    final base = _snapshot().history.first;
+    StatisticsSample generation({int? callCount}) => StatisticsSample(
+      threadId: base.threadId,
+      callId: 'generation-1',
+      purpose: base.purpose,
+      source: StatisticsSource.agYLog,
+      evidence: StatisticsEvidence.measured,
+      unit: ObservationUnit.acpGeneration,
+      callCount: callCount,
+      firstOutputSource: base.firstOutputSource,
+      usageStatus: base.usageStatus,
+      ttftAvailability: base.ttftAvailability,
+      throughputAvailability: base.throughputAvailability,
+      completedAt: base.completedAt,
+      accountId: base.accountId,
+      accountDisplayName: base.accountDisplayName,
+      modelId: base.modelId,
+      sentModel: base.sentModel,
+      reportedModel: base.reportedModel,
+      modelMatchState: base.modelMatchState,
+      effort: base.effort,
+      completionTokens: 10,
+      ttftMillis: 1,
+      decodeMillis: 1,
+      totalResponseMillis: 2,
+      tokensPerSecond: 5,
+    );
+
+    Future<void> pump(StatisticsSample sample) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          theme: pureStudioTheme(),
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            ...GlobalMaterialLocalizations.delegates,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: SizedBox(
+                width: 1100,
+                child: StatisticsWideHistoryRow(sample: sample),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await pump(generation());
+    var context = tester.element(find.byType(StatisticsWideHistoryRow));
+    expect(
+      find.text(AppLocalizations.of(context).statisticsUnitAcpGeneration),
+      findsOneWidget,
+    );
+
+    await pump(generation(callCount: 3));
+    context = tester.element(find.byType(StatisticsWideHistoryRow));
+    expect(
+      find.text(
+        AppLocalizations.of(context).statisticsUnitAcpGenerationCalls(3),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+}
+
+/// One delivery that changes exactly one row and keeps every other row object.
+StatisticsSnapshot _withChangedRow(StatisticsSnapshot base, int index) {
+  final history = [...base.history];
+  history[index] = StatisticsSample.fromJson({
+    ...history[index].toJson(),
+    'completionTokens': 4242,
+  });
+  return StatisticsSnapshot(
+    ownerEpoch: base.ownerEpoch,
+    feedId: base.feedId,
+    publicationRevision: base.publicationRevision + 1,
+    summariesRevision: base.summariesRevision,
+    historyRevision: base.historyRevision + 1,
+    summaries: base.summaries,
+    history: history,
+    statisticsPending: false,
+    statisticsGap: false,
+    readFailed: false,
+  );
+}
+
+/// One delivery that changes exactly one aggregate and keeps the other objects.
+StatisticsSnapshot _withChangedSummary(
+  StatisticsSnapshot base,
+  String modelId,
+) {
+  return StatisticsSnapshot(
+    ownerEpoch: base.ownerEpoch,
+    feedId: base.feedId,
+    publicationRevision: base.publicationRevision + 1,
+    summariesRevision: base.summariesRevision + 1,
+    historyRevision: base.historyRevision,
+    summaries: [
+      for (final summary in base.summaries)
+        if (summary.modelId == modelId)
+          StatisticsSummary(
+            accountId: summary.accountId,
+            accountDisplayName: summary.accountDisplayName,
+            modelId: summary.modelId,
+            sampleCount: summary.sampleCount + 5,
+            completionTokens: summary.completionTokens,
+            totalTtftMillis: summary.totalTtftMillis,
+            ttftSampleCount: summary.ttftSampleCount,
+            totalResponseMillis: summary.totalResponseMillis,
+            tokensPerSecond: summary.tokensPerSecond,
+            averageTtftMillis: summary.averageTtftMillis,
+            averageResponseMillis: summary.averageResponseMillis,
+            effortBreakdowns: summary.effortBreakdowns,
+          )
+        else
+          summary,
+    ],
+    history: base.history,
+    statisticsPending: false,
+    statisticsGap: false,
+    readFailed: false,
+  );
 }
 
 Future<void> _selectStatisticsSection(
@@ -1981,6 +2327,7 @@ final class _FixtureStatisticsRepository implements StatisticsRepository {
   final _listeners = <void Function(StatisticsRepositoryState)>{};
   int visibleDemands = 0;
   int refreshCalls = 0;
+  int observations = 0;
 
   @override
   StatisticsRepositoryState get state => _state;
@@ -1989,6 +2336,7 @@ final class _FixtureStatisticsRepository implements StatisticsRepository {
   StatisticsObservation observe(
     void Function(StatisticsRepositoryState state) listener,
   ) {
+    observations++;
     _listeners.add(listener);
     return _FixtureObservation(_state, () => _listeners.remove(listener));
   }

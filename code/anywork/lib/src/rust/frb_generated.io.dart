@@ -1480,6 +1480,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_statistics_feed_header(dynamic raw);
 
   @protected
+  BridgeStatisticsSample dco_decode_box_autoadd_bridge_statistics_sample(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeStatisticsSummaryMaterial
+  dco_decode_box_autoadd_bridge_statistics_summary_material(dynamic raw);
+
+  @protected
   BridgeStatisticsUnit dco_decode_box_autoadd_bridge_statistics_unit(
     dynamic raw,
   );
@@ -3795,6 +3804,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeStatisticsDelivery dco_decode_bridge_statistics_delivery(dynamic raw);
+
+  @protected
   BridgeStatisticsEffortPage dco_decode_bridge_statistics_effort_page(
     dynamic raw,
   );
@@ -3814,6 +3826,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeStatisticsHealth dco_decode_bridge_statistics_health(dynamic raw);
+
+  @protected
+  BridgeStatisticsHistoryChange dco_decode_bridge_statistics_history_change(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeStatisticsHistoryChangePage
+  dco_decode_bridge_statistics_history_change_page(dynamic raw);
 
   @protected
   BridgeStatisticsHistoryPage dco_decode_bridge_statistics_history_page(
@@ -3848,6 +3869,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeStatisticsSummary dco_decode_bridge_statistics_summary(dynamic raw);
+
+  @protected
+  BridgeStatisticsSummaryChange dco_decode_bridge_statistics_summary_change(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeStatisticsSummaryChangePage
+  dco_decode_bridge_statistics_summary_change_page(dynamic raw);
+
+  @protected
+  BridgeStatisticsSummaryMaterial dco_decode_bridge_statistics_summary_material(
+    dynamic raw,
+  );
 
   @protected
   BridgeStatisticsSummaryPage dco_decode_bridge_statistics_summary_page(
@@ -4889,6 +4924,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_list_bridge_statistics_effort_summary(dynamic raw);
 
   @protected
+  List<BridgeStatisticsHistoryChange>
+  dco_decode_list_bridge_statistics_history_change(dynamic raw);
+
+  @protected
   List<BridgeStatisticsSample> dco_decode_list_bridge_statistics_sample(
     dynamic raw,
   );
@@ -4897,6 +4936,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeStatisticsSummary> dco_decode_list_bridge_statistics_summary(
     dynamic raw,
   );
+
+  @protected
+  List<BridgeStatisticsSummaryChange>
+  dco_decode_list_bridge_statistics_summary_change(dynamic raw);
 
   @protected
   List<BridgeStudioRecoveryIssueDto>
@@ -5555,6 +5598,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeStatisticsFeedHeader?
   dco_decode_opt_box_autoadd_bridge_statistics_feed_header(dynamic raw);
+
+  @protected
+  BridgeStatisticsSample? dco_decode_opt_box_autoadd_bridge_statistics_sample(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeStatisticsSummaryMaterial?
+  dco_decode_opt_box_autoadd_bridge_statistics_summary_material(dynamic raw);
 
   @protected
   BridgeStatisticsUnit? dco_decode_opt_box_autoadd_bridge_statistics_unit(
@@ -7488,6 +7540,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeStatisticsFeedHeader
   sse_decode_box_autoadd_bridge_statistics_feed_header(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsSample sse_decode_box_autoadd_bridge_statistics_sample(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsSummaryMaterial
+  sse_decode_box_autoadd_bridge_statistics_summary_material(
     SseDeserializer deserializer,
   );
 
@@ -10511,6 +10574,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeStatisticsDelivery sse_decode_bridge_statistics_delivery(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeStatisticsEffortPage sse_decode_bridge_statistics_effort_page(
     SseDeserializer deserializer,
   );
@@ -10532,6 +10600,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeStatisticsHealth sse_decode_bridge_statistics_health(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsHistoryChange sse_decode_bridge_statistics_history_change(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsHistoryChangePage
+  sse_decode_bridge_statistics_history_change_page(
     SseDeserializer deserializer,
   );
 
@@ -10576,6 +10655,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeStatisticsSummary sse_decode_bridge_statistics_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsSummaryChange sse_decode_bridge_statistics_summary_change(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsSummaryChangePage
+  sse_decode_bridge_statistics_summary_change_page(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsSummaryMaterial sse_decode_bridge_statistics_summary_material(
     SseDeserializer deserializer,
   );
 
@@ -11839,12 +11934,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeStatisticsHistoryChange>
+  sse_decode_list_bridge_statistics_history_change(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<BridgeStatisticsSample> sse_decode_list_bridge_statistics_sample(
     SseDeserializer deserializer,
   );
 
   @protected
   List<BridgeStatisticsSummary> sse_decode_list_bridge_statistics_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgeStatisticsSummaryChange>
+  sse_decode_list_bridge_statistics_summary_change(
     SseDeserializer deserializer,
   );
 
@@ -12689,6 +12796,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeStatisticsFeedHeader?
   sse_decode_opt_box_autoadd_bridge_statistics_feed_header(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsSample? sse_decode_opt_box_autoadd_bridge_statistics_sample(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsSummaryMaterial?
+  sse_decode_opt_box_autoadd_bridge_statistics_summary_material(
     SseDeserializer deserializer,
   );
 
@@ -14924,6 +15042,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_statistics_feed_header(
     BridgeStatisticsFeedHeader self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_statistics_sample(
+    BridgeStatisticsSample self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_statistics_summary_material(
+    BridgeStatisticsSummaryMaterial self,
     SseSerializer serializer,
   );
 
@@ -18555,6 +18685,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_statistics_delivery(
+    BridgeStatisticsDelivery self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_statistics_effort_page(
     BridgeStatisticsEffortPage self,
     SseSerializer serializer,
@@ -18581,6 +18717,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_statistics_health(
     BridgeStatisticsHealth self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_statistics_history_change(
+    BridgeStatisticsHistoryChange self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_statistics_history_change_page(
+    BridgeStatisticsHistoryChangePage self,
     SseSerializer serializer,
   );
 
@@ -18635,6 +18783,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_statistics_summary(
     BridgeStatisticsSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_statistics_summary_change(
+    BridgeStatisticsSummaryChange self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_statistics_summary_change_page(
+    BridgeStatisticsSummaryChangePage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_statistics_summary_material(
+    BridgeStatisticsSummaryMaterial self,
     SseSerializer serializer,
   );
 
@@ -20163,6 +20329,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_bridge_statistics_history_change(
+    List<BridgeStatisticsHistoryChange> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_bridge_statistics_sample(
     List<BridgeStatisticsSample> self,
     SseSerializer serializer,
@@ -20171,6 +20343,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_statistics_summary(
     List<BridgeStatisticsSummary> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_statistics_summary_change(
+    List<BridgeStatisticsSummaryChange> self,
     SseSerializer serializer,
   );
 
@@ -21099,6 +21277,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_statistics_feed_header(
     BridgeStatisticsFeedHeader? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_statistics_sample(
+    BridgeStatisticsSample? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_statistics_summary_material(
+    BridgeStatisticsSummaryMaterial? self,
     SseSerializer serializer,
   );
 

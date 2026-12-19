@@ -16371,6 +16371,18 @@ abstract class AppLocalizations {
   /// **'ACP prompt'**
   String get statisticsUnitAcpPrompt;
 
+  /// No description provided for @statisticsUnitAcpGeneration.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP generation'**
+  String get statisticsUnitAcpGeneration;
+
+  /// No description provided for @statisticsUnitAcpGenerationCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP generation · {count, plural, one{1 call} other{{count} calls}}'**
+  String statisticsUnitAcpGenerationCalls(int count);
+
   /// No description provided for @composerCancelPreparation.
   ///
   /// In en, this message translates to:

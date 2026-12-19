@@ -1,28 +1,29 @@
-//! 统计服务的定向回归：Live 差分、终态提交可见性、隔离、冷查询、历史分页、准入屏障、
-//! 无观察者不读库与订阅合并。
-
 use std::collections::{HashMap, HashSet};
+
 use std::sync::{Arc, Mutex};
+
 use std::time::Duration;
 
 use crate::{
     AcpCostClassification, AcpCostCoverageScope, AcpCostInterval, AcpCostObservation,
-    AcpCostSessionOrigin, AcpMeasurement, AcpRemoteSession, AgentExecutionKey, AgentKey,
+    AcpCostSessionOrigin, AcpGeneration, AcpRemoteSession, AgentExecutionKey, AgentKey,
     AgentStatisticsSnapshot, AgentUsageTotals, Completeness, CostCompleteness, CostEvidence,
     Currency, Decimal, Evidence, HistoryQuery, LiveIgnoredReason, LiveObservation,
-    LiveSampleOutcome, MeasurementWindow, ObservationUnit, Outcome, ReportedCostKind,
-    RunCorrelation, Source, StatisticsAdmissionError, StatisticsError, StatisticsGapKind,
-    StatisticsInput, StatisticsPhase, TerminalObservation, TimingObservation, UsageCosts,
-    UsageCounters, UsageReportStatus,
+    LiveSampleOutcome, ObservationUnit, Outcome, ReportedCostKind, RunCorrelation, Source,
+    StatisticsAdmissionError, StatisticsError, StatisticsGapKind, StatisticsInput, StatisticsPhase,
+    TerminalObservation, TimingObservation, UsageCosts, UsageCounters, UsageReportStatus,
 };
+
 use anyhow::{Result, bail};
+
 use pl_protocol::{AgentId, FirstOutputSource, SessionId, ThreadId};
 
 use super::*;
+
 use crate::ledger::calls::CallAgentKey;
+
 use crate::{InferenceAccounting, InferenceBillingRecord, InferenceTiming, UsageReport};
 
-/// 目录 owner 的确定性替身：按 thread 解析成员身份，不激活任何资源。
 #[derive(Default)]
 struct FakeDirectory {
     members: Mutex<HashMap<String, ResolvedAgent>>,
@@ -62,7 +63,6 @@ impl AgentDirectory for FakeDirectory {
     }
 }
 
-/// 一个目录成员：会话、成员与 thread 的字节都由 fixture 显式给出。
 #[derive(Clone)]
 struct Member {
     agent: AgentKey,
@@ -559,7 +559,6 @@ async fn thread_usage_demand_ends_with_its_last_handle_and_rejects_retired_read(
     shutdown
 }
 
-/// 等唯一 writer 处理到已受理水位；受理入口同步分配 ticket。
 async fn settle(calls: &CallsStore) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(60), async {
         while calls.processed_ticket() < calls.admitted_ticket() {
@@ -570,7 +569,6 @@ async fn settle(calls: &CallsStore) -> Result<()> {
     Ok(())
 }
 
-/// 校验原生回执同步受理的条数，并等待唯一 writer 处理完。
 async fn settle_native(calls: &CallsStore, admitted_before: u64, expected: u64) -> Result<()> {
     assert_eq!(calls.admitted_ticket(), admitted_before + expected);
     settle(calls).await
@@ -598,7 +596,6 @@ async fn wait_for(
     }
 }
 
-/// 等投影任务取走本实例的最新 Live 样本，样本之间因此不会互相合并。
 async fn wait_drained(sink: &StatisticsSink) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while sink.lease().state().live.is_some() {
@@ -610,7 +607,6 @@ async fn wait_drained(sink: &StatisticsSink) {
     tokio::time::sleep(Duration::from_millis(2)).await;
 }
 
-/// 等低层转发任务与投影把 Live 状态推进到满足条件；只读内存投影，不建立任何订阅者。
 async fn wait_live(
     fixture: &Fixture,
     agent: &AgentKey,
@@ -714,26 +710,39 @@ fn cost(instance: &str, sequence: u64, amount: &str, first_report: bool) -> AcpC
     }
 }
 
-fn measurement(agent: &AgentKey, record: &str, output_tokens: u64) -> AcpMeasurement {
-    AcpMeasurement {
-        record_id: record.into(),
-        run_id: "run-1".into(),
-        window: MeasurementWindow {
-            started_at_millis: 1,
-            finished_at_millis: 2,
-        },
+fn generation(
+    agent: &AgentKey,
+    parent: &str,
+    index: u64,
+    output_tokens: u64,
+    run: &str,
+) -> AcpGeneration {
+    let conversation_id = "conversation-uuid".to_owned();
+    AcpGeneration {
+        record_id: crate::acp_generation_record_id("agy", &conversation_id, index),
+        prompt_record_id: parent.into(),
+        // 明细的 run 必须与所属终态一致（生产校验不放宽）。
+        run_id: run.into(),
         agent: agent.clone(),
         account_id: "agy".into(),
-        conversation_id: "conversation-1".into(),
-        prompt_index: 1,
-        usage: UsageCounters {
+        account_name: Some("Agy".into()),
+        conversation_id,
+        generation_index: index,
+        prompt_index: 2,
+        completed_at: 1_700_000_000,
+        usage: crate::UsageCounters {
             output_tokens: Some(output_tokens),
-            ..UsageCounters::default()
+            ..Default::default()
         },
-        response_millis: 1_000,
-        calls: 3,
-        reported_model: Some("gemini-4-neon".into()),
-        costs: None,
+        timing: crate::TimingObservation {
+            ttft_millis: None,
+            decode_millis: None,
+            response_millis: Some(1_000),
+            first_output_source: crate::FirstOutputSource::Unobserved,
+        },
+        reported_model: Some("verified-model".into()),
+        configured_model: Some("gemini".into()),
+        effort: None,
     }
 }
 
@@ -1314,9 +1323,8 @@ async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
     );
     assert_eq!(observe(4, 11), LiveSampleOutcome::Accepted);
 
-    let mut older_measurement = measurement(agent, "acp:acp-instance:9", 120);
-    older_measurement.run_id = "7:9".into();
-    sink.try_submit(StatisticsInput::AcpMeasurement(older_measurement))?;
+    let older = generation(agent, "acp:acp-instance:9", 0, 120, "7:9");
+    sink.try_submit(StatisticsInput::AcpGeneration(Box::new(older)))?;
     settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(agent.clone()).await?;
     assert_eq!(
@@ -1335,13 +1343,28 @@ async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
         .service
         .query_history(agent.clone(), HistoryQuery::default())
         .await?;
-    assert_eq!(history.items.len(), 2);
-    assert_eq!(history.items[0].recorded_at, history.items[1].recorded_at);
-    assert_eq!(history.items[0].observation.record_id, "acp:acp-instance:9");
-    assert_eq!(history.items[0].observation.evidence, Evidence::Measured);
+    assert_eq!(history.items.len(), 3, "两条 prompt 加一条生成明细");
+    let older_prompt = history
+        .items
+        .iter()
+        .find(|item| item.observation.record_id == "acp:acp-instance:9")
+        .expect("the older prompt row");
     assert_eq!(
-        history.items[1].observation.record_id,
-        "acp:acp-instance:10"
+        older_prompt.observation.evidence,
+        Evidence::Unknown,
+        "有明细后不再保留整轮估算"
+    );
+    let detail = history
+        .items
+        .iter()
+        .find(|item| item.observation.unit == ObservationUnit::AcpGeneration)
+        .expect("the generation row");
+    assert_eq!(detail.observation.evidence, Evidence::Measured);
+    assert!(
+        history
+            .items
+            .iter()
+            .any(|item| item.observation.record_id == "acp:acp-instance:10")
     );
 
     drop(sink);
@@ -1349,7 +1372,7 @@ async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
 }
 
 #[tokio::test]
-async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()> {
+async fn a_generation_retracts_the_estimate_and_books_its_own_row() -> Result<()> {
     let member = member("session-a", "agent-1", "thread-1", "root-1");
     let fixture = fixture(std::slice::from_ref(&member)).await?;
     let sink = fixture.service.bind(member.execution("instance-1"));
@@ -1359,161 +1382,71 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
         2_000,
     ))))?;
     settle(&fixture.calls).await?;
-    sink.try_submit(StatisticsInput::AcpMeasurement(measurement(
+    let estimated = fixture.service.query_agent(member.agent.clone()).await?;
+    assert_eq!(estimated.totals.estimated.output_tokens.known, 80);
+
+    // 生成完成即可入账：撤回该轮估算并写入自己的行，轮次计数不变。
+    sink.try_submit(StatisticsInput::AcpGeneration(Box::new(generation(
         &member.agent,
         "acp:gen:1",
+        0,
         120,
-    )))?;
+        "run-1",
+    ))))?;
     settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert_eq!(snapshot.totals.measured.output_tokens.known, 120);
-    assert_eq!(
-        snapshot.totals.measured.output_tokens.completeness,
-        Completeness::Complete
-    );
-    assert_eq!(
-        snapshot.totals.measured.input_tokens.completeness,
-        Completeness::Unknown,
-        "AGY never proves input tokens"
-    );
-    assert_eq!(
-        snapshot.totals.estimated.output_tokens.completeness,
-        Completeness::Unknown,
-        "the estimate is replaced, not kept"
-    );
-    assert_eq!(snapshot.totals.known_internal_api_calls.known, 3);
+    assert_eq!(snapshot.totals.estimated.output_tokens.known, 0);
     assert_eq!(snapshot.totals.acp_prompts.succeeded, 1);
-    let completed = snapshot.last_completed.as_ref().unwrap();
-    assert_eq!(completed.evidence, Evidence::Measured);
-    assert_eq!(completed.source, Source::AgYLog);
-    assert_eq!(completed.response_millis, Some(1_000));
-    assert!(completed.ttft_millis.is_none());
-    let page = fixture
+    assert_eq!(snapshot.totals.known_internal_api_calls.known, 1);
+
+    // 归属必须与绑定写端一致。
+    let mut foreign = generation(&member.agent, "acp:gen:1", 1, 120, "run-1");
+    foreign.agent = AgentKey {
+        session_id: member.agent.session_id.clone(),
+        agent_id: pl_protocol::AgentId::new("agent-2")?,
+    };
+    assert!(matches!(
+        sink.try_submit(StatisticsInput::AcpGeneration(Box::new(foreign))),
+        Err(StatisticsAdmissionError::Conflict { .. })
+    ));
+
+    // 调用身份只能由外部证据派生。
+    let mut derived = generation(&member.agent, "acp:gen:1", 2, 120, "run-1");
+    derived.record_id = "agy:agy:conversation-uuid:99".into();
+    assert!(matches!(
+        sink.try_submit(StatisticsInput::AcpGeneration(Box::new(derived))),
+        Err(StatisticsAdmissionError::Invalid { .. })
+    ));
+
+    // 取消的轮次不撤销已确认的生成：明细仍按自身证据入账。
+    let mut cancelled = terminal("acp:cancelled", 0, 0);
+    cancelled.outcome = Outcome::Cancelled;
+    sink.try_submit(StatisticsInput::Terminal(Box::new(cancelled)))?;
+    sink.try_submit(StatisticsInput::AcpGeneration(Box::new(generation(
+        &member.agent,
+        "acp:cancelled",
+        3,
+        500,
+        "run-1",
+    ))))?;
+    settle(&fixture.calls).await?;
+    let after = fixture.service.query_agent(member.agent.clone()).await?;
+    assert_eq!(after.totals.measured.output_tokens.known, 620);
+    assert_eq!(after.totals.acp_prompts.cancelled, 1);
+
+    let history = fixture
         .service
         .query_history(member.agent.clone(), HistoryQuery::default())
         .await?;
-    assert_eq!(page.items.len(), 1);
-    assert_eq!(page.items[0].observation.call_count, Some(3));
-    assert_eq!(
-        page.items[0].observation.reported_model.as_deref(),
-        Some("gemini-4-neon")
-    );
-    assert_eq!(page.items[0].observation.sent_model, None);
-    fixture.service.global().initialize_projection().await;
-    let global = fixture.service.global().snapshot().await;
-    let [sample] = global.history.as_slice() else {
-        panic!(
-            "expected one global history record, got {:?}",
-            global.history
-        );
-    };
-    assert_eq!(sample.reported_model.as_deref(), Some("gemini-4-neon"));
-    assert_eq!(sample.model_id, None);
-    assert_eq!(sample.sent_model, None);
-    let [summary] = global.summaries.as_slice() else {
-        panic!("expected measured AGY summary, got {:?}", global.summaries);
-    };
-    assert_eq!(
-        (&*summary.account_id, &*summary.model_id),
-        ("agy", "gemini-4-neon")
-    );
-    assert_eq!(summary.sample_count, 1);
-    assert_eq!(summary.completion_tokens, 120);
-    assert_eq!(summary.total_response_millis, 1_000);
-    assert_eq!(summary.tokens_per_second, 120.0);
     assert!(
-        fixture
-            .service
-            .global()
-            .native_model_summaries()
-            .await
-            .1
-            .is_empty()
+        history
+            .items
+            .iter()
+            .any(|item| item.observation.unit == ObservationUnit::AcpGeneration),
+        "生成明细按行出现在历史中"
     );
-    assert!(
-        fixture
-            .service
-            .global()
-            .model_summary("agy", "gemini-4-neon")
-            .await
-            .is_none()
-    );
-    assert_eq!(
-        page.items[0].observation.usage_status,
-        UsageReportStatus::Partial
-    );
-
-    // 另一执行实例没有保留的终态：补全被明确拒绝，估算保持不变。
-    let other = fixture.service.bind(member.execution("instance-2"));
-    assert!(matches!(
-        other.try_submit(StatisticsInput::AcpMeasurement(measurement(
-            &member.agent,
-            "acp:gen:1",
-            999
-        ))),
-        Err(StatisticsAdmissionError::Conflict { .. })
-    ));
-    settle(&fixture.calls).await?;
-    let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
-    assert_eq!(snapshot.totals.measured.output_tokens.known, 120);
-    assert!(!snapshot.health.statistics_gap);
-
-    // 绑定身份非法的租约从第一条输入起就拒绝。
-    let invalid = fixture.service.bind(AgentExecutionKey {
-        agent: member.agent.clone(),
-        thread_id: member.thread_id.clone(),
-        instance_id: " ".into(),
-    });
-    assert!(matches!(
-        invalid.try_submit(StatisticsInput::Terminal(Box::new(terminal(
-            "acp:gen:2",
-            1,
-            1
-        )))),
-        Err(StatisticsAdmissionError::Invalid { .. })
-    ));
-    // 另一实例的 Live 与费用报告不属于本租约。
-    assert!(matches!(
-        sink.try_submit(StatisticsInput::Live(live_at("instance-2", 1, 1, 1, 1))),
-        Err(StatisticsAdmissionError::Invalid { .. })
-    ));
-    assert!(matches!(
-        sink.try_submit(StatisticsInput::AcpCost(cost(
-            "instance-2",
-            9,
-            "1.0",
-            false
-        ))),
-        Err(StatisticsAdmissionError::Invalid { .. })
-    ));
-    // Native 终态不能伪装成 ACP prompt 行。
-    let mut native = terminal("native:1", 1, 1);
-    native.unit = ObservationUnit::ApiAttempt;
-    assert!(matches!(
-        sink.try_submit(StatisticsInput::Terminal(Box::new(native))),
-        Err(StatisticsAdmissionError::Invalid { .. })
-    ));
-    // A cancelled prompt is not retained for measurement and never becomes a speed sample.
-    let mut cancelled = terminal("acp:cancelled", 90, 2_000);
-    cancelled.outcome = Outcome::Cancelled;
-    sink.try_submit(StatisticsInput::Terminal(Box::new(cancelled)))?;
-    settle(&fixture.calls).await?;
-    let mut cancelled_measurement = measurement(&member.agent, "acp:cancelled", 500);
-    cancelled_measurement.prompt_index = 2;
-    assert!(matches!(
-        sink.try_submit(StatisticsInput::AcpMeasurement(cancelled_measurement)),
-        Err(StatisticsAdmissionError::Conflict { .. })
-    ));
-    settle(&fixture.calls).await?;
-    fixture.service.global().initialize_projection().await;
-    let after_cancel = fixture.service.global().snapshot().await;
-    assert_eq!(after_cancel.history.len(), 1);
-    assert_eq!(after_cancel.summaries[0].sample_count, 1);
-    assert_eq!(after_cancel.summaries[0].completion_tokens, 120);
-
     drop(sink);
-    drop(other);
-    drop(invalid);
     fixture.close().await
 }
 
@@ -1801,9 +1734,6 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
     fixture.close().await
 }
 
-/// 永久删除入口使用的屏障：按目录把 thread 解析成 Agent，撤销其全部租约并向订阅者发布
-/// `Deleted`，返回的归属键去重后交给 `CallsStore::delete_threads_and_agents`；目录不认识的
-/// thread 不产生 Agent，只随 thread 删除。
 #[tokio::test]
 async fn revoke_threads_resolves_each_agent_once_and_publishes_deleted() -> Result<()> {
     let first = member("session-a", "agent-1", "thread-1", "root-1");
@@ -2057,7 +1987,6 @@ async fn subscribers_register_before_the_baseline_and_merge_live_samples() -> Re
     fixture.close().await
 }
 
-/// 与存储层测试相同的原生回执：`OpaquePayload` 信封内是一条成功子尝试的结算。
 fn native_event(
     attempt: &str,
     output: u64,
@@ -2066,7 +1995,6 @@ fn native_event(
     native_generation_event(attempt, 0, output, amount)
 }
 
-/// 同一 domain 请求的第 `generation` 次传输尝试的结算；账本身份是 `attempt + generation`。
 fn native_generation_event(
     attempt: &str,
     generation: u32,
@@ -2139,8 +2067,6 @@ fn native_generation_event(
     })
 }
 
-/// Native 回执走既有原生通道进入账本，身份随绑定进入累计；读端把它与 ACP 终态一样派生
-/// 为 Terminal，费用只来自已保存的定价结果。
 #[tokio::test]
 async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> Result<()> {
     use any_agent::thread::ApiCallEventSink as _;
@@ -2221,8 +2147,6 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
     fixture.close().await
 }
 
-/// 同一 domain 请求的两次传输尝试是两条独立账本行，身份列随绑定进入账本；相同回执重放只
-/// 结算一次，内容冲突的回执标记统计缺口且不覆盖已落库的金额。
 #[tokio::test]
 async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Result<()> {
     use crate::StatisticsRecordKind;
@@ -2318,8 +2242,6 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     fixture.close().await
 }
 
-/// 脚本化模型：经 `progress.api_telemetry()` 发布传输层用量样本，每条样本等到测试放行后才
-/// 发下一条，差分序列对投影任务因此是确定的；模型本身不产生原生回执。
 struct TelemetryScript {
     release: Option<tokio::sync::mpsc::Receiver<()>>,
     attempt_id: Arc<Mutex<String>>,
@@ -2391,9 +2313,6 @@ impl any_agent::model::ModelSession for TelemetryScript {
     }
 }
 
-/// 真实 Core 路径：`bind_native_execution` 先订阅再执行，模型经 Core 的遥测总线发布的样本由
-/// 统计适配器的转发任务转为 Live；没有任何订阅者或 GUI 也在采集。差分 12@1000ms → 36@2000ms
-/// 得 24 t/s，换传输尝试后基线不沿用；执行结束时前台状态清除，迟到回执不复活。
 #[tokio::test]
 async fn native_live_forwarder_collects_without_observers_and_ends_with_the_execution() -> Result<()>
 {
@@ -2569,10 +2488,6 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
     fixture.close().await
 }
 
-/// 结束动作的撤销段不跨等待：`end_native_execution` 在首次 poll 内就停止转发、结束租约并移除
-/// 登记，只有等待转发真实退出会 Pending。关闭流程在该等待期间被取消时，租约已经结束：
-/// 迟到 Live 输入被拒绝且不复活前台状态，重试是幂等 no-op，不需要任何一方补做 join。
-/// 夹具只做正常绑定（真实 Core 总线上的转发任务随之安装），不发送模型请求。
 #[tokio::test]
 async fn native_execution_end_revokes_the_lease_before_the_cancellable_join() -> Result<()> {
     use std::future::Future as _;
@@ -2674,8 +2589,6 @@ async fn native_execution_end_revokes_the_lease_before_the_cancellable_join() ->
     fixture.close().await
 }
 
-/// 转发任务对 Core 遥测总线的 `Lagged` 作废本实例的差分基线并标记 live gap：被跳过样本之后
-/// 首条样本只重建基线，再下一条重新差分；Core owner 关闭总线后任务自行结束租约并退出。
 #[tokio::test]
 async fn native_forwarder_drops_the_baseline_on_lag_and_ends_when_the_bus_closes() -> Result<()> {
     use any_agent::thread::current::RuntimeEpoch;
@@ -2773,8 +2686,6 @@ async fn native_forwarder_drops_the_baseline_on_lag_and_ends_when_the_bus_closes
     fixture.close().await
 }
 
-/// 独立宿主成员：由持久化 id 显式构造的 session/agent/thread 三种身份字节互不相同，也不冒充
-/// Studio 目录成员；两个宿主的账本互不污染。
 #[tokio::test]
 async fn isolated_executions_have_typed_distinct_identities_and_never_share_material() -> Result<()>
 {

@@ -628,6 +628,8 @@ impl TotalsFold {
         let unit = match terminal.unit {
             ObservationUnit::ApiAttempt => &mut self.coverage.native_attempts,
             ObservationUnit::AcpPrompt => &mut self.coverage.acp_prompts,
+            // Generation details never enter cost attribution; their prompt owns cost.
+            ObservationUnit::AcpGeneration => return,
         };
         let gap = &mut self.coverage.arithmetic_gap;
         if suppressed {

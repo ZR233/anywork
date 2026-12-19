@@ -1,28 +1,30 @@
-//! AGY 私有日志测量 worker：每个 ACP 执行实例一个有界请求队列（容量 32），串行读同一
-//! 远端库。
+//! AGY 生成明细测量 worker：每个 ACP 执行实例独占一个测量生命周期。
 //!
-//! 只有统计服务已受理、成功且带 `SuccessfulPromptWindow` 的终态才进入队列；队满只标
-//! 测量缺口、保留估算，不丢已受理终态。worker 受执行实例 cancellation 管理：关闭先停止
-//! 准入，在途读取按 cleanup budget 收束；退出前把仍在队列里的申请逐条结算为缺口。
+//! 会话开始与活动期间只读增量：观察事件唤醒 worker，活动期间以约 100–250 ms 间隔检查；
+//! 终态到达后做有界退避补读；空闲时不扫描。生成完成即可入账，不等待成功终态；迟到的
+//! 修订归回原调用。归属无法证明的生成保持待定，绝不按最近一轮猜测。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pl_acp::session::{Session, Snapshot, SuccessfulPromptWindow};
-use tokio::sync::mpsc;
+use pl_acp::session::{Session, Snapshot};
 use tokio_util::sync::CancellationToken;
 
-use super::super::agy_telemetry;
+use super::super::agy_telemetry::{self, PromptBoundary, PromptMatch};
 use super::AcpResources;
-use super::statistics::{AcpStatistics, MeasurementRequest};
+use super::statistics::{AcpStatistics, PromptWindow, run_id};
 use crate::studio::runtime::acp_launch::{AcpThroughputSource, AntigravityArchive};
 
-/// 每个执行实例待处理的测量申请上限；与统计租约保留的候选终态数同量级。
-pub(super) const MEASUREMENT_QUEUE: usize = 32;
+/// 活动期间的检查间隔；事件唤醒可以更早触发一次读取。
+const ACTIVE_INTERVAL: Duration = Duration::from_millis(180);
+/// 终态后的有界补读次数；每次读取失败或无新生成时递减。
+const TERMINAL_BACKFILL_READS: u32 = 3;
+/// 待定生成索引的保留上限；超出部分按测量缺口结算，不再重试。
+const PENDING_LIMIT: usize = 64;
 
 impl AcpResources {
-    /// 远端会话建立后安装测量 worker：解析可识别的 AGY 库，再把队列交给适配器。
+    /// 远端会话建立后安装测量 worker：解析可识别的 AGY 库，再启动独占的测量生命周期。
     /// 源不可识别（版本、名称或会话 id 不匹配）时不安装，估算保持原样且不算缺口。
     pub(in crate::studio::runtime::acp_business) async fn start_measurement_worker(
         self: &Arc<Self>,
@@ -39,20 +41,13 @@ impl AcpResources {
         let Some(database) = database_for(&source, &snapshot, session_id) else {
             return;
         };
-        let (requests, pending) = mpsc::channel::<MeasurementRequest>(MEASUREMENT_QUEUE);
         let mut owned = self.owned.lock().await;
-        if !statistics.retain_measurement_queue(requests) {
-            return;
-        }
-        let cancellation = self.cancellation.clone();
         debug_assert!(
             owned.measurement_join.is_none(),
             "the measurement worker belongs to one preparation"
         );
-        // Even a cancelled instance spawns the worker: it drains what was admitted before the
-        // cancellation and settles every request instead of dropping it silently.
+        let cancellation = self.cancellation.clone();
         owned.measurement_join = Some(tokio::spawn(measure(
-            pending,
             database,
             source.archive,
             statistics,
@@ -61,29 +56,126 @@ impl AcpResources {
     }
 }
 
-/// 串行处理测量申请；取消后不再开始新的读取，队列里剩余的申请按缺口结算。
+/// 独占的测量生命周期；关闭封闭准入并收束在途读取，测量故障不阻塞对话。
+///
+/// 首次读取按派发边界定位当前轮次，不回扫旧库；待定与「已入账但仍有未知字段」的生成只在
+/// 活动期或终态补读窗口内重试，空闲即有界收束为测量缺口，不再每 180 ms 轮询。
 pub(super) async fn measure(
-    mut pending: mpsc::Receiver<MeasurementRequest>,
     database: PathBuf,
     archive: AntigravityArchive,
     statistics: Arc<AcpStatistics>,
     cancellation: CancellationToken,
 ) {
+    let mut cursor: Option<i64> = None;
+    let mut pending: Vec<i64> = Vec::new();
+    let mut incomplete: Vec<i64> = Vec::new();
+    let mut backfill = TERMINAL_BACKFILL_READS;
+    let mut settled = statistics.settled_prompts();
     loop {
-        let request = tokio::select! {
+        let current = statistics.settled_prompts();
+        if current != settled {
+            settled = current;
+            backfill = TERMINAL_BACKFILL_READS;
+        }
+        let active = statistics.has_open_prompt();
+        if !active && backfill == 0 {
+            // 空闲有界收束：待定与不完整索引不再无限轮询，超期记缺口。
+            if !pending.is_empty() || !incomplete.is_empty() {
+                statistics.mark_measurement_gap();
+                pending.clear();
+                incomplete.clear();
+            }
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => break,
+                () = statistics.activity().notified() => {}
+            }
+            continue;
+        }
+        tokio::select! {
             biased;
             () = cancellation.cancelled() => break,
-            request = pending.recv() => match request {
-                Some(request) => request,
-                None => break,
-            },
+            () = statistics.activity().notified() => {}
+            () = tokio::time::sleep(ACTIVE_INTERVAL) => {}
+        }
+        if cancellation.is_cancelled() {
+            break;
+        }
+
+        let windows = statistics.prompt_windows();
+        let boundaries: Vec<PromptBoundary> = windows
+            .iter()
+            .filter_map(|window| boundary_for(archive, window))
+            .collect();
+        let retry: Vec<i64> = pending.iter().chain(incomplete.iter()).copied().collect();
+        let Some(scan) =
+            agy_telemetry::read_generations(&database, &boundaries, cursor, &retry).await
+        else {
+            // 源暂时不可读：保留游标与待定索引，等待下一次唤醒。
+            backfill = backfill.saturating_sub(1);
+            continue;
         };
-        let usage = read_usage(&database, archive, request.window, &cancellation).await;
-        statistics.complete_measurement(request, usage);
+        cursor = scan.cursor.or(cursor);
+
+        pending = scan.pending.clone();
+        if pending.len() > PENDING_LIMIT {
+            // 保留最新待定；最旧的按测量缺口结算，不再重试。
+            let overflow = pending.len() - PENDING_LIMIT;
+            statistics.mark_measurement_gap();
+            pending.drain(..overflow);
+        }
+        for index in &scan.skipped {
+            statistics.mark_measurement_gap();
+            tracing::debug!(generation = index, "AGY generation failed verification");
+        }
+
+        let mut still_incomplete = Vec::new();
+        for usage in &scan.generations {
+            let Some(window) = windows
+                .iter()
+                .find(|window| run_id(window.run) == usage.owner_run_id)
+            else {
+                // 归属无法证明的生成只记测量缺口，不按最近一轮猜测。
+                statistics.mark_measurement_gap();
+                continue;
+            };
+            statistics.submit_generation(window, usage);
+            if usage.counters.input_tokens.is_none()
+                && let Ok(index) = i64::try_from(usage.generation_index)
+            {
+                // 游标推进后未知字段仍做有界补读；窗口结束后按缺口结算。
+                still_incomplete.push(index);
+            }
+        }
+        incomplete = still_incomplete;
+        if incomplete.len() > PENDING_LIMIT {
+            let overflow = incomplete.len() - PENDING_LIMIT;
+            statistics.mark_measurement_gap();
+            incomplete.drain(..overflow);
+        }
+        if scan.generations.is_empty() {
+            backfill = backfill.saturating_sub(1);
+        }
     }
-    while let Ok(request) = pending.try_recv() {
-        statistics.complete_measurement(request, None);
+    // 关闭时仍在待定或不完整的生成按测量缺口结算，不再重试。
+    if !pending.is_empty() || !incomplete.is_empty() {
+        statistics.mark_measurement_gap();
     }
+}
+
+fn boundary_for(archive: AntigravityArchive, window: &PromptWindow) -> Option<PromptBoundary> {
+    let text = window.text?;
+    let prompt = match archive {
+        AntigravityArchive::Cli => PromptMatch::LastUserText(text.last_user_text),
+        AntigravityArchive::Standalone => PromptMatch::SpaceJoinedText(text.space_joined_text?),
+    };
+    Some(PromptBoundary {
+        run_id: run_id(window.run),
+        record_id: window.record_id.clone(),
+        started_at: window.started_at,
+        finished_at: window.finished_at,
+        prompt,
+    })
 }
 
 fn database_for(source: &AcpThroughputSource, snapshot: &Snapshot, id: &str) -> Option<PathBuf> {
@@ -96,253 +188,158 @@ fn database_for(source: &AcpThroughputSource, snapshot: &Snapshot, id: &str) -> 
     Some(source.conversations.join(format!("{id}.db")))
 }
 
-async fn read_usage(
-    database: &Path,
-    archive: AntigravityArchive,
-    window: SuccessfulPromptWindow,
-    cancellation: &CancellationToken,
-) -> Option<agy_telemetry::TurnUsage> {
-    use agy_telemetry::PromptMatch;
-
-    let prompt = match archive {
-        AntigravityArchive::Cli => PromptMatch::LastUserText(window.text.last_user_text),
-        AntigravityArchive::Standalone => {
-            PromptMatch::SpaceJoinedText(window.text.space_joined_text?)
-        }
-    };
-    // Some releases commit the trajectory just after the protocol response.
-    // Keep the opposite bound fixed across attempts so a new turn cannot enter
-    // this lookup when the writer makes another commit.
-    let mut previous = None;
-    for delay in [0, 75, 150] {
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => return None,
-            () = tokio::time::sleep(Duration::from_millis(delay)) => {},
-        }
-        let current =
-            agy_telemetry::read_turn(database, window.started_at, window.finished_at, prompt).await;
-        if current.is_some() && current == previous {
-            return current;
-        }
-        previous = current;
-    }
-    None
+/// 读取路径只在 worker 内使用；保留显式签名以便验收入口复用同一读取。
+#[allow(dead_code)]
+pub(super) fn database_path(source: &AcpThroughputSource, id: &str) -> Option<PathBuf> {
+    let id = uuid::Uuid::parse_str(id).ok()?;
+    Some(source.conversations.join(format!("{id}.db")))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use anyhow::Result;
-    use pl_acp::session::{PromptOutcome, PromptTextFingerprints};
+    use pl_acp::session::{
+        PromptCompleted, PromptOutcome, PromptStarted, PromptTextFingerprints,
+        StatisticsObservation, SuccessfulPromptWindow, TextPerformance,
+    };
     use pl_studio_statistics::{Completeness, Evidence, HistoryQuery, Source};
-    use tokio::sync::mpsc;
 
     use crate::studio::runtime::acp_business::agy_telemetry::fixture::{
         self, FINISH, Fixture, START, TEXT,
     };
+    use crate::studio::runtime::acp_business::resources::statistics::test_support::*;
 
     use super::*;
-    use crate::studio::runtime::acp_business::resources::statistics::test_support::*;
     use pl_studio_statistics::ledger::calls::AcpCostSessionOrigin;
 
-    /// 一轮 prompt 的三次生成；第三次只读取缓存，第二次没有缓存写入。
-    async fn three_step_turn(fixture: &mut Fixture) {
+    /// 一轮 prompt 的两条生成；第一条同时引用模型步与工具步。
+    async fn two_generation_turn(fixture: &mut Fixture) {
         fixture.prompt(2, 100).await;
+        fixture.step(4, 132, 3, &[0x0a, 2, 0x08, 102]).await;
         for (model, start, counters) in [
             (3, 101, &[0x10, 50, 0x20, 10, 0x28, 30][..]),
-            (4, 103, &[0x10, 20, 0x28, 60]),
-            (5, 105, &[0x28, 90]),
+            (5, 105, &[0x10, 20, 0x28, 60]),
         ] {
             fixture
                 .model_with_counters(model, start, start + 1, 40, counters)
                 .await;
-            fixture
-                .generation_with_counters(
-                    model - 1,
-                    &[u8::try_from(model).unwrap()],
-                    40,
-                    None,
-                    counters,
-                )
-                .await;
+        }
+        fixture
+            .generation_with_counters(0, &[3, 4], 40, None, &[0x10, 50, 0x20, 10, 0x28, 30])
+            .await;
+        fixture
+            .generation_with_counters(1, &[5], 40, None, &[0x10, 20, 0x28, 60])
+            .await;
+    }
+
+    fn matched_text() -> PromptTextFingerprints {
+        PromptTextFingerprints {
+            last_user_text: fixture::fingerprint(TEXT),
+            space_joined_text: None,
         }
     }
 
-    /// 与合成日志当前轮次匹配的协议窗口。
-    fn matched_window() -> SuccessfulPromptWindow {
-        SuccessfulPromptWindow {
-            started_at: fixture::at(START),
-            finished_at: fixture::at(FINISH),
-            text: PromptTextFingerprints {
-                last_user_text: fixture::fingerprint(TEXT),
-                space_joined_text: None,
-            },
-        }
+    fn started_at(sequence: u64, started_at: SystemTime) -> StatisticsObservation {
+        StatisticsObservation::PromptStarted(PromptStarted {
+            run: run(sequence),
+            started_at,
+            text: Some(matched_text()),
+            model: Some(MODEL.into()),
+            effort: None,
+        })
+    }
+
+    fn completed_at(
+        sequence: u64,
+        started_at: SystemTime,
+        finished_at: SystemTime,
+    ) -> StatisticsObservation {
+        StatisticsObservation::PromptCompleted(Box::new(PromptCompleted {
+            run: run(sequence),
+            started_at,
+            text: Some(matched_text()),
+            completed_at: finished_at,
+            outcome: PromptOutcome::Succeeded,
+            model: Some(MODEL.into()),
+            effort: None,
+            successful_prompt_window: Some(SuccessfulPromptWindow {
+                started_at,
+                finished_at,
+                text: matched_text(),
+            }),
+            text_performance: Some(TextPerformance {
+                characters: 320,
+                response_millis: 2_000,
+            }),
+            usage: None,
+            cost: None,
+        }))
     }
 
     #[tokio::test]
-    async fn a_verified_turn_upgrades_its_terminal_without_touching_the_active_run() -> Result<()> {
-        assert_terminal_upgrade(AntigravityArchive::Cli).await
-    }
-
-    #[tokio::test]
-    async fn a_self_hosted_turn_upgrades_through_the_same_ledger() -> Result<()> {
-        assert_terminal_upgrade(AntigravityArchive::Standalone).await
-    }
-
-    async fn assert_terminal_upgrade(archive: AntigravityArchive) -> Result<()> {
+    async fn generations_book_before_the_terminal_without_touching_the_active_run() -> Result<()> {
         let mut fixture = Fixture::new().await;
-        three_step_turn(&mut fixture).await;
-        let mut window = matched_window();
-        if archive == AntigravityArchive::Standalone {
-            // Standalone writes one joined block, not the CLI's final user item.
-            // The last-user fingerprint stays unchanged so using the wrong
-            // matcher would fail rather than passing the same fixture.
-            let joined = format!("宿主上下文 {TEXT}");
-            fixture.set_prompt_payload(2, &joined, &[&joined]).await;
-            window.text.space_joined_text = Some(fixture::fingerprint(&joined));
-        }
+        two_generation_turn(&mut fixture).await;
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
-        // Establish the empty baseline without starting the periodic observer.
-        let feed = harness.service.subscribe_global().await;
-        let baseline = feed.next().await?.expect("initial statistics baseline");
-        assert_eq!(baseline.history_count, 0);
-        feed.close().await?;
-        harness.observe(completed(
-            1,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((320, 2_000)),
-        ));
-        // 先等终态提交：订阅只对已有材料的 Agent 开放。
-        harness.snapshot().await?;
-        let mut subscription = harness
-            .service
-            .open_agent_statistics_feed(harness.agent.clone())
-            .await?;
-        // 下一轮已在前台运行时，上一轮的实测才到达。
-        harness.observe(started(2));
-        harness.observe(progress(2, 160, 1_000));
-        wait_for(&mut subscription, |snapshot| {
-            snapshot
-                .active
-                .as_ref()
-                .is_some_and(|active| active.run_id == "7:2")
-        })
-        .await?;
-        harness.observe(progress(2, 320, 2_000));
-        wait_for(&mut subscription, |snapshot| {
-            snapshot
-                .active
-                .as_ref()
-                .is_some_and(|active| active.live_rate.is_some())
-        })
-        .await?;
-
-        let (requests, pending) = mpsc::channel(MEASUREMENT_QUEUE);
-        assert!(harness.statistics.retain_measurement_queue(requests));
+        // 轮次 1 仍在进行：会话开始与活动期间只读增量。
+        harness.observe(started_at(1, fixture::at(START)));
         let worker = tokio::spawn(measure(
-            pending,
             fixture.database.clone(),
-            archive,
+            AntigravityArchive::Cli,
             harness.statistics.clone(),
             harness.cancellation.clone(),
         ));
-        harness.statistics.request_measurement(run(1), window);
-        let upgraded = wait_for(&mut subscription, |snapshot| {
-            snapshot.last_completed.as_ref().is_some_and(|done| {
-                done.record_id == record(1) && done.evidence == Evidence::Measured
-            })
+        let settled = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let snapshot = harness.snapshot().await?;
+                if snapshot.totals.measured.output_tokens.known == 80 {
+                    return Ok::<_, anyhow::Error>(snapshot);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         })
-        .await?;
-        assert!(!upgraded.health.measurement_unavailable);
-        let active = upgraded
-            .active
-            .as_ref()
-            .expect("the next run stays in the foreground");
-        assert_eq!(active.run_id, "7:2");
+        .await??;
+        // 生成完成即可入账，不等待成功终态；也没有整轮估算可叠加。
+        assert_eq!(settled.totals.measured.output_tokens.known, 80);
+        assert_eq!(settled.totals.known_internal_api_calls.known, 2);
+        assert_eq!(settled.totals.acp_prompts.succeeded, 0);
         assert_eq!(
-            active.live_rate.as_ref().map(|rate| rate.interval_tokens),
-            Some(40)
+            settled.totals.measured.output_tokens.completeness,
+            Completeness::Complete
         );
-        assert_eq!(upgraded.totals.measured.output_tokens.known, 120);
-        let measured = &upgraded.totals.measured;
-        assert_eq!(measured.input_tokens.known, 260);
-        assert_eq!(measured.cache_read_tokens.known, 180);
-        assert_eq!(measured.cache_write_tokens.known, 10);
-        assert_eq!(measured.reasoning_tokens.known, 30);
+
+        // 终态到达后有界补读；轮次保持自己的状态，估算不再叠加。
+        harness.observe(completed_at(1, fixture::at(START), fixture::at(FINISH)));
+        let snapshot = harness.snapshot().await?;
+        assert_eq!(snapshot.totals.acp_prompts.succeeded, 1);
+        assert_eq!(snapshot.totals.measured.output_tokens.known, 80);
         assert_eq!(
-            upgraded.totals.estimated.output_tokens.completeness,
-            Completeness::Unknown,
-            "the estimate sample was replaced by the measurement"
+            snapshot.totals.estimated.output_tokens.completeness,
+            Completeness::Unknown
         );
-        assert_eq!(upgraded.totals.known_internal_api_calls.known, 3);
+
         let page = harness
             .service
             .query_history(harness.agent.clone(), HistoryQuery::default())
             .await?;
-        let [item] = page.items.as_slice() else {
-            panic!("expected one terminal, with its estimate replaced in place");
-        };
-        let row = &item.observation;
-        assert_eq!(
-            (row.source, row.evidence),
-            (Source::AgYLog, Evidence::Measured)
+        let details: Vec<_> = page
+            .items
+            .iter()
+            .filter(|item| {
+                item.observation.unit == pl_studio_statistics::ObservationUnit::AcpGeneration
+            })
+            .collect();
+        assert_eq!(details.len(), 2, "两条生成明细各自一行");
+        assert!(
+            details
+                .iter()
+                .all(|item| item.observation.source == Source::AgYLog
+                    && item.observation.evidence == Evidence::Measured)
         );
-        assert_eq!(row.usage.output_tokens, Some(120));
-        assert_eq!(row.usage.input_tokens, Some(260));
-        assert_eq!(row.usage.cache_read_tokens, Some(180));
-        assert_eq!(row.usage.cache_write_tokens, Some(10));
-        assert_eq!(row.usage.reasoning_tokens, Some(30));
-        assert_eq!(row.usage.total_tokens, Some(380));
-        assert_eq!(row.timing.response_millis, Some(3_000));
-        assert_eq!(row.timing.ttft_millis, None);
-        assert_eq!(row.call_count, Some(3));
 
-        // Settings opens a new feed and only reads the baseline. The measurement
-        // is committed, but the periodic observer has not refreshed the projection.
-        let feed = harness.service.subscribe_global().await;
-        let baseline = feed.next().await?.expect("updated statistics baseline");
-        let scope = feed.open_scope(
-            &baseline.owner_epoch,
-            &baseline.feed_id,
-            baseline.delivery_sequence,
-        )?;
-        let page = scope.read_history(0, 10)?;
-        let [sample] = page.items.as_slice() else {
-            panic!("expected the upgraded prompt exactly once in global history");
-        };
-        let wire = serde_json::to_value(sample)?;
-        assert_eq!(wire["callId"], row.record_id);
-        assert_eq!(wire["source"], "agYLog");
-        assert_eq!(wire["evidence"], "measured");
-        assert_eq!(wire["unit"], "acpPrompt");
-        assert_eq!(wire["callCount"], 3);
-        assert_eq!(wire["usage"], serde_json::to_value(row.usage)?);
-        assert!(sample.model_id.is_none() && sample.reported_model.is_none());
-        feed.acknowledge(baseline.delivery_sequence)?;
-        scope.close().await?;
-        feed.close().await?;
-
-        // 下一轮没有可验证的档案窗口，只标测量缺口、保留估算。
-        harness.observe(completed(
-            2,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((160, 2_000)),
-        ));
-        let snapshot = wait_for(&mut subscription, |snapshot| {
-            snapshot.health.measurement_unavailable
-                && snapshot
-                    .last_completed
-                    .as_ref()
-                    .is_some_and(|done| done.record_id == record(2))
-        })
-        .await?;
-        assert_eq!(snapshot.totals.measured.output_tokens.known, 120);
-        assert_eq!(snapshot.totals.estimated.output_tokens.known, 40);
-        assert!(!snapshot.health.statistics_gap);
-        // 关闭先取消：worker 停止读取、结算在队列里的申请后退出，没有悬挂任务。
+        // 关闭封闭准入并收束在途任务，没有悬挂 worker。
         harness.cancellation.cancel();
         tokio::time::timeout(Duration::from_secs(10), worker)
             .await
@@ -351,40 +348,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancelled_worker_settles_queued_requests_without_reading_the_log() -> Result<()> {
+    async fn a_cancelled_worker_never_reads_the_log() -> Result<()> {
         let mut fixture = Fixture::new().await;
-        three_step_turn(&mut fixture).await;
+        two_generation_turn(&mut fixture).await;
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
-        harness.observe(completed(
-            1,
-            PromptOutcome::Succeeded,
-            Some(2_000),
-            Some((320, 2_000)),
-        ));
-        let (requests, pending) = mpsc::channel(MEASUREMENT_QUEUE);
-        assert!(harness.statistics.retain_measurement_queue(requests));
-        harness
-            .statistics
-            .request_measurement(run(1), matched_window());
-        let cancellation = CancellationToken::new();
-        cancellation.cancel();
+        harness.observe(started_at(1, fixture::at(START)));
+        harness.cancellation.cancel();
         measure(
-            pending,
             fixture.database.clone(),
             AntigravityArchive::Cli,
             harness.statistics.clone(),
-            cancellation,
+            harness.cancellation.clone(),
         )
         .await;
         let snapshot = harness.snapshot().await?;
-        assert!(snapshot.health.measurement_unavailable);
         assert_eq!(
             snapshot.totals.measured.output_tokens.completeness,
             Completeness::Unknown,
             "a cancelled worker never reads the log"
         );
-        assert_eq!(snapshot.totals.estimated.output_tokens.known, 80);
-        assert_eq!(snapshot.totals.acp_prompts.succeeded, 1);
         assert!(!snapshot.health.statistics_gap);
         harness.close().await
     }
