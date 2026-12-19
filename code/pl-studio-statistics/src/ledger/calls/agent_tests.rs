@@ -2990,6 +2990,261 @@ async fn terminal_usage_is_never_added_to_generation_details() -> Result<()> {
     store.close().await
 }
 
+/// 指定成对时长的生成明细；账本 observation 与性能样本保持同一组分子与分母。
+fn acp_generation_with_timing(
+    parent: &str,
+    index: u64,
+    output_tokens: u64,
+    response_millis: u64,
+) -> Result<AcpGenerationFact> {
+    let mut fact = acp_generation(parent, index, output_tokens, true)?;
+    let ttft = response_millis / 10;
+    let mut observation: crate::TerminalObservation = serde_json::from_str(&fact.observation_json)?;
+    observation.timing = crate::TimingObservation {
+        ttft_millis: Some(ttft),
+        decode_millis: Some(response_millis - ttft),
+        response_millis: Some(response_millis),
+        first_output_source: crate::FirstOutputSource::Unobserved,
+    };
+    fact.observation_json = serde_json::to_string(&observation)?;
+    fact.sample.ttft_millis = Some(i64::try_from(ttft)?);
+    fact.sample.decode_millis = Some(i64::try_from(response_millis - ttft)?);
+    fact.sample.response_millis = i64::try_from(response_millis)?;
+    Ok(fact)
+}
+
+/// 最近完成轮次展示该轮最新有效生成明细的实测速度；明细先到或后到结果一致。
+#[tokio::test]
+async fn last_completed_shows_the_measured_generation_of_its_own_round() -> Result<()> {
+    for generation_first in [true, false] {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+        let key = agent("session-1", "agent-1")?;
+        let round = "acp:gen:1";
+        if generation_first {
+            store.admit_acp_generation(acp_generation(round, 0, 120, true)?)?;
+            store.admit_acp_terminal(acp_terminal(round, true)?)?;
+        } else {
+            store.admit_acp_terminal(acp_terminal(round, true)?)?;
+            store.admit_acp_generation(acp_generation(round, 0, 120, true)?)?;
+        }
+        assert!(flush_material(&store).await?.failures.is_empty());
+
+        let material = store.read_agent_material(&key).await?;
+        let latest = material.completed.context("latest terminal")?;
+        // 轮次身份、run、时间与结果保持不变；只有源、证据与速率来自明细。
+        assert_eq!(latest.observation.record_id, round);
+        assert_eq!(latest.observation.unit, ObservationUnit::AcpPrompt);
+        assert_eq!(latest.observation.outcome, crate::Outcome::Succeeded);
+        assert_eq!(latest.observation.completed_at, 1_700_000_000);
+        assert_eq!(
+            latest.observation.correlation.run_id.as_deref(),
+            Some("run-1")
+        );
+        let completed = crate::CompletedStatistics::from_terminal(&latest.observation);
+        assert_eq!(completed.source, Source::AgYLog);
+        assert_eq!(completed.evidence, Evidence::Measured);
+        assert_eq!(completed.usage.output_tokens, Some(120));
+        assert_eq!(completed.response_millis, Some(1_000));
+        assert_eq!(completed.ttft_millis, Some(100));
+        assert!(
+            (completed.tokens_per_second.expect("measured rate") - 120.0).abs() < 1e-9,
+            "generation first: {generation_first}"
+        );
+        // 只读投影：累计用量与费用归属不受影响。
+        assert_eq!(material.totals.measured.output_tokens.known, 120);
+        assert_eq!(material.totals.estimated.output_tokens.known, 0);
+        assert_eq!(material.totals.acp_prompts.succeeded, 1);
+        store.close().await?;
+    }
+    Ok(())
+}
+
+/// 同一轮次多条明细：按生成索引取最新，分子与分母来自同一条明细。
+#[tokio::test]
+async fn last_completed_pairs_the_latest_generation_index() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let key = agent("session-1", "agent-1")?;
+    let round = "acp:gen:1";
+    store.admit_acp_terminal(acp_terminal(round, true)?)?;
+    // 索引较新的明细先入库，索引较旧的明细后到：入库顺序不决定展示。
+    store.admit_acp_generation(acp_generation_with_timing(round, 1, 60, 250)?)?;
+    store.admit_acp_generation(acp_generation_with_timing(round, 0, 120, 1_000)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+
+    let material = store.read_agent_material(&key).await?;
+    let completed = crate::CompletedStatistics::from_terminal(
+        &material.completed.context("latest terminal")?.observation,
+    );
+    assert_eq!(completed.record_id, round);
+    assert_eq!(completed.usage.output_tokens, Some(60));
+    assert_eq!(completed.response_millis, Some(250));
+    // 跨明细配对会得到 480 或 60；成组取最新索引才得到 240。
+    assert!((completed.tokens_per_second.expect("rate") - 240.0).abs() < 1e-9);
+    // 两条明细各自入账，展示投影不改变累计。
+    assert_eq!(material.totals.measured.output_tokens.known, 180);
+    assert_eq!(material.totals.known_internal_api_calls.known, 2);
+    store.close().await
+}
+
+/// 旧轮次迟到写入的明细只属于旧轮次：不回退最近完成轮次的展示。
+#[tokio::test]
+async fn a_late_generation_of_an_older_round_never_rolls_the_last_completed_back() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let key = agent("session-1", "agent-1")?;
+    let older = "acp:instance-1:9";
+    let newer = "acp:instance-1:10";
+    store.admit_acp_terminal(acp_terminal(older, true)?)?;
+    store.admit_acp_terminal(acp_terminal(newer, true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let before = store.read_agent_material(&key).await?;
+    assert_eq!(
+        before
+            .completed
+            .as_ref()
+            .context("latest terminal")?
+            .observation
+            .record_id,
+        newer
+    );
+
+    store.admit_acp_generation(acp_generation_with_timing(older, 0, 500, 1_000)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let after = store.read_agent_material(&key).await?;
+    let completed = crate::CompletedStatistics::from_terminal(
+        &after.completed.context("latest terminal")?.observation,
+    );
+    assert_eq!(completed.record_id, newer);
+    assert_eq!(completed.source, Source::AcpTextEstimate);
+    assert_eq!(completed.evidence, Evidence::Estimated);
+    assert_eq!(completed.usage.output_tokens, Some(80));
+    assert_eq!(completed.response_millis, Some(2_000));
+    assert_eq!(after.totals.measured.output_tokens.known, 500);
+    store.close().await
+}
+
+/// 同秒轮次按数值序号取最新；该轮最新明细无效时退回上一条有效明细，旧轮次迟到写入的明细
+/// 仍只属于旧轮次。
+#[tokio::test]
+async fn same_second_rounds_resolve_the_newest_sequence() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let db = &store.writer.db;
+    let key = agent("session-1", "agent-1")?;
+    let older = "acp:instance-1:9";
+    let newer = "acp:instance-1:10";
+    // 物理账本行直接写入以固定同一秒；写入器会在同一事务内构造同样的材料。
+    for record in [older, newer] {
+        db.execute_raw(statement(
+            "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
+                content_hash,billing_json,session_id,agent_id,instance_id,observation_json)
+             VALUES('acp',?,'root','acp-thread','run-1',100,?,NULL,'session-1','agent-1','instance-1',?)",
+            vec![
+                record.into(),
+                format!("hash-{record}").into(),
+                crate::test_support::acp_observation_json(record, Some("run-1"), 80, 2_000).into(),
+            ],
+        ))
+        .await?;
+    }
+    async fn insert_generation(
+        db: &DatabaseConnection,
+        record: &str,
+        recorded_at: i64,
+        index: i64,
+        parent: &str,
+        observation: &crate::TerminalObservation,
+    ) -> Result<()> {
+        db.execute_raw(statement(
+            "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
+                content_hash,billing_json,session_id,agent_id,instance_id,observation_json,
+                agy_account_id,agy_conversation_id,agy_generation_index,acp_parent_record_id)
+             VALUES('acp',?,'root','acp-thread','run-1',?,?,NULL,'session-1','agent-1','instance-1',?,
+                'agy','conversation-uuid',?,?)",
+            vec![
+                record.into(),
+                recorded_at.into(),
+                format!("hash-{record}").into(),
+                serde_json::to_string(observation)?.into(),
+                index.into(),
+                parent.into(),
+            ],
+        ))
+        .await?;
+        Ok(())
+    }
+    // 旧轮次的明细迟到写入（recorded_at 更大）：不得进入最近完成轮次的展示。
+    let late = generation_observation("agy:agy:conversation-uuid:0", "run-1", 500, true)?;
+    insert_generation(db, "agy:agy:conversation-uuid:0", 300, 0, older, &late).await?;
+    // 新轮次：索引 2 的明细没有响应时长（无效），索引 1 的明细成对有效。
+    let mut invalid = generation_observation("agy:agy:conversation-uuid:2", "run-1", 90, true)?;
+    invalid.timing.response_millis = None;
+    insert_generation(db, "agy:agy:conversation-uuid:2", 200, 2, newer, &invalid).await?;
+    let mut valid = generation_observation("agy:agy:conversation-uuid:1", "run-1", 60, true)?;
+    valid.timing = crate::TimingObservation {
+        ttft_millis: Some(50),
+        decode_millis: Some(200),
+        response_millis: Some(250),
+        first_output_source: crate::FirstOutputSource::Unobserved,
+    };
+    insert_generation(db, "agy:agy:conversation-uuid:1", 150, 1, newer, &valid).await?;
+
+    let material = store.read_agent_material(&key).await?;
+    let latest = material.completed.context("latest terminal")?;
+    // 同秒按数值序号取最大：字典序会选到 9。
+    assert_eq!(latest.observation.record_id, newer);
+    assert_eq!(latest.observation.completed_at, 1_700_000_000);
+    assert_eq!(
+        latest.observation.correlation.run_id.as_deref(),
+        Some("run-1")
+    );
+    let completed = crate::CompletedStatistics::from_terminal(&latest.observation);
+    assert_eq!(completed.source, Source::AgYLog);
+    assert_eq!(completed.evidence, Evidence::Measured);
+    assert_eq!(completed.usage.output_tokens, Some(60));
+    assert_eq!(completed.response_millis, Some(250));
+    assert!((completed.tokens_per_second.expect("rate") - 240.0).abs() < 1e-9);
+    store.close().await
+}
+
+/// 生成明细的历史行携带账本实测用量；未经迟到补齐的明细没有 effective 列，也必须读到 usage。
+#[tokio::test]
+async fn history_reads_generation_usage_without_an_effective_revision() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    assert_eq!(
+        scalar(
+            &store.writer.db,
+            "SELECT quote(effective_observation_json) FROM api_call_ledger
+             WHERE kind='acp' AND acp_parent_record_id='acp:gen:1'"
+        )
+        .await?,
+        Some("NULL".to_owned()),
+        "未经迟到补齐的明细只有原始 observation"
+    );
+
+    let samples = store.recent_performance_samples(10).await?;
+    let generation = samples
+        .iter()
+        .find(|sample| sample.source == Source::AgYLog)
+        .context("the generation sample is missing")?;
+    let usage = generation
+        .usage
+        .context("generation history usage is missing")?;
+    assert_eq!(usage.input_tokens, Some(100));
+    assert_eq!(usage.output_tokens, Some(120));
+    assert_eq!(usage.cache_read_tokens, Some(10));
+    assert_eq!(usage.cache_write_tokens, Some(0));
+    assert_eq!(usage.reasoning_tokens, Some(5));
+    assert_eq!(usage.total_tokens, Some(230));
+    store.close().await
+}
+
 #[tokio::test]
 async fn maintenance_five_adds_generation_columns_and_preserves_history() -> Result<()> {
     let temp = tempfile::tempdir()?;

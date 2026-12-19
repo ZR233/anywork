@@ -126,7 +126,7 @@ pub async fn read_history(
     limit: u32,
 ) -> Result<Vec<PerformanceSampleRow>> {
     let rows = db.query_all_raw(statement(
-        "SELECT sample.*, json_extract(ledger.effective_observation_json, '$.usage') AS agy_usage
+        "SELECT sample.*, json_extract(COALESCE(ledger.effective_observation_json, ledger.observation_json), '$.usage') AS agy_usage
          FROM performance_samples AS sample
          LEFT JOIN api_call_ledger AS ledger
            ON sample.source = 'agyLog' AND sample.evidence = 'measured'

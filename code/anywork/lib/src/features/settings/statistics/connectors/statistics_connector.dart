@@ -118,6 +118,8 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
     return StatisticsPageScaffold(
       header: _StatisticsHeaderSlot(
         visible: widget.visible,
+        // 复用本次 build 已观察的分区状态：页头不再重复订阅同一 provider。
+        isCosts: section == StatisticsSection.costs,
         costRefreshing: ledger?.isLoading ?? false,
         onRefresh: _refresh,
       ),
@@ -150,11 +152,13 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
 class _StatisticsHeaderSlot extends ConsumerStatefulWidget {
   const _StatisticsHeaderSlot({
     required this.visible,
+    required this.isCosts,
     required this.costRefreshing,
     required this.onRefresh,
   });
 
   final bool visible;
+  final bool isCosts;
   final bool costRefreshing;
   final VoidCallback onRefresh;
 
@@ -176,27 +180,24 @@ class _StatisticsHeaderSlotState extends ConsumerState<_StatisticsHeaderSlot> {
     final status = ref.watch(
       statisticsViewModelProvider.select((state) => state.status),
     );
-    final isCosts = ref.watch(
-      statisticsViewModelProvider.select(
-        (state) => state.section == StatisticsSection.costs,
-      ),
-    );
     if (_child == null ||
         !identical(status, _status) ||
-        _isCosts != isCosts ||
+        _isCosts != widget.isCosts ||
         _visible != widget.visible ||
         _costRefreshing != widget.costRefreshing ||
         _onRefresh != widget.onRefresh) {
       _status = status;
-      _isCosts = isCosts;
+      _isCosts = widget.isCosts;
       _visible = widget.visible;
       _costRefreshing = widget.costRefreshing;
       _onRefresh = widget.onRefresh;
       _child = StatisticsHeaderView(
         status: status,
         visible: widget.visible,
-        refreshing: isCosts ? widget.costRefreshing : status.isRefreshing,
-        showPerformanceStatus: !isCosts,
+        refreshing: widget.isCosts
+            ? widget.costRefreshing
+            : status.isRefreshing,
+        showPerformanceStatus: !widget.isCosts,
         onRefresh: widget.onRefresh,
       );
     }

@@ -291,11 +291,7 @@ impl PromptSteps {
 
     /// The user-input step that owns a generation whose first referenced step is `minimum`.
     fn owner(&self, minimum: i64) -> Option<i64> {
-        self.all
-            .iter()
-            .copied()
-            .filter(|idx| *idx < minimum)
-            .next_back()
+        self.all.iter().copied().rfind(|idx| *idx < minimum)
     }
 
     /// Whether that owner is a boundary this execution instance actually dispatched.

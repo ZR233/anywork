@@ -176,9 +176,7 @@ impl AcpGenerationFact {
             "ACP generation fact is missing identity or observation"
         );
         ensure!(
-            i64::try_from(self.sample.output_tokens).is_ok()
-                && self.sample.output_tokens > 0
-                && self.sample.response_millis > 0,
+            self.sample.output_tokens > 0 && self.sample.response_millis > 0,
             "ACP generation sample has no positive output or response time"
         );
         Ok(())

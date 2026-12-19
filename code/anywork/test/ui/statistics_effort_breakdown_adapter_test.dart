@@ -1892,6 +1892,95 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'a row without a sent model still shows a differing upstream model',
+    (tester) async {
+      final base = _snapshot().history.first;
+      StatisticsSample row({
+        String? modelId,
+        String? sentModel,
+        String? reportedModel,
+        StatisticsModelMatchState state = StatisticsModelMatchState.mismatched,
+      }) => StatisticsSample(
+        threadId: base.threadId,
+        callId: 'identity-call',
+        purpose: base.purpose,
+        source: StatisticsSource.agYLog,
+        evidence: StatisticsEvidence.measured,
+        unit: ObservationUnit.acpGeneration,
+        firstOutputSource: base.firstOutputSource,
+        usageStatus: base.usageStatus,
+        ttftAvailability: base.ttftAvailability,
+        throughputAvailability: base.throughputAvailability,
+        completedAt: base.completedAt,
+        accountId: base.accountId,
+        accountDisplayName: base.accountDisplayName,
+        modelId: modelId,
+        sentModel: sentModel,
+        reportedModel: reportedModel,
+        modelMatchState: state,
+        effort: base.effort,
+        completionTokens: 10,
+        ttftMillis: 1,
+        decodeMillis: 1,
+        totalResponseMillis: 2,
+        tokensPerSecond: 5,
+      );
+
+      Future<void> pump(StatisticsSample sample) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('en'),
+            theme: pureStudioTheme(),
+            localizationsDelegates: [
+              AppLocalizations.delegate,
+              ...GlobalMaterialLocalizations.delegates,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: SizedBox(
+                  width: 1100,
+                  child: StatisticsWideHistoryRow(sample: sample),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // AGY 生成行不报告发送模型：响应模型与配置模型不同必须仍然可见。
+      await pump(
+        row(modelId: 'configured-model', reportedModel: 'other-upstream'),
+      );
+      var context = tester.element(find.byType(StatisticsWideHistoryRow));
+      var l10n = AppLocalizations.of(context);
+      expect(
+        find.textContaining(l10n.statisticsUpstreamReportedModel),
+        findsOneWidget,
+      );
+      expect(find.text(l10n.statisticsModelMismatchBadge), findsOneWidget);
+
+      // 空串与缺失等价：既不展示空映射行，也不为相同模型展示上游行。
+      await pump(
+        row(
+          modelId: 'configured-model',
+          sentModel: '',
+          reportedModel: 'configured-model',
+        ),
+      );
+      context = tester.element(find.byType(StatisticsWideHistoryRow));
+      l10n = AppLocalizations.of(context);
+      expect(
+        find.textContaining(l10n.statisticsUpstreamReportedModel),
+        findsNothing,
+      );
+      expect(find.textContaining('↳'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 /// One delivery that changes exactly one row and keeps every other row object.
