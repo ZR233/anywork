@@ -344,15 +344,17 @@ async fn released_lifecycle_join_error_preserves_diagnostic_and_allows_independe
     assert_eq!(ticket - writer.saved_watermark(), 42);
 
     // Inject a completed, failed lifecycle owner through the production framework stage.
-    let task = tokio::spawn(async { panic!("injected framework producer failure") });
-    *runtime.session_commands.thread_lifecycle_task.lock().await =
-        Some(crate::studio::runtime::background_task::BackgroundTask::new(task));
+    runtime
+        .session_commands
+        .thread_lifecycle_tasks
+        .spawn(async { panic!("injected framework producer failure") });
     assert!(
-        crate::studio::runtime::background_task::finish(
-            &runtime.session_commands.thread_lifecycle_task
-        )
-        .await
-        .is_err(),
+        runtime
+            .session_commands
+            .thread_lifecycle_tasks
+            .finish()
+            .await
+            .is_err(),
         "the producer failure must be settled before shutdown starts"
     );
 

@@ -10,6 +10,11 @@ abstract interface class ConversationFeedPort {
   });
 }
 
+/// Optional direct metadata reader so runtime resync never kills an active [ConversationFeedHandle].
+abstract interface class SessionMetaSnapshotPort {
+  Future<SessionMetaSnapshot> readSessionMetaSnapshot(String threadId);
+}
+
 /// One feed owns its initial reset, status/meta snapshots and subsequent events.
 ///
 /// The stream is single-subscription and retains the initial events until it is

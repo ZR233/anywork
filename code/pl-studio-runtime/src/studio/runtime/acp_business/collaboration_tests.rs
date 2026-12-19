@@ -1941,14 +1941,6 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
             "duplicate report must not wake the parent"
         );
 
-        // Also verify ParentWakeGate All + failure break + ActiveTurnOnly on idle thread.
-        owner.arm_parent_wake_gate_all(
-            caller.thread_id.as_str(),
-            ["c1".to_owned(), "c2".to_owned()].into_iter().collect(),
-        );
-        assert!(!owner.should_wake_parent_for_child(caller.thread_id.as_str(), "c1", false));
-        assert!(owner.should_wake_parent_for_child(caller.thread_id.as_str(), "c2", true));
-
         let delivery = owner
             .notify_parent(
                 caller.thread_id.as_str(),

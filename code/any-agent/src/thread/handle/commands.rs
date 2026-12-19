@@ -421,28 +421,28 @@ pub(in crate::thread) enum LoopEvent {
 }
 
 impl LoopEvent {
-    pub(in crate::thread) fn reject(self) {
-        fn closed<T>(reply: oneshot::Sender<Result<T, ThreadError>>) {
-            let _ = reply.send(Err(ThreadError::Closed));
+    pub(in crate::thread) fn reject_with(self, error: ThreadError) {
+        fn send<T>(reply: oneshot::Sender<Result<T, ThreadError>>, error: ThreadError) {
+            let _ = reply.send(Err(error));
         }
         match self {
             Self::OpenAuxiliaryModel { reply, .. } => {
                 let _ = reply.send(Err(crate::model::ModelMemberError::Closed));
             }
             Self::RetryOutputStorage(reply) => {
-                let _ = reply.send(super::cold::OutputRetryReply::Finished(Err(
-                    ThreadError::Closed,
-                )));
+                let _ = reply.send(super::cold::OutputRetryReply::Finished(Err(error)));
             }
             Self::RuntimeAuthorizationChanged => {}
-            Self::ReadResume(_, reply) => closed(reply),
-            Self::InvokeNested { reply, .. } => closed(reply),
-            Self::SpawnNested { reply, .. } => closed(reply),
-            Self::RegisterProcessWait { reply, .. } => closed(reply),
-            Self::ToolCancelTask { reply, .. } | Self::CancelProcess { reply, .. } => closed(reply),
-            Self::ObserveProcessTerminal { reply, .. } => closed(reply),
-            Self::AuthorizeProcess { reply, .. } => closed(reply),
-            Self::InstallRuntimeBundle(_, _, reply) => closed(reply),
+            Self::ReadResume(_, reply) => send(reply, error),
+            Self::InvokeNested { reply, .. } => send(reply, error),
+            Self::SpawnNested { reply, .. } => send(reply, error),
+            Self::RegisterProcessWait { reply, .. } => send(reply, error),
+            Self::ToolCancelTask { reply, .. } | Self::CancelProcess { reply, .. } => {
+                send(reply, error)
+            }
+            Self::ObserveProcessTerminal { reply, .. } => send(reply, error),
+            Self::AuthorizeProcess { reply, .. } => send(reply, error),
+            Self::InstallRuntimeBundle(_, _, reply) => send(reply, error),
             Self::RegisterTools(_, reply)
             | Self::RetryToolCleanup(reply)
             | Self::RetireTools(_, reply)
@@ -452,25 +452,27 @@ impl LoopEvent {
             | Self::ToolOutputStorageFault { reply, .. }
             | Self::RecordTaskObservation { reply, .. }
             | Self::RetryHistoryAdmission(reply)
-            | Self::ResumeStorage { reply, .. } => closed(reply),
-            Self::ValidateExecution { reply, .. } => closed(reply),
-            Self::LiveInteraction { reply, .. } => closed(reply),
-            Self::RequestPermission { reply, .. } => closed(reply),
-            Self::Message(_, _, reply) | Self::MessageWithExtensions { reply, .. } => closed(reply),
-            Self::MutateExtensions(_, reply) => closed(reply),
-            Self::WakeAcceptedMessage { reply, .. } => closed(reply),
+            | Self::ResumeStorage { reply, .. } => send(reply, error),
+            Self::ValidateExecution { reply, .. } => send(reply, error),
+            Self::LiveInteraction { reply, .. } => send(reply, error),
+            Self::RequestPermission { reply, .. } => send(reply, error),
+            Self::Message(_, _, reply) | Self::MessageWithExtensions { reply, .. } => {
+                send(reply, error)
+            }
+            Self::MutateExtensions(_, reply) => send(reply, error),
+            Self::WakeAcceptedMessage { reply, .. } => send(reply, error),
             Self::RequestPreparation(_, reply)
             | Self::ContextPreparation(_, reply)
             | Self::Resources(_, reply)
             | Self::AttachHistory(_, reply)
-            | Self::Capacity(_, reply) => closed(reply),
-            Self::RequestInteraction(_, reply) => closed(reply),
-            Self::Application(_, reply) => closed(reply),
-            Self::Retry { reply, .. } | Self::Step(_, reply) => closed(reply),
+            | Self::Capacity(_, reply) => send(reply, error),
+            Self::RequestInteraction(_, reply) => send(reply, error),
+            Self::Application(_, reply) => send(reply, error),
+            Self::Retry { reply, .. } | Self::Step(_, reply) => send(reply, error),
             Self::PatchRuntimeFacts(_, reply)
             | Self::UpdateFacts(_, reply)
             | Self::CompactContext(_, _, reply)
-            | Self::ReplaceContext(_, reply) => closed(reply),
+            | Self::ReplaceContext(_, reply) => send(reply, error),
         }
     }
 }

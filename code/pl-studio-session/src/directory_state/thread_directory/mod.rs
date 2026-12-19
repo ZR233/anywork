@@ -351,7 +351,8 @@ impl StudioDirectoryState {
         Ok(())
     }
 
-    pub(super) async fn read_legacy_thread_page(
+    /// One-shot filtered query entry backed by the RAM query slice.
+    pub async fn query_threads(
         &self,
         query: &ThreadDirectoryQuery,
         cursor: Option<&str>,
@@ -373,26 +374,6 @@ impl StudioDirectoryState {
             "",
         )?;
         read.into_page()
-    }
-
-    /// Legacy one-shot page entry; it uses the same current RAM owner as observations.
-    pub async fn read_thread_directory_page(
-        &self,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<StudioThreadDirectoryPage> {
-        self.read_legacy_thread_page(&ThreadDirectoryQuery::default(), cursor, limit)
-            .await
-    }
-
-    /// Legacy filtered query entry; it delegates to the same RAM query slice.
-    pub async fn query_threads(
-        &self,
-        query: &ThreadDirectoryQuery,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<StudioThreadDirectoryPage> {
-        self.read_legacy_thread_page(query, cursor, limit).await
     }
 
     pub fn subscribe_thread_window(&self) -> Subscription<(), Signal> {

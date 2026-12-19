@@ -7,23 +7,9 @@ pub use detail::{
     ChatContent, ChatContentKey, ContentBytes, ContentData, ContentDescriptor, IndexedText,
 };
 pub use error::ChatError;
-pub use item::{ChatContents, ChatDraft, ChatKey};
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TimelineEpoch(String);
-impl TimelineEpoch {
-    pub fn new(epoch: impl Into<String>) -> Result<Self, ChatError> {
-        let epoch = epoch.into();
-        if epoch.is_empty() {
-            return Err(ChatError::InvalidArgument("empty timeline epoch".into()));
-        }
-        Ok(Self(epoch))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
+pub use item::ChatKey;
+#[cfg(test)]
+pub use item::{ChatContents, ChatDraft};
 
 /// Internal catch-up position, not a product cursor.
 use pl_studio_protocol::ContentOwner;

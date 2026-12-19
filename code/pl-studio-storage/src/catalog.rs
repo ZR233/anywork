@@ -66,11 +66,10 @@ pub struct CatalogStore {
 }
 
 impl CatalogStore {
-    /// Keep the real document lock held while a cross-crate contention test runs its barrier.
+    /// Keep the real writer lock held while a cross-crate contention test runs its barrier.
     #[cfg(feature = "test-support")]
     pub fn test_with_document_locked(&self, barrier: impl FnOnce()) {
-        let _document = self.store.lock();
-        barrier();
+        self.store.test_with_write_locked(barrier);
     }
 
     /// 从磁盘加载（缺失时为带 revision 1 的空目录）。

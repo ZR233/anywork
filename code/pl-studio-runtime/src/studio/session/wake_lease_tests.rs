@@ -132,25 +132,14 @@ async fn acp_run_that_ended_before_its_dispatch_was_attributed_releases_its_own_
 }
 
 #[tokio::test]
-async fn releasing_a_departing_child_clears_its_leases_and_its_barrier_place() {
+async fn releasing_a_departing_child_clears_its_leases() {
     let owner = owner_with_child();
     member(&owner, "sibling", Some("root"));
     let held = owner.acquire_child_wake_lease("root", "child");
     held.bind_native_message(1);
-    owner.arm_parent_wake_gate_all(
-        "root",
-        ["child".to_owned(), "sibling".to_owned()]
-            .into_iter()
-            .collect(),
-    );
-    assert!(!owner.should_wake_parent_for_child("root", "sibling", false));
 
     owner.release_all_child_wake_leases("child");
     assert!(owner.child_wake_bindings("child").is_empty());
-    assert!(
-        owner.should_wake_parent_for_child("root", "sibling", false),
-        "a departed member must not hold every later sibling report silent"
-    );
 }
 
 #[tokio::test]

@@ -2,13 +2,13 @@
 
 本文是命令查询分离（CQS）边界、公共快照、按需激活、应用关闭、自动标题生命周期与产品投影的唯一权威源；Current/History 存储语义见 [15](./15-session-storage.md)，Studio 文件与迁移见 [17](./17-studio-storage.md)，界面呈现契约见 [19](./19-studio-ui.md)。
 
-Native 运行态查询使用 `CurrentReader`，冷态查询加载自足 `context.sqlite`，历史查询使用按[现行存储格式](./17-studio-storage.md#172-启动与按需激活)工作的独立 `HistoryReader`。历史首屏不等待完整 current，Current 不可恢复也不阻止历史浏览。恢复状态显示上次保存时间与 paused，Current 保存失败单独可见；History 成功不能替代 Current 保存，二者也没有共同读完成或 UI ACK。
+Native 实时状态与时间线投影通过单端口 `ConversationFeed` 与轻量元数据快照交付，冷态执行恢复加载自足 `context.sqlite`，历史查询按[现行存储格式](./17-studio-storage.md#172-启动与按需激活)直接读取独立 History 存储。历史首屏不等待完整 current，Current 不可恢复也不阻止历史浏览。恢复状态显示上次保存时间与 paused，Current 保存失败单独可见；History 成功不能替代 Current 保存，二者也没有共同读完成或 UI ACK。
 
 ## 18.1 命令查询分离（CQS）
 
 Studio 遵循命令查询分离原则：查询只读取所有者已发布的权威快照；初始化、执行激活、扫描技能或配置模板（Profile）、故障修复、重连与关闭只能由显式类型化命令触发。组件重建、事件流重同步与 `read*` 查询不得写 SQLite/配置文件、访问网络或创建执行 owner。运行期的 Project、Thread、Agent、Workflow、Recovery 与服务目录内存 owner 是活动事实源；完整 Current JSON 提供冷恢复，schema 25 History 提供独立历史，调用日志独立用于诊断。
 
-冷执行恢复只安装完整 Current 并进入 paused，不读取 History 补齐当前上下文。被动历史读取使用 `HistoryReader`，不激活模型、工具或工作树。未知开始时间、未完成状态和旧 partial stream 保持原证据边界，不补造终态。
+冷执行恢复只安装完整 Current 并进入 paused，不读取 History 补齐当前上下文。被动历史读取直接面向独立 History 存储，不激活模型、工具或工作树。未知开始时间、未完成状态和旧 partial stream 保持原证据边界，不补造终态。
 
 ## 18.2 公共快照
 

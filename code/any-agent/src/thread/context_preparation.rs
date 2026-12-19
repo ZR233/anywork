@@ -469,7 +469,7 @@ impl Owner {
         let member_error = if let Some((inference_id, _)) = call.model {
             let error = self.finish_model_members(&inference_id);
             self.model_members = None;
-            self.settle_operation_output(&inference_id);
+            self.finish_operation_output(&inference_id);
             error
         } else {
             None

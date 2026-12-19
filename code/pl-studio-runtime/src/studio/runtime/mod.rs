@@ -273,14 +273,8 @@ struct WorkspaceServices {
 
 #[derive(Clone, Default)]
 struct ProjectActivationRuntime {
-    command_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
-    applied: std::sync::Arc<tokio::sync::RwLock<Option<ProjectActivation>>>,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct ProjectActivation {
-    workspace_id: String,
-    fingerprint: String,
+    workspace_locks: pl_lifecycle::KeyedMutex<String>,
+    applied: std::sync::Arc<tokio::sync::RwLock<std::collections::BTreeMap<String, String>>>,
 }
 
 impl StudioRuntime {

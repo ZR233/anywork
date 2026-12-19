@@ -1256,6 +1256,22 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
         } else {
           operation.accept(receipt.toCommitReceipt());
         }
+        // Evict per-thread cached observations/owners for archived or deleted threads.
+        _client.retireThreadMcp(threadId);
+        _client.retireChildInteractions(threadId);
+        unawaited(
+          Future.wait<void>([
+            _client.conversations
+                .evictSession(threadId)
+                .then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+            _client.drafts
+                .evictComposer(threadId, onlyIfEmpty: !delete)
+                .then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+            _client
+                .evictAcpConversation(threadId)
+                .then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+          ]),
+        );
       } catch (error) {
         failure = error;
         if (issued) {

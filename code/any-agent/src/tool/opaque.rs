@@ -873,11 +873,9 @@ impl FrozenTool {
     }
 
     pub(crate) fn validate_control(&self, output: &ToolOutput) -> Result<(), ToolError> {
-        if matches!(output.control(), super::ToolControl::SkipRemaining(_))
-            || (output.control() == super::ToolControl::EndTurn && !self.capabilities.end_turn)
+        if (output.control() == super::ToolControl::EndTurn && !self.capabilities.end_turn)
             || (output.has_wake_timer() && !self.capabilities.wake_timer)
             || (!output.extension_mutations().is_empty() && !self.capabilities.update_extensions)
-            || !output.revealed_tools().is_empty()
             || (output.control() == super::ToolControl::AwaitInteraction
                 && !self.capabilities.request_interaction)
             || ((output.control() == super::ToolControl::AwaitInteraction)

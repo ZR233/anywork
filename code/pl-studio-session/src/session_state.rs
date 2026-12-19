@@ -19,7 +19,6 @@ use crate::{
     directory_state::StudioDirectoryState,
     members::{AcpMemberHost, EntryPurpose, EntryRegistry, MemberAdmission, ThreadActivation},
     unpublished_child::UnpublishedChild,
-    wake_gate::ParentWakeGate,
     wake_leases::ChildWakeLeases,
 };
 pub use preparations::{
@@ -34,7 +33,6 @@ pub struct SessionState {
     pub close: MemberAdmission,
     pub dispatch: ReviewDispatcher,
     pub child_wake_leases: ChildWakeLeases,
-    pub parent_wake_gates: BTreeMap<String, ParentWakeGate>,
     unpublished_children: BTreeMap<String, UnpublishedChild>,
 }
 

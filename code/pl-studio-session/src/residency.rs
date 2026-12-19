@@ -48,7 +48,10 @@ impl ThreadResidency {
 
     /// 访问或驻留时移到队尾；不改变容量语义。
     pub fn touch(&self, thread_id: &str) {
-        let mut order = self.order.lock().expect("residency order lock poisoned");
+        let mut order = self
+            .order
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         order.retain(|id| id != thread_id);
         order.push_back(thread_id.to_string());
     }
@@ -65,8 +68,14 @@ impl ThreadResidency {
     ///
     /// 活跃订阅与当前选择由内部 pin 表达，不占用 inactive LRU 名额。
     pub fn over_capacity(&self) -> Vec<String> {
-        let order = self.order.lock().expect("residency order lock poisoned");
-        let pinned = self.pinned.lock().expect("residency pinned lock poisoned");
+        let order = self
+            .order
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pinned = self
+            .pinned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let inactive = order
             .iter()
             .filter(|id| !pinned.contains_key(*id))
@@ -81,7 +90,10 @@ impl ThreadResidency {
 
     /// 订阅 pin：有活跃订阅的线程不参与 LRU 淘汰（design/17 §17.5）。
     pub fn pin(&self, thread_id: &str) {
-        let mut pinned = self.pinned.lock().expect("residency pinned lock poisoned");
+        let mut pinned = self
+            .pinned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *pinned.entry(thread_id.to_owned()).or_default() += 1;
     }
 
@@ -98,7 +110,10 @@ impl ThreadResidency {
     }
 
     pub fn unpin(&self, thread_id: &str) {
-        let mut pinned = self.pinned.lock().expect("residency pinned lock poisoned");
+        let mut pinned = self
+            .pinned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(count) = pinned.get_mut(thread_id) {
             *count -= 1;
             if *count == 0 {

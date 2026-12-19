@@ -1,21 +1,16 @@
 //! 独占订阅：接收、非等待接收、信号标记与代次回收。
 
-use std::sync::PoisonError;
 use std::sync::{Arc, Weak};
 
 use tokio::sync::broadcast;
 use tokio::sync::watch;
 
-use crate::bus::BusInner;
+use crate::bus::{BusInner, unlock_poisoned};
 use crate::channel::Policy;
 use crate::family::{Broadcast, Latest, Signal};
 use crate::{RecvError, TryRecvError};
 
 pub(crate) type Reclaim = Box<dyn FnOnce() + Send + Sync + 'static>;
-
-fn unlock_poisoned<T>(poisoned: PoisonError<T>) -> T {
-    poisoned.into_inner()
-}
 
 /// 一个通道的独占订阅凭证。
 ///

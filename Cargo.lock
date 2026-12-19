@@ -5029,6 +5029,7 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "libsqlite3-sys",
+ "pl-lifecycle",
  "pl-model",
  "pl-protocol",
  "pl-remote-helper",

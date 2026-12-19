@@ -34,9 +34,7 @@ use crate::{
     AcpHostMcpSummary, AcpLatestTurnHostState, AcpSessionReference, studio::records::AcpPeerTitle,
 };
 use close::{CloseMachine, CloseStatus};
-pub(crate) use continuation::{
-    ParkRegistration, ParkRegistrationReceipt, ParkRevokeReason, ParkState,
-};
+pub(crate) use continuation::{ParkRegistration, ParkRegistrationReceipt, ParkState};
 pub(in crate::studio::runtime) use permission_decisions::PermissionDecision;
 use permission_decisions::{PermissionDecisions, TerminalPermission};
 use pl_studio_statistics::ledger::calls::AcpCostSessionOrigin;
@@ -468,7 +466,6 @@ impl AcpResources {
     /// The Host MCP adapter performs its Owner ACK/readiness work before
     /// calling this entry point.  The SDK snapshot is still checked here so a
     /// stale or replaced origin cannot acquire a continuation lease.
-    #[allow(dead_code)]
     pub(in crate::studio::runtime) async fn register_park(
         &self,
         registration: ParkRegistration,
@@ -510,7 +507,7 @@ impl AcpResources {
         let session = self.session().map_err(|_| Error::NotReady)?;
         self.ensure_report_slot(session)?;
         if !initial {
-            self.continuation.revoke(ParkRevokeReason::UserInput);
+            self.continuation.revoke();
         }
         // Drop the SDK token before releasing the gate if the operation is cancelled.
         let admission = AcpUnsentPrompt::new();
@@ -557,8 +554,8 @@ impl AcpResources {
         self.continuation.changes()
     }
 
-    pub(in crate::studio::runtime) fn revoke_park(&self, reason: ParkRevokeReason) {
-        self.continuation.revoke(reason);
+    pub(in crate::studio::runtime) fn revoke_park(&self) {
+        self.continuation.revoke();
     }
 
     pub(super) async fn association_published(&self) -> bool {
@@ -985,7 +982,7 @@ impl AcpResources {
 
     fn cancel_admission(&self) {
         self.cancellation.cancel();
-        self.continuation.revoke(ParkRevokeReason::Close);
+        self.continuation.revoke();
         self.permission_decisions.clear();
         if let Some(owner) = self.program_owner.get() {
             owner.request_shutdown();

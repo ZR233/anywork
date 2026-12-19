@@ -1,22 +1,25 @@
-//! Retained collaboration jobs. Tokio owns scheduling and joins; the driver only drains JoinSet.
+//! Retained collaboration jobs backed by Tokio's structured [`TaskTracker`].
+//!
+//! Admissions (`start` / `run`) only take a short synchronous mutex — never an async mutex —
+//! so a task running inside the dispatcher can never self-deadlock against [`ReviewDispatcher::close`].
+
 use anyhow::{Context, Result, ensure};
-use futures::task::AtomicWaker;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::{Future, poll_fn},
-    sync::{Arc, Mutex, MutexGuard, Weak},
-    task::Poll,
+    future::Future,
+    sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::{
     sync::{Notify, oneshot},
-    task::{Id, JoinError, JoinHandle, JoinSet},
+    task::{AbortHandle, JoinError},
 };
+use tokio_util::task::TaskTracker;
 
 #[derive(Debug, Default)]
 struct Jobs {
     closing: bool,
-    tasks: JoinSet<()>,
-    callers: BTreeMap<Id, OperationIdentity>,
+    next_id: u64,
+    active: BTreeMap<u64, (OperationIdentity, AbortHandle)>,
     failure: BTreeMap<OperationIdentity, Arc<JoinError>>,
     background_failure: BTreeMap<OperationIdentity, Arc<ServiceError>>,
     deleting: BTreeSet<String>,
@@ -37,8 +40,7 @@ enum OperationKey {
 #[derive(Debug, Default)]
 struct Shared {
     jobs: Mutex<Jobs>,
-    driver: tokio::sync::Mutex<Option<JoinHandle<()>>>,
-    wake: AtomicWaker,
+    tracker: TaskTracker,
     changed: Notify,
 }
 
@@ -52,10 +54,17 @@ impl Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        if let Some(driver) = self.driver.get_mut() {
-            driver.abort();
+        // Ordinary shutdown cooperatively joins every job via `close()` first; Drop aborts
+        // any remaining detached tasks as a last-resort safety net (matching JoinSet).
+        for (_, abort) in self
+            .jobs
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .values()
+        {
+            abort.abort();
         }
-        // JoinSet aborts on drop. Ordinary shutdown instead cooperatively joins every job first.
     }
 }
 
@@ -83,6 +92,7 @@ impl ReviewDispatcher {
             changed.await;
         }
     }
+
     pub fn terminal_blocked(&self, caller: &str, producer: &str) -> bool {
         self.0
             .jobs()
@@ -92,6 +102,7 @@ impl ReviewDispatcher {
                 key: OperationKey::Review(producer.into()),
             })
     }
+
     pub fn resume_terminal(&self, caller: &str, producer: &str) {
         self.0.jobs().background_failure.remove(&OperationIdentity {
             caller: caller.into(),
@@ -99,6 +110,7 @@ impl ReviewDispatcher {
         });
         self.0.changed.notify_waiters();
     }
+
     pub fn block_terminal(
         &self,
         caller: &str,
@@ -111,9 +123,6 @@ impl ReviewDispatcher {
             .take(4)
             .map(|error| error.to_string().chars().take(512).collect::<String>())
             .collect::<Vec<_>>();
-        // An ACK failure may subsequently expose its retained receiver's cleanup failure.
-        // Keep the first causal episode as well as the latest stage, within the same eight-layer
-        // bound; a later cleanup error must not erase the original delivery diagnostic.
         let initial = first.get_or_insert_with(|| current.clone());
         let diagnostic = if initial == &current {
             current.join(": ")
@@ -136,6 +145,7 @@ impl ReviewDispatcher {
         );
         self.0.changed.notify_waiters();
     }
+
     pub fn has_failed_producer(&self, caller: &str) -> bool {
         let jobs = self.0.jobs();
         jobs.background_failure
@@ -145,8 +155,9 @@ impl ReviewDispatcher {
                 identity.caller == caller && matches!(identity.key, OperationKey::Review(_))
             })
     }
+
     /// Register a host producer without making the projection wait for its own later effects.
-    /// The same JoinSet owns cancellation, panics and shutdown; a failed producer blocks joins.
+    /// `TaskTracker` owns shutdown joins and panic capture; a failed producer blocks joins.
     pub async fn start(
         &self,
         caller: String,
@@ -154,29 +165,29 @@ impl ReviewDispatcher {
         admit: impl FnOnce() -> Result<()>,
         operation: impl Future<Output = Result<()>> + Send + 'static,
     ) -> Result<()> {
-        let mut driver = self.0.driver.lock().await;
         let mut jobs = self.0.jobs();
         ensure!(!jobs.closing, "collaboration operation owner is closing");
         let identity = OperationIdentity {
             caller,
             key: OperationKey::Review(producer),
         };
-        if jobs.callers.values().any(|running| running == &identity) {
-            // An explicit registration retry asks the SAME retained job to reconsider its block;
-            // it never detaches/replaces that job or its frozen authority. Real recovery also has
-            // independent history/capacity notifications and does not depend on this request.
+        if jobs
+            .active
+            .values()
+            .any(|(running, _)| running == &identity)
+        {
             jobs.background_failure.remove(&identity);
             drop(jobs);
             self.0.changed.notify_waiters();
             return Ok(());
         }
         admit()?;
-        if driver.is_none() {
-            *driver = Some(tokio::spawn(drive(Arc::downgrade(&self.0))));
-        }
+        let task_id = jobs.next_id;
+        jobs.next_id = jobs.next_id.saturating_add(1);
+
         let owner = Arc::downgrade(&self.0);
         let result_identity = identity.clone();
-        let task = jobs.tasks.spawn(async move {
+        let inner = tokio::spawn(async move {
             let result = operation.await;
             if let Some(owner) = owner.upgrade() {
                 let mut jobs = owner.jobs();
@@ -186,20 +197,34 @@ impl ReviewDispatcher {
                             .insert(result_identity, Arc::new(ServiceError(error)));
                     }
                     Ok(()) => {
-                        // Only a successful replay of this exact producer can discharge its
-                        // earlier error; an unrelated caller's join never consumes it.
                         jobs.background_failure.remove(&result_identity);
                         jobs.failure.remove(&result_identity);
                     }
                 }
+                drop(jobs);
                 owner.changed.notify_waiters();
             }
         });
-        jobs.callers.insert(task.id(), identity);
+        jobs.active
+            .insert(task_id, (identity.clone(), inner.abort_handle()));
+        let supervisor_owner = Arc::downgrade(&self.0);
+        self.0.tracker.spawn(async move {
+            let joined = inner.await;
+            if let Some(owner) = supervisor_owner.upgrade() {
+                let mut jobs = owner.jobs();
+                if let Err(error) = joined {
+                    tracing::error!(%error, "collaboration operation task failed");
+                    jobs.failure.insert(identity, Arc::new(error));
+                }
+                jobs.active.remove(&task_id);
+                drop(jobs);
+                owner.changed.notify_waiters();
+            }
+        });
         drop(jobs);
-        self.0.wake.wake();
         Ok(())
     }
+
     /// Register under the same boundary as the final admission check. Dropping a caller's wait
     /// cannot remove the job, its operation permits, or the retained transaction conclusion.
     pub async fn run<T>(
@@ -214,7 +239,6 @@ impl ReviewDispatcher {
     {
         let (publication, result) = oneshot::channel();
         {
-            let mut driver = self.0.driver.lock().await;
             let mut jobs = self.0.jobs();
             ensure!(!jobs.closing, "collaboration operation owner is closing");
             let identity = OperationIdentity {
@@ -222,14 +246,12 @@ impl ReviewDispatcher {
                 key: OperationKey::Call(operation_id),
             };
             admit()?;
-            if driver.is_none() {
-                // Retain the completion driver before admitting its first worker. It never owns
-                // the registry strongly and never takes a lifecycle or per-agent operation gate.
-                *driver = Some(tokio::spawn(drive(Arc::downgrade(&self.0))));
-            }
+            let task_id = jobs.next_id;
+            jobs.next_id = jobs.next_id.saturating_add(1);
+
             let completed_identity = identity.clone();
             let retained_owner = Arc::downgrade(&self.0);
-            let task = jobs.tasks.spawn(async move {
+            let inner = tokio::spawn(async move {
                 let outcome = operation
                     .await
                     .map_err(|error| Arc::new(ServiceError(error)));
@@ -240,9 +262,23 @@ impl ReviewDispatcher {
                 }
                 let _ = publication.send(outcome);
             });
-            jobs.callers.insert(task.id(), identity);
+            jobs.active
+                .insert(task_id, (identity.clone(), inner.abort_handle()));
+            let supervisor_owner = Arc::downgrade(&self.0);
+            self.0.tracker.spawn(async move {
+                let joined = inner.await;
+                if let Some(owner) = supervisor_owner.upgrade() {
+                    let mut jobs = owner.jobs();
+                    if let Err(error) = joined {
+                        tracing::error!(%error, "collaboration operation task failed");
+                        jobs.failure.insert(identity, Arc::new(error));
+                    }
+                    jobs.active.remove(&task_id);
+                    drop(jobs);
+                    owner.changed.notify_waiters();
+                }
+            });
         }
-        self.0.wake.wake();
         result
             .await
             .context("collaboration worker stopped without a conclusion")?
@@ -266,12 +302,11 @@ impl ReviewDispatcher {
                     return Err(anyhow::Error::new(error));
                 }
                 if !jobs
-                    .callers
+                    .active
                     .values()
-                    .any(|identity| identity.caller == root)
+                    .any(|(identity, _)| identity.caller == root)
                 {
                     if deleting {
-                        // Retire delivery diagnostics only after every real task was joined.
                         jobs.background_failure
                             .retain(|identity, _| identity.caller != root);
                         jobs.failure.retain(|identity, _| {
@@ -302,29 +337,24 @@ impl ReviewDispatcher {
         }
     }
 
-    /// No abort: a cancelled shutdown waiter leaves the driver handle in its owner slot.
+    /// Cooperatively joins every admitted task. Cancellation-safe and retryable: cancelling a
+    /// shutdown waiter leaves all tracked tasks owned by `TaskTracker`.
     pub async fn close(&self) -> Result<()> {
-        self.0.jobs().closing = true;
-        self.0.wake.wake();
-        let mut driver = self.0.driver.lock().await;
-        if let Some(task) = driver.as_mut() {
-            loop {
-                let changed = self.0.changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                if let Some(error) = self.0.jobs().background_failure.values().next().cloned() {
-                    // A blocked terminal still owns its JoinSet job and history references.
-                    // Returning a close failure must not take/drop the completion driver.
-                    return Err(anyhow::Error::new(error));
-                }
-                tokio::select! {
-                        joined = &mut *task => {
-                *driver = None;
-                joined.context("collaboration completion driver failed")?;
-                            break;
-                        }
-                        () = &mut changed => {},
-                    }
+        {
+            let mut jobs = self.0.jobs();
+            jobs.closing = true;
+            self.0.tracker.close();
+        }
+        loop {
+            let changed = self.0.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if let Some(error) = self.0.jobs().background_failure.values().next().cloned() {
+                return Err(anyhow::Error::new(error));
+            }
+            tokio::select! {
+                () = self.0.tracker.wait() => break,
+                () = &mut changed => {},
             }
         }
         if let Some(error) = self.0.jobs().background_failure.values().next().cloned() {
@@ -337,39 +367,61 @@ impl ReviewDispatcher {
     }
 }
 
-async fn drive(owner: Weak<Shared>) {
-    poll_fn(|context| {
-        let Some(owner) = owner.upgrade() else {
-            return Poll::Ready(());
-        };
-        // Register before inspecting the set: a new job also wakes an idle (empty-set) driver.
-        owner.wake.register(context.waker());
-        let mut jobs = owner.jobs();
-        while let Poll::Ready(Some(joined)) = jobs.tasks.poll_join_next_with_id(context) {
-            let id = match joined {
-                Ok((id, ())) => id,
-                Err(error) => {
-                    let id = error.id();
-                    tracing::error!(%error, "collaboration operation task failed");
-                    if let Some(identity) = jobs.callers.get(&id).cloned() {
-                        jobs.failure.insert(identity, Arc::new(error));
-                    }
-                    id
-                }
-            };
-            jobs.callers.remove(&id);
-            // This follows the actual JoinSet join, not just publication of the SQL receipt.
-            owner.changed.notify_waiters();
-        }
-        if jobs.closing && jobs.tasks.is_empty() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await;
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("Agent service failed: {0}")]
 pub struct ServiceError(#[source] pub anyhow::Error);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::Barrier;
+
+    #[tokio::test]
+    async fn close_does_not_deadlock_when_running_task_attempts_nested_run_or_start() {
+        let dispatcher = ReviewDispatcher::default();
+        let entered = Arc::new(Barrier::new(2));
+        let proceed = Arc::new(Barrier::new(2));
+
+        let nested_dispatcher = dispatcher.clone();
+        let entered_clone = Arc::clone(&entered);
+        let proceed_clone = Arc::clone(&proceed);
+
+        let outer = tokio::spawn({
+            let dispatcher = dispatcher.clone();
+            async move {
+                dispatcher
+                    .run("root".into(), "outer".into(), || Ok(()), async move {
+                        entered_clone.wait().await;
+                        proceed_clone.wait().await;
+                        // Simulates `agent_once` calling `host.close()` -> `dispatcher.run()`
+                        // after `ReviewDispatcher::close()` has already started draining.
+                        let nested_run = nested_dispatcher
+                            .run("root".into(), "inner".into(), || Ok(()), async { Ok(()) })
+                            .await;
+                        assert!(nested_run.is_err());
+                        let nested_start = nested_dispatcher
+                            .start("root".into(), "prod".into(), || Ok(()), async { Ok(()) })
+                            .await;
+                        assert!(nested_start.is_err());
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+
+        entered.wait().await;
+        let closer = tokio::spawn({
+            let dispatcher = dispatcher.clone();
+            async move { dispatcher.close().await }
+        });
+        tokio::task::yield_now().await;
+        proceed.wait().await;
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            outer.await.unwrap().unwrap();
+            closer.await.unwrap().unwrap();
+        })
+        .await
+        .expect("ReviewDispatcher::close must not self-deadlock on nested run/start");
+    }
+}

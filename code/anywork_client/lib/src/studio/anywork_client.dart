@@ -166,6 +166,10 @@ class AnyworkClient {
   bool hasAcpConversation(String threadId) =>
       _acpSessions?.conversationForThread(threadId) != null;
 
+  /// Evicts any cached ACP conversation owner for [threadId], if ACP is installed.
+  Future<void> evictAcpConversation(String threadId) =>
+      _acpSessions?.evictConversation(threadId) ?? Future<void>.value();
+
   /// Reads the agent's information without opening or activating the thread.
   Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId) async {
     _ensureOpen();
@@ -616,10 +620,20 @@ class AnyworkClient {
     _sessionCosts[state.sessionId]?.apply(state, revision: stamp.revision);
   }
 
+  void retireThreadMcp(String threadId) {
+    final owner = _threadMcp.remove(threadId);
+    owner?.retire();
+  }
+
   void retireSessionCosts(String sessionId) {
     final owner = _sessionCosts.remove(sessionId);
     if (owner == null) return;
     owner.retire();
+  }
+
+  void retireChildInteractions(String hostThreadId) {
+    final owner = _childInteractions.remove(hostThreadId);
+    owner?.retire();
   }
 
   ChildInteractionStore childInteractions(String hostThreadId) =>

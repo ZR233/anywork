@@ -439,13 +439,8 @@ impl SessionRuntime {
                     completed.run,
                 );
                 if native {
-                    let wake = owner.should_wake_parent_for_child(
-                        parent.thread_id.as_str(),
-                        child.thread_id.as_str(),
-                        completed.result.is_err(),
-                    );
                     services
-                        .deliver_parent_report(&owner, parent.thread_id.as_str(), message, wake)
+                        .deliver_parent_report(&owner, parent.thread_id.as_str(), message, true)
                         .await?;
                     // Only this run's acquisition is settled, after the report and its wake landed.
                     owner.settle_acp_child_wake_lease(child.thread_id.as_str(), run);

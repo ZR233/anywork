@@ -120,6 +120,16 @@ pub async fn read_resource_window(
     ))
 }
 
+/// Reads the authoritative session metadata snapshot for one thread without opening or
+/// disturbing any active [`BridgeConversationFeed`].
+pub async fn read_session_meta_snapshot(
+    thread_id: String,
+) -> Result<BridgeSessionMetaSnapshot, BridgeError> {
+    let bridge = active_bridge().await?;
+    let meta = bridge.studio.thread_session_meta(&thread_id).await?;
+    Ok(presentation::session_meta_snapshot(meta)?)
+}
+
 impl BridgeObservationFactory {
     pub(crate) async fn open_conversation(
         &self,
@@ -129,10 +139,20 @@ impl BridgeObservationFactory {
         let source = self.source.clone();
         let inner = self
             .scope
-            .open("conversation-feed", move |_| async move {
-                let feed = source
-                    .open_conversation_feed_with_maintenance(&thread_id, initial_limit)
-                    .await?;
+            .open("conversation-feed", move |cancel| async move {
+                let Some(feed_result) = cancel
+                    .run_until_cancelled(
+                        source.open_conversation_feed_with_maintenance(&thread_id, initial_limit),
+                    )
+                    .await
+                else {
+                    return Err(BridgeError::from(StudioError::new(
+                        StudioErrorCode::Cancelled,
+                        "ConversationFeed open cancelled",
+                        false,
+                    )));
+                };
+                let feed = feed_result?;
                 Ok(ConversationResource {
                     feed,
                     next: Mutex::new(()),

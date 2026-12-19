@@ -51,13 +51,15 @@ impl ObservationSlot {
     }
 
     pub async fn close_readers(&self) -> anyhow::Result<()> {
-        let feeds = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .feeds
-            .take()
-            .unwrap_or_default();
+        let feeds = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Drain active handles while keeping the slot reopenable if a later deletion step
+            // fails and the thread remains visible; permanent removal drops the slot itself.
+            state.feeds.as_mut().map(std::mem::take).unwrap_or_default()
+        };
         for handle in feeds {
             handle.close().await;
         }

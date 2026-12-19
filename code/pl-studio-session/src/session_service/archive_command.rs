@@ -106,6 +106,15 @@ impl<G: ArchiveGeneration> SessionService<G> {
         timeout: Duration,
     ) -> Result<Option<ArchiveThreadCommandReply>> {
         validate_operation_id(&operation_id)?;
+        let workspace_id = self
+            .reads
+            .directory
+            .directory_member(&thread_id)?
+            .map(|member| member.session.workspace_id);
+        let _workspace_lock = match workspace_id.as_deref() {
+            Some(id) => Some(self.lock_workspace(id).await),
+            None => None,
+        };
         let Some(ThreadArchiveSelection {
             root: thread,
             members: thread_tree,
@@ -166,6 +175,7 @@ impl<G: ArchiveGeneration> SessionService<G> {
         host: &impl ArchiveCommandHost,
         timeout: Duration,
     ) -> Result<Option<WorkspaceRecord>> {
+        let _workspace_lock = self.lock_workspace(workspace_id).await;
         let published = self
             .reads
             .directory

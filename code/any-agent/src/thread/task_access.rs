@@ -504,7 +504,7 @@ impl TaskAccess {
         payload: OpaquePayload,
         cancellation: CancellationToken,
     ) -> Result<permissions::PermissionDecision, ThreadError> {
-        if cancellation.is_cancelled() {
+        if cancellation.is_cancelled() || self.cancellation.is_cancelled() {
             return Err(ThreadError::Cancelled);
         }
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
@@ -521,7 +521,7 @@ impl TaskAccess {
         let record = response.await.map_err(|_| ThreadError::Closed)??;
         let mut snapshots = self.reader.snapshots.clone();
         loop {
-            if cancellation.is_cancelled() {
+            if cancellation.is_cancelled() || self.cancellation.is_cancelled() {
                 return Err(ThreadError::Cancelled);
             }
             {
@@ -543,7 +543,9 @@ impl TaskAccess {
                 }
             }
             tokio::select! {
+                biased;
                 _ = cancellation.cancelled() => return Err(ThreadError::Cancelled),
+                _ = self.cancellation.cancelled() => return Err(ThreadError::Cancelled),
                 changed = snapshots.changed() => changed.map_err(|_| ThreadError::Closed)?,
             }
         }
@@ -1018,15 +1020,15 @@ impl TaskAccess {
         {
             return Err(ThreadError::ToolPermissionRevoked);
         }
-        if snapshot
-            .tasks
-            .get(&self.caller)
-            .is_some_and(|task| !task.status.is_terminal())
-        {
-            Ok(())
-        } else {
-            Err(ThreadError::TaskAccessExpired)
+        if let Some(task) = snapshot.tasks.get(&self.caller) {
+            if task.cancel_requested {
+                return Err(ThreadError::Cancelled);
+            }
+            if !task.status.is_terminal() {
+                return Ok(());
+            }
         }
+        Err(ThreadError::TaskAccessExpired)
     }
 }
 

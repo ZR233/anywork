@@ -6,7 +6,10 @@ mod records;
 #[cfg(windows)]
 mod windows;
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
 
 use any_agent::thread::ThreadError;
 use anyhow::{Context, Result, ensure};
@@ -50,6 +53,26 @@ pub(in crate::studio) enum Remote {
         drop_checkpoint_ack: Option<Arc<std::sync::atomic::AtomicBool>>,
         cancel_after_bind: Option<Arc<std::sync::atomic::AtomicBool>>,
     },
+}
+
+/// Per-(runtime root, remote endpoint) concurrency limiter so saturating transfers on one
+/// server or runtime instance never starves unrelated servers or runtime instances.
+fn transfer_semaphore(root: &std::path::Path, endpoint: &WorkspaceEndpoint) -> Arc<Semaphore> {
+    const PERMITS_PER_ENDPOINT: usize = 4;
+    type Pool = Mutex<HashMap<(std::path::PathBuf, String), Weak<Semaphore>>>;
+    static POOLS: OnceLock<Pool> = OnceLock::new();
+    let pool = POOLS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = pool
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (root.to_path_buf(), format!("{endpoint:?}"));
+    if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    map.retain(|_, weak| weak.strong_count() > 0);
+    let created = Arc::new(Semaphore::new(PERMITS_PER_ENDPOINT));
+    map.insert(key, Arc::downgrade(&created));
+    created
 }
 
 impl TransferBinding {
@@ -98,15 +121,18 @@ impl TransferBinding {
             tool::{ToolOutput, opaque::ToolError},
         };
         use pl_agent_tool::typed::TypedTool;
-        static TRANSFERS: OnceLock<Semaphore> = OnceLock::new();
         if invocation.owner_id != self.thread_id {
             return Err(ToolError::new(ThreadError::TaskAccessDenied));
         }
+        let semaphore = transfer_semaphore(
+            self.store.product().paths().data_dir(),
+            &self.identity.endpoint,
+        );
         let _permit = tokio::select! {
             biased;
             _ = self.shutdown.cancelled() => return Err(ToolError::new(ThreadError::Cancelled)),
             _ = invocation.cancellation.cancelled() => return Err(ToolError::new(ThreadError::Cancelled)),
-            permit = TRANSFERS.get_or_init(|| Semaphore::new(4)).acquire() => permit.expect("transfer semaphore remains open"),
+            permit = semaphore.acquire_owned() => permit.expect("transfer semaphore remains open"),
         };
         let (progress, mut observer) = watch::channel(None);
         let port = Arc::new(Port {

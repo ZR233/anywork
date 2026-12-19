@@ -178,16 +178,22 @@ impl StudioRuntime {
         root: Option<std::path::PathBuf>,
     ) -> Result<WorkspaceRecord> {
         let workspace = self.workspaces.clone();
+        let sessions = self.session_commands.domain.clone();
         self.session_commands
             .run_thread_lifecycle_operation(async move {
-                workspace.prepare_standalone_workspace_owned(root).await
+                sessions
+                    .serialize_workspace_change(
+                        "__standalone__",
+                        workspace.prepare_standalone_workspace_owned(root),
+                    )
+                    .await
             })
             .await
     }
 
     pub async fn rename_project(&self, id: &str, name: &str) -> Result<WorkspaceRecord> {
         self.sessions()
-            .serialize_directory_change(self.workspaces.rename_project(id, name))
+            .serialize_workspace_change(id, self.workspaces.rename_project(id, name))
             .await
     }
 
@@ -196,22 +202,25 @@ impl StudioRuntime {
         let host = self.archive_host();
         let lsp = self.project_lsp();
         let workspace_id = workspace_id.to_owned();
-        self.session_commands
+        let archived = self
+            .session_commands
             .run_thread_lifecycle_operation(async move {
-                let archived = sessions
+                sessions
                     .archive_project(
                         &workspace_id,
                         &host.domain(),
                         &host,
                         super::super::ARCHIVE_TREE_SETTLE_TIMEOUT,
                     )
-                    .await?;
-                if let Some(project) = &archived {
-                    lsp.forget_project_lsp_probe(project).await;
-                }
-                Ok(archived)
+                    .await
             })
-            .await
+            .await?;
+        // Clean up the workspace LSP probe AFTER releasing lifecycle admission so a slow LSP
+        // operation can never block unrelated sessions or circular-wait with shutdown.
+        if let Some(project) = &archived {
+            lsp.forget_project_lsp_probe(project).await;
+        }
+        Ok(archived)
     }
 }
 

@@ -42,6 +42,13 @@ Future<BridgeResourceWindow> readResourceWindow({
   maxBytes: maxBytes,
 );
 
+/// Reads the authoritative session metadata snapshot for one thread without opening or
+/// disturbing any active [`BridgeConversationFeed`].
+Future<BridgeSessionMetaSnapshot> readSessionMetaSnapshot({
+  required String threadId,
+}) => RustLib.instance.api
+    .crateApiStudioHandlersTimelineReadSessionMetaSnapshot(threadId: threadId);
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeConversationFeed>>
 abstract class BridgeConversationFeed implements RustOpaqueInterface {
   Future<void> close();

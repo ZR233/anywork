@@ -526,29 +526,6 @@ fn chat_error(error: &pl_studio_session::chat::ChatError) -> StudioError {
             crate::StudioErrorReason::StaleContent,
             serde_json::Value::Null,
         ),
-        Chat::NotFound(identity) => StudioError::new(
-            StudioErrorCode::NotFound,
-            "The requested timeline content is not available",
-            false,
-        )
-        .with_details(serde_json::json!({ "identity": identity })),
-        Chat::EpochMismatch { cursor, session } => StudioError::new(
-            StudioErrorCode::StaleRevision,
-            "The conversation read scope no longer matches its original source",
-            false,
-        )
-        .with_reason(
-            crate::StudioErrorReason::StaleReadScope,
-            serde_json::json!({
-                "requestedEpoch": cursor.as_str(),
-                "timelineEpoch": session.as_str(),
-            }),
-        ),
-        Chat::Cancelled => StudioError::new(
-            StudioErrorCode::Cancelled,
-            "The timeline content observation is closed",
-            false,
-        ),
         Chat::Overloaded(reason) => StudioError::new(
             StudioErrorCode::Overloaded,
             "Timeline content exceeds the display budget",
@@ -562,11 +539,6 @@ fn chat_error(error: &pl_studio_session::chat::ChatError) -> StudioError {
         )
         .with_details(serde_json::json!({ "identity": identity })),
         Chat::History(_) => StudioError::storage(),
-        Chat::SeqExhausted => StudioError::new(
-            StudioErrorCode::Overloaded,
-            "The timeline completion sequence is exhausted",
-            false,
-        ),
     }
 }
 

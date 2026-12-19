@@ -204,6 +204,7 @@ class StudioExitCoordinator {
     this.closeClient,
     this.closeRoot,
     this.onBeginExit,
+    this.onDetachedCleanup,
     this.failureDisplayDuration = const Duration(milliseconds: 1200),
   });
 
@@ -219,6 +220,7 @@ class StudioExitCoordinator {
   final Future<CloseReport> Function(ClientCloseBudget budget)? closeClient;
   final Future<CloseReport> Function(ClientCloseBudget budget)? closeRoot;
   final void Function(String? version, bool restart)? onBeginExit;
+  final void Function()? onDetachedCleanup;
 
   /// 失败提示在进程退出前的最短可见停留预算；测试可注入更短时长。
   final Duration failureDisplayDuration;
@@ -274,6 +276,7 @@ class StudioExitCoordinator {
 
   Future<StudioShutdownReport> _cleanupOnly() async {
     _intent ??= StudioExitIntent.exit;
+    onDetachedCleanup?.call();
     final budget = await _armAndComputeBudget();
     // 清理必须有总上限：即使桥不返回，也按同一绝对期限截断为 Degraded。
     StudioShutdownReport report;

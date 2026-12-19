@@ -834,7 +834,9 @@ impl Owner {
                 }
             }
             CloseStage::Finish => {
-                if !self.maintenance.is_empty() {
+                if !self.maintenance.is_empty()
+                    || (!deleting && !self.auxiliary_maintenance.is_empty())
+                {
                     return Ok(false);
                 }
                 if deleting && self.interrupt.has_owned_resources() {
@@ -1212,6 +1214,8 @@ impl Owner {
         match completion {
             PrimaryCompletion::ExecutionsJoined(executions) => {
                 self.executions = executions;
+                self.nested_plans.clear();
+                self.executing_authorities.clear();
                 self.advance_close_stage(CloseStage::JoinTasks, CloseStage::CloseModel);
             }
             PrimaryCompletion::OwnedResourcesReleased => {}

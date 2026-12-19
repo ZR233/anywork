@@ -23,6 +23,7 @@ final class ConversationRepositoryImpl
   final ThreadDirectoryStore directory;
   final void Function(String key, int revision) onRevision;
   final Map<String, ConversationSessionImpl> _sessions = {};
+  final Set<ConversationSessionImpl> _evicting = {};
   final Map<String, Observation> _observations = {};
   // Every exact retirement Future remains owned, including A -> B -> A.
   final Set<Future<CloseReport>> _retiring = {};
@@ -102,6 +103,27 @@ final class ConversationRepositoryImpl
       List.unmodifiable(_sessions.values.map((owner) => owner.state));
   @override
   ValueObservation<String?> get visibleThreadId => _visibleThreadId;
+
+  @override
+  Future<CloseReport> evictSession(
+    String threadId, {
+    ClientCloseBudget? budget,
+  }) async {
+    if (_visibleThread == threadId) {
+      setVisibleThread(null);
+    }
+    final owner = _sessions.remove(threadId);
+    _observations.remove(threadId)?.cancel();
+    if (owner == null) return CloseReport();
+    _evicting.add(owner);
+    try {
+      final report = await owner.close(budget: budget);
+      if (report.complete) _evicting.remove(owner);
+      return report;
+    } catch (_) {
+      rethrow;
+    }
+  }
 
   @override
   void setVisibleThread(String? threadId) {
@@ -244,10 +266,21 @@ final class ConversationRepositoryImpl
       for (final entry in _sessions.entries)
         entry.key: entry.value.close(budget: budget),
     };
+    final evictingTasks = [
+      for (final owner in List.of(_evicting))
+        owner.close(budget: budget).then((report) {
+          if (report.complete) _evicting.remove(owner);
+          return report;
+        }),
+    ];
     for (final entry in tasks.entries) _reports[entry.key] = await entry.value;
+    final evictingReports = await Future.wait(evictingTasks);
     _releaseResolved();
     return CloseReport(
-      unresolved: [for (final r in _reports.values) ...r.unresolved],
+      unresolved: [
+        for (final r in _reports.values) ...r.unresolved,
+        for (final r in evictingReports) ...r.unresolved,
+      ],
     );
   }
 
@@ -259,12 +292,21 @@ final class ConversationRepositoryImpl
       for (final entry in _sessions.entries)
         entry.key: entry.value.retryCleanup(budget: budget),
     };
+    final evictingTasks = [
+      for (final owner in List.of(_evicting))
+        owner.retryCleanup(budget: budget).then((report) {
+          if (report.complete) _evicting.remove(owner);
+          return report;
+        }),
+    ];
     for (final entry in tasks.entries) _reports[entry.key] = await entry.value;
+    final evictingReports = await Future.wait(evictingTasks);
     final scopeReport = await scopeCleanup;
     _releaseResolved();
     return CloseReport(
       unresolved: [
         for (final r in _reports.values) ...r.unresolved,
+        for (final r in evictingReports) ...r.unresolved,
         ...scopeReport.unresolved,
       ],
     );

@@ -18,6 +18,10 @@ abstract interface class ConversationRepository
   Iterable<ThreadSessionState> get sessionStates;
   ValueObservation<String?> get visibleThreadId;
   void setVisibleThread(String? threadId);
+  Future<CloseReport> evictSession(
+    String threadId, {
+    ClientCloseBudget? budget,
+  });
   Future<CloseReport> close({ClientCloseBudget? budget});
   Future<CloseReport> retryCleanup({required ClientCloseBudget budget});
 }
@@ -33,6 +37,5 @@ abstract interface class ConversationSession {
     required int offset,
     required int maxBytes,
   });
-  void refresh();
   Future<ThreadWorkspace> resyncRuntime();
 }

@@ -216,6 +216,12 @@ pub trait NativeSessionHost<G>: Send + Sync {
     ) -> futures::future::BoxFuture<'a, Result<()>>;
 }
 
+/// Scoped admission permit holding the shared shutdown gate and one workspace's mutex.
+pub struct WorkspaceLifecyclePermit {
+    _shutdown: tokio::sync::OwnedRwLockReadGuard<()>,
+    _workspace: pl_lifecycle::KeyedMutexGuard<String>,
+}
+
 /// The application's Session service. It alone owns its one table; adapters may lease it
 /// for their specific installation/lifecycle work. Reads never materialize a generation.
 pub struct SessionService<G: SessionGeneration> {
@@ -224,9 +230,14 @@ pub struct SessionService<G: SessionGeneration> {
     table: SessionTable<G>,
     conversations: ConversationRegistry,
     residency: ThreadResidency,
+    residency_wake: Arc<tokio::sync::Notify>,
+    residency_tasks: tokio_util::task::TaskTracker,
+    residency_started: std::sync::atomic::AtomicBool,
     drafts: SessionDraftService,
     draft_workspaces: Arc<dyn DraftWorkspaceHost>,
-    lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
+    shutdown_gate: Arc<tokio::sync::RwLock<()>>,
+    workspace_locks: pl_lifecycle::KeyedMutex<String>,
+    root_locks: pl_lifecycle::KeyedMutex<String>,
     shutdown: ShutdownLatch,
     native: Arc<dyn NativeSessionHost<G>>,
     prompt_host: Arc<dyn NativePromptHost>,
@@ -282,7 +293,12 @@ impl<G: SessionGeneration> SessionService<G> {
             table,
             conversations,
             residency: ThreadResidency::new(),
-            lifecycle_lock: Default::default(),
+            residency_wake: Arc::new(tokio::sync::Notify::new()),
+            residency_tasks: tokio_util::task::TaskTracker::new(),
+            residency_started: std::sync::atomic::AtomicBool::new(false),
+            shutdown_gate: Arc::new(tokio::sync::RwLock::new(())),
+            workspace_locks: pl_lifecycle::KeyedMutex::new(),
+            root_locks: pl_lifecycle::KeyedMutex::new(),
             drafts,
             draft_workspaces,
             shutdown,
@@ -293,39 +309,52 @@ impl<G: SessionGeneration> SessionService<G> {
         }
     }
 
-    /// 淘汰超出 LRU 容量且已保存的空闲驻留 actor；未保存时保留内存。
-    pub async fn enforce_residency_limit(&self) {
-        let candidates = self.residency.over_capacity();
-        if candidates.is_empty() {
+    /// 触发后台受监督的驻留淘汰 worker（合并唤醒，不阻塞调用方，不与调用方取消耦合）。
+    pub fn trigger_residency_eviction(&self) {
+        if self.shutdown.is_committed() || self.residency.over_capacity().is_empty() {
             return;
         }
-        for thread_id in candidates {
-            if self.residency.is_pinned(&thread_id)
-                || self
-                    .draft_workspaces
-                    .worktree(&thread_id)
-                    .is_some_and(|lease| {
-                        lease.state
-                            != pl_studio_storage::worktree_lease::WorktreeLeaseState::Cleaned
-                    })
-            {
-                continue;
-            }
-            // Eviction retains the full resource/storage close state. Keep that state out of
-            // activation's ancestry future without detaching this caller's cancellation or join.
-            let Some(session) = self.reads.resident_for_thread(&thread_id) else {
-                continue;
-            };
-            match session.evict_idle_native(&thread_id).await {
-                Ok(true) => {
-                    self.residency.remove(&thread_id);
+        if !self
+            .residency_started
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            let residency = self.residency.clone();
+            let reads = Arc::clone(&self.reads);
+            let draft_workspaces = Arc::clone(&self.draft_workspaces);
+            let shutdown = self.shutdown.clone();
+            let wake = Arc::clone(&self.residency_wake);
+            self.residency_tasks.spawn(async move {
+                loop {
+                    let notified = wake.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if shutdown.is_committed() {
+                        break;
+                    }
+                    evict_over_capacity(&residency, &reads, &draft_workspaces, &shutdown).await;
+                    if shutdown.is_committed() {
+                        break;
+                    }
+                    tokio::select! {
+                        biased;
+                        () = shutdown.committed() => break,
+                        () = &mut notified => {},
+                    }
                 }
-                Ok(false) => self.residency.touch(&thread_id),
-                Err(error) => {
-                    tracing::warn!(%thread_id, %error, "idle Thread eviction failed; owner retained")
-                }
-            }
+            });
         }
+        self.residency_wake.notify_one();
+    }
+
+    /// 淘汰超出 LRU 容量且已保存的空闲驻留 actor；未保存时保留内存。
+    pub async fn enforce_residency_limit(&self) {
+        evict_over_capacity(
+            &self.residency,
+            &self.reads,
+            &self.draft_workspaces,
+            &self.shutdown,
+        )
+        .await;
     }
 
     /// Product activation follows saved ancestry and shares the single Thread assembler.
@@ -392,7 +421,7 @@ impl<G: SessionGeneration> SessionService<G> {
             self.native.reconcile_saved_children(id).await?;
         }
         self.residency.touch(id);
-        self.enforce_residency_limit().await;
+        self.trigger_residency_eviction();
         let session = self
             .reads
             .resident_for_thread(id)
@@ -582,28 +611,76 @@ impl<G: SessionGeneration> SessionService<G> {
     }
 
     /// Abort queued admissions when the host seals the session table.
-    pub async fn thread_lifecycle_admission(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
-        // A bot operation can be awaited by shutdown while it is still queued for this lock.
-        // The existing one-way latch wakes that unadmitted operation instead of creating a
-        // lifecycle -> bot join -> lifecycle cycle. No accepted worker is cancelled here.
+    ///
+    /// Takes a shared read guard on `shutdown_gate` so independent workspaces and sessions
+    /// run concurrently while shutdown's [`Self::wait_for_lifecycle`] still waits for every
+    /// admitted operation to finish cleanly.
+    pub async fn thread_lifecycle_admission(
+        &self,
+    ) -> Result<tokio::sync::OwnedRwLockReadGuard<()>> {
         let guard = tokio::select! {
             biased;
             () = self.shutdown.committed() => anyhow::bail!("Studio runtime is closing"),
-            guard = self.lifecycle_lock.clone().lock_owned() => guard,
+            guard = self.shutdown_gate.clone().read_owned() => guard,
         };
         anyhow::ensure!(!self.shutdown.is_committed(), "Studio runtime is closing");
         Ok(guard)
     }
 
-    /// Serializes cleanup and commits that already own admission, including after sealing.
-    pub async fn serialize_directory_change<F: Future>(&self, operation: F) -> F::Output {
-        let _guard = self.lifecycle_lock.lock().await;
+    /// Serializes lifecycle mutations within a single workspace while keeping distinct workspaces
+    /// completely concurrent.
+    pub async fn workspace_lifecycle_admission(
+        &self,
+        workspace_id: &str,
+    ) -> Result<WorkspaceLifecyclePermit> {
+        let shutdown = self.thread_lifecycle_admission().await?;
+        let workspace = tokio::select! {
+            biased;
+            () = self.shutdown.committed() => anyhow::bail!("Studio runtime is closing"),
+            guard = self.workspace_locks.lock(workspace_id.to_owned()) => guard,
+        };
+        anyhow::ensure!(!self.shutdown.is_committed(), "Studio runtime is closing");
+        Ok(WorkspaceLifecyclePermit {
+            _shutdown: shutdown,
+            _workspace: workspace,
+        })
+    }
+
+    /// Serializes cleanup and commits for one workspace without blocking unrelated workspaces.
+    pub async fn serialize_workspace_change<F: Future>(
+        &self,
+        workspace_id: &str,
+        operation: F,
+    ) -> F::Output {
+        let _shutdown = self.shutdown_gate.read().await;
+        let _workspace = self.workspace_locks.lock(workspace_id.to_owned()).await;
         operation.await
     }
 
-    /// Shutdown waits for an existing writer even after new admission has closed.
-    pub async fn wait_for_lifecycle(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.lifecycle_lock.lock().await
+    /// Runs cleanup/commit work inside the shared shutdown gate without blocking unrelated sessions.
+    pub async fn serialize_directory_change<F: Future>(&self, operation: F) -> F::Output {
+        let _guard = self.shutdown_gate.read().await;
+        operation.await
+    }
+
+    /// Shutdown waits for all admitted lifecycle operations and any background residency eviction
+    /// even after new admission has closed.
+    pub async fn wait_for_lifecycle(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.residency_wake.notify_waiters();
+        self.residency_tasks.close();
+        self.residency_tasks.wait().await;
+        self.shutdown_gate.write().await
+    }
+
+    pub(super) async fn lock_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> pl_lifecycle::KeyedMutexGuard<String> {
+        self.workspace_locks.lock(workspace_id.to_owned()).await
+    }
+
+    pub(super) async fn lock_root(&self, root_id: &str) -> pl_lifecycle::KeyedMutexGuard<String> {
+        self.root_locks.lock(root_id.to_owned()).await
     }
 
     pub fn owner_epoch(&self) -> &str {
@@ -636,17 +713,6 @@ impl<G: SessionGeneration> SessionService<G> {
         limit: usize,
     ) -> Result<StudioThreadDirectoryPage> {
         self.reads.query_threads(query, cursor, limit).await
-    }
-
-    pub async fn list_threads_page(
-        &self,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<StudioThreadDirectoryPage> {
-        self.reads
-            .directory
-            .read_thread_directory_page(cursor, limit)
-            .await
     }
 
     /// Opens immutable Native History; no Current read, activation or writer flush.
@@ -757,6 +823,42 @@ impl<G: SessionGeneration> SessionService<G> {
         self.drafts
             .discard_session_draft(self.shutdown.committed(), id, expected_revision)
             .await
+    }
+}
+
+async fn evict_over_capacity<G: SessionGeneration>(
+    residency: &ThreadResidency,
+    reads: &Arc<SessionReadLease<G>>,
+    draft_workspaces: &Arc<dyn DraftWorkspaceHost>,
+    shutdown: &ShutdownLatch,
+) {
+    let candidates = residency.over_capacity();
+    if candidates.is_empty() {
+        return;
+    }
+    for thread_id in candidates {
+        if shutdown.is_committed() {
+            break;
+        }
+        if residency.is_pinned(&thread_id)
+            || draft_workspaces.worktree(&thread_id).is_some_and(|lease| {
+                lease.state != pl_studio_storage::worktree_lease::WorktreeLeaseState::Cleaned
+            })
+        {
+            continue;
+        }
+        let Some(session) = reads.resident_for_thread(&thread_id) else {
+            continue;
+        };
+        match session.evict_idle_native(&thread_id).await {
+            Ok(true) => {
+                residency.remove(&thread_id);
+            }
+            Ok(false) => residency.touch(&thread_id),
+            Err(error) => {
+                tracing::warn!(%thread_id, %error, "idle Thread eviction failed; owner retained")
+            }
+        }
     }
 }
 

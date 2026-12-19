@@ -510,8 +510,7 @@ impl SessionRuntime {
             recipient.deliver(&original, report.is_none() || is_failure);
             return Ok(());
         }
-        let wake = terminal.wake
-            && self.should_wake_parent_for_child(parent, &terminal.thread.id, is_failure);
+        let wake = terminal.wake;
         if !self
             .native_terminal_parent_accepted(&terminal.thread.id, &original)
             .await?

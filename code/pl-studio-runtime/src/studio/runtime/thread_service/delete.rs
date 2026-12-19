@@ -104,7 +104,11 @@ impl DeleteHost for DeletePhysical {
     }
 
     fn close_projection_readers<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move { self.observations.observation_slot(id).close_readers().await })
+        Box::pin(async move {
+            self.observations.close_and_prune_readers(id).await?;
+            self.archive.bindings.factory.forget_deleted_mcp(id);
+            Ok(())
+        })
     }
 
     fn clean_worktree<'a>(

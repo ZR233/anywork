@@ -91,18 +91,20 @@ impl<G: SessionGeneration> SessionService<G> {
         Ok(committed.revision)
     }
 
-    /// Close history admission before persisting the transition. Physical removal can only start
-    /// after this returns, and previously admitted History pools still have to be joined.
+    /// Close history admission for the target tree before persisting the transition.
+    /// Acquires per-Thread history locks in canonical sorted order without blocking unrelated sessions.
     pub(super) async fn seal_thread_delete_storage(
         &self,
         operation: &mut ThreadDeleteOperation,
     ) -> Result<()> {
-        let _admission = self
-            .reads
-            .storage
-            .thread_persistence()
-            .history_maintenance()
-            .await;
+        let mut sorted_ids = operation.thread_ids.clone();
+        sorted_ids.sort();
+        sorted_ids.dedup();
+        let persistence = self.reads.storage.thread_persistence();
+        let mut _guards = Vec::with_capacity(sorted_ids.len());
+        for id in &sorted_ids {
+            _guards.push(persistence.history_thread_maintenance(id).await);
+        }
         operation.phase = DeletePhase::Removing;
         operation.changed()?;
         self.reads.storage.save_thread_delete(operation).await
@@ -185,9 +187,13 @@ impl<G: SessionGeneration> SessionService<G> {
         title: &str,
         cancellation: &tokio_util::sync::CancellationToken,
     ) -> Result<()> {
+        let Some((session, _)) = self.reads.directory.directory_facts(thread_id) else {
+            return Ok(());
+        };
         let _lifecycle_guard = tokio::select! {
+            biased;
             _ = cancellation.cancelled() => return Ok(()),
-            guard = self.lifecycle_lock.lock() => guard,
+            guard = self.workspace_lifecycle_admission(&session.workspace_id) => guard?,
         };
         if cancellation.is_cancelled() {
             return Ok(());
@@ -221,7 +227,17 @@ impl<G: SessionGeneration> SessionService<G> {
         title: String,
         cancel_title: impl std::future::Future<Output = ()>,
     ) -> Result<RenameThreadCommandReply> {
-        let _lifecycle_guard = self.lifecycle_lock.lock().await;
+        // Cancel any best-effort automatic title generation BEFORE acquiring the workspace lock,
+        // so waiting for an in-flight title model call never stalls other workspace operations.
+        cancel_title.await;
+        let (initial_session, _) = self
+            .reads
+            .directory
+            .directory_facts(thread_id)
+            .context("session is not registered in the directory")?;
+        let _lifecycle_guard = self
+            .workspace_lifecycle_admission(&initial_session.workspace_id)
+            .await?;
         self.require_prompt_runtime_ready()?;
         let (mut session, agent) = self
             .reads
@@ -241,9 +257,6 @@ impl<G: SessionGeneration> SessionService<G> {
                 events.rename_acp_root_title(thread_id, title).await?
             } else {
                 let baseline = session.clone();
-                // A user edit is authoritative: stop the best-effort Explorer task
-                // before publishing the canonical manual title.
-                cancel_title.await;
                 let changed = session.title != title;
                 session.title = title;
                 session.updated_at = crate::unix_seconds();
@@ -274,7 +287,18 @@ impl<G: SessionGeneration> SessionService<G> {
     }
 
     pub async fn restore_thread(&self, thread_id: &str) -> Result<SessionDirectoryRow> {
-        let _guard = self.thread_lifecycle_admission().await?;
+        let initial_root = self
+            .reads
+            .directory
+            .directory_member(thread_id)?
+            .or(crate::session_reads::read_catalog_member(
+                &self.reads.storage,
+                thread_id,
+            )?)
+            .context("restore root is missing")?;
+        let _guard = self
+            .workspace_lifecycle_admission(&initial_root.session.workspace_id)
+            .await?;
         let root = self
             .reads
             .directory

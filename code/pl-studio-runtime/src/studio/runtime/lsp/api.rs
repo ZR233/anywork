@@ -169,6 +169,8 @@ impl StudioRuntime {
                 server_id: request.server_id,
             })
             .await?;
+        // Release this thread's tool gate before refreshing global LSP thread states.
+        drop(_operation);
         self.refresh_thread_lsp_states().await;
         let state = self.tools.lsp_state.read_thread(&request.thread_id);
         if !is_current() || state.binding_id.as_deref() != Some(&request.binding_id) {
@@ -178,34 +180,59 @@ impl StudioRuntime {
     }
 
     async fn probe_lsp_server_impl(&self, workspace_id: &str) -> Result<()> {
-        let _command = self.tools.lsp_state.command().await;
+        let cancel = self.lifecycle.observations.readers_cancellation();
+        let Some(_probe) = self.tools.lsp_state.probe_lock(workspace_id, &cancel).await else {
+            anyhow::bail!("LSP probe cancelled because runtime is closing");
+        };
         let project = self.workspaces.project_record(workspace_id).await?;
-        let binding = self
-            .project_lsp_binding(&project, LspOperation::Probe)
-            .await?;
-        self.tools.lsp_state.begin(LspOperation::Probe).await?;
-        let result = async {
-            let lease = binding.acquire().await?;
-            binding
-                .registry
-                .retry_workspace_configuration(&binding.root)
-                .await;
-            let initialized = async {
-                lease.wait_initialized().await?;
-                lease.retain_probe_result().await
-            }
-            .await;
-            let closed = lease.close().await;
-            initialized?;
-            closed
+        let binding = match cancel
+            .run_until_cancelled(self.project_lsp_binding(&project, LspOperation::Probe))
+            .await
+        {
+            Some(result) => result?,
+            None => anyhow::bail!("LSP probe cancelled because runtime is closing"),
+        };
+        {
+            let _command = self.tools.lsp_state.command().await;
+            self.tools.lsp_state.begin(LspOperation::Probe).await?;
         }
-        .await;
+        // Never hold global `LspStateRuntime::command_lock` across SSH/LSP initialization I/O,
+        // and respond immediately to runtime shutdown cancellation so observation/lspStop/ssh
+        // shutdown stages can never circular-wait on a stalled probe.
+        let result = cancel
+            .run_until_cancelled(async {
+                let lease = binding.acquire().await?;
+                binding
+                    .registry
+                    .retry_workspace_configuration(&binding.root)
+                    .await;
+                let initialized = async {
+                    lease.wait_initialized().await?;
+                    lease.retain_probe_result().await
+                }
+                .await;
+                let closed = lease.close().await;
+                initialized?;
+                closed
+            })
+            .await;
+        let result = match result {
+            Some(result) => result,
+            None => {
+                let error = anyhow::anyhow!("LSP probe cancelled because runtime is closing");
+                let _command = self.tools.lsp_state.command().await;
+                let _ = self.tools.lsp_state.failed(&error).await;
+                return Err(error);
+            }
+        };
         if let Err(error) = result {
             let error = anyhow::Error::from(error);
+            let _command = self.tools.lsp_state.command().await;
             self.tools.lsp_state.failed(&error).await?;
             return Err(error);
         }
         let health = health(&self.tools.lsp, self.lsp().read_state().await.state.value()).await;
+        let _command = self.tools.lsp_state.command().await;
         self.tools.lsp_state.ready(health, true).await?;
         Ok(())
     }
@@ -215,17 +242,27 @@ impl StudioRuntime {
         lsp: pl_lsp::runtime::LspRuntimeRegistry,
         scope: pl_lsp::runtime::LspScope,
     ) -> Result<()> {
-        let _command = self.tools.lsp_state.command().await;
-        self.tools.lsp_state.begin(LspOperation::Reset).await?;
-        let result = lsp.reset_lsp(scope).await.map_err(anyhow::Error::from);
+        let cancel = self.lifecycle.observations.readers_cancellation();
+        {
+            let _command = self.tools.lsp_state.command().await;
+            self.tools.lsp_state.begin(LspOperation::Reset).await?;
+        }
+        let result = match cancel.run_until_cancelled(lsp.reset_lsp(scope)).await {
+            Some(result) => result.map_err(anyhow::Error::from),
+            None => Err(anyhow::anyhow!(
+                "LSP reset cancelled because runtime is closing"
+            )),
+        };
         match result {
             Ok(()) => {
                 let health =
                     health(&self.tools.lsp, self.lsp().read_state().await.state.value()).await;
+                let _command = self.tools.lsp_state.command().await;
                 self.tools.lsp_state.ready(health, false).await?;
                 Ok(())
             }
             Err(error) => {
+                let _command = self.tools.lsp_state.command().await;
                 self.tools.lsp_state.failed(&error).await?;
                 Err(error)
             }
@@ -281,7 +318,6 @@ impl StudioRuntime {
     pub(in crate::studio::runtime) fn project_lsp(&self) -> ProjectLsp {
         ProjectLsp {
             registry: self.tools.lsp.clone(),
-            state: self.tools.lsp_state.clone(),
             ssh: self.workspaces.ssh_manager.clone(),
             factory: self.session_commands.thread_factory.clone(),
         }
@@ -290,7 +326,6 @@ impl StudioRuntime {
 
 pub(in crate::studio::runtime) struct ProjectLsp {
     registry: pl_lsp::runtime::LspRuntimeRegistry,
-    state: super::LspStateRuntime,
     ssh: Arc<pl_tool::remote::SshManager>,
     factory: crate::studio::StudioThreadFactory,
 }
@@ -300,7 +335,8 @@ impl ProjectLsp {
         &self,
         project: &crate::studio::WorkspaceRecord,
     ) {
-        let _command = self.state.command().await;
+        // Does not mutate `LspStateRuntime::state`, so never takes `command_lock` (and never
+        // runs inside `SessionService` lifecycle locks).
         if let Ok(execution) = self
             .project_lsp_execution(project, LspOperation::Reset)
             .await

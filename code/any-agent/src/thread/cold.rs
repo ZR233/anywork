@@ -447,10 +447,6 @@ impl Owner {
         self.operation_budgets.remove(operation_id);
     }
 
-    pub(super) fn settle_operation_output(&mut self, operation_id: &str) {
-        self.finish_operation_output(operation_id);
-    }
-
     /// Latches a typed hard storage fault a producer reported through its own boundary.
     pub(super) fn latch_storage_fault(
         &mut self,

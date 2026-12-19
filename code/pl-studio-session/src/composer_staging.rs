@@ -56,7 +56,11 @@ impl Operation {
     }
 
     pub fn start(&self, inputs: &[ComposerAttachmentSource]) -> Result<()> {
-        let mut stages = self.staging.operations.lock().unwrap();
+        let mut stages = self
+            .staging
+            .operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         ensure!(
             !self.cancellation.is_cancelled(),
             any_agent::thread::ThreadError::Cancelled
@@ -74,7 +78,11 @@ impl Operation {
 impl Drop for Operation {
     fn drop(&mut self) {
         self.cancellation.cancel();
-        let mut stages = self.staging.operations.lock().unwrap();
+        let mut stages = self
+            .staging
+            .operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let removed = if stages.get(&self.id).is_some_and(|stage| self.owns(stage)) {
             stages.remove(&self.id)
         } else {
@@ -113,7 +121,10 @@ impl AttachmentStaging {
         attach: impl FnOnce(&mut Stage) -> T,
     ) -> Result<(Operation, T)> {
         validate_operation_id(id)?;
-        let mut stages = self.operations.lock().unwrap();
+        let mut stages = self
+            .operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         ensure!(!self.publications.is_closed(), "Studio is shutting down");
         ensure!(
             !stages.contains_key(id) && stages.len() < MAX_STAGED_OPERATIONS,
@@ -146,7 +157,10 @@ impl AttachmentStaging {
         if validate_operation_id(id).is_err() {
             return false;
         }
-        let mut stages = self.operations.lock().unwrap();
+        let mut stages = self
+            .operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(stage) = stages.get(id) else {
             return false;
         };
@@ -164,7 +178,10 @@ impl AttachmentStaging {
     }
 
     pub fn close(&self) {
-        let mut stages = self.operations.lock().unwrap();
+        let mut stages = self
+            .operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.publications.close();
         for stage in stages.values() {
             stage.cancel();
@@ -186,7 +203,10 @@ impl AttachmentStaging {
         &self,
         operation: impl Future<Output = Result<T>> + Send + 'static,
     ) -> Result<tokio::task::JoinHandle<Result<T>>> {
-        let _admission = self.operations.lock().unwrap();
+        let _admission = self
+            .operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         ensure!(!self.publications.is_closed(), "Studio is shutting down");
         Ok(self.publications.spawn(operation))
     }

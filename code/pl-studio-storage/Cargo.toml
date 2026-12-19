@@ -13,6 +13,7 @@ test-support = []
 
 [dependencies]
 pl-studio-config = { workspace = true }
+pl-lifecycle = { workspace = true }
 pl-studio-db-support = { workspace = true }
 pl-protocol = { workspace = true }
 pl-studio-protocol = { workspace = true }

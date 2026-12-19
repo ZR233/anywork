@@ -41,6 +41,14 @@ final class AcpSessionClient {
   AcpConversationSession? conversationForThread(String threadId) =>
       _conversations[threadId];
 
+  /// Evicts and closes the display owner for an archived or deleted thread.
+  Future<void> evictConversation(String threadId) async {
+    final owner = _conversations.remove(threadId);
+    if (owner == null) return;
+    _publishOwners();
+    await _releaseOwner(owner);
+  }
+
   /// Member ownership changes, independent of any one observation's lifetime.
   ValueObservation<Map<String, AcpConversationSession>>
   get conversationOwners => _conversationOwners;

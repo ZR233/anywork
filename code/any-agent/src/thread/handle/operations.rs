@@ -310,6 +310,7 @@ impl AgentHost {
             output_obligations: Default::default(),
             output_retry_active: None,
             maintenance: Default::default(),
+            auxiliary_maintenance: Default::default(),
             pending_output_repairs: Default::default(),
             repair_deliveries: Default::default(),
             satisfied_output_obligations: Default::default(),

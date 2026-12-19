@@ -3,14 +3,10 @@
 use crate::session::Registry;
 use crate::session::SessionRuntime;
 use any_agent::thread::ThreadLifecycle;
-use pl_studio_session::wake_gate::ParentWakeGate;
 #[cfg(test)]
 pub(crate) use pl_studio_session::wake_leases::ChildWakeBinding;
 pub(crate) use pl_studio_session::wake_leases::{AcpRunKey, NativeTerminalSettlement};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Weak},
-};
+use std::sync::{Arc, Weak};
 
 pub(super) fn acp_run_key(run: pl_acp::session::RunId) -> AcpRunKey {
     AcpRunKey::new(run.instance, run.sequence)
@@ -191,11 +187,7 @@ impl SessionRuntime {
     pub(crate) fn release_all_child_wake_leases(&self, child_thread_id: &str) {
         let released = {
             let mut state = self.0.state();
-            let released = state.session.child_wake_leases.take_all(child_thread_id);
-            // A child that leaves can never satisfy an `All` barrier again; leaving it listed would
-            // hold every later sibling report without waking the parent.
-            forget_gate_child(&mut state.session.parent_wake_gates, child_thread_id);
-            released
+            state.session.child_wake_leases.take_all(child_thread_id)
         };
         drop(released);
     }
@@ -218,18 +210,5 @@ impl SessionRuntime {
             .session
             .child_wake_leases
             .recorded_runs(child_thread_id)
-    }
-}
-
-fn forget_gate_child(gates: &mut BTreeMap<String, ParentWakeGate>, child_thread_id: &str) {
-    let parents = gates.keys().cloned().collect::<Vec<_>>();
-    for parent in parents {
-        let broken = gates.get_mut(&parent).is_some_and(|gate| {
-            gate.forget_child(child_thread_id);
-            gate.is_any()
-        });
-        if broken {
-            gates.remove(&parent);
-        }
     }
 }

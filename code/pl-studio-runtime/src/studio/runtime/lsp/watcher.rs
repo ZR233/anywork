@@ -42,23 +42,31 @@ impl LspObservationServices {
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
-        for (thread_id, binding) in bindings {
+        let collected = futures::future::join_all(bindings.into_iter().map(
+            |(thread_id, binding)| async move {
+                let lease = binding.lsp_lease.as_ref();
+                let captured_binding_id = binding.lsp_binding_id.as_deref();
+                let active_lease = lease.filter(|lease| {
+                    captured_binding_id.is_some()
+                        && !binding.lifetime.target_invalidated()
+                        && !binding.lifetime.cancellation.is_cancelled()
+                        && binding.lsp_transport_active()
+                        && !lease.is_closed()
+                });
+                let servers = if let Some(lease) = active_lease {
+                    let snapshots = source.read(lease.registry(), lease.workspace_root()).await;
+                    let previous = self.state.read_thread(&thread_id);
+                    project_servers(snapshots, &previous.servers)
+                } else {
+                    Vec::new()
+                };
+                (thread_id, binding, servers)
+            },
+        ))
+        .await;
+        for (thread_id, binding, servers) in collected {
             let lease = binding.lsp_lease.as_ref();
             let captured_binding_id = binding.lsp_binding_id.as_deref();
-            let active_lease = lease.filter(|lease| {
-                captured_binding_id.is_some()
-                    && !binding.lifetime.target_invalidated()
-                    && !binding.lifetime.cancellation.is_cancelled()
-                    && binding.lsp_transport_active()
-                    && !lease.is_closed()
-            });
-            let servers = if let Some(lease) = active_lease {
-                let snapshots = source.read(lease.registry(), lease.workspace_root()).await;
-                let previous = self.state.read_thread(&thread_id);
-                project_servers(snapshots, &previous.servers)
-            } else {
-                Vec::new()
-            };
             let expected = crate::studio::thread_factory::LspProjectionBinding {
                 incarnation: &binding.incarnation,
                 binding_id: captured_binding_id,
@@ -121,16 +129,22 @@ impl LspObservationServices {
                         binding_updates.as_mut().enable();
                     }
                 }
-                {
-                    let _command = self.state.command().await;
-                    let previous = self.state.read().await;
-                    let health = health(&self.registry, previous.state.value()).await;
-                    if let Err(error) = self.state.refresh(health).await {
-                        tracing::warn!(%error, "failed to refresh LSP observed state");
-                    }
+                let updated = task_cancel
+                    .run_until_cancelled(async {
+                        {
+                            let _command = self.state.command().await;
+                            let previous = self.state.read().await;
+                            let health = health(&self.registry, previous.state.value()).await;
+                            if let Err(error) = self.state.refresh(health).await {
+                                tracing::warn!(%error, "failed to refresh LSP observed state");
+                            }
+                        }
+                        self.refresh_thread_states(&source).await;
+                    })
+                    .await;
+                if updated.is_none() {
+                    break;
                 }
-                // 取消仅在下一次通知等待生效，不丢弃这一轮的绑定检查与提交。
-                self.refresh_thread_states(&source).await;
             }
         });
         Ok(ObserverTask::new(cancellation, task))

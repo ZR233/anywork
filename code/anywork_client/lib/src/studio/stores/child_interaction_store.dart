@@ -44,6 +44,15 @@ class ChildInteractionStore extends ReadModel<ChildInteractionState> {
     : super(const ChildInteractionState());
 
   final String hostThreadId;
+  bool _retired = false;
+
+  bool get isRetired => _retired;
+
+  void retire() {
+    _retired = true;
+    state = const ChildInteractionState();
+    source.close();
+  }
 
   /// 接纳本代资源基线或事件；只有带真实集合的资源才给予完整集合资格。
   ///
@@ -51,7 +60,7 @@ class ChildInteractionStore extends ReadModel<ChildInteractionState> {
   /// 都不变；相等时只确认资格、不重写 canonical 对象；更新时按唯一时钟
   /// 归约。资格与集合变化都在同一个 immutable 状态发布中可观察。
   void accept(ChildInteractionsStateView next) {
-    if (next.hostThreadId != hostThreadId) return;
+    if (_retired || next.hostThreadId != hostThreadId) return;
     final canonical = state.canonical;
     final revision = next.state.revision;
     if (canonical.loaded && revision < canonical.revision) return;
@@ -87,6 +96,7 @@ class ChildInteractionStore extends ReadModel<ChildInteractionState> {
   /// 主题连接状态投影：idle 表示全部主题需求已释放，撤销本代资格并推进
   /// 观察代次；其余相位只更新 canonical.sync，保留资格与 lastKnown 集合。
   void applyTransport(DomainSyncStatus sync) {
+    if (_retired) return;
     final canonical = state.canonical;
     if (sync.phase == DomainSyncPhase.idle) {
       if (!state.hasCurrentBaseline &&

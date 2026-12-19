@@ -127,7 +127,11 @@ impl AttachmentCatalogStore {
     /// 取得该 Thread 清单的读写门；最后一个持有者释放后门被回收。
     async fn lock(&self, thread_id: &str) -> OwnedMutexGuard<()> {
         let gate = {
-            let mut locks = self.gates.by_thread.lock().unwrap();
+            let mut locks = self
+                .gates
+                .by_thread
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(gate) = locks.get(thread_id).and_then(Weak::upgrade) {
                 gate
             } else {

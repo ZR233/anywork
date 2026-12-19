@@ -525,9 +525,16 @@ final class TimelineSessionOwner {
       );
       for (final retired in previous) {
         await retired.task;
-        if (retry && retired.closeError != null) await retired.joinClose();
+        if ((retry || retired.threadId != read.threadId) &&
+            retired.closeError != null) {
+          await retired.joinClose();
+        }
         _forgetClosedRead(retired);
-        if (retired.closeError case final failure?) throw failure.$1;
+        // Only a failed close on the SAME thread blocks reopening that thread;
+        // an unrelated thread's close failure must never poison the newly selected thread.
+        if (retired.threadId == read.threadId) {
+          if (retired.closeError case final failure?) throw failure.$1;
+        }
       }
       if (!_owns(read)) return;
       if (liveStatus.value != null) liveStatus.publish(null);
@@ -826,7 +833,23 @@ final class TimelineSessionOwner {
     if (read.closeError == null) _reads.remove(read);
   }
 
-  Future<CloseReport> close({ClientCloseBudget? budget}) {
+  bool _waitForDisplayUnmount = true;
+
+  /// Marks this owner for detached/cleanup-only exit where Flutter will not
+  /// pump widget unmount frames for [TimelineView]. Native feed handles and
+  /// pending commits are still joined cleanly; display leases no longer stall
+  /// shutdown waiting for widget disposal.
+  void detachDisplayForExit() {
+    _waitForDisplayUnmount = false;
+  }
+
+  Future<CloseReport> close({
+    ClientCloseBudget? budget,
+    bool? waitForDisplayUnmount,
+  }) {
+    if (waitForDisplayUnmount != null) {
+      _waitForDisplayUnmount = waitForDisplayUnmount;
+    }
     if (_closing case final existing?) return existing;
     final done = Completer<CloseReport>();
     _closing = done.future;
@@ -858,9 +881,11 @@ final class TimelineSessionOwner {
     required bool retry,
   }) async {
     final reads = _reads.where((read) => read.cancelled).toList();
+    final waitDisplay = _waitForDisplayUnmount;
     final pending = Future.wait<void>([
       _commits,
-      for (final display in _retiring.toList()) display.released,
+      if (waitDisplay)
+        for (final display in _retiring.toList()) display.released,
       for (final read in reads) _joinRead(read, retry: retry),
     ]);
     if (budget == null) {
@@ -883,15 +908,16 @@ final class TimelineSessionOwner {
               'timeline-feed',
               read.closeError,
             ),
-        for (final display in _retiring)
-          if (!display.isReleased)
-            _unresolved(
-              display.resourceId,
-              display.threadId,
-              display.generation,
-              'timeline-display',
-              null,
-            ),
+        if (waitDisplay)
+          for (final display in _retiring)
+            if (!display.isReleased)
+              _unresolved(
+                display.resourceId,
+                display.threadId,
+                display.generation,
+                'timeline-display',
+                null,
+              ),
       ],
     );
   }

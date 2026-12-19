@@ -81,8 +81,10 @@ class _TimelineConnectorBody extends ConsumerStatefulWidget {
 class _TimelineConnectorBodyState
     extends ConsumerState<_TimelineConnectorBody> {
   Observation? _submissionsObservation;
+  Observation? _composerRegistrationObservation;
   List<ComposerSubmission> _submissions = const [];
   String? _observedThreadId;
+  bool _hasComposer = false;
   (TimelineFileDownloadStart Function(String), TimelineDisplayLease)?
   _downloadOwner;
   TimelineFileDownloadStart? _startFileDownload;
@@ -90,11 +92,13 @@ class _TimelineConnectorBodyState
 
   void _observeSubmissions(String threadId) {
     _submissionsObservation?.cancel();
+    _submissionsObservation = null;
     _observedThreadId = threadId;
     final composer = ref
         .read(anyworkClientProvider)
         .drafts
         .existingComposer(threadId);
+    _hasComposer = composer != null;
     if (composer == null) {
       _submissions = const [];
       return;
@@ -111,6 +115,21 @@ class _TimelineConnectorBodyState
   void initState() {
     super.initState();
     _observeSubmissions(widget.threadId);
+    _composerRegistrationObservation = ref
+        .read(anyworkClientProvider)
+        .drafts
+        .composerRegistrations
+        .watch((_) {
+          if (!mounted || _hasComposer) return;
+          final threadId = widget.threadId;
+          if (ref
+                  .read(anyworkClientProvider)
+                  .drafts
+                  .existingComposer(threadId) !=
+              null) {
+            setState(() => _observeSubmissions(threadId));
+          }
+        });
   }
 
   @override
@@ -123,6 +142,7 @@ class _TimelineConnectorBodyState
 
   @override
   void dispose() {
+    _composerRegistrationObservation?.cancel();
     _submissionsObservation?.cancel();
     super.dispose();
   }

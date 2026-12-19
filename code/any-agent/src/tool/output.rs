@@ -35,16 +35,6 @@ pub enum ToolControl {
     Continue,
     EndTurn,
     AwaitInteraction,
-    SkipRemaining(PlanSkipReason),
-}
-
-/// Why a dependency barrier prevented the undispatched suffix from starting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanSkipReason {
-    InterruptedByInput,
-    WaitFailed,
-    WaitTimedOut,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,8 +69,6 @@ pub struct ToolOutput {
     #[serde(default)]
     extension_mutations: Vec<crate::thread::extensions::ExtensionMutation>,
     #[serde(default)]
-    revealed_tools: Vec<String>,
-    #[serde(default)]
     interaction: Option<OpaquePayload>,
     #[serde(skip)]
     committed_external_effect: bool,
@@ -98,7 +86,6 @@ impl ToolOutput {
             wake_timer: None,
             control: ToolControl::Continue,
             extension_mutations: Vec::new(),
-            revealed_tools: Vec::new(),
             interaction: None,
             committed_external_effect: false,
             process_output_handoff: PendingProcessOutput::default(),
@@ -174,17 +161,6 @@ impl ToolOutput {
         self.interaction.as_ref()
     }
 
-    /// Proposes tool discovery changes, validated against explicit registration authority.
-    pub fn with_revealed_tools(mut self, ids: Vec<String>) -> Self {
-        self.revealed_tools = ids;
-        self
-    }
-
-    /// Stable tool identities requested for the next model step.
-    pub fn revealed_tools(&self) -> &[String] {
-        &self.revealed_tools
-    }
-
     /// Proposes opaque state changes to commit atomically with this result, subject to registration authority.
     pub fn with_extension_mutations(
         mut self,
@@ -203,12 +179,6 @@ impl ToolOutput {
     pub fn ending_turn(mut self) -> Self {
         self.control = ToolControl::EndTurn;
         self.interaction = None;
-        self
-    }
-
-    /// Prevents dispatch of the remaining plan. Requires a registered plan wait.
-    pub fn skipping_remaining(mut self, reason: PlanSkipReason) -> Self {
-        self.control = ToolControl::SkipRemaining(reason);
         self
     }
 
@@ -233,7 +203,6 @@ impl ToolOutput {
             && self.control == ToolControl::Continue
             && self.wake_timer.is_none()
             && self.extension_mutations.is_empty()
-            && self.revealed_tools.is_empty()
             && self.interaction.is_none()
     }
 

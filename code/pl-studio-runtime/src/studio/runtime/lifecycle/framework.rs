@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 
 use super::super::StudioRuntime;
-use super::super::background_task;
 
 impl StudioRuntime {
     #[cfg(test)]
@@ -29,13 +28,11 @@ impl StudioRuntime {
 impl StudioRuntime {
     /// A join error is diagnostic; the original task is no longer running.
     pub(super) async fn finish_thread_lifecycle(&self) -> Result<()> {
-        let lifecycle = background_task::finish(&self.session_commands.thread_lifecycle_task).await;
         self.session_commands
-            .thread_lifecycle_task
-            .lock()
+            .thread_lifecycle_tasks
+            .finish()
             .await
-            .take();
-        lifecycle.context("failed to join Thread lifecycle operation")
+            .context("failed to join Thread lifecycle operation")
     }
 
     pub(super) async fn settle_session_execution(

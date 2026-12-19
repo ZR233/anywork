@@ -260,13 +260,17 @@ impl Owner {
             }
         };
         let operation = tool_output_operation(&id);
-        let (execution, work) = match self.executions.prepare(identity, token, work) {
+        let (execution, prepared) = match self.executions.prepare(identity, token, work) {
             Ok(work) => work,
-            Err(_) => {
+            Err(error) => {
                 self.nested_plans.remove(&operation);
                 self.release_tool_admission(&id);
                 self.pending.insert(id, failed_call);
-                return Err(ThreadError::Closed);
+                return Err(match error {
+                    crate::tool::task::ExecutionError::Closed => ThreadError::Closed,
+                    crate::tool::task::ExecutionError::Duplicate => ThreadError::InvalidIdentity,
+                    _ => ThreadError::Closed,
+                });
             }
         };
         if !inline {
@@ -286,6 +290,8 @@ impl Owner {
                 self.state = prior;
                 self.current_task_start_ordinal = ordinal;
                 self.pending_output_claim = None;
+                // Dropping `prepared` automatically removes the unspawned entry from `executions`.
+                drop(prepared);
                 self.release_tool_execution(&id, &operation);
                 self.release_tool_admission(&id);
                 self.pending.insert(id, failed_call);
@@ -308,7 +314,7 @@ impl Owner {
         }
         self.executing_authorities
             .insert(operation, failed_call.executor.authority());
-        tokio::spawn(work);
+        prepared.spawn();
         Ok(Box::pin(async move {
             match execution.wait().await {
                 Ok(completion) => (*completion).clone(),
@@ -376,18 +382,28 @@ impl Owner {
         let review_binding = completion.call.executor.clone();
         let turn_id = completion.call.turn_id.clone();
         let operation = tool_output_operation(&id);
-        let committed = self.stage_tool_execution(completion)?;
+        let staged = self.stage_tool_execution(completion);
+        let kind = self.state.tasks.get(&operation).map(|task| task.kind);
+        let committed = match staged {
+            Ok(committed) => committed,
+            Err(error) => {
+                // Always release execution leases and program clocks even when staging fails,
+                // so CloseStage::CloseTools never deadlocks waiting for dropped ExecutorLeases.
+                self.release_tool_execution(&id, &operation);
+                self.program_clocks.remove(&operation);
+                return Err(error);
+            }
+        };
         self.pending_output_claim = Some(operation.clone());
         // Known context, effects and usage are accepted once. History owns its pending export;
         // publication failure can never restore pre-completion business state or rerun the tool.
         let published = self.publish();
-        let kind = self.state.tasks.get(&operation).map(|task| task.kind);
         self.release_tool_execution(&id, &operation);
         if matches!(kind, Some(task::TaskKind::Program)) {
             self.program_clocks.remove(&operation);
         }
         if published.is_ok() {
-            self.settle_operation_output(&operation);
+            self.finish_operation_output(&operation);
         } else {
             self.publish_snapshot();
         }
@@ -689,8 +705,7 @@ impl Owner {
         };
         let controls = output.control() != crate::tool::ToolControl::Continue
             || output.has_wake_timer()
-            || !output.extension_mutations().is_empty()
-            || !output.revealed_tools().is_empty();
+            || !output.extension_mutations().is_empty();
         if matches!(outcome, ToolOutcome::Succeeded) && controls && !authorized {
             outcome = ToolOutcome::Failed(Arc::new(crate::tool::opaque::ToolError::new(
                 ThreadError::ToolPermissionRevoked,

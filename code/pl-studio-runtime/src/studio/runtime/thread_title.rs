@@ -273,7 +273,13 @@ async fn generate_title(
     prompt: &str,
     cancellation: &CancellationToken,
 ) -> Result<String> {
-    let owner = runtime.domain.ensure_thread_owner(thread_id).await?;
+    let owner = match cancellation
+        .run_until_cancelled(runtime.domain.ensure_thread_owner(thread_id))
+        .await
+    {
+        Some(owner) => owner?,
+        None => bail!("Explorer title cancelled"),
+    };
     let config = runtime.reads.config.read()?;
     let explorer = crate::config::system_agent_profile(
         &config.config,

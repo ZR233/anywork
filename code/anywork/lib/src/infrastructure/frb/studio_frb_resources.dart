@@ -187,14 +187,12 @@ final class _FrbRawEvent<E, T> extends _FrbRawResource {
     this._stream,
     this._convert, {
     this.startupAttempt,
-    this.isTerminal,
   }) : _handle = handle;
   frb.BridgeEventSubscription? _handle;
   frb.BridgeEventSubscription get handle => _handle!;
   final Stream<E> Function(frb.BridgeEventSubscription) _stream;
   final T? Function(E) _convert;
   final BigInt? startupAttempt;
-  final bool Function(E)? isTerminal;
   final output = StreamController<T>();
   StreamSubscription<E>? _subscription;
 
@@ -205,10 +203,6 @@ final class _FrbRawEvent<E, T> extends _FrbRawResource {
       (event) {
         if (stopping || output.isClosed) return;
         try {
-          if (isTerminal?.call(event) ?? false) {
-            _observeBackground(output.close());
-            return;
-          }
           final frame = _convert(event);
           if (frame != null && !stopping && !output.isClosed) output.add(frame);
         } catch (error, stack) {

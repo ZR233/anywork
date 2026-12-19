@@ -1375,7 +1375,7 @@ pub(super) async fn submit_acp_prompt(
         .as_ref()
         .map(super::AcpUnsentPrompt::token)
         .or(admission);
-    resources.revoke_park(super::resources::ParkRevokeReason::UserInput);
+    resources.revoke_park();
     let admitted = resources.retain_host_state_on_admission(host_state);
     let expected_run = expected_run.map(|run| sdk::RunId {
         instance: run.instance,

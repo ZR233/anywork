@@ -1,6 +1,5 @@
 //! Studio 订阅由作用域保留原资源，取消回执等待真实 sink 结束。
 
-pub(crate) mod close_failures;
 pub(crate) mod error;
 pub(crate) mod shutdown;
 pub(crate) mod startup;
@@ -18,7 +17,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::api::studio::handlers::StartupFrame;
 use crate::api::studio::types::{BridgeError, BridgeShutdownIssue};
-use close_failures::CloseFailures;
 use pl_studio_runtime::StudioShutdownProgress;
 use task::OwnedTaskSlot;
 
@@ -78,17 +76,11 @@ impl ManagedResource for BridgeSubscriptionInner {
 
     async fn close(&self) -> Result<(), BridgeError> {
         self.request_close();
-        let sink = self
-            .sink_task
+        self.sink_task
             .lock()
             .await
             .join("subscription sink task failed")
-            .await;
-        let mut failures = CloseFailures::default();
-        if let Err(error) = sink {
-            failures.record("sink", error);
-        }
-        failures.outcome().map_or(Ok(()), Err)
+            .await
     }
 }
 
