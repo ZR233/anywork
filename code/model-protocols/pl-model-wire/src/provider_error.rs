@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::protocol::{ProtocolEndpoint, WireApi};
 
 pub use retry::{ErrorObservedAt, ObservedRetry, RetryHint};
-pub use transport::{reqwest_body_error_to_pure, reqwest_error_to_pure};
+pub use transport::{is_http_request_timeout, reqwest_body_error_to_pure, reqwest_error_to_pure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderErrorEntry {

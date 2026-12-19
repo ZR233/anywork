@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-async fn read_request(listener: &TcpListener) -> (TcpStream, Vec<u8>) {
+pub(super) async fn read_request(listener: &TcpListener) -> (TcpStream, Vec<u8>) {
     let (socket, _) = listener.accept().await.unwrap();
     let mut socket = BufReader::new(socket);
     let mut content_length = 0;

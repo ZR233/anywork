@@ -1,12 +1,18 @@
+use super::sse_framing::read_request;
+use futures::{SinkExt, StreamExt};
 use pl_model::{
     completion::{CompletionRequest, Message, MessageContent, MessageRole},
     model::{ModelDefinition, ModelTransportProfile},
     runtime::{ModelInvocationContext, ModelRuntime, ModelSession},
 };
+use pl_protocol::{ProviderFailureKind, ProviderFailureStage, ProviderRecovery};
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, WebSocketAction, responses_text};
 use pretty_assertions::assert_eq;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message as WsMessage};
 use tokio_util::sync::CancellationToken;
 
 fn request(prompt: &str) -> CompletionRequest {
@@ -28,14 +34,400 @@ fn runtime(fixture: &FixtureServer) -> ModelRuntime {
 }
 
 fn runtime_with_profile(fixture: &FixtureServer, profile: ModelTransportProfile) -> ModelRuntime {
+    loopback_runtime(fixture.base_url(), profile)
+}
+
+fn loopback_runtime(base: String, profile: ModelTransportProfile) -> ModelRuntime {
     let mut model = ModelDefinition::compatible("recovery-model");
     model.extra.binding.set_transport(profile);
     pl_model::runtime::new_with_account_id(
         "fixture",
-        pl_model::protocol::providers::openai::endpoint(Some(fixture.base_url())),
+        pl_model::protocol::providers::openai::endpoint(Some(base)),
         model,
     )
     .unwrap()
+}
+
+async fn accept_websocket(listener: &TcpListener) -> WebSocketStream<TcpStream> {
+    let (socket, _) = listener.accept().await.unwrap();
+    tokio_tungstenite::accept_async(socket).await.unwrap()
+}
+
+async fn websocket_request(socket: &mut WebSocketStream<TcpStream>) -> Value {
+    let message = socket.next().await.unwrap().unwrap();
+    serde_json::from_str(message.to_text().unwrap()).unwrap()
+}
+
+async fn websocket_events(
+    socket: &mut WebSocketStream<TcpStream>,
+    events: impl IntoIterator<Item = Value>,
+) {
+    for event in events {
+        socket
+            .send(WsMessage::Text(event.to_string().into()))
+            .await
+            .unwrap();
+    }
+}
+
+async fn http_text(socket: &mut TcpStream, text: &str) {
+    let body: String = responses_text(text, "http", "recovery-model")
+        .into_iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    socket
+        .write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+}
+
+// An invalid RSV bit on an otherwise complete text frame. This goes through the
+// real WS wire parser, unlike a fixture RawText event (valid WS, invalid JSON).
+const INVALID_WIRE_FRAME: &[u8] = b"\xc1\x06secret";
+// Announce a 128 MiB frame without allocating/sending its payload.
+const OVER_CAPACITY_FRAME: &[u8] = b"\x81\x7f\x00\x00\x00\x00\x08\x00\x00\x00";
+
+async fn assert_websocket_retired(socket: &mut WebSocketStream<TcpStream>) {
+    use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+    let end = socket.next().await;
+    assert!(
+        matches!(
+            &end,
+            None | Some(Ok(WsMessage::Close(_)))
+                | Some(Err(Error::Protocol(
+                    ProtocolError::ResetWithoutClosingHandshake
+                )))
+        ) || matches!(&end, Some(Err(Error::Io(error))) if error.kind() == std::io::ErrorKind::ConnectionReset),
+        "failed socket was not retired: {end:?}"
+    );
+}
+
+#[tokio::test]
+async fn invalid_wire_frame_recovers_full_input_and_switches_only_when_http_is_declared() {
+    for supports_http in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut profile = ModelTransportProfile::responses_websocket();
+        if !supports_http {
+            profile.supported_connection_modes =
+                vec![pl_model::protocol::ConnectionMode::WebSocket];
+        }
+        let server = async {
+            let mut socket = accept_websocket(&listener).await;
+            let first = websocket_request(&mut socket).await;
+            let prefix = responses_text("one", "ws-first", "recovery-model");
+            websocket_events(&mut socket, prefix).await;
+            let second = websocket_request(&mut socket).await;
+            assert_eq!(second["previous_response_id"], "ws-first");
+            assert_eq!(second["input"].as_array().unwrap().len(), 1);
+            websocket_events(&mut socket, interrupted_text("discard this output")).await;
+            socket
+                .get_mut()
+                .write_all(INVALID_WIRE_FRAME)
+                .await
+                .unwrap();
+            assert_websocket_retired(&mut socket).await;
+            let replay = if supports_http {
+                let (mut http, body) = read_request(&listener).await;
+                http_text(&mut http, "recovered").await;
+                let (mut next, _) = read_request(&listener).await;
+                http_text(&mut next, "still HTTP").await;
+                serde_json::from_slice::<Value>(&body).unwrap()
+            } else {
+                let mut replacement = accept_websocket(&listener).await;
+                let replay = websocket_request(&mut replacement).await;
+                websocket_events(
+                    &mut replacement,
+                    responses_text("recovered", "ws-new", "recovery-model"),
+                )
+                .await;
+                // Keep the replacement alive until explicit session close.
+                assert_websocket_retired(&mut replacement).await;
+                replay
+            };
+            assert!(replay.get("previous_response_id").is_none());
+            let input = replay["input"].as_array().unwrap();
+            assert_eq!(input.len(), 3);
+            assert_eq!(input[0], first["input"][0]);
+            assert_eq!(input[1]["role"], "assistant");
+            assert_eq!(input[1]["content"][0]["text"], "one");
+            assert_eq!(input[2], second["input"][0]);
+        };
+        let client = async {
+            let runtime = loopback_runtime(base, profile);
+            let session = ModelSession::default();
+            let first = runtime
+                .complete(
+                    request("first"),
+                    ModelInvocationContext::new(session.clone()),
+                )
+                .await
+                .unwrap();
+            let mut next = request("first");
+            next.append_response(&first).unwrap();
+            next.input.extend(request("second").input);
+            let recovered = runtime
+                .complete(next, ModelInvocationContext::new(session.clone()))
+                .await
+                .unwrap();
+            assert_eq!(recovered.content.as_deref(), Some("recovered"));
+            assert_eq!(recovered.orchestration.transport_attempts, 2);
+            assert_eq!(
+                recovered.orchestration.http_fallbacks,
+                u64::from(supports_http)
+            );
+            let [failed] = recovered.observation.failed.as_slice() else {
+                panic!("expected exactly one discarded generation");
+            };
+            assert_eq!(
+                failed
+                    .parts
+                    .iter()
+                    .map(|part| part.text())
+                    .collect::<String>(),
+                "discard this output"
+            );
+            let decision =
+                pl_model::runtime::model_recovery_decision(failed.recovery.as_ref().unwrap())
+                    .unwrap();
+            assert_eq!(decision.retry, 1);
+            assert_eq!(decision.failure_kind, ProviderFailureKind::Transport);
+            assert!(failed.message.contains("nonzero reserved bits"));
+            assert!(!failed.message.contains("secret"));
+            if supports_http {
+                assert_eq!(decision.recovery, ProviderRecovery::HttpFallback);
+                assert_eq!(decision.effective_wait_millis, 0);
+                let next = runtime
+                    .complete(
+                        request("next"),
+                        ModelInvocationContext::new(session.clone()),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(next.content.as_deref(), Some("still HTTP"));
+                assert_eq!(next.orchestration.transport_attempts, 1);
+            } else {
+                assert_eq!(decision.recovery, ProviderRecovery::None);
+            }
+            session.close().await.unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn wire_frame_recovery_does_not_replay_hosted_work_or_capacity_rejections() {
+    for hosted in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = async {
+            let mut socket = accept_websocket(&listener).await;
+            let original = websocket_request(&mut socket).await;
+            assert_eq!(original["input"][0]["content"][0]["text"], "fault");
+            websocket_events(&mut socket, interrupted_text("partial")).await;
+            let frame = if hosted {
+                INVALID_WIRE_FRAME
+            } else {
+                OVER_CAPACITY_FRAME
+            };
+            socket.get_mut().write_all(frame).await.unwrap();
+            assert_websocket_retired(&mut socket).await;
+            if hosted {
+                let (mut socket, body) = read_request(&listener).await;
+                let next: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(next["input"][0]["content"][0]["text"], "next");
+                http_text(&mut socket, "next succeeds").await;
+            }
+        };
+        let client = async {
+            let endpoint = pl_model::protocol::providers::openai::endpoint(Some(base));
+            let mut model = ModelDefinition::compatible("recovery-model");
+            model
+                .extra
+                .binding
+                .set_transport(ModelTransportProfile::responses_websocket());
+            model.extra.capabilities.tools.programmatic_tool_calling = true;
+            let runtime =
+                pl_model::runtime::new_with_account_id("fixture", endpoint, model).unwrap();
+            let session = ModelSession::default();
+            let mut input = request("fault");
+            if hosted {
+                input.tools = vec![pl_model::completion::ToolSpec::ProgrammaticToolCalling];
+            }
+            let error = runtime
+                .complete(input, ModelInvocationContext::new(session.clone()))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.source.provider_failure_ref().unwrap().kind,
+                if hosted {
+                    ProviderFailureKind::Transport
+                } else {
+                    ProviderFailureKind::Protocol
+                }
+            );
+            let progress = error.partial_progress.unwrap();
+            assert_eq!(progress.observation().generation, 0);
+            assert!(progress.observation().failed.is_empty());
+            assert_eq!(
+                progress
+                    .parts()
+                    .iter()
+                    .map(|part| part.text())
+                    .collect::<String>(),
+                "partial"
+            );
+            if hosted {
+                let next = runtime
+                    .complete(
+                        request("next"),
+                        ModelInvocationContext::new(session.clone()),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(next.content.as_deref(), Some("next succeeds"));
+            }
+            session.close().await.unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn http_request_timeouts_wait_on_the_shared_budget_and_cancel_during_backoff() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::time::{Instant, advance, pause, resume, timeout};
+
+    const ROUTE_WAIT: Duration = Duration::from_millis(600);
+    for cancel in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let admissions = Arc::new(AtomicUsize::new(0));
+        let runtime = loopback_runtime(
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            ModelTransportProfile::responses_http(),
+        )
+        .with_request_admission(Arc::new({
+            let admissions = admissions.clone();
+            move || {
+                admissions.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+        }));
+        let session = ModelSession::default();
+        let cancellation = CancellationToken::new();
+        let client = runtime.complete(
+            request("stalled HTTP"),
+            ModelInvocationContext::new(session.clone())
+                .with_cancellation(Some(cancellation.clone())),
+        );
+        tokio::pin!(client);
+        let mut frozen_input = None;
+        let mut rate_limit_sent_at = None;
+        let attempts = if cancel { 1 } else { 6 };
+        let mut result = None;
+        for attempt in 0..attempts {
+            // Let actual TCP I/O run normally; pause only once the request has arrived.
+            let (mut socket, body) = timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    request = read_request(&listener) => request,
+                    outcome = &mut client => panic!("completed before request {attempt}: {outcome:?}"),
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(&body, &*frozen_input.get_or_insert_with(|| body.clone()));
+            if let Some(sent_at) = rate_limit_sent_at.take() {
+                assert!(
+                    Instant::now() >= sent_at + ROUTE_WAIT,
+                    "retried before Retry-After"
+                );
+            }
+            if !cancel && attempt == 0 {
+                let body =
+                    r#"{"error":{"code":"route_rate_limit_exceeded","message":"route busy"}}"#;
+                rate_limit_sent_at = Some(Instant::now());
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nretry-after-ms: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            ROUTE_WAIT.as_millis(),
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                continue;
+            }
+            let before_retry = admissions.load(Ordering::Relaxed);
+            pause();
+            advance(pl_model_wire::transport::HTTP_REQUEST_TIMEOUT + Duration::from_secs(1)).await;
+            if !cancel && attempt == attempts - 1 {
+                result = Some(timeout(Duration::from_secs(1), &mut client).await.unwrap());
+                resume();
+                break;
+            }
+            assert!(futures::poll!(&mut client).is_pending());
+            advance(Duration::from_secs(2)).await;
+            assert!(futures::poll!(&mut client).is_pending());
+            assert_eq!(admissions.load(Ordering::Relaxed), before_retry);
+            if cancel {
+                cancellation.cancel();
+                result = Some(timeout(Duration::from_secs(1), &mut client).await.unwrap());
+                assert_eq!(admissions.load(Ordering::Relaxed), before_retry);
+            } else {
+                advance(Duration::from_secs(70)).await;
+            }
+            resume();
+        }
+        let error = result.unwrap().unwrap_err();
+        assert_eq!(error.is_cancelled(), cancel);
+        let failure = error.source.provider_failure_ref().unwrap();
+        assert_eq!(failure.kind, ProviderFailureKind::Transport);
+        assert_eq!(failure.context.stage, ProviderFailureStage::Request);
+        assert!(!failure.message.contains("connect=true"));
+        let progress = error.partial_progress.unwrap();
+        let failed = &progress.observation().failed;
+        let expected_seconds: &[u64] = if cancel { &[5] } else { &[10, 20, 40, 60] };
+        assert_eq!(failed.len(), expected_seconds.len() + usize::from(!cancel));
+        let mut decisions = failed.iter().map(|failed| {
+            pl_model::runtime::model_recovery_decision(failed.recovery.as_ref().unwrap()).unwrap()
+        });
+        if !cancel {
+            let route_limit = decisions.next().unwrap();
+            assert_eq!(route_limit.retry, 1);
+            assert_eq!(route_limit.failure_kind, ProviderFailureKind::RateLimit);
+            let failure = route_limit.provider_failure.unwrap();
+            assert_eq!(failure.code.as_deref(), Some("route_rate_limit_exceeded"));
+            assert_eq!(failure.retry.retry_after_ms(), Some(600));
+        }
+        for (index, (decision, seconds)) in decisions.zip(expected_seconds).enumerate() {
+            assert_eq!(decision.retry, index as u32 + if cancel { 1 } else { 2 });
+            assert_eq!(decision.failure_kind, ProviderFailureKind::Transport);
+            assert!(
+                ((seconds * 900)..=(seconds * 1100)).contains(&decision.effective_wait_millis),
+                "{decision:?}"
+            );
+        }
+        session.close().await.unwrap();
+    }
 }
 
 fn temporary_error() -> serde_json::Value {
