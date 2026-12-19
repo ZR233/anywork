@@ -23,6 +23,7 @@ import 'package:anywork_client/statistics.dart'
         AgentKey,
         ObservationUnit,
         StatisticsEvidence,
+        StatisticsModelMatchState,
         StatisticsSample,
         StatisticsSource;
 import 'package:anywork_client/studio_client.dart';
@@ -927,12 +928,20 @@ void main() {
               reason: '缓存读写不超过输入总量',
             );
           }
-          // AGY 不报告发送模型；空串与缺失同样表示未采集。
+          // AGY 不报告发送模型：无发送证据时既不推算 sent，也不得误标不匹配。
+          expect(row.sentModel, isNull, reason: '生成行不报告发送模型');
           expect(
-            row.sentModel == null || row.sentModel!.isEmpty,
-            isTrue,
-            reason: '生成行不报告发送模型',
+            row.modelMatchState,
+            isNot(StatisticsModelMatchState.mismatched),
+            reason: '无发送证据时不得误标模型不匹配',
           );
+          if (row.reportedModel != null) {
+            expect(
+              row.modelMatchState,
+              StatisticsModelMatchState.legacyUnknown,
+              reason: '无发送证据但有报告模型时保持未知状态',
+            );
+          }
           // 同一轮验收不切换配置模型，生成行的配置模型身份保持稳定。
           expect(row.modelId, generationRows.first.modelId);
         }
@@ -991,6 +1000,41 @@ void main() {
           expect(
             find.descendant(of: historyRow, matching: find.text(label)),
             findsOneWidget,
+          );
+        }
+        // 真实渲染核对：无发送证据的行不得出现不匹配徽标，也不得推算发送模型映射行；
+        // 配置与报告模型不同时仍展示报告值。
+        for (final row in generationRows) {
+          final rendered = find.byKey(
+            StudioDriverKeys.statisticsHistoryCall(row.callKey),
+          );
+          if (rendered.evaluate().length != 1) continue;
+          expect(
+            find.descendant(
+              of: rendered,
+              matching: find.text(labels.statisticsModelMismatchBadge),
+            ),
+            findsNothing,
+            reason: '无发送证据的行不得展示模型不匹配徽标',
+          );
+          final showsUpstream =
+              row.modelId != null &&
+              row.reportedModel != null &&
+              row.modelId != row.reportedModel;
+          expect(
+            find.descendant(
+              of: rendered,
+              matching: find.textContaining(
+                labels.statisticsUpstreamReportedModel,
+              ),
+            ),
+            showsUpstream ? findsOneWidget : findsNothing,
+            reason: '仅在配置与报告模型不同时展示报告值',
+          );
+          expect(
+            find.descendant(of: rendered, matching: find.textContaining('↳')),
+            showsUpstream ? findsOneWidget : findsNothing,
+            reason: '无发送证据时不推算发送模型映射行',
           );
         }
         await scene.capture('agy-live-statistics-history');

@@ -1894,14 +1894,16 @@ void main() {
   });
 
   testWidgets(
-    'a row without a sent model still shows a differing upstream model',
+    'a row without sent evidence never shows a false model mismatch',
     (tester) async {
       final base = _snapshot().history.first;
       StatisticsSample row({
         String? modelId,
         String? sentModel,
         String? reportedModel,
-        StatisticsModelMatchState state = StatisticsModelMatchState.mismatched,
+        // 无发送证据但有报告模型的行由账本保持未知状态。
+        StatisticsModelMatchState state =
+            StatisticsModelMatchState.legacyUnknown,
       }) => StatisticsSample(
         threadId: base.threadId,
         callId: 'identity-call',
@@ -1951,7 +1953,7 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      // AGY 生成行不报告发送模型：响应模型与配置模型不同必须仍然可见。
+      // 无发送证据 + 报告与配置不同：仍展示报告值，但不得误标不匹配。
       await pump(
         row(modelId: 'configured-model', reportedModel: 'other-upstream'),
       );
@@ -1961,9 +1963,22 @@ void main() {
         find.textContaining(l10n.statisticsUpstreamReportedModel),
         findsOneWidget,
       );
-      expect(find.text(l10n.statisticsModelMismatchBadge), findsOneWidget);
+      expect(find.text(l10n.statisticsModelMismatchBadge), findsNothing);
 
-      // 空串与缺失等价：既不展示空映射行，也不为相同模型展示上游行。
+      // 无发送证据 + 报告与配置相同：不展示上游行，也无误报徽标。
+      await pump(
+        row(modelId: 'configured-model', reportedModel: 'configured-model'),
+      );
+      context = tester.element(find.byType(StatisticsWideHistoryRow));
+      l10n = AppLocalizations.of(context);
+      expect(
+        find.textContaining(l10n.statisticsUpstreamReportedModel),
+        findsNothing,
+      );
+      expect(find.text(l10n.statisticsModelMismatchBadge), findsNothing);
+      expect(find.textContaining('↳'), findsNothing);
+
+      // 空串发送模型与缺失等价：不推算发送模型映射行，也无误报徽标。
       await pump(
         row(
           modelId: 'configured-model',
@@ -1977,7 +1992,25 @@ void main() {
         find.textContaining(l10n.statisticsUpstreamReportedModel),
         findsNothing,
       );
+      expect(find.text(l10n.statisticsModelMismatchBadge), findsNothing);
       expect(find.textContaining('↳'), findsNothing);
+
+      // 有发送证据且真实不匹配：真实诊断仍展示徽标与上游行，不因修复而弱化。
+      await pump(
+        row(
+          modelId: 'configured-model',
+          sentModel: 'sent-model',
+          reportedModel: 'other-upstream',
+          state: StatisticsModelMatchState.mismatched,
+        ),
+      );
+      context = tester.element(find.byType(StatisticsWideHistoryRow));
+      l10n = AppLocalizations.of(context);
+      expect(
+        find.textContaining(l10n.statisticsUpstreamReportedModel),
+        findsOneWidget,
+      );
+      expect(find.text(l10n.statisticsModelMismatchBadge), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

@@ -202,6 +202,58 @@ fn sample_projection_keeps_metric_reasons_and_measured_speed() {
     assert_eq!(unpaired.tokens_per_second, None);
 }
 
+/// 缺失发送证据（存储层把 NULL 读成空串）时既不投影空发送身份，也不用配置模型冒充，
+/// 更不误标为不匹配；真实发送与报告不一致仍是不匹配。
+#[test]
+fn sample_projection_never_invents_a_sent_identity_or_a_mismatch() {
+    // 实测核对：model_id = reported_model = gemini-4-neon，sent_model 为 NULL。
+    let mut no_sent = sample_row();
+    no_sent.model_id = Some("gemini-4-neon".into());
+    no_sent.sent_model = String::new();
+    no_sent.reported_model = Some("gemini-4-neon".into());
+    let sample = performance_sample(&no_sent);
+    assert_eq!(sample.sent_model, None, "空串不是发送证据");
+    assert_eq!(sample.model_id.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(sample.reported_model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(sample.model_match_state, ModelMatchState::LegacyUnknown);
+    assert_ne!(sample.model_match_state, ModelMatchState::Mismatched);
+
+    // 空白串同样没有发送证据，报告不同也不构成不匹配。
+    let mut blank = sample_row();
+    blank.sent_model = "   ".into();
+    blank.reported_model = Some("other-model".into());
+    let sample = performance_sample(&blank);
+    assert_eq!(sample.sent_model, None);
+    assert_eq!(sample.model_match_state, ModelMatchState::LegacyUnknown);
+
+    // 无发送证据且未报告：仍按原契约是未报告。
+    let mut unreported = sample_row();
+    unreported.sent_model = String::new();
+    unreported.reported_model = None;
+    let sample = performance_sample(&unreported);
+    assert_eq!(sample.sent_model, None);
+    assert_eq!(sample.model_match_state, ModelMatchState::Unreported);
+
+    // 反例保护：真实发送与报告不一致仍是不匹配。
+    let mut real = sample_row();
+    real.sent_model = "sent-model".into();
+    real.reported_model = Some("other-model".into());
+    let sample = performance_sample(&real);
+    assert_eq!(sample.sent_model.as_deref(), Some("sent-model"));
+    assert_eq!(sample.model_match_state, ModelMatchState::Mismatched);
+
+    // 未配置模型仍不投影发送身份；实测来源保留报告模型。
+    let mut unconfigured = sample_row();
+    unconfigured.model_id = None;
+    unconfigured.sent_model = String::new();
+    unconfigured.reported_model = Some("gemini-4-neon".into());
+    unconfigured.source = Source::AgYLog;
+    let sample = performance_sample(&unconfigured);
+    assert_eq!(sample.sent_model, None);
+    assert_eq!(sample.model_match_state, ModelMatchState::LegacyUnknown);
+    assert_eq!(sample.reported_model.as_deref(), Some("gemini-4-neon"));
+}
+
 /// An unconfigured model stays unknown; a verified AGY measurement still keeps its reported
 /// model, and the wire identities never repair the configured model.
 #[test]
