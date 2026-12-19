@@ -44,7 +44,11 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
                 _ => ProviderRecovery::None,
             };
             let fallback = official_http_fallback(status, http_bad_gateway);
-            let mut classified = ClassifiedProviderError::from(OfficialError { error, fallback });
+            let mut classified = ClassifiedProviderError::from(OfficialError {
+                error,
+                fallback,
+                status,
+            });
             classified.recovery = recovery;
             return Ok(Some(classified));
         }
@@ -66,10 +70,17 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
 struct OfficialError {
     error: OpenAiError,
     fallback: ClassifiedProviderError,
+    status: Option<u16>,
 }
 
 impl From<OfficialError> for ClassifiedProviderError {
-    fn from(OfficialError { error, fallback }: OfficialError) -> Self {
+    fn from(
+        OfficialError {
+            error,
+            fallback,
+            status,
+        }: OfficialError,
+    ) -> Self {
         let code = error.code.as_deref();
         let error_type = error.error_type.as_deref();
         // A specific permanent subtype wins over the generic rate-limit and server categories.
@@ -112,6 +123,8 @@ impl From<OfficialError> for ClassifiedProviderError {
             || error_type == Some("invalid_request_error")
         {
             (Kind::InvalidRequest, false)
+        } else if is_route_rate_limit(status, &error) {
+            (Kind::RateLimit, true)
         } else {
             [code, error_type]
                 .into_iter()
@@ -131,6 +144,12 @@ impl From<OfficialError> for ClassifiedProviderError {
         };
         error.classify(kind, retryable)
     }
+}
+
+fn is_route_rate_limit(status: Option<u16>, error: &OpenAiError) -> bool {
+    status == Some(429)
+        && [error.code.as_deref(), error.error_type.as_deref()]
+            .contains(&Some("route_rate_limit_exceeded"))
 }
 
 fn official_http_fallback(status: Option<u16>, http_bad_gateway: bool) -> ClassifiedProviderError {
@@ -213,8 +232,8 @@ impl ProviderErrorPolicy for CompatibleErrorPolicy {
                 http_bad_gateway.then(|| openai_http_fallback(input.http_status, http_bad_gateway))
             );
         };
-        let fallback =
-            openai_http_fallback(input.failure_status(error.http_status), http_bad_gateway);
+        let status = input.failure_status(error.http_status);
+        let fallback = openai_http_fallback(status, http_bad_gateway);
         let code = error.code.as_deref();
         let error_type = error.error_type.as_deref();
         let (kind, retryable) = if let Some(kind) = error.terminal_kind {
@@ -228,6 +247,8 @@ impl ProviderErrorPolicy for CompatibleErrorPolicy {
             || code == Some("invalid_request_error")
         {
             (Kind::InvalidRequest, false)
+        } else if is_route_rate_limit(status, &error) {
+            (Kind::RateLimit, true)
         } else if code == Some("upstream_error") {
             (Kind::ServiceBusy, true)
         } else {
@@ -251,6 +272,47 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderValue};
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn http_route_rate_limit_keeps_the_vendor_code_and_longest_wait() {
+        let observed_at = ErrorObservedAt::now();
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", HeaderValue::from_static("12"));
+        let context = ProviderErrorContext {
+            stage: ProviderFailureStage::Request,
+            request_id: None,
+            http_status: Some(429),
+            observed_at,
+            header_retry: ObservedRetry::from_headers(&headers, observed_at),
+            redact: &str::to_owned,
+        };
+        for policy in [
+            crate::adapter::ADAPTER.error_policy,
+            crate::adapter::COMPATIBLE_ADAPTER.error_policy,
+        ] {
+            let binding = Some(ErrorPolicyBinding {
+                policy,
+                wire_api: WireApi::Responses,
+                endpoint: None,
+            });
+            for (body_wait_ms, expected_ms) in [(8_000, 12_000), (20_000, 20_000)] {
+                let body = json!({"error": {
+                    "code": "route_rate_limit_exceeded",
+                    "message": "route busy",
+                    "retry_after_ms": body_wait_ms
+                }});
+                let failure = response_failure(binding, body.to_string().as_bytes(), &context);
+                assert_eq!(failure.kind, Kind::RateLimit);
+                assert_eq!(failure.code.as_deref(), Some("route_rate_limit_exceeded"));
+                assert_eq!(failure.http_status, Some(429));
+                assert_eq!(failure.retry.retry_after_ms(), Some(expected_ms));
+                assert_eq!(
+                    failure.retry_deadline(),
+                    Some(observed_at.monotonic + Duration::from_millis(expected_ms))
+                );
+            }
+        }
+    }
 
     #[test]
     fn http_502_fallback_retains_structured_reasons_and_retry_hint() {

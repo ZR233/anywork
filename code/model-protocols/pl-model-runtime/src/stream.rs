@@ -158,11 +158,12 @@ pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
                 on_stream_end();
                 let error = match outcome {
                     Err(()) => None,
-                    Ok(Err(_)) => Some(
+                    Ok(Err(source)) => Some(
                         pl_model_wire::provider_error::transport_failure(
                             pl_protocol::ProviderFailureStage::Stream,
                             "stream error: idle timeout waiting for provider event",
                         )
+                        .with_source(source)
                         .into(),
                     ),
                     Ok(Ok(Some(Err(error)))) => Some(error),

@@ -5,6 +5,110 @@ use pl_protocol::{ProviderFailureKind, PureError, RetryDisposition};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
+async fn pre_header_timeouts_include_both_reqwest_and_the_outer_deadline() {
+    use pl_model_wire::provider_error::is_http_request_timeout;
+    use pl_model_wire::transport::{HTTP_REQUEST_TIMEOUT, SseContentTypePolicy, sse_frames};
+    use pl_protocol::ProviderFailureStage;
+
+    for reqwest_deadline in [Some(Duration::from_secs(15)), None] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/responses", listener.local_addr().unwrap());
+        let mut builder = reqwest::Client::builder();
+        if let Some(deadline) = reqwest_deadline {
+            builder = builder.read_timeout(deadline);
+        }
+        let client = builder.build().unwrap();
+        let opening = sse_frames(client.get(url), SseContentTypePolicy::Required, None);
+        tokio::pin!(opening);
+        let _socket = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = listener.accept() => result.unwrap().0,
+                _ = &mut opening => panic!("request completed before reaching the server"),
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(
+            reqwest_deadline.unwrap_or(HTTP_REQUEST_TIMEOUT) + Duration::from_secs(1),
+        )
+        .await;
+        let result = tokio::time::timeout(Duration::from_secs(1), opening)
+            .await
+            .unwrap();
+        tokio::time::resume();
+        let Err(PureError::Provider(failure)) = result else {
+            panic!("expected a typed provider failure");
+        };
+        assert_eq!(failure.kind, ProviderFailureKind::Transport);
+        assert_eq!(failure.context.stage, ProviderFailureStage::Request);
+        assert!(is_http_request_timeout(&failure));
+        assert!(!failure.message.contains("connect=true"));
+        assert_eq!(
+            failure
+                .sources()
+                .any(|source| source.is::<reqwest::Error>()),
+            reqwest_deadline.is_some()
+        );
+        assert_eq!(
+            failure
+                .sources()
+                .any(|source| source.is::<tokio::time::error::Elapsed>()),
+            reqwest_deadline.is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn sse_body_idle_timeout_is_not_a_pre_header_timeout() {
+    use futures::StreamExt;
+    use pl_model_wire::provider_error::is_http_request_timeout;
+    use pl_model_wire::transport::{SseContentTypePolicy, sse_frames};
+    use pl_protocol::ProviderFailureStage;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/responses", listener.local_addr().unwrap());
+    let client = reqwest::Client::builder()
+        .read_timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    let send_headers = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut headers = Vec::new();
+        while !headers.ends_with(b"\r\n\r\n") {
+            headers.push(socket.read_u8().await.unwrap());
+            assert!(headers.len() <= 4096);
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\n\r\n").await.unwrap();
+        socket
+    };
+    let (mut stream, _socket) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            sse_frames(client.get(url), SseContentTypePolicy::Required, None),
+            send_headers
+        )
+    })
+    .await
+    .map(|(stream, socket)| (stream.unwrap(), socket))
+    .unwrap();
+    tokio::time::pause();
+    let next = stream.next();
+    tokio::pin!(next);
+    assert!(futures::poll!(&mut next).is_pending());
+    tokio::time::advance(Duration::from_secs(16)).await;
+    let item = tokio::time::timeout(Duration::from_secs(1), next)
+        .await
+        .unwrap();
+    tokio::time::resume();
+    let Some(Err(PureError::Provider(failure))) = item else {
+        panic!("expected a typed body read failure");
+    };
+    assert_eq!(failure.kind, ProviderFailureKind::Transport);
+    assert_eq!(failure.context.stage, ProviderFailureStage::Stream);
+    assert!(!is_http_request_timeout(&failure));
+}
+
+#[tokio::test]
 async fn stalled_authentication_error_body_preserves_status_and_retry_policy() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/responses", listener.local_addr().unwrap());
