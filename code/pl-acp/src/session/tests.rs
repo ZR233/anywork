@@ -6254,14 +6254,15 @@ async fn session_allow_for_session_remembers_exact_tool_and_blocks_bare_wrapper(
 }
 
 #[tokio::test]
-async fn session_allow_for_session_rejects_when_allow_always_offered_or_reject_selected() {
+async fn session_allow_for_session_works_with_allow_always_and_rejects_non_allow_once() {
     let mut harness = Harness::new(Open::New, Scenario::default());
     harness.ready().await;
 
     harness.session.submit(input("reject cases")).await.unwrap();
     harness.wait(|state| state.prompt_requests.len() == 1).await;
 
-    // 1. Peer already offers allow_always -> can_remember_for_session is false.
+    // 1. Peer offers allow_always (e.g. command-scoped) alongside allow_once -> still rememberable
+    // for the session, while selecting allow_always or reject with remember_for_session is rejected.
     harness
         .control
         .send(PeerCommand::PermissionToolCall(
@@ -6283,7 +6284,7 @@ async fn session_allow_for_session_rejects_when_allow_always_offered_or_reject_s
             can_remember_for_session,
             ..
         } => {
-            assert!(!can_remember_for_session);
+            assert!(can_remember_for_session);
             id
         }
         other => panic!("expected Event::Permission, got {other:?}"),
@@ -6291,7 +6292,7 @@ async fn session_allow_for_session_rejects_when_allow_always_offered_or_reject_s
     assert!(matches!(
         harness
             .session
-            .answer_permission(perm_always, Some("allow".into()), true)
+            .answer_permission(perm_always, Some("always".into()), true)
             .await,
         Err(Error::InvalidOption)
     ));

@@ -117,6 +117,82 @@ pub(super) async fn apply(
     Ok(())
 }
 
+/// Replays previously saved session configuration on Load/Resume/Recover or child activation.
+/// Only applies options that the peer currently supports and whose value differs from the peer's
+/// current state (for example when `agy acp` resets `mode` to `"default"` on `session/load`).
+/// Unsupported or stale options are skipped so reopening an older session never fails.
+pub(super) async fn apply_saved(
+    session: &session::Session,
+    selections: &[DraftAcpSelection],
+    legacy_mode: Option<SessionModeId>,
+) -> Vec<DraftAcpSelection> {
+    let mut applied = Vec::new();
+    let Ok(snapshot) = session.snapshot().await else {
+        return applied;
+    };
+    if let Some(mode) = legacy_mode
+        && snapshot.config_options.is_none()
+        && snapshot.modes.as_ref().is_some_and(|modes| {
+            modes.current_mode_id != mode
+                && modes.available_modes.iter().any(|item| item.id == mode)
+        })
+        && let Err(error) = session.set_mode(mode).await
+    {
+        tracing::warn!(%error, "failed to restore saved ACP legacy mode");
+    }
+
+    let mut pending: Vec<_> = selections.iter().collect();
+    while !pending.is_empty() {
+        let Ok(snapshot) = session.snapshot().await else {
+            break;
+        };
+        let Some(options) = snapshot.config_options else {
+            break;
+        };
+        let Some((index, option)) = pending
+            .iter()
+            .enumerate()
+            .filter_map(|(index, selection)| {
+                options
+                    .iter()
+                    .enumerate()
+                    .find(|(_, option)| option.id == selection.id)
+                    .map(|(order, option)| (index, order, option))
+            })
+            .min_by_key(|(_, order, option)| (priority(option.category.as_ref()), *order))
+            .map(|(index, _, option)| (index, option))
+        else {
+            break;
+        };
+        let selection = pending.remove(index);
+        if !supports(option, &selection.value) {
+            tracing::debug!(
+                config_id = %selection.id.0,
+                "skipping saved ACP config option no longer supported by peer"
+            );
+            continue;
+        }
+        if current_matches(option, &selection.value) {
+            applied.push(selection.clone());
+            continue;
+        }
+        match session
+            .set_config(selection.id.clone(), selection.value.clone())
+            .await
+        {
+            Ok(()) => applied.push(selection.clone()),
+            Err(error) => {
+                tracing::warn!(
+                    config_id = %selection.id.0,
+                    %error,
+                    "failed to restore saved ACP config option"
+                );
+            }
+        }
+    }
+    applied
+}
+
 fn priority(category: Option<&SessionConfigOptionCategory>) -> u8 {
     match category {
         Some(SessionConfigOptionCategory::Mode) => 0,

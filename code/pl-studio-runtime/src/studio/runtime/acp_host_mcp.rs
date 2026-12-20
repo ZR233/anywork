@@ -215,7 +215,9 @@ fn matches_host_mcp_tool_call(
     match tool_call.name {
         None | Some("call_mcp_tool") => declared,
         Some(name) => {
-            host_mcp_tool_from_name(name).is_some_and(|tool| declared || tools.contains_key(tool))
+            (declared && tools.contains_key(name))
+                || host_mcp_tool_from_name(name)
+                    .is_some_and(|tool| declared || tools.contains_key(tool))
         }
     }
 }

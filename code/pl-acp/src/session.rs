@@ -1009,12 +1009,6 @@ fn unique_allow_once_option_id(options: &[PermissionOption]) -> Option<&Permissi
     (!ambiguous_id).then_some(&selected.option_id)
 }
 
-fn has_allow_always_option(options: &[PermissionOption]) -> bool {
-    options
-        .iter()
-        .any(|option| option.kind == PermissionOptionKind::AllowAlways)
-}
-
 fn meta_mcp_identity(meta: &Meta) -> Option<(&str, &str)> {
     let mcp = meta.get("mcp")?.as_object()?;
     let server = mcp
@@ -1680,7 +1674,7 @@ impl State {
                     tool_name = ?name,
                     has_wrapped_server = wrapped.is_some(),
                     has_tool_meta = request.tool_call.meta.is_some(),
-                    has_request_meta = request.meta.is_some(),
+                    has_request_meta = request.meta.as_ref().is_some(),
                     option_count = request.options.len(),
                     "ACP permission request did not match automatic allow-once policy"
                 );
@@ -1729,9 +1723,8 @@ impl State {
         let session_allow_key = self.session_allow_key_for_request(&request);
         let automatic_option =
             self.automatic_permission_option(&request, session_allow_key.as_ref());
-        let can_remember_for_session = session_allow_key.is_some()
-            && !has_allow_always_option(&request.options)
-            && unique_allow_once_option_id(&request.options).is_some();
+        let can_remember_for_session =
+            session_allow_key.is_some() && unique_allow_once_option_id(&request.options).is_some();
         let observation_run = self.tool_observation_run();
         if let Some(project) = self.project_observed_tool_call.as_mut()
             && project(

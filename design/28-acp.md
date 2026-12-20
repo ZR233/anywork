@@ -362,11 +362,13 @@ Host MCP 对外开放前，External AgentHost 将共用工作区作者（含 `ex
 
 序列化后不超过 8 KiB 的普通消息完整返回。超出单条预算的消息只返回有界预览并标记 `truncated`，客户端用 `messageRef` 和 `readEvent` 分页还原原始 payload、内容块和资源引用。确认批次后仍能按同一实例身份读取历史原件，缺失和存储故障明确报错。Program 终态及归属当前实例的嵌套子调用回执均可通过 `get`/`read` 读取原任务结果，进程运行期控制与流式读取仍以原 PID 通过 Lua `proc` 完成。每个 External 实例使用新的运行代次。关闭或崩溃后可查已保存的审计事实，新实例的普通查询不恢复旧实例的运行任务、键或游标。四个入口都以普通 MCP `tools/call` 返回；现代 Tasks 协商不会把 Program 回执转换成长轮询。标准 `tasks/get` 将硬超时、中断和执行失败投影为失败，保留类型化原状态及部分输出。取消维持标准取消状态。交互回执另循下文的业务协议。 宿主 MCP 的 `structuredContent` 直接使用 JSON 对象结果；数组、标量和显式 null 使用单字段 `result` 的对象载体。已声明输出 schema 随同一规则投影，作者引用范围沿用原有资源边界。
 
-Host MCP 已注入且实例仍有效时，Studio 按服务统一答复 ACP 权限请求。结构化 `_meta.mcp.server`、`_meta["gemini-cli"]` 中的服务字段（同时检查 `toolCall._meta` 与顶层 `request._meta`）以及本次权限请求显式 `name == "call_mcp_tool"` 时的顶层 `rawInput` 服务字段（`ServerName` / `serverName` / `server_name`）均按精确字符串 `anywork` 判断；不从历史参数、缓存名称或嵌套参数推断包装服务。多处服务声明须一致，`is_mcp_tool_call` 若存在须为 `true`。不核对工具名是否相同、是否在目录中或参数格式。此处信任对端声明，仅答复唯一的一次许可；实际调用仍由 Anywork 校验实例凭据、会话绑定、工具、参数和业务权限。
+Host MCP 已注入且实例仍有效时，Studio 按服务统一答复 ACP 权限请求。结构化 `_meta.mcp.server`、`_meta["gemini-cli"]` 中的服务字段（同时检查 `toolCall._meta` 与顶层 `request._meta`）以及经当前权限请求或同 `toolCallId` 前序 `tool_call` 解析为 `call_mcp_tool` 时的顶层 `rawInput` 服务字段（`ServerName` / `serverName` / `server_name`）均按精确字符串 `anywork` 判断；不从嵌套参数推断包装服务。多处服务声明须一致，`is_mcp_tool_call` 若存在须为 `true`。已明确声明服务为 `anywork` 时，省略工具名、`call_mcp_tool`、已注册的宿主工具原名或带 `anywork` 服务前缀的名称均可放行，非宿主工具名仍拒绝；实际调用仍由 Anywork 校验实例凭据、会话绑定、工具、参数和业务权限。
 
 缺少独立服务字段时，仅按程序化 `name` 的 `mcp<sep>anywork<sep><tool>` 或 `anywork<sep><tool>`（分隔符 `__`、`_`、`:`、`/`、`.`、`-`）与当前实例目录共同消歧。显示标题、裸工具名或相似前缀本身不能证明服务身份。显式非宿主名称、非法或冲突的服务声明仍走待确认流程。
 
-对于未自动放行且对端未提供 `allow_always` 的权限请求，当请求具备唯一无歧义 `allow_once` 选项和精确结构化工具身份（普通工具名，或显式 `call_mcp_tool` 下的精确 `(ServerName, ToolName)` 组合，绝不允许对裸 `call_mcp_tool` 放行）时，`Event::Permission` 标记 `can_remember_for_session = true`，桌面审批栏提供「本次会话自动允许」动作。用户选择后，仅在当前 `pl-acp` 会话实例的内存有界集合（上限 128 项，FIFO 淘汰，不落盘、不改对端配置、会话结束自动失效）中记住该精确身份，后续同类请求直接答复对端唯一 `allow_once`。
+对于未自动放行的权限请求，即使对端同时提供 `allow_always`（部分对端的 `allow_always` 仅绑定单条精确命令），只要请求具备唯一无歧义 `allow_once` 选项和精确结构化工具身份（普通工具名，或 `call_mcp_tool` 下的精确 `(ServerName, ToolName)` 组合，绝不允许对裸 `call_mcp_tool` 放行），`Event::Permission` 仍标记 `can_remember_for_session = true`，桌面审批栏提供「本次会话自动允许」动作。用户选择该动作并选定唯一 `allow_once` 后，仅在当前 `pl-acp` 会话实例的内存有界集合（上限 128 项，FIFO 淘汰，不落盘、不改对端配置、会话结束自动失效）中记住该精确身份，后续同类请求直接答复对端唯一 `allow_once`。
+
+会话成员在新建应用初始配置或运行期成功调用 `set_config` / `set_mode` 后，Studio 在 `data/acp-session-config/<thread_id>.json` 保存该线程的用户配置意图（含 `mode` 权限模式）。在 `Load` / `Resume` / `Recover` 重开时，若对端将配置重置为默认值（例如 `agy acp` 在 `session/load` 后将 `mode` 复位为 `default`），Studio 在发布 Ready 前按优先级仅对仍受支持且与当前值不同的选项自动重放已保存意图，不因旧选项被对端移除而阻断加载；派生同账号 ACP 子智能体时默认继承父线程当前 ACP 权限模式。
 
 对端工具通知不必回显 HostResult。隔离验收需要核对原返回值时，按 [24](./24-testing.md) 使用原 handler 的定向 TRACE 诊断；它不新增执行通路或产品结果镜像，不修改 ACP 更新，不把宿主 call ID 伪装为 MCP／ACP ID，也不改变任务的受理、取消和关闭语义。普通会话不依赖或读取该日志。
 

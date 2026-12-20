@@ -146,9 +146,17 @@ impl SessionCommandOwner {
         resources
             .session()
             .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .set_config(id, value)
+            .set_config(id.clone(), value.clone())
             .await
-            .map_err(projection::failure)
+            .map_err(projection::failure)?;
+        let paths = self.store.product().paths().clone();
+        let thread_id = target.thread_id.clone();
+        let account_id = resources.account_summary.id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            super::super::saved_config::record_selection(&paths, &thread_id, &account_id, id, value)
+        })
+        .await;
+        Ok(())
     }
 
     pub(super) async fn set_acp_session_mode(
@@ -160,9 +168,17 @@ impl SessionCommandOwner {
         resources
             .session()
             .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .set_mode(mode)
+            .set_mode(mode.clone())
             .await
-            .map_err(projection::failure)
+            .map_err(projection::failure)?;
+        let paths = self.store.product().paths().clone();
+        let thread_id = target.thread_id.clone();
+        let account_id = resources.account_summary.id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            super::super::saved_config::record_legacy_mode(&paths, &thread_id, &account_id, mode)
+        })
+        .await;
+        Ok(())
     }
 
     pub(super) async fn set_acp_thread_mode(

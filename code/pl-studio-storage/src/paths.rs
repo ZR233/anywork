@@ -194,6 +194,13 @@ impl StudioPaths {
             .join(format!("{}.json", storage_key(account_id, "ACP account")?,)))
     }
 
+    pub fn acp_session_config_file(&self, thread_id: &str) -> Result<PathBuf> {
+        Ok(self
+            .data_dir
+            .join("acp-session-config")
+            .join(format!("{}.json", storage_key(thread_id, "ACP thread")?)))
+    }
+
     /// 官方 ACP server 安装根：`<Studio home>/studio/acp-servers`。
     ///
     /// 与当前产品数据根（`data/`）、空探测 cwd、更新安装器缓存和会话 temp 隔离；下载、

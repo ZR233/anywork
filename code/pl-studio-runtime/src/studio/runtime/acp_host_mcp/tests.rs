@@ -209,6 +209,18 @@ mod host_mcp_match {
                 false,
                 "disallowed name with valid meta",
             ),
+            (
+                Some("anywork_list_agents"),
+                Some(&listed),
+                true,
+                "registered unprefixed host mcp tool with valid meta",
+            ),
+            (
+                Some("anywork_list_agents"),
+                None,
+                false,
+                "unprefixed tool without server declaration",
+            ),
         ];
         for (name, meta, expected, label) in cases {
             assert_eq!(

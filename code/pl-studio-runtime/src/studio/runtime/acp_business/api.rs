@@ -200,6 +200,7 @@ impl super::super::session_draft::FirstInputDriver {
                     usage: None,
                     cancellation: Some(draft.cancellation().clone()),
                     headless: true,
+                    inherited_config: None,
                 },
                 Some(open::InitialRoot {
                     draft: draft.clone(),
@@ -798,6 +799,7 @@ impl SessionCommandOwner {
             usage: None,
             cancellation: None,
             headless,
+            inherited_config: None,
         })?;
         Ok(OpenAttempt::Preparing(pending))
     }

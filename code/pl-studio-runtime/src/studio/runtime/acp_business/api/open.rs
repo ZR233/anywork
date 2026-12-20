@@ -46,6 +46,7 @@ pub(super) struct MemberOpen {
     pub(super) usage: Option<crate::studio::WorkspaceUsageLease>,
     pub(super) cancellation: Option<tokio_util::sync::CancellationToken>,
     pub(super) headless: bool,
+    pub(super) inherited_config: Option<super::super::saved_config::SavedAcpSessionConfig>,
 }
 
 pub(super) struct PendingOpen {
@@ -165,6 +166,7 @@ impl AcpBusinessOwner {
             usage: Some(usage),
             cancellation: None,
             headless: true,
+            inherited_config: None,
         })?;
         let resources = pending.resources.clone();
         pending
@@ -194,6 +196,9 @@ impl AcpBusinessOwner {
             .factory
             .prepare_acp_child_workspace(request, profile.workspace_mode)
             .await?;
+        let inherited_config = self
+            .resolve_inherited_child_config(owner, &prepared.parent.agent.thread_id, &definition.id)
+            .await;
         let pending = self.begin_open(MemberOpen {
             owner: owner.clone(),
             identity: prepared.child_identity,
@@ -209,6 +214,7 @@ impl AcpBusinessOwner {
             usage: Some(prepared.workspace_usage),
             cancellation: Some(request.cancellation.clone()),
             headless: true,
+            inherited_config,
         })?;
         let resources = pending.resources.clone();
         pending
@@ -245,6 +251,66 @@ impl AcpBusinessOwner {
         }
     }
 
+    async fn resolve_inherited_child_config(
+        &self,
+        owner: &crate::session::SessionRuntime,
+        parent_thread_id: &str,
+        child_account_id: &str,
+    ) -> Option<super::super::saved_config::SavedAcpSessionConfig> {
+        let mut selections = Vec::new();
+        let mut legacy_mode = None;
+        if let Ok(Some(parent)) = owner.resident_acp(parent_thread_id)
+            && parent.account_summary.id == child_account_id
+            && let Ok(session) = parent.session()
+            && let Ok(snapshot) = session.snapshot().await
+        {
+            if let Some(options) = snapshot.config_options {
+                for option in options {
+                    if option.category == Some(sdk::schema::SessionConfigOptionCategory::Mode) {
+                        let value = match option.kind {
+                            sdk::schema::SessionConfigKind::Select(select) => {
+                                sdk::schema::SessionConfigOptionValue::value_id(
+                                    select.current_value,
+                                )
+                            }
+                            sdk::schema::SessionConfigKind::Boolean(boolean) => {
+                                sdk::schema::SessionConfigOptionValue::boolean(
+                                    boolean.current_value,
+                                )
+                            }
+                            _ => continue,
+                        };
+                        selections.push(crate::studio::DraftAcpSelection {
+                            id: option.id,
+                            value,
+                        });
+                    }
+                }
+            } else if let Some(modes) = snapshot.modes {
+                legacy_mode = Some(modes.current_mode_id);
+            }
+        }
+        if selections.is_empty() && legacy_mode.is_none() {
+            let paths = self.store.product().paths().clone();
+            let parent_id = parent_thread_id.to_owned();
+            if let Ok(Some(saved)) = tokio::task::spawn_blocking(move || {
+                super::super::saved_config::load(&paths, &parent_id)
+            })
+            .await
+                && saved.account_id == child_account_id
+            {
+                return Some(saved);
+            }
+            return None;
+        }
+        Some(super::super::saved_config::SavedAcpSessionConfig {
+            schema_version: 1,
+            account_id: child_account_id.to_owned(),
+            selections,
+            legacy_mode,
+        })
+    }
+
     pub(super) fn begin_open(&self, request: MemberOpen) -> Result<PendingOpen> {
         self.begin_member_open(request, None)
     }
@@ -269,6 +335,7 @@ impl AcpBusinessOwner {
             usage,
             cancellation,
             headless,
+            inherited_config,
         } = request;
         let agent_id = identity.agent_id.to_string();
         let thread_id = identity.thread_id.to_string();
@@ -458,14 +525,68 @@ impl AcpBusinessOwner {
                                 "ACP session opened but its journal could not be saved",
                             ))
                         } else {
-                            initial_config::apply(
+                            let applied = initial_config::apply(
                                 session,
                                 &root.selections,
                                 &root.textual_config,
                                 root.legacy_mode.clone(),
                             )
                             .await
-                            .map_err(projection::failure)
+                            .map_err(projection::failure);
+                            if applied.is_ok() {
+                                let paths = business.store.product().paths().clone();
+                                let saved_thread_id = identity.thread_id.to_string();
+                                let saved_account_id = definition.id.clone();
+                                let saved_selections = if root.textual_config.is_empty() {
+                                    root.selections.clone()
+                                } else {
+                                    session
+                                        .snapshot()
+                                        .await
+                                        .ok()
+                                        .and_then(|snapshot| snapshot.config_options)
+                                        .map(|options| {
+                                            root.textual_config
+                                                .iter()
+                                                .filter_map(|(id, _)| {
+                                                    let option = options
+                                                        .iter()
+                                                        .find(|opt| opt.id.0.as_ref() == id)?;
+                                                    let value = match &option.kind {
+                                                        sdk::schema::SessionConfigKind::Select(
+                                                            select,
+                                                        ) => sdk::schema::SessionConfigOptionValue::value_id(
+                                                            select.current_value.clone(),
+                                                        ),
+                                                        sdk::schema::SessionConfigKind::Boolean(
+                                                            boolean,
+                                                        ) => sdk::schema::SessionConfigOptionValue::boolean(
+                                                            boolean.current_value,
+                                                        ),
+                                                        _ => return None,
+                                                    };
+                                                    Some(crate::studio::DraftAcpSelection {
+                                                        id: option.id.clone(),
+                                                        value,
+                                                    })
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default()
+                                };
+                                let saved_legacy_mode = root.legacy_mode.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    super::super::saved_config::record_initial(
+                                        &paths,
+                                        &saved_thread_id,
+                                        &saved_account_id,
+                                        &saved_selections,
+                                        saved_legacy_mode,
+                                    )
+                                })
+                                .await;
+                            }
+                            applied
                         };
                         if let Some((observation_id, cached)) = &root.cached_configuration
                             && (opened.config_options != cached.config_options
@@ -483,6 +604,43 @@ impl AcpBusinessOwner {
                         }
                         configured
                     } else {
+                        let paths = business.store.product().paths().clone();
+                        let load_thread_id = identity.thread_id.to_string();
+                        let saved = match inherited_config {
+                            Some(config) => Some(config),
+                            None => tokio::task::spawn_blocking(move || {
+                                super::super::saved_config::load(&paths, &load_thread_id)
+                            })
+                            .await
+                            .ok()
+                            .flatten(),
+                        };
+                        if let Some(saved) = saved.filter(|cfg| {
+                            cfg.account_id == definition.id && !cfg.is_empty()
+                        }) {
+                            let applied = initial_config::apply_saved(
+                                session,
+                                &saved.selections,
+                                saved.legacy_mode.clone(),
+                            )
+                            .await;
+                            if !applied.is_empty() || saved.legacy_mode.is_some() {
+                                let paths = business.store.product().paths().clone();
+                                let save_thread_id = identity.thread_id.to_string();
+                                let save_account_id = definition.id.clone();
+                                let save_legacy = saved.legacy_mode.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    super::super::saved_config::record_initial(
+                                        &paths,
+                                        &save_thread_id,
+                                        &save_account_id,
+                                        &applied,
+                                        save_legacy,
+                                    )
+                                })
+                                .await;
+                            }
+                        }
                         Ok(())
                     };
                     if let Some(source) = prepared.throughput_source {
