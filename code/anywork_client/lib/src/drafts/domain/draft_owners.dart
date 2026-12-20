@@ -67,6 +67,9 @@ abstract interface class StartSessionDraftOwner {
   Future<void> removeSubmission(String workspaceId, String inputId);
   void markInputsPresented(Iterable<String> inputIds);
   ModeModelRouteView resolveRoute(ThreadModeId mode);
+
+  /// Persists any pending unsaved draft edits for [workspaceId] while the workspace is still active.
+  Future<void> flushProject(String workspaceId);
   Future<void> discardProject(String workspaceId);
 
   /// Freezes edits and flushes an editable draft before transport shutdown.

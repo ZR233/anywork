@@ -4314,6 +4314,72 @@ void main() {
     expect(owner.state.preparations[_project.id], isNull);
     expect(owner.submissions.value[_project.id], isNull);
   });
+
+  test('DirectoryCommands.archiveProject flushes debounced edits before backend archive rejects saves', () async {
+    final transport = _ArchiveRejectsDraftSaveTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    final owner = client.drafts.startDraft;
+
+    await owner.open(_project.id);
+    // Edit and immediately archive within the 300ms debounce window.
+    owner.updateDraft(_project.id, 'fast edit before archive');
+    await client.directoryCommands.archiveProject(_project.id);
+
+    expect(transport.events, ['save:${_project.id}', 'archive:${_project.id}']);
+    expect(owner.state.project.text, isEmpty);
+
+    // Unarchive/reopen restores the flushed draft text cleanly.
+    transport.archivedWorkspaces.remove(_project.id);
+    await owner.open(_project.id);
+    expect(
+      owner.state.forProject(_project.id).text,
+      'fast edit before archive',
+    );
+
+    // If flushing the draft fails before archive, archiveProject must not silently drop the draft.
+    transport.failNextSave = true;
+    owner.updateDraft(_project.id, 'unsaved edit must survive failed flush');
+    await expectLater(
+      client.directoryCommands.archiveProject(_project.id),
+      throwsStateError,
+    );
+    expect(transport.archivedWorkspaces, isNot(contains(_project.id)));
+    expect(
+      owner.state.forProject(_project.id).text,
+      'unsaved edit must survive failed flush',
+    );
+  });
+}
+
+final class _ArchiveRejectsDraftSaveTransport extends _DraftTransport {
+  final Set<String> archivedWorkspaces = {};
+  final List<String> events = [];
+  bool failNextSave = false;
+
+  @override
+  Future<void> archiveProject(String workspaceId) async {
+    archivedWorkspaces.add(workspaceId);
+    events.add('archive:$workspaceId');
+  }
+
+  @override
+  Future<SavedSessionDraft> saveSessionDraft(
+    String threadId,
+    int expectedRevision,
+    SessionDraftEdit edit,
+  ) async {
+    if (failNextSave) {
+      failNextSave = false;
+      throw StateError('transient draft save failure');
+    }
+    if (edit.workspaceId case final workspaceId?
+        when archivedWorkspaces.contains(workspaceId)) {
+      throw StateError('selected Project not found');
+    }
+    events.add('save:${edit.workspaceId}');
+    return super.saveSessionDraft(threadId, expectedRevision, edit);
+  }
 }
 
 final class _GatedArchiveSubmitTransport extends _DraftTransport {

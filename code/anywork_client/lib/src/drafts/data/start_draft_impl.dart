@@ -445,6 +445,10 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     _submissions.publish(remaining);
   }
 
+  @override
+  Future<void> flushProject(String workspaceId) =>
+      _controllers[workspaceId]?.flushPendingEdits() ?? Future.value();
+
   /// Closes the live controller for an archived/closed workspace:
   /// - flushes any unsaved edits to workspace persistence (archival is reversible),
   /// - settles/joins in-flight writes and submissions so recovery obligations survive,
@@ -1309,6 +1313,19 @@ final class _WorkspaceDraftController {
     return _writes.enqueue(_save).then<void>((_) {});
   }
 
+  Future<void> flushPendingEdits() async {
+    saveTimer?.cancel();
+    saveTimer = null;
+    if (workspaceId.isEmpty ||
+        _closed ||
+        !_manager._hasDraftTransport ||
+        pendingStart != null ||
+        editVersion == savedVersion) {
+      return;
+    }
+    await _writes.enqueue(_save);
+  }
+
   Future<void> closeForArchive() async {
     closing = true;
     configGeneration++;
@@ -1322,8 +1339,15 @@ final class _WorkspaceDraftController {
         editVersion != savedVersion) {
       try {
         await _writes.enqueue(_save);
-      } catch (_) {
-        // Archiving must still release local resources if persistence rejects the flush.
+      } catch (error) {
+        // Archiving must still release local resources if persistence rejects a late flush,
+        // while surfacing the failure instead of silently swallowing it.
+        if (!_manager._closed && !_manager._dependencies.isClosed) {
+          _manager._dependencies.attachments.reportNewThreadFailure(
+            workspaceId,
+            error,
+          );
+        }
       }
     }
     _writes.seal();
