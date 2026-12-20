@@ -22,6 +22,21 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.106.0](https://github.com/ZR233/anywork/compare/v6.105.0...v6.106.0) (2026-12-20)
+
+
+### Features
+
+* **studio:** 侧边栏项目行整行折叠展开及全界面点击热区优化 ([#951](https://github.com/ZR233/anywork/issues/951)) ([56016b7](https://github.com/ZR233/anywork/commit/56016b7976a1df83ca20d4c258b879f78bde3177))
+* **studio:** 实时采集 AGY 逐次调用统计并增量更新统计视图 ([#953](https://github.com/ZR233/anywork/issues/953)) ([697194b](https://github.com/ZR233/anywork/commit/697194bb89545ca167a18536477048943cd5fdb2))
+
+
+### Bug Fixes
+
+* **model:** 修复 Responses 帧故障恢复、请求超时退避和路由限流分类 ([#954](https://github.com/ZR233/anywork/issues/954)) ([9c2857d](https://github.com/ZR233/anywork/commit/9c2857d179615dcfa0e1cb649564cad9cfff1ceb))
+* **studio:** 根治多会话死锁与跨会话锁竞争并清理历史遗留 ([#955](https://github.com/ZR233/anywork/issues/955)) ([64700f1](https://github.com/ZR233/anywork/commit/64700f120f4b4cef0f5e3a2723efed668ca7d742))
+* **studio:** 统一子智能体异常终态判定并补齐报告重放的唤醒租约结算 ([#956](https://github.com/ZR233/anywork/issues/956)) ([8a74948](https://github.com/ZR233/anywork/commit/8a74948d1f3ea28c962e3ac7a0bcc875c1070b6a))
+
 ## [6.105.0](https://github.com/ZR233/anywork/compare/v6.104.0...v6.105.0) (2026-12-18)
 
 
