@@ -6,7 +6,7 @@
 
 use crate::StatisticsAdmissionError;
 
-use crate::ledger::calls::{AcpCostFact, AcpMeasurementFact, AcpTerminalFact, CallsStore};
+use crate::ledger::calls::{AcpCostFact, AcpGenerationFact, AcpTerminalFact, CallsStore};
 
 pub(super) struct Ingress {
     calls: CallsStore,
@@ -24,13 +24,13 @@ impl Ingress {
             .map_err(|error| self.classify(error))
     }
 
-    /// 受理同一终态的 AGY 补全。
-    pub(super) fn measurement(
+    /// 受理一条已归属的 AGY 生成明细；它可以先于所属 prompt 终态。
+    pub(super) fn generation(
         &self,
-        fact: AcpMeasurementFact,
+        fact: AcpGenerationFact,
     ) -> Result<u64, StatisticsAdmissionError> {
         self.calls
-            .admit_acp_measurement(fact)
+            .admit_acp_generation(fact)
             .map_err(|error| self.classify(error))
     }
 

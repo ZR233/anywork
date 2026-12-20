@@ -8,11 +8,13 @@ use crate::completion::{
 use crate::runtime::billing::{
     ModelRecoveryStopReason, ModelSubAttemptReceipt, model_sub_attempt_id,
 };
+use crate::runtime::responses_websocket::error::is_frame_fault;
 use crate::runtime::transport_policy::{
     MODEL_MAX_RETRIES, RESPONSES_WEBSOCKET_MAX_RETRIES, model_request_retry_delay,
 };
 use crate::runtime::{ModelInvocationContext, ModelRuntime};
 use pl_model_types::model::{ModelContextRecovery, ModelRecoveryPhase};
+use pl_model_wire::provider_error::is_http_request_timeout;
 use pl_protocol::{
     ProviderFailureKind, ProviderFailureStage, ProviderRecovery, PureError, RetryDisposition,
 };
@@ -498,18 +500,29 @@ impl ModelRuntime {
             }
             retry += 1;
             let now = Instant::now();
+            let frame_fallback = can_fallback && is_frame_fault(failure);
+            let request_timeout = !preparation_failed
+                && transport == OpenAiTransport::Http
+                && is_http_request_timeout(failure);
             let deadline = failure
                 .retry_deadline()
                 .map(Instant::from_std)
-                .unwrap_or_else(|| now + model_request_retry_delay(retry, logical_id));
+                .unwrap_or_else(|| {
+                    if frame_fallback {
+                        now
+                    } else {
+                        now + model_request_retry_delay(retry, logical_id, request_timeout)
+                    }
+                });
             let is_connection_failure = failure.kind == ProviderFailureKind::Transport;
             if can_fallback && is_connection_failure {
                 websocket_failures += 1;
             }
-            let recovery = if can_fallback
-                && recovery == ProviderRecovery::None
-                && is_connection_failure
-                && websocket_failures > RESPONSES_WEBSOCKET_MAX_RETRIES
+            let recovery = if frame_fallback
+                || (can_fallback
+                    && recovery == ProviderRecovery::None
+                    && is_connection_failure
+                    && websocket_failures > RESPONSES_WEBSOCKET_MAX_RETRIES)
             {
                 ProviderRecovery::HttpFallback
             } else {
@@ -831,7 +844,7 @@ fn classify_connection_reason(
                 return Kind::ConnectionLimitReached;
             }
             let lower = code.to_ascii_lowercase();
-            if lower.contains("timeout") {
+            if matches!(lower.as_str(), "request_timeout" | "timeout") {
                 return Kind::Timeout;
             }
             if matches!(
@@ -855,33 +868,19 @@ fn classify_connection_reason(
             }
             return Kind::ServiceUnavailable;
         }
-        if matches!(failure.http_status, Some(408)) {
-            return Kind::Timeout;
-        }
-        let lower_msg = failure.message.to_ascii_lowercase();
-        if lower_msg.contains("timed out") || lower_msg.contains("timeout") {
-            return Kind::Timeout;
-        }
-        if failure.context.stage == ProviderFailureStage::Stream
-            || lower_msg.contains("reset")
-            || lower_msg.contains("closed")
-            || lower_msg.contains("eof")
-            || lower_msg.contains("broken pipe")
+        if matches!(failure.http_status, Some(408))
+            || failure.sources().any(|source| {
+                source.is::<tokio::time::error::Elapsed>()
+                    || source
+                        .downcast_ref::<reqwest::Error>()
+                        .is_some_and(reqwest::Error::is_timeout)
+            })
         {
+            return Kind::Timeout;
+        }
+        if failure.context.stage == ProviderFailureStage::Stream {
             return Kind::ConnectionReset;
         }
-        return Kind::TransportError;
     }
-
-    let lower_msg = error.to_string().to_ascii_lowercase();
-    if lower_msg.contains("timed out") || lower_msg.contains("timeout") {
-        Kind::Timeout
-    } else if lower_msg.contains("reset")
-        || lower_msg.contains("closed")
-        || lower_msg.contains("eof")
-    {
-        Kind::ConnectionReset
-    } else {
-        Kind::TransportError
-    }
+    Kind::TransportError
 }

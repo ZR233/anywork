@@ -93,6 +93,16 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
       statisticsPending: publication.statisticsPending,
       statisticsGap: publication.statisticsGap,
       readFailed: publication.readFailed,
+      delivery: switch (publication.delivery) {
+        StatisticsDelivery.baseline =>
+          frb_types.BridgeStatisticsDelivery.baseline,
+        StatisticsDelivery.changes =>
+          frb_types.BridgeStatisticsDelivery.changes,
+      },
+      baseSummariesRevision: BigInt.from(publication.baseSummariesRevision),
+      baseHistoryRevision: BigInt.from(publication.baseHistoryRevision),
+      summaryChangeCount: BigInt.from(publication.summaryChangeCount),
+      historyChangeCount: BigInt.from(publication.historyChangeCount),
     );
     final scope = await statisticsBridgeCall(
       () => feed.openScope(header: header),
@@ -292,6 +302,78 @@ final class _FrbStatisticsReadScope implements StatisticsReadScope {
   }
 
   @override
+  Future<StatisticsPage<StatisticsSummaryChange>> readSummaryChanges(
+    int offset,
+    int limit,
+  ) async {
+    final page = await statisticsBridgeCall(
+      () => _requireScope().readSummaryChanges(
+        offset: BigInt.from(offset),
+        limit: limit,
+      ),
+    );
+    return StatisticsPage(
+      ownerEpoch: page.ownerEpoch,
+      feedId: page.feedId,
+      scopeId: page.scopeId,
+      publicationRevision: page.publicationRevision.toInt(),
+      materialRevision: page.materialRevision.toInt(),
+      baseMaterialRevision: page.baseMaterialRevision.toInt(),
+      offset: page.offset.toInt(),
+      totalCount: page.totalCount.toInt(),
+      nextOffset: page.nextOffset?.toInt(),
+      sourceBytes: page.sourceBytes.toInt(),
+      items: [
+        for (final change in page.items)
+          StatisticsSummaryChange(
+            accountId: change.accountId,
+            modelId: change.modelId,
+            position: change.position?.toInt(),
+            summary: change.summary == null
+                ? null
+                : _summaryFromFrb(change.summary!),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Future<StatisticsPage<StatisticsHistoryChange>> readHistoryChanges(
+    int offset,
+    int limit,
+  ) async {
+    final page = await statisticsBridgeCall(
+      () => _requireScope().readHistoryChanges(
+        offset: BigInt.from(offset),
+        limit: limit,
+      ),
+    );
+    return StatisticsPage(
+      ownerEpoch: page.ownerEpoch,
+      feedId: page.feedId,
+      scopeId: page.scopeId,
+      publicationRevision: page.publicationRevision.toInt(),
+      materialRevision: page.materialRevision.toInt(),
+      baseMaterialRevision: page.baseMaterialRevision.toInt(),
+      offset: page.offset.toInt(),
+      totalCount: page.totalCount.toInt(),
+      nextOffset: page.nextOffset?.toInt(),
+      sourceBytes: page.sourceBytes.toInt(),
+      items: [
+        for (final change in page.items)
+          StatisticsHistoryChange(
+            threadId: change.threadId,
+            callId: change.callId,
+            position: change.position?.toInt(),
+            sample: change.sample == null
+                ? null
+                : _sampleFromFrb(change.sample!),
+          ),
+      ],
+    );
+  }
+
+  @override
   Future<void> close() {
     final closing = _closing;
     if (closing != null) return closing;
@@ -386,4 +468,43 @@ StatisticsFeedIdentity _identityFromFrb(
   statisticsPending: value.statisticsPending,
   statisticsGap: value.statisticsGap,
   readFailed: value.readFailed,
+  delivery: switch (value.delivery) {
+    frb_types.BridgeStatisticsDelivery.baseline => StatisticsDelivery.baseline,
+    frb_types.BridgeStatisticsDelivery.changes => StatisticsDelivery.changes,
+  },
+  baseSummariesRevision: value.baseSummariesRevision.toInt(),
+  baseHistoryRevision: value.baseHistoryRevision.toInt(),
+  summaryChangeCount: value.summaryChangeCount.toInt(),
+  historyChangeCount: value.historyChangeCount.toInt(),
+);
+
+StatisticsSummary _summaryFromFrb(
+  frb_types.BridgeStatisticsSummaryMaterial value,
+) => StatisticsSummary(
+  accountId: value.accountId,
+  accountDisplayName: value.accountDisplayName,
+  modelId: value.modelId,
+  sampleCount: value.sampleCount.toInt(),
+  completionTokens: value.completionTokens.toInt(),
+  totalTtftMillis: value.totalTtftMillis.toInt(),
+  ttftSampleCount: value.ttftSampleCount.toInt(),
+  totalResponseMillis: value.totalResponseMillis.toInt(),
+  tokensPerSecond: value.tokensPerSecond,
+  averageTtftMillis: value.averageTtftMillis,
+  averageResponseMillis: value.averageResponseMillis,
+  effortBreakdowns: [
+    for (final effort in value.effortBreakdowns)
+      StatisticsEffortSummary(
+        effort: effort.effort,
+        requestedServiceTier: effort.requestedServiceTier,
+        sampleCount: effort.sampleCount.toInt(),
+        completionTokens: effort.completionTokens.toInt(),
+        totalTtftMillis: effort.totalTtftMillis.toInt(),
+        ttftSampleCount: effort.ttftSampleCount.toInt(),
+        totalResponseMillis: effort.totalResponseMillis.toInt(),
+        tokensPerSecond: effort.tokensPerSecond,
+        averageTtftMillis: effort.averageTtftMillis,
+        averageResponseMillis: effort.averageResponseMillis,
+      ),
+  ],
 );

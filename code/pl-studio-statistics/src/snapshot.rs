@@ -289,7 +289,7 @@ impl CostCoverage {
         match unit {
             CostCoverageUnit::NativeAttempt => Some(&self.native_attempts),
             CostCoverageUnit::AcpPrompt => Some(&self.acp_prompts),
-            CostCoverageUnit::SessionCumulativeReport => None,
+            CostCoverageUnit::AcpGeneration | CostCoverageUnit::SessionCumulativeReport => None,
         }
     }
 }

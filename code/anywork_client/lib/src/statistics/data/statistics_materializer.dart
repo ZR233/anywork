@@ -39,6 +39,197 @@ final class StatisticsMaterializer {
     );
   }
 
+  /// Reduces one change publication onto the material the consumer already holds.
+  ///
+  /// Unchanged groups and rows are never retransmitted: they stay the exact objects of
+  /// [previous]. Updates replace an identity in place, removals delete it, and identities that
+  /// appear for the first time are appended in delivery order.
+  static Future<StatisticsMaterializedMaterials> readChanges({
+    required StatisticsReadScope scope,
+    required StatisticsFeedIdentity publication,
+    required StatisticsSnapshot previous,
+  }) async {
+    _validateScope(scope, publication);
+    final summaries = await _readSummaryChanges(
+      scope,
+      publication,
+      previous.summaries,
+    );
+    final history = await _readHistoryChanges(
+      scope,
+      publication,
+      previous.history,
+    );
+    if (summaries.length != publication.summaryCount ||
+        history.length != publication.historyCount) {
+      throw _protocolFailure(
+        'statistics changes did not reduce to the published counts',
+      );
+    }
+    return StatisticsMaterializedMaterials(
+      summaries: summaries,
+      history: history,
+    );
+  }
+
+  static Future<List<StatisticsSummary>> _readSummaryChanges(
+    StatisticsReadScope scope,
+    StatisticsFeedIdentity publication,
+    List<StatisticsSummary> previous,
+  ) async {
+    final updates = <int, StatisticsSummary>{};
+    final changed = <String>{};
+    final retained = <String, StatisticsSummary>{
+      for (final summary in previous) summary.filterKey: summary,
+    };
+    var offset = 0;
+    var lastPosition = -1;
+    while (true) {
+      final page = await scope.readSummaryChanges(offset, _pageSize);
+      _validatePage(
+        page,
+        publication,
+        scope: scope,
+        materialRevision: publication.summariesRevision,
+        baseMaterialRevision: publication.baseSummariesRevision,
+        expectedOffset: offset,
+        expectedCount: publication.summaryChangeCount,
+      );
+      for (final change in page.items) {
+        final key = change.identity.encoded;
+        if (changed.contains(key)) {
+          throw _protocolFailure('statistics summary identity changed twice');
+        }
+        changed.add(key);
+        final summary = change.summary;
+        if (summary == null) {
+          retained.remove(key);
+          continue;
+        }
+        final position = change.position;
+        if (position == null ||
+            position <= lastPosition ||
+            position >= publication.summaryCount) {
+          throw _protocolFailure(
+            'statistics summary change position is not an ordered index',
+          );
+        }
+        lastPosition = position;
+        updates[position] = summary;
+      }
+      final next = page.nextOffset;
+      if (next == null) break;
+      offset = next;
+    }
+    // The projected order is rebuilt from the delivered positions; rows this projection does
+    // not mention keep their relative order without being read again.
+    final unchanged = <StatisticsSummary>[
+      for (final summary in previous)
+        if (!changed.contains(summary.filterKey) &&
+            retained.containsKey(summary.filterKey))
+          summary,
+    ];
+    final reduced = <StatisticsSummary>[];
+    var cursor = 0;
+    for (var index = 0; index < publication.summaryCount; index++) {
+      final update = updates[index];
+      if (update != null) {
+        reduced.add(update);
+        continue;
+      }
+      if (cursor >= unchanged.length) {
+        throw _protocolFailure(
+          'statistics summary changes did not cover the projected material',
+        );
+      }
+      reduced.add(unchanged[cursor++]);
+    }
+    if (cursor != unchanged.length) {
+      throw _protocolFailure(
+        'statistics summary changes left rows outside the projected material',
+      );
+    }
+    return StatisticsMaterial.freeze(reduced);
+  }
+
+  static Future<List<StatisticsSample>> _readHistoryChanges(
+    StatisticsReadScope scope,
+    StatisticsFeedIdentity publication,
+    List<StatisticsSample> previous,
+  ) async {
+    final updates = <int, StatisticsSample>{};
+    final changed = <String>{};
+    final retained = <String, StatisticsSample>{
+      for (final sample in previous) sample.callKey: sample,
+    };
+    var offset = 0;
+    var lastPosition = -1;
+    while (true) {
+      final page = await scope.readHistoryChanges(offset, _pageSize);
+      _validatePage(
+        page,
+        publication,
+        scope: scope,
+        materialRevision: publication.historyRevision,
+        baseMaterialRevision: publication.baseHistoryRevision,
+        expectedOffset: offset,
+        expectedCount: publication.historyChangeCount,
+      );
+      for (final change in page.items) {
+        final key = change.callKey;
+        if (changed.contains(key)) {
+          throw _protocolFailure('statistics history identity changed twice');
+        }
+        changed.add(key);
+        final sample = change.sample;
+        if (sample == null) {
+          retained.remove(key);
+          continue;
+        }
+        final position = change.position;
+        if (position == null ||
+            position <= lastPosition ||
+            position >= publication.historyCount) {
+          throw _protocolFailure(
+            'statistics history change position is not an ordered index',
+          );
+        }
+        lastPosition = position;
+        updates[position] = sample;
+      }
+      final next = page.nextOffset;
+      if (next == null) break;
+      offset = next;
+    }
+    final unchanged = <StatisticsSample>[
+      for (final sample in previous)
+        if (!changed.contains(sample.callKey) &&
+            retained.containsKey(sample.callKey))
+          sample,
+    ];
+    final reduced = <StatisticsSample>[];
+    var cursor = 0;
+    for (var index = 0; index < publication.historyCount; index++) {
+      final update = updates[index];
+      if (update != null) {
+        reduced.add(update);
+        continue;
+      }
+      if (cursor >= unchanged.length) {
+        throw _protocolFailure(
+          'statistics history changes did not cover the projected material',
+        );
+      }
+      reduced.add(unchanged[cursor++]);
+    }
+    if (cursor != unchanged.length) {
+      throw _protocolFailure(
+        'statistics history changes left rows outside the projected material',
+      );
+    }
+    return StatisticsMaterial.freeze(reduced);
+  }
+
   static Future<List<StatisticsSummary>> _readSummaries(
     StatisticsReadScope scope,
     StatisticsFeedIdentity publication,
@@ -162,6 +353,7 @@ final class StatisticsMaterializer {
     required int expectedOffset,
     required int expectedCount,
     int? expectedSummaryIndex,
+    int? baseMaterialRevision,
   }) {
     if (page.items.length > _pageSize ||
         page.sourceBytes < 0 ||
@@ -181,6 +373,8 @@ final class StatisticsMaterializer {
         page.publicationRevision != scope.publicationRevision ||
         page.publicationRevision != publication.publicationRevision ||
         page.materialRevision != materialRevision ||
+        (baseMaterialRevision != null &&
+            page.baseMaterialRevision != baseMaterialRevision) ||
         page.summaryIndex != expectedSummaryIndex ||
         page.offset != expectedOffset ||
         page.totalCount != expectedCount) {

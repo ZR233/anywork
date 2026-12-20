@@ -276,6 +276,14 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                         .await?,
                 "current session cost stamp is missing; existing data preserved"
             );
+            if maintenance >= 5 {
+                let ledger = table_columns(db, "api_call_ledger").await?;
+                ensure!(
+                    ledger.contains("agy_generation_index")
+                        && ledger.contains("acp_parent_record_id"),
+                    "current ACP generation columns are missing; existing data preserved"
+                );
+            }
             if maintenance >= 4 {
                 ensure!(
                     manager.has_table("agent_statistics").await?,
@@ -671,6 +679,41 @@ async fn finish_summary_maintenance(db: &DatabaseConnection) -> Result<()> {
         tx.execute_unprepared("DROP TABLE acp_cost_state").await?;
         tx.execute_unprepared("PRAGMA user_version=4").await?;
     }
+    if revision < 5 {
+        // 生成明细与 prompt 终态共用账本：按 (account, conversation, generation_index) 唯一，
+        // 并记录所属 prompt 的 record id；旧的整轮实测列与索引原样保留。
+        // 旧库可能已带这些列（例如从已升级结构重建），因此逐列检查后再加，索引用 IF NOT EXISTS。
+        let schema = SchemaManager::new(&tx);
+        if !schema
+            .has_column("api_call_ledger", "agy_generation_index")
+            .await?
+        {
+            tx.execute_unprepared(
+                "ALTER TABLE api_call_ledger ADD COLUMN agy_generation_index INTEGER",
+            )
+            .await?;
+        }
+        if !schema
+            .has_column("api_call_ledger", "acp_parent_record_id")
+            .await?
+        {
+            tx.execute_unprepared(
+                "ALTER TABLE api_call_ledger ADD COLUMN acp_parent_record_id TEXT",
+            )
+            .await?;
+        }
+        tx.execute_unprepared(
+            "CREATE UNIQUE INDEX IF NOT EXISTS api_call_ledger_by_agy_generation
+                 ON api_call_ledger(agy_account_id, agy_conversation_id, agy_generation_index)
+                 WHERE agy_account_id IS NOT NULL AND agy_conversation_id IS NOT NULL
+                   AND agy_generation_index IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS api_call_ledger_by_parent
+                 ON api_call_ledger(acp_parent_record_id)
+                 WHERE acp_parent_record_id IS NOT NULL;
+             PRAGMA user_version=5",
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -682,7 +725,7 @@ async fn summary_maintenance_revision(db: &impl ConnectionTrait) -> Result<i64> 
         .context("calls maintenance revision missing")?
         .try_get("", "user_version")?;
     ensure!(
-        (0..=4).contains(&revision),
+        (0..=5).contains(&revision),
         "unsupported calls maintenance revision {revision}"
     );
     Ok(revision)

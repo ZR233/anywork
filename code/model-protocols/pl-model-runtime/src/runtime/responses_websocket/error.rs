@@ -8,8 +8,8 @@ use pl_protocol::{
     RetryDisposition,
 };
 use serde_json::Value;
-use tokio_tungstenite::tungstenite::Error as TungsteniteError;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::{Error as TungsteniteError, error::ProtocolError};
 
 pub(super) fn handshake_error(
     error: TungsteniteError,
@@ -82,18 +82,58 @@ fn is_connection_error(error: &TungsteniteError) -> bool {
             | TungsteniteError::Io(_)
             | TungsteniteError::Tls(_)
             | TungsteniteError::WriteBufferFull(_)
-            | TungsteniteError::Protocol(
-                tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
-            )
+            | TungsteniteError::Protocol(ProtocolError::ResetWithoutClosingHandshake)
     )
+}
+
+// Only errors from decoding an established socket's frames/messages, not upgrade
+// validation, capacity limits, or a complete Responses event.
+fn frame_fault_category(error: &TungsteniteError) -> Option<&'static str> {
+    Some(match error {
+        TungsteniteError::Utf8(_) => "invalid UTF-8",
+        TungsteniteError::Protocol(protocol) => match protocol {
+            ProtocolError::NonZeroReservedBits => "nonzero reserved bits",
+            ProtocolError::MaskedFrameFromServer => "masked server frame",
+            ProtocolError::FragmentedControlFrame => "fragmented control frame",
+            ProtocolError::UnknownControlFrameType(_)
+            | ProtocolError::UnknownDataFrameType(_)
+            | ProtocolError::InvalidOpcode(_) => "invalid opcode",
+            ProtocolError::UnexpectedContinueFrame | ProtocolError::ExpectedFragment(_) => {
+                "invalid fragmentation"
+            }
+            ProtocolError::InvalidCloseSequence => "invalid close sequence",
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+pub(crate) fn is_frame_fault(failure: &ProviderFailure) -> bool {
+    failure.kind == ProviderFailureKind::Transport
+        && failure.context.stage == ProviderFailureStage::Stream
+        && failure
+            .sources()
+            .filter_map(|source| source.downcast_ref::<TungsteniteError>())
+            .any(|error| frame_fault_category(error).is_some())
 }
 
 pub(crate) fn socket_error(error: TungsteniteError) -> PureError {
     let stage = ProviderFailureStage::Stream;
-    let failure = if is_connection_error(&error) {
+    let failure = if let Some(category) = frame_fault_category(&error) {
+        transport_failure(
+            stage,
+            format!("invalid Responses WebSocket frame: {category}"),
+        )
+    } else if is_connection_error(&error) {
         transport_failure(stage, "Responses WebSocket connection failed")
+    } else if matches!(
+        error,
+        TungsteniteError::Capacity(_)
+            | TungsteniteError::Protocol(ProtocolError::ControlFrameTooBig)
+    ) {
+        protocol_failure(stage, "Responses WebSocket capacity exceeded")
     } else {
-        protocol_failure(stage, "invalid Responses WebSocket frame")
+        protocol_failure(stage, "invalid Responses WebSocket socket operation")
     };
     failure.with_source(error).into()
 }

@@ -6,8 +6,10 @@
 
 use super::*;
 use crate::ledger::terminal::{
-    AcpMeasurementUpdate, AcpTerminalEntry, agy_evidence_is_attributed_elsewhere,
-    apply_acp_measurement, insert_acp_terminal, read_acp_terminal, write_cost_assessments,
+    AcpGenerationEntry, AcpTerminalEntry, agy_generation_is_attributed_elsewhere,
+    delete_performance_sample, has_generation_for_parent, insert_acp_generation,
+    insert_acp_terminal, read_acp_generation, read_acp_terminal, replace_acp_terminal_observation,
+    update_acp_generation_observation, write_cost_assessments,
 };
 
 /// ACP prompt 成功且有正文估算时的性能样本；估算与 prompt wall time 绑定。
@@ -79,76 +81,6 @@ impl AcpTerminalFact {
     }
 }
 
-/// 已验证的 AGY 实测；是同一 ACP record 的补充，不是另一轮或另一笔费用。
-#[derive(Debug, Clone)]
-pub(crate) struct AcpMeasurementFact {
-    pub(crate) agent: CallAgentKey,
-    pub(crate) thread_id: String,
-    /// 补全前与账本终态比对；无法证明同一 run 的测量不得归属。
-    pub(crate) run_id: Option<String>,
-    pub(crate) record_id: String,
-    /// 三者共同构成外部证据身份：同一日志事实跨恢复/重复扫描只能归属一个终态。
-    pub(crate) account_id: String,
-    pub(crate) conversation_id: String,
-    pub(crate) prompt_index: i64,
-    pub(crate) output_tokens: u64,
-    pub(crate) response_millis: u64,
-    /// 实际已验证的模型 step 数；未证明时保持 `None`。
-    pub(crate) call_count: Option<u64>,
-    /// 补全后的归一化 observation JSON；Terminal 部分与首次写入完全相同。
-    pub(crate) observation_json: String,
-    /// 终态成功时生成/替换性能样本所需的展示身份；非成功终态为 `None`。
-    pub(crate) sample: Option<AcpMeasuredIdentity>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct AcpMeasuredIdentity {
-    pub(crate) account_display_name: String,
-    pub(crate) reported_model: Option<String>,
-    pub(crate) effort: Option<String>,
-}
-
-impl AcpMeasurementFact {
-    pub(crate) fn validate(&self) -> Result<()> {
-        self.agent.validate()?;
-        ensure!(
-            !self.thread_id.is_empty()
-                && !self.record_id.is_empty()
-                && !self.account_id.is_empty()
-                && !self.conversation_id.is_empty()
-                && !self.observation_json.is_empty()
-                && self.prompt_index >= 0,
-            "ACP measurement is missing its identity or evidence"
-        );
-        ensure!(
-            i64::try_from(self.output_tokens).is_ok()
-                && i64::try_from(self.response_millis).is_ok()
-                && self
-                    .call_count
-                    .is_none_or(|calls| i64::try_from(calls).is_ok()),
-            "ACP measurement exceeds SQLite integer range"
-        );
-        Ok(())
-    }
-
-    pub(super) fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.agent.session_id.len()
-            + self.agent.agent_id.len()
-            + self.thread_id.len()
-            + self.run_id.as_ref().map_or(0, String::len)
-            + self.record_id.len()
-            + self.account_id.len()
-            + self.conversation_id.len()
-            + self.observation_json.len()
-            + self.sample.as_ref().map_or(0, |sample| {
-                sample.account_display_name.len()
-                    + sample.reported_model.as_ref().map_or(0, String::len)
-                    + sample.effort.as_ref().map_or(0, String::len)
-            })
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct AcpCostFact {
     pub(crate) agent: CallAgentKey,
@@ -192,6 +124,130 @@ pub(super) fn terminal_cost_account(terminal: &crate::TerminalObservation) -> Op
     })
 }
 
+/// 一条已归属的 AGY 生成明细；计数的最小单位，身份由外部证据唯一确定。
+#[derive(Debug, Clone)]
+pub(crate) struct AcpGenerationFact {
+    pub(crate) agent: CallAgentKey,
+    pub(crate) instance_id: String,
+    pub(crate) root_thread_id: String,
+    pub(crate) thread_id: String,
+    pub(crate) run_id: Option<String>,
+    /// 稳定调用身份；由 `(account, conversation, generation_index)` 派生。
+    pub(crate) record_id: String,
+    /// 所属 prompt 终态的 record id。
+    pub(crate) parent_record_id: String,
+    /// 原观测 UTC 秒，不是入库时间。
+    pub(crate) completed_at: i64,
+    /// 版本化的归一化 Terminal JSON（`unit = acpGeneration`）。
+    pub(crate) observation_json: String,
+    pub(crate) account_id: String,
+    pub(crate) conversation_id: String,
+    pub(crate) generation_index: i64,
+    pub(crate) sample: AcpGenerationSample,
+}
+
+/// 生成明细的性能样本展示身份；配置模型只是配置身份，不冒充实际调用模型。
+#[derive(Debug, Clone)]
+pub(crate) struct AcpGenerationSample {
+    pub(crate) account_display_name: String,
+    pub(crate) reported_model: Option<String>,
+    pub(crate) configured_model: Option<String>,
+    pub(crate) effort: Option<String>,
+    pub(crate) output_tokens: i64,
+    pub(crate) ttft_millis: Option<i64>,
+    pub(crate) decode_millis: Option<i64>,
+    pub(crate) response_millis: i64,
+}
+
+impl AcpGenerationFact {
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.agent.validate()?;
+        ensure!(
+            !self.instance_id.is_empty()
+                && !self.root_thread_id.is_empty()
+                && !self.thread_id.is_empty()
+                && !self.record_id.is_empty()
+                && !self.parent_record_id.is_empty()
+                && !self.observation_json.is_empty()
+                && !self.account_id.is_empty()
+                && !self.conversation_id.is_empty()
+                && self.completed_at >= 0
+                && self.generation_index >= 0,
+            "ACP generation fact is missing identity or observation"
+        );
+        ensure!(
+            self.sample.output_tokens > 0 && self.sample.response_millis > 0,
+            "ACP generation sample has no positive output or response time"
+        );
+        Ok(())
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.agent.session_id.len()
+            + self.agent.agent_id.len()
+            + self.instance_id.len()
+            + self.root_thread_id.len()
+            + self.thread_id.len()
+            + self.run_id.as_ref().map_or(0, String::len)
+            + self.record_id.len()
+            + self.parent_record_id.len()
+            + self.observation_json.len()
+            + self.account_id.len()
+            + self.conversation_id.len()
+            + self.sample.account_display_name.len()
+            + self.sample.reported_model.as_ref().map_or(0, String::len)
+            + self.sample.configured_model.as_ref().map_or(0, String::len)
+            + self.sample.effort.as_ref().map_or(0, String::len)
+    }
+}
+
+/// 有已归属生成明细的轮次不再贡献整轮正文估算：估算与明细的时间基准不同，叠加会重复计量。
+fn strip_estimate(terminal: &mut crate::TerminalObservation) {
+    terminal.usage = crate::UsageCounters::default();
+    terminal.evidence = crate::Evidence::Unknown;
+    terminal.usage_status = crate::UsageReportStatus::Missing;
+}
+
+/// 迟到的同源字段只能补齐未知值；任何已结算字段的变化都是冲突。
+fn completes_only(
+    previous: &crate::TerminalObservation,
+    next: &crate::TerminalObservation,
+) -> bool {
+    fn counter(previous: Option<u64>, next: Option<u64>) -> bool {
+        previous.is_none() || previous == next
+    }
+    fn text(previous: &Option<String>, next: &Option<String>) -> bool {
+        previous.is_none() || previous == next
+    }
+    previous.unit == next.unit
+        && previous.source == next.source
+        && previous.outcome == next.outcome
+        && previous.evidence == next.evidence
+        && previous.completed_at == next.completed_at
+        && previous.account_id == next.account_id
+        && previous.correlation == next.correlation
+        && counter(previous.usage.input_tokens, next.usage.input_tokens)
+        && counter(previous.usage.output_tokens, next.usage.output_tokens)
+        && counter(
+            previous.usage.cache_read_tokens,
+            next.usage.cache_read_tokens,
+        )
+        && counter(
+            previous.usage.cache_write_tokens,
+            next.usage.cache_write_tokens,
+        )
+        && counter(previous.usage.reasoning_tokens, next.usage.reasoning_tokens)
+        && counter(previous.usage.total_tokens, next.usage.total_tokens)
+        && counter(previous.timing.ttft_millis, next.timing.ttft_millis)
+        && counter(previous.timing.decode_millis, next.timing.decode_millis)
+        && counter(previous.timing.response_millis, next.timing.response_millis)
+        && text(&previous.reported_model, &next.reported_model)
+        && text(&previous.configured_model, &next.configured_model)
+        && text(&previous.account_name, &next.account_name)
+        && text(&previous.effort, &next.effort)
+}
+
 /// 写入一个 ACP 终态；同一事实重放为 no-op，不同事实冲突且不覆盖已结算账本。
 pub(super) async fn apply_terminal(
     db: &DatabaseTransaction,
@@ -199,7 +255,7 @@ pub(super) async fn apply_terminal(
 ) -> Result<MaterialChanges> {
     fact.validate()?;
     ensure_thread_owner(db, &fact.thread_id, &fact.agent).await?;
-    let terminal: crate::TerminalObservation = serde_json::from_str(&fact.observation_json)?;
+    let mut terminal: crate::TerminalObservation = serde_json::from_str(&fact.observation_json)?;
     terminal.validate()?;
     ensure!(
         terminal.unit == crate::ObservationUnit::AcpPrompt
@@ -208,10 +264,39 @@ pub(super) async fn apply_terminal(
             && terminal.correlation.run_id == fact.run_id,
         "ACP terminal differs from its durable identity"
     );
+    // 生成明细可以先于终态提交；已有明细的轮次不再叠加整轮正文估算。
+    let has_details = has_generation_for_parent(db, &fact.record_id).await?;
+    if has_details {
+        // 先到的明细必须与本终态同 run、同账号；错位明细不得静默接受。
+        for row in db
+            .query_all_raw(statement(
+                "SELECT run_id, COALESCE(effective_observation_json,observation_json) AS observation_json
+                 FROM api_call_ledger WHERE kind='acp' AND acp_parent_record_id=?",
+                vec![fact.record_id.clone().into()],
+            ))
+            .await?
+        {
+            let detail_run: Option<String> = row.try_get("", "run_id")?;
+            let detail: crate::TerminalObservation =
+                serde_json::from_str(&row.try_get::<String>("", "observation_json")?)?;
+            ensure!(
+                detail_run.as_deref() == fact.run_id.as_deref(),
+                "ACP terminal {} conflicts with the run of its generation details",
+                fact.record_id
+            );
+            ensure!(
+                detail.account_id.is_none() || detail.account_id == terminal.account_id,
+                "ACP terminal {} conflicts with the account of its generation details",
+                fact.record_id
+            );
+        }
+        strip_estimate(&mut terminal);
+    }
     if let Some(scope) = &terminal.acp_cost_scope {
         bind_cost_owner(db, &scope.session, &fact.agent).await?;
     }
-    let hash = any_agent::context::content_hash(fact.observation_json.as_bytes());
+    let observation_json = serde_json::to_string(&terminal)?;
+    let hash = any_agent::context::content_hash(observation_json.as_bytes());
     let inserted = insert_acp_terminal(
         db,
         &AcpTerminalEntry {
@@ -223,27 +308,23 @@ pub(super) async fn apply_terminal(
             run_id: fact.run_id.as_deref(),
             completed_at: fact.completed_at,
             content_hash: &hash,
-            observation_json: &fact.observation_json,
+            observation_json: &observation_json,
             effective_cost_account: terminal_cost_account(&terminal).as_deref(),
             effective_cost_at: terminal.completed_at,
         },
     )
     .await?;
     if !inserted {
-        // 重放不得把已被 AGY 实测替换的样本降回估算。
+        // 重放不得把已被生成明细取代的估算重新写回。
         return Ok(MaterialChanges::default());
     }
-    ensure!(
-        terminal.record_id == fact.record_id,
-        "ACP terminal observation identity differs"
-    );
     write_cost_assessments(db, "acp", &fact.record_id, 0, &terminal.costs).await?;
-    let usage = Some(usage::UsageChange::terminal(None, &terminal)?);
+    let usage = vec![usage::UsageChange::terminal(None, &terminal)?];
     let acp_cost = Some(cost_material::AcpCostChange::Prompt {
         before: None,
-        after: Box::new(terminal),
+        after: Box::new(terminal.clone()),
     });
-    let Some(estimate) = &fact.estimate else {
+    let Some(estimate) = fact.estimate.as_ref().filter(|_| !has_details) else {
         return Ok(MaterialChanges {
             agent_ledger: true,
             costs: true,
@@ -291,154 +372,189 @@ pub(super) async fn apply_terminal(
     })
 }
 
-/// 以已验证的 AGY 实测补全终态；Terminal 哈希不变，测量证据独立比较。
+/// 写入或补齐一条已归属的 AGY 生成明细；明细、性能样本、用量与轮次估算撤回在同一事务完成。
 ///
-/// 缺终态、归属不符、证据已属于另一终态或与已存证据不同都是显式失败，不创建伪成功。
-pub(super) async fn apply_measurement(
+/// 生成明细可以先于所属 prompt 终态提交。同一证据重放为 no-op；同一证据只允许补齐未知字段；
+/// 证据已归属另一记录、身份不符或已结算字段变化都是显式失败，绝不覆盖已结算账本。
+pub(super) async fn apply_generation(
     db: &DatabaseTransaction,
-    fact: &AcpMeasurementFact,
+    fact: &AcpGenerationFact,
 ) -> Result<MaterialChanges> {
     fact.validate()?;
     ensure_thread_owner(db, &fact.thread_id, &fact.agent).await?;
-    let existing = read_acp_terminal(db, &fact.record_id)
-        .await?
-        .with_context(|| {
-            format!(
-                "ACP measurement for {} has no admitted terminal record",
-                fact.record_id
-            )
-        })?;
+    let observation: crate::TerminalObservation = serde_json::from_str(&fact.observation_json)?;
+    observation.validate()?;
     ensure!(
-        existing.session_id.as_deref() == Some(fact.agent.session_id.as_str())
-            && existing.agent_id.as_deref() == Some(fact.agent.agent_id.as_str())
-            && existing.run_id == fact.run_id,
-        "ACP measurement does not match the agent or run of terminal {}",
-        fact.record_id
+        observation.unit == crate::ObservationUnit::AcpGeneration
+            && observation.record_id == fact.record_id
+            && observation.completed_at == fact.completed_at
+            && observation.correlation.run_id == fact.run_id
+            && observation.account_id.as_deref() == Some(fact.account_id.as_str()),
+        "ACP generation differs from its durable identity"
     );
-    let attributed_elsewhere = agy_evidence_is_attributed_elsewhere(
-        db,
-        &fact.account_id,
-        &fact.conversation_id,
-        fact.prompt_index,
-        &fact.record_id,
-    )
-    .await?;
-    ensure!(
-        !attributed_elsewhere,
-        "AGY evidence {}/{}#{} is already attributed to another terminal record",
-        fact.account_id,
-        fact.conversation_id,
-        fact.prompt_index
-    );
-    let known_evidence = (
-        existing.agy_account_id.as_deref(),
-        existing.agy_conversation_id.as_deref(),
-        existing.agy_prompt_index,
-    );
-    if known_evidence
-        .0
-        .is_some_and(|account| account == fact.account_id)
-        && known_evidence.1 == Some(fact.conversation_id.as_str())
-        && known_evidence.2 == Some(fact.prompt_index)
-    {
-        ensure!(
-            existing.observation_json == fact.observation_json,
-            "ACP measurement {} conflicts with the durable evidence of terminal {}",
-            fact.conversation_id,
-            fact.record_id
-        );
-        return Ok(MaterialChanges::default());
-    }
-    ensure!(
-        known_evidence.0.is_none() && known_evidence.1.is_none() && known_evidence.2.is_none(),
-        "ACP terminal {} already carries a different AGY evidence",
-        fact.record_id
-    );
-    let previous: crate::TerminalObservation = serde_json::from_str(&existing.observation_json)?;
-    let effective: crate::TerminalObservation = serde_json::from_str(&fact.observation_json)?;
-    ensure!(
-        previous.record_id == fact.record_id && effective.record_id == fact.record_id,
-        "ACP measurement observation identity differs from its original terminal"
-    );
-    effective.validate()?;
-    ensure!(
-        effective.unit == crate::ObservationUnit::AcpPrompt
-            && effective.correlation.run_id == fact.run_id
-            && effective
-                .account_id
-                .as_deref()
-                .is_none_or(|account| account == fact.account_id),
-        "ACP measurement differs from its durable account, run or unit"
-    );
-    if let Some(scope) = &effective.acp_cost_scope {
-        ensure!(
-            scope.session.account_id == fact.account_id,
-            "ACP measurement scope differs from its durable account"
-        );
-        bind_cost_owner(db, &scope.session, &fact.agent).await?;
-    }
-    if previous.costs != effective.costs {
-        write_cost_assessments(db, "acp", &fact.record_id, 1, &effective.costs).await?;
-    }
-    let costs_changed = previous.costs != effective.costs
-        || previous.account_id != effective.account_id
-        || previous.reported_model != effective.reported_model
-        || previous.purpose != effective.purpose
-        || previous.completed_at != effective.completed_at
-        || previous.unit != effective.unit
-        || previous.acp_cost_scope != effective.acp_cost_scope;
-    apply_acp_measurement(
-        db,
-        &AcpMeasurementUpdate {
-            record_id: &fact.record_id,
-            observation_json: &fact.observation_json,
-            agy_conversation_id: &fact.conversation_id,
-            agy_prompt_index: fact.prompt_index,
-            agy_account_id: &fact.account_id,
-            effective_cost_account: terminal_cost_account(&effective).as_deref(),
-            effective_cost_at: effective.completed_at,
-        },
-    )
-    .await?;
-    let usage = Some(usage::UsageChange::terminal(Some(&previous), &effective)?);
-    let acp_cost = costs_changed.then(|| cost_material::AcpCostChange::Prompt {
-        before: Some(Box::new(previous)),
-        after: Box::new(effective),
-    });
-    let Some(sample) = &fact.sample else {
-        return Ok(MaterialChanges {
-            agent_ledger: true,
-            costs: costs_changed,
-            usage,
-            acp_cost,
-            ..Default::default()
-        });
+    let mut changes = MaterialChanges {
+        agent_ledger: true,
+        ..Default::default()
     };
-    performance::replace_with_measurement(
+    match read_acp_generation(db, &fact.record_id).await? {
+        Some(existing) => {
+            ensure!(
+                existing.session_id.as_deref() == Some(fact.agent.session_id.as_str())
+                    && existing.agent_id.as_deref() == Some(fact.agent.agent_id.as_str())
+                    && existing.parent_record_id.as_deref() == Some(fact.parent_record_id.as_str())
+                    && existing.agy_account_id.as_deref() == Some(fact.account_id.as_str())
+                    && existing.agy_conversation_id.as_deref()
+                        == Some(fact.conversation_id.as_str())
+                    && existing.agy_generation_index == Some(fact.generation_index),
+                "ACP generation {} conflicts with its durable evidence",
+                fact.record_id
+            );
+            let previous: crate::TerminalObservation =
+                serde_json::from_str(&existing.observation_json)?;
+            if previous == observation {
+                return Ok(MaterialChanges::default());
+            }
+            ensure!(
+                completes_only(&previous, &observation),
+                "ACP generation {} conflicts with settled evidence",
+                fact.record_id
+            );
+            update_acp_generation_observation(db, &fact.record_id, &fact.observation_json).await?;
+            changes
+                .usage
+                .push(usage::UsageChange::terminal(Some(&previous), &observation)?);
+        }
+        None => {
+            ensure!(
+                !agy_generation_is_attributed_elsewhere(
+                    db,
+                    &fact.account_id,
+                    &fact.conversation_id,
+                    fact.generation_index,
+                    &fact.record_id,
+                )
+                .await?,
+                "AGY generation {}/{}#{} is already attributed to another record",
+                fact.account_id,
+                fact.conversation_id,
+                fact.generation_index
+            );
+            let hash = any_agent::context::content_hash(fact.observation_json.as_bytes());
+            insert_acp_generation(
+                db,
+                &AcpGenerationEntry {
+                    record_id: &fact.record_id,
+                    agent: &fact.agent,
+                    instance_id: &fact.instance_id,
+                    root_thread_id: &fact.root_thread_id,
+                    thread_id: &fact.thread_id,
+                    run_id: fact.run_id.as_deref(),
+                    parent_record_id: &fact.parent_record_id,
+                    completed_at: fact.completed_at,
+                    content_hash: &hash,
+                    observation_json: &fact.observation_json,
+                    agy_account_id: &fact.account_id,
+                    agy_conversation_id: &fact.conversation_id,
+                    agy_generation_index: fact.generation_index,
+                },
+            )
+            .await?;
+            changes
+                .usage
+                .push(usage::UsageChange::terminal(None, &observation)?);
+        }
+    }
+
+    performance::record(
         db,
-        &performance::MeasuredAcpSample {
+        &performance::PerformanceSample {
             thread_id: fact.thread_id.clone(),
             call_id: fact.record_id.clone(),
-            completed_at: existing.recorded_at,
-            session_id: fact.agent.session_id.clone(),
-            agent_id: fact.agent.agent_id.clone(),
-            account_id: fact.account_id.clone(),
-            account_display_name: sample.account_display_name.clone(),
-            reported_model: sample.reported_model.clone(),
-            effort: sample.effort.clone(),
-            output_tokens: i64::try_from(fact.output_tokens)?,
-            response_millis: i64::try_from(fact.response_millis)?,
-            call_count: fact.call_count.map(i64::try_from).transpose()?,
+            purpose: None,
+            usage_status: match observation.usage_status {
+                crate::UsageReportStatus::Reported => any_agent::usage::UsageStatus::Reported,
+                crate::UsageReportStatus::Invalid => any_agent::usage::UsageStatus::Invalid,
+                crate::UsageReportStatus::Missing => any_agent::usage::UsageStatus::Missing,
+                crate::UsageReportStatus::LegacyUnknown => {
+                    any_agent::usage::UsageStatus::LegacyUnknown
+                }
+                crate::UsageReportStatus::Partial => any_agent::usage::UsageStatus::Partial,
+            },
+            first_output_source: observation.timing.first_output_source,
+            throughput_valid: observation.timing.has_throughput_sample(),
+            completed_at: fact.completed_at,
+            account_id: Some(fact.account_id.clone()),
+            account_display_name: Some(fact.sample.account_display_name.clone()),
+            model_id: fact.sample.configured_model.clone(),
+            sent_model: None,
+            reported_model: fact.sample.reported_model.clone(),
+            effort: fact.sample.effort.clone(),
+            requested_service_tier: Some("notApplicable".into()),
+            output_tokens: Some(fact.sample.output_tokens),
+            ttft_millis: fact.sample.ttft_millis,
+            decode_millis: fact.sample.decode_millis,
+            response_millis: Some(fact.sample.response_millis),
+            session_id: Some(fact.agent.session_id.clone()),
+            agent_id: Some(fact.agent.agent_id.clone()),
+            source: performance::SOURCE_AGY_LOG,
+            evidence: performance::EVIDENCE_MEASURED,
+            unit: performance::UNIT_ACP_GENERATION,
+            call_count: None,
         },
     )
     .await?;
-    Ok(MaterialChanges {
-        performance: true,
-        costs: costs_changed,
-        usage,
-        acp_cost,
-        ..Default::default()
-    })
+    changes.performance = true;
+
+    // 迟到的明细归回原调用：撤回该轮次此前写入的整轮正文估算，避免与明细重复计量。
+    if let Some(parent) = read_acp_terminal(db, &fact.parent_record_id).await? {
+        ensure!(
+            parent.session_id.as_deref() == Some(fact.agent.session_id.as_str())
+                && parent.agent_id.as_deref() == Some(fact.agent.agent_id.as_str()),
+            "ACP generation belongs to another agent's prompt"
+        );
+        // 归属不只看 session/agent：run 与账号也必须与所属 prompt 一致。
+        ensure!(
+            parent.run_id.as_deref() == fact.run_id.as_deref(),
+            "ACP generation belongs to another run of prompt {}",
+            fact.parent_record_id
+        );
+        ensure!(
+            parent.agy_prompt_index.is_none(),
+            "ACP prompt {} already carries turn-level evidence",
+            fact.parent_record_id
+        );
+        let before: crate::TerminalObservation = serde_json::from_str(&parent.observation_json)?;
+        ensure!(
+            before
+                .account_id
+                .as_deref()
+                .is_none_or(|account| account == fact.account_id.as_str())
+                && before
+                    .acp_cost_scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.session.account_id == fact.account_id),
+            "ACP generation account differs from its prompt {}",
+            fact.parent_record_id
+        );
+        if before.unit == crate::ObservationUnit::AcpPrompt
+            && before.evidence != crate::Evidence::Unknown
+        {
+            let mut after = before.clone();
+            strip_estimate(&mut after);
+            replace_acp_terminal_observation(
+                db,
+                &fact.parent_record_id,
+                &serde_json::to_string(&after)?,
+            )
+            .await?;
+            delete_performance_sample(db, &fact.thread_id, &fact.parent_record_id).await?;
+            changes
+                .usage
+                .push(usage::UsageChange::terminal(Some(&before), &after)?);
+            changes.performance = true;
+        }
+    }
+    Ok(changes)
 }
 
 /// A remote cumulative stream belongs to one local Agent, independently of

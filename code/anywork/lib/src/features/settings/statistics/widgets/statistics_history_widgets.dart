@@ -538,10 +538,15 @@ class StatisticsCompactHistoryCard extends StatelessWidget {
   }
 }
 
+/// 空串与缺失同样表示「未采集」；历史行既不展示也不比较空身份。
+String? _knownIdentity(String? value) =>
+    value == null || value.isEmpty ? null : value;
+
 /// 历史行模型身份：第一行为请求（配置）模型，缺失时回退发送模型或历史模型；
-/// 仅在配置与发送模型都存在且不同时展示映射行，发送与响应模型都存在且不同时
-/// 展示橙色上游响应行并跟随不匹配徽标；未报告/未采集仅保留中性文字提示。
-/// 样本来源与证据由同一行的独立列呈现，这里不再重复。
+/// 仅在配置与发送模型都存在且不同时展示映射行；响应模型与当前展示身份不同时
+/// 展示橙色上游响应行并跟随不匹配徽标——发送模型缺失时以配置模型为比较基准，
+/// 因此「未报告发送模型、但响应模型与配置模型不同」同样可见；未报告/未采集仅保留
+/// 中性文字提示。样本来源与证据由同一行的独立列呈现，这里不再重复。
 class _ModelIdentity extends StatelessWidget {
   const _ModelIdentity({required this.sample});
 
@@ -549,12 +554,15 @@ class _ModelIdentity extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final configured = sample.modelId;
-    final sent = sample.sentModel;
-    final reported = sample.reportedModel;
+    // 空串与缺失同样表示「未采集」：行内不展示空身份，也不参与差异比较。
+    final configured = _knownIdentity(sample.modelId);
+    final sent = _knownIdentity(sample.sentModel);
+    final reported = _knownIdentity(sample.reportedModel);
     final hasMapping = configured != null && sent != null && configured != sent;
+    // 上游响应模型与当前展示身份比较：优先发送模型，缺失时退回配置模型。
+    final compared = sent ?? configured;
     final responseDiffers =
-        sent != null && reported != null && reported != sent;
+        reported != null && compared != null && reported != compared;
     final mismatched =
         sample.modelMatchState == StatisticsModelMatchState.mismatched;
     final neutralStatus = switch (sample.modelMatchState) {

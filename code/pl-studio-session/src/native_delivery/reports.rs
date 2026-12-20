@@ -103,6 +103,22 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn failed_turn_settles_its_message_trigger_before_any_inbox_message_was_consumed() {
+        let snapshot = ThreadSnapshot {
+            consumed_messages: 0,
+            ..Default::default()
+        };
+        let turn = turn("message:12:6d1c6a3e-1d3f-4c31-9f0e-2d0f0f0f0f0f", None);
+
+        assert_eq!(
+            native_terminal_settlement(&snapshot, &turn),
+            crate::wake_leases::NativeTerminalSettlement::new(12),
+            "a model failure before context delivery still settles only the message that started its Turn"
+        );
+    }
+
     use any_agent::model::{ModelFailureFacts, ModelFailureKind};
 
     #[test]

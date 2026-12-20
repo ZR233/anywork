@@ -18,6 +18,14 @@ use pl_tool::finish_turn::{ReviewDisposition, SavedFinishTurn};
 const FORMAT: &str = "pl.studio.turn-report";
 const VERSION: u32 = 3;
 
+/// Whether a terminal Turn represents a successful completion.
+///
+/// The Native collaboration contract treats every other terminal outcome as requiring immediate
+/// parent attention; the exact provider error kind is intentionally irrelevant.
+pub fn is_successful_terminal(state: &TurnState) -> bool {
+    matches!(state, TurnState::Finished(TurnOutcome::Completed))
+}
+
 /// Identity of the original terminal effect, never the later close/checkpoint watermark.
 pub fn terminal_report_id(
     child_id: &str,
@@ -242,10 +250,7 @@ pub fn freeze_terminal(
             || snapshot.continuation.is_some();
         let reason = if !valid_binding {
             Some(ReviewConclusionReason::InvalidFrozenBinding)
-        } else if !matches!(
-            turn.state,
-            any_agent::thread::TurnState::Finished(any_agent::thread::TurnOutcome::Completed)
-        ) {
+        } else if !is_successful_terminal(&turn.state) {
             Some(ReviewConclusionReason::AbnormalTerminal)
         } else if unsettled {
             Some(ReviewConclusionReason::UnsettledWork)
@@ -657,14 +662,14 @@ pub fn read_terminal_receipt(payload: &OpaquePayload) -> Result<(Vec<String>, Ta
         "external Native report has an unexpected frozen envelope"
     );
     let report: FrozenReport = serde_json::from_str(payload.content())?;
-    let status = match report.turn.state {
-        TurnState::Finished(TurnOutcome::Completed) => TaskStatus::Succeeded,
+    let status = match &report.turn.state {
         TurnState::Cancelled => TaskStatus::Cancelled,
         TurnState::Interrupted => TaskStatus::Interrupted,
-        TurnState::Failed { .. } | TurnState::Finished(_) => TaskStatus::Failed,
         TurnState::Running => {
             anyhow::bail!("an unfinished Native Turn cannot publish a terminal report")
         }
+        state if is_successful_terminal(state) => TaskStatus::Succeeded,
+        _ => TaskStatus::Failed,
     };
     Ok((report.run_refs, status))
 }
@@ -752,5 +757,27 @@ mod identity_tests {
             "legacy-child",
             3
         ));
+    }
+
+    #[test]
+    fn only_completed_is_a_successful_terminal_for_parent_attention() {
+        assert!(is_successful_terminal(&TurnState::Finished(
+            TurnOutcome::Completed
+        )));
+        for state in [
+            TurnState::Failed {
+                description: "arbitrary failure".into(),
+                model_failure: None,
+            },
+            TurnState::Cancelled,
+            TurnState::Interrupted,
+            TurnState::Finished(TurnOutcome::WaitingInteraction),
+            TurnState::Finished(TurnOutcome::StepLimit),
+        ] {
+            assert!(
+                !is_successful_terminal(&state),
+                "{state:?} must not be treated as a successful terminal"
+            );
+        }
     }
 }

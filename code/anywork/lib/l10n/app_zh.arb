@@ -3862,6 +3862,8 @@
   "statisticsEvidenceEstimated": "估算",
   "statisticsUnitApiAttempt": "API 调用",
   "statisticsUnitAcpPrompt": "ACP 提示",
+  "statisticsUnitAcpGeneration": "ACP 生成",
+  "statisticsUnitAcpGenerationCalls": "ACP 生成 · {count} 次调用",
   "composerCancelPreparation": "取消发送准备",
   "attachmentSnapshot": "快照",
   "attachmentLocation": "位置引用",

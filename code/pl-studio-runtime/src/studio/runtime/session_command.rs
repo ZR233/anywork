@@ -192,6 +192,7 @@ impl SessionCommandOwner {
         );
         let content = serde_json::to_string(&body)?;
         let session = self.reads.require_session(host_thread_id)?;
+        session.break_parent_wake_gate(host_thread_id);
         session
             .notify_parent(
                 host_thread_id,

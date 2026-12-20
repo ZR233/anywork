@@ -11,6 +11,8 @@ import 'package:anywork/src/features/settings/accounts/state/account_view_key_va
 import 'package:anywork/src/features/settings/accounts/widgets/account_list_item.dart';
 import 'package:anywork/src/features/settings/settings_section.dart'
     as settings;
+import 'package:anywork/src/features/settings/statistics/state/statistics_view_state.dart'
+    show StatisticsSection;
 import 'package:anywork/src/features/settings/statistics/widgets/statistics_formatters.dart';
 import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -21,6 +23,7 @@ import 'package:anywork_client/statistics.dart'
         AgentKey,
         ObservationUnit,
         StatisticsEvidence,
+        StatisticsModelMatchState,
         StatisticsSample,
         StatisticsSource;
 import 'package:anywork_client/studio_client.dart';
@@ -788,6 +791,8 @@ void main() {
         final expectedReportedModel =
             Platform.environment['ANYWORK_AGY_EXPECT_REPORTED_MODEL'];
         if (requireMeasurement || expectedReportedModel != null) {
+          // 终态最近实测速度来自本轮最新生成；AGY 日志补读可能晚于 prompt 终态，
+          // 因此这里给出有界等待，但不放宽来源要求。
           await scene.until(
             () =>
                 graph.agentStatisticsRepository
@@ -797,6 +802,7 @@ void main() {
                     ?.source ==
                 StatisticsSource.agYLog,
             'AGY measurement is committed for the current Agent',
+            timeout: const Duration(seconds: 120),
           );
         }
         final performance = owner.state.lastCompleted!.textPerformance;
@@ -832,61 +838,151 @@ void main() {
         const SettingsRoute(section: settings.SettingsSection.statistics)
             .go(settingsContext);
         final history = find.byKey(StudioDriverKeys.statisticsHistory);
+        final sectionSwitch = find.byType(SegmentedButton<StatisticsSection>);
         await scene.until(
-          () => history.evaluate().length == 1,
-          'statistics settings',
+          () =>
+              history.evaluate().length == 1 &&
+              sectionSwitch.evaluate().length == 1,
+          'statistics settings page',
         );
         final labels = tester.element(history).l10n;
-        await tester.tap(find.text(labels.settingsStatisticsHistoryTitle));
+        // 分段按钮按真实文案键进入调用记录；旧标题键在英文界面下不是同一个控件。
+        await tester.tap(
+          find.descendant(
+            of: sectionSwitch,
+            matching: find.text(labels.statisticsTabHistory),
+          ),
+        );
         final statistics = graph.statisticsRepository;
         List<StatisticsSample> samples() =>
             statistics.state.snapshot?.history
                 .where((sample) => sample.threadId == threadId)
                 .toList() ??
             const [];
+        // 新契约：每次生成单独成行，单位为 acpGeneration，不再携带提示词内部调用次数。
+        List<StatisticsSample> generations() => samples()
+            .where((sample) => sample.unit == ObservationUnit.acpGeneration)
+            .toList();
+        final requiresGenerations =
+            requireMeasurement || expectedReportedModel != null;
+        // 账本按生成索引取该轮最新明细；调用 id 末段即生成索引（`agy:账号:会话:索引`）。
+        int generationIndex(StatisticsSample row) =>
+            int.tryParse(row.callId.split(':').last) ?? -1;
+        List<StatisticsSample> sorted(Iterable<StatisticsSample> rows) =>
+            [...rows]..sort((a, b) {
+              final byIndex = generationIndex(a).compareTo(generationIndex(b));
+              if (byIndex != 0) return byIndex;
+              final byTime = a.completedAt.compareTo(b.completedAt);
+              return byTime != 0 ? byTime : a.callId.compareTo(b.callId);
+            });
+        List<StatisticsSample> orderedGenerations() => sorted(generations());
+        List<StatisticsSample> orderedRows() =>
+            sorted(requiresGenerations ? generations() : samples());
+        // 成本是默认分区：滚动视图在任一分区都存在，只有本次行真正渲染才算就绪。
         await scene.until(
-          () => samples().any(
-            (sample) =>
-                !requireMeasurement || sample.source == StatisticsSource.agYLog,
-          ),
-          'ACP speed reaches production statistics',
+          () {
+            final rows = orderedRows();
+            if (rows.isEmpty) return false;
+            if (requiresGenerations &&
+                !rows.every(
+                  (sample) => sample.source == StatisticsSource.agYLog,
+                )) {
+              return false;
+            }
+            return find
+                    .byKey(
+                      StudioDriverKeys.statisticsHistoryCall(rows.last.callKey),
+                    )
+                    .evaluate()
+                    .length ==
+                1;
+          },
+          'AGY generation rows reach the production statistics history',
+          timeout: const Duration(seconds: 120),
         );
+        final ordered = orderedRows();
+        final sample = ordered.last;
+        final generationRows = generations();
         final historyRow = find.byKey(
-          StudioDriverKeys.statisticsHistoryCall(samples().first.callKey),
+          StudioDriverKeys.statisticsHistoryCall(sample.callKey),
         );
-        await scene.until(
-          () => historyRow.evaluate().length == 1,
-          'ACP settings history row',
-        );
-        final sample = samples().single;
-        expect(sample.agent, agent);
-        expect(sample.unit, ObservationUnit.acpPrompt);
+        for (final row in samples()) {
+          // 同一 Agent 的统计行身份稳定，且都属于本会话线程。
+          expect(row.agent, agent);
+          expect(row.threadId, threadId);
+        }
+        for (final row in generationRows) {
+          expect(row.source, StatisticsSource.agYLog);
+          expect(row.evidence, StatisticsEvidence.measured);
+          expect(row.unit, ObservationUnit.acpGeneration);
+          expect(row.callCount, isNull, reason: '生成行不再携带提示词内部调用次数');
+          expect(row.tokensPerSecond, greaterThan(0));
+          expect(row.totalResponseMillis, greaterThan(0));
+          final usage = row.usage;
+          expect(usage, isNotNull, reason: '生成行携带账本实测词元');
+          expect(usage!.outputTokens, greaterThan(0));
+          if (usage.inputTokens != null && usage.cacheReadTokens != null) {
+            expect(
+              usage.cacheReadTokens! + (usage.cacheWriteTokens ?? 0),
+              lessThanOrEqualTo(usage.inputTokens!),
+              reason: '缓存读写不超过输入总量',
+            );
+          }
+          // AGY 不报告发送模型：无发送证据时既不推算 sent，也不得误标不匹配。
+          expect(row.sentModel, isNull, reason: '生成行不报告发送模型');
+          expect(
+            row.modelMatchState,
+            isNot(StatisticsModelMatchState.mismatched),
+            reason: '无发送证据时不得误标模型不匹配',
+          );
+          if (row.reportedModel != null) {
+            expect(
+              row.modelMatchState,
+              StatisticsModelMatchState.legacyUnknown,
+              reason: '无发送证据但有报告模型时保持未知状态',
+            );
+          }
+          // 同一轮验收不切换配置模型，生成行的配置模型身份保持稳定。
+          expect(row.modelId, generationRows.first.modelId);
+        }
+        // 正文估算行仍保持估算证据，不会被当作实测。
+        for (final estimate in samples().where(
+          (row) => row.isAcpTextEstimate,
+        )) {
+          expect(estimate.evidence, StatisticsEvidence.estimated);
+        }
         if (requireMeasurement) {
-          expect(sample.source, StatisticsSource.agYLog);
-          expect(sample.callCount, greaterThan(0));
+          final completed = graph.agentStatisticsRepository
+              .stateOf(agent)
+              ?.snapshot
+              ?.lastCompleted;
+          expect(completed?.source, StatisticsSource.agYLog);
+          // 终态最近实测速度来自本轮最新生成。
           expect(
             readout.tokensPerSecond,
             closeTo(sample.tokensPerSecond!, 0.0001),
           );
+          expect(
+            completed?.tokensPerSecond,
+            closeTo(sample.tokensPerSecond!, 0.0001),
+          );
         }
-        if (sample.isAcpTextEstimate) {
+        if (!requiresGenerations && generations().isEmpty) {
+          // 未要求实测且没有生成行时，仍核对正文估算行与本次 prompt 的真实读数。
+          expect(sample.isAcpTextEstimate, isTrue);
           expect(sample.evidence, StatisticsEvidence.estimated);
           expect(sample.completionTokens, performance.estimatedOutputTokens);
           expect(sample.totalResponseMillis, performance.responseMillis);
           expect(sample.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
-        } else {
-          expect(sample.source, StatisticsSource.agYLog);
-          expect(sample.evidence, StatisticsEvidence.measured);
-          expect(sample.tokensPerSecond, greaterThan(0));
         }
         if (expectedReportedModel != null) {
-          expect(sample.source, StatisticsSource.agYLog);
-          expect(sample.reportedModel, expectedReportedModel);
-          expect(sample.sentModel, isNull);
+          for (final row in generationRows) {
+            expect(row.reportedModel, expectedReportedModel);
+          }
           expect(
             find.descendant(
               of: historyRow,
-              matching: find.text(expectedReportedModel),
+              matching: find.textContaining(expectedReportedModel),
             ),
             findsOneWidget,
           );
@@ -906,6 +1002,41 @@ void main() {
             findsOneWidget,
           );
         }
+        // 真实渲染核对：无发送证据的行不得出现不匹配徽标，也不得推算发送模型映射行；
+        // 配置与报告模型不同时仍展示报告值。
+        for (final row in generationRows) {
+          final rendered = find.byKey(
+            StudioDriverKeys.statisticsHistoryCall(row.callKey),
+          );
+          if (rendered.evaluate().length != 1) continue;
+          expect(
+            find.descendant(
+              of: rendered,
+              matching: find.text(labels.statisticsModelMismatchBadge),
+            ),
+            findsNothing,
+            reason: '无发送证据的行不得展示模型不匹配徽标',
+          );
+          final showsUpstream =
+              row.modelId != null &&
+              row.reportedModel != null &&
+              row.modelId != row.reportedModel;
+          expect(
+            find.descendant(
+              of: rendered,
+              matching: find.textContaining(
+                labels.statisticsUpstreamReportedModel,
+              ),
+            ),
+            showsUpstream ? findsOneWidget : findsNothing,
+            reason: '仅在配置与报告模型不同时展示报告值',
+          );
+          expect(
+            find.descendant(of: rendered, matching: find.textContaining('↳')),
+            showsUpstream ? findsOneWidget : findsNothing,
+            reason: '无发送证据时不推算发送模型映射行',
+          );
+        }
         await scene.capture('agy-live-statistics-history');
         const StudioRoute().go(rowContext);
         await scene.until(
@@ -920,6 +1051,8 @@ void main() {
         };
         evidence['globalHistorySource'] = sample.source.name;
         evidence['globalHistoryCallCount'] = sample.callCount;
+        evidence['globalHistoryUnit'] = sample.unit?.name;
+        evidence['globalHistoryGenerationRows'] = generations().length;
         evidence['globalHistoryReportedModel'] = sample.reportedModel;
         evidence['globalHistoryOutputTokens'] = sample.completionTokens;
         evidence['globalHistoryResponseMillis'] = sample.totalResponseMillis;
@@ -927,10 +1060,116 @@ void main() {
         evidence['settingsHistoryRowVisible'] = true;
         evidence['measuredThroughputChannel'] = 'agent-statistics';
         await record('real-agy-speed-visible-and-recorded');
+        if (Platform.environment['ANYWORK_AGY_MULTI_GENERATION'] == '1') {
+          // 可选典型工具场景：让同一会话用工具读取隔离项目 README，促发多次生成。
+          final previousKeys = generations().map((row) => row.callKey).toSet();
+          final previousCompletion =
+              owner.state.lastCompleted!.completionSequence;
+          await tester.enterText(
+            find.descendant(
+              of: find.byType(AcpConversationComposerView),
+              matching: find.byType(TextField),
+            ),
+            'Use your file reading tool to read README.md in the project root, '
+            'then reply with its exact content and nothing else. '
+            'Do not run commands and do not use the network.',
+          );
+          final send = find.byKey(
+            ValueKey(AcpViewKeyValues.composerPrimaryAction(threadId)),
+          );
+          await scene.until(
+            () =>
+                send.evaluate().length == 1 &&
+                tester.widget<IconButton>(send).onPressed != null,
+            'ACP composer accepts the tool prompt',
+          );
+          await tester.tap(send);
+          evidence['promptCount'] = (evidence['promptCount'] as int) + 1;
+          // 统计页保持打开：新的生成行必须增量出现在已打开的调用记录里。
+          final reopenedContext = tester.element(
+            find.byKey(StudioDriverKeys.shell),
+          );
+          const SettingsRoute(section: settings.SettingsSection.statistics)
+              .go(reopenedContext);
+          await scene.until(
+            () =>
+                history.evaluate().length == 1 &&
+                sectionSwitch.evaluate().length == 1,
+            'statistics settings page reopened during the tool prompt',
+          );
+          await tester.tap(
+            find.descendant(
+              of: sectionSwitch,
+              matching: find.text(labels.statisticsTabHistory),
+            ),
+          );
+          bool newRowsVisible(int count) {
+            final added = generations().where(
+              (row) => !previousKeys.contains(row.callKey),
+            );
+            return added.length >= count &&
+                added.every(
+                  (row) =>
+                      find
+                          .byKey(
+                            StudioDriverKeys.statisticsHistoryCall(row.callKey),
+                          )
+                          .evaluate()
+                          .length ==
+                      1,
+                );
+          }
+
+          await scene.until(
+            () => newRowsVisible(1),
+            'first tool generation is visible before the prompt completes',
+            timeout: const Duration(seconds: 120),
+          );
+          expect(
+            owner.state.lastCompleted!.completionSequence,
+            previousCompletion,
+            reason: 'The open statistics page must update during the turn',
+          );
+          await scene.until(
+            () {
+              checkOwner();
+              return owner.state.activeRun == null &&
+                  !owner.state.sendPending &&
+                  owner.state.lastCompleted!.completionSequence >
+                      previousCompletion;
+            },
+            'the tool prompt completes while the statistics page stays open',
+            timeout: const Duration(seconds: 240),
+          );
+          await scene.until(
+            () => newRowsVisible(2),
+            'new generation rows appear incrementally on the open page',
+            timeout: const Duration(seconds: 120),
+          );
+          final grown = orderedGenerations();
+          expect(grown.length, greaterThanOrEqualTo(previousKeys.length + 2));
+          for (final row in grown) {
+            expect(row.agent, agent);
+            expect(row.unit, ObservationUnit.acpGeneration);
+            expect(row.callCount, isNull);
+            expect(row.source, StatisticsSource.agYLog);
+          }
+          evidence['multiGenerationRows'] = grown.length;
+          evidence['multiGenerationIncremental'] = true;
+          await scene.capture('agy-live-statistics-multi-generation');
+          const StudioRoute().go(tester.element(history));
+          await scene.until(
+            () =>
+                find.byType(AcpConversationComposerView).evaluate().length == 1,
+            'return to the ACP conversation after the tool prompt',
+          );
+          await record('multi-generation-statistics-observed');
+        }
         if (statisticsOnly) {
           await closeHarness();
-          evidence['coverage'] =
-              'one real AGY prompt and production settings history';
+          evidence['coverage'] = evidence['multiGenerationIncremental'] == true
+              ? 'real AGY prompts and in-turn updates on the open history page'
+              : 'one real AGY prompt and production settings history';
           evidence['verdict'] = 'passed';
           evidence['shutdown'] = 'completed';
           await record('statistics-acceptance-complete');

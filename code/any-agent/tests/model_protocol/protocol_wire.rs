@@ -998,6 +998,163 @@ fn replay_turn(prompt: &str, cancellation: CancellationToken) -> TurnInput {
 }
 
 #[tokio::test]
+async fn bundled_astra_preserves_medium_and_replays_tool_history_without_token_limits() {
+    use pl_model::{
+        completion::ReasoningConfig,
+        config::{ModelCatalogId, builtin_model_catalog},
+        model::{ModelProtocolOptions, ResponsesMaxTokensField},
+        protocol::ConnectionMode,
+        runtime::ThreadModel,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const MODEL: &str = "gpt-6.3-astra";
+    const PROMPT: &str = "Look up a value";
+    const RESPONSE_ID: &str = "resp_astra_tool";
+    const CALL_ID: &str = "call_astra";
+    const RESULT: &str = "replay-tool-marker";
+
+    let astra = builtin_model_catalog(&ModelCatalogId::new("openai").unwrap())
+        .unwrap()
+        .models
+        .into_iter()
+        .find(|model| model.base.slug == MODEL)
+        .expect("Astra must come from the bundled OpenAI catalog");
+    assert_eq!(astra.extra.max_output_tokens, Some(128_000));
+    assert!(matches!(
+        &astra.extra.binding.request.protocol,
+        ModelProtocolOptions::Responses(options)
+            if options.max_tokens_field == ResponsesMaxTokensField::Omit
+    ));
+    let effort = astra.default_effort();
+    assert_eq!(effort.as_deref(), Some("medium"));
+
+    let output = [
+        json!({"type":"reasoning","id":"rs_astra","summary":[],"encrypted_content":"synthetic-astra-reasoning"}),
+        json!({"type":"message","id":"msg_astra","role":"assistant","phase":"commentary",
+            "content":[{"type":"output_text","text":"Looking it up.","annotations":[]}]}),
+        json!({"type":"function_call","id":"fc_astra","call_id":CALL_ID,"name":"run_code",
+            "arguments":pl_provider_fixture::replay_tool_arguments()}),
+    ];
+    let mut events =
+        vec![json!({"type":"response.created","response":{"id":RESPONSE_ID,"model":MODEL}})];
+    for (index, item) in output.iter().enumerate() {
+        for event in ["response.output_item.added", "response.output_item.done"] {
+            events.push(json!({"type":event,"output_index":index,"item":item}));
+        }
+    }
+    events.push(json!({"type":"response.completed","response":{
+        "id":RESPONSE_ID,"model":MODEL,"output":output,"usage":{"input_tokens":10,"output_tokens":3}
+    }}));
+
+    for (protocol, mode) in [
+        (Protocol::ResponsesHttp, ConnectionMode::Http),
+        (Protocol::ResponsesWebSocket, ConnectionMode::WebSocket),
+    ] {
+        let reply = |events| match mode {
+            ConnectionMode::Http => Reply::Sse(events),
+            ConnectionMode::WebSocket => Reply::WebSocket(events),
+        };
+        let fixture = FixtureServer::start(vec![
+            Step::prompt(protocol, PROMPT, 0, reply(events.clone())),
+            super::program_completion_step(
+                protocol,
+                RESULT,
+                1,
+                reply(responses_text("Lookup complete.", "resp_astra_done", MODEL)),
+            ),
+        ])
+        .await
+        .unwrap();
+        let mut model = astra.clone();
+        assert!(
+            model
+                .extra
+                .binding
+                .transport
+                .supported_connection_modes
+                .contains(&mode)
+        );
+        model.extra.binding.transport.default_connection_mode = mode;
+        let runtime = pl_model::runtime::new_with_account_id(
+            "fixture",
+            pl_model::protocol::providers::openai::endpoint(Some(fixture.base_url())),
+            model,
+        )
+        .unwrap();
+        let session = ModelFactory::new(ThreadModel::new(
+            runtime,
+            Some(ReasoningConfig {
+                effort: effort.clone(),
+                summary: None,
+            }),
+        ))
+        .open_session()
+        .await
+        .unwrap();
+        let thread = crate::support::start("astra-wire".into(), session)
+            .await
+            .unwrap();
+        let executions = Arc::new(AtomicUsize::new(0));
+        thread
+            .register_tools(crate::native_program::controls(vec![replay_registration(
+                &executions,
+            )]))
+            .await
+            .unwrap();
+        let turn = thread
+            .run_turn(replay_turn(PROMPT, Default::default()))
+            .await
+            .unwrap();
+        assert_eq!(turn.outcome, TurnOutcome::Completed, "{mode:?}");
+        assert_eq!(turn.model_steps, 2, "{mode:?}");
+        thread.close().await.unwrap();
+        assert_eq!(executions.load(Ordering::Relaxed), 1, "{mode:?}");
+
+        let requests = fixture.finish().await.unwrap();
+        let [first, followup] = requests.as_slice() else {
+            panic!("expected the initial and post-tool {mode:?} requests");
+        };
+        for request in [first, followup] {
+            assert_eq!(request.body["model"], MODEL);
+            assert_eq!(request.body["reasoning"]["effort"], "medium");
+            for key in ["max_output_tokens", "max_tokens", "max_completion_tokens"] {
+                assert!(
+                    request.body.get(key).is_none(),
+                    "{mode:?} unexpectedly sent {key}"
+                );
+            }
+        }
+        assert!(first.body.get("previous_response_id").is_none());
+        let initial = first.body["input"].as_array().unwrap();
+        let next = followup.body["input"].as_array().unwrap();
+        match mode {
+            ConnectionMode::Http => {
+                assert!(followup.body.get("previous_response_id").is_none());
+                let appended = next
+                    .strip_prefix(initial.as_slice())
+                    .expect("HTTP keeps the initial input");
+                let [reasoning, commentary, call, _, _] = appended else {
+                    panic!(
+                        "HTTP must append each native item, receipt and result once: {appended:?}"
+                    );
+                };
+                assert_eq!([reasoning, commentary, call], output.each_ref());
+            }
+            ConnectionMode::WebSocket => {
+                assert_eq!(followup.body["previous_response_id"], RESPONSE_ID);
+                assert_eq!(
+                    next.len(),
+                    2,
+                    "the WS delta contains only the receipt and report"
+                );
+            }
+        }
+        super::assert_program_completion(&followup.body, CALL_ID, RESULT);
+    }
+}
+
+#[tokio::test]
 async fn program_output_schema_is_omitted_and_replayed_without_reexecution() {
     use pl_provider_fixture::RealtimeToolCall;
 

@@ -379,13 +379,10 @@ class _FrbAcpBusinessObservation
   @override
   Future<void> close() async {
     if (_disposed) return;
-    try {
-      await _acpBusinessCall(_handle.close);
-    } finally {
-      if (!_disposed) {
-        _disposed = true;
-        _handle.dispose();
-      }
+    await _acpBusinessCall(_handle.close);
+    if (!_disposed) {
+      _disposed = true;
+      _handle.dispose();
     }
   }
 }

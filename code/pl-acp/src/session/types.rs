@@ -430,6 +430,10 @@ pub struct PromptStarted {
     /// Local wall clock, the same instant later used for
     /// [`SuccessfulPromptWindow::started_at`].
     pub started_at: SystemTime,
+    /// Text representations of the dispatched request frozen at dispatch, without
+    /// retaining its body. They identify the prompt boundary in an external
+    /// conversation archive while the prompt is still running.
+    pub text: Option<PromptTextFingerprints>,
     /// Model select value frozen from the config options at dispatch time.
     /// `None` means the agent reported no Model option; it is unknown, not a
     /// default. Later `ConfigOptionUpdate` notifications never change this value.
@@ -473,6 +477,10 @@ pub enum PromptOutcome {
 pub struct PromptCompleted {
     pub run: RunId,
     pub started_at: SystemTime,
+    /// Text representations of the dispatched request frozen at dispatch; the
+    /// same identity as [`PromptStarted::text`]. A prompt that ended without a
+    /// successful window still carries its boundary identity.
+    pub text: Option<PromptTextFingerprints>,
     /// Equal to `successful_prompt_window.finished_at` when the window exists.
     pub completed_at: SystemTime,
     pub outcome: PromptOutcome,
@@ -516,6 +524,9 @@ pub enum SessionCloseReason {
 pub struct SessionClosed {
     pub run: RunId,
     pub started_at: SystemTime,
+    /// Text representations of the dispatched request frozen at dispatch; the
+    /// same identity as [`PromptStarted::text`].
+    pub text: Option<PromptTextFingerprints>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub reason: SessionCloseReason,

@@ -23,6 +23,49 @@ impl SessionRuntime {
         self.0.retain_directory_identity(identity)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn arm_parent_wake_gate_all(
+        &self,
+        parent_thread_id: &str,
+        pending_children: std::collections::BTreeSet<String>,
+    ) {
+        let gate = pl_studio_session::wake_gate::ParentWakeGate::arm_all(pending_children);
+        let mut state = self.0.state();
+        if gate.is_any() {
+            state.session.parent_wake_gates.remove(parent_thread_id);
+        } else {
+            state
+                .session
+                .parent_wake_gates
+                .insert(parent_thread_id.to_owned(), gate);
+        }
+    }
+
+    pub(crate) fn should_wake_parent_for_child(
+        &self,
+        parent_thread_id: &str,
+        child_thread_id: &str,
+        is_failure: bool,
+    ) -> bool {
+        let mut state = self.0.state();
+        let Some(gate) = state.session.parent_wake_gates.get_mut(parent_thread_id) else {
+            return true;
+        };
+        let wake = gate.record_child_settled(child_thread_id, is_failure);
+        if wake || gate.is_any() {
+            state.session.parent_wake_gates.remove(parent_thread_id);
+        }
+        wake
+    }
+
+    pub(crate) fn break_parent_wake_gate(&self, parent_thread_id: &str) {
+        self.0
+            .state()
+            .session
+            .parent_wake_gates
+            .remove(parent_thread_id);
+    }
+
     pub(crate) fn native_resources(
         &self,
         thread: &AgentHost,

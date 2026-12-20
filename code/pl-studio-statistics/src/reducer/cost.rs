@@ -9,11 +9,10 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use pl_model_types::model::{CostKind, Currency};
 
-use crate::input::{ObservationUnit, cost_rank};
+use crate::input::ObservationUnit;
 use crate::{
-    AcpCostGap, AcpCostObservation, AcpCostStreamSnapshot, AcpMeasurement, AcpRemoteSession,
-    AgentExecutionKey, AgentKey, ReportedCostKind, StatisticsAdmissionError, StatisticsInput,
-    TerminalObservation,
+    AcpCostGap, AcpCostObservation, AcpCostStreamSnapshot, AcpRemoteSession, AgentExecutionKey,
+    AgentKey, ReportedCostKind, StatisticsAdmissionError, StatisticsInput, TerminalObservation,
 };
 
 pub use aggregate::{
@@ -42,21 +41,17 @@ impl From<&AcpCostObservation> for StreamKey {
 #[derive(Debug)]
 struct Terminal {
     execution: AgentExecutionKey,
+    /// The settled projection of this record; a late revision of the same record replaces
+    /// it in place at the writer, so the reducer never keeps two versions.
     original: TerminalObservation,
-    /// The verified measurement whose non-cost facts own the upgraded projection.
-    measurement: Option<AcpMeasurement>,
-    upgraded: Option<TerminalObservation>,
-    supplemented: BTreeSet<CostKind>,
     conflicts: BTreeSet<CostKind>,
 }
 
 impl Terminal {
     fn effective(&self) -> &TerminalObservation {
-        self.upgraded.as_ref().unwrap_or(&self.original)
+        &self.original
     }
 }
-
-type MeasurementIdentity = (String, String, u64);
 
 /// Compact report state of one remote session. The durable reports and movements remain the
 /// source of detailed and time-filtered analysis.
@@ -91,7 +86,6 @@ pub struct CostReducer {
     seen_executions: BTreeSet<(AgentKey, String)>,
     owners: BTreeMap<AcpRemoteSession, AgentKey>,
     terminals: BTreeMap<(ObservationUnit, String), Terminal>,
-    measurements: BTreeMap<MeasurementIdentity, String>,
     streams: BTreeMap<StreamKey, Stream>,
     primary_currency: BTreeMap<(AcpRemoteSession, ReportedCostKind), Currency>,
     stream_gaps: BTreeMap<(AgentKey, StreamKey), BTreeSet<AcpCostGap>>,
@@ -160,9 +154,6 @@ impl CostReducer {
             .ok_or_else(|| invalid("cost revision overflow"))?;
         let (changed, result) = match input {
             StatisticsInput::Terminal(terminal) => self.record_terminal(execution, *terminal),
-            StatisticsInput::AcpMeasurement(measurement) => {
-                self.record_measurement(execution, measurement)
-            }
             StatisticsInput::AcpCost(report) => {
                 self.record_report(execution, report, self.is_current(execution))
             }
@@ -394,101 +385,9 @@ impl CostReducer {
             Terminal {
                 execution: execution.clone(),
                 original: terminal,
-                measurement: None,
-                upgraded: None,
-                supplemented: BTreeSet::new(),
                 conflicts: BTreeSet::new(),
             },
         );
-        (true, Ok(()))
-    }
-
-    fn record_measurement(
-        &mut self,
-        execution: &AgentExecutionKey,
-        measurement: AcpMeasurement,
-    ) -> Transition {
-        let valid_lease = self.is_current(execution) && measurement.agent == execution.agent;
-        let Some(record) = self
-            .terminals
-            .get_mut(&(ObservationUnit::AcpPrompt, measurement.record_id.clone()))
-            .filter(|record| {
-                valid_lease
-                    && record.execution == *execution
-                    && record.original.unit == ObservationUnit::AcpPrompt
-            })
-        else {
-            return rejected(
-                self.record_gaps.insert(execution.agent.clone()),
-                "measurement has no terminal in the current lease",
-            );
-        };
-        let identity = (
-            measurement.account_id.clone(),
-            measurement.conversation_id.clone(),
-            measurement.prompt_index,
-        );
-        if self
-            .measurements
-            .get(&identity)
-            .is_some_and(|id| id != &measurement.record_id)
-            || record
-                .measurement
-                .as_ref()
-                .is_some_and(|previous| !same_measurement(previous, &measurement))
-        {
-            let prior = record.conflicts.len();
-            record
-                .conflicts
-                .extend([CostKind::Standard, CostKind::Actual]);
-            return rejected(
-                prior != record.conflicts.len(),
-                "measurement conflicts with settled evidence",
-            );
-        }
-        let mut upgraded = match measurement.upgrade(&record.original) {
-            Ok(upgraded) => upgraded,
-            Err(error) => return (self.record_gaps.insert(execution.agent.clone()), Err(error)),
-        };
-        let mut conflicts = BTreeSet::new();
-        let mut supplemented = record.supplemented.clone();
-        for (kind, selected) in [
-            (CostKind::Standard, &mut upgraded.costs.standard),
-            (CostKind::Actual, &mut upgraded.costs.actual),
-        ] {
-            let current = record.effective().costs.get(kind);
-            *selected = current.clone();
-            let Some(candidate) = measurement.costs.as_ref().map(|costs| costs.get(kind)) else {
-                continue;
-            };
-            let (prior_rank, next_rank) = (cost_rank(&current.value), cost_rank(&candidate.value));
-            let replaces_terminal_estimate = prior_rank == 1 && !supplemented.contains(&kind);
-            if next_rank > prior_rank || next_rank == prior_rank && replaces_terminal_estimate {
-                *selected = candidate.clone();
-                supplemented.insert(kind);
-            } else if next_rank != 0 && next_rank == prior_rank && candidate != current {
-                conflicts.insert(kind);
-            }
-        }
-        if !conflicts.is_empty() {
-            let previous = record.conflicts.len();
-            record.conflicts.extend(conflicts);
-            return rejected(
-                record.conflicts.len() != previous,
-                "measurement cost contradicts equally strong evidence",
-            );
-        }
-        if record.measurement.is_some()
-            && record.effective() == &upgraded
-            && record.supplemented == supplemented
-        {
-            return (false, Ok(()));
-        }
-        self.measurements
-            .insert(identity, measurement.record_id.clone());
-        record.supplemented = supplemented;
-        record.measurement.get_or_insert(measurement);
-        record.upgraded = Some(upgraded);
         (true, Ok(()))
     }
 
@@ -567,18 +466,6 @@ impl CostReducer {
 }
 
 type Transition = (bool, Result<(), StatisticsAdmissionError>);
-
-fn same_measurement(left: &AcpMeasurement, right: &AcpMeasurement) -> bool {
-    left.run_id == right.run_id
-        && left.window == right.window
-        && left.account_id == right.account_id
-        && left.conversation_id == right.conversation_id
-        && left.prompt_index == right.prompt_index
-        && left.usage == right.usage
-        && left.response_millis == right.response_millis
-        && left.calls == right.calls
-        && left.reported_model == right.reported_model
-}
 
 fn invalid(reason: &'static str) -> StatisticsAdmissionError {
     StatisticsAdmissionError::Invalid { reason }

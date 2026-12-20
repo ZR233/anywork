@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod agy_live_acceptance;
 mod close;
 pub(in crate::studio::runtime) mod continuation;
 #[cfg(test)]

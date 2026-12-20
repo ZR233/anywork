@@ -73,7 +73,7 @@ pub enum TurnStreamItem {
     TurnStarted(TurnRecord),
     TextDelta(String),
     TextReplaced { item_id: String, text: String },
-    ToolStarted(TaskRecord),
+    ToolStarted(Box<TaskRecord>),
     ToolCompleted(ToolDelivery),
     PermissionRequired(PermissionRecord),
     InteractionRequired(InteractionRecord),
@@ -416,7 +416,7 @@ impl TurnObserver {
             self.call_ids.insert(task.call_id.clone());
             if task.status == TaskStatus::Running && task.revision == 1 {
                 self.items
-                    .push_back(TurnStreamItem::ToolStarted(task.clone()));
+                    .push_back(TurnStreamItem::ToolStarted(Box::new(task.clone())));
             }
         }
         for delivery in effect

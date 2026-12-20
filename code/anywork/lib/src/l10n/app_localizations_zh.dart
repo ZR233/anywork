@@ -8721,6 +8721,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statisticsUnitAcpPrompt => 'ACP 提示';
 
   @override
+  String get statisticsUnitAcpGeneration => 'ACP 生成';
+
+  @override
+  String statisticsUnitAcpGenerationCalls(int count) {
+    return 'ACP 生成 · $count 次调用';
+  }
+
+  @override
   String get composerCancelPreparation => '取消发送准备';
 
   @override

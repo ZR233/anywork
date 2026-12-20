@@ -6,6 +6,20 @@ use pl_protocol::{
 
 use super::{redact_secret_like_values, transport_failure};
 
+/// Whether the HTTP send failed on a timeout before response headers arrived.
+/// An HTTP status or a body-read failure does not carry that timing information.
+pub fn is_http_request_timeout(failure: &ProviderFailure) -> bool {
+    failure.kind == Kind::Transport
+        && failure.context.stage == ProviderFailureStage::Request
+        && failure.http_status.is_none()
+        && failure.sources().any(|source| {
+            source.is::<tokio::time::error::Elapsed>()
+                || source
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(reqwest::Error::is_timeout)
+        })
+}
+
 pub fn reqwest_error_to_pure(error: reqwest::Error) -> PureError {
     let error = error.without_url();
     let detail = reqwest_error_detail(&error);
@@ -46,6 +60,9 @@ fn reqwest_error_detail(error: &reqwest::Error) -> String {
     let mut detail = redact_secret_like_values(&error.to_string());
     if error.is_timeout() {
         detail.push_str("; timeout=true");
+        if error.is_connect() {
+            detail.push_str("; connect=true");
+        }
     }
     let mut source = error.source();
     for _ in 0..8 {

@@ -1,287 +1,286 @@
-use sea_orm::sqlx::query;
+//! Reader regressions: generations are counted per `gen_metadata` row, references may mix
+//! model and tool steps, and an unproven owner keeps a generation pending.
 
-use super::fixture::{FINISH, Fixture, START, TEXT, at, fingerprint, usage};
-use super::{PromptMatch, TurnUsage, read_turn};
+use super::fixture::{self, Fixture, TEXT};
+use super::*;
 
-#[tokio::test]
-async fn a_missing_step_or_disputed_counter_does_not_create_a_full_prompt_total() {
-    for (step_counters, gen_counters, cache_read, cache_write) in [
-        // The second generation has no input-side counters at all.
-        (&[][..], &[][..], None, None),
-        // The copies disagree on cache reads; known cache writes still sum.
-        (
-            &[0x10, 70, 0x28, 20][..],
-            &[0x10, 70, 0x28, 21][..],
-            None,
-            Some(0),
-        ),
-    ] {
-        let mut fixture = Fixture::new().await;
-        fixture.prompt(2, 100).await;
-        // Only the generation copy carries the first call's input breakdown.
-        fixture.model(3, 101, 103, 40).await;
-        fixture
-            .generation_with_counters(0, &[3], 40, None, &[0x10, 30, 0x28, 50])
-            .await;
-        fixture
-            .model_with_counters(4, 105, 107, 60, step_counters)
-            .await;
-        fixture
-            .generation_with_counters(1, &[4], 60, None, gen_counters)
-            .await;
-        let observed = fixture
-            .read()
-            .await
-            .expect("both output pairs still verify");
-        assert_eq!(observed.calls, 2);
-        assert_eq!(observed.response_millis, 4_000);
-        assert_eq!(observed.counters.output_tokens, Some(100));
-        assert_eq!(observed.counters.reasoning_tokens, Some(20));
-        assert_eq!(observed.counters.cache_read_tokens, cache_read);
-        assert_eq!(observed.counters.cache_write_tokens, cache_write);
-        assert_eq!(observed.counters.input_tokens, None);
-        assert_eq!(observed.counters.total_tokens, None);
+fn boundary(finished: bool) -> PromptBoundary {
+    PromptBoundary {
+        run_id: "7:1".into(),
+        record_id: "acp:generation:1".into(),
+        started_at: fixture::at(fixture::START),
+        finished_at: finished.then(|| fixture::at(fixture::FINISH)),
+        prompt: PromptMatch::LastUserText(fixture::fingerprint(TEXT)),
     }
 }
 
-impl Fixture {
-    async fn read(&self) -> Option<TurnUsage> {
-        self.read_prompt(PromptMatch::LastUserText(fingerprint(TEXT)))
-            .await
-    }
-
-    async fn read_prompt(&self, prompt: PromptMatch) -> Option<TurnUsage> {
-        read_turn(&self.database, at(START), at(FINISH), prompt).await
-    }
-}
-
-#[tokio::test]
-async fn aggregates_only_current_models_using_total_generation_time() {
-    let mut fixture = Fixture::new().await;
-    fixture.prompt(0, 91).await;
-    fixture.model(1, 92, 95, 40).await;
-    fixture.generation(0, &[1], 40).await;
+async fn two_generation_turn(fixture: &mut Fixture) {
     fixture.prompt(2, 100).await;
-    fixture.set_prompt_payload(2, "  一个合成请求\n", &[]).await;
-    fixture.model(3, 101, 107, 60).await;
-    fixture.step(4, 21, 3, &[]).await;
-    fixture.generation(1, &[3, 4], 60).await;
-    fixture.model(5, 108, 113, 30).await;
-    fixture.generation(2, &[5], 30).await;
-    fixture.prompt(6, 116).await;
-    fixture.model(7, 117, 121, 80).await;
-    fixture.generation(3, &[7], 80).await;
-
-    assert_eq!(
-        fixture.read().await,
-        Some(usage(90, 11_000, 2, 2)),
-        "the prompt index is the user-input step that opened the measured turn",
-    );
-}
-
-#[tokio::test]
-async fn reports_only_a_concrete_model_shared_by_all_current_steps() {
-    let neon = b"gemini-4-neon".as_slice();
-    for (model, expected) in [
-        (Some(neon), Some("gemini-4-neon")),
-        (Some(b"gemini-other".as_slice()), None),
-        (Some(b"gemini-default".as_slice()), None),
-        (Some(b"\xff".as_slice()), None),
-        (None, None),
+    // A tool step of the same turn; a generation may reference it next to its model step.
+    fixture.step(4, 132, 3, &[0x0a, 2, 0x08, 102]).await;
+    for (model, start, counters) in [
+        (3, 101, &[0x10, 50, 0x20, 10, 0x28, 30][..]),
+        (5, 105, &[0x10, 20, 0x28, 60]),
     ] {
-        let mut fixture = Fixture::new().await;
-        fixture.prompt(0, 91).await;
-        fixture.model(1, 92, 95, 40).await;
         fixture
-            .generation_with_model(0, &[1], 40, Some(b"older-model"))
+            .model_with_counters(model, start, start + 1, 40, counters)
             .await;
-        fixture.prompt(2, 100).await;
-        fixture.model(3, 101, 105, 60).await;
-        fixture.model(4, 106, 110, 30).await;
-        fixture.generation_with_model(1, &[3], 60, Some(neon)).await;
-        fixture.generation_with_model(2, &[4], 30, model).await;
-        assert_eq!(
-            fixture.read().await,
-            Some(TurnUsage {
-                reported_model: expected.map(str::to_owned),
-                ..usage(90, 8_000, 2, 2)
-            }),
-            "optional model bytes: {model:?}",
+    }
+    // The first generation references the model step and the tool step together.
+    fixture
+        .generation_with_counters(0, &[3, 4], 40, None, &[0x10, 50, 0x20, 10, 0x28, 30])
+        .await;
+    fixture
+        .generation_with_counters(1, &[5], 40, None, &[0x10, 20, 0x28, 60])
+        .await;
+}
+
+#[tokio::test]
+async fn generations_are_counted_per_row_and_may_reference_tool_steps() {
+    let mut fixture = Fixture::new().await;
+    two_generation_turn(&mut fixture).await;
+    let scan = read_generations(&fixture.database, &[boundary(true)], None, &[])
+        .await
+        .expect("identified archive");
+    assert!(scan.pending.is_empty(), "both owners are proven");
+    assert!(scan.skipped.is_empty(), "both generations verify");
+    assert_eq!(scan.cursor, Some(1));
+    let [first, second] = scan.generations.as_slice() else {
+        panic!(
+            "expected exactly two generations, got {:?}",
+            scan.generations
         );
-    }
-}
+    };
+    assert_eq!((first.generation_index, second.generation_index), (0, 1));
+    assert_eq!(first.prompt_index, 2);
+    assert_eq!(second.prompt_index, 2);
+    assert_eq!(first.counters.output_tokens, Some(40));
+    assert_eq!(first.counters.input_tokens, Some(90));
+    // 真机字段映射：字段 5 是缓存读、字段 4 是缓存写。
+    assert_eq!(first.counters.cache_read_tokens, Some(30));
+    assert_eq!(first.counters.cache_write_tokens, Some(10));
+    assert_eq!(first.counters.total_tokens, Some(130));
+    assert_eq!(second.counters.input_tokens, Some(80));
+    assert_eq!(first.response_millis, 1_000);
+    assert_eq!(first.ttft_millis, Some(1_000));
+    assert_eq!(first.streaming_millis, Some(1_000));
 
-#[tokio::test]
-async fn rejects_unattributable_and_incompatible_turns() {
-    for (scenario, mutation) in [
-        (
-            "historical prompt only",
-            "UPDATE steps SET metadata = x'0a02085b' WHERE idx = 0",
-        ),
-        (
-            "two current prompts",
-            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (2, 14, 3, x'0a02086c')",
-        ),
-        ("canceled model", "UPDATE steps SET status = 6 WHERE idx = 1"),
-        (
-            "completion after the end of ACP",
-            "UPDATE steps SET metadata = x'0a0208653a020869420208744a061828480a501e' WHERE idx = 1",
-        ),
-        (
-            "disagreeing output tokens",
-            "UPDATE gen_metadata SET data = x'0a1022061829480a501f5a02080162020801120101'",
-        ),
-        (
-            "duplicate generation reference",
-            "INSERT INTO gen_metadata SELECT 1, data FROM gen_metadata WHERE idx = 0",
-        ),
-        (
-            "generation references model step 1 and missing step 9999",
-            "UPDATE gen_metadata SET data = x'0a1022061828480a501e5a020801620208011203018f4e'",
-        ),
-        (
-            "five seconds of streaming exceeds four seconds of generation",
-            "UPDATE gen_metadata SET data = x'0a1022061828480a501e5a02080162020805120101'",
-        ),
-        ("missing generation", "DELETE FROM gen_metadata"),
-        (
-            "incompatible protobuf",
-            "UPDATE gen_metadata SET data = x'0aff'",
-        ),
-        (
-            "oversized generation",
-            "UPDATE gen_metadata SET data = zeroblob(1048577)",
-        ),
-        (
-            "unsupported prompt format",
-            "UPDATE steps SET step_format = 1 WHERE idx = 0",
-        ),
-        (
-            "step scan truncated before the prompt",
-            "WITH RECURSIVE extra(idx) AS (VALUES(2) UNION ALL SELECT idx + 1 FROM extra WHERE idx < 514)
-             INSERT INTO steps (idx, step_type, status) SELECT idx, 21, 3 FROM extra",
-        ),
-        (
-            "unrelated database identity",
-            "UPDATE trajectory_meta SET cascade_id = '03a938eb-fd02-4ee6-a0a8-1f1bbfe874a9'",
-        ),
-    ] {
-        let mut fixture = Fixture::new().await;
-        fixture.prompt(0, 100).await;
-        fixture.model(1, 101, 105, 40).await;
-        fixture.generation(0, &[1], 40).await;
-        query(mutation).execute(&mut fixture.writer).await.unwrap();
-
-        assert_eq!(fixture.read().await, None, "{scenario}");
-    }
-}
-
-#[tokio::test]
-async fn verifies_the_terminal_text_item_without_an_arbitrary_suffix_match() {
-    let mut fixture = Fixture::new().await;
-    fixture.prompt(0, 100).await;
-    fixture.model(1, 101, 105, 40).await;
-    fixture.generation(0, &[1], 40).await;
-
-    let mismatched = fixture
-        .read_prompt(PromptMatch::LastUserText(fingerprint("另一个合成问")))
-        .await;
-    assert_eq!(mismatched, None);
-
-    let joined = format!("Synthetic context\n\n{TEXT}");
-    fixture.set_prompt_payload(0, &joined, &[]).await;
-    assert_eq!(fixture.read().await, None);
-    fixture
-        .set_prompt_payload(0, &joined, &[TEXT, "Synthetic later item"])
-        .await;
-    assert_eq!(fixture.read().await, None);
-
-    fixture
-        .set_prompt_payload(0, &joined, &["Synthetic context", TEXT])
-        .await;
-    assert_eq!(fixture.read().await, Some(usage(40, 4_000, 1, 0)));
-}
-
-#[tokio::test]
-async fn standalone_archive_requires_the_complete_space_joined_request() {
-    let mut fixture = Fixture::new().await;
-    fixture.prompt(0, 100).await;
-    fixture.model(1, 101, 105, 40).await;
-    fixture.generation(0, &[1], 40).await;
-
-    let joined = format!("Host context\n {TEXT}");
-    let prompt = PromptMatch::SpaceJoinedText(fingerprint(&joined));
-    fixture.set_prompt_payload(0, &joined, &[&joined]).await;
-    assert_eq!(
-        fixture.read_prompt(prompt).await,
-        Some(usage(40, 4_000, 1, 0))
-    );
-    assert_eq!(fixture.read().await, None);
-
-    let different = format!("Peer context\n {TEXT}");
-    fixture
-        .set_prompt_payload(0, &different, &[&different])
-        .await;
-    assert_eq!(fixture.read_prompt(prompt).await, None);
-    fixture.set_prompt_payload(0, &joined, &[&different]).await;
-    assert_eq!(fixture.read_prompt(prompt).await, None);
-}
-
-#[tokio::test]
-async fn reads_only_the_committed_pair_from_a_live_wal_database() {
-    let mut fixture = Fixture::new().await;
-    query("PRAGMA journal_mode = WAL")
-        .execute(&mut fixture.writer)
+    // An incremental read after the cursor returns nothing and never rescans.
+    let again = read_generations(&fixture.database, &[boundary(true)], scan.cursor, &[])
         .await
-        .unwrap();
-    query("PRAGMA wal_autocheckpoint = 0")
-        .execute(&mut fixture.writer)
-        .await
-        .unwrap();
-    fixture.prompt(0, 100).await;
-    fixture.model(1, 101, 105, 40).await;
-    fixture.generation(0, &[1], 40).await;
-    query("BEGIN IMMEDIATE")
-        .execute(&mut fixture.writer)
-        .await
-        .unwrap();
-    query("UPDATE steps SET status = 6 WHERE idx = 1")
-        .execute(&mut fixture.writer)
-        .await
-        .unwrap();
-    assert_eq!(fixture.read().await, Some(usage(40, 4_000, 1, 0)));
-    query("COMMIT").execute(&mut fixture.writer).await.unwrap();
-    assert_eq!(fixture.read().await, None);
+        .expect("identified archive");
+    assert!(again.generations.is_empty() && again.pending.is_empty());
 }
 
 #[tokio::test]
-async fn preserves_missing_and_unsupported_databases() {
+async fn a_generation_without_a_proven_owner_stays_pending() {
     let mut fixture = Fixture::new().await;
-    let missing = fixture
+    two_generation_turn(&mut fixture).await;
+    // 边界有效但与本轮文本不匹配：生成保持待定，绝不按最近一轮猜测。
+    let mut foreign = boundary(true);
+    foreign.prompt = PromptMatch::LastUserText(fixture::fingerprint("另一个合成问"));
+    let scan = read_generations(&fixture.database, &[foreign.clone()], None, &[])
+        .await
+        .expect("identified archive");
+    assert!(scan.generations.is_empty(), "no boundary proves an owner");
+    assert_eq!(scan.pending, vec![0, 1]);
+    assert!(scan.skipped.is_empty());
+
+    // 重试同一批待定索引仍然不会被错误归属。
+    let scan = read_generations(&fixture.database, &[foreign], None, &[0, 1])
+        .await
+        .expect("identified archive");
+    assert!(scan.generations.is_empty());
+    assert_eq!(scan.pending, vec![0, 1]);
+}
+
+#[tokio::test]
+async fn a_wrong_archive_identity_reads_nothing() {
+    let mut fixture = Fixture::new().await;
+    two_generation_turn(&mut fixture).await;
+    let renamed = fixture
         .directory
         .path()
-        .join("72b35c74-5fc4-4985-9a4c-2aa45db9ac81.db");
-    assert_eq!(
-        read_turn(
-            &missing,
-            at(START),
-            at(FINISH),
-            PromptMatch::LastUserText(fingerprint(TEXT)),
-        )
-        .await,
-        None,
-    );
-    assert!(!missing.exists());
-
-    query("DROP TABLE gen_metadata")
-        .execute(&mut fixture.writer)
+        .join("0f0f0f0f-0000-4000-8000-000000000000.db");
+    tokio::fs::copy(&fixture.database, &renamed)
         .await
-        .unwrap();
-    let before = std::fs::read(&fixture.database).unwrap();
-    assert_eq!(fixture.read().await, None);
-    assert_eq!(std::fs::read(&fixture.database).unwrap(), before);
-    assert_eq!(
-        std::fs::read_dir(fixture.directory.path()).unwrap().count(),
-        1
+        .expect("copy");
+    assert!(
+        read_generations(&renamed, &[boundary(true)], None, &[])
+            .await
+            .is_none(),
+        "the database name must equal the trajectory identity"
     );
+}
+
+#[tokio::test]
+async fn a_generation_referencing_several_model_steps_is_counted_once() {
+    let mut fixture = Fixture::new().await;
+    fixture.prompt(2, 100).await;
+    // 两个模型步输出相同：引用它们的那一条生成仍然只计一次，也不被整条丢弃。
+    for (model, start) in [(3, 101), (4, 103)] {
+        fixture
+            .model_with_counters(model, start, start + 1, 40, &[0x10, 50, 0x28, 30])
+            .await;
+    }
+    fixture
+        .generation_with_counters(0, &[3, 4], 40, None, &[0x10, 50, 0x28, 30])
+        .await;
+    let scan = read_generations(&fixture.database, &[boundary(true)], None, &[])
+        .await
+        .expect("identified archive");
+    assert!(
+        scan.pending.is_empty() && scan.skipped.is_empty(),
+        "{scan:?}"
+    );
+    let [only] = scan.generations.as_slice() else {
+        panic!(
+            "expected exactly one generation, got {:?}",
+            scan.generations
+        );
+    };
+    assert_eq!(only.generation_index, 0);
+    assert_eq!(only.counters.output_tokens, Some(40));
+    assert_eq!(only.counters.input_tokens, Some(80));
+}
+
+#[tokio::test]
+async fn a_conflicting_model_step_keeps_the_generation_output_and_keeps_inputs_unknown() {
+    let mut fixture = Fixture::new().await;
+    fixture.prompt(2, 100).await;
+    // 模型步报告 40，生成自身报告 50：输出与耗时以本生成证据为准，输入侧保持未知。
+    fixture
+        .model_with_counters(3, 101, 102, 40, &[0x10, 50, 0x28, 30])
+        .await;
+    fixture
+        .generation_with_counters(0, &[3], 50, None, &[])
+        .await;
+    let scan = read_generations(&fixture.database, &[boundary(true)], None, &[])
+        .await
+        .expect("identified archive");
+    assert!(
+        scan.pending.is_empty() && scan.skipped.is_empty(),
+        "{scan:?}"
+    );
+    let [only] = scan.generations.as_slice() else {
+        panic!(
+            "expected exactly one generation, got {:?}",
+            scan.generations
+        );
+    };
+    assert_eq!(only.counters.output_tokens, Some(50));
+    assert_eq!(
+        only.counters.input_tokens, None,
+        "没有可配对证据时输入保持未知"
+    );
+    assert_eq!(only.counters.cache_read_tokens, None);
+    assert_eq!(only.response_millis, 1_000);
+}
+
+#[tokio::test]
+async fn an_undecodable_prompt_row_neither_aborts_the_batch_nor_merges_turns() {
+    let mut fixture = Fixture::new().await;
+    fixture.prompt(2, 100).await;
+    // 一条无法解码的用户输入步：读取不能整批失败，它仍然把两轮隔开。
+    fixture.step(4, 14, 3, &[0xff, 0xff, 0xff]).await;
+    fixture.prompt(6, 104).await;
+    for (model, start) in [(3, 101), (7, 105)] {
+        fixture
+            .model_with_counters(model, start, start + 1, 40, &[0x10, 50])
+            .await;
+    }
+    fixture
+        .generation_with_counters(0, &[3], 40, None, &[0x10, 50])
+        .await;
+    // 第二条生成跨越了那条未知用户步：不得归属给任何一轮。
+    fixture
+        .generation_with_counters(1, &[3, 7], 40, None, &[0x10, 50])
+        .await;
+    let mut later = boundary(true);
+    later.run_id = "7:2".into();
+    later.record_id = "acp:generation:2".into();
+    later.started_at = fixture::at(104);
+    let scan = read_generations(&fixture.database, &[boundary(true), later], None, &[])
+        .await
+        .expect("one invalid row must not abort the batch");
+    let owners: Vec<_> = scan
+        .generations
+        .iter()
+        .map(|usage| (usage.generation_index, usage.owner_run_id.clone()))
+        .collect();
+    assert_eq!(owners, vec![(0, "7:1".to_owned())], "{scan:?}");
+    assert!(
+        scan.skipped.contains(&1) || scan.pending.contains(&1),
+        "跨轮生成不得归属：{scan:?}"
+    );
+}
+
+#[tokio::test]
+async fn same_text_consecutive_turns_are_attributed_by_send_order() {
+    let mut fixture = Fixture::new().await;
+    // 两轮文本相同、时间相邻：±slack 内互相命中，必须按发送顺序唯一归属。
+    fixture.prompt(2, 100).await;
+    fixture.prompt(6, 101).await;
+    for (model, start) in [(3, 100), (7, 101)] {
+        fixture
+            .model_with_counters(model, start, start + 1, 40, &[0x10, 50])
+            .await;
+    }
+    fixture
+        .generation_with_counters(0, &[3], 40, None, &[0x10, 50])
+        .await;
+    fixture
+        .generation_with_counters(1, &[7], 40, None, &[0x10, 50])
+        .await;
+    let mut second = boundary(true);
+    second.run_id = "7:2".into();
+    second.record_id = "acp:generation:2".into();
+    second.started_at = fixture::at(101);
+    let scan = read_generations(&fixture.database, &[second, boundary(true)], None, &[])
+        .await
+        .expect("identified archive");
+    let owners: Vec<_> = scan
+        .generations
+        .iter()
+        .map(|usage| (usage.generation_index, usage.owner_run_id.clone()))
+        .collect();
+    assert_eq!(
+        owners,
+        vec![(0, "7:1".to_owned()), (1, "7:2".to_owned())],
+        "同文连续轮次按发送顺序唯一归属：{scan:?}"
+    );
+    assert!(
+        scan.pending.is_empty() && scan.skipped.is_empty(),
+        "{scan:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_first_read_stops_at_the_older_turn() {
+    let mut fixture = Fixture::new().await;
+    // 旧轮次：不属于本次派发边界，首次读取不得回扫。
+    fixture.prompt(2, 90).await;
+    fixture
+        .model_with_counters(3, 91, 92, 40, &[0x10, 50])
+        .await;
+    fixture
+        .generation_with_counters(0, &[3], 40, None, &[0x10, 50])
+        .await;
+    // 当前轮次。
+    fixture.prompt(6, 100).await;
+    fixture
+        .model_with_counters(7, 101, 102, 40, &[0x10, 50])
+        .await;
+    fixture
+        .generation_with_counters(1, &[7], 40, None, &[0x10, 50])
+        .await;
+    let scan = read_generations(&fixture.database, &[boundary(true)], None, &[])
+        .await
+        .expect("identified archive");
+    let indices: Vec<_> = scan
+        .generations
+        .iter()
+        .map(|usage| usage.generation_index)
+        .collect();
+    assert_eq!(indices, vec![1], "首次读取只定位当前轮次：{scan:?}");
 }

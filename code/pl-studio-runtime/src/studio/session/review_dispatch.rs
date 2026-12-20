@@ -8,6 +8,7 @@ use super::{
     host_agent_tools::once::DirectReport,
     pending_delivery::PendingNativeDelivery,
     review_delivery::{ReviewDeliveryException, ReviewDeliveryFact, ReviewDeliveryFactExt},
+    wake_leases::NativeTerminalSettlement,
 };
 use crate::studio::HistoryChannel;
 use any_agent::thread::TurnRecord;
@@ -475,6 +476,13 @@ impl SessionRuntime {
             .native_terminal_is_settled(&terminal.thread.id, &original)
             .await?
         {
+            // A prior generation may have durably settled this original report while this
+            // generation still owns a late or replayed bind. Reapply only its exact Native
+            // watermark; DrainExisting belongs to review-decision replay and must not clear newer
+            // child work here.
+            if matches!(terminal.settlement, NativeTerminalSettlement::Through(_)) {
+                self.settle_native_child_wake_leases(&terminal.thread.id, terminal.settlement);
+            }
             // The source's durable settlement wins even if Current cleanup was interrupted.
             self.recover_review_feedback_settlements(&terminal.thread, services)
                 .await?;
@@ -493,10 +501,7 @@ impl SessionRuntime {
             return Ok(());
         }
         let is_failure = report.as_ref().is_some_and(|report| {
-            !matches!(
-                report.turn.state,
-                any_agent::thread::TurnState::Finished(any_agent::thread::TurnOutcome::Completed)
-            )
+            !pl_studio_session::native_report::is_successful_terminal(&report.turn.state)
         });
         // Single-use callers own the result through the running Lua tool. History is already
         // durable here. Do not also enqueue an Inbox turn for the same report. A cold recovery
@@ -510,7 +515,8 @@ impl SessionRuntime {
             recipient.deliver(&original, report.is_none() || is_failure);
             return Ok(());
         }
-        let wake = terminal.wake;
+        let wake = terminal.wake
+            && self.should_wake_parent_for_child(parent, &terminal.thread.id, is_failure);
         if !self
             .native_terminal_parent_accepted(&terminal.thread.id, &original)
             .await?
@@ -814,12 +820,7 @@ impl SessionRuntime {
                 return Ok(());
             };
             if conclusion.disposition == ReviewDisposition::Inconclusive
-                || !matches!(
-                    request.turn.state,
-                    any_agent::thread::TurnState::Finished(
-                        any_agent::thread::TurnOutcome::Completed
-                    )
-                )
+                || !pl_studio_session::native_report::is_successful_terminal(&request.turn.state)
                 || review.reason.is_some()
                 || review.disposition != conclusion.disposition
             {
@@ -1148,3 +1149,7 @@ mod future_sizes {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "review_dispatch/terminal_delivery_tests.rs"]
+mod terminal_delivery_tests;

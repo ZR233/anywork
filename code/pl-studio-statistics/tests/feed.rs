@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::task::{Context, Waker};
 
 use pl_studio_statistics::{
-    FirstOutputSource, MetricAvailability, StatisticsError, StatisticsPublisher,
-    StudioModelPerformanceEffortSummary, StudioModelPerformanceSample,
+    FirstOutputSource, MetricAvailability, StatisticsDelivery, StatisticsError,
+    StatisticsPublisher, StudioModelPerformanceEffortSummary, StudioModelPerformanceSample,
     StudioModelPerformanceSnapshot, StudioModelPerformanceSummary, UsageReportStatus,
 };
 
@@ -341,4 +341,139 @@ async fn cost_only_revision_keeps_both_dimensions_on_the_same_frozen_scope() {
     assert_eq!(updated.actual.completeness, CostCompleteness::CompleteZero);
     current.close().await.unwrap();
     assert_eq!(current.read_costs(), Err(StatisticsError::Closed));
+}
+
+fn distinct_snapshot() -> StudioModelPerformanceSnapshot {
+    let base = snapshot();
+    let mut source = StudioModelPerformanceSnapshot {
+        summaries: Arc::new(Vec::new()),
+        history: Arc::new(Vec::new()),
+        ..Default::default()
+    };
+    for (account, model, samples) in [("account", "model-a", 1u64), ("account", "model-b", 2)] {
+        let mut summary = base.summaries[0].clone();
+        summary.account_id = account.into();
+        summary.model_id = model.into();
+        summary.sample_count = samples;
+        Arc::make_mut(&mut source.summaries).push(summary);
+    }
+    for (thread, call) in [("thread", "call-1"), ("thread", "call-2")] {
+        let mut sample = base.history[0].clone();
+        sample.thread_id = thread.into();
+        sample.call_id = call.into();
+        Arc::make_mut(&mut source.history).push(sample);
+    }
+    source
+}
+
+#[tokio::test]
+async fn changes_deliver_updates_and_removals_by_stable_identity() {
+    let mut source = distinct_snapshot();
+    let publisher = StatisticsPublisher::new("owner".into(), &source);
+    let feed = publisher.subscribe();
+    let baseline = feed.next().await.unwrap().unwrap();
+    assert_eq!(baseline.delivery, StatisticsDelivery::Baseline);
+    assert_eq!(
+        (baseline.summary_change_count, baseline.history_change_count),
+        (0, 0)
+    );
+    let baseline_scope = feed
+        .open_scope(
+            &baseline.owner_epoch,
+            &baseline.feed_id,
+            baseline.delivery_sequence,
+        )
+        .unwrap();
+    // A baseline has no predecessor to project against.
+    assert_eq!(
+        baseline_scope.read_summary_changes(0, 8).unwrap_err(),
+        StatisticsError::InvalidReference
+    );
+    feed.acknowledge(baseline.delivery_sequence).unwrap();
+    baseline_scope.close().await.unwrap();
+
+    // One summary changes, one is removed, one history row is added and one removed.
+    source.revision += 1;
+    {
+        let summaries = Arc::make_mut(&mut source.summaries);
+        summaries[0].sample_count = 7;
+        summaries.remove(1);
+        let history = Arc::make_mut(&mut source.history);
+        history.remove(1);
+        let mut added = history[0].clone();
+        added.call_id = "call-3".into();
+        history.push(added);
+    }
+    publisher.publish(&source);
+    let changed = feed.next().await.unwrap().unwrap();
+    assert_eq!(changed.delivery, StatisticsDelivery::Changes);
+    assert_eq!(changed.base_summaries_revision, baseline.summaries_revision);
+    assert_eq!(changed.base_history_revision, baseline.history_revision);
+    assert_eq!(changed.summary_count, 1);
+    assert_eq!(changed.history_count, 2);
+    assert_eq!(changed.summary_change_count, 2);
+    assert_eq!(changed.history_change_count, 2);
+
+    let scope = feed
+        .open_scope(
+            &changed.owner_epoch,
+            &changed.feed_id,
+            changed.delivery_sequence,
+        )
+        .unwrap();
+    let summaries = scope.read_summary_changes(0, 8).unwrap();
+    assert_eq!(summaries.total_count, 2);
+    assert_eq!(
+        summaries.base_material_revision,
+        baseline.summaries_revision
+    );
+    assert_eq!(summaries.material_revision, changed.summaries_revision);
+    let update = summaries
+        .items
+        .iter()
+        .find(|change| change.identity.model_id == "model-a")
+        .expect("changed identity is delivered");
+    assert_eq!(update.position, Some(0));
+    assert_eq!(update.summary.as_ref().unwrap().sample_count, 7);
+    assert_eq!(update.summary.as_ref().unwrap().effort_breakdowns.len(), 2);
+    let removal = summaries
+        .items
+        .iter()
+        .find(|change| change.identity.model_id == "model-b")
+        .expect("removed identity is delivered");
+    assert_eq!(removal.position, None);
+    assert!(removal.summary.is_none());
+
+    let history = scope.read_history_changes(0, 8).unwrap();
+    assert_eq!(history.total_count, 2);
+    let added = history
+        .items
+        .iter()
+        .find(|change| change.identity.call_id == "call-3")
+        .expect("added row is delivered");
+    assert_eq!(added.position, Some(1));
+    assert!(added.sample.is_some());
+    let removed = history
+        .items
+        .iter()
+        .find(|change| change.identity.call_id == "call-2")
+        .expect("removed row is delivered");
+    assert_eq!(removed.position, None);
+    assert!(removed.sample.is_none());
+
+    // Unchanged material keeps its identity: a status-only publication projects nothing.
+    source.revision += 1;
+    source.statistics_pending = true;
+    publisher.publish(&source);
+    let status = feed.next().await.unwrap().unwrap();
+    assert_eq!(status.delivery, StatisticsDelivery::Changes);
+    assert_eq!(status.summaries_revision, changed.summaries_revision);
+    assert_eq!(status.history_revision, changed.history_revision);
+    assert_eq!(
+        (status.summary_change_count, status.history_change_count),
+        (0, 0)
+    );
+
+    scope.close().await.unwrap();
+    feed.close().await.unwrap();
 }
