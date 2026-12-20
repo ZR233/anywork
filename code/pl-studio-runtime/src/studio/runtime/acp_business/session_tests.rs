@@ -3346,6 +3346,7 @@ async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()>
 async fn slow_observation_replays_complete_content_without_losing_publication_or_identity()
 -> Result<()> {
     let fixture = Fixture::new("large-replay").await?;
+    fixture.runtime.acp().set_manual_permissions_for_test(true);
     let mut open = fixture
         .open_intent(AcpOpenIntent::Load {
             session_id: "remote-one".into(),
@@ -3444,7 +3445,6 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
         assert!(fixture.runtime.acp().open_session(wrong).await.is_err());
     }
     drop(open.observation.take());
-    fixture.runtime.acp().set_manual_permissions_for_test(true);
     let mut recovered = fixture.runtime.acp().open_session(request.clone()).await?;
     assert_eq!(recovered.target, open.target);
     assert!(!recovered.history_incomplete && recovered.active_run.is_none());

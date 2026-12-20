@@ -1359,14 +1359,15 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
             ]))?,
         )
         .await?;
+        // Already-bound remote sessions are filtered from the external adoption list
+        // while their listed titles still synchronize into the local directory.
         ensure!(
             runtime
                 .acp()
                 .list_sessions(target.clone(), ListSessionsRequest::new())
                 .await?
                 .sessions
-                .len()
-                == 1
+                .is_empty()
         );
         ensure!(next_title(&directory).await? == "Listed document title");
 

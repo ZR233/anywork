@@ -961,6 +961,7 @@ async fn protocol_approval_is_pending_in_both_reads_and_only_uses_once_options()
 async fn desktop_cancellation_and_wire_fallback_have_distinct_permission_receipts() -> Result<()> {
     let fixture = Fixture::new("mcp-permission").await?;
     let runtime = &fixture.runtime;
+    runtime.acp().set_manual_permissions_for_test(true);
     let result = async {
         let mut opened = fixture.open().await?;
         Fixture::ready(&mut opened).await?;
@@ -1048,6 +1049,7 @@ async fn desktop_cancellation_and_wire_fallback_have_distinct_permission_receipt
 async fn cold_send_loads_original_member_and_hands_parked_permission_to_desktop() -> Result<()> {
     let fixture = Fixture::new("replay").await?;
     let runtime = &fixture.runtime;
+    runtime.acp().set_manual_permissions_for_test(true);
     let result = async {
         let mut opened = fixture.open().await?;
         Fixture::ready(&mut opened).await?;
