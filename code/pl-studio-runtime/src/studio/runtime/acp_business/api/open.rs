@@ -47,6 +47,7 @@ pub(super) struct MemberOpen {
     pub(super) cancellation: Option<tokio_util::sync::CancellationToken>,
     pub(super) headless: bool,
     pub(super) inherited_config: Option<super::super::saved_config::SavedAcpSessionConfig>,
+    pub(super) remote_claim: Option<pl_studio_session::directory_state::AcpRemoteSessionClaim>,
 }
 
 pub(super) struct PendingOpen {
@@ -167,6 +168,7 @@ impl AcpBusinessOwner {
             cancellation: None,
             headless: true,
             inherited_config: None,
+            remote_claim: None,
         })?;
         let resources = pending.resources.clone();
         pending
@@ -197,7 +199,7 @@ impl AcpBusinessOwner {
             .prepare_acp_child_workspace(request, profile.workspace_mode)
             .await?;
         let inherited_config = self
-            .resolve_inherited_child_config(owner, &prepared.parent.agent.thread_id, &definition.id)
+            .resolve_inherited_child_config(&prepared.parent.agent.thread_id, &definition.id)
             .await;
         let pending = self.begin_open(MemberOpen {
             owner: owner.clone(),
@@ -215,6 +217,7 @@ impl AcpBusinessOwner {
             cancellation: Some(request.cancellation.clone()),
             headless: true,
             inherited_config,
+            remote_claim: None,
         })?;
         let resources = pending.resources.clone();
         pending
@@ -248,63 +251,35 @@ impl AcpBusinessOwner {
             events,
             connections,
             statistics,
-            #[cfg(test)]
-            manual_permissions_for_test: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            config_store: super::super::saved_config::AcpConfigStore::new(),
+            permission_policy: Arc::new(crate::studio::runtime::state_cell::StateCell::new(
+                sdk::AutomaticPermissionPolicy::AllowAll,
+            )),
         }
     }
 
     async fn resolve_inherited_child_config(
         &self,
-        owner: &crate::session::SessionRuntime,
         parent_thread_id: &str,
         child_account_id: &str,
     ) -> Option<super::super::saved_config::SavedAcpSessionConfig> {
-        let mut selections = Vec::new();
-        let mut legacy_mode = None;
-        if let Ok(Some(parent)) = owner.resident_acp(parent_thread_id)
-            && parent.account_summary.id == child_account_id
-            && let Ok(session) = parent.session()
-            && let Ok(snapshot) = session.snapshot().await
-        {
-            if let Some(options) = snapshot.config_options {
-                for option in options {
-                    let value = match option.kind {
-                        sdk::schema::SessionConfigKind::Select(select) => {
-                            sdk::schema::SessionConfigOptionValue::value_id(select.current_value)
-                        }
-                        sdk::schema::SessionConfigKind::Boolean(boolean) => {
-                            sdk::schema::SessionConfigOptionValue::boolean(boolean.current_value)
-                        }
-                        _ => continue,
-                    };
-                    selections.push(crate::studio::DraftAcpSelection {
-                        id: option.id,
-                        value,
-                    });
-                }
-            } else if let Some(modes) = snapshot.modes {
-                legacy_mode = Some(modes.current_mode_id);
-            }
-        }
-        if selections.is_empty() && legacy_mode.is_none() {
-            let paths = self.store.product().paths().clone();
-            let parent_id = parent_thread_id.to_owned();
-            if let Ok(Some(saved)) = tokio::task::spawn_blocking(move || {
-                super::super::saved_config::load(&paths, &parent_id)
-            })
+        let paths = self.store.product().paths().clone();
+        match self
+            .config_store
+            .load(paths, parent_thread_id.to_owned())
             .await
-                && saved.account_id == child_account_id
-            {
-                return Some(saved);
+        {
+            Ok(Some(saved)) if saved.account_id == child_account_id => Some(saved),
+            Ok(_) => None,
+            Err(error) => {
+                tracing::warn!(
+                    parent_thread_id,
+                    %error,
+                    "failed to load saved ACP desired config for child inheritance"
+                );
+                None
             }
-            return None;
         }
-        Some(super::super::saved_config::SavedAcpSessionConfig {
-            schema_version: 1,
-            account_id: child_account_id.to_owned(),
-            selections,
-            legacy_mode,
-        })
     }
 
     pub(super) fn begin_open(&self, request: MemberOpen) -> Result<PendingOpen> {
@@ -332,6 +307,7 @@ impl AcpBusinessOwner {
             cancellation,
             headless,
             inherited_config,
+            remote_claim,
         } = request;
         let agent_id = identity.agent_id.to_string();
         let thread_id = identity.thread_id.to_string();
@@ -354,19 +330,14 @@ impl AcpBusinessOwner {
             }
         };
         let requested_mode = initial.as_ref().map(|root| root.mode.clone());
+        let permission_policy = self.permission_policy.lock().clone();
         let resources = AcpResources::new(
             project.id.clone(),
             (&definition).into(),
             completion.clone(),
             headless,
+            permission_policy,
         );
-        #[cfg(test)]
-        if self
-            .manual_permissions_for_test
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            resources.set_manual_permissions_for_test(true);
-        }
         if initial.is_some() || (identity.parent_agent_id.is_some() && previous.is_none()) {
             resources.begin_initial_configuration();
         }
@@ -480,6 +451,9 @@ impl AcpBusinessOwner {
                         }
                     };
                     let remote_id = &opened.session_id;
+                    if let Some(remote_claim) = remote_claim {
+                        resources.retain_remote_claim(remote_claim).await;
+                    }
                     resources.retain_remote_session(&remote_id.0);
                     let reference = AcpSessionReference {
                         account_id: definition.id.clone(),
@@ -533,63 +507,40 @@ impl AcpBusinessOwner {
                                 &root.selections,
                                 &root.textual_config,
                                 root.legacy_mode.clone(),
+                                initial_config::ApplyMode::Strict,
                             )
                             .await
                             .map_err(projection::failure);
-                            if applied.is_ok() {
-                                let paths = business.store.product().paths().clone();
-                                let saved_thread_id = identity.thread_id.to_string();
-                                let saved_account_id = definition.id.clone();
-                                let saved_selections = if root.textual_config.is_empty() {
-                                    root.selections.clone()
-                                } else {
-                                    session
-                                        .snapshot()
+                            match applied {
+                                Ok(report) => {
+                                    let paths = business.store.product().paths().clone();
+                                    let saved_thread_id = identity.thread_id.to_string();
+                                    let saved_account_id = definition.id.clone();
+                                    if let Err(error) = business
+                                        .config_store
+                                        .record_initial(
+                                            paths,
+                                            saved_thread_id.clone(),
+                                            saved_account_id,
+                                            report.applied_selections,
+                                            report.applied_legacy_mode,
+                                        )
                                         .await
-                                        .ok()
-                                        .and_then(|snapshot| snapshot.config_options)
-                                        .map(|options| {
-                                            root.textual_config
-                                                .iter()
-                                                .filter_map(|(id, _)| {
-                                                    let option = options
-                                                        .iter()
-                                                        .find(|opt| opt.id.0.as_ref() == id)?;
-                                                    let value = match &option.kind {
-                                                        sdk::schema::SessionConfigKind::Select(
-                                                            select,
-                                                        ) => sdk::schema::SessionConfigOptionValue::value_id(
-                                                            select.current_value.clone(),
-                                                        ),
-                                                        sdk::schema::SessionConfigKind::Boolean(
-                                                            boolean,
-                                                        ) => sdk::schema::SessionConfigOptionValue::boolean(
-                                                            boolean.current_value,
-                                                        ),
-                                                        _ => return None,
-                                                    };
-                                                    Some(crate::studio::DraftAcpSelection {
-                                                        id: option.id.clone(),
-                                                        value,
-                                                    })
-                                                })
-                                                .collect()
-                                        })
-                                        .unwrap_or_default()
-                                };
-                                let saved_legacy_mode = root.legacy_mode.clone();
-                                let _ = tokio::task::spawn_blocking(move || {
-                                    super::super::saved_config::record_initial(
-                                        &paths,
-                                        &saved_thread_id,
-                                        &saved_account_id,
-                                        &saved_selections,
-                                        saved_legacy_mode,
-                                    )
-                                })
-                                .await;
+                                    {
+                                        tracing::warn!(
+                                            thread_id = %saved_thread_id,
+                                            %error,
+                                            "ACP initial config applied on peer, but persisting desired config failed"
+                                        );
+                                        Err(projection::preparation(&format!(
+                                            "ACP initial config succeeded on peer, but saving session config failed: {error}"
+                                        )))
+                                    } else {
+                                        Ok(())
+                                    }
+                                }
+                                Err(error) => Err(error),
                             }
-                            applied
                         };
                         if let Some((observation_id, cached)) = &root.cached_configuration
                             && (opened.config_options != cached.config_options
@@ -612,41 +563,61 @@ impl AcpBusinessOwner {
                         let load_thread_id = identity.thread_id.to_string();
                         let saved = match inherited_config {
                             Some(config) => Some(config),
-                            None => tokio::task::spawn_blocking(move || {
-                                super::super::saved_config::load(&paths, &load_thread_id)
-                            })
-                            .await
-                            .ok()
-                            .flatten(),
+                            None => match business
+                                .config_store
+                                .load(paths, load_thread_id.clone())
+                                .await
+                            {
+                                Ok(saved) => saved,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        thread_id = %load_thread_id,
+                                        %error,
+                                        "failed to load saved ACP desired config on reopen; continuing with peer defaults"
+                                    );
+                                    None
+                                }
+                            },
                         };
                         if let Some(saved) = saved.filter(|cfg| {
                             cfg.account_id == definition.id && !cfg.is_empty()
                         }) {
-                            let applied = initial_config::apply_saved(
+                            let applied = initial_config::apply(
                                 session,
                                 &saved.selections,
+                                &[],
                                 saved.legacy_mode.clone(),
+                                initial_config::ApplyMode::BestEffort,
                             )
-                            .await;
+                            .await
+                            .unwrap_or_default();
                             // Load/Resume/Recover replay is strictly read-only so transient peer
                             // option differences never overwrite saved user intent on disk.
                             // Only persist inherited selections for a newly created child thread.
                             if is_new_child_inheritance
-                                && (!applied.selections.is_empty() || applied.legacy_mode.is_some())
+                                && (!applied.applied_selections.is_empty()
+                                    || applied.applied_legacy_mode.is_some())
                             {
                                 let paths = business.store.product().paths().clone();
                                 let save_thread_id = identity.thread_id.to_string();
                                 let save_account_id = definition.id.clone();
-                                let _ = tokio::task::spawn_blocking(move || {
-                                    super::super::saved_config::record_initial(
-                                        &paths,
-                                        &save_thread_id,
-                                        &save_account_id,
-                                        &applied.selections,
-                                        applied.legacy_mode,
+                                if let Err(error) = business
+                                    .config_store
+                                    .record_initial(
+                                        paths,
+                                        save_thread_id.clone(),
+                                        save_account_id,
+                                        applied.applied_selections,
+                                        applied.applied_legacy_mode,
                                     )
-                                })
-                                .await;
+                                    .await
+                                {
+                                    tracing::warn!(
+                                        thread_id = %save_thread_id,
+                                        %error,
+                                        "failed to persist inherited ACP desired config for child thread"
+                                    );
+                                }
                             }
                         }
                         Ok(())

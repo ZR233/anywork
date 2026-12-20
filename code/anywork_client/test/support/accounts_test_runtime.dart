@@ -356,6 +356,7 @@ List<AccountDomainFrame> accountFrames(
           name: account.name,
           isDefault: false,
           acpEnabled: account.enabled,
+          acpConnectionRevision: account.connectionRevision,
           brandKey: account.template?.wire ?? 'terminal',
           capabilities: const AccountCapabilities(
             setDefault: false,

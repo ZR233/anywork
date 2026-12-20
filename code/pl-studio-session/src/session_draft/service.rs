@@ -275,11 +275,22 @@ impl SessionDraftService {
         let paths = self.store.paths().clone();
         self.run_command(closing, async move {
             tokio::task::spawn_blocking(move || {
+                let (scope_path, _) = resolve_active_scope(&paths, &thread_id, None)?;
                 let mut draft = load_editable_draft(&paths, &thread_id, expected_revision)?;
-                // 切换工作区或工作区模式后，上一次选择的起始引用不再是本次会话的事实。
-                if draft.content.workspace_id != content.workspace_id
-                    || draft.content.workspace_mode != content.workspace_mode
+                // 工作区专属 scope 草案的 workspace_id 不可通过普通 save 改写，避免 scope 指针与草案内容漂移。
+                if scope_path != paths.draft_scope_file()?
+                    && draft.content.workspace_id.is_some()
+                    && draft.content.workspace_id != content.workspace_id
                 {
+                    return Err(StudioError::new(
+                        StudioErrorCode::Conflict,
+                        "session draft workspace cannot be changed",
+                        false,
+                    )
+                    .into());
+                }
+                // 切换工作区模式后，上一次选择的起始引用不再是本次会话的事实。
+                if draft.content.workspace_mode != content.workspace_mode {
                     content.worktree_base_ref = None;
                 }
                 if draft.content != content {
@@ -381,7 +392,9 @@ impl SessionDraftService {
         self.run_command(closing, async move {
             let read_paths = paths.clone();
             let (root, reference) = tokio::task::spawn_blocking(move || -> Result<_> {
-                let active = read_draft_scope(&read_paths)?
+                let active = resolve_active_scope(&read_paths, &thread_id, None)
+                    .ok()
+                    .map(|(_, scope)| scope)
                     .filter(|scope| !scope.discarding && scope.thread_id == thread_id);
                 let root = match active {
                     Some(DraftScope {

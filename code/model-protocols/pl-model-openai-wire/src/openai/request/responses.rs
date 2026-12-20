@@ -373,7 +373,9 @@ impl ResponsesRequestBody {
             .base
             .default_reasoning_summary
             .as_deref()
-            .is_some_and(|summary| summary.eq_ignore_ascii_case("none"));
+            .map_or(use_responses_lite, |summary| {
+                summary.eq_ignore_ascii_case("none")
+            });
         let reasoning = match request.reasoning.as_ref() {
             Some(reasoning) => Some(ResponsesReasoning::from_request(
                 reasoning,
@@ -390,7 +392,13 @@ impl ResponsesRequestBody {
             .base
             .support_verbosity
             .filter(|supported| *supported)
-            .and(model.base.default_verbosity.as_deref())
+            .and_then(|_| {
+                model
+                    .base
+                    .default_verbosity
+                    .as_deref()
+                    .or(use_responses_lite.then_some("low"))
+            })
             .filter(|verbosity| !verbosity.trim().is_empty())
             .map(|verbosity| ResponsesTextControls {
                 verbosity: verbosity.to_owned(),

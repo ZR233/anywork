@@ -54,12 +54,42 @@ impl SessionDirectoryEntry {
     }
 }
 
+/// 目录 owner 维护的 `(account_id, acp_session_id) -> ThreadId` 唯一归属状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AcpRemoteSessionBinding {
+    /// 外部 Load/Resume/New 在异步准备完成前的原子预留槽位；失败或取消自动释放。
+    Reserved { thread_id: String, claim_id: u64 },
+    /// 已提交到目录的永久绑定（覆盖冷成员与常驻成员），仅随正式删除释放。
+    Bound { thread_id: String },
+}
+
+impl AcpRemoteSessionBinding {
+    pub(super) fn thread_id(&self) -> &str {
+        match self {
+            Self::Reserved { thread_id, .. } | Self::Bound { thread_id } => thread_id,
+        }
+    }
+}
+
+/// 装载旧目录时发现的重复 ACP 远端绑定冲突记录（显式保留诊断，不静默覆盖）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpRemoteSessionConflict {
+    pub account_id: String,
+    pub acp_session_id: String,
+    pub canonical_thread_id: String,
+    pub conflicting_thread_id: String,
+}
+
 pub struct ThreadDirectoryIndex {
     pub(super) sessions: HashMap<String, SessionDirectoryEntry>,
     pub(super) order: BTreeSet<(i64, String)>,
     order_by_workspace: HashMap<(String, bool), BTreeSet<(i64, String)>>,
     pub(super) thread_to_session: HashMap<String, String>,
     pub(super) agent_to_session: HashMap<String, String>,
+    /// `(account_id, acp_session_id)` 的规范 1:1 认领/绑定索引（覆盖 Reserved 与 Bound）。
+    pub(super) acp_remote_sessions: HashMap<(String, String), AcpRemoteSessionBinding>,
+    pub(super) acp_claim_seq: u64,
+    pub(super) acp_remote_conflicts: Vec<AcpRemoteSessionConflict>,
     agent_order: BTreeSet<String>,
     projects: HashMap<String, ProjectSearchEntry>,
     project_order: BTreeSet<(i64, String)>,
@@ -159,6 +189,9 @@ impl ThreadDirectoryIndex {
             order_by_workspace: HashMap::new(),
             thread_to_session: HashMap::new(),
             agent_to_session: HashMap::new(),
+            acp_remote_sessions: HashMap::new(),
+            acp_claim_seq: 0,
+            acp_remote_conflicts: Vec::new(),
             agent_order: BTreeSet::new(),
             projects: HashMap::new(),
             project_order: BTreeSet::new(),
@@ -350,6 +383,61 @@ impl ThreadDirectoryIndex {
             .insert(agent.thread_id.clone(), agent.session_id.clone());
         self.agent_to_session
             .insert(agent.agent_id.clone(), agent.session_id.clone());
+        // Keep the canonical `(account_id, acp_session_id) -> ThreadId` index in sync.
+        if let Some(prev) = previous.as_ref()
+            && let pl_studio_protocol::AgentBackend::Acp { reference: old_ref } = &prev.backend
+        {
+            let same_binding = matches!(
+                &agent.backend,
+                pl_studio_protocol::AgentBackend::Acp { reference: new_ref }
+                    if new_ref.account_id == old_ref.account_id
+                        && new_ref.acp_session_id == old_ref.acp_session_id
+                        && prev.thread_id == agent.thread_id
+            );
+            if !same_binding {
+                let key = (old_ref.account_id.clone(), old_ref.acp_session_id.clone());
+                if self
+                    .acp_remote_sessions
+                    .get(&key)
+                    .is_some_and(|binding| binding.thread_id() == prev.thread_id)
+                {
+                    self.acp_remote_sessions.remove(&key);
+                }
+            }
+        }
+        if let pl_studio_protocol::AgentBackend::Acp { reference } = &agent.backend {
+            let key = (
+                reference.account_id.clone(),
+                reference.acp_session_id.clone(),
+            );
+            match self.acp_remote_sessions.get(&key) {
+                Some(AcpRemoteSessionBinding::Bound {
+                    thread_id: existing,
+                }) if *existing != agent.thread_id => {
+                    tracing::warn!(
+                        account_id = %reference.account_id,
+                        acp_session_id = %reference.acp_session_id,
+                        canonical_thread_id = %existing,
+                        conflicting_thread_id = %agent.thread_id,
+                        "detected duplicate ACP remote session binding in directory"
+                    );
+                    self.acp_remote_conflicts.push(AcpRemoteSessionConflict {
+                        account_id: reference.account_id.clone(),
+                        acp_session_id: reference.acp_session_id.clone(),
+                        canonical_thread_id: existing.clone(),
+                        conflicting_thread_id: agent.thread_id.clone(),
+                    });
+                }
+                _ => {
+                    self.acp_remote_sessions.insert(
+                        key,
+                        AcpRemoteSessionBinding::Bound {
+                            thread_id: agent.thread_id.clone(),
+                        },
+                    );
+                }
+            }
+        }
         let thread_id = agent.thread_id.clone();
         let session_id = agent.session_id.clone();
         let entry = self.sessions.get_mut(&session_id)?;
@@ -391,6 +479,19 @@ impl ThreadDirectoryIndex {
             entry.agents_by_thread.remove(&agent.thread_id);
             self.thread_to_session.remove(&agent.thread_id);
             self.acp_activity.remove(&agent.thread_id);
+            if let pl_studio_protocol::AgentBackend::Acp { reference } = &agent.backend {
+                let key = (
+                    reference.account_id.clone(),
+                    reference.acp_session_id.clone(),
+                );
+                if self
+                    .acp_remote_sessions
+                    .get(&key)
+                    .is_some_and(|binding| binding.thread_id() == agent.thread_id)
+                {
+                    self.acp_remote_sessions.remove(&key);
+                }
+            }
             let _ = self
                 .updates
                 .notify(THREAD_METADATA.at(agent.thread_id.to_owned()));
@@ -432,6 +533,20 @@ impl ThreadDirectoryIndex {
                         self.explicitly_closed.remove(&member.agent_id);
                         self.native_activity.remove(&member.agent_id);
                         self.acp_activity.remove(&member.thread_id);
+                        if let pl_studio_protocol::AgentBackend::Acp { reference } = &member.backend
+                        {
+                            let key = (
+                                reference.account_id.clone(),
+                                reference.acp_session_id.clone(),
+                            );
+                            if self
+                                .acp_remote_sessions
+                                .get(&key)
+                                .is_some_and(|binding| binding.thread_id() == member.thread_id)
+                            {
+                                self.acp_remote_sessions.remove(&key);
+                            }
+                        }
                         self.deleted.insert(member.thread_id.clone());
                     }
                 }

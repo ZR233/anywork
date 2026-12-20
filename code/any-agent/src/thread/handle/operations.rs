@@ -175,7 +175,6 @@ impl AgentHost {
         let published = state.clone();
         let (user_commands, user_rx) = mpsc::channel(64);
         let (events, event_rx) = mpsc::channel(128);
-        let (progress_events, progress_rx) = mpsc::channel(128);
         let event_bus = super::super::events::EventBatch::default();
         let initial_view = Arc::new(published.clone());
         let observation_epoch = current::RuntimeEpoch::new();
@@ -265,7 +264,6 @@ impl AgentHost {
             },
             interrupt: interrupt.clone(),
             task_commands: events.downgrade(),
-            task_progress: progress_events.downgrade(),
             event_bus,
             domain_events: Arc::clone(&domain_events),
             api_stats: Arc::clone(&api_stats),
@@ -324,7 +322,7 @@ impl AgentHost {
         };
         owner.publish()?;
         owner.publish_snapshot();
-        tokio::spawn(owner.run(user_rx, event_rx, progress_rx));
+        tokio::spawn(owner.run(user_rx, event_rx));
         let lifetime = Arc::new(HandleLifetime {
             interrupt: interrupt.clone(),
             owner_exit: final_current_rx.clone(),
@@ -338,7 +336,6 @@ impl AgentHost {
             _lifetime: lifetime,
             user_commands,
             events,
-            _progress_events: progress_events,
             domain_events,
             call_events,
             api_stats,
@@ -1129,8 +1126,8 @@ impl AgentHost {
         cancellation: CancellationToken,
     ) -> Result<ContextSnapshot, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::CompactContext(
+        self.events
+            .send(LoopEvent::CompactContext(
                 expected_revision,
                 cancellation,
                 reply,

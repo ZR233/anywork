@@ -88,9 +88,7 @@ impl MemberAdmission {
         if self.execution_is_sealed() {
             return Err(ThreadAssemblyError::Closed);
         }
-        members
-            .reserve_address(&identity.agent_id, identity.thread_id.as_str())
-            .map_err(|_| ThreadAssemblyError::Identity(identity.thread_id.to_string()))
+        members.reserve_address(&identity.agent_id, &identity.thread_id)
     }
 
     pub fn ensure_execution_open<B: SessionBackends>(
@@ -178,11 +176,7 @@ impl MemberAdmission {
         if self.closing {
             return Err(ThreadError::Closed.into());
         }
-        members
-            .get_mut(id)
-            .ok_or(ThreadError::Closed)?
-            .native_mut()?
-            .ready = ready;
+        members.native_mut(id).ok_or(ThreadError::Closed)?.ready = ready;
         Ok(())
     }
 
@@ -200,9 +194,8 @@ impl MemberAdmission {
             return Err(ThreadAssemblyError::Identity(id.into()));
         }
         let native = members
-            .get_mut(id)
-            .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?
-            .native_mut()?;
+            .native_mut(id)
+            .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
         if native.thread.snapshot().lifecycle != ThreadLifecycle::Open {
             return Err(ThreadAssemblyError::Closed);
         }

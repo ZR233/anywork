@@ -442,12 +442,15 @@ impl Fixture {
         conversation.attach_current(thread.clone()).await?;
         let binding = ProjectionBinding::new(sink.into_storage(), channel, conversation);
         let activation = self.activation(id, parent);
-        self.owner.0.state().session.members.insert_entry(
-            id.into(),
-            crate::session::AgentInstance {
-                identity: activation.agent,
-                binding: activation.binding,
-                runtime: crate::session::AgentRuntime::Native(Box::new(
+        self.owner
+            .0
+            .state()
+            .session
+            .members
+            .insert_entry(crate::session::AgentInstance::new(
+                activation.agent,
+                activation.binding,
+                crate::session::AgentRuntime::Native(Box::new(
                     crate::session::NativeThreadRuntime {
                         attachment: pl_studio_session::members::NativeMemberAttachment {
                             resources: Arc::new(crate::session::NativeResources::default()),
@@ -469,8 +472,8 @@ impl Fixture {
                         workspace_disposition: None,
                     },
                 )),
-            },
-        );
+            ))
+            .unwrap();
         self.owner.publish_observation(id, &thread);
         Ok(thread)
     }

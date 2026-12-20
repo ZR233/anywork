@@ -796,9 +796,10 @@ impl Owner {
         let budget = self.register_model_output(&inference_id);
         let (sender, receiver) =
             crate::model::MemberAdmissionSender::channel(&input.turn_id, &input.attempt_id);
-        let sender = sender.with_output(budget);
+        let sender = sender.with_output(budget.clone());
         let call = super::model_members::MemberCall::new(receiver, &input, sender.registry());
         let sender = sender.into_model_observer(
+            budget,
             None,
             self.auxiliary_call_port(source_turn, input.attempt_id.clone()),
         );

@@ -1,6 +1,5 @@
 //! Execution decisions belong to the owner; futures own only the concrete I/O they perform.
-use super::model_step::{StepSeed, StepWork};
-use super::owner::OwnerIo;
+use super::model_step::{StepSeed, StepWork, with_model_repair};
 use super::*;
 use crate::tool::WakePolicy;
 use futures::future::BoxFuture;
@@ -80,7 +79,7 @@ impl RunReply {
 }
 
 #[derive(Default)]
-struct DispatchSummary {
+pub(super) struct DispatchSummary {
     immediate_wake: bool,
     end_turn: bool,
 }
@@ -90,9 +89,103 @@ pub(super) struct InlineOutcome {
     pub(super) end_turn: bool,
 }
 
-enum JoinResult {
+pub(super) enum RunAdvance {
     Continue,
-    Finished,
+    Yield,
+    Wait,
+}
+
+pub(super) enum RequestTargetState {
+    Start {
+        retried_stale: bool,
+    },
+    Awaiting {
+        inputs: extensions::ExtensionInputs,
+        revision: u64,
+        retried_stale: bool,
+    },
+    WaitBoundary {
+        inputs: extensions::ExtensionInputs,
+        revision: u64,
+        retried_stale: bool,
+        result: Result<String, ThreadError>,
+        receipt: Option<runtime_bundle::RuntimeBundleReceipt>,
+    },
+}
+
+pub(super) struct PrepareStepState {
+    input: StepInput,
+    seed: StepSeed,
+    forced: bool,
+    compacted: bool,
+    refreshed: bool,
+    sub: PrepareStepSub,
+}
+
+pub(super) enum PrepareStepSub {
+    WaitBoundary,
+    RequestTarget(RequestTargetState),
+    FreezeAndStartContext,
+    AwaitingContextPreparation {
+        step: Box<StepWork>,
+    },
+    AfterContextPreparation {
+        step: Box<StepWork>,
+        result: Result<bool, ThreadError>,
+    },
+    WaitCandidateGate {
+        step: Box<StepWork>,
+    },
+    AwaitingPreparedModel {
+        generation: u64,
+    },
+    SettlePreparedModel {
+        generation: u64,
+        step: Box<StepWork>,
+        result: Result<crate::model::PreparedModelCall, ModelError>,
+    },
+}
+
+pub(super) struct CompactState {
+    input: StepInput,
+    sub: CompactSub,
+}
+
+pub(super) enum CompactSub {
+    RequestTarget(RequestTargetState),
+    FreezeAndStartContext,
+    AwaitingContextPreparation { step: Box<StepWork> },
+    AfterContextPreparation { result: Result<bool, ThreadError> },
+    WaitPendingInteractionBoundary,
+}
+
+pub(super) enum RunPhase {
+    BeginTurn,
+    StepWaitBoundary {
+        seed: StepSeed,
+        starting_next_step: bool,
+    },
+    PrepareStep(Box<PrepareStepState>),
+    AwaitingModel {
+        seed: StepSeed,
+    },
+    DispatchTools {
+        output: Box<ModelStepOutput>,
+        receipt_operation: String,
+        next_index: usize,
+        summary: DispatchSummary,
+        awaiting_inline: bool,
+    },
+    JoinNext {
+        output: Box<ModelStepOutput>,
+        dispatch: DispatchSummary,
+    },
+    CompactWaitBoundary,
+    CompactLoop(Box<CompactState>),
+    DrainingTurnCalls {
+        result: Result<TurnCompletion, ThreadError>,
+    },
+    Transitioning,
 }
 
 pub(super) struct ActiveRun {
@@ -118,6 +211,7 @@ pub(super) struct ActiveRun {
     pub(super) start_stops: u64,
     pub(super) restored: bool,
     pub(super) recovery_context: Option<ContextRecord>,
+    pub(super) phase: RunPhase,
     // Own the cancellation installation until all primary work really returns.
     pub(super) _cancellation: cancellation::ActiveExecution,
 }
@@ -547,110 +641,6 @@ impl Owner {
         }
     }
 
-    async fn dispatch_tools(
-        &mut self,
-        io: &mut OwnerIo,
-        output: &ModelStepOutput,
-    ) -> Result<DispatchSummary, ThreadError> {
-        if output.tool_calls.is_empty() {
-            return Ok(DispatchSummary::default());
-        }
-
-        let operation = format!("batch-receipts:{}", output.attempt_id);
-        self.pump_until(io, |owner, _| {
-            if let Err(error) = owner.check_turn_terminal() {
-                return Some(Err(error));
-            }
-            if !owner.storage_admission_ready() {
-                return None;
-            }
-            if let Some(turn_id) = owner
-                .state
-                .execution
-                .as_ref()
-                .and_then(|execution| execution.turn_id.clone())
-            {
-                owner.enter_running_execution(&turn_id);
-            }
-            Some(Ok(()))
-        })
-        .await?;
-
-        self.dispatch_calls(io, &output.tool_calls, &operation)
-            .await
-    }
-
-    async fn dispatch_calls(
-        &mut self,
-        io: &mut OwnerIo,
-        calls: &[crate::model::ModelToolCall],
-        receipt_operation: &str,
-    ) -> Result<DispatchSummary, ThreadError> {
-        use crate::tool::opaque::ExecutionMode;
-
-        let run = self.active.as_ref().expect("dispatch owns a run");
-        let turn_id = run.input.turn_id.clone();
-        let cancellation = run.turn_cancel.clone();
-        let mut summary = DispatchSummary::default();
-        for (index, call) in calls.iter().enumerate() {
-            if index % 8 == 0 {
-                tokio::task::yield_now().await;
-            }
-            self.pump_until(io, |owner, _| {
-                if let Err(error) = owner.check_turn_terminal() {
-                    return Some(Err(error));
-                }
-                if !owner.storage_admission_ready() {
-                    return None;
-                }
-                if let Some(turn_id) = owner
-                    .state
-                    .execution
-                    .as_ref()
-                    .and_then(|execution| execution.turn_id.clone())
-                {
-                    owner.enter_running_execution(&turn_id);
-                }
-                Some(Ok(()))
-            })
-            .await?;
-            let mode = self
-                .pending
-                .get(&call.call_id)
-                .map(|pending| pending.executor.execution_mode());
-            let outcome = match self.start_dispatch_call(call, mode, &cancellation) {
-                Ok(execution) if mode == Some(ExecutionMode::Inline) => {
-                    self.primary = Some(PrimaryWork::new(false, async move {
-                        PrimaryCompletion::InlineTool(execution.await)
-                    }));
-                    let PrimaryCompletion::InlineTool(completion) = self.wait_primary(io).await
-                    else {
-                        unreachable!("dispatch owns the inline call");
-                    };
-                    self.commit_inline_receipt(completion)?
-                }
-                Ok(execution) => {
-                    // Program admission already paired the task receipt in start_task.
-                    self.background.push(execution);
-                    InlineOutcome {
-                        wake: WakePolicy::Passive,
-                        end_turn: false,
-                    }
-                }
-                Err(error) => {
-                    self.reject_control_call(call, &turn_id, error, receipt_operation)?;
-                    InlineOutcome {
-                        wake: WakePolicy::Wake,
-                        end_turn: false,
-                    }
-                }
-            };
-            summary.immediate_wake |= outcome.wake == WakePolicy::Wake;
-            summary.end_turn |= outcome.end_turn;
-        }
-        Ok(summary)
-    }
-
     fn start_dispatch_call(
         &mut self,
         call: &crate::model::ModelToolCall,
@@ -926,6 +916,11 @@ impl Owner {
         } else {
             None
         };
+        let phase = if matches!(reply, RunReply::Compact(_)) {
+            RunPhase::CompactWaitBoundary
+        } else {
+            RunPhase::BeginTurn
+        };
         self.active = Some(ActiveRun {
             input,
             primary_input_id,
@@ -949,6 +944,7 @@ impl Owner {
             request_selector: None,
             review_report_committed: false,
             review_report_reminded: false,
+            phase,
             _cancellation: cancellation,
         });
         Ok(())
@@ -981,29 +977,227 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) async fn execute_run(&mut self, io: &mut OwnerIo) {
-        let result = if matches!(self.active.as_ref().unwrap().reply, RunReply::Compact(_)) {
-            match self.run_compact(io).await {
-                Ok(()) => {
-                    let run = self.active.take().unwrap();
-                    self.finish_current_work_if_idle();
-                    self.finish_execution(&run.input.turn_id);
-                    if let RunReply::Compact(reply) = run.reply {
-                        let _ = reply.send(Ok(self.state.context.clone()));
+    /// Settles a completed primary future for the active run immediately before any later commands
+    /// are drained, preserving the contract that primary ownership returns before state mutations.
+    pub(super) fn handle_run_primary_completion(&mut self, completion: PrimaryCompletion) {
+        let Some(run) = self.active.as_mut() else {
+            unreachable!("active run owns its primary completion");
+        };
+        let phase = std::mem::replace(&mut run.phase, RunPhase::Transitioning);
+        match (phase, completion) {
+            (RunPhase::PrepareStep(mut state), PrimaryCompletion::RequestTarget(result)) => {
+                let PrepareStepSub::RequestTarget(RequestTargetState::Awaiting {
+                    inputs,
+                    revision,
+                    retried_stale,
+                }) = state.sub
+                else {
+                    unreachable!("request target owns the preparation");
+                };
+                let receipt = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|identity| self.pending_model_receipt(identity));
+                state.sub = PrepareStepSub::RequestTarget(RequestTargetState::WaitBoundary {
+                    inputs,
+                    revision,
+                    retried_stale,
+                    result,
+                    receipt,
+                });
+                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+            }
+            (RunPhase::CompactLoop(mut state), PrimaryCompletion::RequestTarget(result)) => {
+                let CompactSub::RequestTarget(RequestTargetState::Awaiting {
+                    inputs,
+                    revision,
+                    retried_stale,
+                }) = state.sub
+                else {
+                    unreachable!("compact request target owns the preparation");
+                };
+                let receipt = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|identity| self.pending_model_receipt(identity));
+                state.sub = CompactSub::RequestTarget(RequestTargetState::WaitBoundary {
+                    inputs,
+                    revision,
+                    retried_stale,
+                    result,
+                    receipt,
+                });
+                self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+            }
+            (RunPhase::PrepareStep(mut state), PrimaryCompletion::Preparation(completion)) => {
+                let PrepareStepSub::AwaitingContextPreparation { mut step } = state.sub else {
+                    unreachable!("step owns context preparation");
+                };
+                let result =
+                    self.settle_step_context_preparation(&mut step, completion, state.forced);
+                state.sub = PrepareStepSub::AfterContextPreparation { step, result };
+                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+            }
+            (RunPhase::CompactLoop(mut state), PrimaryCompletion::Preparation(completion)) => {
+                let CompactSub::AwaitingContextPreparation { mut step } = state.sub else {
+                    unreachable!("compact owns context preparation");
+                };
+                let result = self.settle_step_context_preparation(&mut step, completion, true);
+                self.finish_step(&state.input.attempt_id);
+                state.sub = CompactSub::AfterContextPreparation { result };
+                self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+            }
+            (
+                RunPhase::PrepareStep(mut state),
+                PrimaryCompletion::PreparedModel {
+                    model,
+                    step,
+                    result,
+                },
+            ) => {
+                let PrepareStepSub::AwaitingPreparedModel { generation } = state.sub else {
+                    unreachable!("model owns the prepared request");
+                };
+                self.model = Some(model);
+                state.sub = PrepareStepSub::SettlePreparedModel {
+                    generation,
+                    step: Box::new(step),
+                    result,
+                };
+                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+            }
+            (RunPhase::AwaitingModel { .. }, PrimaryCompletion::Model { model, step, exit }) => {
+                self.model = Some(model);
+                self.active.as_mut().unwrap().recovering_request = false;
+                let attempt_id = step.input.attempt_id.clone();
+                let turn_id = step.input.turn_id.clone();
+                let result = self.reduce_model_result(&step, exit);
+                self.finish_step(&attempt_id);
+                let step_inc = {
+                    let run = self.active.as_mut().unwrap();
+                    match run.steps.checked_add(1) {
+                        Some(steps) => {
+                            run.steps = steps;
+                            Ok(())
+                        }
+                        None => Err(ThreadError::RevisionExhausted),
                     }
+                };
+                if let Err(error) = step_inc.and_then(|()| self.check_turn_terminal()) {
+                    self.begin_run_settlement(Err(error));
                     return;
                 }
-                Err(error) => Err(error),
+                let run = self.active.as_mut().unwrap();
+                let can_retry = !run.input.max_model_steps.reached(run.steps);
+                match result {
+                    Ok(output) => {
+                        if output.tool_calls.is_empty() {
+                            match self.step_boundary_completion(&output) {
+                                Ok(Some(outcome)) => {
+                                    let completion = self.turn_completion(output, outcome);
+                                    self.begin_run_settlement(Ok(completion));
+                                }
+                                Ok(None) => {
+                                    self.active.as_mut().unwrap().phase = RunPhase::JoinNext {
+                                        output: Box::new(output),
+                                        dispatch: DispatchSummary::default(),
+                                    };
+                                }
+                                Err(error) => self.begin_run_settlement(Err(error)),
+                            }
+                        } else {
+                            let receipt_operation = format!("batch-receipts:{}", output.attempt_id);
+                            self.active.as_mut().unwrap().phase = RunPhase::DispatchTools {
+                                output: Box::new(output),
+                                receipt_operation,
+                                next_index: 0,
+                                summary: DispatchSummary::default(),
+                                awaiting_inline: false,
+                            };
+                        }
+                    }
+                    Err(ThreadError::ModelOutput(reason))
+                        if can_retry && reason.is_correctable() =>
+                    {
+                        let seed = StepSeed::initial(
+                            vec![ContextContent::Text {
+                                text: Arc::from(reason.correction_feedback()),
+                            }],
+                            Some(attempt_id),
+                        );
+                        self.active.as_mut().unwrap().phase = RunPhase::StepWaitBoundary {
+                            seed,
+                            starting_next_step: false,
+                        };
+                    }
+                    Err(ThreadError::Model(error))
+                        if can_retry
+                            && !run.recovery_used
+                            && error.kind == crate::model::ModelFailureKind::ContextLimit
+                            && error.context_recovery.as_ref().is_some_and(|recovery| {
+                                recovery.belongs_to(&self.id, &turn_id, &attempt_id)
+                            }) =>
+                    {
+                        run.recovery_used = true;
+                        let seed = StepSeed {
+                            content: Vec::new(),
+                            retry_of: Some(attempt_id),
+                            recovery_error: Some(error),
+                        };
+                        run.phase = RunPhase::StepWaitBoundary {
+                            seed,
+                            starting_next_step: false,
+                        };
+                    }
+                    Err(error) => {
+                        let error = if step
+                            .recovery_error
+                            .as_ref()
+                            .and_then(|error| error.context_recovery.as_ref())
+                            .is_some_and(|grant| !grant.is_consumed())
+                        {
+                            step.repair_failure(error)
+                        } else {
+                            error
+                        };
+                        self.begin_run_settlement(Err(error));
+                    }
+                }
             }
-        } else {
-            self.run_turn(io).await
-        };
-        if self
+            (
+                RunPhase::DispatchTools {
+                    output,
+                    receipt_operation,
+                    next_index,
+                    mut summary,
+                    awaiting_inline: true,
+                },
+                PrimaryCompletion::InlineTool(completion),
+            ) => match self.commit_inline_receipt(completion) {
+                Ok(outcome) => {
+                    summary.immediate_wake |= outcome.wake == WakePolicy::Wake;
+                    summary.end_turn |= outcome.end_turn;
+                    self.active.as_mut().unwrap().phase = RunPhase::DispatchTools {
+                        output,
+                        receipt_operation,
+                        next_index: next_index + 1,
+                        summary,
+                        awaiting_inline: false,
+                    };
+                }
+                Err(error) => self.begin_run_settlement(Err(error)),
+            },
+            _ => unreachable!("unexpected primary completion for active run phase"),
+        }
+    }
+
+    fn begin_run_settlement(&mut self, result: Result<TurnCompletion, ThreadError>) {
+        let cancelled = self
             .active
             .as_ref()
             .is_some_and(|run| run.turn_cancel.is_cancelled())
-            || matches!(result, Err(ThreadError::Cancelled))
-        {
+            || matches!(result, Err(ThreadError::Cancelled));
+        if cancelled {
             // Independent tasks from older Turns have their own lifetimes.
             if result.is_err() {
                 let turn_id = self.active.as_ref().unwrap().input.turn_id.clone();
@@ -1011,15 +1205,686 @@ impl Owner {
                     self.fail_owner_work(error);
                 }
             }
-            self.pump_until(io, |owner, _| {
-                (!owner.has_running_turn_calls()).then_some(())
-            })
-            .await;
         }
+        self.active.as_mut().unwrap().phase = RunPhase::DrainingTurnCalls { result };
+    }
+
+    fn finish_active_run(&mut self, result: Result<TurnCompletion, ThreadError>) -> RunAdvance {
         let mut run = self.active.take().expect("run owned until settlement");
         let result = run.fault.take().map_or(result, Err);
         if let Err(error) = self.finish_run(run, result) {
             self.fail_owner_work(error);
+        }
+        RunAdvance::Yield
+    }
+
+    fn finish_compact_ok(&mut self) -> RunAdvance {
+        let run = self.active.take().expect("compact run owned");
+        self.finish_current_work_if_idle();
+        self.finish_execution(&run.input.turn_id);
+        if let RunReply::Compact(reply) = run.reply {
+            let _ = reply.send(Ok(self.state.context.clone()));
+        }
+        RunAdvance::Yield
+    }
+
+    fn advance_request_target(
+        &mut self,
+        state: RequestTargetState,
+    ) -> Result<Result<RequestTargetState, ()>, ThreadError> {
+        match state {
+            RequestTargetState::Start { retried_stale } => {
+                match self.begin_request_target_preparation() {
+                    Some((inputs, revision)) => Ok(Ok(RequestTargetState::Awaiting {
+                        inputs,
+                        revision,
+                        retried_stale,
+                    })),
+                    None => Ok(Err(())),
+                }
+            }
+            state @ RequestTargetState::Awaiting { .. } => Ok(Ok(state)),
+            RequestTargetState::WaitBoundary {
+                inputs,
+                revision,
+                retried_stale,
+                result,
+                receipt,
+            } => {
+                if !self.try_model_boundary(false)? {
+                    return Ok(Ok(RequestTargetState::WaitBoundary {
+                        inputs,
+                        revision,
+                        retried_stale,
+                        result,
+                        receipt,
+                    }));
+                }
+                match self.settle_request_target_preparation(
+                    inputs,
+                    revision,
+                    retried_stale,
+                    result,
+                    receipt,
+                )? {
+                    None => Ok(Err(())),
+                    Some(next_retried) => Ok(Ok(RequestTargetState::Start {
+                        retried_stale: next_retried,
+                    })),
+                }
+            }
+        }
+    }
+
+    pub(super) fn advance_run(&mut self) -> RunAdvance {
+        use crate::tool::opaque::ExecutionMode;
+
+        let Some(run) = self.active.as_mut() else {
+            return RunAdvance::Wait;
+        };
+        let phase = std::mem::replace(&mut run.phase, RunPhase::Transitioning);
+        match phase {
+            RunPhase::BeginTurn => {
+                let pending = self.pending_input_model_generation();
+                let run = self.active.as_mut().unwrap();
+                if matches!(run.reply, RunReply::Driver) && run.waiting_for_runtime.is_none() {
+                    run.waiting_for_runtime = pending;
+                }
+                self.install_ready_bundle();
+                if let Err(error) = self.check_turn_terminal() {
+                    self.begin_run_settlement(Err(error));
+                    return RunAdvance::Continue;
+                }
+                if self.active.as_ref().unwrap().waiting_for_runtime.is_some() {
+                    self.active.as_mut().unwrap().phase = RunPhase::BeginTurn;
+                    return RunAdvance::Wait;
+                }
+                let run = self.active.as_ref().unwrap();
+                if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
+                    let mut turns = self.state.turns.to_vec();
+                    turns.push(TurnRecord {
+                        turn_id: run.input.turn_id.clone(),
+                        input_id: run.primary_input_id.clone(),
+                        state: TurnState::Running,
+                        model_steps: 0,
+                        elapsed_ms: None,
+                    });
+                    self.state.turns = turns.into();
+                }
+                let turn_id = run.input.turn_id.clone();
+                self.enter_running_execution(&turn_id);
+                if let Err(error) = self.publish() {
+                    self.begin_run_settlement(Err(error));
+                    return RunAdvance::Continue;
+                }
+                let run = self.active.as_mut().unwrap();
+                let seed = StepSeed::initial(
+                    std::mem::take(&mut run.input.content),
+                    run.sdk_retry_of.take(),
+                );
+                run.phase = RunPhase::StepWaitBoundary {
+                    seed,
+                    starting_next_step: false,
+                };
+                RunAdvance::Continue
+            }
+            RunPhase::StepWaitBoundary {
+                mut seed,
+                starting_next_step,
+            } => {
+                self.active.as_mut().unwrap().recovering_request = seed.recovery_error.is_some();
+                match self.try_model_boundary(starting_next_step) {
+                    Ok(false) => {
+                        self.active.as_mut().unwrap().phase = RunPhase::StepWaitBoundary {
+                            seed,
+                            starting_next_step,
+                        };
+                        RunAdvance::Wait
+                    }
+                    Ok(true) => {
+                        let content = std::mem::take(&mut seed.content);
+                        match self.allocate_step(content) {
+                            Ok(input) => {
+                                let forced = seed.recovery_error.is_some();
+                                self.active.as_mut().unwrap().phase =
+                                    RunPhase::PrepareStep(Box::new(PrepareStepState {
+                                        input,
+                                        seed,
+                                        forced,
+                                        compacted: false,
+                                        refreshed: false,
+                                        sub: PrepareStepSub::WaitBoundary,
+                                    }));
+                                RunAdvance::Continue
+                            }
+                            Err(error) => {
+                                self.begin_run_settlement(Err(error));
+                                RunAdvance::Continue
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.begin_run_settlement(Err(error));
+                        RunAdvance::Continue
+                    }
+                }
+            }
+            RunPhase::PrepareStep(mut state) => {
+                let outcome: Result<RunAdvance, ThreadError> = (|| match state.sub {
+                    PrepareStepSub::WaitBoundary => {
+                        if !self.try_model_boundary(false)? {
+                            state.sub = PrepareStepSub::WaitBoundary;
+                            self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                            return Ok(RunAdvance::Wait);
+                        }
+                        state.sub = PrepareStepSub::RequestTarget(RequestTargetState::Start {
+                            retried_stale: false,
+                        });
+                        self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                        Ok(RunAdvance::Continue)
+                    }
+                    PrepareStepSub::RequestTarget(target) => {
+                        match self.advance_request_target(target)? {
+                            Ok(next @ RequestTargetState::Start { .. }) => {
+                                state.sub = PrepareStepSub::RequestTarget(next);
+                                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                                Ok(RunAdvance::Continue)
+                            }
+                            Ok(next) => {
+                                state.sub = PrepareStepSub::RequestTarget(next);
+                                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                                Ok(RunAdvance::Wait)
+                            }
+                            Err(()) => {
+                                state.sub = PrepareStepSub::FreezeAndStartContext;
+                                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                                Ok(RunAdvance::Continue)
+                            }
+                        }
+                    }
+                    PrepareStepSub::FreezeAndStartContext => {
+                        if state.seed.retry_of.is_none() {
+                            self.prepare_inbox_delivery()?;
+                        }
+                        self.apply_pending_runtime_facts().map_err(|error| {
+                            with_model_repair(state.seed.recovery_error.clone(), error)
+                        })?;
+                        let mut step = self
+                            .freeze_step(
+                                &state.input,
+                                self.tools.freeze(),
+                                state.seed.retry_of.clone(),
+                            )
+                            .map_err(|error| {
+                                with_model_repair(state.seed.recovery_error.clone(), error)
+                            })?;
+                        step.recovery_error = state.seed.recovery_error.clone();
+                        step.compaction_applied = state.compacted;
+                        match self.begin_step_context_preparation(&mut step, state.forced) {
+                            Ok(None) => {
+                                state.sub = PrepareStepSub::AwaitingContextPreparation {
+                                    step: Box::new(step),
+                                };
+                                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                                Ok(RunAdvance::Wait)
+                            }
+                            Ok(Some(applied)) => {
+                                state.sub = PrepareStepSub::AfterContextPreparation {
+                                    step: Box::new(step),
+                                    result: Ok(applied),
+                                };
+                                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                                Ok(RunAdvance::Continue)
+                            }
+                            Err(error) => {
+                                state.sub = PrepareStepSub::AfterContextPreparation {
+                                    step: Box::new(step),
+                                    result: Err(error),
+                                };
+                                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                                Ok(RunAdvance::Continue)
+                            }
+                        }
+                    }
+                    PrepareStepSub::AwaitingContextPreparation { step } => {
+                        state.sub = PrepareStepSub::AwaitingContextPreparation { step };
+                        self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                        Ok(RunAdvance::Wait)
+                    }
+                    PrepareStepSub::AfterContextPreparation { step, result } => {
+                        self.check_turn_terminal()?;
+                        match result {
+                            Ok(applied) => state.compacted |= applied,
+                            Err(ThreadError::PendingInteraction) => {
+                                self.finish_step(&state.input.attempt_id);
+                                state.sub = PrepareStepSub::WaitBoundary;
+                                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                                return Ok(RunAdvance::Continue);
+                            }
+                            Err(
+                                ThreadError::ContextConflict { .. }
+                                | ThreadError::ExtensionConflict { .. },
+                            ) if !state.refreshed && !step.compaction_applied => {
+                                state.refreshed = true;
+                                self.finish_step(&state.input.attempt_id);
+                                state.sub = PrepareStepSub::WaitBoundary;
+                                self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                                return Ok(RunAdvance::Continue);
+                            }
+                            Err(error) => return Err(step.repair_failure(error)),
+                        }
+                        if state.forced && state.seed.retry_of.take().is_some() {
+                            state.forced = false;
+                            self.finish_step(&state.input.attempt_id);
+                            state.sub = PrepareStepSub::WaitBoundary;
+                            self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                            return Ok(RunAdvance::Continue);
+                        }
+                        state.forced = false;
+                        state.sub = PrepareStepSub::WaitCandidateGate { step };
+                        self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                        Ok(RunAdvance::Continue)
+                    }
+                    PrepareStepSub::WaitCandidateGate { step } => {
+                        self.check_turn_terminal()?;
+                        let generation = step.interaction_generation;
+                        if !self.candidate_gate_open(generation) {
+                            self.finish_step(&state.input.attempt_id);
+                            state.sub = PrepareStepSub::WaitBoundary;
+                            self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                            return Ok(RunAdvance::Continue);
+                        }
+                        if !self.storage_admission_ready() {
+                            state.sub = PrepareStepSub::WaitCandidateGate { step };
+                            self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                            return Ok(RunAdvance::Wait);
+                        }
+                        self.register_model_output(&state.input.attempt_id);
+                        self.enter_running_execution(&state.input.turn_id);
+                        let repair = step.recovery_error.clone();
+                        self.build_model_request(*step)
+                            .map_err(|error| with_model_repair(repair, error))?;
+                        state.sub = PrepareStepSub::AwaitingPreparedModel { generation };
+                        self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                        Ok(RunAdvance::Wait)
+                    }
+                    PrepareStepSub::AwaitingPreparedModel { generation } => {
+                        state.sub = PrepareStepSub::AwaitingPreparedModel { generation };
+                        self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                        Ok(RunAdvance::Wait)
+                    }
+                    PrepareStepSub::SettlePreparedModel {
+                        generation,
+                        step,
+                        result,
+                    } => {
+                        self.check_turn_terminal()?;
+                        match result {
+                            Ok(prepared)
+                                if self.candidate_gate_open(generation)
+                                    && self.storage_admission_ready() =>
+                            {
+                                let repair = step.recovery_error.clone();
+                                match self.admit_prepared_model(*step, prepared) {
+                                    Ok(()) => {
+                                        self.active.as_mut().unwrap().phase =
+                                            RunPhase::AwaitingModel { seed: state.seed };
+                                        return Ok(RunAdvance::Wait);
+                                    }
+                                    Err(ThreadError::ContextConflict { .. })
+                                        if !state.refreshed =>
+                                    {
+                                        state.refreshed = true;
+                                    }
+                                    Err(error) => return Err(with_model_repair(repair, error)),
+                                }
+                            }
+                            Ok(_) => (),
+                            Err(error)
+                                if error.kind == crate::model::ModelFailureKind::ContextLimit
+                                    && !self.active.as_ref().unwrap().recovery_used =>
+                            {
+                                let run = self.active.as_mut().unwrap();
+                                run.recovery_used = true;
+                                run.recovering_request = true;
+                                state.seed.recovery_error = Some(Arc::new(error));
+                                state.forced = true;
+                            }
+                            Err(error) => {
+                                return Err(
+                                    step.repair_failure(ThreadError::Model(Arc::new(error)))
+                                );
+                            }
+                        }
+                        self.finish_step(&state.input.attempt_id);
+                        state.sub = PrepareStepSub::WaitBoundary;
+                        self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                        Ok(RunAdvance::Continue)
+                    }
+                })();
+                match outcome {
+                    Ok(advance) => advance,
+                    Err(error) => {
+                        self.begin_run_settlement(Err(error));
+                        RunAdvance::Continue
+                    }
+                }
+            }
+            RunPhase::AwaitingModel { seed } => {
+                self.active.as_mut().unwrap().phase = RunPhase::AwaitingModel { seed };
+                RunAdvance::Wait
+            }
+            RunPhase::DispatchTools {
+                output,
+                receipt_operation,
+                next_index,
+                mut summary,
+                awaiting_inline,
+            } => {
+                if awaiting_inline {
+                    self.active.as_mut().unwrap().phase = RunPhase::DispatchTools {
+                        output,
+                        receipt_operation,
+                        next_index,
+                        summary,
+                        awaiting_inline: true,
+                    };
+                    return RunAdvance::Wait;
+                }
+                if next_index >= output.tool_calls.len() {
+                    match self.step_boundary_completion(&output) {
+                        Ok(Some(outcome)) => {
+                            let completion = self.turn_completion(*output, outcome);
+                            self.begin_run_settlement(Ok(completion));
+                        }
+                        Ok(None) => {
+                            self.active.as_mut().unwrap().phase = RunPhase::JoinNext {
+                                output,
+                                dispatch: summary,
+                            };
+                        }
+                        Err(error) => self.begin_run_settlement(Err(error)),
+                    }
+                    return RunAdvance::Continue;
+                }
+                if let Err(error) = self.check_turn_terminal() {
+                    self.begin_run_settlement(Err(error));
+                    return RunAdvance::Continue;
+                }
+                if !self.storage_admission_ready() {
+                    self.active.as_mut().unwrap().phase = RunPhase::DispatchTools {
+                        output,
+                        receipt_operation,
+                        next_index,
+                        summary,
+                        awaiting_inline: false,
+                    };
+                    return RunAdvance::Wait;
+                }
+                if let Some(turn_id) = self
+                    .state
+                    .execution
+                    .as_ref()
+                    .and_then(|execution| execution.turn_id.clone())
+                {
+                    self.enter_running_execution(&turn_id);
+                }
+                let run = self.active.as_ref().expect("dispatch owns a run");
+                let turn_id = run.input.turn_id.clone();
+                let cancellation = run.turn_cancel.clone();
+                let call = &output.tool_calls[next_index];
+                let mode = self
+                    .pending
+                    .get(&call.call_id)
+                    .map(|pending| pending.executor.execution_mode());
+                match self.start_dispatch_call(call, mode, &cancellation) {
+                    Ok(execution) if mode == Some(ExecutionMode::Inline) => {
+                        self.primary = Some(PrimaryWork::new(false, async move {
+                            PrimaryCompletion::InlineTool(execution.await)
+                        }));
+                        self.active.as_mut().unwrap().phase = RunPhase::DispatchTools {
+                            output,
+                            receipt_operation,
+                            next_index,
+                            summary,
+                            awaiting_inline: true,
+                        };
+                        RunAdvance::Wait
+                    }
+                    Ok(execution) => {
+                        // Program admission already paired the task receipt in start_task.
+                        self.background.push(execution);
+                        let next_index = next_index + 1;
+                        self.active.as_mut().unwrap().phase = RunPhase::DispatchTools {
+                            output,
+                            receipt_operation,
+                            next_index,
+                            summary,
+                            awaiting_inline: false,
+                        };
+                        if next_index % 8 == 0 {
+                            RunAdvance::Yield
+                        } else {
+                            RunAdvance::Continue
+                        }
+                    }
+                    Err(error) => {
+                        if let Err(error) =
+                            self.reject_control_call(call, &turn_id, error, &receipt_operation)
+                        {
+                            self.begin_run_settlement(Err(error));
+                            return RunAdvance::Continue;
+                        }
+                        summary.immediate_wake = true;
+                        let next_index = next_index + 1;
+                        self.active.as_mut().unwrap().phase = RunPhase::DispatchTools {
+                            output,
+                            receipt_operation,
+                            next_index,
+                            summary,
+                            awaiting_inline: false,
+                        };
+                        if next_index % 8 == 0 {
+                            RunAdvance::Yield
+                        } else {
+                            RunAdvance::Continue
+                        }
+                    }
+                }
+            }
+            RunPhase::JoinNext { output, dispatch } => loop {
+                self.install_ready_bundle();
+                if let Err(error) = self.check_turn_terminal() {
+                    self.ephemeral_wake_timer = None;
+                    self.begin_run_settlement(Err(error));
+                    return RunAdvance::Continue;
+                }
+                let run = self.active.as_ref().unwrap();
+                let limit = run.input.max_model_steps.reached(run.steps);
+                if dispatch.end_turn && !dispatch.immediate_wake && !self.has_pending_interaction()
+                {
+                    match self.try_finish_turn(limit) {
+                        Ok(true) => {
+                            let completion = self.turn_completion(*output, TurnOutcome::Completed);
+                            self.begin_run_settlement(Ok(completion));
+                            return RunAdvance::Continue;
+                        }
+                        Ok(false) => continue,
+                        Err(error) => {
+                            self.begin_run_settlement(Err(error));
+                            return RunAdvance::Continue;
+                        }
+                    }
+                }
+                if !limit
+                    && self.model_boundary_open()
+                    && !self.turn_admission_held()
+                    && (dispatch.immediate_wake || self.ready_for_step())
+                {
+                    self.ephemeral_wake_timer = None;
+                    self.active.as_mut().unwrap().phase = RunPhase::StepWaitBoundary {
+                        seed: StepSeed::next(),
+                        starting_next_step: true,
+                    };
+                    return RunAdvance::Continue;
+                }
+                // Dispatched Turn work must reach its own boundary before the Turn can be closed:
+                // a call that has not acquired its wake lease yet, or an execution that has not
+                // registered one, would otherwise be stranded by a Turn that finished first.
+                let can_finish = !dispatch.immediate_wake
+                    && !self.has_pending_interaction()
+                    && !self.has_in_flight_turn_work()
+                    && (limit
+                        || (!self.has_active_wake_sources()
+                            && !self.has_pending_deliverable_work()));
+                if can_finish {
+                    match self.try_finish_turn(limit) {
+                        Ok(true) => {
+                            let completion = self.turn_completion(*output, TurnOutcome::Completed);
+                            self.begin_run_settlement(Ok(completion));
+                            return RunAdvance::Continue;
+                        }
+                        Ok(false) => continue,
+                        Err(error) => {
+                            self.begin_run_settlement(Err(error));
+                            return RunAdvance::Continue;
+                        }
+                    }
+                }
+                if self.state.model_execution.is_some() {
+                    self.state.model_execution = None;
+                    self.publish_snapshot();
+                }
+                self.note_execution_waiting();
+                self.active.as_mut().unwrap().phase = RunPhase::JoinNext { output, dispatch };
+                return RunAdvance::Wait;
+            },
+            RunPhase::CompactWaitBoundary => match self.try_model_boundary(false) {
+                Ok(false) => {
+                    self.active.as_mut().unwrap().phase = RunPhase::CompactWaitBoundary;
+                    RunAdvance::Wait
+                }
+                Ok(true) => match self.allocate_step(Vec::new()) {
+                    Ok(input) => {
+                        self.active.as_mut().unwrap().phase =
+                            RunPhase::CompactLoop(Box::new(CompactState {
+                                input,
+                                sub: CompactSub::RequestTarget(RequestTargetState::Start {
+                                    retried_stale: false,
+                                }),
+                            }));
+                        RunAdvance::Continue
+                    }
+                    Err(error) => {
+                        self.begin_run_settlement(Err(error));
+                        RunAdvance::Continue
+                    }
+                },
+                Err(error) => {
+                    self.begin_run_settlement(Err(error));
+                    RunAdvance::Continue
+                }
+            },
+            RunPhase::CompactLoop(mut state) => {
+                let outcome: Result<RunAdvance, ThreadError> = (|| match state.sub {
+                    CompactSub::RequestTarget(target) => {
+                        match self.advance_request_target(target)? {
+                            Ok(next @ RequestTargetState::Start { .. }) => {
+                                state.sub = CompactSub::RequestTarget(next);
+                                self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+                                Ok(RunAdvance::Continue)
+                            }
+                            Ok(next) => {
+                                state.sub = CompactSub::RequestTarget(next);
+                                self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+                                Ok(RunAdvance::Wait)
+                            }
+                            Err(()) => {
+                                state.sub = CompactSub::FreezeAndStartContext;
+                                self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+                                Ok(RunAdvance::Continue)
+                            }
+                        }
+                    }
+                    CompactSub::FreezeAndStartContext => {
+                        self.apply_pending_runtime_facts()?;
+                        let mut step = self.freeze_step(&state.input, self.tools.freeze(), None)?;
+                        match self.begin_step_context_preparation(&mut step, true) {
+                            Ok(None) => {
+                                state.sub = CompactSub::AwaitingContextPreparation {
+                                    step: Box::new(step),
+                                };
+                                self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+                                Ok(RunAdvance::Wait)
+                            }
+                            Ok(Some(applied)) => {
+                                self.finish_step(&state.input.attempt_id);
+                                state.sub = CompactSub::AfterContextPreparation {
+                                    result: Ok(applied),
+                                };
+                                self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+                                Ok(RunAdvance::Continue)
+                            }
+                            Err(error) => {
+                                self.finish_step(&state.input.attempt_id);
+                                state.sub =
+                                    CompactSub::AfterContextPreparation { result: Err(error) };
+                                self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+                                Ok(RunAdvance::Continue)
+                            }
+                        }
+                    }
+                    CompactSub::AwaitingContextPreparation { step } => {
+                        state.sub = CompactSub::AwaitingContextPreparation { step };
+                        self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+                        Ok(RunAdvance::Wait)
+                    }
+                    CompactSub::AfterContextPreparation { result } => {
+                        self.check_turn_terminal()?;
+                        match result {
+                            Ok(_) => Ok(self.finish_compact_ok()),
+                            Err(ThreadError::PendingInteraction) => {
+                                state.sub = CompactSub::WaitPendingInteractionBoundary;
+                                self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+                                Ok(RunAdvance::Continue)
+                            }
+                            Err(error) => Err(error),
+                        }
+                    }
+                    CompactSub::WaitPendingInteractionBoundary => {
+                        if !self.try_model_boundary(false)? {
+                            state.sub = CompactSub::WaitPendingInteractionBoundary;
+                            self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+                            return Ok(RunAdvance::Wait);
+                        }
+                        state.sub = CompactSub::RequestTarget(RequestTargetState::Start {
+                            retried_stale: false,
+                        });
+                        self.active.as_mut().unwrap().phase = RunPhase::CompactLoop(state);
+                        Ok(RunAdvance::Continue)
+                    }
+                })();
+                match outcome {
+                    Ok(advance) => advance,
+                    Err(error) => {
+                        self.begin_run_settlement(Err(error));
+                        RunAdvance::Continue
+                    }
+                }
+            }
+            RunPhase::DrainingTurnCalls { result } => {
+                let needs_drain = self
+                    .active
+                    .as_ref()
+                    .is_some_and(|run| run.turn_cancel.is_cancelled())
+                    || matches!(result, Err(ThreadError::Cancelled));
+                if needs_drain && self.has_running_turn_calls() {
+                    self.active.as_mut().unwrap().phase = RunPhase::DrainingTurnCalls { result };
+                    return RunAdvance::Wait;
+                }
+                self.finish_active_run(result)
+            }
+            RunPhase::Transitioning => unreachable!("active run phase left in transitioning state"),
         }
     }
 
@@ -1042,70 +1907,6 @@ impl Owner {
                     .token(&super::tool_execution::tool_output_operation(call_id))
                     .is_some()
         })
-    }
-
-    async fn run_turn(&mut self, io: &mut OwnerIo) -> Result<TurnCompletion, ThreadError> {
-        self.begin_turn(io).await?;
-        let run = self.active.as_mut().unwrap();
-        let mut next = StepSeed::initial(
-            std::mem::take(&mut run.input.content),
-            run.sdk_retry_of.take(),
-        );
-
-        let mut starting_next_step = false;
-        loop {
-            let output = self.model_step(io, &mut next, starting_next_step).await?;
-            let dispatch = self.dispatch_tools(io, &output).await?;
-            if let Some(outcome) = self.step_boundary_completion(&output)? {
-                return Ok(self.turn_completion(output, outcome));
-            }
-            match self.join_next(io, dispatch).await? {
-                JoinResult::Continue => {
-                    next = StepSeed::next();
-                    starting_next_step = true;
-                }
-                JoinResult::Finished => {
-                    return Ok(self.turn_completion(output, TurnOutcome::Completed));
-                }
-            }
-        }
-    }
-
-    async fn begin_turn(&mut self, io: &mut OwnerIo) -> Result<(), ThreadError> {
-        self.pump_until(io, |owner, _| {
-            let pending = owner.pending_input_model_generation();
-            let run = owner.active.as_mut().unwrap();
-            if matches!(run.reply, RunReply::Driver) && run.waiting_for_runtime.is_none() {
-                run.waiting_for_runtime = pending;
-            }
-            owner.install_ready_bundle();
-            if let Err(error) = owner.check_turn_terminal() {
-                return Some(Err(error));
-            }
-            owner
-                .active
-                .as_ref()
-                .unwrap()
-                .waiting_for_runtime
-                .is_none()
-                .then_some(Ok(()))
-        })
-        .await?;
-        let run = self.active.as_ref().unwrap();
-        if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
-            let mut turns = self.state.turns.to_vec();
-            turns.push(TurnRecord {
-                turn_id: run.input.turn_id.clone(),
-                input_id: run.primary_input_id.clone(),
-                state: TurnState::Running,
-                model_steps: 0,
-                elapsed_ms: None,
-            });
-            self.state.turns = turns.into();
-        }
-        let turn_id = run.input.turn_id.clone();
-        self.enter_running_execution(&turn_id);
-        self.publish()
     }
 
     fn step_boundary_completion(
@@ -1148,63 +1949,6 @@ impl Owner {
         let turn_id = run.input.turn_id.clone();
         self.queue_review_report_reminder(&turn_id)?;
         Ok(false)
-    }
-
-    async fn join_next(
-        &mut self,
-        io: &mut OwnerIo,
-        dispatch: DispatchSummary,
-    ) -> Result<JoinResult, ThreadError> {
-        self.pump_until(io, |owner, _| {
-            loop {
-                owner.install_ready_bundle();
-                if let Err(error) = owner.check_turn_terminal() {
-                    owner.ephemeral_wake_timer = None;
-                    return Some(Err(error));
-                }
-                let run = owner.active.as_ref().unwrap();
-                let limit = run.input.max_model_steps.reached(run.steps);
-                if dispatch.end_turn && !dispatch.immediate_wake && !owner.has_pending_interaction()
-                {
-                    match owner.try_finish_turn(limit) {
-                        Ok(true) => return Some(Ok(JoinResult::Finished)),
-                        Ok(false) => continue,
-                        Err(error) => return Some(Err(error)),
-                    }
-                }
-                if !limit
-                    && owner.model_boundary_open()
-                    && !owner.turn_admission_held()
-                    && (dispatch.immediate_wake || owner.ready_for_step())
-                {
-                    owner.ephemeral_wake_timer = None;
-                    return Some(Ok(JoinResult::Continue));
-                }
-                // Dispatched Turn work must reach its own boundary before the Turn can be closed:
-                // a call that has not acquired its wake lease yet, or an execution that has not
-                // registered one, would otherwise be stranded by a Turn that finished first.
-                let can_finish = !dispatch.immediate_wake
-                    && !owner.has_pending_interaction()
-                    && !owner.has_in_flight_turn_work()
-                    && (limit
-                        || (!owner.has_active_wake_sources()
-                            && !owner.has_pending_deliverable_work()));
-                if can_finish {
-                    match owner.try_finish_turn(limit) {
-                        Ok(true) => return Some(Ok(JoinResult::Finished)),
-                        Ok(false) => continue,
-                        Err(error) => return Some(Err(error)),
-                    }
-                }
-                if owner.state.model_execution.is_some() {
-                    owner.state.model_execution = None;
-                    owner.publish_snapshot();
-                }
-                owner.note_execution_waiting();
-                return None;
-            }
-        })
-        .await
     }
 
     pub(super) fn finish_close_work(

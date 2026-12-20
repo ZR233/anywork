@@ -97,6 +97,10 @@ impl ToolStream {
         acc.phase = ModelStreamToolInputPhase::InputCompleted;
     }
 
+    pub(crate) fn discard_incomplete(&mut self) {
+        self.accumulators.clear();
+    }
+
     pub(crate) fn finish_all(&mut self, existing: &[ToolCall]) -> Result<Vec<ToolCall>> {
         // Check before moving accepted strings out, so a failed terminal remains capturable.
         for acc in self.accumulators.values() {

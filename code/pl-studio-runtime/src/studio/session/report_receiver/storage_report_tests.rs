@@ -342,9 +342,7 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
             .state()
             .session
             .members
-            .get_mut("parent")
-            .unwrap()
-            .native_mut()
+            .native_mut("parent")
             .unwrap()
             .ready = false;
         let services = fixture

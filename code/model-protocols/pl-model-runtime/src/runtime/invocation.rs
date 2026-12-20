@@ -1263,6 +1263,50 @@ pub(in crate::runtime) mod chatgpt_tests {
             "additional_tools id must be deterministic"
         );
 
+        // Standard OpenAI API (non-ChatGPT) with the exact same bundled gpt-6.3-astra model
+        // must NOT leak Codex Responses Lite defaults (`verbosity: low`, `summary: none`,
+        // `parallel_tool_calls: false`, `reasoning.context`, `additional_tools`, or lite header).
+        let (_temp_std, mut standard_api) = fixture_for(false);
+        standard_api.endpoint.authorization = None;
+        standard_api.model = pl_model_openai::bundled_definition()
+            .unwrap()
+            .models
+            .into_iter()
+            .find(|model| model.base.slug == "gpt-6.3-astra")
+            .expect("bundled gpt-6.3-astra");
+        let (std_prepared, _) = standard_api
+            .prepare_request_body(req.clone(), None, &InvocationPurpose::Completion)
+            .unwrap();
+        assert!(
+            std_prepared.extra_headers.is_empty(),
+            "standard OpenAI API must not send Codex Responses Lite headers: {:?}",
+            std_prepared.extra_headers
+        );
+        let std_body = serde_json::Value::Object(std_prepared.body);
+        assert_eq!(std_body["parallel_tool_calls"], json!(true));
+        assert!(
+            std_body.get("text").is_none(),
+            "standard OpenAI API must not force text.verbosity=low: {std_body}"
+        );
+        assert!(
+            std_body["reasoning"].get("context").is_none(),
+            "standard OpenAI API must not emit reasoning.context: {std_body}"
+        );
+        assert_eq!(
+            std_body["reasoning"]["summary"],
+            json!("auto"),
+            "standard OpenAI API must retain standard Auto reasoning summary"
+        );
+        assert!(
+            std_body["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item.get("type").and_then(serde_json::Value::as_str)
+                    != Some("additional_tools")),
+            "standard OpenAI API must not wrap tools into additional_tools"
+        );
+
         // Non-ChatGPT reasoning model with include_encrypted_reasoning=false must not send
         // `include` or the Codex Responses Lite header.
         let (_temp2, mut compat) = fixture_for(false);
@@ -1370,6 +1414,147 @@ pub(in crate::runtime) mod chatgpt_tests {
             })
             .expect("max_output_tokens must emit Failed");
         assert_eq!(failure.kind, ProviderFailureKind::OutputLimit);
+        assert!(!failure.retry.is_retryable());
+    }
+
+    #[test]
+    fn responses_incomplete_interrupted_commits_only_completed_items_and_discards_partial_tools() {
+        use crate::stream::StreamCompletionAccumulator;
+        use pl_model_wire::completion::stream::replay::ReplayUpdate;
+        use pl_model_wire::provider_error::{
+            ErrorObservedAt, ObservedRetry, ProviderErrorContext, ProviderErrorEntry,
+            StreamFrameContext,
+        };
+        use pl_model_wire::wire_codec::WireCodec;
+        use pl_protocol::ProviderFailureStage;
+
+        let empty_body = serde_json::Map::new();
+        let make_context = |event_name| StreamFrameContext {
+            policy: pl_model_openai::adapter::ADAPTER.error_policy,
+            entry: ProviderErrorEntry::Sse,
+            event_name: Some(event_name),
+            wire_api: crate::protocol::WireApi::Responses,
+            endpoint: None,
+            failure: ProviderErrorContext {
+                stage: ProviderFailureStage::Stream,
+                request_id: Some("req_mixed_int"),
+                http_status: None,
+                observed_at: ErrorObservedAt::now(),
+                header_retry: ObservedRetry::Absent,
+                redact: &str::to_owned,
+            },
+        };
+
+        let mut decoder = pl_model_openai_wire::OPENAI_WIRE_CODEC
+            .new_stream_decoder(crate::protocol::WireApi::Responses, &empty_body);
+        let mut accumulator = StreamCompletionAccumulator::new(None);
+
+        let frames = [
+            (
+                "response.output_item.added",
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 2,
+                    "item": {
+                        "type": "function_call",
+                        "id": "fc_partial",
+                        "call_id": "call_partial",
+                        "name": "exec_command",
+                        "status": "in_progress",
+                        "arguments": ""
+                    }
+                }),
+            ),
+            (
+                "response.function_call_arguments.delta",
+                json!({
+                    "type": "response.function_call_arguments.delta",
+                    "output_index": 2,
+                    "item_id": "fc_partial",
+                    "call_id": "call_partial",
+                    "delta": "{\"cmd\":\"ls"
+                }),
+            ),
+            (
+                "response.incomplete",
+                json!({
+                    "type": "response.incomplete",
+                    "response": {
+                        "id": "resp_mixed_int",
+                        "status": "incomplete",
+                        "incomplete_details": { "reason": "interrupted" },
+                        "output": [
+                            {
+                                "type": "message",
+                                "id": "msg_done",
+                                "status": "completed",
+                                "role": "assistant",
+                                "content": [{ "type": "output_text", "text": "completed text" }]
+                            },
+                            {
+                                "type": "function_call",
+                                "id": "fc_done",
+                                "call_id": "call_done",
+                                "name": "read_file",
+                                "status": "completed",
+                                "arguments": "{\"path\":\"README.md\"}"
+                            },
+                            {
+                                "type": "function_call",
+                                "id": "fc_partial",
+                                "call_id": "call_partial",
+                                "name": "exec_command",
+                                "status": "incomplete",
+                                "arguments": "{\"cmd\":\"ls"
+                            },
+                            {
+                                "type": "message",
+                                "id": "msg_in_progress",
+                                "status": "in_progress",
+                                "role": "assistant",
+                                "content": [{ "type": "output_text", "text": "halfway..." }]
+                            }
+                        ],
+                        "usage": { "input_tokens": 12, "output_tokens": 8, "total_tokens": 20 }
+                    }
+                }),
+            ),
+        ];
+
+        let mut replay_output_ids = Vec::new();
+        for (event_name, payload) in frames {
+            let raw = serde_json::to_string(&payload).unwrap();
+            let decoded = decoder
+                .decode_frame(&raw, &make_context(event_name))
+                .unwrap();
+            for event in decoded.events {
+                if let pl_model_wire::completion::stream::event::ModelStreamEvent::Replay(
+                    ReplayUpdate::Output { ref items },
+                ) = event
+                {
+                    replay_output_ids.extend(
+                        items
+                            .iter()
+                            .filter_map(|item| item.get("id").and_then(serde_json::Value::as_str))
+                            .map(str::to_owned),
+                    );
+                }
+                for normalized in accumulator.normalize(event).unwrap() {
+                    accumulator.apply_normalized(normalized).unwrap();
+                }
+            }
+        }
+
+        let response = accumulator.finish().unwrap();
+        assert_eq!(response.content.as_deref(), Some("completed text"));
+        assert_eq!(
+            response.tool_calls.len(),
+            1,
+            "only completed tool calls may become executable: {:?}",
+            response.tool_calls
+        );
+        assert_eq!(response.tool_calls[0].call_id, "call_done");
+        assert_eq!(replay_output_ids, vec!["msg_done", "fc_done"]);
     }
 
     #[test]

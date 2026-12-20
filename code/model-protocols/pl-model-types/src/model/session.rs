@@ -1537,14 +1537,24 @@ impl ModelStreamSender {
         self
     }
 
-    /// Creates a detached stream port backed by a reliable member observer (for compaction or
-    /// tests that deliver reliable members without a live progress subscriber).
+    /// Creates a detached stream port backed by a reliable member observer and explicit output
+    /// budget (for compaction or tests that deliver reliable members without a live progress
+    /// subscriber).
     pub fn for_members(
+        output: Arc<dyn ModelOutputBudget>,
         observer: impl ModelMemberObserver + 'static,
         context_recovery: Option<ModelContextRecovery>,
         call_port: Option<ModelCallPort>,
     ) -> Self {
-        Self::detached(u64::MAX).with_member_observer(observer, context_recovery, call_port)
+        let (sender, _) = tokio::sync::watch::channel(ModelProgress::default());
+        Self {
+            sender,
+            telemetry: None,
+            output,
+            observer: Some(Arc::new(observer)),
+            context_recovery,
+            call_port,
+        }
     }
 
     pub fn has_member_observer(&self) -> bool {

@@ -39,8 +39,8 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
             }) = state
                 .session
                 .members
-                .get_mut(id)
-                .and_then(|entry| entry.native_mut().ok()?.attachment.close_storage.as_mut())
+                .native_mut(id)
+                .and_then(|native| native.attachment.close_storage.as_mut())
             {
                 *observation_installed = true;
             }

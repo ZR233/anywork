@@ -1049,7 +1049,7 @@ async fn workspace_endpoint_revocation_and_refresh_preserve_an_in_flight_host_ca
 }
 
 #[tokio::test(start_paused = true)]
-async fn ordinary_incompatible_refresh_waits_for_the_original_command_input() {
+async fn ordinary_incompatible_refresh_installs_new_catalog_while_old_task_settles() {
     let thread = crate::support::start("stdin".into(), DynModelSession::new(TaskModel))
         .await
         .unwrap();
@@ -1066,46 +1066,81 @@ async fn ordinary_incompatible_refresh_waits_for_the_original_command_input() {
                     cancelled: None,
                 },
             ),
-            command("write_stdin", CommandTool::Write(input)),
+            command("write_stdin", CommandTool::Write(input.clone())),
         ],
     );
     installed(thread.apply_runtime_update(first).await.unwrap()).await;
     thread.run_turn(support::turn("start")).await.unwrap();
-    assert!(
-        thread
-            .snapshot()
-            .tasks
-            .values()
-            .any(|task| task.tool_id == "command")
-    );
+    let task_id = thread
+        .snapshot()
+        .tasks
+        .values()
+        .find(|task| task.tool_id == "command")
+        .unwrap()
+        .id
+        .clone();
+
+    // Ordinary catalog refresh removes `command` from future calls without revoking its lease.
+    let next_input = Arc::new(Notify::new());
     let next = bundle(
         &thread,
         "next",
-        vec![command(
-            "write_stdin",
-            CommandTool::Write(Arc::new(Notify::new())),
-        )],
+        vec![command("write_stdin", CommandTool::Write(next_input))],
     );
-    let receipt = thread.apply_runtime_update(next).await.unwrap();
-    let mut pending = Box::pin(receipt.installed());
-    assert!(futures::poll!(&mut pending).is_pending());
-    assert_eq!(binding(&reader), Some("first"));
-
-    thread.run_turn(support::turn("send")).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), pending)
-        .await
-        .unwrap()
-        .unwrap();
+    installed(thread.apply_runtime_update(next).await.unwrap()).await;
     assert_eq!(binding(&reader), Some("next"));
+    // The already-started task stays running under its frozen executor lease and settles cleanly.
+    assert_eq!(
+        thread.snapshot().tasks[&task_id].status,
+        any_agent::thread::task::TaskStatus::Running
+    );
+    input.notify_one();
+    let completed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        thread.wait_task(&task_id, CancellationToken::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(completed.outcome, ToolOutcome::Succeeded));
+    assert_eq!(
+        completed.output.content(),
+        &[support::text("original output")]
+    );
     thread.close().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn incompatible_refresh_with_pending_model_switch_does_not_deadlock_detached_process() {
-    let thread =
-        crate::support::start("stdin-model-switch".into(), DynModelSession::new(TaskModel))
-            .await
-            .unwrap();
+async fn model_switch_installs_new_model_while_detached_process_stays_alive_and_settles() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let old_model_calls = Arc::new(AtomicUsize::new(0));
+    let new_model_calls = Arc::new(AtomicUsize::new(0));
+    struct CountingTaskModel(Arc<AtomicUsize>);
+    impl ModelSession for CountingTaskModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            TaskModel.prepare(request).await
+        }
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+    struct CountingTaskModelFactory(Arc<AtomicUsize>);
+    impl Model for CountingTaskModelFactory {
+        async fn open_session(&self) -> Result<DynModelSession, ModelError> {
+            Ok(DynModelSession::new(CountingTaskModel(self.0.clone())))
+        }
+    }
+
+    let thread = crate::support::start(
+        "stdin-model-switch".into(),
+        DynModelSession::new(CountingTaskModel(old_model_calls.clone())),
+    )
+    .await
+    .unwrap();
     let input = Arc::new(Notify::new());
     let reader = thread.runtime_binding();
     let first = bundle(
@@ -1119,50 +1154,124 @@ async fn incompatible_refresh_with_pending_model_switch_does_not_deadlock_detach
                     cancelled: None,
                 },
             ),
-            command("write_stdin", CommandTool::Write(input)),
+            command("write_stdin", CommandTool::Write(input.clone())),
         ],
     );
     installed(thread.apply_runtime_update(first).await.unwrap()).await;
     thread.run_turn(support::turn("start")).await.unwrap();
+    let old_calls_after_start = old_model_calls.load(Ordering::SeqCst);
+    let task_id = thread
+        .snapshot()
+        .tasks
+        .values()
+        .find(|task| task.tool_id == "command")
+        .unwrap()
+        .id
+        .clone();
+
     let mut next = bundle(
         &thread,
         "next-model",
-        vec![command(
-            "write_stdin",
-            CommandTool::Write(Arc::new(Notify::new())),
-        )],
+        vec![command("write_stdin", CommandTool::Write(input.clone()))],
     );
     next.wait_for_model_before_input = true;
-    struct TaskModelFactory;
-    impl Model for TaskModelFactory {
-        async fn open_session(&self) -> Result<DynModelSession, ModelError> {
-            Ok(DynModelSession::new(TaskModel))
-        }
-    }
     next.model = Some(RuntimeModel::new(
         "next-model".into(),
-        ModelFactory::new(TaskModelFactory),
+        ModelFactory::new(CountingTaskModelFactory(new_model_calls.clone())),
         None,
     ));
-    let receipt = thread.apply_runtime_update(next).await.unwrap();
-    let mut pending = Box::pin(receipt.installed());
-    assert!(futures::poll!(&mut pending).is_pending());
-    assert_eq!(binding(&reader), Some("first"));
+    installed(thread.apply_runtime_update(next).await.unwrap()).await;
+    assert_eq!(binding(&reader), Some("next-model"));
+    assert_eq!(
+        thread.snapshot().runtime_bundle.model_identity.as_deref(),
+        Some("next-model")
+    );
 
-    // The active model must still be allowed to drive `write_stdin` so the detached process
-    // can terminate and unblock the pending model+tool bundle installation.
+    // New user input runs on the NEW model (never silently routed back to the old model),
+    // and drives `write_stdin` so the detached process completes and settles on the owner.
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
         thread.run_turn(support::turn("send")),
     )
     .await
-    .expect("turn must not deadlock against pending model switch blocked by detached process")
+    .expect("turn on new model must not deadlock against detached process")
     .unwrap();
+    assert_eq!(
+        old_model_calls.load(Ordering::SeqCst),
+        old_calls_after_start,
+        "old model must not receive new input after model switch"
+    );
+    assert!(
+        new_model_calls.load(Ordering::SeqCst) > 0,
+        "new model must handle new input after model switch"
+    );
+    let completed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        thread.wait_task(&task_id, CancellationToken::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(completed.outcome, ToolOutcome::Succeeded));
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoking_retired_executor_authority_after_ordinary_refresh_cancels_running_task() {
+    let thread = crate::support::start_current(
+        "late-revocation".into(),
+        Some(DynModelSession::new(TaskModel)),
+    )
+    .await
+    .unwrap();
+    let input = Arc::new(Notify::new());
+    let cancelled = Arc::new(Notify::new());
+    let reader = thread.runtime_binding();
+    let old_authority = ToolAuthorization::unique();
+    let first = bundle(
+        &thread,
+        "first",
+        vec![
+            command(
+                "command",
+                CommandTool::Wait {
+                    input: input.clone(),
+                    cancelled: Some(cancelled.clone()),
+                },
+            )
+            .guard_authorization(&old_authority),
+        ],
+    );
+    installed(thread.apply_runtime_update(first).await.unwrap()).await;
+    thread.run_turn(support::turn("start")).await.unwrap();
+
+    // Ordinary catalog refresh replaces the catalog immediately without revoking old_authority.
+    installed(
+        thread
+            .apply_runtime_update(bundle(&thread, "ordinary-refresh", Vec::new()))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(binding(&reader), Some("ordinary-refresh"));
+
+    // Later explicit revocation of old_authority must still cancel the running task and hold
+    // the next replacement until the revoked task exits.
+    old_authority.revoke();
+    reader.authorization_changed();
+    let receipt = thread
+        .apply_runtime_update(bundle(&thread, "post-revoke", Vec::new()))
+        .await
+        .unwrap();
+    cancelled.notified().await;
+    let mut pending = Box::pin(receipt.installed());
+    assert!(futures::poll!(&mut pending).is_pending());
+    input.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(5), pending)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(binding(&reader), Some("next-model"));
+    assert_eq!(binding(&reader), Some("post-revoke"));
     thread.close().await.unwrap();
 }
 

@@ -102,20 +102,6 @@ pub fn find_active_scope(
     {
         return Ok(Some((legacy, scope)));
     }
-    let scopes_dir = paths.draft_scopes_dir();
-    if let Ok(entries) = std::fs::read_dir(&scopes_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                continue;
-            }
-            if let Some(scope) = read_draft_scope_at(paths, &path)?
-                && scope.thread_id == *thread_id
-            {
-                return Ok(Some((path, scope)));
-            }
-        }
-    }
     Ok(None)
 }
 
@@ -129,14 +115,34 @@ pub fn resolve_active_scope(
             .ok()
             .and_then(|draft| draft.content.workspace_id)
     });
-    find_active_scope(paths, thread_id, hint.as_deref())?.ok_or_else(|| {
-        StudioError::new(
-            StudioErrorCode::Conflict,
-            "session draft is no longer active",
-            false,
-        )
-        .into()
-    })
+    if let Some(found) = find_active_scope(paths, thread_id, hint.as_deref())? {
+        return Ok(found);
+    }
+    // Promoted-but-unsettled drafts have moved out of `draft_session_dir`, so callers that only
+    // hold `thread_id` (e.g. `discard_session_draft` or `read_session_draft_attachment`) have no
+    // workspace hint; fall back to matching workspace scope files only in this cold path.
+    if hint.is_none() {
+        let scopes_dir = paths.draft_scopes_dir();
+        if let Ok(entries) = std::fs::read_dir(&scopes_dir) {
+            for entry in entries.flatten() {
+                let candidate = entry.path();
+                if candidate.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Some(scope) = read_draft_scope_at(paths, &candidate)?
+                    && scope.thread_id == *thread_id
+                {
+                    return Ok((candidate, scope));
+                }
+            }
+        }
+    }
+    Err(StudioError::new(
+        StudioErrorCode::Conflict,
+        "session draft is no longer active",
+        false,
+    )
+    .into())
 }
 
 pub fn retire_scope_if_matches(paths: &StudioPaths, request: &DraftStartRequest) -> Result<()> {

@@ -29,7 +29,7 @@ impl Owner {
         let executor = scope
             .plan
             .nested_get(&tool_id)
-            .filter(|tool| tool.remains_authorized(&self.tools))
+            .filter(|tool| tool.remains_in_catalog(&self.tools))
             .ok_or(ThreadError::ToolPermissionRevoked)?
             .clone();
         let process = match (executor.execution(), spawned) {
@@ -139,7 +139,7 @@ impl Owner {
         if self.interrupt.is_closing() {
             return Err(ThreadError::Closed);
         }
-        if !authority.may_call_nested() || !authority.remains_authorized(&self.tools) {
+        if !authority.may_call_nested() || !authority.authorization_active() {
             return Err(ThreadError::ToolPermissionRevoked);
         }
         if !self.state.tasks.get(caller).is_some_and(|task| {
@@ -167,7 +167,7 @@ impl Owner {
             .and_then(|scope| scope.plan.nested_get(tool_id));
         if !tool.is_some_and(|tool| {
             matches!(tool.execution(), BindingExecution::Process(_))
-                && tool.remains_authorized(&self.tools)
+                && tool.remains_in_catalog(&self.tools)
         }) {
             return Err(ThreadError::ToolPermissionRevoked);
         }
@@ -199,7 +199,7 @@ impl Owner {
         {
             return Err(ThreadError::TaskAccessExpired);
         }
-        if !authority.remains_authorized(&self.tools) {
+        if !authority.authorization_active() {
             return Err(ThreadError::ToolPermissionRevoked);
         }
         let scope = self

@@ -350,11 +350,10 @@ mod admission_tests {
                 cancellation: Some(CancellationToken::new()),
                 model_observation: None,
                 on_stream_end: &|| {},
-                members: Some(ModelStreamSender::for_members(
-                    admission.clone(),
-                    None,
-                    None,
-                )),
+                members: Some(
+                    ModelStreamSender::detached(MAX_COMPLETION_OUTPUT_BYTES as u64)
+                        .with_member_observer(admission.clone(), None, None),
+                ),
                 generation: 0,
                 pending_reconnect: None,
             },

@@ -1,10 +1,10 @@
-use super::{ASTRA_TIERS, COMMON_EFFORTS, Definition, PRICING_SOURCE, STANDARD_CONTEXT};
+use super::{ASTRA_TIERS, COMMON_EFFORTS, Definition, EXTENDED_CONTEXT, PRICING_SOURCE};
 
 pub(super) const MODEL: Definition = Definition {
     id: "gpt-6.3-astra",
     name: "GPT-6.3 Astra",
     description: "OpenAI flagship reasoning model for complex coding, visual design, and research.",
-    context: STANDARD_CONTEXT,
+    context: EXTENDED_CONTEXT,
     max_output_tokens: Some(128_000),
     auto_compact_token_limit: None,
     efforts: COMMON_EFFORTS,

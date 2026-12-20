@@ -9,6 +9,7 @@ mixin MemorySessionDraftFixture on StudioTransport
   final _drafts = <String, SavedSessionDraft>{};
   String? _lastScope;
   int _identity = 0;
+  int _threadCounter = 0;
   final _contents = <String, Uint8List>{};
   final startRequests = <SessionDraftStartRequest>[];
   final statuses = <String, SessionDraftStartResult>{};
@@ -40,9 +41,9 @@ mixin MemorySessionDraftFixture on StudioTransport
     return _drafts[key] ??= SavedSessionDraft(
       sessionId: nextDraftSessionId,
       agentId: draftAgentId,
-      threadId: _drafts.isEmpty
+      threadId: ++_threadCounter == 1
           ? nextDraftThreadId
-          : '$nextDraftThreadId-${_drafts.length + 1}',
+          : '$nextDraftThreadId-$_threadCounter',
       revision: 0,
       edit: SessionDraftEdit(
         workspaceId: workspaceId,

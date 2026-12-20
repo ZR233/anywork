@@ -226,7 +226,7 @@ impl<B: SessionBackends> SessionState<B> {
             .get(caller)
             .filter(|entry| entry.is_open())
             .ok_or_else(|| ThreadAssemblyError::Identity(caller.to_owned()))?;
-        if parent.identity.parent_agent_id.is_some() {
+        if parent.identity().parent_agent_id.is_some() {
             return Err(ThreadAssemblyError::ChildDepth);
         }
         Ok(caller.to_owned())
@@ -303,7 +303,7 @@ impl<B: SessionBackends> SessionState<B> {
         if let Some(entry) = self.members.get(id) {
             let native = entry.native()?;
             if native.parent_id.as_deref() != identity.parent_id()
-                || entry.identity != identity.agent
+                || *entry.identity() != identity.agent
                 || entry.binding != identity.binding
             {
                 return Err(ThreadAssemblyError::Identity(id.into()));
@@ -476,7 +476,9 @@ impl<B: SessionBackends> SessionState<B> {
         host: Arc<B::AcpThread>,
     ) -> Result<AgentThreadIdentity, ThreadAssemblyError> {
         self.validate_acp_preparation(identity.thread_id.as_str(), host.as_ref())?;
-        self.members.register_acp(identity.clone(), binding, host);
+        self.members
+            .register_acp(identity.clone(), binding, host)
+            .map_err(|boxed| boxed.1)?;
         Ok(identity.clone())
     }
 
@@ -623,13 +625,10 @@ impl<B: SessionBackends> SessionState<B> {
         }
         let executing = self
             .members
-            .values_mut()
-            .filter_map(|entry| {
-                let native = entry.native_mut().ok()?;
-                Some({
-                    native.ready = false;
-                    native.thread.clone()
-                })
+            .native_values_mut()
+            .map(|native| {
+                native.ready = false;
+                native.thread.clone()
             })
             .collect::<Vec<_>>();
         let resources = self

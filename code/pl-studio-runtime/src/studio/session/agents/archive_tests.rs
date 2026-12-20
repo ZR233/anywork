@@ -7,7 +7,7 @@ fn host(owner: &SessionRuntime, id: &str) -> StudioAgentHost {
     let entry = state.session.members.get(id).expect("member");
     StudioAgentHost {
         registry: Arc::downgrade(&owner.0),
-        identity: entry.identity.clone(),
+        identity: entry.identity().clone(),
         resources: AgentHostResources::Native(Arc::downgrade(
             &entry.native().unwrap().attachment.resources,
         )),
@@ -396,9 +396,7 @@ async fn deletion_joins_original_binding_after_queued_attachment_is_sealed_close
             .state()
             .session
             .members
-            .get_mut(&protocol.id)
-            .unwrap()
-            .native_mut()
+            .native_mut(&protocol.id)
             .unwrap()
             .attachment
             .close_storage = Some(if execution {

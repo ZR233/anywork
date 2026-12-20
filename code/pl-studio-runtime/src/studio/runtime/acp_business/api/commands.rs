@@ -152,10 +152,22 @@ impl SessionCommandOwner {
         let paths = self.store.product().paths().clone();
         let thread_id = target.thread_id.clone();
         let account_id = resources.account_summary.id.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            super::super::saved_config::record_selection(&paths, &thread_id, &account_id, id, value)
-        })
-        .await;
+        if let Err(error) = self
+            .acp_business
+            .config_store
+            .record_selection(paths, thread_id.clone(), account_id, id.clone(), value)
+            .await
+        {
+            tracing::warn!(
+                %thread_id,
+                config_id = %id.0,
+                %error,
+                "ACP peer accepted config change, but persisting desired config failed"
+            );
+            return Err(projection::preparation(&format!(
+                "ACP config change succeeded on peer, but saving session config failed: {error}"
+            )));
+        }
         Ok(())
     }
 
@@ -174,10 +186,22 @@ impl SessionCommandOwner {
         let paths = self.store.product().paths().clone();
         let thread_id = target.thread_id.clone();
         let account_id = resources.account_summary.id.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            super::super::saved_config::record_legacy_mode(&paths, &thread_id, &account_id, mode)
-        })
-        .await;
+        if let Err(error) = self
+            .acp_business
+            .config_store
+            .record_legacy_mode(paths, thread_id.clone(), account_id, mode.clone())
+            .await
+        {
+            tracing::warn!(
+                %thread_id,
+                mode = %mode.0,
+                %error,
+                "ACP peer accepted mode change, but persisting desired config failed"
+            );
+            return Err(projection::preparation(&format!(
+                "ACP mode change succeeded on peer, but saving session config failed: {error}"
+            )));
+        }
         Ok(())
     }
 

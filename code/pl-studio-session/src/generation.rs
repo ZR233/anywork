@@ -275,8 +275,10 @@ impl<H: Send + 'static, B: SessionBackends> GenerationRegistry<H, B> {
         if state.session.close.execution_is_sealed() {
             thread.seal_execution_admission();
         }
-        state.session.members.register_paused_native(
-            spec.id.clone(),
+        if activation.agent.thread_id.as_str() != spec.id {
+            return Err(ThreadAssemblyError::Identity(spec.id.clone()));
+        }
+        let registered = state.session.members.register_paused_native(
             activation,
             thread.clone(),
             spec.execution,
@@ -287,6 +289,12 @@ impl<H: Send + 'static, B: SessionBackends> GenerationRegistry<H, B> {
                 close_storage,
             },
         );
+        if let Err(boxed) = registered {
+            let (rejected, error) = *boxed;
+            drop(state);
+            drop(rejected);
+            return Err(error);
+        }
         Ok((thread, resources))
     }
 
@@ -625,7 +633,7 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
                 if state.session.activation.is_creating(id)
                     || state.session.members.get(id).is_some_and(|entry| {
                         entry.native().is_ok_and(|native| {
-                            entry.identity.parent_agent_id.is_some()
+                            entry.identity().parent_agent_id.is_some()
                                 && native.thread.snapshot().lifecycle != ThreadLifecycle::Closed
                         })
                     })
@@ -740,7 +748,7 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
                 .get(id)
                 .filter(|entry| {
                     entry.native().is_ok_and(|native| {
-                        entry.identity.parent_agent_id.is_some()
+                        entry.identity().parent_agent_id.is_some()
                             && Arc::ptr_eq(&native.incarnation, incarnation)
                     })
                 })
@@ -779,10 +787,10 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
         };
         if let Some((factory, disposition)) = resource {
             factory.close_published(id, disposition).await?;
-            if let Some(entry) = self.state().session.members.get_mut(id)
-                && Arc::ptr_eq(&entry.native()?.incarnation, incarnation)
+            if let Some(native) = self.state().session.members.native_mut(id)
+                && Arc::ptr_eq(&native.incarnation, incarnation)
             {
-                entry.native_mut()?.published_resources_closed = true;
+                native.published_resources_closed = true;
             }
         }
         Ok(())

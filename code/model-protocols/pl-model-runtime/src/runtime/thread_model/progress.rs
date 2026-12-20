@@ -255,6 +255,7 @@ impl ProgressProjection {
             | ModelStreamEvent::ResponseModelObserved { .. }
             | ModelStreamEvent::ResponseServiceTierObserved { .. }
             | ModelStreamEvent::ToolCallCaller { .. }
+            | ModelStreamEvent::IncompleteToolInputsDiscarded
             | ModelStreamEvent::NativeContext { .. }
             | ModelStreamEvent::Replay(_)
             | ModelStreamEvent::WebSearchStarted { .. }

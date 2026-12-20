@@ -260,28 +260,6 @@ impl Owner {
             .is_some_and(|model| self.state.runtime_bundle.model_identity.as_ref() != Some(&model))
     }
 
-    /// Returns whether a ready pending bundle cannot install yet because an active, non-revoked
-    /// tool execution (for example a detached background process) is not authorized by the
-    /// candidate tool set. Keeping the model gate open lets the active model interact with or
-    /// finish that task instead of deadlocking between the model gate and bundle installation.
-    pub(super) fn pending_bundle_blocked_by_executing_tools(&self) -> bool {
-        let Some(pending) = self.pending_bundle.as_ref() else {
-            return false;
-        };
-        if pending.opening || self.primary.is_some() {
-            return false;
-        }
-        let Some(tools) = pending.tools.as_ref() else {
-            return false;
-        };
-        if !tools.is_authorized() {
-            return false;
-        }
-        self.executing_authorities.values().any(|authority| {
-            authority.remains_authorized(&self.tools) && !tools.authorizes(authority)
-        })
-    }
-
     pub(super) fn pending_model_receipt(&self, identity: &str) -> Option<RuntimeBundleReceipt> {
         let pending = self.pending_bundle.as_ref()?;
         (self.pending_input_model().as_deref() == Some(identity))
@@ -544,25 +522,22 @@ impl Owner {
                 self.reject_pending_bundle(ThreadError::ToolPermissionRevoked);
                 return;
             }
-            if self.revoked_runtime_tools && self.tools.cleanup_state().pending != 0 {
-                return;
-            }
-            // The same authority test protects progress, output faults and terminal control.
-            // Compatible replacements can install while frozen calls retain their old executors.
-            // Shared tools that route to several endpoints must keep endpoint revocation in their
-            // own leases, since a registration authorization covers all calls to that tool.
-            if self
-                .executing_authorities
-                .values()
-                .any(|authority| !tools.authorizes(authority))
+            // Wait only for explicitly revoked authorizations and their executor cleanup to drain.
+            // Already-started tasks whose authorization leases remain active keep their frozen
+            // executors and settle on this owner without blocking new models or future tool catalogs.
+            if self.tools.has_pending_revoked_cleanup()
+                || self
+                    .executing_authorities
+                    .values()
+                    .any(|authority| !authority.authorization_active())
                 || self
                     .pending
                     .values()
-                    .any(|call| !tools.authorizes(&call.executor.authority()))
+                    .any(|call| !call.executor.authorization_active())
                 || self
                     .nested_plans
                     .values()
-                    .any(|scope| !scope.plan.is_authorized_by(tools))
+                    .any(|scope| !scope.plan.all_authorized())
             {
                 return;
             }
@@ -642,18 +617,25 @@ impl Owner {
         if !self
             .authorization_dirty
             .swap(false, std::sync::atomic::Ordering::AcqRel)
-            || !self.tools.retire_revoked()
         {
+            return Ok(());
+        }
+        let retired_catalog = self.tools.retire_revoked();
+        let revoked = self
+            .executing_authorities
+            .iter()
+            .filter(|(_, authority)| !authority.authorization_active())
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        let has_stale_permissions = self
+            .permission_leases
+            .values()
+            .any(|authority| !authority.authorization_active());
+        if !retired_catalog && revoked.is_empty() && !has_stale_permissions {
             return Ok(());
         }
         self.revoked_runtime_tools = true;
         self.retry_plan = None;
-        let revoked = self
-            .executing_authorities
-            .iter()
-            .filter(|(_, authority)| !authority.remains_authorized(&self.tools))
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
         self.revoke_stale_permissions()?;
         for id in revoked {
             self.cancel_task(&id)?;

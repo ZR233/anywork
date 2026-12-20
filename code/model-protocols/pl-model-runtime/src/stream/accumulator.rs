@@ -456,6 +456,9 @@ impl StreamCompletionAccumulator {
                     self.tool_call_callers.insert(item_id, caller);
                 }
             }
+            ModelStreamEvent::IncompleteToolInputsDiscarded => {
+                self.tool_stream.discard_incomplete();
+            }
             ModelStreamEvent::NativeContext { payload } => {
                 self.responses_context_items.push(
                     crate::completion::ResponsesContextItem::from_payload(&payload)?,

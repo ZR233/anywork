@@ -456,7 +456,7 @@ mod tests {
                 .get(id)
                 .with_context(|| format!("{id} is not assembled"))?;
             (
-                entry.identity.clone(),
+                entry.identity().clone(),
                 entry.native()?.attachment.resources.clone(),
             )
         };

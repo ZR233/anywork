@@ -85,17 +85,10 @@ impl super::SessionRuntime {
         } else {
             super::ClosePurpose::Preserve
         };
-        let closing = self
-            .0
-            .state()
-            .session
-            .members
-            .get_mut(id)
-            .and_then(|entry| {
-                let native = entry.native_mut().ok()?;
-                native.ready = false;
-                Some(native.thread.clone())
-            });
+        let closing = self.0.state().session.members.native_mut(id).map(|native| {
+            native.ready = false;
+            native.thread.clone()
+        });
         if let Some(thread) = closing {
             drop(self.prepare_close_for_purpose(id, &thread, purpose));
         }

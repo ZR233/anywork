@@ -1,7 +1,7 @@
-//! Priority-split owner commands: Tier 1 user controls vs Tier 2 internal runtime events.
+//! Owner command and internal runtime event protocols.
 use super::*;
 
-/// Tier 1 (priority) commands initiated directly by user/host control actions.
+/// Commands initiated directly by user/host control actions.
 #[derive(Debug)]
 pub(in crate::thread) enum UserCommand {
     SubmitExternal(
@@ -116,11 +116,6 @@ pub(in crate::thread) enum UserCommand {
         String,
         oneshot::Sender<Result<task::TaskCancellationReceipt, ThreadError>>,
     ),
-    CompactContext(
-        u64,
-        CancellationToken,
-        oneshot::Sender<Result<ContextSnapshot, ThreadError>>,
-    ),
     Turn(
         TurnInput,
         oneshot::Sender<Result<TurnCompletion, ThreadError>>,
@@ -216,9 +211,6 @@ impl UserCommand {
             Self::CancelTask(_, reply) => {
                 let _ = reply.send(Err(error));
             }
-            Self::CompactContext(_, _, reply) => {
-                let _ = reply.send(Err(error));
-            }
             Self::Turn(_, reply) => {
                 let _ = reply.send(Err(error));
             }
@@ -226,16 +218,7 @@ impl UserCommand {
     }
 }
 
-/// Low-priority live tool progress update routed outside critical `LoopEvent` controls.
-#[derive(Debug)]
-pub(in crate::thread) struct ToolProgressEvent {
-    pub(in crate::thread) caller: String,
-    pub(in crate::thread) executor: crate::tool::opaque::ExecutionAuthority,
-    pub(in crate::thread) update: crate::model::ToolProgressUpdate,
-    pub(in crate::thread) reply: oneshot::Sender<Result<(), ThreadError>>,
-}
-
-/// Tier 2 general runtime/tool/context events processed after ready Tier 1 user commands.
+/// Runtime, tool, and context events settled by the Thread owner.
 #[derive(Debug)]
 pub(in crate::thread) enum LoopEvent {
     ReadResume(
@@ -302,6 +285,12 @@ pub(in crate::thread) enum LoopEvent {
         oneshot::Sender<Result<(), ThreadError>>,
     ),
     QueueRuntimeFacts(Vec<RuntimeFact>, oneshot::Sender<Result<(), ThreadError>>),
+    ToolProgress {
+        caller: String,
+        executor: crate::tool::opaque::ExecutionAuthority,
+        update: crate::model::ToolProgressUpdate,
+        reply: oneshot::Sender<Result<(), ThreadError>>,
+    },
     ToolExecutionMetadata {
         caller: String,
         executor: crate::tool::opaque::ExecutionAuthority,
@@ -419,6 +408,11 @@ pub(in crate::thread) enum LoopEvent {
         ReplaceContext,
         oneshot::Sender<Result<ContextSnapshot, ThreadError>>,
     ),
+    CompactContext(
+        u64,
+        CancellationToken,
+        oneshot::Sender<Result<ContextSnapshot, ThreadError>>,
+    ),
     Step(
         StepInput,
         oneshot::Sender<Result<ModelStepOutput, ThreadError>>,
@@ -452,6 +446,7 @@ impl LoopEvent {
             | Self::RetryToolCleanup(reply)
             | Self::RetireTools(_, reply)
             | Self::QueueRuntimeFacts(_, reply)
+            | Self::ToolProgress { reply, .. }
             | Self::ToolExecutionMetadata { reply, .. }
             | Self::ToolOutputStorageFault { reply, .. }
             | Self::RecordTaskObservation { reply, .. }
@@ -474,7 +469,8 @@ impl LoopEvent {
             Self::Retry { reply, .. } | Self::Step(_, reply) => send(reply, error),
             Self::PatchRuntimeFacts(_, reply)
             | Self::UpdateFacts(_, reply)
-            | Self::ReplaceContext(_, reply) => send(reply, error),
+            | Self::ReplaceContext(_, reply)
+            | Self::CompactContext(_, _, reply) => send(reply, error),
         }
     }
 }

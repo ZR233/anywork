@@ -270,6 +270,10 @@ impl StreamLifecycle {
             ModelStreamEvent::ToolCallCaller { item_id, caller } => {
                 vec![ModelStreamEvent::ToolCallCaller { item_id, caller }]
             }
+            ModelStreamEvent::IncompleteToolInputsDiscarded => {
+                self.open_tools.clear();
+                vec![ModelStreamEvent::IncompleteToolInputsDiscarded]
+            }
             ModelStreamEvent::NativeContext { payload } => {
                 vec![ModelStreamEvent::NativeContext { payload }]
             }

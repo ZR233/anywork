@@ -122,7 +122,7 @@ impl SessionRuntime {
             .values()
             .filter_map(|entry| match &entry.runtime {
                 AgentRuntime::Acp(acp) if acp.workspace_id == workspace_id => {
-                    Some(entry.identity.thread_id.to_string())
+                    Some(entry.identity().thread_id.to_string())
                 }
                 _ => None,
             })
@@ -159,7 +159,7 @@ impl SessionRuntime {
             .session
             .members
             .get(thread_id)
-            .map(|entry| entry.identity.clone())
+            .map(|entry| entry.identity().clone())
             .or_else(|| {
                 state
                     .session
@@ -301,7 +301,7 @@ impl SessionRuntime {
                             .session
                             .members
                             .get(thread)
-                            .map(|entry| entry.identity.clone())
+                            .map(|entry| entry.identity().clone())
                     })
                     .or_else(|| {
                         state

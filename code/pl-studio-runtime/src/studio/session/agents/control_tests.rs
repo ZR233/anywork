@@ -34,7 +34,7 @@ fn host(owner: &SessionRuntime, thread: &str) -> Arc<StudioAgentHost> {
     let entry = state.session.members.get(thread).expect("member");
     Arc::new(StudioAgentHost {
         registry: Arc::downgrade(&owner.0),
-        identity: entry.identity.clone(),
+        identity: entry.identity().clone(),
         resources: AgentHostResources::Native(Arc::downgrade(
             &entry.native().unwrap().attachment.resources,
         )),
@@ -108,17 +108,13 @@ async fn product_tree_controls_native_members_with_distinct_typed_ids() {
         state
             .session
             .members
-            .get_mut("native-root")
-            .unwrap()
-            .native_mut()
+            .native_mut("native-root")
             .unwrap()
             .parent_id = Some("irrelevant".into());
         state
             .session
             .members
-            .get_mut("native-child")
-            .unwrap()
-            .native_mut()
+            .native_mut("native-child")
             .unwrap()
             .parent_id = None;
     }
@@ -309,7 +305,7 @@ impl StudioChildFactory<crate::session::NativeResources> for PhysicalFactory {
                 .members
                 .get(&request.caller)
                 .expect("caller")
-                .identity
+                .identity()
                 .agent_id
                 .clone(),
         );
@@ -400,17 +396,13 @@ async fn preparing_capacity_and_root_policy_use_product_membership() {
         state
             .session
             .members
-            .get_mut("native-root")
-            .unwrap()
-            .native_mut()
+            .native_mut("native-root")
             .unwrap()
             .parent_id = Some("irrelevant".into());
         state
             .session
             .members
-            .get_mut("native-child")
-            .unwrap()
-            .native_mut()
+            .native_mut("native-child")
             .unwrap()
             .parent_id = None;
     }

@@ -1086,6 +1086,7 @@ pub struct ActiveExecution {
 #[serde(rename_all = "camelCase")]
 pub enum ExecutionPhase {
     /// Work was selected; no Turn record and no storage wait exist yet.
+    #[serde(alias = "awaitingAdmission")]
     Preparing,
     /// Waiting for actual storage or output capacity.
     AwaitingStorage,

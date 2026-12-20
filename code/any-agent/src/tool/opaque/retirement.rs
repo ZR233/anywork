@@ -57,6 +57,7 @@ enum Cleanup {
 struct OwnedExecutor {
     id: String,
     owner: Arc<ExecutorOwner>,
+    authorization: Option<super::ToolAuthorization>,
     cleanup: Cleanup,
 }
 
@@ -85,17 +86,26 @@ impl std::fmt::Debug for Executors {
 }
 
 impl Executors {
-    pub(super) fn retain(&mut self, id: &str, lease: &ExecutorLease) {
-        if self
+    pub(super) fn retain(
+        &mut self,
+        id: &str,
+        lease: &ExecutorLease,
+        authorization: Option<&super::ToolAuthorization>,
+    ) {
+        if let Some(existing) = self
             .instances
-            .iter()
-            .any(|entry| Arc::ptr_eq(&entry.owner, &lease.0))
+            .iter_mut()
+            .find(|entry| Arc::ptr_eq(&entry.owner, &lease.0))
         {
+            if existing.authorization.is_none() {
+                existing.authorization = authorization.cloned();
+            }
             return;
         }
         self.instances.push(OwnedExecutor {
             id: id.into(),
             owner: lease.0.clone(),
+            authorization: authorization.cloned(),
             cleanup: Cleanup::Waiting,
         });
         self.schedule(lease.0.clone());
@@ -160,6 +170,15 @@ impl Executors {
             changed = true;
         }
         changed
+    }
+
+    pub(super) fn has_pending_revoked(&self) -> bool {
+        self.instances.iter().any(|entry| {
+            entry
+                .authorization
+                .as_ref()
+                .is_some_and(|authorization| !authorization.is_active())
+        })
     }
 
     pub(super) fn state<'a>(

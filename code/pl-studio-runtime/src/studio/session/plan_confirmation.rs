@@ -139,7 +139,7 @@ impl SessionRuntime {
                     Some({
                         (
                             native.thread.clone(),
-                            entry.identity.parent_agent_id.is_none(),
+                            entry.identity().parent_agent_id.is_none(),
                         )
                     })
                 })

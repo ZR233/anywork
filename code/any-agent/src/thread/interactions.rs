@@ -100,10 +100,10 @@ impl ParkedInteraction {
         }
     }
 
-    fn cancelled(&self, owner: &Owner) -> bool {
+    fn cancelled(&self, _owner: &Owner) -> bool {
         match self {
             Self::Completed(c) => {
-                c.cancellation.is_cancelled() || !c.call.executor.remains_authorized(&owner.tools)
+                c.cancellation.is_cancelled() || !c.call.executor.authorization_active()
             }
             Self::Live {
                 authority,
@@ -113,7 +113,7 @@ impl ParkedInteraction {
             } => {
                 cancellation.is_cancelled()
                     || reply.is_closed()
-                    || !authority.remains_authorized(&owner.tools)
+                    || !authority.authorization_active()
             }
         }
     }
@@ -145,7 +145,7 @@ impl Owner {
             {
                 return Err(ThreadError::TaskAccessExpired);
             }
-            if !authority.may_request_interaction() || !authority.remains_authorized(&self.tools) {
+            if !authority.may_request_interaction() || !authority.authorization_active() {
                 return Err(ThreadError::ToolPermissionRevoked);
             }
             let parent = task.parent_call_id.clone();
@@ -365,7 +365,7 @@ impl Owner {
         let result = (|| {
             use crate::tool::opaque::ToolError;
             executor.validate_control(output)?;
-            if !executor.remains_authorized(&self.tools) || self.interrupt.is_closing() {
+            if !executor.authorization_active() || self.interrupt.is_closing() {
                 return Err(ToolError::new(ThreadError::ToolPermissionRevoked));
             }
             if self.state.interactions.contains_key(&id) {

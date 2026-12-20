@@ -507,9 +507,10 @@ impl AcpResources {
         if !outcome.local_complete() {
             self.log_unsettled("ACP member close stage failed", true);
         }
-        // Dropping `completed_lease` notifies `AccountConnection::notify_member_closed`
-        // outside the `owned` / `close_machine` locks.
-        drop(completed_lease);
+        // Explicitly settle the connection lease outside `owned` / `close_machine` locks.
+        if let Some(lease) = completed_lease {
+            lease.settle();
+        }
         if let Some(account) = pending_account {
             account.notify_member_close_changed();
         }

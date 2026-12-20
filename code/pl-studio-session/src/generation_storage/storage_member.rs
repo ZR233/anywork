@@ -95,49 +95,56 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
             .transpose()?
             .unwrap_or_default();
         let incarnation = Arc::new(());
-        state.session.members.insert_entry(
-            record.id.clone(),
-            AgentInstance {
-                identity,
-                binding,
-                runtime: AgentRuntime::Native(Box::new(NativeThreadRuntime {
-                    attachment: NativeMemberAttachment {
-                        resources: previous
-                            .as_ref()
-                            .and_then(|entry| {
-                                let native = entry.native().ok()?;
-                                Some(native.attachment.resources.clone())
-                            })
-                            .unwrap_or_else(new_empty_resources),
-                        workspace_usage: previous.as_ref().and_then(|entry| {
-                            entry.native().ok()?.attachment.workspace_usage.clone()
-                        }),
-                        close_storage: Some(CloseStorage::Pending {
-                            record: Box::new(record.clone()),
-                            current: Box::new(current),
-                        }),
-                    },
-                    purpose,
-                    published_resources_closed: previous.as_ref().is_some_and(|entry| {
-                        entry
-                            .native()
-                            .is_ok_and(|native| native.published_resources_closed)
-                    }),
-                    workspace_disposition: previous
+        let inserted = state.session.members.insert_entry(AgentInstance::new(
+            identity,
+            binding,
+            AgentRuntime::Native(Box::new(NativeThreadRuntime {
+                attachment: NativeMemberAttachment {
+                    resources: previous
                         .as_ref()
-                        .and_then(|entry| entry.native().ok()?.workspace_disposition),
-                    cleanup,
-                    execution: any_agent::thread::input::InputDriverOptions {
-                        max_model_steps: crate::child_factory::CHILD_MODEL_STEP_LIMIT,
-                    },
-                    incarnation: incarnation.clone(),
-                    parent_id: record.parent_thread_id.clone(),
-                    ready: false,
-                    thread: thread.clone(),
-                })),
-            },
-        );
+                        .and_then(|entry| {
+                            let native = entry.native().ok()?;
+                            Some(native.attachment.resources.clone())
+                        })
+                        .unwrap_or_else(new_empty_resources),
+                    workspace_usage: previous
+                        .as_ref()
+                        .and_then(|entry| entry.native().ok()?.attachment.workspace_usage.clone()),
+                    close_storage: Some(CloseStorage::Pending {
+                        record: Box::new(record.clone()),
+                        current: Box::new(current),
+                    }),
+                },
+                purpose,
+                published_resources_closed: previous.as_ref().is_some_and(|entry| {
+                    entry
+                        .native()
+                        .is_ok_and(|native| native.published_resources_closed)
+                }),
+                workspace_disposition: previous
+                    .as_ref()
+                    .and_then(|entry| entry.native().ok()?.workspace_disposition),
+                cleanup,
+                execution: any_agent::thread::input::InputDriverOptions {
+                    max_model_steps: crate::child_factory::CHILD_MODEL_STEP_LIMIT,
+                },
+                incarnation: incarnation.clone(),
+                parent_id: record.parent_thread_id.clone(),
+                ready: false,
+                thread: thread.clone(),
+            })),
+        ));
+        if let Err(boxed) = inserted {
+            let (rejected, error) = *boxed;
+            if let Some(previous) = previous {
+                let _ = state.session.members.insert_entry(previous);
+            }
+            drop(state);
+            drop(rejected);
+            return Err(error);
+        }
         drop(state);
+        drop(previous);
         Ok(StorageOnlyMember {
             thread,
             report_receiver: (purpose == EntryPurpose::ReportReceiver).then_some(incarnation),
@@ -148,7 +155,7 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     /// existing report and close obligations.
     pub fn unpublish_saved_closing_native(&self, id: &str) -> Option<AgentHost> {
         let mut state = self.state();
-        let native = state.session.members.get_mut(id)?.native_mut().ok()?;
+        let native = state.session.members.native_mut(id)?;
         native.ready = false;
         Some(native.thread.clone())
     }

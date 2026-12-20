@@ -319,6 +319,17 @@ fn full_tool_baseline_preserves_identity_version_text_without_old_lineage() {
 }
 
 #[test]
+fn execution_phase_deserializes_legacy_awaiting_admission_as_preparing() {
+    use any_agent::thread::ExecutionPhase;
+    let legacy: ExecutionPhase = serde_json::from_str("\"awaitingAdmission\"").unwrap();
+    assert_eq!(legacy, ExecutionPhase::Preparing);
+    assert_eq!(
+        serde_json::to_string(&ExecutionPhase::Preparing).unwrap(),
+        "\"preparing\""
+    );
+}
+
+#[test]
 fn conversation_fork_rejects_partial_tools_and_invalid_saved_scope() {
     use any_agent::ForkCachePolicy;
     let mut current = ThreadCurrent::new("root".into(), RuntimeEpoch::new());

@@ -34,7 +34,13 @@ pub fn replay_update(event: &super::SseStreamEvent) -> Option<ReplayUpdate> {
                     .as_ref()
                     .and_then(|response| response.get("output"))
                     .and_then(Value::as_array)
-                    .cloned()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter(|item| super::item_is_completed(item))
+                            .cloned()
+                            .collect()
+                    })
                     .unwrap_or_default(),
             })
         }

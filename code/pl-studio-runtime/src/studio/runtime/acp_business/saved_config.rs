@@ -1,16 +1,26 @@
-//! Persisted generic dynamic ACP session configuration intent so Load/Resume/Recover and
-//! same-account child activation can replay peer-declared options without any hardcoded option semantics.
+//! Persisted generic dynamic ACP session configuration intent (`DesiredConfig`) so
+//! Load/Resume/Recover and same-account child activation can replay peer-declared options
+//! without hardcoded option semantics, serialized per thread with Windows-safe atomic writes.
 
+use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
+use std::sync::{Arc, Weak};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use pl_acp::session::schema::{SessionConfigId, SessionConfigOptionValue, SessionModeId};
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 
+use crate::studio::runtime::state_cell::StateCell;
 use crate::studio::{DraftAcpSelection, paths::StudioPaths};
 
 const SCHEMA_VERSION: u32 = 1;
 
+/// Durable user/inherited desired ACP session configuration intent.
+///
+/// Kept strictly separate from peer-observed snapshots (`ObservedConfig`): transient peer
+/// option incompatibilities during replay never erase persisted desired intent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SavedAcpSessionConfig {
@@ -28,11 +38,114 @@ impl SavedAcpSessionConfig {
     }
 }
 
-pub(super) fn load(paths: &StudioPaths, thread_id: &str) -> Option<SavedAcpSessionConfig> {
-    let path = paths.acp_session_config_file(thread_id).ok()?;
-    let content = fs::read_to_string(&path).ok()?;
-    let config: SavedAcpSessionConfig = serde_json::from_str(&content).ok()?;
-    (config.schema_version == SCHEMA_VERSION).then_some(config)
+/// Per-thread serialized coordinator for `SavedAcpSessionConfig` disk operations.
+///
+/// Uses `Weak` lock entries so deleted or idle threads leave no lingering memory entries.
+#[derive(Clone)]
+pub(super) struct AcpConfigStore {
+    locks: Arc<StateCell<HashMap<String, Weak<Mutex<()>>>>>,
+}
+
+impl AcpConfigStore {
+    pub(super) fn new() -> Self {
+        Self {
+            locks: Arc::new(StateCell::new(HashMap::new())),
+        }
+    }
+
+    fn thread_lock(&self, thread_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.locks.lock();
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = locks.get(thread_id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(thread_id.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
+    pub(super) async fn load(
+        &self,
+        paths: StudioPaths,
+        thread_id: String,
+    ) -> Result<Option<SavedAcpSessionConfig>> {
+        let lock = self.thread_lock(&thread_id);
+        let _guard = lock.lock().await;
+        tokio::task::spawn_blocking(move || load(&paths, &thread_id))
+            .await
+            .context("join ACP session config load")?
+    }
+
+    pub(super) async fn record_initial(
+        &self,
+        paths: StudioPaths,
+        thread_id: String,
+        account_id: String,
+        selections: Vec<DraftAcpSelection>,
+        legacy_mode: Option<SessionModeId>,
+    ) -> Result<()> {
+        let lock = self.thread_lock(&thread_id);
+        let _guard = lock.lock().await;
+        tokio::task::spawn_blocking(move || {
+            record_initial(&paths, &thread_id, &account_id, &selections, legacy_mode)
+        })
+        .await
+        .context("join ACP initial session config save")?
+    }
+
+    pub(super) async fn record_selection(
+        &self,
+        paths: StudioPaths,
+        thread_id: String,
+        account_id: String,
+        id: SessionConfigId,
+        value: SessionConfigOptionValue,
+    ) -> Result<()> {
+        let lock = self.thread_lock(&thread_id);
+        let _guard = lock.lock().await;
+        tokio::task::spawn_blocking(move || {
+            record_selection(&paths, &thread_id, &account_id, id, value)
+        })
+        .await
+        .context("join ACP session config selection save")?
+    }
+
+    pub(super) async fn record_legacy_mode(
+        &self,
+        paths: StudioPaths,
+        thread_id: String,
+        account_id: String,
+        mode: SessionModeId,
+    ) -> Result<()> {
+        let lock = self.thread_lock(&thread_id);
+        let _guard = lock.lock().await;
+        tokio::task::spawn_blocking(move || {
+            record_legacy_mode(&paths, &thread_id, &account_id, mode)
+        })
+        .await
+        .context("join ACP session legacy mode save")?
+    }
+}
+
+pub(super) fn load(paths: &StudioPaths, thread_id: &str) -> Result<Option<SavedAcpSessionConfig>> {
+    let path = paths.acp_session_config_file(thread_id)?;
+    let content = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("read ACP session config {}", path.display()));
+        }
+    };
+    let config: SavedAcpSessionConfig = serde_json::from_str(&content)
+        .with_context(|| format!("parse ACP session config {}", path.display()))?;
+    ensure!(
+        config.schema_version == SCHEMA_VERSION,
+        "unsupported ACP session config schema version {} in {}",
+        config.schema_version,
+        path.display()
+    );
+    Ok(Some(config))
 }
 
 pub(super) fn save(
@@ -46,13 +159,21 @@ pub(super) fn save(
     }
     pl_tool::workspace::path_safety::validate_path_for_write(paths.home(), &path)?;
     let body = serde_json::to_vec(config).context("serialize ACP session config")?;
-    let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
-    fs::write(&tmp, body).context("write temp ACP session config")?;
-    if let Err(error) = fs::rename(&tmp, &path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(error).context("commit ACP session config");
-    }
+    pl_tool::workspace::write_file_atomically_in_existing_directory(&path, &body)
+        .with_context(|| format!("commit ACP session config {}", path.display()))?;
     Ok(())
+}
+
+pub(in crate::studio::runtime) fn delete(paths: &StudioPaths, thread_id: &str) -> Result<()> {
+    let path = paths.acp_session_config_file(thread_id)?;
+    pl_tool::workspace::path_safety::validate_path_for_write(paths.home(), &path)?;
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            Err(error).with_context(|| format!("remove ACP session config {}", path.display()))
+        }
+    }
 }
 
 pub(super) fn record_initial(
@@ -82,14 +203,16 @@ pub(super) fn record_selection(
     id: SessionConfigId,
     value: SessionConfigOptionValue,
 ) -> Result<()> {
-    let mut config = load(paths, thread_id)
-        .filter(|existing| existing.account_id == account_id)
-        .unwrap_or_else(|| SavedAcpSessionConfig {
+    let mut config = match load(paths, thread_id) {
+        Ok(Some(existing)) if existing.account_id == account_id => existing,
+        Ok(_) => SavedAcpSessionConfig {
             schema_version: SCHEMA_VERSION,
             account_id: account_id.to_owned(),
             selections: Vec::new(),
             legacy_mode: None,
-        });
+        },
+        Err(error) => return Err(error),
+    };
     if let Some(existing) = config.selections.iter_mut().find(|item| item.id == id) {
         existing.value = value;
     } else {
@@ -104,14 +227,16 @@ pub(super) fn record_legacy_mode(
     account_id: &str,
     mode: SessionModeId,
 ) -> Result<()> {
-    let mut config = load(paths, thread_id)
-        .filter(|existing| existing.account_id == account_id)
-        .unwrap_or_else(|| SavedAcpSessionConfig {
+    let mut config = match load(paths, thread_id) {
+        Ok(Some(existing)) if existing.account_id == account_id => existing,
+        Ok(_) => SavedAcpSessionConfig {
             schema_version: SCHEMA_VERSION,
             account_id: account_id.to_owned(),
             selections: Vec::new(),
             legacy_mode: None,
-        });
+        },
+        Err(error) => return Err(error),
+    };
     config.legacy_mode = Some(mode);
     save(paths, thread_id, &config)
 }
@@ -133,10 +258,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saved_config_persists_dedups_and_isolates_by_account() {
+    fn saved_config_persists_dedups_deletes_and_surfaces_corruption() {
         let dir = tempfile::tempdir().unwrap();
         let paths = StudioPaths::from_home(dir.path().to_path_buf());
         let thread_id = "thread-acp-1";
+
+        assert_eq!(load(&paths, thread_id).unwrap(), None);
 
         record_initial(
             &paths,
@@ -160,7 +287,7 @@ mod tests {
         )
         .unwrap();
 
-        let loaded = load(&paths, thread_id).expect("saved config");
+        let loaded = load(&paths, thread_id).unwrap().expect("saved config");
         assert_eq!(loaded.account_id, "peer-1");
         assert_eq!(loaded.selections.len(), 2);
         assert_eq!(loaded.selections[0].id.0.as_ref(), "workflow");
@@ -182,7 +309,7 @@ mod tests {
             SessionConfigOptionValue::value_id("model-x"),
         )
         .unwrap();
-        let loaded = load(&paths, thread_id).expect("updated config");
+        let loaded = load(&paths, thread_id).unwrap().expect("updated config");
         assert_eq!(loaded.selections.len(), 3);
 
         // Switching to a different account replaces stale selections from the old account.
@@ -193,9 +320,67 @@ mod tests {
             SessionModeId::new("plan-flow"),
         )
         .unwrap();
-        let loaded = load(&paths, thread_id).expect("account-switched config");
+        let loaded = load(&paths, thread_id)
+            .unwrap()
+            .expect("account-switched config");
         assert_eq!(loaded.account_id, "other-account");
         assert!(loaded.selections.is_empty());
         assert_eq!(loaded.legacy_mode, Some(SessionModeId::new("plan-flow")));
+
+        // Corrupt JSON surfaces an explicit error instead of silently returning None.
+        let path = paths.acp_session_config_file(thread_id).unwrap();
+        fs::write(&path, b"{not valid json").unwrap();
+        assert!(load(&paths, thread_id).is_err());
+
+        // Delete cleans up the persisted file cleanly and is idempotent.
+        delete(&paths, thread_id).unwrap();
+        assert_eq!(load(&paths, thread_id).unwrap(), None);
+        delete(&paths, thread_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_selection_updates_do_not_lose_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = StudioPaths::from_home(dir.path().to_path_buf());
+        let store = AcpConfigStore::new();
+        let thread_id = "thread-concurrent-config";
+
+        let mut tasks = Vec::new();
+        for index in 0..16 {
+            let store = store.clone();
+            let paths = paths.clone();
+            tasks.push(tokio::spawn(async move {
+                store
+                    .record_selection(
+                        paths,
+                        thread_id.to_owned(),
+                        "peer-1".to_owned(),
+                        SessionConfigId::new(format!("opt-{index}")),
+                        SessionConfigOptionValue::value_id(format!("val-{index}")),
+                    )
+                    .await
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap().unwrap();
+        }
+
+        let loaded = store
+            .load(paths, thread_id.to_owned())
+            .await
+            .unwrap()
+            .expect("saved config");
+        assert_eq!(loaded.selections.len(), 16);
+        for index in 0..16 {
+            let expected_id = format!("opt-{index}");
+            let expected_val = SessionConfigOptionValue::value_id(format!("val-{index}"));
+            assert!(
+                loaded
+                    .selections
+                    .iter()
+                    .any(|item| item.id.0.as_ref() == expected_id && item.value == expected_val),
+                "missing concurrently saved option {expected_id}"
+            );
+        }
     }
 }

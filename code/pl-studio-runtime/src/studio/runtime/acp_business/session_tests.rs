@@ -702,7 +702,7 @@ async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<(
     assert_eq!(
         restarted
             .sessions()
-            .get_or_create_session_draft()
+            .get_or_create_session_draft_for_workspace(Some(other.id.clone()))
             .await?
             .identity,
         original
@@ -1469,7 +1469,7 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
         let runtime = restart_fixture(&fixture).await?;
         let reopened = if interrupt_reopen {
             let paths = runtime.store.product().paths();
-            let scope = paths.draft_scope_file()?;
+            let scope = paths.draft_scope_file_for_workspace(Some(&request.workspace_id))?;
             let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(&scope)?)?;
             value["reopening"] = true.into();
             value["reopenWorkspace"] = serde_json::to_value(
@@ -1484,7 +1484,10 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
             pl_tool::workspace::move_owned_path(session.root(), &source)?;
             runtime.shutdown_runtime().await?;
             let reopened = restart_fixture(&fixture).await?;
-            let draft = reopened.sessions().get_or_create_session_draft().await?;
+            let draft = reopened
+                .sessions()
+                .get_or_create_session_draft_for_workspace(Some(request.workspace_id.clone()))
+                .await?;
             reopened.shutdown_runtime().await?;
             draft
         } else {
@@ -1521,16 +1524,34 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
         let next_project = fixture.home.path().join("new-project");
         std::fs::create_dir(&next_project)?;
         let project = runtime.open_project(&next_project).await?;
+        // A workspace-scoped draft forbids cross-workspace mutation via save_session_draft.
+        let mut cross_workspace = reopened.content.clone();
+        cross_workspace.workspace_id = Some(project.id.clone());
+        let cross_err = runtime
+            .sessions()
+            .save_session_draft(
+                reopened.identity.thread_id.clone(),
+                reopened.revision,
+                cross_workspace,
+            )
+            .await
+            .expect_err("workspace-scoped reopened draft must reject cross-workspace mutation");
+        assert_eq!(
+            cross_err
+                .downcast_ref::<crate::StudioError>()
+                .map(|error| error.code),
+            Some(crate::StudioErrorCode::Conflict)
+        );
+        // Editing within the same bound workspace succeeds and submits cleanly.
         let mut edited = reopened.content;
-        edited.workspace_id = Some(project.id.clone());
+        edited.text.push_str(" (edited after reopen)");
         edited.workspace_mode = crate::ThreadWorkspaceMode::Local;
         let edited = runtime
             .sessions()
             .save_session_draft(reopened.identity.thread_id, reopened.revision, edited)
             .await?;
         std::fs::write(fixture.home.path().join("mode"), "normal")?;
-        let mut request = draft_request(&fixture, &edited, "edited-open");
-        request.workspace_id = project.id;
+        let request = draft_request(&fixture, &edited, "edited-open");
         let crate::DraftStartState::AcpSettled { target, .. } =
             runtime.submit_session_draft(request, None).await?
         else {
@@ -1539,7 +1560,7 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
         assert_eq!(target.thread_id, edited.identity.thread_id.as_str());
         let sessions = fixture.business_sessions()?;
         let opened = sessions.last().context("actual ACP session/new")?;
-        assert_eq!(opened["cwd"], project.path);
+        assert_eq!(opened["cwd"], fixture.workspace.path);
         runtime.shutdown_runtime().await?;
     }
     Ok(())
@@ -1580,7 +1601,10 @@ async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Re
         ..crate::StudioRuntimeOptions::desktop()
     })
     .await?;
-    let original = restarted.sessions().get_or_create_session_draft().await?;
+    let original = restarted
+        .sessions()
+        .get_or_create_session_draft_for_workspace(Some(fixture.workspace.id.clone()))
+        .await?;
     assert_eq!(original.identity, draft.identity);
     assert_eq!(original.content.text, draft.content.text);
     assert_eq!(original.active_start.as_ref(), Some(&request));
@@ -1984,7 +2008,10 @@ async fn draft_attachments_survive_restart_and_explicit_discard_only_unlinks_own
         ..crate::StudioRuntimeOptions::desktop()
     })
     .await?;
-    let recovered = restarted.sessions().get_or_create_session_draft().await?;
+    let recovered = restarted
+        .sessions()
+        .get_or_create_session_draft_for_workspace(Some(fixture.workspace.id.clone()))
+        .await?;
     assert_eq!(recovered.identity, draft.identity);
     assert_eq!(recovered.content, draft.content);
     assert_eq!(recovered.attachments, draft.attachments);
@@ -3346,7 +3373,10 @@ async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()>
 async fn slow_observation_replays_complete_content_without_losing_publication_or_identity()
 -> Result<()> {
     let fixture = Fixture::new("large-replay").await?;
-    fixture.runtime.acp().set_manual_permissions_for_test(true);
+    fixture
+        .runtime
+        .acp()
+        .set_permission_policy(pl_acp::session::AutomaticPermissionPolicy::Manual);
     let mut open = fixture
         .open_intent(AcpOpenIntent::Load {
             session_id: "remote-one".into(),

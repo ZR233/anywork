@@ -25,7 +25,7 @@ impl<B: SessionBackends> SessionState<B> {
             .members
             .get(id)
             .ok_or_else(|| ControlError::Missing(id.into()))?;
-        if self.close.is_sealed(id) || &entry.identity != identity {
+        if self.close.is_sealed(id) || entry.identity() != identity {
             return Err(ControlError::Closed);
         }
         match &entry.runtime {
@@ -58,9 +58,9 @@ impl<B: SessionBackends> SessionState<B> {
     ) -> Result<AgentThreadIdentity, ControlError> {
         let agent = AgentId::new(target).map_err(ControlError::service)?;
         if let Some(entry) = self.members.get_by_agent(&agent)
-            && entry.identity.session_id == *session
+            && entry.identity().session_id == *session
         {
-            return Ok(entry.identity.clone());
+            return Ok(entry.identity().clone());
         }
         directory
             .and_then(|directory| directory.member_identity(session, &agent))
@@ -101,7 +101,7 @@ impl<B: SessionBackends> SessionState<B> {
             let identity = self
                 .members
                 .get(&id)
-                .map(|entry| entry.identity.clone())
+                .map(|entry| entry.identity().clone())
                 .or_else(|| {
                     directory?
                         .agent_execution_identity(&id)

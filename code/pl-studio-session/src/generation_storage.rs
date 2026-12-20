@@ -91,7 +91,7 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
             (
                 native.thread.clone(),
                 binding.clone(),
-                entry.identity.clone(),
+                entry.identity().clone(),
                 completion.clone(),
             )
         };
@@ -129,9 +129,8 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
             let native = state
                 .session
                 .members
-                .get_mut(id)
-                .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?
-                .native_mut()?;
+                .native_mut(id)
+                .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
             let Some(CloseStorage::Execution {
                 binding: Some(original),
                 preparation_storage: token,
@@ -199,15 +198,12 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     pub async fn finish_execution_statistics(&self, id: &str) {
         let (statistics, service) = {
             let mut state = self.state();
-            let statistics = state
-                .session
-                .members
-                .get_mut(id)
-                .and_then(|entry| entry.native_mut().ok())
-                .and_then(|native| match native.attachment.close_storage.as_mut() {
+            let statistics = state.session.members.native_mut(id).and_then(|native| {
+                match native.attachment.close_storage.as_mut() {
                     Some(CloseStorage::Execution { statistics, .. }) => statistics.take(),
                     _ => None,
-                });
+                }
+            });
             (
                 statistics,
                 state
@@ -445,18 +441,13 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
                     let binding = open_cold(&record, &current).await?;
                     {
                         let mut state = self.state();
-                        let entry = state
+                        let native = state
                             .session
                             .members
-                            .get_mut(id)
-                            .filter(|entry| {
-                                entry.native().is_ok_and(|native| {
-                                    Arc::ptr_eq(&native.incarnation, &incarnation)
-                                })
-                            })
+                            .native_mut(id)
+                            .filter(|native| Arc::ptr_eq(&native.incarnation, &incarnation))
                             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-                        entry.native_mut()?.attachment.close_storage =
-                            Some(CloseStorage::Initialized(binding));
+                        native.attachment.close_storage = Some(CloseStorage::Initialized(binding));
                     }
                 }
                 Some(CloseStorage::Initialized(binding)) => {
@@ -494,16 +485,15 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
                             binding.storage.clone(),
                             None,
                         );
-                        let entry = state
+                        let native = state
                             .session
                             .members
-                            .get_mut(id)
+                            .native_mut(id)
                             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-                        entry.native_mut()?.attachment.close_storage =
-                            Some(CloseStorage::Attaching {
-                                binding,
-                                completion,
-                            });
+                        native.attachment.close_storage = Some(CloseStorage::Attaching {
+                            binding,
+                            completion,
+                        });
                     }
                     self.publish_observation(id, &thread);
                 }
@@ -529,18 +519,13 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
                         });
                     }
                     let mut state = self.state();
-                    let entry = state
+                    let native = state
                         .session
                         .members
-                        .get_mut(id)
-                        .filter(|entry| {
-                            entry
-                                .native()
-                                .is_ok_and(|native| Arc::ptr_eq(&native.incarnation, &incarnation))
-                        })
+                        .native_mut(id)
+                        .filter(|native| Arc::ptr_eq(&native.incarnation, &incarnation))
                         .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-                    entry.native_mut()?.attachment.close_storage =
-                        Some(CloseStorage::Attached(binding));
+                    native.attachment.close_storage = Some(CloseStorage::Attached(binding));
                     return Ok(());
                 }
                 Some(CloseStorage::Attached(_)) => return Ok(()),
@@ -660,8 +645,8 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
                 .state()
                 .session
                 .members
-                .get_mut(id)
-                .and_then(|entry| entry.native_mut().ok()?.attachment.close_storage.as_mut())
+                .native_mut(id)
+                .and_then(|native| native.attachment.close_storage.as_mut())
             {
                 *joined = true;
             }
@@ -700,8 +685,8 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
             .state()
             .session
             .members
-            .get_mut(id)
-            .and_then(|entry| entry.native_mut().ok()?.attachment.close_storage.as_mut())
+            .native_mut(id)
+            .and_then(|native| native.attachment.close_storage.as_mut())
         {
             *joined = true;
         }

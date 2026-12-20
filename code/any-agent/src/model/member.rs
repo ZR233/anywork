@@ -306,10 +306,13 @@ impl MemberAdmissionSender {
 
     pub(crate) fn into_model_observer(
         self,
+        budget: Arc<super::OutputBudget>,
         recovery: Option<super::ModelContextRecovery>,
         call_port: super::ModelCallPort,
     ) -> ModelStreamSender {
-        ModelStreamSender::for_members(self, recovery, Some(call_port))
+        let output: Arc<dyn pl_model_types::model::ModelOutputBudget> =
+            Arc::new(super::ModelOutputPort::new(budget));
+        ModelStreamSender::for_members(output, self, recovery, Some(call_port))
     }
 
     /// Transfers a validated, independently ended member to the original call owner.

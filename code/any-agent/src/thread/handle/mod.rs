@@ -1,10 +1,10 @@
-//! Bounded priority command submission and independent snapshot/event/interrupt handles.
+//! Bounded command submission and independent snapshot/event/interrupt handles.
 use super::*;
 
 mod commands;
 mod inputs;
 mod operations;
-pub(super) use commands::{LoopEvent, ToolProgressEvent, UserCommand};
+pub(super) use commands::{LoopEvent, UserCommand};
 
 /// A bounded command handle; mutable Thread state is owned exclusively by its actor.
 #[derive(Debug, Clone)]
@@ -17,7 +17,6 @@ pub struct AgentHost {
     _lifetime: Arc<HandleLifetime>,
     pub(in crate::thread) user_commands: mpsc::Sender<UserCommand>,
     pub(in crate::thread) events: mpsc::Sender<LoopEvent>,
-    _progress_events: mpsc::Sender<ToolProgressEvent>,
     call_events: super::model_calls::CallEvents,
     api_stats: Arc<super::api_stats::ApiTelemetryBus>,
     domain_events: Arc<super::loop_events::LoopEventBus>,

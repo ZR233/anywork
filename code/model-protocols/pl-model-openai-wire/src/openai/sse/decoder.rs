@@ -72,7 +72,11 @@ impl OpenAiStreamDecoder {
         let mut events = Vec::new();
         // A full terminal envelope may contain items whose done event was omitted.
         // Complete them through the same decoder so calls, final text and replay agree.
-        if (event.kind == "response.completed" || super::is_interrupted_incomplete_event(event))
+        // On `response.incomplete(reason="interrupted")`, ONLY synthesize `output_item.done`
+        // for items whose status is explicitly `"completed"` — never commit partial
+        // `"in_progress"` or `"incomplete"` items as executable tool calls or done members.
+        let is_interrupted_incomplete = super::is_interrupted_incomplete_event(event);
+        if (event.kind == "response.completed" || is_interrupted_incomplete)
             && let Some(output) = event
                 .response
                 .as_ref()
@@ -83,6 +87,9 @@ impl OpenAiStreamDecoder {
             template.kind = "response.output_item.done".into();
             template.response = None;
             for (index, item) in output.iter().enumerate() {
+                if is_interrupted_incomplete && !super::item_is_completed(item) {
+                    continue;
+                }
                 if item
                     .get("id")
                     .and_then(serde_json::Value::as_str)

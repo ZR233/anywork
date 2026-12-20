@@ -75,12 +75,9 @@ impl SessionRuntime {
             targets
                 .iter()
                 .filter_map(|(_, id)| {
-                    state.session.members.get_mut(id).and_then(|entry| {
-                        let native = entry.native_mut().ok()?;
-                        Some({
-                            native.ready = false;
-                            (id.clone(), native.thread.clone())
-                        })
+                    state.session.members.native_mut(id).map(|native| {
+                        native.ready = false;
+                        (id.clone(), native.thread.clone())
                     })
                 })
                 .collect::<Vec<_>>()
@@ -355,12 +352,7 @@ impl SessionRuntime {
             changed.as_mut().enable();
             let preparing = {
                 let mut state = self.0.state();
-                if let Some(entry) = state.session.members.get_mut(id) {
-                    match &mut entry.runtime {
-                        crate::session::AgentRuntime::Native(native) => native.ready = false,
-                        crate::session::AgentRuntime::Acp(acp) => acp.cancel(),
-                    }
-                }
+                state.session.members.unpublish_or_cancel_member(id);
                 state
                     .session
                     .activation
@@ -657,7 +649,7 @@ impl SessionRuntime {
             },
             owner_id: self.id().to_string(),
             agent_id: entry
-                .map(|entry| entry.identity.agent_id.clone())
+                .map(|entry| entry.identity().agent_id.clone())
                 .or_else(|| {
                     state
                         .session

@@ -194,6 +194,10 @@ pub(crate) fn is_interrupted_incomplete_event(event: &SseStreamEvent) -> bool {
             == Some("interrupted")
 }
 
+pub(super) fn item_is_completed(item: &serde_json::Value) -> bool {
+    item.get("status").and_then(serde_json::Value::as_str) == Some("completed")
+}
+
 fn model_declaration_is_terminal(event: &SseStreamEvent) -> bool {
     matches!(
         event.kind.as_str(),
@@ -284,12 +288,15 @@ fn process_sse_event(event: &SseStreamEvent) -> Option<StreamEventBatch> {
         })),
 
         "response.incomplete" if is_interrupted_incomplete_event(event) => {
-            Some(StreamEventBatch::Single(ModelStreamEvent::Completed {
-                response_id: event
-                    .response
-                    .as_ref()
-                    .and_then(|r| r.get("id")?.as_str().map(String::from)),
-            }))
+            Some(StreamEventBatch::Many(vec![
+                ModelStreamEvent::IncompleteToolInputsDiscarded,
+                ModelStreamEvent::Completed {
+                    response_id: event
+                        .response
+                        .as_ref()
+                        .and_then(|r| r.get("id")?.as_str().map(String::from)),
+                },
+            ]))
         }
 
         _ => None,
