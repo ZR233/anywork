@@ -176,8 +176,6 @@ impl Owner {
         });
         if self.process_delivery.pending.len() != previous {
             self.mark_current_dirty();
-
-            self.publish_current();
         }
     }
 

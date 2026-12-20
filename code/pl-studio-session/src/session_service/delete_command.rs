@@ -93,6 +93,17 @@ impl<G: DeleteGeneration> SessionService<G> {
         // Return Busy while a publisher owns this root instead of joining it here.
         validate_operation_id(&operation_id)?;
         let storage = &self.reads.storage;
+        let initial_workspace_id = self
+            .reads
+            .directory
+            .directory_member(&root_id)?
+            .or(read_catalog_member(storage, &root_id)?)
+            .map(|member| member.session.workspace_id);
+        let _workspace_lock = match initial_workspace_id.as_deref() {
+            Some(id) => Some(self.lock_workspace(id).await),
+            None => None,
+        };
+        let _root_lock = self.lock_root(&root_id).await;
         self.drafts
             .draft_start
             .ensure_first_input_admission(&root_id, None)?;
@@ -292,12 +303,21 @@ impl<G: DeleteGeneration> SessionService<G> {
             // No later handle can enter history_for after Removing commits. Existing handles
             // remain registered until their actual pools have released in-flight SQL.
             let histories = {
-                let _admission = storage.thread_persistence().history_maintenance().await;
-                operation
+                let mut sorted_ids = operation
                     .members
                     .iter()
-                    .map(|member| &member.identity.thread_id)
-                    .filter_map(|id| storage.thread_persistence().shared_history(id))
+                    .map(|member| member.identity.thread_id.clone())
+                    .collect::<Vec<_>>();
+                sorted_ids.sort();
+                sorted_ids.dedup();
+                let persistence = storage.thread_persistence();
+                let mut _guards = Vec::with_capacity(sorted_ids.len());
+                for id in &sorted_ids {
+                    _guards.push(persistence.history_thread_maintenance(id).await);
+                }
+                sorted_ids
+                    .iter()
+                    .filter_map(|id| persistence.shared_history(id))
                     .collect::<Vec<_>>()
             };
             for id in operation

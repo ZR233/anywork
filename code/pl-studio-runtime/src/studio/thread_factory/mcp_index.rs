@@ -184,6 +184,13 @@ impl ThreadMcpIndex {
         self.lock().observation(thread_id, &self.updates)
     }
 
+    /// Prunes a permanently deleted Thread's cached observation lineage.
+    pub(crate) fn forget_deleted(&self, thread_id: &str) {
+        let mut state = self.lock();
+        state.owners.remove(thread_id);
+        state.observations.remove(thread_id);
+    }
+
     pub(super) fn subscribe(&self, thread_id: String) -> pl_bus::Subscription<(), pl_bus::Signal> {
         self.updates
             .subscribe(THREAD_MCP.at(thread_id))

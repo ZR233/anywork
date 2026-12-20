@@ -172,7 +172,7 @@ External 观察与 Native Join 使用相同的交付就绪规则，不新增消�
 
 应用启动只加载轻量会话目录摘要（`catalog`），不遍历或激活历史会话。显式激活时读取并校验完整 `context.sqlite`；缺失/损坏或产品目录关联无效时明确报错，不创建空会话掩盖数据丢失。用户停止暂停当前执行，等待该执行所属任务收束并保留继续依据，不等于关闭会话所有者。已经成立的用户停止原因随继续依据保存，后续关闭与冷恢复不得将其改写为宿主退出导致的中断，也不得清除已受理的持久输入。关闭先封闭该所有者的准入、取消在途执行并等待所属物理资源退出，再由 Current writer 执行最终捕获与保存、HistoryChannel flush pending，两类结果分别报告。冷恢复将旧运行显示为 paused，不恢复执行器、不重放副作用；停止与恢复的呈现遵循 [26](./26-timeline-content.md)。
 
-实时状态订阅消费 `CurrentReader` 的 tiny snapshot/watch；History 通过独立 `HistoryReader` 按[现行存储格式](./17-studio-storage.md#172-启动与按需激活)读取，即使执行 owner 已关闭仍可查询已落盘事实。启用命令行运行归档（见 [29.6](./29-cli-harbor.md#296-运行轨迹用量与关闭结果导出)）时，`RunExporter` 使用登记时保留的 HistoryReader cut，从 canonical originals 读取；它不重建 current 或激活执行 owner。Current/History writer 的失败与未保存事实分别可见，目录写入器不代理会话 History、Current 或通用 Core checkpoint。
+实时会话状态、活动投影与时间线增量统一通过单端口 `ConversationFeed` 交付（纯元数据只读刷新使用独立快照读取，不中断活动 Feed）；历史归档与冷态明细按[现行存储格式](./17-studio-storage.md#172-启动与按需激活)从独立 History 存储读取，即使执行 owner 已关闭仍可查询已落盘事实。启用命令行运行归档（见 [29.6](./29-cli-harbor.md#296-运行轨迹用量与关闭结果导出)）时，`RunExporter` 使用登记时保留的 HistoryReader cut，从 canonical originals 读取；它不重建 current 或激活执行 owner。Current/History writer 的失败与未保存事实分别可见，目录写入器不代理会话 History、Current 或通用 Core checkpoint。
 
 模型适配器将传输观测按会话、逻辑请求和实际尝试发到独立广播。Studio 为每个物化执行绑定统计输入，将这些观测转发到唯一统计服务。转发落后时清除该执行的差分基线，已持久化的调用记录仍可读取。实时与历史速度的读数见 [18.8](./18-studio-state.md#188-产品投影与观察)。
 

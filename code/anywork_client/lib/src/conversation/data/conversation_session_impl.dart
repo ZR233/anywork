@@ -29,10 +29,11 @@ final class ConversationSessionImpl implements ConversationSession {
     );
     _directory = lease.observation;
     _directoryObservation = _directory.state.watch((_) {
-      if (!_closed)
+      if (!_closed) {
         _source.publish(
           state.copyWith(directoryRow: _directory.state.value.frame?.row),
         );
+      }
     }, fireImmediately: true);
   }
   @override
@@ -244,32 +245,28 @@ final class ConversationSessionImpl implements ConversationSession {
   }
 
   @override
-  void refresh() {
-    if (!isActive) return;
-    _retire();
-    unawaited(
-      openFeed().then<void>((_) {}, onError: (Object _, StackTrace _) {}),
-    );
-  }
-
-  @override
   Future<ThreadWorkspace> resyncRuntime() {
     if (!isActive) return Future.error(ThreadStateResyncCancelled(threadId));
     final existing = _resync;
     if (existing != null) return existing.future;
-    _retire();
     final pending = Completer<ThreadWorkspace>();
     _resync = pending;
     unawaited(
-      openFeed().then<void>(
-        (_) {
+      _readResyncMeta().then<void>(
+        (meta) {
           if (!identical(_resync, pending)) return;
           _resync = null;
-          final workspace = state.workspace;
-          if (workspace == null)
+          if (!isActive) {
             pending.completeError(ThreadStateResyncCancelled(threadId));
-          else
+            return;
+          }
+          _acceptMeta(meta);
+          final workspace = state.workspace;
+          if (workspace == null) {
+            pending.completeError(ThreadStateResyncCancelled(threadId));
+          } else {
             pending.complete(workspace);
+          }
         },
         onError: (Object error, StackTrace stack) {
           if (!identical(_resync, pending)) return;
@@ -279,6 +276,24 @@ final class ConversationSessionImpl implements ConversationSession {
       ),
     );
     return pending.future;
+  }
+
+  /// Reads authoritative metadata WITHOUT retiring an active visible [ConversationFeedHandle]
+  /// and without ever stranding an unpolled Rust feed handle.
+  Future<SessionMetaSnapshot> _readResyncMeta() async {
+    if (transport case final SessionMetaSnapshotPort reader) {
+      return reader.readSessionMetaSnapshot(threadId);
+    }
+    final probe = await transport.openConversationFeed(
+      threadId,
+      initialLimit: 1,
+    );
+    try {
+      return probe.sessionMetaSnapshot;
+    } finally {
+      probe.requestClose();
+      await probe.close();
+    }
   }
 
   Future<CloseReport> retire({ClientCloseBudget? budget}) async {

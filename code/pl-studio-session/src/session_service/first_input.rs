@@ -45,8 +45,12 @@ impl<G: SessionGeneration + FirstInputEvidence> SessionService<G> {
     async fn admit_first_input(
         &self,
         thread_id: &ThreadId,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+    ) -> Result<(
+        tokio::sync::OwnedRwLockReadGuard<()>,
+        pl_lifecycle::KeyedMutexGuard<String>,
+    )> {
         let admission = self.thread_lifecycle_admission().await?;
+        let root_lock = self.lock_root(thread_id.as_str()).await;
         if let Some(deletion) = self.reads.storage.thread_delete(thread_id.as_str()).await? {
             use pl_studio_storage::thread_delete::DeletePhase;
             return Err(if matches!(
@@ -63,7 +67,7 @@ impl<G: SessionGeneration + FirstInputEvidence> SessionService<G> {
             }
             .into());
         }
-        Ok(admission)
+        Ok((admission, root_lock))
     }
 
     async fn run_first_input(

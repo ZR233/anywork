@@ -22,10 +22,9 @@ impl StudioRuntime {
         &self,
         host_thread_id: &str,
     ) -> Result<Vec<ChildInteractionSummary>> {
-        // Opening publishes the parent owner before cold-child preparation finishes. A composer
-        // read must await that lifecycle boundary while remaining strictly read-only itself.
-        self.sessions()
-            .serialize_directory_change(self.session_commands.child_interactions(host_thread_id))
+        // Strictly read-only query: never serializes behind unrelated sessions' lifecycle writes.
+        self.session_commands
+            .child_interactions(host_thread_id)
             .await
     }
 }

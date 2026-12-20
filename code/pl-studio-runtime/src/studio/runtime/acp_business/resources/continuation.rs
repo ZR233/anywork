@@ -20,7 +20,6 @@ pub(crate) type ContinuationFuture<T> =
 
 /// The shared Owner's synchronous view of an ACP observation condition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // The Host MCP adapter constructs these through the bridge.
 pub(crate) enum ContinuationReadiness {
     Pending,
     Ready,
@@ -120,15 +119,6 @@ pub(crate) struct ParkRegistrationReceipt {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Kept for the stale-origin adapter result.
-pub(crate) enum ParkRevokeReason {
-    Stop,
-    UserInput,
-    Close,
-    Stale,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParkSubmission {
     Accepted,
     Busy,
@@ -220,7 +210,7 @@ impl ContinuationOwner {
         })
     }
 
-    pub(crate) fn revoke(&self, _reason: ParkRevokeReason) {
+    pub(crate) fn revoke(&self) {
         let mut inner = self.inner.lock();
         if let Some(park) = &mut inner.park
             && !matches!(park.state, ParkState::Done | ParkState::Revoked)
@@ -594,7 +584,7 @@ mod tests {
             .unwrap();
         owner.reconcile(&snapshot(origin, true));
         assert!(owner.candidate().is_some());
-        owner.revoke(ParkRevokeReason::Stop);
+        owner.revoke();
         owner.finish(&registration, ParkSubmission::Accepted, None);
         assert_eq!(owner.state().unwrap().1, ParkState::Revoked);
     }

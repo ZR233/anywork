@@ -1420,6 +1420,10 @@ impl StudioThreadFactory {
         self.mcp_index.current(id)
     }
 
+    pub(crate) fn forget_deleted_mcp(&self, id: &str) {
+        self.mcp_index.forget_deleted(id);
+    }
+
     pub(crate) fn request_member_mcp_shutdown(&self) {
         // Native and ACP members share one index: app shutdown cancels every open owner's
         // producers before the individual close paths reach their own join.

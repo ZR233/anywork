@@ -3,12 +3,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use futures::{FutureExt, Stream, StreamExt, stream};
+use pl_lifecycle::{Managed, ManagedResource, ScopeHandle};
 use pl_studio_runtime::AcpSessionOpen;
 use pl_studio_runtime::{AcpBusinessFailure, AcpSessionEvent, AcpSessionFrame};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::studio::convert::acp_business as convert;
+use crate::api::studio::subscription::error::{close_error, open_error};
 use crate::api::studio::types::{BridgeAcpBusinessError, BridgeAcpSessionFrame, BridgeError};
 
 type Events = Pin<Box<dyn Stream<Item = AcpSessionEvent> + Send>>;
@@ -18,6 +20,23 @@ type Completion = Pin<Box<dyn Future<Output = Result<(), AcpBusinessFailure>> + 
 #[flutter_rust_bridge::frb(opaque)]
 pub struct BridgeAcpSessionObservation {
     inner: Arc<Observation>,
+    managed: Option<Managed<AcpScopeMember>>,
+}
+#[flutter_rust_bridge::frb(ignore)]
+struct AcpScopeMember(Arc<Observation>);
+
+impl ManagedResource for AcpScopeMember {
+    type Error = BridgeError;
+
+    fn request_close(&self) {
+        self.0.closing.cancel();
+    }
+
+    async fn close(&self) -> Result<(), BridgeError> {
+        self.0.closing.cancel();
+        *self.0.source.lock().await = None;
+        Ok(())
+    }
 }
 #[flutter_rust_bridge::frb(ignore)]
 struct Observation {
@@ -101,16 +120,45 @@ impl Source {
 }
 impl BridgeAcpSessionObservation {
     #[flutter_rust_bridge::frb(ignore)]
+    pub(super) async fn open_scoped(
+        scope: &ScopeHandle<BridgeError>,
+        opened: AcpSessionOpen,
+        closing: CancellationToken,
+    ) -> Result<Self, BridgeAcpBusinessError> {
+        let inner = Arc::new(Observation {
+            closing,
+            source: Mutex::new(Some(Source::new(opened))),
+        });
+        let member = Arc::clone(&inner);
+        let managed = scope
+            .open("acp-session-observation", move |_| async move {
+                Ok(AcpScopeMember(member))
+            })
+            .await
+            .map_err(|error| BridgeAcpBusinessError::Runtime(open_error(error)))?;
+        Ok(Self {
+            inner,
+            managed: Some(managed),
+        })
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[flutter_rust_bridge::frb(ignore)]
     pub(super) fn new(opened: AcpSessionOpen, closing: CancellationToken) -> Self {
         Self {
             inner: Arc::new(Observation {
                 closing,
                 source: Mutex::new(Some(Source::new(opened))),
             }),
+            managed: None,
         }
     }
     /// Pulls the original window; a concurrent read is Busy, not a second consumer.
     pub async fn next(&self) -> Result<Option<BridgeAcpSessionFrame>, BridgeAcpBusinessError> {
+        // Check cancellation BEFORE try_lock so a concurrent close() never produces a spurious Busy.
+        if self.inner.closing.is_cancelled() {
+            return Ok(None);
+        }
         let mut source = self.inner.source.try_lock().map_err(|_| {
             BridgeAcpBusinessError::Runtime(BridgeError::from(pl_studio_runtime::StudioError::new(
                 pl_studio_runtime::StudioErrorCode::Busy,
@@ -154,7 +202,14 @@ impl BridgeAcpSessionObservation {
     /// Joins the in-flight local read and drops the exact original observer/waiter.
     pub async fn close(&self) -> Result<(), BridgeAcpBusinessError> {
         self.request_close();
-        *self.inner.source.lock().await = None;
+        if let Some(managed) = &self.managed {
+            managed
+                .retry_close()
+                .await
+                .map_err(|error| BridgeAcpBusinessError::Runtime(close_error(error)))?;
+        } else {
+            *self.inner.source.lock().await = None;
+        }
         Ok(())
     }
 }
@@ -491,6 +546,7 @@ mod tests {
                 closing: CancellationToken::new(),
                 source: Mutex::new(Some(source)),
             }),
+            managed: None,
         }
     }
 
@@ -597,5 +653,22 @@ mod tests {
             Some(BridgeAcpSessionFrame::Event { .. })
         ));
         observation.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn next_returns_none_after_request_close_even_while_close_holds_source_lock() {
+        let observation = Arc::new(observation(Source {
+            accepted: None,
+            events: Box::pin(stream::pending()),
+            events_ended: false,
+            prefer_completion: false,
+            completion: None,
+        }));
+        let _source_guard = observation.inner.source.lock().await;
+        observation.request_close();
+        assert!(
+            observation.next().await.unwrap().is_none(),
+            "closing flag must short-circuit before try_lock so shutdown never surfaces spurious Busy"
+        );
     }
 }

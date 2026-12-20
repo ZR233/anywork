@@ -214,6 +214,7 @@ class _StudioLifecycleCoordinatorState
       flushDraft: graph.client.drafts.startDraft.flushForExit,
       closeClient: (budget) => graph.close(budget: budget),
       closeRoot: graph.closeLifecycleRoot,
+      onDetachedCleanup: graph.timeline.detachDisplayForExit,
     );
     // 安装 native -> Dart 退出回调，并提前把 canonical 日志目录交给 native。
     StudioExitCoordinator.install(_coordinator);
@@ -231,6 +232,7 @@ class _StudioLifecycleCoordinatorState
     // 隐藏到托盘会进入 hidden/inactive，而不是 detached：只有真实 engine
     // detach 才进入退出协调器，隐藏不会取消正在运行的 Turn、工具或保存。
     if (state == AppLifecycleState.detached) {
+      _graph.timeline.detachDisplayForExit();
       unawaited(StudioExitCoordinator.requestExit().catchError(_logExitError));
     }
   }

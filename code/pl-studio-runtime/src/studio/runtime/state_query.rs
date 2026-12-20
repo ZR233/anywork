@@ -24,7 +24,7 @@ impl StudioRuntime {
             runtime: self.runtime_snapshot().await?,
             project_directory: events.read_project_directory().await?,
             thread_directory: events
-                .read_thread_directory_page(None, STATE_THREAD_PAGE_LIMIT)
+                .query_threads(&Default::default(), None, STATE_THREAD_PAGE_LIMIT)
                 .await?,
             settings_config,
             recovery: crate::StudioRecoveryStateSnapshot {

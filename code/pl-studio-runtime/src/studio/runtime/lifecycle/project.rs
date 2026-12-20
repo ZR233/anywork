@@ -78,27 +78,36 @@ impl StudioRuntime {
         let target = self.workspaces.project_skills_target(workspace_id).await?;
         let settings = self.config_runtime.read()?.config.skills;
         let fingerprint = target.fingerprint(&self.catalog.skills.fingerprint(&settings)?);
-        let _activation_command = self.workspaces.activation.command_lock.lock().await;
+        let cancel = self.lifecycle.observations.readers_cancellation();
+        let Some(_activation_command) = self
+            .workspaces
+            .activation
+            .workspace_locks
+            .lock_cancellable(workspace_id.to_owned(), &cancel)
+            .await
+        else {
+            anyhow::bail!("Project activation cancelled because runtime is closing");
+        };
         if self
             .workspaces
             .activation
             .applied
             .read()
             .await
-            .as_ref()
-            .is_some_and(|applied| {
-                applied.workspace_id == workspace_id && applied.fingerprint == fingerprint
-            })
+            .get(workspace_id)
+            .is_some_and(|applied| *applied == fingerprint)
         {
             return Ok(());
         }
         self.catalog
-            .discover_project_skills(workspace_id, target, &settings)
+            .discover_project_skills(workspace_id, target, &settings, cancel)
             .await?;
-        *self.workspaces.activation.applied.write().await = Some(super::super::ProjectActivation {
-            workspace_id: workspace_id.to_string(),
-            fingerprint,
-        });
+        self.workspaces
+            .activation
+            .applied
+            .write()
+            .await
+            .insert(workspace_id.to_string(), fingerprint);
         Ok(())
     }
 }
@@ -141,9 +150,10 @@ impl StudioSkillsHandle<'_> {
             .project_skills_target(workspace_id)
             .await?;
         let settings = self.runtime.config_runtime.read()?.config.skills;
+        let cancel = self.runtime.lifecycle.observations.readers_cancellation();
         self.runtime
             .catalog
-            .discover_project_skills(workspace_id, target, &settings)
+            .discover_project_skills(workspace_id, target, &settings, cancel)
             .await
     }
 
@@ -168,6 +178,7 @@ impl super::super::CatalogServices {
         workspace_id: &str,
         target: ProjectSkillsTarget,
         settings: &pl_tool::skill::SkillsConfig,
+        cancellation: tokio_util::sync::CancellationToken,
     ) -> Result<SkillsStateSnapshot> {
         match target.remote {
             Some(remote) => {
@@ -176,14 +187,14 @@ impl super::super::CatalogServices {
                         workspace_id,
                         &target.root,
                         settings,
-                        tokio_util::sync::CancellationToken::new(),
+                        cancellation,
                         remote.files,
                     )
                     .await
             }
             None => {
                 self.skills
-                    .discover(workspace_id, &target.root, settings)
+                    .discover(workspace_id, &target.root, settings, cancellation)
                     .await
             }
         }

@@ -7,4 +7,4 @@ mod output;
 pub(crate) use output::WakePolicy;
 pub mod task;
 pub use opaque::ToolFailureKind;
-pub use output::{PlanSkipReason, ToolControl, ToolOutput};
+pub use output::{ToolControl, ToolOutput};

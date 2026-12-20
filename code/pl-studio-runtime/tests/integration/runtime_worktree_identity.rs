@@ -373,7 +373,11 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             })
             .and_then(|event| event.workspace_path.clone())
             .context("failure occurred before the confirmed root reached initial input")?;
-        let directory = env.runtime.sessions().list_threads_page(None, 16).await?;
+        let directory = env
+            .runtime
+            .sessions()
+            .query_threads(&Default::default(), None, 16)
+            .await?;
         let thread = directory
             .state
             .value()

@@ -29,14 +29,10 @@ impl SkillCatalogRuntime {
         workspace_id: &str,
         workspace_root: &Path,
         config: &SkillsConfig,
+        cancellation: tokio_util::sync::CancellationToken,
     ) -> Result<SkillsStateSnapshot> {
-        self.discover_with_cancellation(
-            workspace_id,
-            workspace_root,
-            config,
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await
+        self.discover_with_cancellation(workspace_id, workspace_root, config, cancellation)
+            .await
     }
 
     /// 对一个远端 workspace 执行显式扫描并发布 Project catalog。
@@ -124,10 +120,12 @@ impl SkillCatalogRuntime {
         cancellation: tokio_util::sync::CancellationToken,
         source: DiscoverySource,
     ) -> Result<(SkillsStateSnapshot, SkillDiscoverySources)> {
-        let _command = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => anyhow::bail!("Skill discovery cancelled"),
-            command = self.command_lock.lock() => command,
+        let Some(_command) = self
+            .workspace_locks
+            .lock_cancellable(workspace_id.to_owned(), &cancellation)
+            .await
+        else {
+            anyhow::bail!("Skill discovery cancelled");
         };
         let fingerprint = self.fingerprint(config)?;
         let previous = self.read(workspace_id).await;
@@ -257,7 +255,6 @@ impl SkillCatalogRuntime {
 
     /// Settings 变化只标记旧 payload stale，不执行扫描。
     pub(in crate::studio::runtime) async fn mark_all_stale(&self) {
-        let _command = self.command_lock.lock().await;
         let mut states = self.states.write().await;
         let mut changed = Vec::new();
         for workspace in states.values_mut() {

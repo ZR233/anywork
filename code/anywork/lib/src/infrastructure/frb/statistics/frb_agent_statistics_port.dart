@@ -14,7 +14,9 @@ import 'frb_statistics_bridge.dart';
 /// of the runtime owner, and an identity the runtime does not know is
 /// [AgentStatisticsNotFound] rather than a failure.
 final class FrbAgentStatisticsPort implements AgentStatisticsPort {
-  const FrbAgentStatisticsPort();
+  const FrbAgentStatisticsPort({this.ensureReady});
+
+  final Future<void> Function()? ensureReady;
 
   @override
   Future<AgentStatisticsQueryResult<AgentStatisticsFeed>> openFeed(
@@ -65,6 +67,7 @@ final class FrbAgentStatisticsPort implements AgentStatisticsPort {
     Future<T> Function() call,
   ) async {
     try {
+      await ensureReady?.call();
       return AgentStatisticsFound(await call());
     } on frb_error.BridgeError catch (error) {
       if (isStatisticsNotFound(error)) return AgentStatisticsNotFound(agent);

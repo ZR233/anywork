@@ -14,7 +14,8 @@ class FrbStudioTransport
         AccountUsagePort,
         AcpPort,
         CostLedgerPort,
-        ObservationTransport {
+        ObservationTransport,
+        SessionMetaSnapshotPort {
   FrbStudioTransport({
     required this.runtime,
     required this.contentScope,
@@ -1025,6 +1026,15 @@ class FrbStudioTransport
       () => frb.readChildInteractions(threadId: threadId),
     );
     return response.map(_childInteractionFromFrb).toList();
+  }
+
+  @override
+  Future<SessionMetaSnapshot> readSessionMetaSnapshot(String threadId) async {
+    await _ensureReady();
+    final snapshot = await _bridgeCall(
+      () => frb_timeline.readSessionMetaSnapshot(threadId: threadId),
+    );
+    return _sessionMetaFromFrb(snapshot);
   }
 
   @override

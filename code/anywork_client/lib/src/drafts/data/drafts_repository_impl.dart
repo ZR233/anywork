@@ -1,3 +1,4 @@
+import '../../observation/latest_value.dart';
 import '../domain/draft_owners.dart';
 import '../domain/drafts_repository.dart';
 import 'drafts_dependencies.dart';
@@ -15,21 +16,45 @@ final class DraftsRepositoryImpl implements DraftsRepository {
   }
   final DraftsDependencies dependencies;
   final Map<String, ComposerDraftOwner> _composers = {};
+  final LatestValue<int> _composerRegistrations = LatestValue(0);
   Future<void>? _closing;
   @override
   late final AttachmentReferencesImpl attachments;
   @override
   late final StartSessionDraftOwner startDraft;
+  @override
+  ValueObservation<int> get composerRegistrations => _composerRegistrations;
 
   @override
   ComposerDraftOwner composer(String threadId) {
     final existing = _composers[threadId];
     if (existing != null) return existing;
     if (dependencies.isClosed) throw StateError('Drafts repository is closed');
-    return _composers.putIfAbsent(
-      threadId,
-      () => ComposerDraftImpl(dependencies, threadId),
-    );
+    final created = ComposerDraftImpl(dependencies, threadId);
+    _composers[threadId] = created;
+    _composerRegistrations.publish(_composerRegistrations.value + 1);
+    return created;
+  }
+
+  @override
+  Future<void> evictComposer(
+    String threadId, {
+    bool onlyIfEmpty = false,
+  }) async {
+    final owner = _composers[threadId];
+    if (owner == null) return;
+    if (onlyIfEmpty) {
+      final snapshot = owner.state;
+      if (snapshot.draft.isNotEmpty ||
+          snapshot.attachments.isNotEmpty ||
+          owner.submissions.value.isNotEmpty) {
+        return;
+      }
+    }
+    if (identical(_composers[threadId], owner)) {
+      _composers.remove(threadId);
+    }
+    await owner.close();
   }
 
   @override
@@ -84,6 +109,7 @@ final class DraftsRepositoryImpl implements DraftsRepository {
         for (final owner in _composers.values) owner.close(),
       ]);
     } finally {
+      _composerRegistrations.close();
       await attachments.close();
     }
   }

@@ -24,6 +24,7 @@ pl_bus::channel_family!(THREAD_LSP: String => (), Signal);
 #[derive(Clone)]
 pub(in crate::studio::runtime) struct LspStateRuntime {
     command_lock: Arc<Mutex<()>>,
+    probe_locks: pl_lifecycle::KeyedMutex<String>,
     state: Arc<RwLock<StudioLspStateSnapshot>>,
     updates: Arc<tokio::sync::watch::Sender<u64>>,
     thread_updates: pl_bus::Bus,
@@ -87,6 +88,7 @@ impl LspStateRuntime {
     pub(in crate::studio::runtime) fn new() -> Self {
         Self {
             command_lock: Arc::new(Mutex::new(())),
+            probe_locks: pl_lifecycle::KeyedMutex::new(),
             state: Arc::new(RwLock::new(StudioLspStateSnapshot {
                 state: ObservedResource::uninitialized(unix_seconds()),
             })),
@@ -99,6 +101,16 @@ impl LspStateRuntime {
 
     pub(super) async fn command(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.command_lock.lock().await
+    }
+
+    pub(super) async fn probe_lock(
+        &self,
+        workspace_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Option<pl_lifecycle::KeyedMutexGuard<String>> {
+        self.probe_locks
+            .lock_cancellable(workspace_id.to_owned(), cancellation)
+            .await
     }
 
     pub(in crate::studio::runtime) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<u64> {

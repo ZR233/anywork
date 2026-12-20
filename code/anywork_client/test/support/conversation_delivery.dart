@@ -6,14 +6,24 @@ import 'timeline_transport.dart';
 import 'business_metadata_inputs.dart';
 export 'business_metadata_inputs.dart';
 
-final Map<String, ScriptedConversationFeed> _feeds = {};
+final Map<String, List<ScriptedConversationFeed>> _feeds = {};
 final Map<String, Completer<ScriptedConversationFeed>> _waiting = {};
 
+ScriptedConversationFeed? _activeFeed(String threadId) {
+  final list = _feeds[threadId];
+  if (list == null) return null;
+  for (var i = list.length - 1; i >= 0; i--) {
+    final feed = list[i];
+    if (feed.controller.hasListener && !feed.requestCloseStarted.isCompleted) {
+      return feed;
+    }
+  }
+  return null;
+}
+
 Future<ScriptedConversationFeed> scriptedConversationFeed(String threadId) {
-  final current = _feeds[threadId];
-  return current != null &&
-          current.controller.hasListener &&
-          !current.requestCloseStarted.isCompleted
+  final current = _activeFeed(threadId);
+  return current != null
       ? Future.value(current)
       : (_waiting[threadId] ??= Completer()).future;
 }
@@ -47,7 +57,7 @@ class ScriptedConversationFeed extends TestConversationFeed {
     this.states,
     SessionMetaSnapshot? initialMeta,
   }) : super(threadId: threadId, initialMeta: initialMeta) {
-    _feeds[threadId] = this;
+    (_feeds[threadId] ??= []).add(this);
     controller.onListen = () {
       _waiting.remove(threadId)?.complete(this);
     };
@@ -125,6 +135,7 @@ class ScriptedConversationFeed extends TestConversationFeed {
 
   @override
   Future<void> close() async {
+    _feeds[threadId]?.remove(this);
     await _states?.cancel();
     await super.close();
   }

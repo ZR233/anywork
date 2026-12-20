@@ -14,13 +14,54 @@ use super::prompt_runner::{UserThreadAction, ensure_thread_not_archived};
 use crate::studio::{StudioDirectoryState, StudioStore, ThreadRecord};
 use crate::{InteractionRequest, InteractionResolution, InteractionStatus};
 
+/// Concurrent structured tracking for supervised Thread/Project lifecycle operations.
+///
+/// Distinct workspaces run concurrently; shutdown closes the tracker, waits for all
+/// admitted tasks, and surfaces any task panic diagnostic.
+#[derive(Clone, Default)]
+pub(in crate::studio::runtime) struct LifecycleTaskPool {
+    tracker: tokio_util::task::TaskTracker,
+    failures: Arc<std::sync::Mutex<Vec<Arc<tokio::task::JoinError>>>>,
+}
+
+impl LifecycleTaskPool {
+    pub(in crate::studio::runtime) fn spawn<F>(&self, work: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let inner = tokio::spawn(work);
+        let failures = Arc::clone(&self.failures);
+        self.tracker.spawn(async move {
+            if let Err(error) = inner.await {
+                failures
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(Arc::new(error));
+            }
+        });
+    }
+
+    pub(in crate::studio::runtime) async fn finish(&self) -> Result<()> {
+        self.tracker.close();
+        self.tracker.wait().await;
+        let first = self
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .first()
+            .cloned();
+        if let Some(error) = first {
+            return Err(anyhow::Error::new(error));
+        }
+        Ok(())
+    }
+}
+
 /// Holds the existing admission, staging and storage owners shared by GUI and Bot.
 #[derive(Clone)]
 pub(crate) struct SessionCommandOwner {
-    /// An archive or worktree cleanup owns lifecycle admission through its real terminal commit,
-    /// independent of its caller. The shared slot retains completion for retry/shutdown.
-    pub(in crate::studio::runtime) thread_lifecycle_task:
-        super::background_task::BackgroundTaskSlot,
+    /// Supervised pool for archive/delete/worktree lifecycle workers across independent workspaces.
+    pub(in crate::studio::runtime) thread_lifecycle_tasks: LifecycleTaskPool,
     pub(in crate::studio::runtime) domain:
         Arc<pl_studio_session::SessionService<crate::session::SessionRuntime>>,
     pub(in crate::studio::runtime) reads: Arc<SessionReadOwner>,

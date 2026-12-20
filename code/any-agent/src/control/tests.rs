@@ -174,7 +174,6 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
         )
         .await
         .unwrap();
-    assert!(first.revealed_tools().is_empty());
     let first = first.data().unwrap();
     assert_eq!(
         first["tools"],
@@ -233,7 +232,6 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
         )
         .await
         .unwrap();
-    assert!(details.revealed_tools().is_empty());
     let details = details.data().unwrap();
     assert_eq!(details["tools"].as_array().unwrap().len(), 2);
     assert_eq!(details["unavailableIds"], json!(["run_code"]));

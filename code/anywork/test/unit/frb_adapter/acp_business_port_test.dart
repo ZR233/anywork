@@ -69,6 +69,7 @@ final class _Observation implements BridgeAcpSessionObservation {
   int reads = 0;
   int closeRequests = 0;
   int closes = 0;
+  int disposes = 0;
   final frames = <b.BridgeAcpSessionFrame>[];
   Future<b.BridgeAcpSessionFrame?> Function()? read;
   void Function()? request;
@@ -93,6 +94,11 @@ final class _Observation implements BridgeAcpSessionObservation {
   Future<void> close() async {
     closes++;
     await release?.call();
+  }
+
+  @override
+  void dispose() {
+    disposes++;
   }
 
   @override
@@ -650,9 +656,11 @@ void main() {
     final observation = await port.open(_open);
     await expectLater(observation.close(), throwsA(same(cleanupError)));
     expect(handle.closes, 1);
+    expect(handle.disposes, 0);
     handle.release = () async {};
     await observation.close();
     expect(handle.closes, 2);
+    expect(handle.disposes, 1);
     expect(api.calls.map((c) => c.name), ['open']);
   });
 

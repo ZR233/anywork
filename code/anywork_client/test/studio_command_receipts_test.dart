@@ -2596,13 +2596,13 @@ void main() {
       expect(
         transport.stateBindings,
         hasLength(2),
-        reason: 'the resync replaced the state feed',
+        reason: 'the fallback resync opened a short-lived metadata probe',
       );
       expect(session.state.revision, 41);
       expect(
         transport.attempts,
         hasLength(1),
-        reason: 'await the replacement baseline',
+        reason: 'await the probe metadata baseline',
       );
       expect(session.state.modelRoute?.revision, 3);
       replacementOpen.complete();
@@ -2615,6 +2615,16 @@ void main() {
       expect(transport.attempts.last.expectedRouteRevision, 4);
 
       expect(session.state.modelRoute?.revision, 4);
+      expect(
+        transport.readers.last.requestCloseCalls,
+        greaterThanOrEqualTo(1),
+        reason: 'short-lived metadata probe is closed instead of stranded',
+      );
+      expect(
+        transport.readers.first.requestCloseCalls,
+        0,
+        reason: 'resync must not tear down the active visible feed',
+      );
       transport.stateBindings.first.add(
         ThreadNotificationFrame(
           threadId: 'thread',
@@ -2622,27 +2632,14 @@ void main() {
           baseRevision: 41,
           revision: 42,
           update: ThreadRuntimeUpdate(
-            runtime: _runtime(modelId: 'obsolete'),
-            todo: null,
-            modelRoute: _route(3, modelId: 'obsolete'),
-          ),
-        ),
-      );
-      transport.stateBindings.last.add(
-        ThreadNotificationFrame(
-          threadId: 'thread',
-          epoch: 1,
-          baseRevision: 7,
-          revision: 8,
-          update: ThreadRuntimeUpdate(
             runtime: _runtime(),
             todo: null,
             modelRoute: _route(4),
           ),
         ),
       );
-      await session.source.waitFor((state) => state.revision == 8);
-      expect(session.state.revision, 8);
+      await session.source.waitFor((state) => state.revision == 42);
+      expect(session.state.revision, 42);
       expect(session.state.runtime!.modelId, 'alpha');
       expect(session.state.modelRoute?.modelId, 'alpha');
       expect(session.state.sync.phase, DomainSyncPhase.ready);

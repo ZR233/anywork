@@ -218,7 +218,7 @@ impl StudioRuntime {
         });
         let session_commands = std::sync::Arc::new(super::super::SessionCommandOwner {
             domain: session_service,
-            thread_lifecycle_task: Default::default(),
+            thread_lifecycle_tasks: Default::default(),
             reads: session_reads.clone(),
             directory: directory_state.clone(),
             store: store.clone(),

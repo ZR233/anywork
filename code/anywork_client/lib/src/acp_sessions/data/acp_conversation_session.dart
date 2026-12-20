@@ -476,6 +476,15 @@ final class AcpConversationSession {
       if (!_accepted.isCompleted) {
         _accepted.completeError(const AcpObservationDisposed());
       }
+      // Ensure ended or errored ACP observations are always closed and removed from `_observations`.
+      if (!_disposing) {
+        unawaited(
+          _observation.close().then<void>(
+            (_) {},
+            onError: (Object _, StackTrace _) {},
+          ),
+        );
+      }
     }
   }
 

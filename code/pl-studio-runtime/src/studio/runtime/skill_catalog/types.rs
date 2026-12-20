@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::ObservedResource;
 use crate::studio::ids::unix_seconds;
 use pl_tool::skill::{FileSystemSkillProvider, SkillProviderRegistration, SkillRegistry};
-use tokio::sync::{Mutex, RwLock, watch};
+use tokio::sync::{RwLock, watch};
 
 pl_bus::channel_family!(pub(super) SKILLS: String => (), Signal);
 
@@ -19,7 +19,7 @@ pl_bus::channel_family!(pub(super) SKILLS: String => (), Signal);
 pub struct SkillCatalogRuntime {
     /// Uninitialized exists from Owner construction, not workspace creation or first read.
     pub(super) initialized_at: i64,
-    pub(super) command_lock: Arc<Mutex<()>>,
+    pub(super) workspace_locks: pl_lifecycle::KeyedMutex<String>,
     pub(super) states: Arc<RwLock<BTreeMap<String, WorkspaceSkills>>>,
     pub(super) updates: pl_bus::Bus,
     pub(super) system_skills_dir: Option<Arc<PathBuf>>,
@@ -105,7 +105,7 @@ impl SkillCatalogRuntime {
         let (registry, provider_registrations) = local_registry(search_options.clone());
         Self {
             initialized_at,
-            command_lock: Arc::new(Mutex::new(())),
+            workspace_locks: pl_lifecycle::KeyedMutex::new(),
             states: Arc::new(RwLock::new(BTreeMap::new())),
             updates: pl_bus::Bus::new(),
             local_executor: Ok(executor),
@@ -123,7 +123,7 @@ impl Default for SkillCatalogRuntime {
         let (registry, provider_registrations) = local_registry(Default::default());
         Self {
             initialized_at,
-            command_lock: Arc::new(Mutex::new(())),
+            workspace_locks: pl_lifecycle::KeyedMutex::new(),
             states: Arc::new(RwLock::new(BTreeMap::new())),
             updates: pl_bus::Bus::new(),
             local_executor: pl_remote_helper::Executor::local(),

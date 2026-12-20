@@ -245,7 +245,7 @@ fn frozen_failure_report(
         },
         model_steps: 0,
     };
-    Ok(pl_studio_session::native_report::freeze_terminal(
+    pl_studio_session::native_report::freeze_terminal(
         pl_studio_session::native_report::NativeTurnReport {
             child_id,
             parent_id: Some(parent_id),
@@ -264,7 +264,7 @@ fn frozen_failure_report(
         },
         |_| false,
         String::new,
-    )?)
+    )
 }
 
 #[tokio::test]
@@ -483,7 +483,7 @@ async fn settled_terminal_replay_preserves_a_new_child_lease_while_parent_waits(
     let child_record = Fixture::protocol("child", Some("parent"));
     crate::test_support::storage::register_test_thread(&store, &child_record).await?;
     let run_id = any_agent::thread::current::RuntimeEpoch::new();
-    let report = frozen_failure_report("child", "parent", 1, run_id.clone())?;
+    let report = frozen_failure_report("child", "parent", 1, run_id)?;
     crate::test_support::storage::save_terminal_report_with_run_id(
         &store,
         &child_record,

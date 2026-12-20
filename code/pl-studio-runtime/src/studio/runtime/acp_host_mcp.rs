@@ -925,7 +925,6 @@ pub(super) fn data_output(
 ) -> Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError> {
     if output.control() != any_agent::tool::ToolControl::Continue
         || !output.extension_mutations().is_empty()
-        || !output.revealed_tools().is_empty()
         || output.interaction().is_some()
     {
         return Err(

@@ -5,7 +5,9 @@ use pl_studio_session::shutdown::MemberCloseReport;
 
 impl SessionRuntime {
     pub async fn evict_idle(&self, id: &str) -> Result<bool, ThreadAssemblyError> {
-        self.0.evict_idle_native(id, || self.close(id)).await
+        self.0
+            .evict_idle_native(id, |operation| self.close_with_permit(id, operation))
+            .await
     }
 
     /// Closes one tree from leaves to root, retaining failures for a later retry.

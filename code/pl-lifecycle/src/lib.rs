@@ -37,6 +37,7 @@
 //! ```
 
 mod error;
+mod keyed_mutex;
 mod member;
 mod registration;
 mod scope;
@@ -47,6 +48,7 @@ pub use error::{
     AttemptId, CloseError, CloseReport, FailedResource, OpenError, PendingResource, Phase,
     RegistrationError, ResourceId, ResourceInfo, ScopeClosed, ScopeId,
 };
+pub use keyed_mutex::{KeyedMutex, KeyedMutexGuard};
 pub use member::{Managed, ManagedResource};
 pub use registration::Registration;
 pub use scope::{ScopeHandle, ScopeOwner};

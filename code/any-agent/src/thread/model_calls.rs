@@ -145,9 +145,9 @@ impl Owner {
             .insert(attempt.clone(), stop.clone());
         let retired = CancellationToken::new();
         let wait = retired.clone();
-        self.maintenance.push(Box::pin(async move {
+        self.auxiliary_maintenance.push(Box::pin(async move {
             wait.cancelled().await;
-            execution::MaintenanceCompletion::RetireAuxiliaryModel(attempt)
+            attempt
         }));
         Ok(port.with_cancellation(stop, retired))
     }

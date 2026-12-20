@@ -358,7 +358,8 @@ class DemoStudioTransport extends StudioTransport
         AccountUsagePort,
         AcpPort,
         CostLedgerPort,
-        ObservationTransport {
+        ObservationTransport,
+        SessionMetaSnapshotPort {
   var _recovery = RecoveryStateSnapshot(revision: 0);
 
   @protected
@@ -2372,7 +2373,7 @@ class DemoStudioTransport extends StudioTransport
         content: _demoThinking(
           summary: const ['## 判断\n\nUI 只消费当前 Thread 的高频通知。'],
           content: const [],
-          lifecycle: CompletedThreadContentView(agentCreatedAt),
+          lifecycle: _DemoCompletedContent(agentCreatedAt),
         ),
       ),
       _DemoItem(
@@ -5021,6 +5022,16 @@ class DemoStudioTransport extends StudioTransport
   }
 
   @override
+  Future<SessionMetaSnapshot> readSessionMetaSnapshot(String threadId) async {
+    _ensureDemoRunning();
+    return _demoSessionMeta(
+      _demoWorkspace(threadId),
+      _historyOf(threadId).epoch,
+      _demoThreadMcp(threadId),
+    );
+  }
+
+  @override
   Future<ConversationFeedHandle> openConversationFeed(
     String threadId, {
     int initialLimit = 50,
@@ -5249,7 +5260,7 @@ class DemoStudioTransport extends StudioTransport
         content: _demoThinking(
           summary: [],
           content: [],
-          lifecycle: StreamingThreadContentView(),
+          lifecycle: _DemoStreamingContent(),
         ),
       ),
     );
@@ -5294,7 +5305,7 @@ class DemoStudioTransport extends StudioTransport
         content: _demoThinking(
           summary: const [reasoningSummary],
           content: const [reasoningContent],
-          lifecycle: CompletedThreadContentView(reasoningCompletedAt),
+          lifecycle: _DemoCompletedContent(reasoningCompletedAt),
         ),
       ),
     );
@@ -5314,7 +5325,7 @@ class DemoStudioTransport extends StudioTransport
           channel: ThreadTextChannel.commentary,
           text: '',
           attachments: [],
-          lifecycle: StreamingThreadContentView(),
+          lifecycle: _DemoStreamingContent(),
         ),
       ),
     );
@@ -5344,7 +5355,7 @@ class DemoStudioTransport extends StudioTransport
           channel: ThreadTextChannel.commentary,
           text: '正在逐段核对 Timeline 的 typed delta。',
           attachments: const [],
-          lifecycle: CompletedThreadContentView(commentaryCompletedAt),
+          lifecycle: _DemoCompletedContent(commentaryCompletedAt),
         ),
       ),
     );
@@ -5471,7 +5482,7 @@ class DemoStudioTransport extends StudioTransport
           channel: ThreadTextChannel.finalAnswer,
           text: '',
           attachments: [],
-          lifecycle: StreamingThreadContentView(),
+          lifecycle: _DemoStreamingContent(),
         ),
       ),
     );
@@ -5502,7 +5513,7 @@ class DemoStudioTransport extends StudioTransport
           channel: ThreadTextChannel.finalAnswer,
           text: 'Demo response for: **$trimmedPrompt**$finalSuffix',
           attachments: const [],
-          lifecycle: CompletedThreadContentView(finalCompletedAt),
+          lifecycle: _DemoCompletedContent(finalCompletedAt),
         ),
       ),
     );
@@ -7477,7 +7488,7 @@ _DemoItem _messageItem({
     channel: channel,
     text: text,
     attachments: attachments,
-    lifecycle: CompletedThreadContentView(createdAt),
+    lifecycle: _DemoCompletedContent(createdAt),
   ),
 );
 

@@ -17,10 +17,12 @@ pub async fn open_acp_session(
         .open_session(runtime_request)
         .await
         .map_err(convert::runtime_error)?;
-    Ok(BridgeAcpSessionObservation::new(
+    BridgeAcpSessionObservation::open_scoped(
+        &bridge.observation_factory.scope,
         opened,
         bridge.shutdown.child_token(),
-    ))
+    )
+    .await
 }
 
 pub async fn prompt_acp_session(

@@ -109,6 +109,7 @@ impl ManagedResource for DownloadResource {
     }
 
     async fn close(&self) -> Result<(), BridgeError> {
+        self.request_close();
         let mut task = self.task.lock().await;
         if let Some(handle) = task.as_mut() {
             let result = handle.await;

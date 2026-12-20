@@ -178,10 +178,12 @@ struct Inner {
     threads: Mutex<ThreadRegistry>,
     directory_key: DirectoryKey,
     legacy_current: LegacyCurrentCodec,
-    /// Serializes registration and one-shot migration. A registered slot owns the writer's
-    /// physical directory after admission, so normal writes never retain this lock.
-    current_admission: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes per-Thread registration and one-shot migration. A registered slot owns the
+    /// writer's physical directory after admission, so normal writes never retain this lock, and
+    /// unrelated Threads never serialize against each other.
+    current_locks: pl_lifecycle::KeyedMutex<String>,
     history_admission: tokio::sync::RwLock<()>,
+    history_locks: pl_lifecycle::KeyedMutex<String>,
     session_resources: Mutex<HashMap<PathBuf, crate::resource_store::FileResourceStore>>,
     stores: SharedStores,
     queued_bytes: Arc<AtomicU64>,
@@ -342,8 +344,9 @@ impl ThreadPersistenceCoordinator {
             threads: Mutex::new(ThreadRegistry::default()),
             directory_key,
             legacy_current,
-            current_admission: Arc::new(tokio::sync::Mutex::new(())),
+            current_locks: pl_lifecycle::KeyedMutex::new(),
             history_admission: Default::default(),
+            history_locks: pl_lifecycle::KeyedMutex::new(),
             session_resources: Default::default(),
             stores: SharedStores::default(),
             queued_bytes: Arc::new(AtomicU64::new(0)),
@@ -389,7 +392,7 @@ impl ThreadPersistenceCoordinator {
         directory: PathBuf,
     ) -> Result<()> {
         anyhow::ensure!(!thread_id.is_empty(), "current Thread identity is empty");
-        let admission = self.0.current_admission.clone().lock_owned().await;
+        let admission = self.0.current_locks.lock(thread_id.to_owned()).await;
         let Some((directory, directory_key)) =
             current_directory(directory, false, self.0.directory_key).await?
         else {
@@ -431,7 +434,7 @@ impl ThreadPersistenceCoordinator {
         let (directory, directory_key) = current_directory(directory, true, self.0.directory_key)
             .await?
             .context("prepared Current session directory is missing")?;
-        let _admission = self.0.current_admission.lock().await;
+        let _admission = self.0.current_locks.lock(thread_id.to_owned()).await;
         let mut threads = self
             .0
             .threads
@@ -1202,12 +1205,26 @@ impl ThreadPersistenceCoordinator {
         self.refresh();
     }
 
-    /// Serialize opening, maintenance and deletion under the same storage-admission gate.
+    /// Serialize global destructive maintenance against all History opens.
     pub async fn history_maintenance(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
         self.0.history_admission.write().await
     }
 
-    /// Reuse the live writer if possible; otherwise prepare and open one under maintenance.
+    /// Serialize per-Thread History opens or single-Thread delete sealing without blocking
+    /// unrelated Threads from opening their own independent SQLite files.
+    pub async fn history_thread_maintenance(
+        &self,
+        thread_id: &str,
+    ) -> (
+        tokio::sync::RwLockReadGuard<'_, ()>,
+        pl_lifecycle::KeyedMutexGuard<String>,
+    ) {
+        let shared = self.0.history_admission.read().await;
+        let per_thread = self.0.history_locks.lock(thread_id.to_owned()).await;
+        (shared, per_thread)
+    }
+
+    /// Reuse the live writer if possible; otherwise prepare and open one under per-Thread admission.
     /// The assembly supplies the product deletion fence and its explicit old-format policy.
     pub async fn open_history_writer<Check: Future<Output = Result<()>>>(
         &self,
@@ -1219,7 +1236,7 @@ impl ThreadPersistenceCoordinator {
         if let Some(shared) = self.shared_history(thread_id) {
             return Ok(shared);
         }
-        let _maintenance = self.history_maintenance().await;
+        let _maintenance = self.history_thread_maintenance(thread_id).await;
         check_read().await?;
         if let Some(shared) = self.shared_history(thread_id) {
             return Ok(shared);
@@ -1230,7 +1247,7 @@ impl ThreadPersistenceCoordinator {
     }
 
     /// Normal feeds may reuse the live handle. Committed-only readers bypass it, but both
-    /// cold opens are ordered against destructive maintenance by the same gate.
+    /// cold opens are ordered against destructive maintenance by the shared read + per-Thread gate.
     pub async fn open_history_reader(
         &self,
         thread_id: &str,
@@ -1244,7 +1261,7 @@ impl ThreadPersistenceCoordinator {
                 return Ok(shared.reader());
             }
         }
-        let _maintenance = self.history_maintenance().await;
+        let _maintenance = self.history_thread_maintenance(thread_id).await;
         if !committed_only && let Some(shared) = self.shared_history(thread_id) {
             return Ok(shared.reader());
         }
@@ -1514,7 +1531,7 @@ async fn current_directory(
 }
 
 async fn publish_current_upgrade(
-    admission: tokio::sync::OwnedMutexGuard<()>,
+    admission: pl_lifecycle::KeyedMutexGuard<String>,
     publish: impl FnOnce() -> Result<()> + Send + 'static,
 ) -> Result<()> {
     tokio::task::spawn_blocking(move || {

@@ -420,6 +420,23 @@ impl ThreadObservations {
         Ok(())
     }
 
+    /// Closes every live `ConversationFeed` registered for `id` and prunes its `ObservationSlot`
+    /// entry so permanent deletion never leaks per-thread slots.
+    pub(in crate::studio) async fn close_and_prune_readers(&self, id: &str) -> Result<()> {
+        let slot = {
+            let mut live = self
+                .0
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            live.remove(id)
+        };
+        if let Some(slot) = slot {
+            slot.close_readers().await?;
+        }
+        Ok(())
+    }
+
     fn observe(
         &self,
         id: String,

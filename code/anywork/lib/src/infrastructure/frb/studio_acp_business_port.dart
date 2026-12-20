@@ -355,15 +355,18 @@ class _FrbAcpBusinessObservation
     implements acp_business.AcpSessionObservationPort {
   _FrbAcpBusinessObservation(this._handle);
   final frb_acp_feed.BridgeAcpSessionObservation _handle;
+  bool _disposed = false;
 
   @override
   Future<acp_business.AcpSessionFrameView?> next() async {
+    if (_disposed) return null;
     final frame = await _acpBusinessCall(_handle.next);
     return frame == null ? null : acp_mapper.acpFrameFromFrb(frame);
   }
 
   @override
   void requestClose() {
+    if (_disposed) return;
     try {
       _handle.requestClose();
     } on frb_acp_types.BridgeAcpBusinessError catch (error, stack) {
@@ -374,7 +377,14 @@ class _FrbAcpBusinessObservation
   }
 
   @override
-  Future<void> close() => _acpBusinessCall(_handle.close);
+  Future<void> close() async {
+    if (_disposed) return;
+    await _acpBusinessCall(_handle.close);
+    if (!_disposed) {
+      _disposed = true;
+      _handle.dispose();
+    }
+  }
 }
 
 acp_business.AcpComposerReceipt _acpComposerReceiptFromFrb(

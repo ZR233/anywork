@@ -11,7 +11,7 @@ use crate::family::{ChannelKey, Signal};
 use crate::subscription::{Reclaim, Subscription};
 use crate::{BusClosed, PublishOutcome, ValuePolicy};
 
-fn unlock_poisoned<T>(poisoned: PoisonError<T>) -> T {
+pub(crate) fn unlock_poisoned<T>(poisoned: PoisonError<T>) -> T {
     poisoned.into_inner()
 }
 

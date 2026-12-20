@@ -34,6 +34,7 @@ class FrbTimelineFileDownload implements TimelineFileDownload {
   final Future<native.BridgeFileDownload> _handle;
   final _progress = StreamController<int>();
   final _finished = Completer<void>();
+  bool _disposed = false;
 
   @override
   Stream<int> get progress => _progress.stream;
@@ -42,13 +43,25 @@ class FrbTimelineFileDownload implements TimelineFileDownload {
   Future<void> get finished => _finished.future;
 
   @override
-  Future<void> pause() async => (await _handle).setPaused(paused: true);
+  Future<void> pause() async {
+    final handle = await _handle;
+    if (_disposed) return;
+    await handle.setPaused(paused: true);
+  }
 
   @override
-  Future<void> resume() async => (await _handle).setPaused(paused: false);
+  Future<void> resume() async {
+    final handle = await _handle;
+    if (_disposed) return;
+    await handle.setPaused(paused: false);
+  }
 
   @override
-  Future<void> stop() async => (await _handle).close();
+  Future<void> stop() async {
+    final handle = await _handle;
+    if (_disposed) return;
+    await handle.close();
+  }
 
   Future<void> _observe() async {
     try {
@@ -78,7 +91,14 @@ class FrbTimelineFileDownload implements TimelineFileDownload {
           break;
         }
       } finally {
-        await handle.close();
+        try {
+          if (!_disposed) await handle.close();
+        } finally {
+          if (!_disposed) {
+            _disposed = true;
+            handle.dispose();
+          }
+        }
       }
       _finished.complete();
     } catch (error, stack) {

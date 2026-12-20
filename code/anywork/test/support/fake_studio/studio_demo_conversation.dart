@@ -103,21 +103,26 @@ final class _DemoInvocation {
   };
 }
 
+sealed class _DemoContentLifecycle {
+  const _DemoContentLifecycle();
+}
+
+final class _DemoStreamingContent extends _DemoContentLifecycle {
+  const _DemoStreamingContent();
+}
+
+final class _DemoCompletedContent extends _DemoContentLifecycle {
+  const _DemoCompletedContent(this.completedAt);
+  final DateTime completedAt;
+}
+
 int _demoSeconds(DateTime value) => value.millisecondsSinceEpoch ~/ 1000;
-Map<String, Object?>? _demoOutcome(ThreadContentLifecycleView value) =>
+Map<String, Object?>? _demoOutcome(_DemoContentLifecycle value) =>
     switch (value) {
-      StreamingThreadContentView() => null,
-      CompletedThreadContentView(:final completedAt) => {
+      _DemoStreamingContent() => null,
+      _DemoCompletedContent(:final completedAt) => {
         'kind': 'completed',
         'data': {'completedAt': _demoSeconds(completedAt)},
-      },
-      FailedThreadContentView(:final failedAt, :final error) => {
-        'kind': 'failed',
-        'data': {'failedAt': _demoSeconds(failedAt), 'error': error},
-      },
-      CancelledThreadContentView(:final cancelledAt, :final reason) => {
-        'kind': 'cancelled',
-        'data': {'cancelledAt': _demoSeconds(cancelledAt), 'reason': reason},
       },
     };
 
@@ -125,7 +130,7 @@ _DemoContent _demoText({
   required ThreadTextChannel channel,
   required String text,
   required List<ThreadAttachmentView> attachments,
-  required ThreadContentLifecycleView lifecycle,
+  required _DemoContentLifecycle lifecycle,
 }) {
   final outcome = _demoOutcome(lifecycle);
   return (
@@ -161,7 +166,7 @@ _DemoContent _demoText({
 _DemoContent _demoThinking({
   required List<String> summary,
   required List<String> content,
-  required ThreadContentLifecycleView lifecycle,
+  required _DemoContentLifecycle lifecycle,
 }) {
   final outcome = _demoOutcome(lifecycle);
   return (

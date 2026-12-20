@@ -89,7 +89,8 @@ final class StudioChannels {
       threadId,
       (value, _) => _client.threadMcp(threadId).apply(value),
       prepare: () => _client.threadMcp(threadId),
-      transport: (sync) => _client.threadMcp(threadId).applyTransport(sync),
+      transport: (sync) =>
+          _client.existingThreadMcp(threadId)?.applyTransport(sync),
     );
   }
 
@@ -122,7 +123,7 @@ final class StudioChannels {
       (value, _) => _client.childInteractions(hostThreadId).accept(value),
       prepare: () => _client.childInteractions(hostThreadId),
       transport: (sync) =>
-          _client.childInteractions(hostThreadId).applyTransport(sync),
+          _client.existingChildInteractions(hostThreadId)?.applyTransport(sync),
     );
   }
 

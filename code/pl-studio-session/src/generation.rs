@@ -413,6 +413,16 @@ impl<H> GenerationRegistry<H> {
             .operation_gate(id);
         gate.lock_owned().await
     }
+
+    pub fn try_agent_operation(&self, id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let gate = self
+            .state()
+            .session
+            .close
+            .operation_gates
+            .operation_gate(id);
+        gate.try_lock_owned().ok()
+    }
     pub fn broadcast_close_cancellation(&self) {
         let signals = self.state().session.prepare_shutdown();
         signals.cancel();
@@ -585,14 +595,19 @@ impl<H> GenerationRegistry<H> {
     pub async fn evict_idle_native<F: Future<Output = Result<(), ThreadAssemblyError>>>(
         &self,
         id: &str,
-        finish_close: impl FnOnce() -> F,
+        finish_close: impl FnOnce(tokio::sync::OwnedMutexGuard<()>) -> F,
     ) -> Result<bool, ThreadAssemblyError> {
         if self.phase() != SessionPhase::Open {
             return Ok(false);
         }
+        // If any operation (activation, prompt, interaction, close) holds this member's gate,
+        // the member is active — skip immediately without touching `ready`.
+        let Some(operation) = self.try_agent_operation(id) else {
+            return Ok(false);
+        };
         let candidate =
             {
-                let mut state = self.state();
+                let state = self.state();
                 if state.session.members.entries.get(id).is_some_and(|entry| {
                     matches!(entry.runtime, crate::members::AgentRuntime::Acp(_))
                 }) {
@@ -628,32 +643,25 @@ impl<H> GenerationRegistry<H> {
                 {
                     return Ok(false);
                 }
-                state.session.members.entries.get_mut(id).and_then(|entry| {
-                    let native = entry.native_mut().ok()?;
-                    Some({
-                        native.ready = false;
-                        (native.incarnation.clone(), native.thread.clone())
-                    })
+                state.session.members.entries.get(id).and_then(|entry| {
+                    let native = entry.native().ok()?;
+                    Some(native.thread.clone())
                 })
             };
-        let Some((incarnation, thread)) = candidate else {
+        let Some(thread) = candidate else {
             return Ok(true);
         };
+        // Do NOT clear `native.ready` before `close_if_idle()` succeeds: `any-agent` atomically
+        // verifies idleness and transitions to Closed. Leaving `ready` intact prevents spurious
+        // Closed errors for busy sessions and makes cancellation completely harmless.
         let closing = thread.snapshot().lifecycle != ThreadLifecycle::Open;
         if !closing
             && !thread.close_if_idle().await?
             && thread.snapshot().lifecycle == ThreadLifecycle::Open
         {
-            let mut state = self.state();
-            if !state.session.close.closing
-                && let Some(entry) = state.session.members.entries.get_mut(id)
-                && Arc::ptr_eq(&entry.native()?.incarnation, &incarnation)
-            {
-                entry.native_mut()?.ready = true;
-            }
             return Ok(false);
         }
-        finish_close().await?;
+        finish_close(operation).await?;
         Ok(true)
     }
 }

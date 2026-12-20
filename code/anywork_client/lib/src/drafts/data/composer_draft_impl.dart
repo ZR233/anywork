@@ -1137,6 +1137,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     await waitFor(_retryByInput.values);
     await waitFor(_removeTasks.values);
     await waitFor(_presentationTasks.values);
+    await waitFor([_retryInputRestore]);
     if (_retryInputDiscard case final discard?) {
       await waitFor([discard]);
     }

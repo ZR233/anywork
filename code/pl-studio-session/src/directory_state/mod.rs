@@ -7,7 +7,7 @@
 //! 公开的业务目录接口（宿主接线用；Runtime 侧的旧非公开 alias 由整合阶段清理）：
 //! - 装配：`StudioDirectoryState::new(StudioStorage, ThreadWriteBehindWriter, validate_lease)`；
 //! - 读取：`read_project_directory`、`read_thread_directory`、`read_threads_window`、
-//!   `read_thread_metadata`、`read_thread_directory_page`、`query_threads`、
+//!   `read_thread_metadata`、`query_threads`、
 //!   `read_agent_directory(_if_changed)`、`read_session_agents`、`read_child_interactions_state`；
 //! - 订阅：`subscribe_project_directory`、`subscribe_thread_metadata`、`subscribe_child_membership`、
 //!   `subscribe_agent_directory`、`subscribe_session_agents`、`subscribe_child_interactions`、

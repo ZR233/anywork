@@ -15,10 +15,13 @@ import 'frb_statistics_bridge.dart';
 
 /// Native statistics adapter. It speaks only to the dedicated typed feed/scope API.
 final class FrbStatisticsFeedPort implements StatisticsFeedPort {
-  const FrbStatisticsFeedPort();
+  const FrbStatisticsFeedPort({this.ensureReady});
+
+  final Future<void> Function()? ensureReady;
 
   @override
   Future<StatisticsFeedConnection> open() async {
+    await ensureReady?.call();
     final feed = await statisticsBridgeCall(frb_statistics.openStatisticsFeed);
     return _FrbStatisticsFeedConnection(feed);
   }

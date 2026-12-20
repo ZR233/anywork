@@ -1057,7 +1057,7 @@ impl Owner {
         if let Some(run) = self.active.as_mut() {
             run.current_step_inputs.clear();
         }
-        self.settle_operation_output(attempt_id);
+        self.finish_operation_output(attempt_id);
         self.progress_tracker
             .finish_attempt(attempt_id, &self.event_bus);
         self.model_progress = None;

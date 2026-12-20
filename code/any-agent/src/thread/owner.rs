@@ -170,6 +170,8 @@ pub(super) struct Owner {
     pub(super) maintenance: futures::stream::FuturesUnordered<
         futures::future::BoxFuture<'static, super::execution::MaintenanceCompletion>,
     >,
+    pub(super) auxiliary_maintenance:
+        futures::stream::FuturesUnordered<futures::future::BoxFuture<'static, String>>,
     /// Delivery IDs retained until recovery when a repair can outlive the terminal ledger.
     pub(super) repair_deliveries: std::collections::BTreeSet<String>,
     /// Repaired resource references whose committed result is not resident yet, keyed by call id.
@@ -477,6 +479,14 @@ impl Owner {
         }
     }
 
+    fn sync_wake_updates(&mut self, io: &mut OwnerIo) {
+        if io.wake_updates.has_changed().unwrap_or(false) {
+            let _ = io.wake_updates.borrow_and_update();
+            // A wake source appeared or disappeared, so the delivery frontier moves.
+            self.bump_delivery();
+        }
+    }
+
     pub(super) fn service_ready(&mut self, io: &mut OwnerIo) {
         self.drain_ready(&mut io.user_rx, &mut io.event_rx);
         io.stop_seen = self
@@ -492,7 +502,7 @@ impl Owner {
         if let Err(error) = self.poll_wake_timers() {
             self.fail_owner_work(error);
         }
-        let _ = io.wake_updates.borrow_and_update();
+        self.sync_wake_updates(io);
         if self.driver_mode.is_external()
             && let Err(error) = self.prepare_inbox_delivery()
         {
@@ -571,15 +581,16 @@ impl Owner {
             },
             Some(completion) = self.background.next(), if !self.background.is_empty() => self.finish_background(completion),
             Some(completion) = self.maintenance.next(), if !self.maintenance.is_empty() => self.finish_maintenance(completion),
+            Some(attempt) = self.auxiliary_maintenance.next(), if !self.auxiliary_maintenance.is_empty() => {
+                self.finish_maintenance(super::execution::MaintenanceCompletion::RetireAuxiliaryModel(attempt));
+            }
             Some(()) = self.interaction_wakes.next(), if !self.interaction_wakes.is_empty() => {},
             Some(wait) = self.process_delivery.dropped.next(), if !self.process_delivery.dropped.is_empty() => {
                 if let Err(error) = self.drop_process_wait(wait) { self.fail_owner_work(error); }
             },
             () = async { match wake_deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
             changed = io.wake_updates.changed() => if changed.is_ok() {
-                let _ = io.wake_updates.borrow_and_update();
-                // A wake source appeared or disappeared, so the delivery frontier moves.
-                self.bump_delivery();
+                self.sync_wake_updates(io);
             },
             Some(admission) = async { match self.model_members.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.model_members.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_model_member(admission),
             Some(reply) = async { match self.compaction_call.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.compaction_call.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_context_compaction(reply),
@@ -633,6 +644,10 @@ impl Owner {
                 self.finish_background(completion);
             } else if let Some(Some(completion)) = self.maintenance.next().now_or_never() {
                 self.finish_maintenance(completion);
+            } else if let Some(Some(attempt)) = self.auxiliary_maintenance.next().now_or_never() {
+                self.finish_maintenance(
+                    super::execution::MaintenanceCompletion::RetireAuxiliaryModel(attempt),
+                );
             } else {
                 break;
             }
@@ -895,7 +910,7 @@ impl Owner {
                     | LoopEvent::WakeAcceptedMessage { .. }
             )
         {
-            event.reject();
+            event.reject_with(ThreadError::InvalidDriver);
             return;
         }
         if self.interrupt.is_closing()
@@ -916,7 +931,7 @@ impl Owner {
                     | LoopEvent::Step(_, _)
             )
         {
-            event.reject();
+            event.reject_with(ThreadError::Closed);
             return;
         }
         match event {

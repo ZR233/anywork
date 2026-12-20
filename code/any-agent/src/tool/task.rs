@@ -3,6 +3,7 @@ use futures::FutureExt;
 use std::{
     collections::BTreeMap,
     future::Future,
+    pin::Pin,
     sync::{Arc, Mutex},
 };
 use tokio::sync::watch;
@@ -66,9 +67,6 @@ impl<R> Clone for ExecutionLease<R> {
     }
 }
 impl<R> ExecutionLease<R> {
-    pub fn result(&self) -> Option<Completion<R>> {
-        self.result.borrow().clone()
-    }
     pub async fn wait(&self) -> Completion<R> {
         let mut result = self.result.clone();
         loop {
@@ -80,23 +78,55 @@ impl<R> ExecutionLease<R> {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutionSnapshot {
-    #[serde(flatten)]
-    pub identity: ExecutionIdentity,
-    pub finished: bool,
-    pub cancel_requested: bool,
-}
-
 struct Entry<R> {
-    identity: ExecutionIdentity,
     cancellation: CancellationToken,
     result: watch::Sender<Option<Completion<R>>>,
 }
 struct State<R> {
     closed: bool,
     entries: BTreeMap<String, Entry<R>>,
+}
+
+/// Typestate RAII handle for an admitted, not-yet-spawned execution.
+///
+/// Dropping without calling [`Self::spawn`] automatically removes the unspawned entry from
+/// [`ExecutionTasks`], making unspawned-entry leaks structurally impossible on any early error
+/// or panic path.
+pub(crate) struct PreparedExecution<R> {
+    state: Arc<Mutex<State<R>>>,
+    changes: watch::Sender<()>,
+    id: String,
+    work: Option<Pin<Box<dyn Future<Output = ()> + Send + 'static>>>,
+}
+
+impl<R> PreparedExecution<R> {
+    /// Consumes this reservation, disarms rollback, and spawns the tracked future onto Tokio.
+    pub(crate) fn spawn(mut self) {
+        if let Some(work) = self.work.take() {
+            tokio::spawn(work);
+        }
+    }
+}
+
+impl<R> Drop for PreparedExecution<R> {
+    fn drop(&mut self) {
+        if self.work.is_some() {
+            // Never spawned: atomically remove the entry so Turn/Close checks never see a ghost task.
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state
+                .entries
+                .get(&self.id)
+                .is_some_and(|entry| entry.result.borrow().is_none())
+            {
+                state.entries.remove(&self.id);
+            }
+            drop(state);
+            self.changes.send_replace(());
+        }
+    }
 }
 
 /// A real runtime owner's admitted futures, cancellation and immutable completions.
@@ -132,50 +162,14 @@ impl<R> std::fmt::Debug for ExecutionTasks<R> {
 }
 
 impl<R: Send + Sync + 'static> ExecutionTasks<R> {
-    /// Admission and transfer to the owner's tracker are atomic with respect to close.
-    pub fn start(
-        &self,
-        identity: ExecutionIdentity,
-        cancellation: CancellationToken,
-        future: impl Future<Output = R> + Send + 'static,
-    ) -> Result<ExecutionLease<R>, ExecutionError> {
-        self.start_with_publication(identity, cancellation, future, |_| {})
-    }
-
-    /// Publishes the original result before acknowledging an adapter's resource handoff.
-    /// The acknowledgement runs inside the same tracked execution and must not block.
-    pub fn start_with_publication(
-        &self,
-        identity: ExecutionIdentity,
-        cancellation: CancellationToken,
-        future: impl Future<Output = R> + Send + 'static,
-        published: impl FnOnce(&R) + Send + 'static,
-    ) -> Result<ExecutionLease<R>, ExecutionError> {
-        let (lease, work) =
-            self.prepare_with_publication(identity, cancellation, future, published)?;
-        tokio::spawn(work);
-        Ok(lease)
-    }
-
-    /// Admits work to this registry and lets the owning loop poll it directly.
+    /// Admits work to this registry and returns a typestate [`PreparedExecution`] guard that
+    /// rolls back automatically if dropped before [`PreparedExecution::spawn`].
     pub(crate) fn prepare(
         &self,
         identity: ExecutionIdentity,
         cancellation: CancellationToken,
         future: impl Future<Output = R> + Send + 'static,
-    ) -> Result<(ExecutionLease<R>, impl Future<Output = ()> + Send + 'static), ExecutionError>
-    {
-        self.prepare_with_publication(identity, cancellation, future, |_| {})
-    }
-
-    fn prepare_with_publication(
-        &self,
-        identity: ExecutionIdentity,
-        cancellation: CancellationToken,
-        future: impl Future<Output = R> + Send + 'static,
-        published: impl FnOnce(&R) + Send + 'static,
-    ) -> Result<(ExecutionLease<R>, impl Future<Output = ()> + Send + 'static), ExecutionError>
-    {
+    ) -> Result<(ExecutionLease<R>, PreparedExecution<R>), ExecutionError> {
         let mut state = self
             .state
             .lock()
@@ -186,12 +180,11 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
         if state.entries.contains_key(&identity.task_id) {
             return Err(ExecutionError::Duplicate);
         }
-        let id = identity.task_id.clone();
+        let id = identity.task_id;
         let (result, receiver) = watch::channel(None);
         state.entries.insert(
-            id,
+            id.clone(),
             Entry {
-                identity,
                 cancellation,
                 result: result.clone(),
             },
@@ -203,14 +196,19 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
                 .await
                 .map(Arc::new)
                 .map_err(|_| ExecutionError::Panicked);
-            result.send_replace(Some(output.clone()));
-            if let Ok(output) = output {
-                published(&output);
-            }
+            result.send_replace(Some(output));
             changes.send_replace(());
         });
         self.changes.send_replace(());
-        Ok((ExecutionLease { result: receiver }, work))
+        Ok((
+            ExecutionLease { result: receiver },
+            PreparedExecution {
+                state: Arc::clone(&self.state),
+                changes: self.changes.clone(),
+                id,
+                work: Some(Box::pin(work)),
+            },
+        ))
     }
 
     pub fn token(&self, id: &str) -> Option<CancellationToken> {
@@ -221,6 +219,7 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
             .get(id)
             .map(|entry| entry.cancellation.clone())
     }
+
     pub fn keys(&self) -> Vec<String> {
         self.state
             .lock()
@@ -230,84 +229,7 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
             .cloned()
             .collect()
     }
-    pub fn list(&self) -> Vec<ExecutionSnapshot> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
-            .values()
-            .map(|entry| ExecutionSnapshot {
-                identity: entry.identity.clone(),
-                finished: entry.result.borrow().is_some(),
-                cancel_requested: entry.cancellation.is_cancelled(),
-            })
-            .collect()
-    }
-    pub fn get(&self, id: &str) -> Result<(ExecutionSnapshot, ExecutionLease<R>), ExecutionError> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = state
-            .entries
-            .get(id)
-            .ok_or_else(|| ExecutionError::NotFound(id.into()))?;
-        Ok((
-            ExecutionSnapshot {
-                identity: entry.identity.clone(),
-                finished: entry.result.borrow().is_some(),
-                cancel_requested: entry.cancellation.is_cancelled(),
-            },
-            ExecutionLease {
-                result: entry.result.subscribe(),
-            },
-        ))
-    }
-    /// Observes completion or cancellation without taking control of the task.
-    pub async fn observe_stop(&self, id: &str) -> Result<(), ExecutionError> {
-        let (lease, cancellation) = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let entry = state
-                .entries
-                .get(id)
-                .ok_or_else(|| ExecutionError::NotFound(id.into()))?;
-            (
-                ExecutionLease {
-                    result: entry.result.subscribe(),
-                },
-                entry.cancellation.clone(),
-            )
-        };
-        tokio::select! {
-            _ = cancellation.cancelled() => Ok(()),
-            result = lease.wait() => result.map(|_| ()),
-        }
-    }
-    /// The caller persists any required cancellation fact before issuing the request here.
-    pub fn cancel(&self, id: &str) -> Result<TaskCancellationReceipt, ExecutionError> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = state
-            .entries
-            .get(id)
-            .ok_or_else(|| ExecutionError::NotFound(id.into()))?;
-        use TaskCancellationReceipt as Receipt;
-        let receipt = if entry.result.borrow().is_some() {
-            Receipt::AlreadyFinished
-        } else if entry.cancellation.is_cancelled() {
-            Receipt::AlreadyRequested
-        } else {
-            entry.cancellation.cancel();
-            Receipt::Requested
-        };
-        self.changes.send_replace(());
-        Ok(receipt)
-    }
+
     /// Release only after the adapter has transferred the completion to its original result owner.
     pub fn forget(&self, id: &str) {
         let mut state = self
@@ -322,6 +244,7 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
             state.entries.remove(id);
         }
     }
+
     pub fn stop_admission(&self) {
         self.state
             .lock()
@@ -330,121 +253,75 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
         self.tracker.close();
         self.changes.send_replace(());
     }
-    pub fn cancel_all(&self) {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for entry in state.entries.values() {
-            if entry.result.borrow().is_none() {
-                entry.cancellation.cancel();
-            }
-        }
-        self.changes.send_replace(());
-    }
+
     /// Cancellation of this observer leaves all tracked futures owned and progressing.
+    ///
+    /// Once every tracked task has physically exited, clears retained completion entries so
+    /// no completed payload (such as tool executor leases) can outlive `JoinTasks`.
     pub async fn join(&self) {
         self.tracker.wait().await;
-    }
-
-    /// Wait for any selected execution's actual completion. No Native message or delivery semantics.
-    pub async fn wait(
-        &self,
-        ids: &[String],
-        timeout: std::time::Duration,
-        cancellation: CancellationToken,
-    ) -> Result<(Vec<ExecutionSnapshot>, bool), ExecutionError> {
-        let deadline = tokio::time::Instant::now()
-            .checked_add(timeout)
-            .ok_or(ExecutionError::Deadline)?;
-        let mut changes = self.changes.subscribe();
-        loop {
-            changes.borrow_and_update();
-            if cancellation.is_cancelled() {
-                return Err(ExecutionError::Cancelled);
+        let drained: Vec<Entry<R>> = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.closed {
+                std::mem::take(&mut state.entries).into_values().collect()
+            } else {
+                Vec::new()
             }
-            let tasks = ids
-                .iter()
-                .map(|id| self.get(id).map(|(task, _)| task))
-                .collect::<Result<Vec<_>, _>>()?;
-            if tasks.iter().any(|task| task.finished) {
-                return Ok((tasks, false));
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Ok((tasks, true));
-            }
-            tokio::select! {
-                _ = cancellation.cancelled() => return Err(ExecutionError::Cancelled),
-                changed = changes.changed() => changed.map_err(|_| ExecutionError::Closed)?,
-                _ = tokio::time::sleep_until(deadline) => {},
-            }
-        }
+        };
+        drop(drained);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[tokio::test]
-    async fn stop_observation_finishes_on_cancel_before_execution_cleanup() {
-        let tasks = ExecutionTasks::default();
-        let token = CancellationToken::new();
-        let operation = token.clone();
-        let (release, cleanup) = tokio::sync::oneshot::channel();
-        let identity = ExecutionIdentity::new("cancel-before-cleanup".into(), "command".into());
+    async fn dropping_unspawned_prepared_execution_rolls_back_entry() {
+        let tasks = ExecutionTasks::<u32>::default();
+        let identity = ExecutionIdentity::new("rollback-call".into(), "command".into());
         let id = identity.task_id.clone();
-        let lease = tasks
-            .start(identity, token, async move {
-                operation.cancelled().await;
-                cleanup.await.unwrap();
-                42
-            })
+        let (_lease, prepared) = tasks
+            .prepare(identity.clone(), CancellationToken::new(), async { 7 })
             .unwrap();
-        let observed = tasks.observe_stop(&id);
-        tokio::pin!(observed);
-        assert!(futures::poll!(observed.as_mut()).is_pending());
-        tasks.cancel(&id).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(1), observed)
-            .await
-            .unwrap()
+        assert!(tasks.token(&id).is_some());
+
+        drop(prepared);
+
+        assert!(tasks.token(&id).is_none());
+        assert!(tasks.keys().is_empty());
+
+        // Same identity can be cleanly re-prepared and spawned after rollback.
+        let (lease, prepared) = tasks
+            .prepare(identity, CancellationToken::new(), async { 42 })
             .unwrap();
-        assert!(!tasks.get(&id).unwrap().0.finished);
-        release.send(()).unwrap();
+        prepared.spawn();
         assert_eq!(*lease.wait().await.unwrap(), 42);
+        tasks.forget(&id);
+        assert!(tasks.keys().is_empty());
         tasks.stop_admission();
         tasks.join().await;
     }
 
     #[tokio::test]
-    async fn abandoned_observation_keeps_accepted_future_owned_until_close_and_join() {
-        let tasks = ExecutionTasks::default();
-        let token = CancellationToken::new();
-        let operation = token.clone();
-        let (finished, mut completion) = tokio::sync::mpsc::channel(1);
-        let identity = ExecutionIdentity::new("real-call".into(), "command".into());
-        let id = identity.task_id.clone();
-        let lease = tasks
-            .start(identity, token, async move {
-                operation.cancelled().await;
-                finished.send(42).await.unwrap();
-                42
-            })
+    async fn join_after_stop_admission_releases_completed_payloads() {
+        let tasks = ExecutionTasks::<Arc<()>>::default();
+        let payload = Arc::new(());
+        let weak = Arc::downgrade(&payload);
+        let identity = ExecutionIdentity::new("lease-call".into(), "command".into());
+        let (lease, prepared) = tasks
+            .prepare(identity, CancellationToken::new(), async move { payload })
             .unwrap();
+        prepared.spawn();
+        let _ = lease.wait().await.unwrap();
         drop(lease);
-        assert!(!tasks.get(&id).unwrap().0.finished);
+        // Even if forget() was skipped due to an earlier error, close+join releases the payload.
         tasks.stop_admission();
-        tasks.cancel_all();
         tasks.join().await;
-        assert_eq!(completion.recv().await, Some(42));
-        assert_eq!(*tasks.get(&id).unwrap().1.wait().await.unwrap(), 42);
-        assert!(
-            tasks
-                .start(
-                    ExecutionIdentity::new("other".into(), "command".into()),
-                    CancellationToken::new(),
-                    async { 0 }
-                )
-                .is_err()
-        );
+        assert!(weak.upgrade().is_none());
+        assert!(tasks.keys().is_empty());
     }
 }
