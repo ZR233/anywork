@@ -145,6 +145,8 @@ pub fn summary_snapshots(rows: &[PerformanceSummaryRow]) -> Vec<StudioModelPerfo
 pub fn performance_sample(row: &PerformanceSampleRow) -> StudioModelPerformanceSample {
     // The configured model decides whether the wire identities are meaningful at all.
     let configured = row.model_id.is_some();
+    // 存储层把缺失的发送身份读成空串；空串不是发送证据，也不能用配置模型冒充发送身份。
+    let sent_evidence = !row.sent_model.trim().is_empty();
     let agent = row
         .session_id
         .as_ref()
@@ -173,17 +175,22 @@ pub fn performance_sample(row: &PerformanceSampleRow) -> StudioModelPerformanceS
         account_id: row.account_id.clone(),
         account_display_name: row.account_display_name.clone(),
         model_id: row.model_id.clone(),
-        sent_model: configured.then(|| row.sent_model.clone()),
+        sent_model: (configured && sent_evidence).then(|| row.sent_model.clone()),
         // A verified AGY measurement keeps its reported model even without a configured one.
         reported_model: if row.source == Source::AgYLog || configured {
             row.reported_model.clone()
         } else {
             None
         },
-        model_match_state: if configured {
-            ModelMatchState::from_observation(&row.sent_model, row.reported_model.as_deref())
-        } else {
-            ModelMatchState::LegacyUnknown
+        model_match_state: match (configured, sent_evidence) {
+            (true, true) => {
+                ModelMatchState::from_observation(&row.sent_model, row.reported_model.as_deref())
+            }
+            // 有报告但没有实际发送证据：无从比较，按未知处理，不进入 mismatch 筛选。
+            (true, false) if row.reported_model.is_some() => ModelMatchState::LegacyUnknown,
+            // 未报告仍按原契约。
+            (true, false) => ModelMatchState::Unreported,
+            (false, _) => ModelMatchState::LegacyUnknown,
         },
         effort: row.effort.clone(),
         requested_service_tier: row.requested_service_tier.clone(),

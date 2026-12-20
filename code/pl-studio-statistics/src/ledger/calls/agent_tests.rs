@@ -1,11 +1,15 @@
-//! schema 13 的迁移保全、身份回填、Native 幂等/归属冲突与 ACP 终态/测量/费用的存储层回归。
-
 use super::storage_fault_tests::apply_batch;
+
 use super::test_support::{native_call_fixture as native_event, native_receipt, receipt_event};
+
 use super::*;
+
 use crate::test_support::TraceCollector;
+
 use crate::{Evidence, ObservationUnit};
+
 use any_agent::thread::ApiCallEventSink;
+
 use pl_model::completion::InferenceAttemptOutcome;
 
 async fn raw_database(path: &Path) -> Result<DatabaseConnection> {
@@ -20,7 +24,6 @@ async fn raw_database(path: &Path) -> Result<DatabaseConnection> {
     .await?)
 }
 
-/// 每列由 SQL `quote()` 取文本、`NULL` 保持 `None`，便于跨 schema 比较原值。
 async fn cells(
     db: &impl ConnectionTrait,
     sql: &str,
@@ -38,7 +41,6 @@ async fn cells(
     Ok(material)
 }
 
-/// 期望表：按 SQL `quote()` 的文本表示逐格比较（文本带单引号，`NULL` 为不带引号的 `NULL`）。
 fn expected<const N: usize>(rows: &[&[&str; N]]) -> Vec<Vec<Option<String>>> {
     rows.iter()
         .map(|row| row.iter().map(|cell| Some((*cell).to_owned())).collect())
@@ -68,9 +70,6 @@ async fn prepare_error(path: &Path) -> Result<anyhow::Error> {
     }
 }
 
-/// 经真实 writer 处理到已受理水位；失败以 `last_error`/`statistics_gap` 暴露。
-///
-/// 所有入口同步分配 ticket，只需等待处理水位追上。
 async fn settle(store: &CallsStore) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(60), async {
         let target = store.admitted_ticket();
@@ -405,41 +404,103 @@ fn acp_terminal(record: &str, estimate: bool) -> Result<AcpTerminalFact> {
     })
 }
 
-fn acp_measurement(record: &str, output_tokens: u64) -> Result<AcpMeasurementFact> {
-    Ok(AcpMeasurementFact {
-        agent: agent("session-1", "agent-1")?,
-        thread_id: "acp-thread".into(),
-        run_id: Some("run-1".into()),
+fn generation_observation(
+    record: &str,
+    run: &str,
+    output: u64,
+    with_input: bool,
+) -> Result<crate::TerminalObservation> {
+    Ok(crate::TerminalObservation {
         record_id: record.into(),
-        account_id: "agy".into(),
-        conversation_id: "conversation-uuid".into(),
-        prompt_index: 3,
-        output_tokens,
-        response_millis: 1_000,
-        call_count: Some(3),
-        observation_json: {
-            let mut observation: crate::TerminalObservation =
-                serde_json::from_str(&crate::test_support::acp_observation_json(
-                    record,
-                    Some("run-1"),
-                    output_tokens,
-                    1_000,
-                ))?;
-            observation.source = crate::Source::AgYLog;
-            observation.evidence = crate::Evidence::Measured;
-            observation.call_count = Some(3);
-            serde_json::to_string(&observation)?
+        unit: crate::ObservationUnit::AcpGeneration,
+        source: crate::Source::AgYLog,
+        outcome: crate::Outcome::Succeeded,
+        completed_at: 1_700_000_000,
+        purpose: None,
+        account_id: Some("agy".into()),
+        account_name: Some("Agy".into()),
+        configured_model: Some("gemini".into()),
+        sent_model: None,
+        reported_model: Some("verified-model".into()),
+        effort: None,
+        requested_service_tier: None,
+        correlation: crate::RunCorrelation {
+            turn_id: None,
+            run_id: Some(run.into()),
         },
-        sample: Some(AcpMeasuredIdentity {
-            account_display_name: "Agy".into(),
-            reported_model: None,
-            effort: None,
-        }),
+        call_count: None,
+        usage: crate::UsageCounters {
+            input_tokens: with_input.then_some(100),
+            output_tokens: Some(output),
+            cache_read_tokens: with_input.then_some(10),
+            cache_write_tokens: with_input.then_some(0),
+            reasoning_tokens: Some(5),
+            total_tokens: with_input.then(|| 110 + output),
+        },
+        timing: crate::TimingObservation {
+            ttft_millis: Some(100),
+            decode_millis: Some(900),
+            response_millis: Some(1_000),
+            first_output_source: crate::FirstOutputSource::Unobserved,
+        },
+        usage_status: crate::UsageReportStatus::Reported,
+        evidence: crate::Evidence::Measured,
+        costs: crate::UsageCosts::default(),
+        acp_cost_scope: None,
     })
 }
 
-async fn reject_measurement(fact: AcpMeasurementFact, store: &CallsStore) -> Result<Vec<String>> {
-    store.admit_acp_measurement(fact)?;
+/// 一条已归属的生成明细；`parent` 是所属 prompt 的 record id。
+fn acp_generation(
+    parent: &str,
+    index: u64,
+    output_tokens: u64,
+    with_input: bool,
+) -> Result<AcpGenerationFact> {
+    acp_generation_for("agy", parent, index, output_tokens, with_input)
+}
+
+/// 指定账号的生成明细：证据、派生 record id 与 observation 的账号必须与所属 prompt 同步，
+/// 否则父 prompt 的账号核对会拒绝（生产校验不放宽）。
+fn acp_generation_for(
+    account: &str,
+    parent: &str,
+    index: u64,
+    output_tokens: u64,
+    with_input: bool,
+) -> Result<AcpGenerationFact> {
+    let record_id = crate::acp_generation_record_id(account, "conversation-uuid", index);
+    let mut observation = generation_observation(&record_id, "run-1", output_tokens, with_input)?;
+    observation.account_id = Some(account.into());
+    let observation_json = serde_json::to_string(&observation)?;
+    Ok(AcpGenerationFact {
+        agent: agent("session-1", "agent-1")?,
+        instance_id: "instance-1".into(),
+        root_thread_id: "root".into(),
+        thread_id: "acp-thread".into(),
+        run_id: Some("run-1".into()),
+        record_id,
+        parent_record_id: parent.into(),
+        completed_at: observation.completed_at,
+        observation_json,
+        account_id: account.into(),
+        conversation_id: "conversation-uuid".into(),
+        generation_index: i64::try_from(index)?,
+        sample: AcpGenerationSample {
+            account_display_name: "Agy".into(),
+            reported_model: Some("verified-model".into()),
+            configured_model: Some("gemini".into()),
+            effort: None,
+            output_tokens: i64::try_from(output_tokens)?,
+            ttft_millis: Some(100),
+            decode_millis: Some(900),
+            response_millis: 1_000,
+        },
+    })
+}
+
+async fn reject_generation(fact: AcpGenerationFact, store: &CallsStore) -> Result<Vec<String>> {
+    store.admit_acp_generation(fact)?;
     let (_, failures, _) = flush(store).await?;
     Ok(failures)
 }
@@ -483,7 +544,7 @@ async fn invalid_terminal_is_rejected_in_its_savepoint_and_kind_owns_record_iden
 }
 
 #[tokio::test]
-async fn equal_cost_reported_model_advances_session_stamp_once_and_survives_reopen() -> Result<()> {
+async fn a_generation_never_changes_the_prompt_cost_selection() -> Result<()> {
     use crate::{CostGroupBy, CostGroupKey, CostQuery, CostScope, TerminalObservation};
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("calls.sqlite");
@@ -501,43 +562,38 @@ async fn equal_cost_reported_model_advances_session_stamp_once_and_survives_reop
     store.admit_acp_terminal(fact)?;
     assert!(flush_material(&store).await?.failures.is_empty());
     let before = store.read_session_cost_rollup(Some(&session)).await?;
-    assert_eq!(
-        store.read_cost_query(&query).await?.groups[0].key,
-        CostGroupKey::Unattributed
-    );
+    let initial = store.read_cost_query(&query).await?;
+    assert_eq!(initial.groups[0].key, CostGroupKey::Unattributed);
 
-    let mut measurement = acp_measurement("same-price", 120)?;
-    let mut effective: TerminalObservation = serde_json::from_str(&measurement.observation_json)?;
-    effective.costs = original.costs;
-    effective.reported_model = Some("verified-model".into());
-    measurement.observation_json = serde_json::to_string(&effective)?;
-    store.admit_acp_measurement(measurement.clone())?;
+    // 生成明细按自身报告模型入账，但轮次的费用归属不受影响。
+    let generation = acp_generation("same-price", 0, 120, true)?;
+    store.admit_acp_generation(generation.clone())?;
     assert!(flush_material(&store).await?.failures.is_empty());
     let updated = store.read_session_cost_rollup(Some(&session)).await?;
-    assert!(updated.scope_revision > before.scope_revision);
     assert_eq!(updated.rollup, before.rollup);
+    assert_eq!(store.read_cost_query(&query).await?.costs, initial.costs);
     advance_processed(&store.writer, store.admitted_ticket());
     store.close().await?;
     let reopened = CallsStore::prepare(&path).await?;
-    let analysis = reopened.read_cost_query(&query).await?;
-    assert_eq!(
-        analysis.groups[0].key,
-        CostGroupKey::Model("verified-model".into())
-    );
-    reopened.admit_acp_measurement(measurement)?;
+    // 重放同一证据：no-op，不推进任何修订。
+    let stamp = reopened
+        .read_session_cost_rollup(Some(&session))
+        .await?
+        .scope_revision;
+    reopened.admit_acp_generation(generation)?;
     assert!(flush_material(&reopened).await?.failures.is_empty());
     assert_eq!(
         reopened
             .read_session_cost_rollup(Some(&session))
             .await?
             .scope_revision,
-        updated.scope_revision
+        stamp
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn acp_estimate_is_replaced_in_place_by_agy_measurement() -> Result<()> {
+async fn a_late_generation_retracts_the_settled_estimate() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
@@ -556,118 +612,61 @@ async fn acp_estimate_is_replaced_in_place_by_agy_measurement() -> Result<()> {
         .await
     };
     let hash_before = terminal_hash().await?;
-    let original_body = scalar(
-        db,
-        "SELECT observation_json FROM api_call_ledger WHERE inference_id='acp:gen:1'",
-    )
-    .await?;
-
     assert_eq!(
         store.recent_performance_samples(10).await?[0].source,
         Source::AcpTextEstimate
     );
 
-    store.admit_acp_measurement(acp_measurement("acp:gen:1", 120)?)?;
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
     let (completed, failures, _) = flush(&store).await?;
     assert_eq!(completed, 1);
     assert!(failures.is_empty(), "{failures:?}");
     let updated = store.read_agent_material(&key).await?;
-    assert_eq!(updated.totals.estimated.output_tokens.known, 0);
-    assert_eq!(updated.totals.measured.output_tokens.known, 120);
-    assert_eq!(updated.totals.acp_prompts.succeeded, 1);
-    assert_eq!(updated.totals.known_internal_api_calls.known, 3);
-    let history = store.recent_performance_samples(10).await?;
     assert_eq!(
-        history.len(),
-        1,
-        "measurement never creates a second sample"
+        updated.totals.estimated.output_tokens.known, 0,
+        "有明细后不再叠加整轮正文估算"
     );
-    let sample = &history[0];
-    assert_eq!(sample.completion_tokens, Some(120));
-    assert_eq!(sample.response_millis, Some(1_000));
-    assert_eq!(sample.call_count, Some(3));
-    assert_eq!(sample.purpose, None);
-    assert_eq!(sample.model_id, None, "AGY does not prove the actual model");
-    assert_eq!(sample.source, Source::AgYLog);
-    assert_eq!(sample.evidence, Evidence::Measured);
-    assert_eq!(sample.unit, Some(ObservationUnit::AcpPrompt));
-    assert_eq!(sample.session_id.as_deref(), Some("session-1"));
+    assert_eq!(updated.totals.measured.output_tokens.known, 120);
+    assert_eq!(
+        updated.totals.acp_prompts.succeeded, 1,
+        "明细不是新的 prompt"
+    );
+    assert_eq!(updated.totals.known_internal_api_calls.known, 1);
     assert_eq!(
         terminal_hash().await?,
         hash_before,
-        "the terminal hash never changes"
+        "轮次终态身份与哈希不变"
     );
     assert_eq!(
         scalar(
             db,
-            "SELECT agy_conversation_id||'#'||agy_prompt_index FROM api_call_ledger WHERE inference_id='acp:gen:1'"
+            "SELECT agy_conversation_id||'#'||agy_generation_index FROM api_call_ledger
+             WHERE kind='acp' AND acp_parent_record_id='acp:gen:1'"
         )
         .await?,
-        Some("conversation-uuid#3".to_owned())
-    );
-
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT observation_json FROM api_call_ledger WHERE inference_id='acp:gen:1'"
-        )
-        .await?,
-        original_body
-    );
-    let measured_body = scalar(
-        db,
-        "SELECT effective_observation_json FROM api_call_ledger WHERE inference_id='acp:gen:1'",
-    )
-    .await?
-    .context("effective measurement observation")?;
-    let measured: crate::TerminalObservation = serde_json::from_str(&measured_body)?;
-    assert_eq!(measured.usage.output_tokens, Some(120));
-    assert_eq!(measured.usage.input_tokens, None);
-    assert_eq!(measured.costs, crate::UsageCosts::default());
-    // 同一证据重放：no-op，不触发材料版本；终态重放也不把实测降回估算。
-    let mut materials = store.subscribe_materials();
-    let versions = materials.borrow_and_update().clone();
-    store.admit_acp_measurement(acp_measurement("acp:gen:1", 120)?)?;
-    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
-    let (_, failures, _) = flush(&store).await?;
-    assert!(failures.is_empty(), "{failures:?}");
-    assert_eq!(*materials.borrow_and_update(), versions);
-    assert_eq!(
-        store.recent_performance_samples(10).await?[0].source,
-        Source::AgYLog
-    );
-
-    // 同证据不同数值、另一终态占用同一证据、缺终态、另一 Agent：全部显式拒绝且不覆盖。
-    let failures = reject_measurement(acp_measurement("acp:gen:1", 999)?, &store).await?;
-    assert_eq!(failures.len(), 1);
-    assert!(failures[0].contains("conflicts with the durable evidence"));
-    store.admit_acp_terminal(acp_terminal("acp:gen:2", false)?)?;
-    let foreign = acp_measurement("acp:gen:2", 50)?;
-    let failures = reject_measurement(foreign, &store).await?;
-    assert_eq!(failures.len(), 1);
-    assert!(failures[0].contains("already attributed to another terminal"));
-    let failures = reject_measurement(acp_measurement("acp:missing", 1)?, &store).await?;
-    assert!(failures[0].contains("no admitted terminal"));
-    let mut stranger = acp_measurement("acp:gen:1", 120)?;
-    stranger.agent = agent("session-1", "agent-2")?;
-    let failures = reject_measurement(stranger, &store).await?;
-    assert!(
-        failures[0].contains("already attributed"),
-        "thread ownership is checked before the record-level agent/run match"
-    );
-    assert_eq!(
-        store.recent_performance_samples(10).await?[0].completion_tokens,
-        Some(120)
+        Some("conversation-uuid#0".to_owned())
     );
     assert_eq!(
         scalar(
             db,
-            "SELECT quote(COUNT(*)) FROM api_call_ledger WHERE kind='acp'"
+            "SELECT quote(COUNT(*)) FROM performance_samples WHERE call_id='acp:gen:1'"
         )
         .await?,
-        Some("2".to_owned())
+        Some("0".to_owned()),
+        "被明细取代的整轮估算样本被撤回"
     );
-    store.close().await?;
+    let samples = store.recent_performance_samples(10).await?;
+    let generation = samples
+        .iter()
+        .find(|sample| sample.call_id.starts_with("agy:"))
+        .context("the generation sample is missing")?;
+    assert_eq!(generation.source, Source::AgYLog);
+    assert_eq!(generation.evidence, Evidence::Measured);
+    assert_eq!(generation.unit, Some(ObservationUnit::AcpGeneration));
+    assert_eq!(generation.completion_tokens, Some(120));
+    assert_eq!(generation.response_millis, Some(1_000));
+    assert_eq!(generation.ttft_millis, Some(100));
+    assert_eq!(generation.reported_model.as_deref(), Some("verified-model"));
     Ok(())
 }
 
@@ -1029,7 +1028,7 @@ async fn session_rollups_are_exact_through_multiple_agents_backfill_and_deletion
 }
 
 #[tokio::test]
-async fn account_material_change_advances_scope_with_identical_session_rollup() -> Result<()> {
+async fn generation_details_never_advance_the_cost_scope_or_change_cost_material() -> Result<()> {
     use crate::{CostGroupBy, CostQuery, CostScope, TerminalObservation};
 
     let temp = tempfile::tempdir()?;
@@ -1040,8 +1039,8 @@ async fn account_material_change_advances_scope_with_identical_session_rollup() 
         group_by: Some(CostGroupBy::Account),
         ..Default::default()
     };
-    let mut measurements = Vec::new();
-    for (account, before, after) in [("alpha", "0.25", "0.75"), ("beta", "0.75", "0.25")] {
+    let mut generations = Vec::new();
+    for (account, before) in [("alpha", "0.25"), ("beta", "0.75")] {
         let mut terminal = acp_terminal(account, false)?;
         let mut observation: TerminalObservation =
             serde_json::from_str(&terminal.observation_json)?;
@@ -1050,75 +1049,68 @@ async fn account_material_change_advances_scope_with_identical_session_rollup() 
         observation.costs = crate::test_support::estimated_usd(before);
         terminal.observation_json = serde_json::to_string(&observation)?;
         store.admit_acp_terminal(terminal)?;
-
-        let mut measurement = acp_measurement(account, 120)?;
-        observation.source = crate::Source::AgYLog;
-        observation.evidence = crate::Evidence::Measured;
-        observation.costs = crate::test_support::estimated_usd(after);
-        measurement.account_id = account.to_owned();
-        measurement.observation_json = serde_json::to_string(&observation)?;
-        measurements.push(measurement);
+        // 每个账号的生成索引必须不同：同一外部证据不能归属两条记录。
+        generations.push(acp_generation_for(
+            account,
+            account,
+            u64::from(account == "beta"),
+            120,
+            true,
+        )?);
     }
     assert!(flush_material(&store).await?.failures.is_empty());
     advance_processed(&store.writer, store.admitted_ticket());
     let before = store.read_session_cost_rollup(Some(&session_id)).await?;
     let initial_groups = store.read_cost_query(&query).await?;
-    let read_json = || {
-        scalar(
-            &store.writer.db,
-            "SELECT aggregate_json FROM session_cost_rollups",
-        )
-    };
-    let initial_json = read_json().await?.context("original session rollup JSON")?;
-    let mut signal = store.subscribe_session_costs(&session_id);
-    for measurement in &measurements {
-        store.admit_acp_measurement(measurement.clone())?;
+
+    for generation in &generations {
+        store.admit_acp_generation(generation.clone())?;
     }
-    signal.mark_current();
-    let ticket = store.admitted_ticket();
-    let mut processed = store.subscribe_processed_ticket();
-    store.start().await;
-    tokio::time::timeout(Duration::from_secs(5), signal.changed()).await??;
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        processed.wait_for(|done| *done >= ticket),
-    )
-    .await??;
+    assert!(flush_material(&store).await?.failures.is_empty());
     let updated = store.read_session_cost_rollup(Some(&session_id)).await?;
     let updated_groups = store.read_cost_query(&query).await?;
-    assert_eq!(updated.rollup, before.rollup);
-    assert_eq!(read_json().await?.as_deref(), Some(initial_json.as_str()));
-    assert!(updated.scope_revision > before.scope_revision);
+    assert_eq!(updated.rollup, before.rollup, "生成明细不携带费用证据");
     assert_eq!(updated_groups.costs, initial_groups.costs);
-    assert_eq!(updated_groups.groups.len(), 2);
-    assert_ne!(updated_groups.groups, initial_groups.groups);
-    assert_eq!(updated_groups.groups[0].key, initial_groups.groups[0].key);
+    // 与费用无关的变化不推进费用水位（design/17）。
     assert_eq!(
-        updated_groups.groups[0].costs,
-        initial_groups.groups[1].costs
+        updated.scope_revision, before.scope_revision,
+        "生成明细不得推进费用 scope_revision"
     );
-    assert_eq!(
-        updated_groups.groups[1].costs,
-        initial_groups.groups[0].costs
+    store.close().await
+}
+
+/// 独立反例：真实费用变化必须推进费用水位（保留「金额变化推进水位」的行为覆盖）。
+#[tokio::test]
+async fn a_real_cost_change_advances_the_cost_scope_revision() -> Result<()> {
+    use crate::TerminalObservation;
+
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let session_id = pl_protocol::SessionId::new("session-1")?;
+    let mut first = acp_terminal("alpha", false)?;
+    let mut observation: TerminalObservation = serde_json::from_str(&first.observation_json)?;
+    observation.account_id = Some("alpha".to_owned());
+    observation.costs = crate::test_support::estimated_usd("0.25");
+    first.observation_json = serde_json::to_string(&observation)?;
+    store.admit_acp_terminal(first)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    advance_processed(&store.writer, store.admitted_ticket());
+    let before = store.read_session_cost_rollup(Some(&session_id)).await?;
+
+    // 另一条真实费用记录：费用材料与水位都必须推进。
+    let mut second = acp_terminal("beta", false)?;
+    let mut observation: TerminalObservation = serde_json::from_str(&second.observation_json)?;
+    observation.account_id = Some("beta".to_owned());
+    observation.costs = crate::test_support::estimated_usd("0.75");
+    second.observation_json = serde_json::to_string(&observation)?;
+    store.admit_acp_terminal(second)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let after = store.read_session_cost_rollup(Some(&session_id)).await?;
+    assert!(
+        after.scope_revision > before.scope_revision,
+        "真实费用变化必须推进费用水位"
     );
-    for measurement in measurements {
-        store.admit_acp_measurement(measurement)?;
-    }
-    let ticket = store.admitted_ticket();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        processed.wait_for(|done| *done >= ticket),
-    )
-    .await??;
-    assert_eq!(
-        store
-            .read_session_cost_rollup(Some(&session_id))
-            .await?
-            .scope_revision,
-        updated.scope_revision
-    );
-    store.close().await?;
-    Ok(())
+    store.close().await
 }
 
 #[tokio::test]
@@ -1603,7 +1595,7 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
     store.admit_acp_terminal(terminal)?;
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
-    store.admit_acp_measurement(acp_measurement("replaceable", 100)?)?;
+    store.admit_acp_generation(acp_generation("replaceable", 0, 100, true)?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
     Ok(())
@@ -1704,7 +1696,6 @@ async fn appending_native_and_other_remote_costs_ignores_an_unrelated_head() -> 
     Ok(())
 }
 
-/// Persisted baseline, effective reported total and latest accepted order.
 async fn cost_state(
     db: &impl ConnectionTrait,
     currency: &str,
@@ -2208,7 +2199,6 @@ async fn acp_incremental_selection_respects_coverage_blockers_and_thread_deletio
     Ok(())
 }
 
-/// Measures real per-batch writes with authentic scoped ACP facts at each history size.
 #[tokio::test]
 #[ignore = "SQLite ACP scale probe, run manually and retain emitted measurements"]
 async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Result<()> {
@@ -2636,8 +2626,6 @@ async fn report_expansion_reselects_when_a_prompt_crosses_the_new_right_boundary
     assert_cold_cost_summary(&store.writer.db, &agent("session-1", "agent-1")?).await
 }
 
-/// Exercise the production statement against a fixed suffix and a much larger tail of
-/// disjoint prompts. The SQLite progress handler measures VM work, including rejected rows.
 #[tokio::test]
 #[ignore = "SQLite VM-work scale probe, run manually and retain emitted measurements"]
 async fn delayed_report_suffix_vm_work_is_bounded_by_both_index_limits() -> Result<()> {
@@ -2826,4 +2814,545 @@ async fn run_ledger_isolates_run_and_folds_committed_retry_receipts() -> Result<
     assert_eq!(summary.totals.completion_tokens, 5);
     store.close().await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn a_generation_may_precede_its_prompt_terminal_and_suppresses_the_estimate() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let key = agent("session-1", "agent-1")?;
+    // 明细先于终态提交：生成完成即可入账，不等待成功终态。
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let early = store.read_agent_material(&key).await?;
+    assert_eq!(early.totals.measured.output_tokens.known, 120);
+    assert_eq!(early.totals.acp_prompts.succeeded, 0);
+
+    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let settled = store.read_agent_material(&key).await?;
+    assert_eq!(settled.totals.acp_prompts.succeeded, 1);
+    assert_eq!(
+        settled.totals.estimated.output_tokens.known, 0,
+        "已有明细的轮次不再写整轮正文估算"
+    );
+    assert_eq!(settled.totals.measured.output_tokens.known, 120);
+    assert_eq!(
+        scalar(
+            &store.writer.db,
+            "SELECT quote(COUNT(*)) FROM performance_samples WHERE call_id='acp:gen:1'"
+        )
+        .await?,
+        Some("0".to_owned())
+    );
+    store.close().await
+}
+
+#[tokio::test]
+async fn generation_replay_is_a_no_op_and_a_settled_field_change_conflicts() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let key = agent("session-1", "agent-1")?;
+    let settled = store.read_agent_material(&key).await?;
+
+    // 同一证据重放：no-op。
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
+    let (completed, failures, _) = flush(&store).await?;
+    assert_eq!(completed, 1);
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(
+        store.read_agent_material(&key).await?.totals,
+        settled.totals
+    );
+
+    // 已结算字段变化：冲突且不覆盖。
+    let failures = reject_generation(acp_generation("acp:gen:1", 0, 130, true)?, &store).await?;
+    assert!(
+        failures
+            .iter()
+            .any(|message| message.contains("conflicts with settled evidence")),
+        "{failures:?}"
+    );
+    assert_eq!(
+        store.read_agent_material(&key).await?.totals,
+        settled.totals
+    );
+    store.close().await
+}
+
+#[tokio::test]
+async fn a_late_revision_completes_unknown_counters_only() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1", false)?)?;
+    // 首次只有输出证据：输入与缓存保持未知，不宣称零。
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, false)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let key = agent("session-1", "agent-1")?;
+    let partial = store.read_agent_material(&key).await?;
+    assert_eq!(
+        partial.totals.measured.input_tokens.completeness,
+        crate::Completeness::Unknown
+    );
+
+    // 迟到的同源字段补齐未知值：允许，且不新建第二条记录。
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let completed = store.read_agent_material(&key).await?;
+    assert_eq!(completed.totals.measured.input_tokens.known, 100);
+    assert_eq!(completed.totals.measured.output_tokens.known, 120);
+    assert_eq!(
+        scalar(
+            &store.writer.db,
+            "SELECT quote(COUNT(*)) FROM api_call_ledger WHERE kind='acp' AND acp_parent_record_id='acp:gen:1'"
+        )
+        .await?,
+        Some("1".to_owned())
+    );
+    store.close().await
+}
+
+#[tokio::test]
+async fn generation_evidence_cannot_be_attributed_to_two_records() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+
+    // 同一外部证据换一个 record id 归属：拒绝。
+    let mut foreign = acp_generation("acp:gen:2", 0, 120, true)?;
+    // 另一条记录身份，但外部证据（账号、会话、生成索引）完全相同。
+    foreign.record_id = "agy:agy:conversation-uuid:0-foreign".into();
+    let mut observation: crate::TerminalObservation =
+        serde_json::from_str(&foreign.observation_json)?;
+    observation.record_id = foreign.record_id.clone();
+    foreign.observation_json = serde_json::to_string(&observation)?;
+    let failures = reject_generation(foreign, &store).await?;
+    assert!(
+        failures
+            .iter()
+            .any(|message| message.contains("already attributed to another record")),
+        "{failures:?}"
+    );
+    store.close().await
+}
+
+#[tokio::test]
+async fn a_prompt_with_turn_level_evidence_rejects_new_generations() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1", false)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    // 旧轮次实测原样保留：给它补明细会重复计量，必须拒绝。
+    store
+        .writer
+        .db
+        .execute_unprepared(
+            "UPDATE api_call_ledger SET agy_account_id='agy',agy_conversation_id='legacy',
+                 agy_prompt_index=7 WHERE kind='acp' AND inference_id='acp:gen:1'",
+        )
+        .await?;
+    let failures = reject_generation(acp_generation("acp:gen:1", 0, 120, true)?, &store).await?;
+    assert!(
+        failures
+            .iter()
+            .any(|message| message.contains("turn-level evidence")),
+        "{failures:?}"
+    );
+    store.close().await
+}
+
+#[tokio::test]
+async fn terminal_usage_is_never_added_to_generation_details() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let key = agent("session-1", "agent-1")?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
+    store.admit_acp_generation(acp_generation("acp:gen:1", 1, 60, true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let material = store.read_agent_material(&key).await?;
+    // 两条明细各自贡献；轮次自身的估算与累计 usage 都不再叠加。
+    assert_eq!(material.totals.measured.output_tokens.known, 180);
+    assert_eq!(material.totals.estimated.output_tokens.known, 0);
+    assert_eq!(material.totals.known_internal_api_calls.known, 2);
+    assert_eq!(material.totals.acp_prompts.succeeded, 1);
+    let history = store.read_agent_history(&key, None, 16).await?;
+    let prompt = history
+        .iter()
+        .find(|row| row.observation.record_id == "acp:gen:1")
+        .context("the prompt row is missing")?;
+    assert_eq!(prompt.observation.usage.output_tokens, None);
+    assert_eq!(prompt.observation.evidence, crate::Evidence::Unknown);
+    store.close().await
+}
+
+/// 指定成对时长的生成明细；账本 observation 与性能样本保持同一组分子与分母。
+fn acp_generation_with_timing(
+    parent: &str,
+    index: u64,
+    output_tokens: u64,
+    response_millis: u64,
+) -> Result<AcpGenerationFact> {
+    let mut fact = acp_generation(parent, index, output_tokens, true)?;
+    let ttft = response_millis / 10;
+    let mut observation: crate::TerminalObservation = serde_json::from_str(&fact.observation_json)?;
+    observation.timing = crate::TimingObservation {
+        ttft_millis: Some(ttft),
+        decode_millis: Some(response_millis - ttft),
+        response_millis: Some(response_millis),
+        first_output_source: crate::FirstOutputSource::Unobserved,
+    };
+    fact.observation_json = serde_json::to_string(&observation)?;
+    fact.sample.ttft_millis = Some(i64::try_from(ttft)?);
+    fact.sample.decode_millis = Some(i64::try_from(response_millis - ttft)?);
+    fact.sample.response_millis = i64::try_from(response_millis)?;
+    Ok(fact)
+}
+
+/// 最近完成轮次展示该轮最新有效生成明细的实测速度；明细先到或后到结果一致。
+#[tokio::test]
+async fn last_completed_shows_the_measured_generation_of_its_own_round() -> Result<()> {
+    for generation_first in [true, false] {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+        let key = agent("session-1", "agent-1")?;
+        let round = "acp:gen:1";
+        if generation_first {
+            store.admit_acp_generation(acp_generation(round, 0, 120, true)?)?;
+            store.admit_acp_terminal(acp_terminal(round, true)?)?;
+        } else {
+            store.admit_acp_terminal(acp_terminal(round, true)?)?;
+            store.admit_acp_generation(acp_generation(round, 0, 120, true)?)?;
+        }
+        assert!(flush_material(&store).await?.failures.is_empty());
+
+        let material = store.read_agent_material(&key).await?;
+        let latest = material.completed.context("latest terminal")?;
+        // 轮次身份、run、时间与结果保持不变；只有源、证据与速率来自明细。
+        assert_eq!(latest.observation.record_id, round);
+        assert_eq!(latest.observation.unit, ObservationUnit::AcpPrompt);
+        assert_eq!(latest.observation.outcome, crate::Outcome::Succeeded);
+        assert_eq!(latest.observation.completed_at, 1_700_000_000);
+        assert_eq!(
+            latest.observation.correlation.run_id.as_deref(),
+            Some("run-1")
+        );
+        let completed = crate::CompletedStatistics::from_terminal(&latest.observation);
+        assert_eq!(completed.source, Source::AgYLog);
+        assert_eq!(completed.evidence, Evidence::Measured);
+        assert_eq!(completed.usage.output_tokens, Some(120));
+        assert_eq!(completed.response_millis, Some(1_000));
+        assert_eq!(completed.ttft_millis, Some(100));
+        assert!(
+            (completed.tokens_per_second.expect("measured rate") - 120.0).abs() < 1e-9,
+            "generation first: {generation_first}"
+        );
+        // 只读投影：累计用量与费用归属不受影响。
+        assert_eq!(material.totals.measured.output_tokens.known, 120);
+        assert_eq!(material.totals.estimated.output_tokens.known, 0);
+        assert_eq!(material.totals.acp_prompts.succeeded, 1);
+        store.close().await?;
+    }
+    Ok(())
+}
+
+/// 同一轮次多条明细：按生成索引取最新，分子与分母来自同一条明细。
+#[tokio::test]
+async fn last_completed_pairs_the_latest_generation_index() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let key = agent("session-1", "agent-1")?;
+    let round = "acp:gen:1";
+    store.admit_acp_terminal(acp_terminal(round, true)?)?;
+    // 索引较新的明细先入库，索引较旧的明细后到：入库顺序不决定展示。
+    store.admit_acp_generation(acp_generation_with_timing(round, 1, 60, 250)?)?;
+    store.admit_acp_generation(acp_generation_with_timing(round, 0, 120, 1_000)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+
+    let material = store.read_agent_material(&key).await?;
+    let completed = crate::CompletedStatistics::from_terminal(
+        &material.completed.context("latest terminal")?.observation,
+    );
+    assert_eq!(completed.record_id, round);
+    assert_eq!(completed.usage.output_tokens, Some(60));
+    assert_eq!(completed.response_millis, Some(250));
+    // 跨明细配对会得到 480 或 60；成组取最新索引才得到 240。
+    assert!((completed.tokens_per_second.expect("rate") - 240.0).abs() < 1e-9);
+    // 两条明细各自入账，展示投影不改变累计。
+    assert_eq!(material.totals.measured.output_tokens.known, 180);
+    assert_eq!(material.totals.known_internal_api_calls.known, 2);
+    store.close().await
+}
+
+/// 旧轮次迟到写入的明细只属于旧轮次：不回退最近完成轮次的展示。
+#[tokio::test]
+async fn a_late_generation_of_an_older_round_never_rolls_the_last_completed_back() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let key = agent("session-1", "agent-1")?;
+    let older = "acp:instance-1:9";
+    let newer = "acp:instance-1:10";
+    store.admit_acp_terminal(acp_terminal(older, true)?)?;
+    store.admit_acp_terminal(acp_terminal(newer, true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let before = store.read_agent_material(&key).await?;
+    assert_eq!(
+        before
+            .completed
+            .as_ref()
+            .context("latest terminal")?
+            .observation
+            .record_id,
+        newer
+    );
+
+    store.admit_acp_generation(acp_generation_with_timing(older, 0, 500, 1_000)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let after = store.read_agent_material(&key).await?;
+    let completed = crate::CompletedStatistics::from_terminal(
+        &after.completed.context("latest terminal")?.observation,
+    );
+    assert_eq!(completed.record_id, newer);
+    assert_eq!(completed.source, Source::AcpTextEstimate);
+    assert_eq!(completed.evidence, Evidence::Estimated);
+    assert_eq!(completed.usage.output_tokens, Some(80));
+    assert_eq!(completed.response_millis, Some(2_000));
+    assert_eq!(after.totals.measured.output_tokens.known, 500);
+    store.close().await
+}
+
+/// 同秒轮次按数值序号取最新；该轮最新明细无效时退回上一条有效明细，旧轮次迟到写入的明细
+/// 仍只属于旧轮次。
+#[tokio::test]
+async fn same_second_rounds_resolve_the_newest_sequence() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let db = &store.writer.db;
+    let key = agent("session-1", "agent-1")?;
+    let older = "acp:instance-1:9";
+    let newer = "acp:instance-1:10";
+    // 物理账本行直接写入以固定同一秒；写入器会在同一事务内构造同样的材料。
+    for record in [older, newer] {
+        db.execute_raw(statement(
+            "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
+                content_hash,billing_json,session_id,agent_id,instance_id,observation_json)
+             VALUES('acp',?,'root','acp-thread','run-1',100,?,NULL,'session-1','agent-1','instance-1',?)",
+            vec![
+                record.into(),
+                format!("hash-{record}").into(),
+                crate::test_support::acp_observation_json(record, Some("run-1"), 80, 2_000).into(),
+            ],
+        ))
+        .await?;
+    }
+    async fn insert_generation(
+        db: &DatabaseConnection,
+        record: &str,
+        recorded_at: i64,
+        index: i64,
+        parent: &str,
+        observation: &crate::TerminalObservation,
+    ) -> Result<()> {
+        db.execute_raw(statement(
+            "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
+                content_hash,billing_json,session_id,agent_id,instance_id,observation_json,
+                agy_account_id,agy_conversation_id,agy_generation_index,acp_parent_record_id)
+             VALUES('acp',?,'root','acp-thread','run-1',?,?,NULL,'session-1','agent-1','instance-1',?,
+                'agy','conversation-uuid',?,?)",
+            vec![
+                record.into(),
+                recorded_at.into(),
+                format!("hash-{record}").into(),
+                serde_json::to_string(observation)?.into(),
+                index.into(),
+                parent.into(),
+            ],
+        ))
+        .await?;
+        Ok(())
+    }
+    // 旧轮次的明细迟到写入（recorded_at 更大）：不得进入最近完成轮次的展示。
+    let late = generation_observation("agy:agy:conversation-uuid:0", "run-1", 500, true)?;
+    insert_generation(db, "agy:agy:conversation-uuid:0", 300, 0, older, &late).await?;
+    // 新轮次：索引 2 的明细没有响应时长（无效），索引 1 的明细成对有效。
+    let mut invalid = generation_observation("agy:agy:conversation-uuid:2", "run-1", 90, true)?;
+    invalid.timing.response_millis = None;
+    insert_generation(db, "agy:agy:conversation-uuid:2", 200, 2, newer, &invalid).await?;
+    let mut valid = generation_observation("agy:agy:conversation-uuid:1", "run-1", 60, true)?;
+    valid.timing = crate::TimingObservation {
+        ttft_millis: Some(50),
+        decode_millis: Some(200),
+        response_millis: Some(250),
+        first_output_source: crate::FirstOutputSource::Unobserved,
+    };
+    insert_generation(db, "agy:agy:conversation-uuid:1", 150, 1, newer, &valid).await?;
+
+    let material = store.read_agent_material(&key).await?;
+    let latest = material.completed.context("latest terminal")?;
+    // 同秒按数值序号取最大：字典序会选到 9。
+    assert_eq!(latest.observation.record_id, newer);
+    assert_eq!(latest.observation.completed_at, 1_700_000_000);
+    assert_eq!(
+        latest.observation.correlation.run_id.as_deref(),
+        Some("run-1")
+    );
+    let completed = crate::CompletedStatistics::from_terminal(&latest.observation);
+    assert_eq!(completed.source, Source::AgYLog);
+    assert_eq!(completed.evidence, Evidence::Measured);
+    assert_eq!(completed.usage.output_tokens, Some(60));
+    assert_eq!(completed.response_millis, Some(250));
+    assert!((completed.tokens_per_second.expect("rate") - 240.0).abs() < 1e-9);
+    store.close().await
+}
+
+/// 生成明细的历史行携带账本实测用量；未经迟到补齐的明细没有 effective 列，也必须读到 usage。
+#[tokio::test]
+async fn history_reads_generation_usage_without_an_effective_revision() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?;
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    assert_eq!(
+        scalar(
+            &store.writer.db,
+            "SELECT quote(effective_observation_json) FROM api_call_ledger
+             WHERE kind='acp' AND acp_parent_record_id='acp:gen:1'"
+        )
+        .await?,
+        Some("NULL".to_owned()),
+        "未经迟到补齐的明细只有原始 observation"
+    );
+
+    let samples = store.recent_performance_samples(10).await?;
+    let generation = samples
+        .iter()
+        .find(|sample| sample.source == Source::AgYLog)
+        .context("the generation sample is missing")?;
+    let usage = generation
+        .usage
+        .context("generation history usage is missing")?;
+    assert_eq!(usage.input_tokens, Some(100));
+    assert_eq!(usage.output_tokens, Some(120));
+    assert_eq!(usage.cache_read_tokens, Some(10));
+    assert_eq!(usage.cache_write_tokens, Some(0));
+    assert_eq!(usage.reasoning_tokens, Some(5));
+    assert_eq!(usage.total_tokens, Some(230));
+    store.close().await
+}
+
+#[tokio::test]
+async fn maintenance_five_adds_generation_columns_and_preserves_history() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    let db = Database::connect(
+        pl_studio_db_support::sqlite_file::sqlite_file_options(
+            &path,
+            pl_studio_db_support::sqlite_file::SqliteFileMode::Create,
+            |options| options,
+        )
+        .await?,
+    )
+    .await?;
+    schema::prepare_schema_14_v3(&db, temp.path()).await?;
+    db.close().await?;
+    let store = CallsStore::prepare(&path).await?;
+    let version = store
+        .writer
+        .db
+        .query_one_raw(statement("PRAGMA user_version", vec![]))
+        .await?
+        .context("version")?;
+    assert_eq!(version.try_get::<i64>("", "user_version")?, 5);
+    let rows = store
+        .writer
+        .db
+        .query_all_raw(statement("PRAGMA table_info(api_call_ledger)", vec![]))
+        .await?;
+    let names: Vec<String> = rows
+        .iter()
+        .map(|row| row.try_get::<String>("", "name"))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(
+        names.contains(&"agy_generation_index".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"acp_parent_record_id".to_owned()),
+        "{names:?}"
+    );
+    // 旧整轮实测列与旧行原样保留。
+    assert!(names.contains(&"agy_prompt_index".to_owned()), "{names:?}");
+    store.close().await
+}
+
+#[tokio::test]
+async fn a_generation_must_match_the_run_and_account_of_its_prompt() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    store.admit_acp_terminal(acp_terminal("acp:gen:1", false)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+
+    // 同一 prompt 的另一个 run：拒绝。
+    let mut wrong_run = acp_generation("acp:gen:1", 0, 120, true)?;
+    wrong_run.run_id = Some("run-2".into());
+    let mut observation: crate::TerminalObservation =
+        serde_json::from_str(&wrong_run.observation_json)?;
+    observation.correlation.run_id = Some("run-2".into());
+    wrong_run.observation_json = serde_json::to_string(&observation)?;
+    let failures = reject_generation(wrong_run, &store).await?;
+    assert!(
+        failures
+            .iter()
+            .any(|message| message.contains("another run")),
+        "{failures:?}"
+    );
+
+    // 另一个账号：拒绝。
+    let mut wrong_account = acp_generation("acp:gen:1", 1, 120, true)?;
+    wrong_account.account_id = "other".into();
+    wrong_account.record_id = crate::acp_generation_record_id("other", "conversation-uuid", 1);
+    let mut observation: crate::TerminalObservation =
+        serde_json::from_str(&wrong_account.observation_json)?;
+    observation.record_id = wrong_account.record_id.clone();
+    observation.account_id = Some("other".into());
+    wrong_account.observation_json = serde_json::to_string(&observation)?;
+    let failures = reject_generation(wrong_account, &store).await?;
+    assert!(
+        failures
+            .iter()
+            .any(|message| message.contains("account differs from its prompt")),
+        "{failures:?}"
+    );
+    store.close().await
+}
+
+#[tokio::test]
+async fn a_terminal_arriving_after_details_must_match_their_run() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    // 明细先到（run-1）。
+    store.admit_acp_generation(acp_generation("acp:gen:1", 0, 120, true)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+
+    // 终态声明另一个 run：错位明细不得静默接受。
+    let mut terminal = acp_terminal("acp:gen:1", true)?;
+    terminal.run_id = Some("run-2".into());
+    let mut observation: crate::TerminalObservation =
+        serde_json::from_str(&terminal.observation_json)?;
+    observation.correlation.run_id = Some("run-2".into());
+    terminal.observation_json = serde_json::to_string(&observation)?;
+    store.admit_acp_terminal(terminal)?;
+    let (_, failures, _) = flush(&store).await?;
+    assert!(
+        failures
+            .iter()
+            .any(|message| message.contains("run of its generation details")),
+        "{failures:?}"
+    );
+    store.close().await
 }

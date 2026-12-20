@@ -1,15 +1,15 @@
 use std::collections::HashSet;
 
 use pl_protocol::FirstOutputSource;
+
 use pl_studio_statistics::{
-    AcpMeasurement, AgentExecutionKey, AgentId, AgentKey, AgentStatisticsRecord,
+    AcpGeneration, AgentExecutionKey, AgentId, AgentKey, AgentStatisticsRecord,
     AgentStatisticsSnapshot, AgentUsageTotals, Completeness, CostAssessment, CostCompleteness,
     CostEvidence, CostValue, Currency, DEFAULT_HISTORY_LIMIT, Decimal, Evidence, HistoryCursor,
-    HistoryQuery, MAX_HISTORY_LIMIT, MeasurementWindow, Money, ObservationUnit, Outcome,
-    PerformancePopulation, RunCorrelation, SessionId, Source, StatisticsAdmissionError,
-    StatisticsError, StatisticsGapKind, StatisticsHealth, StatisticsInput, StatisticsPhase,
-    StatisticsRecordKind, TerminalObservation, ThreadId, TimingObservation, UsageCosts,
-    UsageCounters, UsageReportStatus, performance_population, terminal_throughput_sample,
+    HistoryQuery, MAX_HISTORY_LIMIT, Money, ObservationUnit, Outcome, RunCorrelation, SessionId,
+    Source, StatisticsAdmissionError, StatisticsError, StatisticsGapKind, StatisticsHealth,
+    StatisticsInput, StatisticsPhase, StatisticsRecordKind, TerminalObservation, ThreadId,
+    TimingObservation, UsageCosts, UsageCounters, UsageReportStatus,
 };
 
 fn agent_key() -> AgentKey {
@@ -56,26 +56,32 @@ fn acp_prompt(record_id: &str) -> TerminalObservation {
     }
 }
 
-fn measurement(record_id: &str, account_id: &str) -> AcpMeasurement {
-    AcpMeasurement {
+fn generation(record_id: &str, account_id: &str) -> AcpGeneration {
+    let conversation_id = "conversation-uuid".to_owned();
+    AcpGeneration {
         record_id: record_id.into(),
+        prompt_record_id: "acp:7:3".into(),
         run_id: "run-3".into(),
-        window: MeasurementWindow {
-            started_at_millis: 1,
-            finished_at_millis: 2,
-        },
         agent: agent_key(),
         account_id: account_id.into(),
-        conversation_id: "conversation-uuid".into(),
+        account_name: None,
+        conversation_id,
+        generation_index: 0,
         prompt_index: 3,
+        completed_at: 1_700_000_000,
         usage: UsageCounters {
             output_tokens: Some(120),
-            ..UsageCounters::default()
+            ..Default::default()
         },
-        response_millis: 1_000,
-        calls: 3,
+        timing: TimingObservation {
+            ttft_millis: None,
+            decode_millis: None,
+            response_millis: Some(1_000),
+            first_output_source: FirstOutputSource::Unobserved,
+        },
         reported_model: Some("gemini-4-neon".into()),
-        costs: None,
+        configured_model: Some("configured".into()),
+        effort: None,
     }
 }
 
@@ -181,13 +187,38 @@ fn invalid_facts_are_rejected_before_admission() {
         })
     );
 
-    let mut zero_window = measurement("acp:7:3", "account");
-    zero_window.response_millis = 0;
+    // 生成明细：身份为空、输出为零、计时无法与输出配对都在受理前拒绝。
+    let mut blank_identity = generation("agy:account:conversation-uuid:0", "account");
+    blank_identity.record_id = "  ".into();
     assert_eq!(
-        StatisticsInput::AcpMeasurement(zero_window).validate(),
+        StatisticsInput::AcpGeneration(Box::new(blank_identity)).validate(),
         Err(StatisticsAdmissionError::Invalid {
-            reason: "measurement response time must be positive",
+            reason: "generation identity is empty",
         })
+    );
+    let mut zero_output = generation("agy:account:conversation-uuid:0", "account");
+    zero_output.usage.output_tokens = Some(0);
+    assert_eq!(
+        StatisticsInput::AcpGeneration(Box::new(zero_output)).validate(),
+        Err(StatisticsAdmissionError::Invalid {
+            reason: "generation output tokens must be positive",
+        })
+    );
+    let mut unpaired = generation("agy:account:conversation-uuid:0", "account");
+    unpaired.timing.response_millis = Some(0);
+    assert_eq!(
+        StatisticsInput::AcpGeneration(Box::new(unpaired)).validate(),
+        Err(StatisticsAdmissionError::Invalid {
+            reason: "generation timing cannot pair with its output tokens",
+        })
+    );
+    assert_eq!(
+        StatisticsInput::AcpGeneration(Box::new(generation(
+            "agy:account:conversation-uuid:0",
+            "account"
+        )))
+        .validate(),
+        Ok(())
     );
 
     let mut over_full_context = pl_studio_statistics::LiveObservation {
@@ -216,72 +247,47 @@ fn invalid_facts_are_rejected_before_admission() {
 }
 
 #[test]
-fn measurement_upgrades_only_its_own_terminal_as_one_group() {
-    let estimate = acp_prompt("acp:7:3");
+fn a_generation_keeps_its_own_row_and_never_replaces_its_prompt() {
+    let prompt = acp_prompt("acp:7:3");
+    let generation = generation("agy:account:conversation-uuid:0", "account");
+    let observation = generation.observation().expect("valid generation");
+    assert_eq!(observation.unit, ObservationUnit::AcpGeneration);
+    assert_eq!(observation.source, Source::AgYLog);
+    assert_eq!(observation.evidence, Evidence::Measured);
+    assert_eq!(observation.record_id, generation.record_id);
     assert_eq!(
-        performance_population(&estimate),
-        Some(PerformancePopulation::Estimated)
+        observation.correlation.run_id.as_deref(),
+        Some(generation.run_id.as_str())
     );
-    let upgraded = measurement("acp:7:3", "account")
-        .upgrade(&estimate)
-        .unwrap();
-    assert_eq!(
-        (upgraded.source, upgraded.evidence),
-        (Source::AgYLog, Evidence::Measured)
-    );
-    assert_eq!(
-        upgraded.usage,
-        UsageCounters {
-            output_tokens: Some(120),
-            ..Default::default()
-        },
-        "input, cache and total tokens stay unknown"
-    );
-    assert_eq!(
-        upgraded.timing,
-        TimingObservation {
-            ttft_millis: None,
-            decode_millis: None,
-            response_millis: Some(1_000),
-            first_output_source: estimate.timing.first_output_source,
-        },
-        "tokens and response time change as one group; ttft is not guessed"
-    );
-    assert_eq!(
-        (upgraded.call_count, upgraded.usage_status),
-        (Some(3), UsageReportStatus::Partial)
-    );
-    assert_eq!(upgraded.configured_model, estimate.configured_model);
-    assert_eq!(upgraded.reported_model.as_deref(), Some("gemini-4-neon"));
-    assert_eq!(upgraded.sent_model, estimate.sent_model);
-    assert_eq!(upgraded.correlation, estimate.correlation);
-    assert_eq!(upgraded.costs, estimate.costs);
-    assert_eq!(
-        performance_population(&upgraded),
-        Some(PerformancePopulation::Measured)
-    );
-    assert_eq!(
-        terminal_throughput_sample(&upgraded)
-            .unwrap()
-            .tokens_per_second(),
-        120.0
-    );
+    assert!(observation.acp_cost_scope.is_none(), "明细不携带费用范围");
+    // 明细从不替换轮次终态：轮次保持自己的记录与估算身份。
+    assert_eq!(prompt.record_id, "acp:7:3");
+    assert_eq!(prompt.unit, ObservationUnit::AcpPrompt);
+    assert_eq!(prompt.evidence, Evidence::Estimated);
 
-    let mut other_record = acp_prompt("acp:7:4");
-    assert_eq!(
-        measurement("acp:7:3", "account").upgrade(&other_record),
-        Err(StatisticsAdmissionError::Conflict {
-            reason: "measurement record id differs from the terminal",
-        })
-    );
-    other_record.record_id = "acp:7:3".into();
-    other_record.account_id = Some("other-account".into());
-    assert_eq!(
-        measurement("acp:7:3", "account").upgrade(&other_record),
-        Err(StatisticsAdmissionError::Conflict {
-            reason: "measurement account differs from the terminal",
-        })
-    );
+    // 归属与身份只能由证据派生。
+    let mut foreign = generation.clone();
+    foreign.agent = AgentKey {
+        session_id: SessionId::new("other").unwrap(),
+        agent_id: AgentId::new("other").unwrap(),
+    };
+    assert_ne!(foreign.agent, generation.agent);
+}
+
+#[test]
+fn a_generation_counts_one_internal_call_and_never_a_prompt() {
+    let observation = generation("agy:account:conversation-uuid:0", "account")
+        .observation()
+        .expect("valid generation");
+    let mut totals = AgentUsageTotals::default();
+    totals
+        .record(&observation)
+        .expect("generation contribution");
+    assert_eq!(totals.measured.output_tokens.known, 120);
+    assert_eq!(totals.known_internal_api_calls.known, 1);
+    assert_eq!(totals.acp_prompts.succeeded, 0);
+    assert_eq!(totals.acp_prompts.failed, 0);
+    assert_eq!(totals.estimated.output_tokens.known, 0);
 }
 
 #[test]

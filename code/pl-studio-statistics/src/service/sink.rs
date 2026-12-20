@@ -5,20 +5,16 @@
 //! 等待 GUI 或序列化大正文。租约随 `ExecutionEnded`、永久删除、服务关闭或最后一个 sink
 //! clone 释放而结束；结束后全部输入返回 [`StatisticsAdmissionError::Closed`]。
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::{
     AgentExecutionKey, LiveObservation, StatisticsAdmissionError, StatisticsGapKind,
-    StatisticsInput, TerminalObservation,
+    StatisticsInput,
 };
 use pl_protocol::ThreadId;
 
 use super::ServiceInner;
 use super::native::LiveForwarder;
-
-/// 每个执行实例为 AGY 补全保留的冻结终态数；与测量请求队列同量级，超出的最旧记录被淘汰。
-pub(crate) const MEASUREMENT_CANDIDATES: usize = 32;
 
 /// 一次物化执行的租约；由服务登记，sink 只持有 `Arc`。
 pub(crate) struct Lease {
@@ -38,8 +34,6 @@ pub(crate) struct LeaseState {
     pub(super) rejection: Option<StatisticsAdmissionError>,
     /// 当前前台 attempt 的最新 Live 样本；只保留最新值，由投影任务合并。
     pub(super) live: Option<LiveObservation>,
-    /// 最近受理、可被 AGY 补全的终态冻结副本（有界）。
-    candidates: VecDeque<(String, TerminalObservation)>,
 }
 
 impl Lease {
@@ -74,29 +68,6 @@ impl Lease {
     /// 登记绑定期的固定拒绝原因（例如执行实例身份为空）。
     pub(super) fn reject(&self, error: StatisticsAdmissionError) {
         self.state().rejection = Some(error);
-    }
-
-    /// 保留一条可补全的终态副本；同 record 只保留最新。
-    pub(super) fn retain_candidate(&self, terminal: TerminalObservation) {
-        let mut state = self.state();
-        state
-            .candidates
-            .retain(|(record_id, _)| *record_id != terminal.record_id);
-        state
-            .candidates
-            .push_back((terminal.record_id.clone(), terminal));
-        while state.candidates.len() > MEASUREMENT_CANDIDATES {
-            state.candidates.pop_front();
-        }
-    }
-}
-
-impl LeaseState {
-    pub(super) fn measurement_candidate(&self, record_id: &str) -> Option<TerminalObservation> {
-        self.candidates
-            .iter()
-            .find(|(candidate, _)| candidate == record_id)
-            .map(|(_, terminal)| terminal.clone())
     }
 }
 

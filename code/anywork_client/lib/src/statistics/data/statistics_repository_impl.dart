@@ -69,14 +69,30 @@ final class StatisticsRepositoryImpl implements StatisticsRepository {
   void refresh() {
     if (_closed || _visibleDemands == 0) return;
     final current = _current;
-    // A click during a read or its cleanup belongs to that same read. A failed cleanup may be
-    // retried explicitly, but a replacement cannot start until that exact owner has settled.
-    if (current != null &&
-        (!current.retireRequested || current.retirement != null)) {
+    if (current == null || current.settled) {
+      _readRequested = true;
+      _ensureRead();
       return;
     }
+    if (current.retireRequested) {
+      // The same owner keeps its resources until a cleanup retry confirms their release; a
+      // replacement must never mask an unconfirmed close.
+      _readRequested = true;
+      if (current.retirement == null) _superviseRetirement(current);
+      return;
+    }
+    // Repeated intents merge into one fresh baseline: the in-flight publication is never
+    // abandoned, and its replacement starts only after the exact owner has settled.
+    if (current.refreshRequested) return;
+    current.refreshRequested = true;
     _readRequested = true;
-    _ensureRead();
+    // An opening or in-flight attempt finishes its delivery first; only an idle observer is
+    // retired immediately so that the replacement cannot wait for a publication that may
+    // never arrive.
+    if (current.pump == null || current.consuming) return;
+    current.cancelled = true;
+    _publishConnection(StatisticsConnectionPhase.reconnecting);
+    _superviseRetirement(current);
   }
 
   @override
@@ -200,14 +216,15 @@ final class StatisticsRepositoryImpl implements StatisticsRepository {
                 'baseline was duplicated or out of order',
               );
             }
-            await _consumePublication(attempt, publication);
-            // This GUI read owns only the baseline. Cancelling the stream iteration also drops
-            // publications queued while the bounded materialization was in flight.
-            return;
+            attempt.baselineSeen = true;
+            if (await _consume(attempt, publication)) return;
           case StatisticsFeedData(:final publication):
-            throw _feedProtocolFailure(
-              'data arrived before baseline (${publication.deliverySequence})',
-            );
+            if (!attempt.baselineSeen) {
+              throw _feedProtocolFailure(
+                'data arrived before baseline (${publication.deliverySequence})',
+              );
+            }
+            if (await _consume(attempt, publication)) return;
           case StatisticsFeedFailure(:final failure):
             throw failure;
           case StatisticsFeedClosed():
@@ -238,32 +255,72 @@ final class StatisticsRepositoryImpl implements StatisticsRepository {
     }
   }
 
+  /// Consumes one delivery and honours a refresh intent that arrived while it was in flight.
+  /// Returns `true` when the pump must stop because a fresh baseline was requested.
+  Future<bool> _consume(
+    _StatisticsAttempt attempt,
+    StatisticsFeedIdentity publication,
+  ) async {
+    attempt.consuming = true;
+    try {
+      await _consumePublication(attempt, publication);
+    } finally {
+      attempt.consuming = false;
+    }
+    return attempt.refreshRequested && !_mustRetire(attempt);
+  }
+
   Future<void> _consumePublication(
     _StatisticsAttempt attempt,
     StatisticsFeedIdentity publication,
   ) async {
     final connection = attempt.connection!;
+    // The previous delivery is fully consumed and acknowledged; release its immutable scope
+    // before admitting the next one, keeping at most one open scope on the owner.
+    try {
+      await _closeConsumedScope(attempt);
+    } on Object catch (error) {
+      // The scope keeps its original owner until a retry confirms its release.
+      throw StatisticsFailure.fromObject(
+        error,
+        category: StatisticsFailureCategory.cleanup,
+      );
+    }
+    final previous = attempt.snapshot;
+    var reduceChanges = false;
+    if (previous != null &&
+        publication.delivery == StatisticsDelivery.changes &&
+        _continues(previous, publication)) {
+      if (publication.summaryChangeCount == 0 &&
+          publication.historyChangeCount == 0) {
+        // A status-only publication changes no material: no scope is opened, no page is read
+        // and the held rows stay the exact objects the presentation already has. The status
+        // header is validated before the delivery is acknowledged.
+        if (_mustRetire(attempt)) return;
+        final headerOnly = _validatedHeader(previous, publication);
+        if (headerOnly != null) {
+          await _acknowledge(attempt, publication);
+          attempt.snapshot = headerOnly;
+          if (_mustRetire(attempt)) return;
+          _publishReady(attempt);
+          return;
+        }
+        // The header does not identify the held material: recover the complete baseline from
+        // the scope of this same delivery, exactly like an unusable change projection.
+      } else {
+        reduceChanges = true;
+      }
+    }
     final scope = await connection.openScope(publication);
     attempt.scope = scope;
     if (_mustRetire(attempt)) return;
-    // Every entry/refresh reads a complete fresh baseline, even when its revisions happen to
-    // match the last read. Scope ownership stays on the attempt until close really succeeds.
-    final materialized = await StatisticsMaterializer.read(
+    final StatisticsMaterializedMaterials materialized = await _materialize(
       scope: scope,
       publication: publication,
-      previous: null,
-      readSummaries: true,
-      readHistory: true,
+      previous: reduceChanges ? previous : null,
     );
     if (_mustRetire(attempt)) return;
-    try {
-      await connection.acknowledge(publication.deliverySequence);
-    } on Object catch (error) {
-      throw StatisticsFailure.fromObject(
-        error,
-        category: StatisticsFailureCategory.acknowledgement,
-      );
-    }
+    await _acknowledge(attempt, publication);
     if (_mustRetire(attempt)) return;
     attempt.snapshot = StatisticsSnapshot(
       ownerEpoch: publication.ownerEpoch,
@@ -276,6 +333,102 @@ final class StatisticsRepositoryImpl implements StatisticsRepository {
       statisticsPending: publication.statisticsPending,
       statisticsGap: publication.statisticsGap,
       readFailed: publication.readFailed,
+    );
+    if (_mustRetire(attempt)) return;
+    _publishReady(attempt);
+  }
+
+  /// The projection of a delivery applies onto exactly one material state.
+  bool _continues(
+    StatisticsSnapshot previous,
+    StatisticsFeedIdentity publication,
+  ) =>
+      previous.ownerEpoch == publication.ownerEpoch &&
+      previous.feedId == publication.feedId &&
+      previous.summariesRevision == publication.baseSummariesRevision &&
+      previous.historyRevision == publication.baseHistoryRevision;
+
+  Future<void> _acknowledge(
+    _StatisticsAttempt attempt,
+    StatisticsFeedIdentity publication,
+  ) async {
+    try {
+      await attempt.connection!.acknowledge(publication.deliverySequence);
+    } on Object catch (error) {
+      throw StatisticsFailure.fromObject(
+        error,
+        category: StatisticsFailureCategory.acknowledgement,
+      );
+    }
+  }
+
+  /// Validates a status-only publication against the held material and reuses its objects.
+  ///
+  /// `null` means the header does not identify the held material; the caller then recovers
+  /// the complete baseline instead of acknowledging an unvalidated delivery.
+  StatisticsSnapshot? _validatedHeader(
+    StatisticsSnapshot previous,
+    StatisticsFeedIdentity publication,
+  ) {
+    try {
+      return previous.withPublication(publication);
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  /// Reduces one delivery from its immutable scope.
+  ///
+  /// A projection that cannot be applied continuously recovers the complete baseline from
+  /// that same scope instead of guessing a delta.
+  Future<StatisticsMaterializedMaterials> _materialize({
+    required StatisticsReadScope scope,
+    required StatisticsFeedIdentity publication,
+    required StatisticsSnapshot? previous,
+  }) async {
+    if (previous != null) {
+      // The projection applies onto exactly the material this consumer holds; unchanged
+      // groups and rows keep their existing objects.
+      try {
+        return await StatisticsMaterializer.readChanges(
+          scope: scope,
+          publication: publication,
+          previous: previous,
+        );
+      } on StatisticsFailure catch (error) {
+        if (error.category != StatisticsFailureCategory.protocol) rethrow;
+      }
+    }
+    // A baseline, or a projection this consumer cannot apply continuously: re-read the
+    // complete bounded material instead of guessing a delta.
+    return StatisticsMaterializer.read(
+      scope: scope,
+      publication: publication,
+      previous: null,
+      readSummaries: true,
+      readHistory: true,
+    );
+  }
+
+  /// Releases the immutable scope of a consumed delivery; ownership stays on the attempt
+  /// until close really succeeds.
+  Future<void> _closeConsumedScope(_StatisticsAttempt attempt) async {
+    final scope = attempt.scope;
+    if (scope == null) return;
+    await scope.close();
+    attempt.scope = null;
+  }
+
+  void _publishReady(_StatisticsAttempt attempt) {
+    final snapshot = attempt.snapshot;
+    if (snapshot == null) return;
+    _state.publish(
+      StatisticsRepositoryState(
+        snapshot: snapshot,
+        connection: const StatisticsConnectionState(
+          phase: StatisticsConnectionPhase.ready,
+        ),
+      ),
     );
   }
 
@@ -380,14 +533,7 @@ final class StatisticsRepositoryImpl implements StatisticsRepository {
           failure: attempt.failure,
         );
       } else if (snapshot != null) {
-        _state.publish(
-          StatisticsRepositoryState(
-            snapshot: snapshot,
-            connection: const StatisticsConnectionState(
-              phase: StatisticsConnectionPhase.ready,
-            ),
-          ),
-        );
+        _publishReady(attempt);
       }
     }
   }
@@ -482,6 +628,15 @@ final class _StatisticsAttempt {
   bool retireRequested = false;
   bool cancelled = false;
   bool settled = false;
+
+  /// A refresh intent merged into this attempt: its replacement reads a fresh baseline.
+  bool refreshRequested = false;
+
+  /// One delivery is being reduced; a refresh never abandons it.
+  bool consuming = false;
+
+  /// The first delivery of this connection is the baseline.
+  bool baselineSeen = false;
 }
 
 String _newResourceScopeId() {

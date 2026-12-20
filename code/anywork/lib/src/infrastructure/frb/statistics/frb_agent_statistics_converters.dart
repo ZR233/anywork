@@ -249,6 +249,7 @@ StatisticsSource sourceFromFrb(frb.BridgeStatisticsSource value) =>
 ObservationUnit unitFromFrb(frb.BridgeStatisticsUnit value) => switch (value) {
   frb.BridgeStatisticsUnit.apiAttempt => ObservationUnit.apiAttempt,
   frb.BridgeStatisticsUnit.acpPrompt => ObservationUnit.acpPrompt,
+  frb.BridgeStatisticsUnit.acpGeneration => ObservationUnit.acpGeneration,
 };
 
 ObservationOutcome outcomeFromFrb(frb.BridgeStatisticsOutcome value) =>

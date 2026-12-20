@@ -12,9 +12,14 @@ use super::models::{
     StudioModelPerformanceSnapshot, StudioModelPerformanceSummary,
 };
 
+mod change;
 mod scope;
+pub use change::{
+    StatisticsCallIdentity, StatisticsChanges, StatisticsHistoryChange, StatisticsSummaryChange,
+    StatisticsSummaryIdentity, StatisticsSummaryMaterial,
+};
 use scope::ReadScopeInner;
-pub use scope::StatisticsReadScope;
+pub use scope::{StatisticsHistoryChangePage, StatisticsReadScope, StatisticsSummaryChangePage};
 
 const MAX_UNACKNOWLEDGED_PUBLICATIONS: usize = 2;
 const MAX_OPEN_SCOPES: usize = 2;
@@ -37,6 +42,22 @@ pub struct StatisticsFeedHeader {
     pub statistics_pending: bool,
     pub statistics_gap: bool,
     pub read_failed: bool,
+    /// How this delivery may be consumed: a complete baseline or stable-identity changes.
+    pub delivery: StatisticsDelivery,
+    /// Material revisions this delivery's changes apply onto; meaningless for a baseline.
+    pub base_summaries_revision: u64,
+    pub base_history_revision: u64,
+    pub summary_change_count: u64,
+    pub history_change_count: u64,
+}
+
+/// Whether a delivery carries the complete bounded material or only its changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatisticsDelivery {
+    /// No predecessor exists in this owner: consumers must read the complete baseline.
+    Baseline,
+    /// Stable-identity updates and removals relative to the base material revisions.
+    Changes,
 }
 
 /// Summary-page item without its separately paged effort material.
@@ -120,6 +141,12 @@ struct StatisticsPublication {
     statistics_pending: bool,
     statistics_gap: bool,
     read_failed: bool,
+    /// Material revisions the change projection applies onto.
+    base_summaries_revision: u64,
+    base_history_revision: u64,
+    /// `false` while no predecessor exists; consumers then read the complete baseline.
+    continuous: bool,
+    changes: Arc<StatisticsChanges>,
 }
 
 /// Latest-value publisher owned by the model-performance owner.
@@ -147,6 +174,10 @@ impl StatisticsPublisher {
             statistics_pending: snapshot.statistics_pending,
             statistics_gap: snapshot.statistics_gap,
             read_failed: snapshot.read_failed,
+            base_summaries_revision: 0,
+            base_history_revision: 0,
+            continuous: false,
+            changes: Arc::new(StatisticsChanges::default()),
         });
         let (latest, _) = watch::channel(initial);
         Self {
@@ -165,6 +196,20 @@ impl StatisticsPublisher {
         let summaries_changed = !Arc::ptr_eq(&previous.summaries, &snapshot.summaries);
         let history_changed = !Arc::ptr_eq(&previous.history, &snapshot.history);
         let costs_changed = !Arc::ptr_eq(&previous.costs, &snapshot.costs);
+        // Only material that actually changed is projected; an unchanged material keeps its
+        // identity, its revision and the consumer's existing rows.
+        let changes = StatisticsChanges {
+            summaries: if summaries_changed {
+                change::summary_changes(&previous.summaries, &snapshot.summaries)
+            } else {
+                Vec::new()
+            },
+            history: if history_changed {
+                change::history_changes(&previous.history, &snapshot.history)
+            } else {
+                Vec::new()
+            },
+        };
         let next = StatisticsPublication {
             owner_epoch: self.owner_epoch.clone(),
             publication_revision: snapshot.revision,
@@ -183,6 +228,10 @@ impl StatisticsPublisher {
             statistics_pending: snapshot.statistics_pending,
             statistics_gap: snapshot.statistics_gap,
             read_failed: snapshot.read_failed,
+            base_summaries_revision: previous.summaries_revision,
+            base_history_revision: previous.history_revision,
+            continuous: true,
+            changes: Arc::new(changes),
         };
         let unchanged = previous.publication_revision == next.publication_revision
             && previous.summaries_revision == next.summaries_revision
@@ -430,6 +479,15 @@ fn header_from_publication(
         statistics_pending: publication.statistics_pending,
         statistics_gap: publication.statistics_gap,
         read_failed: publication.read_failed,
+        delivery: if publication.continuous {
+            StatisticsDelivery::Changes
+        } else {
+            StatisticsDelivery::Baseline
+        },
+        base_summaries_revision: publication.base_summaries_revision,
+        base_history_revision: publication.base_history_revision,
+        summary_change_count: publication.changes.summaries.len() as u64,
+        history_change_count: publication.changes.history.len() as u64,
     }
 }
 

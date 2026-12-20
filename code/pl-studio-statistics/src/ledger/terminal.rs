@@ -218,24 +218,122 @@ pub async fn read_acp_terminal(
     .transpose()
 }
 
-/// 同一 AGY 证据 `(account, conversation, prompt_index)` 是否已归属给另一条终态；
-/// `excluding_record_id` 是正在补证的记录自身。只判断是否存在，不解码命中行。
-pub async fn agy_evidence_is_attributed_elsewhere(
+/// 一条已归属 AGY 生成明细的账本行持久字段。
+///
+/// 生成明细与 prompt 终态共用 `kind='acp'` 账本，但身份不同：它按
+/// `(account, conversation, generation_index)` 唯一，并记录所属 prompt 的 record id。
+#[derive(Debug, Clone, Copy)]
+pub struct AcpGenerationEntry<'a> {
+    pub record_id: &'a str,
+    pub agent: &'a CallAgentKey,
+    pub instance_id: &'a str,
+    pub root_thread_id: &'a str,
+    pub thread_id: &'a str,
+    pub run_id: Option<&'a str>,
+    pub parent_record_id: &'a str,
+    pub completed_at: i64,
+    pub content_hash: &'a str,
+    pub observation_json: &'a str,
+    pub agy_account_id: &'a str,
+    pub agy_conversation_id: &'a str,
+    pub agy_generation_index: i64,
+}
+
+/// 幂等插入一条 ACP 生成明细行；已存在同 `(kind,inference_id)` 时返回 `false`。
+pub async fn insert_acp_generation(
+    db: &impl ConnectionTrait,
+    entry: &AcpGenerationEntry<'_>,
+) -> Result<bool> {
+    let inserted = db
+        .execute_raw(statement(
+            "INSERT INTO api_call_ledger(
+                kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,
+                billing_json,session_id,agent_id,instance_id,observation_json,
+                agy_account_id,agy_conversation_id,agy_generation_index,acp_parent_record_id)
+             VALUES('acp',?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?)
+             ON CONFLICT(kind,inference_id) DO NOTHING",
+            vec![
+                entry.record_id.into(),
+                entry.root_thread_id.into(),
+                entry.thread_id.into(),
+                entry.run_id.into(),
+                entry.completed_at.into(),
+                entry.content_hash.into(),
+                entry.agent.session_id.as_str().into(),
+                entry.agent.agent_id.as_str().into(),
+                entry.instance_id.into(),
+                entry.observation_json.into(),
+                entry.agy_account_id.into(),
+                entry.agy_conversation_id.into(),
+                entry.agy_generation_index.into(),
+                entry.parent_record_id.into(),
+            ],
+        ))
+        .await?;
+    Ok(inserted.rows_affected() != 0)
+}
+
+/// 补全或读取所需的已入库 ACP 生成明细行。
+#[derive(Debug, Clone)]
+pub struct AcpGenerationRecord {
+    pub recorded_at: i64,
+    pub run_id: Option<String>,
+    pub session_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub parent_record_id: Option<String>,
+    /// 生效的归一化 Terminal。
+    pub observation_json: String,
+    pub agy_account_id: Option<String>,
+    pub agy_conversation_id: Option<String>,
+    pub agy_generation_index: Option<i64>,
+}
+
+/// 读取一条 ACP 生成明细行；缺失返回 `None`。
+pub async fn read_acp_generation(
+    db: &impl ConnectionTrait,
+    record_id: &str,
+) -> Result<Option<AcpGenerationRecord>> {
+    db.query_one_raw(statement(
+        "SELECT recorded_at,run_id,session_id,agent_id,acp_parent_record_id,
+                COALESCE(effective_observation_json,observation_json) AS observation_json,
+                agy_account_id,agy_conversation_id,agy_generation_index
+         FROM api_call_ledger WHERE kind='acp' AND inference_id=?",
+        vec![record_id.into()],
+    ))
+    .await?
+    .map(|row| -> Result<AcpGenerationRecord> {
+        Ok(AcpGenerationRecord {
+            recorded_at: row.try_get("", "recorded_at")?,
+            run_id: row.try_get::<Option<String>>("", "run_id")?,
+            session_id: row.try_get::<Option<String>>("", "session_id")?,
+            agent_id: row.try_get::<Option<String>>("", "agent_id")?,
+            parent_record_id: row.try_get::<Option<String>>("", "acp_parent_record_id")?,
+            observation_json: row.try_get::<String>("", "observation_json")?,
+            agy_account_id: row.try_get::<Option<String>>("", "agy_account_id")?,
+            agy_conversation_id: row.try_get::<Option<String>>("", "agy_conversation_id")?,
+            agy_generation_index: row.try_get::<Option<i64>>("", "agy_generation_index")?,
+        })
+    })
+    .transpose()
+}
+
+/// 同一生成证据 `(account, conversation, generation_index)` 是否已归属给另一条记录。
+pub async fn agy_generation_is_attributed_elsewhere(
     db: &impl ConnectionTrait,
     account_id: &str,
     conversation_id: &str,
-    prompt_index: i64,
+    generation_index: i64,
     excluding_record_id: &str,
 ) -> Result<bool> {
     Ok(db
         .query_one_raw(statement(
             "SELECT inference_id FROM api_call_ledger
-             WHERE agy_account_id=? AND agy_conversation_id=? AND agy_prompt_index=?
+             WHERE agy_account_id=? AND agy_conversation_id=? AND agy_generation_index=?
                AND NOT (kind='acp' AND inference_id=?)",
             vec![
                 account_id.into(),
                 conversation_id.into(),
-                prompt_index.into(),
+                generation_index.into(),
                 excluding_record_id.into(),
             ],
         ))
@@ -243,37 +341,60 @@ pub async fn agy_evidence_is_attributed_elsewhere(
         .is_some())
 }
 
-/// 一次 AGY 实测补证对终态行的更新；Terminal 身份与内容哈希不变，证据独立比较。
-#[derive(Debug, Clone, Copy)]
-pub struct AcpMeasurementUpdate<'a> {
-    pub record_id: &'a str,
-    /// 补全后的归一化 observation JSON；Terminal 部分与首次写入完全相同。
-    pub observation_json: &'a str,
-    pub agy_conversation_id: &'a str,
-    pub agy_prompt_index: i64,
-    pub agy_account_id: &'a str,
-    pub effective_cost_account: Option<&'a str>,
-    pub effective_cost_at: i64,
-}
-
-/// 把已验证的 AGY 实测写入终态行；调用方已完成归属与证据比对。
-pub async fn apply_acp_measurement(
+/// 迟到的同源字段补齐：只替换生效的归一化 observation，账本身份与哈希不变。
+pub async fn update_acp_generation_observation(
     db: &impl ConnectionTrait,
-    update: &AcpMeasurementUpdate<'_>,
+    record_id: &str,
+    observation_json: &str,
 ) -> Result<()> {
     db.execute_raw(statement(
-        "UPDATE api_call_ledger
-         SET effective_observation_json=?,agy_conversation_id=?,agy_prompt_index=?,agy_account_id=?,effective_cost_account=?,effective_cost_at=?
+        "UPDATE api_call_ledger SET effective_observation_json=?
          WHERE kind='acp' AND inference_id=?",
-        vec![
-            update.observation_json.into(),
-            update.agy_conversation_id.into(),
-            update.agy_prompt_index.into(),
-            update.agy_account_id.into(),
-            update.effective_cost_account.into(),
-            update.effective_cost_at.into(),
-            update.record_id.into(),
-        ],
+        vec![observation_json.into(), record_id.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
+/// 某个 prompt 是否已有已归属的生成明细。
+pub async fn has_generation_for_parent(
+    db: &impl ConnectionTrait,
+    parent_record_id: &str,
+) -> Result<bool> {
+    Ok(db
+        .query_one_raw(statement(
+            "SELECT 1 FROM api_call_ledger
+             WHERE kind='acp' AND acp_parent_record_id=? LIMIT 1",
+            vec![parent_record_id.into()],
+        ))
+        .await?
+        .is_some())
+}
+
+/// 替换一条 ACP prompt 终态的生效 observation；账本身份与原始终态哈希不变。
+pub async fn replace_acp_terminal_observation(
+    db: &impl ConnectionTrait,
+    record_id: &str,
+    observation_json: &str,
+) -> Result<()> {
+    db.execute_raw(statement(
+        "UPDATE api_call_ledger SET effective_observation_json=?
+         WHERE kind='acp' AND inference_id=?",
+        vec![observation_json.into(), record_id.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
+/// 删除一条性能样本；用于撤回已被生成明细取代的整轮正文估算。
+pub async fn delete_performance_sample(
+    db: &impl ConnectionTrait,
+    thread_id: &str,
+    call_id: &str,
+) -> Result<()> {
+    db.execute_raw(statement(
+        "DELETE FROM performance_samples WHERE thread_id=? AND call_id=?",
+        vec![thread_id.into(), call_id.into()],
     ))
     .await?;
     Ok(())

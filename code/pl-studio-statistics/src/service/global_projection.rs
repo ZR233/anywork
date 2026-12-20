@@ -13,9 +13,8 @@ use crate::{
 };
 
 use crate::ledger::calls::CallsStore;
+use crate::service::wake::{StatisticsWakeBus, StatisticsWakeScope};
 use crate::unix_seconds;
-
-const PROJECTION_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone)]
 pub struct GlobalStatisticsProjection {
@@ -29,7 +28,8 @@ pub struct GlobalStatisticsProjection {
     published: Arc<tokio::sync::Mutex<PublishedProjection>>,
     /// Same-owner latest-value source for the independent GUI feed.
     statistics: StatisticsPublisher,
-    updates: Arc<tokio::sync::watch::Sender<()>>,
+    /// Owner-side commit wakes; the observer adopts material, readers re-read after publication.
+    wake: StatisticsWakeBus,
 }
 
 /// 当前已发布的展示投影；查询路径只 clone，不推进。
@@ -63,6 +63,16 @@ impl Drop for PerformanceObserver {
 
 impl GlobalStatisticsProjection {
     pub fn new(calls: CallsStore, owner_epoch: String) -> Self {
+        Self::with_wake(calls, owner_epoch, StatisticsWakeBus::new())
+    }
+
+    /// The owner's wake bus: committed material wakes this projection, published material
+    /// wakes its readers.
+    pub(crate) fn with_wake(
+        calls: CallsStore,
+        owner_epoch: String,
+        wake: StatisticsWakeBus,
+    ) -> Self {
         let global = StudioModelPerformanceSnapshot::default();
         let statistics = StatisticsPublisher::new(owner_epoch, &global);
         Self {
@@ -78,19 +88,23 @@ impl GlobalStatisticsProjection {
                 native_summaries: Arc::default(),
             })),
             statistics,
-            updates: Arc::new(tokio::sync::watch::Sender::new(())),
+            wake,
         }
     }
 
-    pub fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
-        self.updates.subscribe()
+    /// Registers a reader before it reads the published snapshot.
+    ///
+    /// The wake carries no facts: the reader adopts the published projection itself.
+    pub fn subscribe_wake(&self) -> Option<pl_bus::Subscription<(), pl_bus::Signal>> {
+        self.wake.subscribe(StatisticsWakeScope::GlobalFeed).ok()
     }
 
     pub(crate) async fn subscribe_statistics(&self) -> StatisticsFeed {
-        // A one-shot consumer only reads the baseline. Adopt committed changes
-        // before opening the feed, even if the periodic observer has not ticked.
+        // Register before adopting committed material: a commit racing the read is still
+        // delivered by this feed instead of being lost between the read and the subscription.
+        let feed = self.statistics.subscribe();
         self.publish_projection().await;
-        self.statistics.subscribe()
+        feed
     }
 
     /// 全局模型性能快照（已发布值；不含按 root 会话费用）。
@@ -131,7 +145,11 @@ impl GlobalStatisticsProjection {
         let mut read_failed = published.global.read_failed;
         if let Some(material) = projection.performance {
             read_failed = false;
-            published.native_summaries = material.native_summaries.into();
+            // The native narrow projection keeps its identity while it is unchanged, exactly
+            // like the shared materials; a re-read must not invalidate its readers.
+            if published.native_summaries.as_ref() != material.native_summaries.as_slice() {
+                published.native_summaries = material.native_summaries.into();
+            }
             if published.global.summaries.as_ref() != &material.summaries {
                 published.global.summaries = Arc::new(material.summaries);
                 changed = true;
@@ -217,30 +235,22 @@ impl GlobalStatisticsProjection {
         if slot.is_some() {
             return;
         }
-        let mut progress = self.calls.subscribe_materials();
+        // Register before the first read so a commit racing that read stays unread and
+        // produces exactly one more adoption.
+        let Ok(mut committed) = self.wake.subscribe(StatisticsWakeScope::Committed) else {
+            return;
+        };
         let stopping = observer.stopping.clone();
         let mut owner = self.clone();
         owner.observer = None;
-        let mut refresh = tokio::time::interval_at(
-            tokio::time::Instant::now() + PROJECTION_REFRESH_INTERVAL,
-            PROJECTION_REFRESH_INTERVAL,
-        );
-        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         *slot = Some(handle.spawn(async move {
-            let mut dirty = false;
             loop {
                 tokio::select! {
                     () = stopping.cancelled() => break,
-                    change = progress.changed() => {
+                    change = committed.changed() => {
                         if change.is_err() { break; }
-                        dirty = true;
-                    },
-                    _ = refresh.tick() => {
-                        if !dirty { continue; }
-                        dirty = false;
-                        // Adopt the latest absolute material at the refresh boundary. A commit
-                        // racing the read stays unseen and marks the next period dirty.
-                        let _observed = progress.borrow_and_update().clone();
+                        // Adopt the latest absolute material. A commit racing the read stays
+                        // unread on the signal and produces one more adoption.
                         owner.publish_projection().await;
                     },
                 }
@@ -267,6 +277,7 @@ impl GlobalStatisticsProjection {
             tracing::warn!(%error, "failed to finish call statistics before final publication");
         }
         self.publish_projection().await;
+        self.wake.close();
         Ok(())
     }
 
@@ -308,7 +319,7 @@ impl GlobalStatisticsProjection {
     fn publish_changes(&self, global: Option<StudioModelPerformanceSnapshot>) {
         if let Some(global) = global {
             self.statistics.publish(&global);
-            self.updates.send_replace(());
+            self.wake.notify(StatisticsWakeScope::GlobalFeed);
         }
     }
 }
@@ -490,7 +501,7 @@ mod tests {
         let feed = owner.statistics.subscribe();
         let first = feed.next().await?.expect("first publication");
         let scope = feed.open_scope(&first.owner_epoch, &first.feed_id, first.delivery_sequence)?;
-        let mut updates = owner.subscribe_state();
+        let mut updates = owner.subscribe_wake().expect("reader registration");
 
         let unchanged = owner.commit_projection(projection(), (false, false)).await;
         assert!(unchanged.is_none());
@@ -558,16 +569,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unchanged_native_summaries_keep_their_identity_and_a_real_change_replaces_it()
+    -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
+        let owner = GlobalStatisticsProjection::new(store.clone(), "native-identity".into());
+        let summaries = summary_snapshots(&[summary_row("account", "model", None)]);
+        let projection = || PerformanceProjection {
+            performance: Some(PerformanceMaterial {
+                native_summaries: summaries.clone(),
+                summaries: summaries.clone(),
+                history: Vec::new(),
+            }),
+            version: 0,
+        };
+        owner
+            .commit_projection(projection(), (false, false))
+            .await
+            .expect("first projection must publish");
+        let first = owner.native_model_summaries().await.1;
+
+        // An equal re-read must not invalidate the identity readers already hold.
+        assert!(
+            owner
+                .commit_projection(projection(), (false, false))
+                .await
+                .is_none()
+        );
+        let second = owner.native_model_summaries().await.1;
+        assert!(Arc::ptr_eq(&first, &second));
+
+        // A real native change still replaces the narrow projection; its own semantics stay
+        // the Native-only summaries of this read.
+        let changed_native = summary_snapshots(&[summary_row("account", "model", Some("high"))]);
+        owner
+            .commit_projection(
+                PerformanceProjection {
+                    performance: Some(PerformanceMaterial {
+                        native_summaries: changed_native.clone(),
+                        summaries: summaries.clone(),
+                        history: Vec::new(),
+                    }),
+                    version: 0,
+                },
+                (false, false),
+            )
+            .await;
+        let third = owner.native_model_summaries().await.1;
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(third.as_ref(), changed_native.as_slice());
+
+        owner.close().await?;
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn forced_equal_read_does_not_wake_observers() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
         let owner = GlobalStatisticsProjection::new(store.clone(), "equal-refresh".into());
-        let mut updates = owner.subscribe_state();
+        let mut updates = owner.subscribe_wake().expect("reader registration");
         owner.initialize_projection().await;
         updates.changed().await?;
         let initial = owner.snapshot().await;
         owner.initialize_projection().await; // still forces the real SQLite read
-        assert!(!updates.has_changed()?);
+        let mut pending = Box::pin(updates.changed());
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        drop(pending);
         assert_eq!(owner.snapshot().await.revision, initial.revision);
         owner.close().await?;
         store.close().await?;

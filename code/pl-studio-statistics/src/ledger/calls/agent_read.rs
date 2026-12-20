@@ -435,10 +435,19 @@ pub(super) async fn migration_uncovered_costs(
     ))
     .await?
     .iter()
-    .map(|row| {
-        let observation = ledger_row(row)?.observation;
-        observation.validate()?;
-        Ok(observation)
+    .filter_map(|row| {
+        let observation = match ledger_row(row) {
+            Ok(row) => row.observation,
+            Err(error) => return Some(Err(error)),
+        };
+        // 生成明细不参与费用归属。
+        if observation.unit == crate::ObservationUnit::AcpGeneration {
+            return None;
+        }
+        Some((|| -> Result<TerminalObservation> {
+            observation.validate()?;
+            Ok(observation)
+        })())
     })
     .collect()
 }
@@ -469,7 +478,12 @@ async fn apply_ledger_terminals(
         .await?;
     tracing::debug!(operation = "cost_query_ledger", ledger_rows = ledger.len());
     for row in ledger {
-        state.apply_terminal(ledger_row(&row)?.observation)?;
+        let observation = ledger_row(&row)?.observation;
+        // 生成明细不携带费用证据；其所属 prompt 拥有费用归属，重复计入只会制造假缺口。
+        if observation.unit == crate::ObservationUnit::AcpGeneration {
+            continue;
+        }
+        state.apply_terminal(observation)?;
     }
     Ok(())
 }
@@ -510,15 +524,129 @@ pub(super) async fn read_native_thread_costs(
 }
 
 /// 最近一条入库的终态；同一记录的迟到补全会原地替换 observation。
+///
+/// 有已归属生成明细的 ACP 轮次在入账时撤回整轮正文估算，轮次行自身不再带实测速度。展示因此在
+/// 同一读事务内按最近 prompt 的 parent 身份取该轮最新一条有效生成明细：源、证据与速率成组来自
+/// 同一条明细，输出词元与总响应时长不跨明细配对；轮次的 record id、run、完成时间、结果与费用
+/// 保持不变，账本事实与累计用量也不受这次只读投影影响。生成明细按生成索引取最新，不依赖可被
+/// 裁剪的性能样本；旧轮次迟到写入的明细只属于旧轮次，不会回退最近完成轮次的展示。
 pub(super) async fn read_agent_completed_sample(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
 ) -> Result<Option<AgentLatestRow>> {
+    let Some(mut latest) = latest_round_row(db, agent).await? else {
+        return Ok(None);
+    };
+    let generation = if latest.kind == StatisticsRecordKind::Acp
+        && latest.observation.unit == ObservationUnit::AcpPrompt
+    {
+        latest_valid_generation(db, agent, &latest.observation.record_id).await?
+    } else {
+        None
+    };
+    if let Some(generation) = generation {
+        let measured = measured_round(&latest.observation, &generation);
+        // 源、证据与速率成组升级；成组后仍给不出有效速率样本时保留轮次原样，
+        // 不把实测来源展示成没有速度的读数。
+        if crate::terminal_throughput_sample(&measured).is_some() {
+            latest.observation = measured;
+        }
+    }
+    Ok(Some(latest))
+}
+
+/// 单批读取的生成明细条数；常规首批即命中有效明细，无效时才按索引降序继续翻页。
+const GENERATION_PAGE: i64 = 4;
+
+/// 该轮次最新一条能成对给出实测速率的生成明细；按生成索引降序 keyset 有界分页，
+/// 不读可裁剪的性能样本，也不整轮拉回全部明细正文。
+async fn latest_valid_generation(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+    parent_record_id: &str,
+) -> Result<Option<TerminalObservation>> {
+    // 首批不设上界，索引恰为 i64::MAX 的明细不会漏；之后严格小于本批最小索引，不重复也不跳行。
+    let mut upper: Option<i64> = None;
+    loop {
+        let predicate = if upper.is_some() {
+            " AND agy_generation_index<?"
+        } else {
+            ""
+        };
+        let mut values = agent_values(agent);
+        values.push(parent_record_id.into());
+        if let Some(upper) = upper {
+            values.push(upper.into());
+        }
+        values.push(GENERATION_PAGE.into());
+        let rows = db
+            .query_all_raw(statement(
+                &format!(
+                    "SELECT agy_generation_index,
+                            COALESCE(effective_observation_json,observation_json) AS observation_json
+                     FROM api_call_ledger WHERE kind='acp' AND session_id=? AND agent_id=?
+                       AND acp_parent_record_id=? AND agy_generation_index IS NOT NULL{predicate}
+                     ORDER BY agy_generation_index DESC LIMIT ?"
+                ),
+                values,
+            ))
+            .await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let mut next: Option<i64> = None;
+        for row in &rows {
+            let index: i64 = row.try_get("", "agy_generation_index")?;
+            next = Some(next.map_or(index, |current| current.min(index)));
+            let observation: TerminalObservation =
+                serde_json::from_str(&row.try_get::<String>("", "observation_json")?)?;
+            if observation.unit == ObservationUnit::AcpGeneration
+                && crate::terminal_throughput_sample(&observation).is_some()
+            {
+                return Ok(Some(observation));
+            }
+        }
+        if i64::try_from(rows.len())? < GENERATION_PAGE {
+            // 本批已是最后一页：没有更早的明细可退回。
+            return Ok(None);
+        }
+        let Some(next) = next else {
+            return Ok(None);
+        };
+        upper = Some(next);
+    }
+}
+
+/// 轮次的展示投影：身份、run、时间、结果与费用沿用轮次，源、证据与速率成组取自同一条明细。
+fn measured_round(
+    round: &TerminalObservation,
+    generation: &TerminalObservation,
+) -> TerminalObservation {
+    TerminalObservation {
+        source: generation.source,
+        evidence: generation.evidence,
+        usage_status: generation.usage_status,
+        usage: generation.usage,
+        timing: generation.timing,
+        ..round.clone()
+    }
+}
+
+/// 最近一条入库的轮次终态；同秒轮次按数值顺序取最大序号，生成明细不参与轮次选择。
+async fn latest_round_row(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+) -> Result<Option<AgentLedgerRow>> {
+    // 生成明细是轮次的内部调用，不是「最近完成的 prompt」；但同秒轮次仍按数值顺序取最大序号。
+    const NOT_GENERATION: &str = " AND NOT (kind='acp' AND COALESCE(json_extract(
+            COALESCE(effective_observation_json,observation_json),'$.unit'),'')='acpGeneration')";
     let row = db
         .query_one_raw(statement(
-            "SELECT recorded_at,kind,inference_id,run_id,instance_id,COALESCE(effective_observation_json,observation_json) AS observation_json,billing_json
-             FROM api_call_ledger WHERE session_id=? AND agent_id=?
-             ORDER BY recorded_at DESC,kind,inference_id DESC LIMIT 1",
+            &format!(
+                "SELECT recorded_at,kind,inference_id,run_id,instance_id,COALESCE(effective_observation_json,observation_json) AS observation_json,billing_json
+                 FROM api_call_ledger WHERE session_id=? AND agent_id=?{NOT_GENERATION}
+                 ORDER BY recorded_at DESC,kind,inference_id DESC LIMIT 1"
+            ),
             agent_values(agent),
         ))
         .await?;
@@ -550,10 +678,12 @@ pub(super) async fn read_agent_completed_sample(
     ]);
     let row = db
         .query_one_raw(statement(
-            "SELECT recorded_at,kind,inference_id,run_id,instance_id,COALESCE(effective_observation_json,observation_json) AS observation_json,billing_json
-             FROM api_call_ledger WHERE session_id=? AND agent_id=? AND recorded_at=?
-               AND kind='acp' AND inference_id>=? AND inference_id<? AND instance_id=?
-             ORDER BY length(inference_id) DESC,inference_id DESC LIMIT 1",
+            &format!(
+                "SELECT recorded_at,kind,inference_id,run_id,instance_id,COALESCE(effective_observation_json,observation_json) AS observation_json,billing_json
+                 FROM api_call_ledger WHERE session_id=? AND agent_id=? AND recorded_at=?
+                   AND kind='acp' AND inference_id>=? AND inference_id<? AND instance_id=?{NOT_GENERATION}
+                 ORDER BY length(inference_id) DESC,inference_id DESC LIMIT 1"
+            ),
             values,
         ))
         .await?;

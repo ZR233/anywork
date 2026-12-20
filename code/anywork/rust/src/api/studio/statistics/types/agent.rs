@@ -54,8 +54,13 @@ pub enum BridgeStatisticsSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BridgeStatisticsUnit {
+    /// One physical Native API transport attempt.
     ApiAttempt,
+    /// One ACP prompt whatever happened internally; never an API request count.
     AcpPrompt,
+    /// One verified generation of an ACP conversation archive; the counted unit of ACP
+    /// measurement. It belongs to exactly one prompt and is never a prompt itself.
+    AcpGeneration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

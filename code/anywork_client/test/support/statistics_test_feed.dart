@@ -21,6 +21,8 @@ final class StatisticsPublicationFixture {
     required Iterable<StatisticsSummaryPageItem> summaries,
     required Iterable<StatisticsSample> history,
     Map<int, Iterable<StatisticsEffortSummary>> efforts = const {},
+    Iterable<StatisticsSummaryChange> summaryChanges = const [],
+    Iterable<StatisticsHistoryChange> historyChanges = const [],
     this.summaryGate,
     this.historyGate,
     this.effortGate,
@@ -30,6 +32,8 @@ final class StatisticsPublicationFixture {
     this.failAcknowledgement = false,
   }) : summaries = List.unmodifiable(summaries),
        history = List.unmodifiable(history),
+       summaryChanges = List.unmodifiable(summaryChanges),
+       historyChanges = List.unmodifiable(historyChanges),
        efforts = Map.unmodifiable({
          for (final entry in efforts.entries)
            entry.key: List<StatisticsEffortSummary>.unmodifiable(entry.value),
@@ -38,6 +42,8 @@ final class StatisticsPublicationFixture {
   final StatisticsFeedIdentity identity;
   final List<StatisticsSummaryPageItem> summaries;
   final List<StatisticsSample> history;
+  final List<StatisticsSummaryChange> summaryChanges;
+  final List<StatisticsHistoryChange> historyChanges;
   final Map<int, List<StatisticsEffortSummary>> efforts;
   final StatisticsTestGate? summaryGate;
   final StatisticsTestGate? historyGate;
@@ -144,6 +150,8 @@ final class ControlledStatisticsConnection implements StatisticsFeedConnection {
   final List<int> acknowledgedSequences = [];
   final List<int> summaryOffsets = [];
   final List<int> historyOffsets = [];
+  final List<int> summaryChangeOffsets = [];
+  final List<int> historyChangeOffsets = [];
   final List<(int, int)> effortReads = [];
   final Completer<void> closed = Completer<void>();
   bool closeRequested = false;
@@ -328,12 +336,45 @@ final class ControlledStatisticsScope implements StatisticsReadScope {
     );
   }
 
+  @override
+  Future<StatisticsPage<StatisticsSummaryChange>> readSummaryChanges(
+    int offset,
+    int limit,
+  ) async {
+    _ensureOpen();
+    _connection.summaryChangeOffsets.add(offset);
+    return _page(
+      _publication.summaryChanges,
+      offset,
+      limit,
+      materialRevision: _publication.identity.summariesRevision,
+      baseMaterialRevision: _publication.identity.baseSummariesRevision,
+    );
+  }
+
+  @override
+  Future<StatisticsPage<StatisticsHistoryChange>> readHistoryChanges(
+    int offset,
+    int limit,
+  ) async {
+    _ensureOpen();
+    _connection.historyChangeOffsets.add(offset);
+    return _page(
+      _publication.historyChanges,
+      offset,
+      limit,
+      materialRevision: _publication.identity.historyRevision,
+      baseMaterialRevision: _publication.identity.baseHistoryRevision,
+    );
+  }
+
   StatisticsPage<T> _page<T>(
     List<T> values,
     int offset,
     int limit, {
     required int materialRevision,
     int? summaryIndex,
+    int? baseMaterialRevision,
   }) {
     if (offset < 0 || limit < 1 || limit > 128 || offset > values.length) {
       throw RangeError('Invalid controlled statistics page request');
@@ -350,6 +391,7 @@ final class ControlledStatisticsScope implements StatisticsReadScope {
       nextOffset: end < values.length ? end : null,
       sourceBytes: 0,
       summaryIndex: summaryIndex,
+      baseMaterialRevision: baseMaterialRevision,
       items: values.sublist(offset, end),
     );
   }

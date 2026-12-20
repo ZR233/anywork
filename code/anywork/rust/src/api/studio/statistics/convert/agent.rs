@@ -79,6 +79,7 @@ pub(super) fn unit(value: ObservationUnit) -> BridgeStatisticsUnit {
     match value {
         ObservationUnit::ApiAttempt => BridgeStatisticsUnit::ApiAttempt,
         ObservationUnit::AcpPrompt => BridgeStatisticsUnit::AcpPrompt,
+        ObservationUnit::AcpGeneration => BridgeStatisticsUnit::AcpGeneration,
     }
 }
 
@@ -338,5 +339,38 @@ fn record(value: &AgentStatisticsRecord) -> BridgeAgentStatisticsRecord {
         recorded_at: value.recorded_at,
         kind: record_kind(value.kind),
         observation: terminal(&value.observation),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every owner unit keeps one bridge identity and one wire label; a new unit must not
+    /// silently fall back to an existing one.
+    #[test]
+    fn every_observation_unit_keeps_its_bridge_identity_and_label() {
+        for (owner, bridge) in [
+            (
+                ObservationUnit::ApiAttempt,
+                BridgeStatisticsUnit::ApiAttempt,
+            ),
+            (ObservationUnit::AcpPrompt, BridgeStatisticsUnit::AcpPrompt),
+            (
+                ObservationUnit::AcpGeneration,
+                BridgeStatisticsUnit::AcpGeneration,
+            ),
+        ] {
+            assert_eq!(unit(owner), bridge);
+            assert_eq!(
+                serde_json::to_value(owner).unwrap(),
+                serde_json::to_value(bridge).unwrap(),
+                "owner and bridge labels must stay identical"
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(ObservationUnit::AcpGeneration).unwrap(),
+            "acpGeneration"
+        );
     }
 }

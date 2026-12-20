@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'agent/domain/agent_statistics_models.dart' show GlobalCostProjection;
 import 'data/statistics_repository_impl.dart';
 import 'domain/statistics_failure.dart';
@@ -67,7 +69,66 @@ abstract interface class StatisticsReadScope {
     int limit,
   );
 
+  /// One page of stable-identity summary changes; a baseline publication has none.
+  Future<StatisticsPage<StatisticsSummaryChange>> readSummaryChanges(
+    int offset,
+    int limit,
+  );
+
+  /// One page of stable-identity history changes; a baseline publication has none.
+  Future<StatisticsPage<StatisticsHistoryChange>> readHistoryChanges(
+    int offset,
+    int limit,
+  );
+
   Future<void> close();
+}
+
+/// One stable-identity summary change; a removal carries no material.
+final class StatisticsSummaryChange {
+  const StatisticsSummaryChange({
+    required this.accountId,
+    required this.modelId,
+    this.position,
+    this.summary,
+  });
+
+  final String accountId;
+  final String modelId;
+
+  /// Index of an update in the projected material; `null` for a removal.
+  final int? position;
+
+  /// Complete material of an update; `null` removes this identity.
+  final StatisticsSummary? summary;
+
+  bool get isRemoval => summary == null;
+
+  AccountModelKey get identity =>
+      AccountModelKey(accountId: accountId, modelId: modelId);
+}
+
+/// One stable-identity history change; a removal carries no sample.
+final class StatisticsHistoryChange {
+  const StatisticsHistoryChange({
+    required this.threadId,
+    required this.callId,
+    this.position,
+    this.sample,
+  });
+
+  final String threadId;
+  final String callId;
+
+  /// Index of an update in the projected material; `null` for a removal.
+  final int? position;
+
+  /// Complete row of an update; `null` removes this identity.
+  final StatisticsSample? sample;
+
+  bool get isRemoval => sample == null;
+
+  String get callKey => jsonEncode(<Object>[threadId, callId]);
 }
 
 /// Summary material without its independently paged effort breakdowns.
@@ -114,6 +175,7 @@ final class StatisticsPage<T> {
     required this.nextOffset,
     required this.sourceBytes,
     this.summaryIndex,
+    this.baseMaterialRevision,
     required Iterable<T> items,
   }) : items = List.unmodifiable(items);
 
@@ -127,6 +189,9 @@ final class StatisticsPage<T> {
   final int? nextOffset;
   final int sourceBytes;
   final int? summaryIndex;
+
+  /// Material revision the items of a change page apply onto.
+  final int? baseMaterialRevision;
   final List<T> items;
 }
 

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../state/statistics_view_state.dart';
 
 /// A failed explicit read keeps its previous content and offers another refresh.
 class StatisticsConnectionStatus extends StatelessWidget {
@@ -56,21 +57,21 @@ class StatisticsConnectionStatus extends StatelessWidget {
 /// 统计投影的轻量状态行：gap/readFailed 只在固定页头占一行，避免正文顶部反复插拔
 /// 大块导致布局跳动；pending（保存中暂态）不做可见展示。
 class StatisticsStatusLine extends StatelessWidget {
-  const StatisticsStatusLine({required this.snapshot, super.key});
+  const StatisticsStatusLine({required this.status, super.key});
 
-  final StatisticsSnapshot snapshot;
+  final StatisticsStatusProjection status;
 
   @override
   Widget build(BuildContext context) {
     final items = <Widget>[
-      if (snapshot.readFailed)
+      if (status.readFailed)
         _StatisticsStatusItem(
           key: const ValueKey('statistics-status-read-failed'),
           icon: Icons.error_outline,
           label: context.l10n.settingsStatisticsReadFailedTitle,
           color: context.colors.error,
         ),
-      if (snapshot.statisticsGap)
+      if (status.statisticsGap)
         _StatisticsStatusItem(
           key: const ValueKey('statistics-status-gap'),
           icon: Icons.warning_amber_rounded,

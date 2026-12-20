@@ -77,6 +77,12 @@ String formatStatisticsUnit(
       callCount == null
           ? context.l10n.statisticsUnitAcpPrompt
           : context.l10n.statisticsUnitAcpPromptCalls(callCount),
+    // One verified generation of a prompt; its own step count stays visible
+    // when the archive verified it, and a prompt row keeps its own count.
+    ObservationUnit.acpGeneration =>
+      callCount == null
+          ? context.l10n.statisticsUnitAcpGeneration
+          : context.l10n.statisticsUnitAcpGenerationCalls(callCount),
   };
 }
 

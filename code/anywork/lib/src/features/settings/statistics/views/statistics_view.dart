@@ -5,14 +5,405 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../settings_common.dart';
-import '../state/statistics_filter_options.dart';
 import '../state/statistics_view_state.dart';
 import '../widgets/statistics_history_widgets.dart';
 import '../widgets/statistics_status_widgets.dart';
 import '../widgets/statistics_summary_widgets.dart';
 
-/// Pure paged statistics presentation; the owner supplies data and user actions.
-class StatisticsView extends StatefulWidget {
+/// Fixed page layout of the statistics page.
+///
+/// The owner supplies the toolbar, the page window and the body; this widget
+/// only places them. It never reads a provider and never derives material.
+class StatisticsPageScaffold extends StatelessWidget {
+  const StatisticsPageScaffold({
+    required this.header,
+    required this.toolbar,
+    required this.footer,
+    required this.child,
+    super.key,
+  });
+
+  final Widget header;
+  final Widget toolbar;
+  final Widget? footer;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SettingsPageLayout(
+    maxWidth: 1320,
+    header: header,
+    toolbar: toolbar,
+    footer: footer,
+    child: child,
+  );
+}
+
+/// Title, refresh action and the lightweight status lines.
+class StatisticsHeaderView extends StatelessWidget {
+  const StatisticsHeaderView({
+    required this.status,
+    required this.visible,
+    required this.refreshing,
+    required this.showPerformanceStatus,
+    required this.onRefresh,
+    super.key,
+  });
+
+  final StatisticsStatusProjection status;
+  final bool visible;
+  final bool refreshing;
+  final bool showPerformanceStatus;
+  final VoidCallback onRefresh;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              context.l10n.settingsStatisticsTitle,
+              style: context.text.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          FilledButton.tonalIcon(
+            key: StudioDriverKeys.statisticsRefresh,
+            onPressed: visible && !refreshing ? onRefresh : null,
+            icon: refreshing
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh, size: 18),
+            label: Text(
+              refreshing
+                  ? context.l10n.statisticsRefreshing
+                  : context.l10n.statisticsRefresh,
+            ),
+          ),
+        ],
+      ),
+      if (showPerformanceStatus &&
+          visible &&
+          status.hasSnapshot &&
+          status.showsMaterialStatus)
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: StatisticsStatusLine(status: status),
+        ),
+      if (showPerformanceStatus && visible)
+        StatisticsConnectionStatus(
+          state: status.connection,
+          onRefresh: onRefresh,
+        ),
+    ],
+  );
+}
+
+/// Section switch and the history filter bar.
+class StatisticsToolbarView extends StatelessWidget {
+  const StatisticsToolbarView({
+    required this.section,
+    required this.filters,
+    required this.onSectionChanged,
+    required this.onModelChanged,
+    required this.onEffortChanged,
+    required this.onServiceTierChanged,
+    required this.onObservationFiltersChanged,
+    required this.onMismatchesOnlyChanged,
+    super.key,
+  });
+
+  final StatisticsSection section;
+  final StatisticsFiltersProjection filters;
+  final ValueChanged<StatisticsSection> onSectionChanged;
+  final ValueChanged<String?> onModelChanged;
+  final ValueChanged<String?> onEffortChanged;
+  final ValueChanged<String?>? onServiceTierChanged;
+  final ValueChanged<StatisticsObservationFilters>? onObservationFiltersChanged;
+  final ValueChanged<bool> onMismatchesOnlyChanged;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Align(
+        alignment: Alignment.centerLeft,
+        child: SegmentedButton<StatisticsSection>(
+          showSelectedIcon: false,
+          segments: [
+            ButtonSegment(
+              value: StatisticsSection.costs,
+              label: Text(context.l10n.statisticsTabCosts),
+            ),
+            ButtonSegment(
+              value: StatisticsSection.summaries,
+              label: Text(context.l10n.statisticsTabPerformance),
+            ),
+            ButtonSegment(
+              value: StatisticsSection.history,
+              label: Text(context.l10n.statisticsTabHistory),
+            ),
+          ],
+          selected: {section},
+          onSelectionChanged: (values) => onSectionChanged(values.single),
+        ),
+      ),
+      if (section == StatisticsSection.history) ...[
+        const SizedBox(height: 18),
+        StatisticsHistoryHeader(
+          options: filters.options,
+          value: filters.modelFilter,
+          onChanged: onModelChanged,
+          effortValue: filters.effortFilter,
+          onEffortChanged: onEffortChanged,
+          serviceTierValue: filters.serviceTierFilter,
+          onServiceTierChanged: onServiceTierChanged,
+          observationFilters: filters.observationFilters,
+          onObservationFiltersChanged: onObservationFiltersChanged,
+          mismatchesOnly: filters.mismatchesOnly,
+          onMismatchesOnlyChanged: onMismatchesOnlyChanged,
+        ),
+      ],
+    ],
+  );
+}
+
+/// Item range and page controls of the visible partition.
+class StatisticsPaginationView extends StatelessWidget {
+  const StatisticsPaginationView({
+    required this.pagination,
+    required this.onPageChanged,
+    super.key,
+  });
+
+  final StatisticsPaginationProjection pagination;
+  final ValueChanged<int> onPageChanged;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    alignment: WrapAlignment.spaceBetween,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    spacing: 16,
+    runSpacing: 8,
+    children: [
+      Text(
+        context.l10n.statisticsItemRange(
+          pagination.firstItem,
+          pagination.lastItem,
+          pagination.itemCount,
+        ),
+        style: context.text.bodySmall?.copyWith(
+          color: context.colors.onSurfaceVariant,
+        ),
+      ),
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            key: StudioDriverKeys.statisticsPreviousPage,
+            tooltip: context.l10n.statisticsPreviousPage,
+            onPressed: pagination.pageIndex > 0
+                ? () => onPageChanged(pagination.pageIndex - 1)
+                : null,
+            icon: const Icon(Icons.chevron_left),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text(
+              context.l10n.statisticsPageNumber(
+                pagination.itemCount == 0 ? 0 : pagination.pageIndex + 1,
+                pagination.itemCount == 0 ? 0 : pagination.pageCount,
+              ),
+              key: StudioDriverKeys.statisticsPageNumber,
+              style: context.text.labelLarge,
+            ),
+          ),
+          IconButton(
+            key: StudioDriverKeys.statisticsNextPage,
+            tooltip: context.l10n.statisticsNextPage,
+            onPressed: pagination.pageIndex + 1 < pagination.pageCount
+                ? () => onPageChanged(pagination.pageIndex + 1)
+                : null,
+            icon: const Icon(Icons.chevron_right),
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
+/// Body of the visible partition.
+///
+/// It owns the scroll position and keeps the child instance of every row and
+/// group it already rendered, so a publication that changes one entry rebuilds
+/// that entry only.
+class StatisticsBodyView extends StatefulWidget {
+  const StatisticsBodyView({
+    required this.window,
+    required this.section,
+    required this.status,
+    required this.summaries,
+    required this.history,
+    required this.mismatchesOnly,
+    this.costStatistics,
+    this.onOpenHistoryForModel,
+    super.key,
+  });
+
+  final StatisticsWindow window;
+  final StatisticsSection section;
+  final StatisticsStatusProjection status;
+  final StatisticsSummariesProjection summaries;
+  final StatisticsHistoryProjection history;
+  final bool mismatchesOnly;
+  final Widget? costStatistics;
+  final ValueChanged<String>? onOpenHistoryForModel;
+
+  @override
+  State<StatisticsBodyView> createState() => _StatisticsBodyViewState();
+}
+
+class _StatisticsBodyViewState extends State<StatisticsBodyView> {
+  final _scroll = ScrollController();
+  final _rows = <String, _RenderedRow>{};
+  StatisticsSummariesProjection? _renderedSummaries;
+  bool? _renderedCompact;
+  Widget? _metrics;
+  Widget? _summarySection;
+
+  @override
+  void didUpdateWidget(covariant StatisticsBodyView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Only a change of what the reader is looking at resets the position; a
+    // new publication of the same window keeps offset and expansions.
+    if (oldWidget.window != widget.window && _scroll.hasClients) {
+      _scroll.jumpTo(0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Widget _row(StatisticsSample sample, bool compact) {
+    final cached = _rows[sample.callKey];
+    if (cached != null &&
+        identical(cached.sample, sample) &&
+        cached.compact == compact) {
+      return cached.widget;
+    }
+    final key = StudioDriverKeys.statisticsHistoryCall(sample.callKey);
+    final widget = compact
+        ? StatisticsCompactHistoryCard(key: key, sample: sample)
+        : StatisticsWideHistoryRow(key: key, sample: sample);
+    _rows[sample.callKey] = _RenderedRow(sample, compact, widget);
+    return widget;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isCosts = widget.section == StatisticsSection.costs;
+    final isHistory = widget.section == StatisticsSection.history;
+    final history = widget.history;
+    final pageHistory = history.page;
+    // Rows outside the current page are dropped, so the cache stays bounded.
+    if (_rows.length > pageHistory.length) {
+      final live = {for (final sample in pageHistory) sample.callKey};
+      _rows.removeWhere((key, _) => !live.contains(key));
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < (isHistory ? 1100 : 900);
+        if (widget.section == StatisticsSection.summaries) {
+          if (!identical(_renderedSummaries, widget.summaries) ||
+              _renderedCompact != compact) {
+            _renderedSummaries = widget.summaries;
+            _renderedCompact = compact;
+            _metrics = StatisticsPerformanceMetrics(
+              summaries: widget.summaries.total,
+            );
+            _summarySection = StatisticsSummarySection(
+              compact: compact,
+              summaries: widget.summaries.page,
+              showEmptyState: widget.summaries.showEmptyState,
+              onOpenHistoryForModel: widget.onOpenHistoryForModel,
+            );
+          }
+        } else {
+          _renderedSummaries = null;
+          _renderedCompact = null;
+          _metrics = null;
+          _summarySection = null;
+        }
+        return CustomScrollView(
+          key: StudioDriverKeys.statisticsHistory,
+          controller: _scroll,
+          slivers: [
+            if (isCosts)
+              SliverToBoxAdapter(
+                child: widget.costStatistics ?? const SizedBox.shrink(),
+              ),
+            if (widget.section == StatisticsSection.summaries)
+              SliverToBoxAdapter(child: _metrics ?? const SizedBox.shrink()),
+            if (widget.section == StatisticsSection.summaries)
+              SliverToBoxAdapter(
+                child: _summarySection ?? const SizedBox.shrink(),
+              )
+            else if (isHistory && history.filtered.isEmpty) ...[
+              if (history.showEmptyState)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: StatisticsEmptyState(
+                      label: history.sourceCount == 0
+                          ? context.l10n.settingsStatisticsEmpty
+                          : widget.mismatchesOnly
+                          ? context.l10n.settingsStatisticsMismatchEmpty
+                          : context.l10n.settingsStatisticsFilteredEmpty,
+                    ),
+                  ),
+                ),
+            ] else if (isHistory) ...[
+              if (!compact)
+                const SliverToBoxAdapter(child: StatisticsWideHistoryHeader()),
+              SliverList.builder(
+                itemCount: pageHistory.length,
+                itemBuilder: (context, index) =>
+                    _row(pageHistory[index], compact),
+              ),
+            ],
+            if (!widget.status.hasSnapshot && widget.status.isRefreshing)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            const SliverToBoxAdapter(child: SizedBox(height: 16)),
+          ],
+        );
+      },
+    );
+  }
+}
+
+final class _RenderedRow {
+  const _RenderedRow(this.sample, this.compact, this.widget);
+
+  final StatisticsSample sample;
+  final bool compact;
+  final Widget widget;
+}
+
+/// Pure paged statistics presentation for fixture and preview hosts.
+///
+/// The application composes the same pure views through narrow slots; this
+/// entry only derives them from one complete state.
+class StatisticsView extends StatelessWidget {
   const StatisticsView({
     required this.state,
     this.costStatistics,
@@ -45,289 +436,42 @@ class StatisticsView extends StatefulWidget {
   final ValueChanged<String>? onOpenHistoryForModel;
 
   @override
-  State<StatisticsView> createState() => _StatisticsViewState();
-}
-
-class _StatisticsViewState extends State<StatisticsView> {
-  final _scroll = ScrollController();
-  List<StatisticsSample>? _optionsHistory;
-  List<StatisticsSummary>? _optionsSummaries;
-  late StatisticsFilterOptions _options;
-
-  @override
-  void didUpdateWidget(covariant StatisticsView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final before = oldWidget.state;
-    final after = widget.state;
-    if (before.section != after.section ||
-        before.pageIndex != after.pageIndex ||
-        before.modelFilter != after.modelFilter ||
-        before.effortFilter != after.effortFilter ||
-        before.serviceTierFilter != after.serviceTierFilter ||
-        before.observationFilters != after.observationFilters ||
-        before.mismatchesOnly != after.mismatchesOnly) {
-      if (_scroll.hasClients) _scroll.jumpTo(0);
-    }
-  }
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final state = widget.state;
-    final snapshot = state.snapshot;
-    final sourceHistory = snapshot?.history ?? const <StatisticsSample>[];
-    final summaries = snapshot?.summaries ?? const <StatisticsSummary>[];
-    if (!identical(_optionsHistory, sourceHistory) ||
-        !identical(_optionsSummaries, summaries)) {
-      _options = StatisticsFilterOptions.fromMaterials(
-        sourceHistory,
-        summaries,
-      );
-      _optionsHistory = sourceHistory;
-      _optionsSummaries = summaries;
-    }
     final isCosts = state.section == StatisticsSection.costs;
-    final refreshing = isCosts ? widget.costRefreshing : state.isRefreshing;
-    final isHistory = state.section == StatisticsSection.history;
-    final pageHistory = state.pageHistory;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < (isHistory ? 1100 : 900);
-        return SettingsPageLayout(
-          maxWidth: 1320,
-          header: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      context.l10n.settingsStatisticsTitle,
-                      style: context.text.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  FilledButton.tonalIcon(
-                    key: StudioDriverKeys.statisticsRefresh,
-                    onPressed: widget.visible && !refreshing
-                        ? widget.onRefresh
-                        : null,
-                    icon: refreshing
-                        ? const SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.refresh, size: 18),
-                    label: Text(
-                      refreshing
-                          ? context.l10n.statisticsRefreshing
-                          : context.l10n.statisticsRefresh,
-                    ),
-                  ),
-                ],
-              ),
-              if (!isCosts &&
-                  widget.visible &&
-                  snapshot != null &&
-                  (snapshot.statisticsGap || snapshot.readFailed))
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: StatisticsStatusLine(snapshot: snapshot),
-                ),
-              if (!isCosts && widget.visible)
-                StatisticsConnectionStatus(
-                  state: state.connection,
-                  onRefresh: widget.onRefresh,
-                ),
-            ],
-          ),
-          toolbar: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: SegmentedButton<StatisticsSection>(
-                  showSelectedIcon: false,
-                  segments: [
-                    ButtonSegment(
-                      value: StatisticsSection.costs,
-                      label: Text(context.l10n.statisticsTabCosts),
-                    ),
-                    ButtonSegment(
-                      value: StatisticsSection.summaries,
-                      label: Text(context.l10n.statisticsTabPerformance),
-                    ),
-                    ButtonSegment(
-                      value: StatisticsSection.history,
-                      label: Text(context.l10n.statisticsTabHistory),
-                    ),
-                  ],
-                  selected: {state.section},
-                  onSelectionChanged: (values) =>
-                      widget.onSectionChanged(values.single),
-                ),
-              ),
-              if (isHistory) ...[
-                const SizedBox(height: 18),
-                StatisticsHistoryHeader(
-                  options: _options,
-                  value: state.modelFilter,
-                  onChanged: widget.onModelChanged,
-                  effortValue: state.effortFilter,
-                  onEffortChanged: widget.onEffortChanged,
-                  serviceTierValue: state.serviceTierFilter,
-                  onServiceTierChanged: widget.onServiceTierChanged,
-                  observationFilters: state.observationFilters,
-                  onObservationFiltersChanged:
-                      widget.onObservationFiltersChanged,
-                  mismatchesOnly: state.mismatchesOnly,
-                  onMismatchesOnlyChanged: widget.onMismatchesOnlyChanged,
-                ),
-              ],
-            ],
-          ),
-          footer: isCosts
-              ? null
-              : _StatisticsPagination(
-                  state: state,
-                  onPageChanged: widget.onPageChanged,
-                ),
-          child: CustomScrollView(
-            key: StudioDriverKeys.statisticsHistory,
-            controller: _scroll,
-            slivers: [
-              if (isCosts)
-                SliverToBoxAdapter(
-                  child: widget.costStatistics ?? const SizedBox.shrink(),
-                ),
-              if (state.section == StatisticsSection.summaries)
-                SliverToBoxAdapter(
-                  child: StatisticsPerformanceMetrics(summaries: summaries),
-                ),
-              if (state.section == StatisticsSection.summaries)
-                SliverToBoxAdapter(
-                  child: StatisticsSummarySection(
-                    compact: compact,
-                    summaries: state.pageSummaries,
-                    showEmptyState: snapshot != null && !state.isRefreshing,
-                    onOpenHistoryForModel: widget.onOpenHistoryForModel,
-                  ),
-                )
-              else if (isHistory && state.filteredHistory.isEmpty) ...[
-                if (snapshot != null &&
-                    !(sourceHistory.isEmpty &&
-                        (snapshot.statisticsPending ||
-                            snapshot.readFailed ||
-                            snapshot.statisticsGap ||
-                            state.isRefreshing)))
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Center(
-                      child: StatisticsEmptyState(
-                        label: sourceHistory.isEmpty
-                            ? context.l10n.settingsStatisticsEmpty
-                            : state.mismatchesOnly
-                            ? context.l10n.settingsStatisticsMismatchEmpty
-                            : context.l10n.settingsStatisticsFilteredEmpty,
-                      ),
-                    ),
-                  ),
-              ] else if (isHistory) ...[
-                if (!compact)
-                  const SliverToBoxAdapter(
-                    child: StatisticsWideHistoryHeader(),
-                  ),
-                SliverList.builder(
-                  itemCount: pageHistory.length,
-                  itemBuilder: (context, index) {
-                    final sample = pageHistory[index];
-                    final key = StudioDriverKeys.statisticsHistoryCall(
-                      sample.callKey,
-                    );
-                    return compact
-                        ? StatisticsCompactHistoryCard(key: key, sample: sample)
-                        : StatisticsWideHistoryRow(key: key, sample: sample);
-                  },
-                ),
-              ],
-              if (snapshot == null && state.isRefreshing)
-                const SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: Center(child: CircularProgressIndicator()),
-                ),
-              const SliverToBoxAdapter(child: SizedBox(height: 16)),
-            ],
-          ),
-        );
-      },
+    return StatisticsPageScaffold(
+      header: StatisticsHeaderView(
+        status: state.status,
+        visible: visible,
+        refreshing: isCosts ? costRefreshing : state.isRefreshing,
+        showPerformanceStatus: !isCosts,
+        onRefresh: onRefresh,
+      ),
+      toolbar: StatisticsToolbarView(
+        section: state.section,
+        filters: state.filters,
+        onSectionChanged: onSectionChanged,
+        onModelChanged: onModelChanged,
+        onEffortChanged: onEffortChanged,
+        onServiceTierChanged: onServiceTierChanged,
+        onObservationFiltersChanged: onObservationFiltersChanged,
+        onMismatchesOnlyChanged: onMismatchesOnlyChanged,
+      ),
+      footer: isCosts
+          ? null
+          : StatisticsPaginationView(
+              pagination: state.pagination,
+              onPageChanged: onPageChanged,
+            ),
+      child: StatisticsBodyView(
+        window: state.window,
+        section: state.section,
+        status: state.status,
+        summaries: state.summaries,
+        history: state.history,
+        mismatchesOnly: state.filters.mismatchesOnly,
+        costStatistics: costStatistics,
+        onOpenHistoryForModel: onOpenHistoryForModel,
+      ),
     );
   }
-}
-
-class _StatisticsPagination extends StatelessWidget {
-  const _StatisticsPagination({
-    required this.state,
-    required this.onPageChanged,
-  });
-
-  final StatisticsViewState state;
-  final ValueChanged<int> onPageChanged;
-
-  @override
-  Widget build(BuildContext context) => Wrap(
-    alignment: WrapAlignment.spaceBetween,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    spacing: 16,
-    runSpacing: 8,
-    children: [
-      Text(
-        context.l10n.statisticsItemRange(
-          state.firstItem,
-          state.lastItem,
-          state.itemCount,
-        ),
-        style: context.text.bodySmall?.copyWith(
-          color: context.colors.onSurfaceVariant,
-        ),
-      ),
-      Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IconButton(
-            key: StudioDriverKeys.statisticsPreviousPage,
-            tooltip: context.l10n.statisticsPreviousPage,
-            onPressed: state.pageIndex > 0
-                ? () => onPageChanged(state.pageIndex - 1)
-                : null,
-            icon: const Icon(Icons.chevron_left),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Text(
-              context.l10n.statisticsPageNumber(
-                state.itemCount == 0 ? 0 : state.pageIndex + 1,
-                state.itemCount == 0 ? 0 : state.pageCount,
-              ),
-              key: StudioDriverKeys.statisticsPageNumber,
-              style: context.text.labelLarge,
-            ),
-          ),
-          IconButton(
-            key: StudioDriverKeys.statisticsNextPage,
-            tooltip: context.l10n.statisticsNextPage,
-            onPressed: state.pageIndex + 1 < state.pageCount
-                ? () => onPageChanged(state.pageIndex + 1)
-                : null,
-            icon: const Icon(Icons.chevron_right),
-          ),
-        ],
-      ),
-    ],
-  );
 }

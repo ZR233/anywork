@@ -1,4 +1,4 @@
-//! 全局性能投影的刷新回归：周期发布、空闲不发布与关闭时的最终摘要。
+//! 全局性能投影的刷新回归：提交唤醒后采用材料、空闲不发布与关闭时的最终摘要。
 //!
 //! 待迁移的跨域合同：真实供应商的重试回执经 Thread 写入器落到已提交会话费用的端到端回归
 //! （原路径 `code/pl-studio-statistics/src/service/global_projection/refresh_tests.rs` 的
@@ -10,39 +10,33 @@ use crate::ledger::calls::{PurposeUsageProjection, SessionUsageProjection};
 use std::time::Duration;
 
 #[tokio::test]
-async fn changes_wait_for_the_next_period_and_idle_periods_do_not_publish() -> anyhow::Result<()> {
+async fn committed_wakes_adopt_material_without_polling_and_idle_periods_do_not_publish()
+-> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
-    let owner = GlobalStatisticsProjection::new(store.clone(), "periodic-refresh".into());
-    // Establish the initial material before starting the observer or virtual clock.
-    let mut updates = owner.subscribe_state();
-    owner.publish_locked_projection(true).await;
+    let owner = GlobalStatisticsProjection::new(store.clone(), "committed-wake".into());
+    // Register the reader before the projection adopts its first material.
+    let mut updates = owner.subscribe_wake().expect("reader registration");
+    owner.initialize_projection().await;
     updates.changed().await?;
-    assert!(!owner.snapshot().await.statistics_gap);
+    let initial = owner.snapshot().await;
+    assert!(!initial.statistics_gap);
     #[cfg(feature = "benchmarks")]
     let before_idle = store.observation().snapshot();
 
-    tokio::time::pause();
-    owner.start_observer();
     store.mark_statistics_gap();
-    // A status-only material change needs no asynchronous SQL read. Let the real observer
-    // consume its wakeups without advancing the clock: immediate publication is a failure.
-    for _ in 0..3 {
-        tokio::task::yield_now().await;
-    }
-    assert!(!owner.snapshot().await.statistics_gap);
-    tokio::time::advance(Duration::from_millis(999)).await;
-    tokio::task::yield_now().await;
-    assert!(!owner.snapshot().await.statistics_gap);
-    tokio::time::advance(Duration::from_millis(1)).await;
-    updates.changed().await?;
+    // A wake carries no facts; the observer adopts the committed status itself.
+    owner.wake.notify(StatisticsWakeScope::Committed);
+    tokio::time::timeout(Duration::from_secs(5), updates.changed()).await??;
     let published = owner.snapshot().await;
     assert!(published.statistics_gap);
+    assert!(published.revision > initial.revision);
     assert_eq!(owner.snapshot().await.revision, published.revision);
 
-    tokio::time::advance(Duration::from_secs(5)).await;
-    tokio::task::yield_now().await;
-    assert!(!updates.has_changed()?);
+    // Without a wake the owner stays idle: no polling, no publication, no SQL read.
+    let mut pending = Box::pin(updates.changed());
+    assert!(futures::poll!(pending.as_mut()).is_pending());
+    drop(pending);
     assert_eq!(owner.snapshot().await.revision, published.revision);
     #[cfg(feature = "benchmarks")]
     {
@@ -51,7 +45,6 @@ async fn changes_wait_for_the_next_period_and_idle_periods_do_not_publish() -> a
         assert_eq!(idle.counters["sql_performance_summary_read"], 0);
         assert_eq!(idle.counters["materialized_refresh"], 0);
     }
-    tokio::time::resume();
     owner.close().await?;
     assert!(
         owner

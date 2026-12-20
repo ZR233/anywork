@@ -269,7 +269,8 @@ pub(crate) fn observe_global_model_performance(
     cancellation: CancellationToken,
     runtime_cancellation: CancellationToken,
 ) -> LatestObservation<StudioModelPerformanceSnapshot> {
-    let signal = global.subscribe_state();
+    // 先登记按域唤醒，再由观察按需读取已发布投影；唤醒本身不承载事实。
+    let signal = StatisticsWakeSignal::from(global.subscribe_wake());
     let owner = global.clone();
     LatestObservation::open(
         signal,
@@ -282,6 +283,39 @@ pub(crate) fn observe_global_model_performance(
         },
         |value| value.revision,
     )
+}
+
+/// 统计所有者的按域唤醒：已关闭的 owner 不再等待，直接结束本次观察。
+enum StatisticsWakeSignal {
+    Registered(pl_bus::Subscription<(), pl_bus::Signal>),
+    Closed,
+}
+
+impl From<Option<pl_bus::Subscription<(), pl_bus::Signal>>> for StatisticsWakeSignal {
+    fn from(registration: Option<pl_bus::Subscription<(), pl_bus::Signal>>) -> Self {
+        match registration {
+            Some(subscription) => Self::Registered(subscription),
+            None => Self::Closed,
+        }
+    }
+}
+
+impl pl_observation::PullSignal for StatisticsWakeSignal {
+    async fn changed(&mut self) -> Result<(), pl_observation::SignalClosed> {
+        match self {
+            Self::Registered(subscription) => subscription
+                .changed()
+                .await
+                .map_err(|_| pl_observation::SignalClosed),
+            Self::Closed => Err(pl_observation::SignalClosed),
+        }
+    }
+
+    fn mark_current(&mut self) {
+        if let Self::Registered(subscription) = self {
+            subscription.mark_current();
+        }
+    }
 }
 
 /// 协议 RunCapture 的账本适配：账本 owner 在 `pl-studio-statistics`，不能反向实现

@@ -1,17 +1,20 @@
 use pl_studio_statistics::{
     AcpCostClassification, AcpCostCoverageScope, AcpCostDelta, AcpCostGap, AcpCostInterval,
-    AcpCostObservation, AcpCostSessionOrigin, AcpMeasurement, AcpPromptCostScope, AcpRemoteSession,
+    AcpCostObservation, AcpCostSessionOrigin, AcpGeneration, AcpPromptCostScope, AcpRemoteSession,
     AgentExecutionKey, AgentId, AgentKey, CommittedCosts, CostAssessment, CostCompleteness,
     CostEvidence, CostGroupBy, CostGroupKey, CostQuery, CostReducer, CostScope, CostTotals,
-    CostValue, Currency, Decimal, Evidence, LiveObservation, MeasurementWindow, Money,
-    ObservationUnit, Outcome, ReportedCostKind, RunCorrelation, SessionId, Source,
-    StatisticsAdmissionError, StatisticsInput, StatisticsPhase, TerminalObservation, ThreadId,
-    UsageCosts, UsageCounters, UsageReportStatus, ZeroCostReason,
+    CostValue, Currency, Decimal, Evidence, LiveObservation, Money, ObservationUnit, Outcome,
+    ReportedCostKind, RunCorrelation, SessionId, Source, StatisticsAdmissionError, StatisticsInput,
+    StatisticsPhase, TerminalObservation, ThreadId, UsageCosts, UsageCounters, UsageReportStatus,
+    ZeroCostReason,
 };
 
 use AcpCostCoverageScope::{LocalInterval, Unspecified};
+
 use AcpCostSessionOrigin::{Adopted, Fresh};
+
 use CostCompleteness::{Complete, CompleteZero, Empty, Partial, Unknown};
+
 use ReportedCostKind::{Actual, Standard, Unclassified};
 
 fn exact(amount: &str) -> Decimal {
@@ -320,8 +323,41 @@ fn live_and_terminal_replays_do_not_advance_cost_ledger() {
     assert!(after.health.statistics_gap);
 }
 
+fn generation_input(agent: &AgentKey, parent: &str, index: u64) -> AcpGeneration {
+    let conversation_id = "log".to_owned();
+    AcpGeneration {
+        record_id: pl_studio_statistics::acp_generation_record_id(
+            "account",
+            &conversation_id,
+            index,
+        ),
+        prompt_record_id: parent.into(),
+        run_id: "run".into(),
+        agent: agent.clone(),
+        account_id: "account".into(),
+        account_name: None,
+        conversation_id,
+        generation_index: index,
+        prompt_index: 1,
+        completed_at: 5,
+        usage: UsageCounters {
+            output_tokens: Some(42),
+            ..Default::default()
+        },
+        timing: pl_studio_statistics::TimingObservation {
+            ttft_millis: None,
+            decode_millis: None,
+            response_millis: Some(5),
+            first_output_source: pl_studio_statistics::FirstOutputSource::Unobserved,
+        },
+        reported_model: None,
+        configured_model: None,
+        effort: None,
+    }
+}
+
 #[test]
-fn measurement_replaces_estimate_without_overwriting_original_or_other_dimension() {
+fn a_generation_never_enters_cost_attribution() {
     let lease = execution("agent", "first");
     let mut reducer = CostReducer::default();
     reducer.bind_execution(lease.clone()).unwrap();
@@ -334,92 +370,35 @@ fn measurement_replaces_estimate_without_overwriting_original_or_other_dimension
         },
     );
     submit(&mut reducer, &lease, original.clone());
-    let mut measurement = AcpMeasurement {
-        record_id: "prompt".into(),
-        run_id: "run".into(),
-        window: MeasurementWindow {
-            started_at_millis: 1,
-            finished_at_millis: 5,
-        },
-        agent: lease.agent.clone(),
-        account_id: "account".into(),
-        conversation_id: "log".into(),
-        prompt_index: 1,
-        usage: UsageCounters {
-            output_tokens: Some(42),
-            ..UsageCounters::default()
-        },
-        response_millis: 5,
-        calls: 1,
-        reported_model: None,
-        costs: None,
-    };
-    // Usage can settle before charge evidence is available.
-    assert!(
-        reducer
-            .apply(&lease, StatisticsInput::AcpMeasurement(measurement.clone()))
-            .unwrap()
-    );
-    let estimate_revision = reducer.revision();
-    measurement.costs = Some(Box::new(UsageCosts {
-        standard: CostAssessment::default(),
-        actual: known("USD", exact("0.25"), CostEvidence::ProviderConfirmed),
-    }));
-    assert!(
-        reducer
-            .apply(&lease, StatisticsInput::AcpMeasurement(measurement.clone()))
-            .unwrap()
-    );
+    let revision = reducer.revision();
+
+    // 生成明细不携带费用证据：既不替换轮次费用，也不新增费用记录。
     assert!(
         !reducer
-            .apply(&lease, StatisticsInput::AcpMeasurement(measurement.clone()))
+            .apply(
+                &lease,
+                StatisticsInput::AcpGeneration(Box::new(generation_input(
+                    &lease.agent,
+                    "prompt",
+                    0
+                )))
+            )
             .unwrap()
     );
-    let snapshot = reducer.agent_snapshot(&lease.agent);
-    assert_eq!(snapshot.revision, estimate_revision + 1);
-    assert_eq!(snapshot.costs.actual.amounts[0].known_amount, exact("0.25"));
-    assert_eq!(snapshot.costs.actual.amounts[0].estimated_amount, None);
-    assert_eq!(
-        snapshot.costs.actual.amounts[0].confirmed_amount,
-        Some(exact("0.25"))
-    );
-    assert_eq!(
-        snapshot.costs.actual.coverage.acp_prompts.confirmed_records,
-        1
-    );
-    assert_eq!(
-        snapshot
-            .costs
-            .actual
-            .coverage
-            .native_attempts
-            .confirmed_records,
-        0
-    );
-    assert_eq!(snapshot.costs.standard.completeness, CompleteZero);
+    assert_eq!(reducer.revision(), revision);
     assert_eq!(
         reducer.original_terminal(&lease.agent, ObservationUnit::AcpPrompt, "prompt"),
         Some(&original)
     );
-    let effective = reducer
-        .effective_terminal(&lease.agent, ObservationUnit::AcpPrompt, "prompt")
-        .unwrap();
-    assert_eq!(effective.record_id, original.record_id);
-    assert_eq!(effective.usage.output_tokens, Some(42));
-    assert_eq!(effective.usage.input_tokens, None);
-
-    measurement.costs.as_mut().unwrap().actual =
-        known("USD", exact("0.5"), CostEvidence::ProviderConfirmed);
-    assert!(
+    assert_eq!(
         reducer
-            .apply(&lease, StatisticsInput::AcpMeasurement(measurement))
-            .is_err()
+            .effective_terminal(&lease.agent, ObservationUnit::AcpPrompt, "prompt")
+            .map(|terminal| terminal.usage.output_tokens),
+        Some(original.usage.output_tokens)
     );
-    let conflict = reducer.agent_snapshot(&lease.agent);
-    assert!(conflict.health.statistics_gap);
-    assert_eq!(conflict.costs.standard.completeness, CompleteZero);
-    assert_eq!(conflict.costs.actual.completeness, Partial);
-    assert_eq!(amount(&conflict.costs.actual, "USD"), Some(exact("0.25")));
+    let snapshot = reducer.agent_snapshot(&lease.agent);
+    assert_eq!(snapshot.costs.actual.amounts[0].known_amount, exact("0.3"));
+    assert_eq!(snapshot.costs.standard.completeness, CompleteZero);
 }
 
 #[test]

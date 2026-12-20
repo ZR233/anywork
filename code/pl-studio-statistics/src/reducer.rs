@@ -571,6 +571,12 @@ impl AgentUsageTotals {
                 next.known_internal_api_calls
                     .record(observation.call_count, StatisticsCounter::InternalApiCalls)?;
             }
+            ObservationUnit::AcpGeneration => {
+                // A verified generation is exactly one internal call of its prompt; it is
+                // never a prompt of its own and never contributes a prompt outcome.
+                next.known_internal_api_calls
+                    .record(Some(1), StatisticsCounter::InternalApiCalls)?;
+            }
         }
         *self = next;
         Ok(())

@@ -4748,6 +4748,7 @@ async fn statistics_settled_waits_for_a_terminal_claimed_before_the_driver_finis
                 sequence: 1,
             },
             started_at: SystemTime::UNIX_EPOCH,
+            text: None,
             model: None,
             effort: None,
         })

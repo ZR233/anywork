@@ -10,7 +10,16 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types/agent.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+
+/// How a delivered publication may be consumed.
+enum BridgeStatisticsDelivery {
+  /// No predecessor exists in this owner; consumers read the complete baseline.
+  baseline,
+
+  /// Stable-identity updates and removals relative to the base material revisions.
+  changes,
+}
 
 class BridgeStatisticsEffortPage {
   final String ownerEpoch;
@@ -140,6 +149,13 @@ class BridgeStatisticsFeedHeader {
   final bool statisticsGap;
   final bool readFailed;
 
+  /// Complete baseline or stable-identity changes relative to the base material revisions.
+  final BridgeStatisticsDelivery delivery;
+  final BigInt baseSummariesRevision;
+  final BigInt baseHistoryRevision;
+  final BigInt summaryChangeCount;
+  final BigInt historyChangeCount;
+
   const BridgeStatisticsFeedHeader({
     required this.ownerEpoch,
     required this.feedId,
@@ -152,6 +168,11 @@ class BridgeStatisticsFeedHeader {
     required this.statisticsPending,
     required this.statisticsGap,
     required this.readFailed,
+    required this.delivery,
+    required this.baseSummariesRevision,
+    required this.baseHistoryRevision,
+    required this.summaryChangeCount,
+    required this.historyChangeCount,
   });
 
   @override
@@ -166,7 +187,12 @@ class BridgeStatisticsFeedHeader {
       historyCount.hashCode ^
       statisticsPending.hashCode ^
       statisticsGap.hashCode ^
-      readFailed.hashCode;
+      readFailed.hashCode ^
+      delivery.hashCode ^
+      baseSummariesRevision.hashCode ^
+      baseHistoryRevision.hashCode ^
+      summaryChangeCount.hashCode ^
+      historyChangeCount.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -183,7 +209,102 @@ class BridgeStatisticsFeedHeader {
           historyCount == other.historyCount &&
           statisticsPending == other.statisticsPending &&
           statisticsGap == other.statisticsGap &&
-          readFailed == other.readFailed;
+          readFailed == other.readFailed &&
+          delivery == other.delivery &&
+          baseSummariesRevision == other.baseSummariesRevision &&
+          baseHistoryRevision == other.baseHistoryRevision &&
+          summaryChangeCount == other.summaryChangeCount &&
+          historyChangeCount == other.historyChangeCount;
+}
+
+/// One stable-identity history change; a removal carries no sample.
+class BridgeStatisticsHistoryChange {
+  final String threadId;
+  final String callId;
+
+  /// Index of an update in the projected material; `None` for a removal.
+  final BigInt? position;
+  final BridgeStatisticsSample? sample;
+
+  const BridgeStatisticsHistoryChange({
+    required this.threadId,
+    required this.callId,
+    this.position,
+    this.sample,
+  });
+
+  @override
+  int get hashCode =>
+      threadId.hashCode ^ callId.hashCode ^ position.hashCode ^ sample.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeStatisticsHistoryChange &&
+          runtimeType == other.runtimeType &&
+          threadId == other.threadId &&
+          callId == other.callId &&
+          position == other.position &&
+          sample == other.sample;
+}
+
+class BridgeStatisticsHistoryChangePage {
+  final String ownerEpoch;
+  final String feedId;
+  final String scopeId;
+  final BigInt publicationRevision;
+  final BigInt materialRevision;
+  final BigInt baseMaterialRevision;
+  final BigInt offset;
+  final BigInt totalCount;
+  final BigInt? nextOffset;
+  final BigInt sourceBytes;
+  final List<BridgeStatisticsHistoryChange> items;
+
+  const BridgeStatisticsHistoryChangePage({
+    required this.ownerEpoch,
+    required this.feedId,
+    required this.scopeId,
+    required this.publicationRevision,
+    required this.materialRevision,
+    required this.baseMaterialRevision,
+    required this.offset,
+    required this.totalCount,
+    this.nextOffset,
+    required this.sourceBytes,
+    required this.items,
+  });
+
+  @override
+  int get hashCode =>
+      ownerEpoch.hashCode ^
+      feedId.hashCode ^
+      scopeId.hashCode ^
+      publicationRevision.hashCode ^
+      materialRevision.hashCode ^
+      baseMaterialRevision.hashCode ^
+      offset.hashCode ^
+      totalCount.hashCode ^
+      nextOffset.hashCode ^
+      sourceBytes.hashCode ^
+      items.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeStatisticsHistoryChangePage &&
+          runtimeType == other.runtimeType &&
+          ownerEpoch == other.ownerEpoch &&
+          feedId == other.feedId &&
+          scopeId == other.scopeId &&
+          publicationRevision == other.publicationRevision &&
+          materialRevision == other.materialRevision &&
+          baseMaterialRevision == other.baseMaterialRevision &&
+          offset == other.offset &&
+          totalCount == other.totalCount &&
+          nextOffset == other.nextOffset &&
+          sourceBytes == other.sourceBytes &&
+          items == other.items;
 }
 
 class BridgeStatisticsHistoryPage {
@@ -463,6 +584,163 @@ class BridgeStatisticsSummary {
           averageTtftMillis == other.averageTtftMillis &&
           averageResponseMillis == other.averageResponseMillis &&
           effortCount == other.effortCount;
+}
+
+/// One stable-identity summary change; a removal carries no material.
+class BridgeStatisticsSummaryChange {
+  final String accountId;
+  final String modelId;
+
+  /// Index of an update in the projected material; `None` for a removal.
+  final BigInt? position;
+  final BridgeStatisticsSummaryMaterial? summary;
+
+  const BridgeStatisticsSummaryChange({
+    required this.accountId,
+    required this.modelId,
+    this.position,
+    this.summary,
+  });
+
+  @override
+  int get hashCode =>
+      accountId.hashCode ^
+      modelId.hashCode ^
+      position.hashCode ^
+      summary.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeStatisticsSummaryChange &&
+          runtimeType == other.runtimeType &&
+          accountId == other.accountId &&
+          modelId == other.modelId &&
+          position == other.position &&
+          summary == other.summary;
+}
+
+class BridgeStatisticsSummaryChangePage {
+  final String ownerEpoch;
+  final String feedId;
+  final String scopeId;
+  final BigInt publicationRevision;
+  final BigInt materialRevision;
+  final BigInt baseMaterialRevision;
+  final BigInt offset;
+  final BigInt totalCount;
+  final BigInt? nextOffset;
+  final BigInt sourceBytes;
+  final List<BridgeStatisticsSummaryChange> items;
+
+  const BridgeStatisticsSummaryChangePage({
+    required this.ownerEpoch,
+    required this.feedId,
+    required this.scopeId,
+    required this.publicationRevision,
+    required this.materialRevision,
+    required this.baseMaterialRevision,
+    required this.offset,
+    required this.totalCount,
+    this.nextOffset,
+    required this.sourceBytes,
+    required this.items,
+  });
+
+  @override
+  int get hashCode =>
+      ownerEpoch.hashCode ^
+      feedId.hashCode ^
+      scopeId.hashCode ^
+      publicationRevision.hashCode ^
+      materialRevision.hashCode ^
+      baseMaterialRevision.hashCode ^
+      offset.hashCode ^
+      totalCount.hashCode ^
+      nextOffset.hashCode ^
+      sourceBytes.hashCode ^
+      items.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeStatisticsSummaryChangePage &&
+          runtimeType == other.runtimeType &&
+          ownerEpoch == other.ownerEpoch &&
+          feedId == other.feedId &&
+          scopeId == other.scopeId &&
+          publicationRevision == other.publicationRevision &&
+          materialRevision == other.materialRevision &&
+          baseMaterialRevision == other.baseMaterialRevision &&
+          offset == other.offset &&
+          totalCount == other.totalCount &&
+          nextOffset == other.nextOffset &&
+          sourceBytes == other.sourceBytes &&
+          items == other.items;
+}
+
+/// Complete summary material of one identity, including its effort breakdowns.
+class BridgeStatisticsSummaryMaterial {
+  final String accountId;
+  final String accountDisplayName;
+  final String modelId;
+  final BigInt sampleCount;
+  final BigInt completionTokens;
+  final BigInt totalTtftMillis;
+  final BigInt ttftSampleCount;
+  final BigInt totalResponseMillis;
+  final double tokensPerSecond;
+  final double? averageTtftMillis;
+  final double averageResponseMillis;
+  final List<BridgeStatisticsEffortSummary> effortBreakdowns;
+
+  const BridgeStatisticsSummaryMaterial({
+    required this.accountId,
+    required this.accountDisplayName,
+    required this.modelId,
+    required this.sampleCount,
+    required this.completionTokens,
+    required this.totalTtftMillis,
+    required this.ttftSampleCount,
+    required this.totalResponseMillis,
+    required this.tokensPerSecond,
+    this.averageTtftMillis,
+    required this.averageResponseMillis,
+    required this.effortBreakdowns,
+  });
+
+  @override
+  int get hashCode =>
+      accountId.hashCode ^
+      accountDisplayName.hashCode ^
+      modelId.hashCode ^
+      sampleCount.hashCode ^
+      completionTokens.hashCode ^
+      totalTtftMillis.hashCode ^
+      ttftSampleCount.hashCode ^
+      totalResponseMillis.hashCode ^
+      tokensPerSecond.hashCode ^
+      averageTtftMillis.hashCode ^
+      averageResponseMillis.hashCode ^
+      effortBreakdowns.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeStatisticsSummaryMaterial &&
+          runtimeType == other.runtimeType &&
+          accountId == other.accountId &&
+          accountDisplayName == other.accountDisplayName &&
+          modelId == other.modelId &&
+          sampleCount == other.sampleCount &&
+          completionTokens == other.completionTokens &&
+          totalTtftMillis == other.totalTtftMillis &&
+          ttftSampleCount == other.ttftSampleCount &&
+          totalResponseMillis == other.totalResponseMillis &&
+          tokensPerSecond == other.tokensPerSecond &&
+          averageTtftMillis == other.averageTtftMillis &&
+          averageResponseMillis == other.averageResponseMillis &&
+          effortBreakdowns == other.effortBreakdowns;
 }
 
 class BridgeStatisticsSummaryPage {

@@ -1,17 +1,17 @@
 //! ACP 输入事实 → 存储层 writer mutation。
 //!
 //! 这里只做身份绑定与字段搬运：不解释 ACP 协议、不重新估算 token、不判断价格。
-//! `Terminal` 落账本（含可选正文估算样本），`AcpMeasurement` 原地补全同一终态，
+//! `Terminal` 落账本（含可选正文估算样本），`AcpGeneration` 落一条已归属的生成明细，
 //! `AcpCost` 的 baseline/增量判定由持久化状态在唯一 writer 内完成，这里只交付
 //! "远端会话是否为本次新建"的事实。
 
 use crate::{
-    AcpCostObservation, AcpMeasurement, ObservationUnit, Outcome, StatisticsAdmissionError,
-    TerminalObservation,
+    AcpCostObservation, AcpGeneration, ObservationUnit, Outcome, StatisticsAdmissionError,
+    TerminalObservation, acp_generation_record_id,
 };
 
 use crate::ledger::calls::{
-    AcpCostFact, AcpEstimateSample, AcpMeasuredIdentity, AcpMeasurementFact, AcpTerminalFact,
+    AcpCostFact, AcpEstimateSample, AcpGenerationFact, AcpGenerationSample, AcpTerminalFact,
 };
 
 use super::{native::call_agent_key, sink::Lease};
@@ -65,65 +65,93 @@ pub(super) fn terminal_fact(
     })
 }
 
-/// 是否值得为这条终态保留 AGY 补全所需的冻结副本（有界）。
-pub(super) fn measurement_candidate(observation: &TerminalObservation) -> bool {
-    observation.unit == ObservationUnit::AcpPrompt && observation.outcome == Outcome::Succeeded
-}
-
-/// AGY 实测 → 同一终态的补全事实：先按合同 `upgrade` 从本执行实例保留的冻结终态派生
-/// 补全后的 observation，再交给 writer 比对证据身份。终态不在此实例的保留窗口内时拒绝，
-/// 由生产者标记测量缺口，文本估算保持不变。
-pub(super) fn measurement_fact(
+/// 已验证的 AGY 生成明细 → 账本事实。
+///
+/// 调用身份只能由外部证据派生，归属必须与绑定写端一致；writer 再按
+/// `(account, conversation, generation_index)` 唯一性与已结算字段比对。
+pub(super) fn generation_fact(
     lease: &Lease,
-    measurement: &AcpMeasurement,
-) -> Result<AcpMeasurementFact, StatisticsAdmissionError> {
-    if measurement.agent != lease.execution().agent {
+    generation: &AcpGeneration,
+) -> Result<AcpGenerationFact, StatisticsAdmissionError> {
+    if generation.agent != lease.execution().agent {
         return Err(StatisticsAdmissionError::Conflict {
-            reason: "measurement agent differs from the bound sink",
+            reason: "generation agent differs from the bound sink",
         });
     }
-    let terminal = lease
-        .state()
-        .measurement_candidate(&measurement.record_id)
-        .ok_or(StatisticsAdmissionError::Conflict {
-            reason: "measurement has no admitted terminal retained by this execution",
-        })?;
-    let upgraded = measurement.upgrade(&terminal)?;
-    let output_tokens = upgraded
-        .usage
-        .output_tokens
-        .ok_or(StatisticsAdmissionError::Invalid {
-            reason: "upgraded terminal is missing measured output tokens",
-        })?;
+    if generation.record_id
+        != acp_generation_record_id(
+            &generation.account_id,
+            &generation.conversation_id,
+            generation.generation_index,
+        )
+    {
+        return Err(StatisticsAdmissionError::Invalid {
+            reason: "generation record id is not derived from its evidence",
+        });
+    }
+    let observation = generation.observation()?;
     let observation_json =
-        serde_json::to_string(&upgraded).map_err(|_| StatisticsAdmissionError::Invalid {
-            reason: "upgraded terminal could not be serialized",
+        serde_json::to_string(&observation).map_err(|_| StatisticsAdmissionError::Invalid {
+            reason: "generation observation could not be serialized",
         })?;
-    let prompt_index =
-        i64::try_from(measurement.prompt_index).map_err(|_| StatisticsAdmissionError::Invalid {
-            reason: "measurement prompt index exceeds SQLite range",
-        })?;
-    Ok(AcpMeasurementFact {
+    let narrow = |value: u64, reason: &'static str| {
+        i64::try_from(value).map_err(|_| StatisticsAdmissionError::Invalid { reason })
+    };
+    let output_tokens =
+        observation
+            .usage
+            .output_tokens
+            .ok_or(StatisticsAdmissionError::Invalid {
+                reason: "generation is missing measured output tokens",
+            })?;
+    let response_millis =
+        observation
+            .timing
+            .response_millis
+            .ok_or(StatisticsAdmissionError::Invalid {
+                reason: "generation is missing its response time",
+            })?;
+    let optional = |value: Option<u64>, reason: &'static str| {
+        value.map(|value| narrow(value, reason)).transpose()
+    };
+    Ok(AcpGenerationFact {
         agent: call_agent_key(&lease.execution().agent)?,
+        instance_id: lease.execution().instance_id.clone(),
+        root_thread_id: lease.root_thread_id().as_str().to_owned(),
         thread_id: lease.execution().thread_id.as_str().to_owned(),
-        run_id: Some(measurement.run_id.clone()),
-        record_id: measurement.record_id.clone(),
-        account_id: measurement.account_id.clone(),
-        conversation_id: measurement.conversation_id.clone(),
-        prompt_index,
-        output_tokens,
-        response_millis: measurement.response_millis,
-        call_count: Some(measurement.calls),
+        run_id: Some(generation.run_id.clone()),
+        record_id: generation.record_id.clone(),
+        parent_record_id: generation.prompt_record_id.clone(),
+        completed_at: generation.completed_at,
         observation_json,
-        sample: (terminal.outcome == Outcome::Succeeded).then(|| AcpMeasuredIdentity {
-            account_display_name: terminal
+        account_id: generation.account_id.clone(),
+        conversation_id: generation.conversation_id.clone(),
+        generation_index: narrow(
+            generation.generation_index,
+            "generation index exceeds SQLite range",
+        )?,
+        sample: AcpGenerationSample {
+            account_display_name: generation
                 .account_name
                 .clone()
-                .or_else(|| terminal.account_id.clone())
-                .unwrap_or_default(),
-            reported_model: upgraded.reported_model.clone(),
-            effort: terminal.effort.clone(),
-        }),
+                .unwrap_or_else(|| generation.account_id.clone()),
+            reported_model: generation.reported_model.clone(),
+            configured_model: generation.configured_model.clone(),
+            effort: generation.effort.clone(),
+            output_tokens: narrow(output_tokens, "generation output exceeds SQLite range")?,
+            ttft_millis: optional(
+                observation.timing.ttft_millis,
+                "generation first token exceeds SQLite range",
+            )?,
+            decode_millis: optional(
+                observation.timing.decode_millis,
+                "generation decode time exceeds SQLite range",
+            )?,
+            response_millis: narrow(
+                response_millis,
+                "generation response time exceeds SQLite range",
+            )?,
+        },
     })
 }
 
