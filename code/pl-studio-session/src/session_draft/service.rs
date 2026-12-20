@@ -212,8 +212,10 @@ impl SessionDraftService {
                         finish_discard(&paths, &scope, &active.thread_id)?;
                     }
                 }
-                let mut content = SessionDraftContent::default();
-                content.workspace_id = workspace_id;
+                let content = SessionDraftContent {
+                    workspace_id,
+                    ..SessionDraftContent::default()
+                };
                 let draft = SessionDraft {
                     identity: new_root_identity()?,
                     revision: 0,

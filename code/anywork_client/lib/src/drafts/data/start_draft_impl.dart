@@ -82,12 +82,10 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   ValueObservation<Map<String, List<ComposerSubmission>>> get submissions =>
       _submissions;
 
-  @override
-  Future<void> open(String workspaceId) async {
-    if (_closed || _exitRequested || _dependencies.isClosed) return;
+  Future<bool> _switchWorkspaceLocked(String workspaceId) async {
     final previousWorkspaceId = _workspaceId;
     final changed = previousWorkspaceId != workspaceId;
-    if (!changed && _saved != null) return;
+    if (!changed && _saved != null) return false;
     if (changed && _pendingStart == null) {
       // Flush any debounced edit belonging to the previous workspace before
       // switching to the target workspace's independent draft scope.
@@ -97,12 +95,12 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         _saveTimer?.cancel();
         _saveTimer = null;
         try {
-          await _writes.enqueue(_save);
+          await _save();
         } catch (_) {
           // Best-effort flush of previous workspace draft before switching.
         }
       }
-      if (_closed || _exitRequested || _dependencies.isClosed) return;
+      if (_closed || _exitRequested || _dependencies.isClosed) return false;
       _saveTimer?.cancel();
       _saveTimer = null;
       _saved = null;
@@ -123,8 +121,19 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     }
     _workspaceId = workspaceId;
     if (changed) _publish();
+    return changed;
+  }
+
+  @override
+  Future<void> open(String workspaceId) async {
+    if (_closed || _exitRequested || _dependencies.isClosed) return;
+    if (_workspaceId == workspaceId && _saved != null) return;
     try {
       await _writes.enqueue(() async {
+        if (_closed || _exitRequested || _dependencies.isClosed) return;
+        if (_workspaceId == workspaceId && _saved != null) return;
+        final changed = await _switchWorkspaceLocked(workspaceId);
+        if (_closed || _exitRequested || _dependencies.isClosed) return;
         final draft = await _load(workspaceId: workspaceId);
         if (draft.activeStart case final request?
             when _pendingStart == request) {
@@ -588,6 +597,9 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   ) {
     if (!_editable || sources.isEmpty) return Future.value();
     return _writes.enqueue(() async {
+      if (_workspaceId != workspaceId) {
+        await _switchWorkspaceLocked(workspaceId);
+      }
       final draft = await _save();
       final next = await _transport.addSessionDraftAttachments(
         draft.threadId,
@@ -604,6 +616,9 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   Future<void> removeAttachment(String workspaceId, String attachmentId) {
     if (!_editable) return Future.value();
     return _writes.enqueue(() async {
+      if (_workspaceId != workspaceId) {
+        await _switchWorkspaceLocked(workspaceId);
+      }
       final draft = await _save();
       final next = await _transport.removeSessionDraftAttachment(
         draft.threadId,

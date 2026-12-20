@@ -50,7 +50,7 @@ impl<N: NativePreparationHost> Clone for ChildThreadRequest<N> {
             task_summary: self.task_summary.clone(),
             writable_paths: self.writable_paths.clone(),
             review_target_agent_id: self.review_target_agent_id.clone(),
-            review_feedback: self.review_feedback.clone(),
+            review_feedback: self.review_feedback,
             review_target: self.review_target.clone(),
             review_workspace: self.review_workspace.clone(),
             metadata: self.metadata.clone(),

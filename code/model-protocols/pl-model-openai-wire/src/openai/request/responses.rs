@@ -390,7 +390,7 @@ impl ResponsesRequestBody {
             .base
             .support_verbosity
             .filter(|supported| *supported)
-            .and_then(|_| model.base.default_verbosity.as_deref())
+            .and(model.base.default_verbosity.as_deref())
             .filter(|verbosity| !verbosity.trim().is_empty())
             .map(|verbosity| ResponsesTextControls {
                 verbosity: verbosity.to_owned(),

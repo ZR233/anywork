@@ -51,7 +51,7 @@ impl<B: SessionBackends> EntryRegistry<B> {
         let live = targets
             .iter()
             .map(|(_, id)| id.as_str())
-            .filter(|id| purpose == ClosePurpose::Delete || self.contains_thread(*id))
+            .filter(|id| purpose == ClosePurpose::Delete || self.contains_thread(id))
             .collect::<BTreeSet<_>>();
         let mut dependencies: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for id in &live {

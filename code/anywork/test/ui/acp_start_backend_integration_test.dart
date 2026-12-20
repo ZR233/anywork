@@ -299,12 +299,16 @@ void main() {
     final fixture = await _mount(tester, port: port, remoteSshProject: true);
     final draft = fixture.graph.client.drafts.startDraft;
     final workspaceId = fixture.workspaceId;
-    final original = await fixture.transport.openSessionDraft();
+    final original = await fixture.transport.openSessionDraft(
+      workspaceId: workspaceId,
+    );
     draft.setWorkspaceMode(workspaceId, ThreadWorkspaceMode.worktree);
     draft.setAcpService(workspaceId, 'test-acp');
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
-    final saved = await fixture.transport.openSessionDraft();
+    final saved = await fixture.transport.openSessionDraft(
+      workspaceId: workspaceId,
+    );
     expect(saved.threadId, original.threadId);
     expect(saved.edit.workspaceId, 'remote-acp-project');
     expect(saved.edit.project.workspaceMode, ThreadWorkspaceMode.worktree);
