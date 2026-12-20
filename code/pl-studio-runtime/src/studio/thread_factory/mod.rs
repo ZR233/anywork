@@ -121,6 +121,25 @@ struct NativeToolAdmissions {
     changed: tokio::sync::Notify,
 }
 
+/// RAII guard clearing a staged initial model route on drop (including cancellation or error paths).
+pub(in crate::studio) struct InitialRouteGuard {
+    routes: Arc<
+        std::sync::Mutex<
+            std::collections::BTreeMap<String, super::model_route::ThreadModelSelection>,
+        >,
+    >,
+    thread_id: String,
+}
+
+impl Drop for InitialRouteGuard {
+    fn drop(&mut self) {
+        self.routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.thread_id);
+    }
+}
+
 impl StudioThreadFactory {
     /// Use the exact same directory, store and recovery handles for physical assembly
     /// and member services. The recovery callback only retains a weak host reference.
@@ -350,18 +369,15 @@ impl StudioThreadFactory {
         &self,
         id: &str,
         route: super::model_route::ThreadModelSelection,
-    ) {
+    ) -> InitialRouteGuard {
         self.initial_routes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id.to_owned(), route);
-    }
-
-    pub(in crate::studio) fn clear_initial_route(&self, id: &str) {
-        self.initial_routes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(id);
+        InitialRouteGuard {
+            routes: Arc::clone(&self.initial_routes),
+            thread_id: id.to_owned(),
+        }
     }
 
     fn initial_route(&self, id: &str) -> Option<super::model_route::ThreadModelSelection> {
@@ -402,7 +418,9 @@ impl std::fmt::Debug for StudioThreadFactory {
     }
 }
 
-impl crate::session::StudioActivationFactory for StudioThreadFactory {
+impl crate::session::StudioActivationFactory<crate::session::NativeResources>
+    for StudioThreadFactory
+{
     async fn prepare_execution(
         &self,
         identity: &crate::session::ThreadActivation,
@@ -522,7 +540,7 @@ mod review_archive_tests {
         entered: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<PreparationHandoff>>>,
     }
 
-    impl StudioActivationFactory for CapturedPreparation {
+    impl StudioActivationFactory<crate::session::NativeResources> for CapturedPreparation {
         async fn prepare_execution(
             &self,
             _: &ThreadActivation,

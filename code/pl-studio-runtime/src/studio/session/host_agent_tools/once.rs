@@ -138,8 +138,11 @@ impl SessionRuntime {
         id: &str,
     ) -> Option<Arc<DirectReport>> {
         let state = self.0.state();
-        let native = state.session.members.entries.get(id)?.native().ok()?;
-        crate::session::native_preparation_scope(&native.attachment.resources)
+        let native = state.session.members.get(id)?.native().ok()?;
+        native
+            .attachment
+            .resources
+            .clone()
             .direct_report
             .get()
             .cloned()

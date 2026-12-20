@@ -111,7 +111,6 @@ impl SessionRuntime {
             state
                 .session
                 .members
-                .entries
                 .get(parent_thread_id)
                 .and_then(|entry| match &entry.runtime {
                     crate::session::AgentRuntime::Native(native)

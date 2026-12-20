@@ -47,13 +47,16 @@ pub(crate) mod permission_projection;
 pub(crate) mod plan_confirmation;
 pub(crate) mod user_input;
 
-pub(crate) use agent_runtime::AcpHostExt;
-pub(crate) use agent_runtime::NativeResources;
-pub(crate) use agent_runtime::{PreparedResourcesExt, native_preparation_scope};
-pub(crate) use pl_studio_session::members::AgentRuntime;
+pub(crate) use agent_runtime::{NativeResources, StudioBackends};
+pub(crate) type AgentRuntime = pl_studio_session::members::AgentRuntime<StudioBackends>;
 #[cfg(test)]
-pub(crate) use pl_studio_session::members::{AgentInstance, NativeThreadRuntime};
-pub(crate) use pl_studio_session::session_state::{PreparedResources, Reservation};
+pub(crate) type AgentInstance = pl_studio_session::members::AgentInstance<StudioBackends>;
+#[cfg(test)]
+pub(crate) type NativeThreadRuntime =
+    pl_studio_session::members::NativeThreadRuntime<NativeResources>;
+pub(crate) type PreparedResources =
+    pl_studio_session::session_state::PreparedResources<StudioBackends>;
+pub(crate) use pl_studio_session::session_state::Reservation;
 pub(crate) use table::SessionTable;
 pub(crate) use table::WeakSessionTable;
 
@@ -124,9 +127,10 @@ pub use pl_studio_session::{ThreadAssemblyError, ThreadPreparationGuard};
 
 pub use pl_studio_session::native_assembly::StudioThreadSpec;
 
-pub(crate) use pl_studio_session::session_state::FailedPreparation;
+pub(crate) type FailedPreparation =
+    pl_studio_session::session_state::FailedPreparation<StudioBackends>;
 #[cfg(test)]
-pub(crate) use pl_studio_session::session_state::Preparation;
+pub(crate) type Preparation = pl_studio_session::session_state::Preparation<StudioBackends>;
 
 /// Installation data that still depends on the Runtime's physical composition.
 #[derive(Debug, Default)]
@@ -134,7 +138,8 @@ pub(crate) struct RuntimeAssembly {
     pub(crate) agent_services: Option<Arc<owner::StudioSessionOwner>>,
 }
 
-pub(crate) type State = pl_studio_session::generation::GenerationState<RuntimeAssembly>;
+pub(crate) type State =
+    pl_studio_session::generation::GenerationState<RuntimeAssembly, StudioBackends>;
 
 pub(crate) use pl_studio_session::members::EntryPurpose;
 
@@ -148,15 +153,19 @@ pub(crate) enum SessionAssignment {
         services: Arc<owner::StudioSessionOwner>,
         child_factory: children::ChildFactory,
     },
-    Observation(Arc<dyn pl_studio_session::generation_observation::NativeAssemblyObserver>),
+    Observation(
+        Arc<dyn pl_studio_session::generation_observation::NativeAssemblyObserver<NativeResources>>,
+    ),
     #[cfg(test)]
     ChildFactory(children::ChildFactory),
 }
 
 pub(crate) type AssignmentGuard<'a> =
-    pl_studio_session::generation::AssignmentGuard<'a, RuntimeAssembly>;
+    pl_studio_session::generation::AssignmentGuard<'a, RuntimeAssembly, StudioBackends>;
 
-impl pl_studio_session::generation::HostAssignment<SessionAssignment> for RuntimeAssembly {
+impl pl_studio_session::generation::HostAssignment<SessionAssignment, StudioBackends>
+    for RuntimeAssembly
+{
     fn product(
         assignment: &SessionAssignment,
     ) -> Option<&pl_studio_session::generation_storage::GenerationProduct> {
@@ -177,7 +186,11 @@ impl pl_studio_session::generation::HostAssignment<SessionAssignment> for Runtim
 
     fn observer(
         assignment: &SessionAssignment,
-    ) -> Option<&Arc<dyn pl_studio_session::generation_observation::NativeAssemblyObserver>> {
+    ) -> Option<
+        &Arc<
+            dyn pl_studio_session::generation_observation::NativeAssemblyObserver<NativeResources>,
+        >,
+    > {
         match assignment {
             SessionAssignment::Observation(observer) => Some(observer),
             _ => None,
@@ -196,7 +209,8 @@ impl pl_studio_session::generation::HostAssignment<SessionAssignment> for Runtim
     }
 }
 
-pub(crate) type Registry = pl_studio_session::generation::GenerationRegistry<RuntimeAssembly>;
+pub(crate) type Registry =
+    pl_studio_session::generation::GenerationRegistry<RuntimeAssembly, StudioBackends>;
 
 #[cfg(test)]
 #[path = "close_tests.rs"]

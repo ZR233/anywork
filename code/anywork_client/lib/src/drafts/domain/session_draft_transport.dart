@@ -9,7 +9,7 @@ abstract interface class SessionDraftTransport {
 
   Future<void> discardSessionRetryInput(String threadId, String operationId);
 
-  Future<SavedSessionDraft> openSessionDraft();
+  Future<SavedSessionDraft> openSessionDraft({String? workspaceId});
 
   Future<SavedSessionDraft> reopenSessionDraft(
     SessionDraftStartRequest request,
@@ -197,6 +197,19 @@ final class SessionDraftStartRequest {
   final String workspaceId;
   final int expectedRevision;
   final String operationId;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SessionDraftStartRequest &&
+          other.threadId == threadId &&
+          other.workspaceId == workspaceId &&
+          other.expectedRevision == expectedRevision &&
+          other.operationId == operationId;
+
+  @override
+  int get hashCode =>
+      Object.hash(threadId, workspaceId, expectedRevision, operationId);
 }
 
 sealed class SessionDraftStartResult {

@@ -90,25 +90,30 @@ struct BindingAdmission {
     run: Arc<BindingGate>,
 }
 
-struct PreparationResources {
-    native: Arc<dyn NativePreparationHost>,
+struct PreparationResources<N: NativePreparationHost> {
+    native: Arc<N>,
     usage: Option<WorkspaceUsageLease>,
     admission: Option<BindingAdmission>,
 }
 
 /// The preparation owns the physical use until the admission owner takes it over or retires it.
-#[derive(Clone)]
-pub struct WorkspacePreparationOwner(Arc<Mutex<PreparationResources>>);
+pub struct WorkspacePreparationOwner<N: NativePreparationHost>(Arc<Mutex<PreparationResources<N>>>);
 
-impl fmt::Debug for WorkspacePreparationOwner {
+impl<N: NativePreparationHost> Clone for WorkspacePreparationOwner<N> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<N: NativePreparationHost> fmt::Debug for WorkspacePreparationOwner<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WorkspacePreparationOwner")
             .finish_non_exhaustive()
     }
 }
 
-impl WorkspacePreparationOwner {
-    pub fn new(native: Arc<dyn NativePreparationHost>) -> Self {
+impl<N: NativePreparationHost> WorkspacePreparationOwner<N> {
+    pub fn new(native: Arc<N>) -> Self {
         Self(Arc::new(Mutex::new(PreparationResources {
             native,
             usage: None,
@@ -158,7 +163,7 @@ impl WorkspacePreparationOwner {
         result.ok_or_else(|| ThreadAssemblyError::Closed.into())
     }
 
-    pub fn native_resources(&self) -> Arc<dyn NativePreparationHost> {
+    pub fn native_resources(&self) -> Arc<N> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -166,7 +171,7 @@ impl WorkspacePreparationOwner {
             .clone()
     }
 
-    pub fn bind_native_resources(&self, native: Arc<dyn NativePreparationHost>) {
+    pub fn bind_native_resources(&self, native: Arc<N>) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).native = native;
     }
 

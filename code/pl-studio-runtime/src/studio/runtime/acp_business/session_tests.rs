@@ -3419,12 +3419,19 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
         workspace_id: fixture.workspace.id.clone(),
         thread_id: Some(open.target.thread_id.clone()),
         intent: AcpOpenIntent::Recover {
-            session_id: reference.acp_session_id,
+            session_id: reference.acp_session_id.clone(),
         },
     };
     for wrong in [
         OpenAcpSessionRequest {
             thread_id: None,
+            ..request.clone()
+        },
+        OpenAcpSessionRequest {
+            thread_id: None,
+            intent: AcpOpenIntent::Load {
+                session_id: reference.acp_session_id.clone(),
+            },
             ..request.clone()
         },
         OpenAcpSessionRequest {
@@ -3437,6 +3444,7 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
         assert!(fixture.runtime.acp().open_session(wrong).await.is_err());
     }
     drop(open.observation.take());
+    fixture.runtime.acp().set_manual_permissions_for_test(true);
     let mut recovered = fixture.runtime.acp().open_session(request.clone()).await?;
     assert_eq!(recovered.target, open.target);
     assert!(!recovered.history_incomplete && recovered.active_run.is_none());
@@ -4232,7 +4240,7 @@ impl std::fmt::Debug for ColdNativeLeaf {
     }
 }
 
-impl crate::session::StudioActivationFactory for ColdNativeLeaf {
+impl crate::session::StudioActivationFactory<crate::session::NativeResources> for ColdNativeLeaf {
     async fn prepare_execution(
         &self,
         identity: &crate::session::ThreadActivation,

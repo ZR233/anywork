@@ -1,6 +1,5 @@
 //! Runtime adapters for the Session generation: physical retirement and service installation.
 
-use crate::session::PreparedResourcesExt;
 use std::sync::Arc;
 
 use any_agent::thread::AgentHost;
@@ -72,7 +71,6 @@ impl SessionRuntime {
     ) -> Result<Arc<crate::session::NativeResources>, ThreadAssemblyError> {
         self.0
             .native_scope(thread)
-            .map(|scope| crate::session::native_preparation_scope(&scope))
             .ok_or(ThreadAssemblyError::Closed)
     }
 
@@ -124,36 +122,33 @@ impl SessionRuntime {
         state
             .session
             .members
-            .entries
             .values()
-            .filter_map(|entry| {
-                let native = entry.native().ok()?;
-                Some(crate::session::native_preparation_scope(
-                    &native.attachment.resources,
-                ))
-            })
+            .filter_map(|entry| Some(entry.native().ok()?.attachment.resources.clone()))
             .chain(
                 state
                     .session
                     .activation
                     .preparations()
-                    .filter_map(|(_, preparing)| preparing.resources.native_scope()),
+                    .filter_map(|(_, preparing)| preparing.resources.native().cloned()),
             )
-            .chain(state.session.unpublished_children().map(|(_, child)| {
-                crate::session::native_preparation_scope(&child.workspace.native_resources())
-            }))
+            .chain(
+                state
+                    .session
+                    .unpublished_children()
+                    .map(|(_, child)| child.workspace.native_resources()),
+            )
             .chain(
                 state
                     .session
                     .activation
                     .failures()
-                    .filter_map(|(_, failed)| failed.resources.native_scope()),
+                    .filter_map(|(_, failed)| failed.resources.native().cloned()),
             )
             .collect()
     }
     pub(crate) fn hosts(&self, thread_id: &str) -> bool {
         let state = self.0.state();
-        state.session.members.entries.contains_key(thread_id)
+        state.session.members.contains_thread(thread_id)
             || state.session.is_held(thread_id)
             || state.session.activation.is_failed(thread_id)
     }
@@ -212,7 +207,7 @@ impl SessionRuntime {
     #[cfg(test)]
     pub fn set_child_factory(
         &self,
-        factory: impl StudioChildFactory,
+        factory: impl StudioChildFactory<crate::session::NativeResources>,
     ) -> Result<(), ThreadAssemblyError> {
         let assignment = SessionAssignment::child_factory(factory);
         let mut installation = self.lock_assignment();

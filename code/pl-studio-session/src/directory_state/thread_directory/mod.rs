@@ -508,6 +508,52 @@ impl StudioDirectoryState {
             .map(|(session, agent)| (session.clone(), agent.clone()))
     }
 
+    /// Returns all remote `acp_session_id`s currently bound to an existing Studio thread for `account_id`.
+    pub fn bound_acp_session_ids(&self, account_id: &str) -> std::collections::BTreeSet<String> {
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        index
+            .sessions
+            .values()
+            .flat_map(|entry| entry.agents.values())
+            .filter_map(|agent| match &agent.backend {
+                pl_studio_protocol::AgentBackend::Acp { reference }
+                    if reference.account_id == account_id =>
+                {
+                    Some(reference.acp_session_id.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Finds an existing Studio thread already bound to `(account_id, acp_session_id)`.
+    pub fn find_acp_thread_for_remote_session(
+        &self,
+        account_id: &str,
+        acp_session_id: &str,
+    ) -> Option<String> {
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        index
+            .sessions
+            .values()
+            .flat_map(|entry| entry.agents.values())
+            .find_map(|agent| match &agent.backend {
+                pl_studio_protocol::AgentBackend::Acp { reference }
+                    if reference.account_id == account_id
+                        && reference.acp_session_id == acp_session_id =>
+                {
+                    Some(agent.thread_id.clone())
+                }
+                _ => None,
+            })
+    }
+
     /// Session eligibility and its checked per-session generation, independent of activity.
     /// Register the session signal before this read. The cut is scoped to this Owner epoch;
     /// SQL readers must recheck it after I/O and never compare generations across Owners.

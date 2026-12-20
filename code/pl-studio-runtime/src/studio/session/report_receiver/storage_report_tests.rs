@@ -80,7 +80,7 @@ impl std::fmt::Debug for ReactivationFactory {
         formatter.write_str("ReactivationFactory")
     }
 }
-impl StudioActivationFactory for ReactivationFactory {
+impl StudioActivationFactory<crate::session::NativeResources> for ReactivationFactory {
     async fn prepare_execution(
         &self,
         identity: &ThreadActivation,
@@ -342,7 +342,6 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
             .state()
             .session
             .members
-            .entries
             .get_mut("parent")
             .unwrap()
             .native_mut()
@@ -399,7 +398,7 @@ async fn closing_execution_accepts_only_the_original_storage_report_without_resu
         assert_eq!(repeated_digest, receipt_digest);
         {
             let state = fixture.owner.0.state();
-            let entry = &state.session.members.entries["parent"];
+            let entry = state.session.members.get("parent").expect("parent");
             assert_eq!(entry.native().unwrap().purpose, EntryPurpose::Execution);
             assert!(!entry.native().unwrap().ready);
             assert!(entry.native().unwrap().thread.same_instance(&active));
@@ -475,7 +474,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
             .await?;
         let fixture = Fixture::new(store.clone())?;
         resources.install(&fixture.owner).await?;
-        assert!(fixture.owner.0.state().session.members.entries.is_empty());
+        assert!(fixture.owner.0.state().session.members.is_empty());
         assert!(
             current_message_identity(&store, "parent", &message.id)
                 .await?
@@ -513,7 +512,6 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                     .state()
                     .session
                     .members
-                    .entries
                     .get("parent")
                     .is_some_and(|entry| {
                         entry
@@ -522,7 +520,14 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                     })
             );
             assert!(
-                !fixture.owner.0.state().session.members.entries["parent"]
+                !fixture
+                    .owner
+                    .0
+                    .state()
+                    .session
+                    .members
+                    .get("parent")
+                    .expect("parent")
                     .native()
                     .unwrap()
                     .ready
@@ -548,8 +553,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
                 .state()
                 .session
                 .members
-                .entries
-                .contains_key("parent"),
+                .contains_thread("parent"),
             active.is_some()
         );
         assert!(
@@ -605,7 +609,14 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
         };
         assert!(fixture.owner.thread("parent").is_some());
         assert_eq!(
-            fixture.owner.0.state().session.members.entries["parent"]
+            fixture
+                .owner
+                .0
+                .state()
+                .session
+                .members
+                .get("parent")
+                .expect("parent")
                 .native()
                 .unwrap()
                 .purpose,
@@ -722,8 +733,7 @@ async fn prove_report_and_reactivate(fixture: &Fixture, saved: &SavedClose) -> R
             .state()
             .session
             .members
-            .entries
-            .contains_key("parent")
+            .contains_thread("parent")
     );
     // This inspection cannot create a channel; successful release must not leave a new empty
     // stopping channel behind the original writer that already detached.
@@ -777,7 +787,7 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
         .await?;
     let fixture = Fixture::new(store.clone())?;
     resources.install(&fixture.owner).await?;
-    assert!(fixture.owner.0.state().session.members.entries.is_empty());
+    assert!(fixture.owner.0.state().session.members.is_empty());
     fixture
         .fail_drain_after_writer
         .store(true, Ordering::SeqCst);
@@ -810,7 +820,6 @@ async fn detached_receiver_writer_retry_joins_only_the_original_binding() -> Res
             .state()
             .session
             .members
-            .entries
             .get("parent")
             .is_some_and(|entry| entry
                 .native()
@@ -867,7 +876,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         .await?;
     let fixture = Fixture::new(store.clone())?;
     resources.install(&fixture.owner).await?;
-    assert!(fixture.owner.0.state().session.members.entries.is_empty());
+    assert!(fixture.owner.0.state().session.members.is_empty());
     // Install only the production cold receiver's retained Pending responsibility. It is not an
     // executable Fixture::add owner; normal activation must settle this very same pending owner.
     {
@@ -884,7 +893,14 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
         )?;
     }
     assert!(matches!(
-        fixture.owner.0.state().session.members.entries["parent"]
+        fixture
+            .owner
+            .0
+            .state()
+            .session
+            .members
+            .get("parent")
+            .expect("parent")
             .native()
             .unwrap()
             .attachment
@@ -913,7 +929,7 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
     tokio::time::timeout(std::time::Duration::from_secs(10), attachment_ack).await??;
     let binding = {
         let state = fixture.owner.0.state();
-        let entry = &state.session.members.entries["parent"];
+        let entry = state.session.members.get("parent").expect("parent");
         assert!(!entry.native().unwrap().ready);
         assert!(
             entry
@@ -937,7 +953,14 @@ async fn cancelled_activation_resumes_the_one_already_effective_attach() -> Resu
     activating.abort();
     assert!(activating.await.unwrap_err().is_cancelled());
     assert!(matches!(
-        fixture.owner.0.state().session.members.entries["parent"]
+        fixture
+            .owner
+            .0
+            .state()
+            .session
+            .members
+            .get("parent")
+            .expect("parent")
             .native()
             .unwrap()
             .attachment

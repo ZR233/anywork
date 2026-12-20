@@ -127,7 +127,7 @@ impl CorruptCurrentAfterLoad {
     }
 }
 
-impl StudioActivationFactory for CorruptCurrentAfterLoad {
+impl StudioActivationFactory<crate::session::NativeResources> for CorruptCurrentAfterLoad {
     async fn prepare_execution(
         &self,
         identity: &ThreadActivation,
@@ -282,7 +282,7 @@ pub(crate) async fn drain(
 
 #[derive(Debug)]
 pub(crate) struct ResourceIo(Arc<Mutex<Vec<(String, WorkspaceRelease)>>>);
-impl StudioChildFactory for ResourceIo {
+impl StudioChildFactory<crate::session::NativeResources> for ResourceIo {
     type Admission = ();
 
     async fn admit(

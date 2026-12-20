@@ -1,7 +1,7 @@
 //! 账户连接代次持有唯一进程和 SDK join；认证槽位与业务成员仅租用它。
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use anyhow::{Result, ensure};
 use futures::FutureExt;
@@ -34,6 +34,27 @@ pub(crate) struct PreparedConnection {
     pub(in crate::studio::runtime) throughput_source: Option<AcpThroughputSource>,
 }
 
+/// RAII lease held by an [`AcpResources`] thread on its backing [`AccountConnection`].
+///
+/// `AccountConnection` keeps only [`Weak`] member pointers, so dropping the owning
+/// `Session -> Agent -> AcpThread` can never leak via a strong `Arc` reference cycle,
+/// and dropping this lease notifies the connection to prune and wake retirement/upgrade.
+pub(crate) struct AccountConnectionLease {
+    account: Arc<AccountConnection>,
+}
+
+impl AccountConnectionLease {
+    pub(crate) fn account(&self) -> &Arc<AccountConnection> {
+        &self.account
+    }
+}
+
+impl Drop for AccountConnectionLease {
+    fn drop(&mut self) {
+        self.account.notify_member_closed();
+    }
+}
+
 pub(crate) struct AccountConnection {
     pub(super) account_id: String,
     pub(super) revision: u64,
@@ -41,7 +62,7 @@ pub(crate) struct AccountConnection {
     pub(super) cleanup: pl_acp::auth::CleanupBudget,
     ready: watch::Receiver<Option<Result<PreparedConnection, AcpFailure>>>,
     protocol: StateCell<Option<pl_acp::connection::Connection>>,
-    members: StateCell<Vec<Arc<AcpResources>>>,
+    members: StateCell<Vec<Weak<AcpResources>>>,
     // Even after a member closes, the official process can retain its helper image.
     mcp_source: crate::host_mcp_assets::HostMcpSource,
     frontend: AsyncStateCell<Frontend>,
@@ -87,27 +108,43 @@ impl AccountConnection {
         if let Some(protocol) = self.protocol.lock().as_ref() {
             protocol.cancel();
         }
-        let members = self.members.lock().clone();
+        let members: Vec<Arc<AcpResources>> = self
+            .members
+            .lock()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
         for member in members {
             member.begin_close(crate::session::ClosePurpose::Preserve);
         }
     }
 
-    pub(crate) fn attach(&self, member: &Arc<AcpResources>) -> Result<()> {
+    pub(crate) fn attach(
+        self: &Arc<Self>,
+        member: &Arc<AcpResources>,
+    ) -> Result<AccountConnectionLease> {
         let mut members = self.members.lock();
         ensure!(
             !self.cancel.is_cancelled(),
             "ACP account connection is closing"
         );
-        members.retain(|member| member.has_obligations());
-        members.push(member.clone());
-        Ok(())
+        members.retain(|weak| {
+            weak.upgrade()
+                .is_some_and(|member| member.has_obligations())
+        });
+        members.push(Arc::downgrade(member));
+        Ok(AccountConnectionLease {
+            account: Arc::clone(self),
+        })
     }
 
     /// 在持 `members` 锁期间检查活跃成员并在非空时原子写入待升级目标版本，避免与成员关闭发生竞态。
     pub(super) fn mark_pending_upgrade_if_active(&self, version: &str) -> bool {
         let mut members = self.members.lock();
-        members.retain(|member| member.has_obligations());
+        members.retain(|weak| {
+            weak.upgrade()
+                .is_some_and(|member| member.has_obligations())
+        });
         if members.is_empty() {
             return false;
         }
@@ -118,7 +155,10 @@ impl AccountConnection {
     pub(crate) fn notify_member_closed(&self) {
         let should_cancel = {
             let mut members = self.members.lock();
-            members.retain(|member| member.has_obligations());
+            members.retain(|weak| {
+                weak.upgrade()
+                    .is_some_and(|member| member.has_obligations())
+            });
             if !members.is_empty() {
                 false
             } else {
@@ -625,7 +665,12 @@ async fn supervise(
     }
     let mut retry_failed = false;
     loop {
-        let members = account.members.lock().clone();
+        let members: Vec<Arc<AcpResources>> = account
+            .members
+            .lock()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
         let results = futures::future::join_all(members.iter().map(|member| async {
             if retry_failed {
                 member.close().await

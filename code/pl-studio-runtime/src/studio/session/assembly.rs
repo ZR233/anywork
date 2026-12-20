@@ -1,6 +1,6 @@
 //! Paused Native installation: validate, transfer resources, configure, publish or retain cleanup.
 use super::*;
-use crate::session::{Reservation, native_preparation_scope};
+use crate::session::Reservation;
 use pl_studio_session::native_resources::{NativeBundle, NativeInstallation};
 
 impl SessionRuntime {
@@ -34,8 +34,7 @@ impl SessionRuntime {
         spec: &mut StudioThreadSpec,
         activation: ThreadActivation,
     ) -> Result<(AgentHost, Arc<crate::session::NativeResources>), ThreadAssemblyError> {
-        let (thread, resources) = self.0.register_native_entry(spec, activation)?;
-        Ok((thread, native_preparation_scope(&resources)))
+        self.0.register_native_entry(spec, activation)
     }
 
     pub(crate) async fn install_initial_bundle(
@@ -136,8 +135,7 @@ impl SessionRuntime {
         }
         spec.tools.append(&mut spec.agent_controls);
         if !is_root {
-            let resources =
-                native_preparation_scope(self.0.state().session.native_preparation(&spec.id)?);
+            let resources = self.0.state().session.native_preparation(&spec.id)?.clone();
             spec.tools
                 .extend(self.child_session_tools(&activation.agent, &resources)?);
         }

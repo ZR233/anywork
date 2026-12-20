@@ -2,6 +2,7 @@
 use crate::{
     ThreadAssemblyError,
     native_assembly::StudioThreadSpec,
+    session_state::NativePreparationHost,
     unpublished_child::UnpublishedChild,
     workspace_preparation::{WorkspacePreparationOwner, WorkspaceUsageLease},
 };
@@ -16,9 +17,9 @@ pub const CHILD_MODEL_STEP_LIMIT: any_agent::thread::ModelStepLimit =
     );
 
 /// Facts passed to the product factory; caller identity is supplied by core, not model arguments.
-#[derive(Debug, Clone)]
-pub struct ChildThreadRequest {
-    pub workspace_owner: WorkspacePreparationOwner,
+#[derive(Debug)]
+pub struct ChildThreadRequest<N: NativePreparationHost> {
+    pub workspace_owner: WorkspacePreparationOwner<N>,
     pub id: String,
     pub cancellation: tokio_util::sync::CancellationToken,
     pub caller: String,
@@ -35,8 +36,32 @@ pub struct ChildThreadRequest {
     pub metadata: any_agent::context::OpaquePayload,
 }
 
+impl<N: NativePreparationHost> Clone for ChildThreadRequest<N> {
+    fn clone(&self) -> Self {
+        Self {
+            workspace_owner: self.workspace_owner.clone(),
+            id: self.id.clone(),
+            cancellation: self.cancellation.clone(),
+            caller: self.caller.clone(),
+            call_id: self.call_id.clone(),
+            profile_id: self.profile_id.clone(),
+            model_selection: self.model_selection.clone(),
+            delegation: self.delegation,
+            task_summary: self.task_summary.clone(),
+            writable_paths: self.writable_paths.clone(),
+            review_target_agent_id: self.review_target_agent_id.clone(),
+            review_feedback: self.review_feedback.clone(),
+            review_target: self.review_target.clone(),
+            review_workspace: self.review_workspace.clone(),
+            metadata: self.metadata.clone(),
+        }
+    }
+}
+
 /// Resolves configuration, creation permissions, limits and physical resources for one child.
-pub trait StudioChildFactory: Send + Sync + std::fmt::Debug + 'static {
+pub trait StudioChildFactory<N: NativePreparationHost>:
+    Send + Sync + std::fmt::Debug + 'static
+{
     type Admission: Send;
 
     /// Resolves and validates one immutable Profile snapshot before core reserves an identity.
@@ -51,7 +76,7 @@ pub trait StudioChildFactory: Send + Sync + std::fmt::Debug + 'static {
     /// The factory owns unpublished resources and must honor cancellation during preparation.
     fn prepare(
         &self,
-        request: ChildThreadRequest,
+        request: ChildThreadRequest<N>,
         admission: Self::Admission,
     ) -> impl Future<Output = Result<StudioThreadSpec, ThreadAssemblyError>> + Send;
 
@@ -78,19 +103,21 @@ pub trait StudioChildFactory: Send + Sync + std::fmt::Debug + 'static {
     ) -> impl Future<Output = Result<(), ThreadAssemblyError>> + Send;
 }
 
-pub type ErasedAdmission<'a> = Box<
-    dyn FnOnce(ChildThreadRequest) -> BoxFuture<'a, Result<StudioThreadSpec, ThreadAssemblyError>>
+pub type ErasedAdmission<'a, N> = Box<
+    dyn FnOnce(
+            ChildThreadRequest<N>,
+        ) -> BoxFuture<'a, Result<StudioThreadSpec, ThreadAssemblyError>>
         + Send
         + 'a,
 >;
 
-trait ErasedFactory: Send + Sync + std::fmt::Debug {
+trait ErasedFactory<N: NativePreparationHost>: Send + Sync + std::fmt::Debug {
     fn admit<'a>(
         &'a self,
         profile_id: String,
         delegation: pl_studio_protocol::DelegationSettings,
         selection: Option<pl_studio_protocol::NewThreadModelRoute>,
-    ) -> BoxFuture<'a, Result<ErasedAdmission<'a>, ThreadAssemblyError>>;
+    ) -> BoxFuture<'a, Result<ErasedAdmission<'a, N>, ThreadAssemblyError>>;
 
     fn close_published<'a>(
         &'a self,
@@ -105,13 +132,13 @@ trait ErasedFactory: Send + Sync + std::fmt::Debug {
         disposition: WorkspaceRelease,
     ) -> BoxFuture<'a, Result<(), ThreadAssemblyError>>;
 }
-impl<T: StudioChildFactory> ErasedFactory for T {
+impl<N: NativePreparationHost, T: StudioChildFactory<N>> ErasedFactory<N> for T {
     fn admit<'a>(
         &'a self,
         profile_id: String,
         delegation: pl_studio_protocol::DelegationSettings,
         selection: Option<pl_studio_protocol::NewThreadModelRoute>,
-    ) -> BoxFuture<'a, Result<ErasedAdmission<'a>, ThreadAssemblyError>> {
+    ) -> BoxFuture<'a, Result<ErasedAdmission<'a, N>, ThreadAssemblyError>> {
         Box::pin(async move {
             let admission =
                 StudioChildFactory::admit(self, &profile_id, delegation, selection).await?;
@@ -119,7 +146,7 @@ impl<T: StudioChildFactory> ErasedFactory for T {
                 let future: BoxFuture<'a, Result<StudioThreadSpec, ThreadAssemblyError>> =
                     Box::pin(StudioChildFactory::prepare(self, request, admission));
                 future
-            }) as ErasedAdmission<'a>)
+            }) as ErasedAdmission<'a, N>)
         })
     }
 
@@ -146,9 +173,16 @@ impl<T: StudioChildFactory> ErasedFactory for T {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ChildFactory(Arc<dyn ErasedFactory>);
-impl ChildFactory {
+#[derive(Debug)]
+pub struct ChildFactory<N: NativePreparationHost>(Arc<dyn ErasedFactory<N>>);
+
+impl<N: NativePreparationHost> Clone for ChildFactory<N> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<N: NativePreparationHost> ChildFactory<N> {
     pub async fn close_published(
         &self,
         id: &str,
@@ -165,7 +199,7 @@ impl ChildFactory {
     ) -> Result<(), ThreadAssemblyError> {
         self.0.discard_unpublished(id, usage, disposition).await
     }
-    pub fn new(factory: impl StudioChildFactory) -> Self {
+    pub fn new(factory: impl StudioChildFactory<N>) -> Self {
         Self(Arc::new(factory))
     }
 
@@ -174,20 +208,18 @@ impl ChildFactory {
         profile_id: &str,
         delegation: pl_studio_protocol::DelegationSettings,
         selection: Option<pl_studio_protocol::NewThreadModelRoute>,
-    ) -> Result<ErasedAdmission<'_>, ThreadAssemblyError> {
+    ) -> Result<ErasedAdmission<'_, N>, ThreadAssemblyError> {
         self.0
             .admit(profile_id.to_owned(), delegation, selection)
             .await
     }
-}
 
-impl ChildFactory {
     /// Transfers only the physical release action to the retained unpublished owner.
     pub fn unpublished(
         &self,
         parent: String,
-        workspace: WorkspacePreparationOwner,
-    ) -> UnpublishedChild {
+        workspace: WorkspacePreparationOwner<N>,
+    ) -> UnpublishedChild<N> {
         let factory = self.clone();
         UnpublishedChild::new(parent, workspace, move |id, usage, disposition| {
             let factory = factory.clone();

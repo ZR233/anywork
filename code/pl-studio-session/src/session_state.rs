@@ -17,7 +17,10 @@ use crate::{
     SessionId, ThreadAssemblyError,
     collaboration::ReviewDispatcher,
     directory_state::StudioDirectoryState,
-    members::{AcpMemberHost, EntryPurpose, EntryRegistry, MemberAdmission, ThreadActivation},
+    members::{
+        AcpMemberHost, EntryPurpose, EntryRegistry, MemberAdmission, SessionBackends,
+        ThreadActivation,
+    },
     unpublished_child::UnpublishedChild,
     wake_gate::ParentWakeGate,
     wake_leases::ChildWakeLeases,
@@ -27,15 +30,29 @@ pub use preparations::{
     Preparations, PreparedResources, PreparingChild,
 };
 
-#[derive(Debug, Default)]
-pub struct SessionState {
-    pub members: EntryRegistry,
-    pub activation: Preparations,
+#[derive(Debug)]
+pub struct SessionState<B: SessionBackends> {
+    pub members: EntryRegistry<B>,
+    pub activation: Preparations<B>,
     pub close: MemberAdmission,
     pub dispatch: ReviewDispatcher,
     pub child_wake_leases: ChildWakeLeases,
     pub parent_wake_gates: BTreeMap<String, ParentWakeGate>,
-    unpublished_children: BTreeMap<String, UnpublishedChild>,
+    unpublished_children: BTreeMap<String, UnpublishedChild<B::NativeCtx>>,
+}
+
+impl<B: SessionBackends> Default for SessionState<B> {
+    fn default() -> Self {
+        Self {
+            members: EntryRegistry::default(),
+            activation: Preparations::default(),
+            close: MemberAdmission::default(),
+            dispatch: ReviewDispatcher::default(),
+            child_wake_leases: ChildWakeLeases::default(),
+            parent_wake_gates: BTreeMap::new(),
+            unpublished_children: BTreeMap::new(),
+        }
+    }
 }
 
 type ReleaseReservation = Box<dyn FnOnce(&str) + Send + Sync>;
@@ -110,12 +127,14 @@ pub async fn await_activation(
     }
 }
 
-impl SessionState {
+impl<B: SessionBackends> SessionState<B> {
     pub fn reserve(
         &mut self,
         id: &str,
         parent: Option<&str>,
-        resources: impl FnOnce(Option<&UnpublishedChild>) -> (PreparedResources, CancellationToken),
+        resources: impl FnOnce(
+            Option<&UnpublishedChild<B::NativeCtx>>,
+        ) -> (PreparedResources<B>, CancellationToken),
         release: impl FnOnce(&str) + Send + Sync + 'static,
     ) -> Result<Reservation, ThreadAssemblyError> {
         if id.is_empty() || parent.is_some_and(|parent| parent.is_empty() || parent == id) {
@@ -149,16 +168,18 @@ impl SessionState {
     }
 
     pub fn release_reservation(&mut self, id: &str) {
-        let retained_owner = self.is_unpublished_child(id) || self.members.entries.contains_key(id);
+        let retained_owner = self.is_unpublished_child(id) || self.members.contains_thread(id);
         self.activation.release_reservation(id, retained_owner);
     }
 
     /// The physical child owner is retained from admission through publication or cleanup.
-    pub fn unpublished_child(&self, id: &str) -> Option<&UnpublishedChild> {
+    pub fn unpublished_child(&self, id: &str) -> Option<&UnpublishedChild<B::NativeCtx>> {
         self.unpublished_children.get(id)
     }
 
-    pub fn unpublished_children(&self) -> impl Iterator<Item = (&String, &UnpublishedChild)> {
+    pub fn unpublished_children(
+        &self,
+    ) -> impl Iterator<Item = (&String, &UnpublishedChild<B::NativeCtx>)> {
         self.unpublished_children.iter()
     }
 
@@ -168,12 +189,16 @@ impl SessionState {
 
     /// Called only after the original unpublished cleanup completes successfully.
     /// Return the resource owner to let the caller drop it outside the registry lock.
-    pub fn retire_unpublished_child(&mut self, id: &str) -> Option<UnpublishedChild> {
+    pub fn retire_unpublished_child(&mut self, id: &str) -> Option<UnpublishedChild<B::NativeCtx>> {
         self.unpublished_children.remove(id)
     }
 
     #[cfg(feature = "test-support")]
-    pub fn insert_unpublished_child_for_test(&mut self, id: String, owner: UnpublishedChild) {
+    pub fn insert_unpublished_child_for_test(
+        &mut self,
+        id: String,
+        owner: UnpublishedChild<B::NativeCtx>,
+    ) {
         self.unpublished_children.insert(id, owner);
     }
 
@@ -198,7 +223,6 @@ impl SessionState {
         }
         let parent = self
             .members
-            .entries
             .get(caller)
             .filter(|entry| entry.is_open())
             .ok_or_else(|| ThreadAssemblyError::Identity(caller.to_owned()))?;
@@ -213,10 +237,9 @@ impl SessionState {
         let mut occupied = std::collections::BTreeSet::from([caller]);
         occupied.extend(
             self.members
-                .entries
                 .iter()
                 .filter(|(_, entry)| self.members.membership_parent(entry) == Some(caller))
-                .map(|(id, _)| id.as_str()),
+                .map(|(id, _)| id),
         );
         occupied.extend(
             self.activation
@@ -246,7 +269,7 @@ impl SessionState {
         id: &str,
         parent: String,
         cancellation: CancellationToken,
-        owner: UnpublishedChild,
+        owner: UnpublishedChild<B::NativeCtx>,
         release: impl FnOnce(&str) + Send + Sync + 'static,
     ) -> ChildReservation {
         self.unpublished_children.insert(id.to_owned(), owner);
@@ -277,7 +300,7 @@ impl SessionState {
             return Err(ThreadAssemblyError::Closed);
         }
         let mut report_receiver = false;
-        if let Some(entry) = self.members.entries.get(id) {
+        if let Some(entry) = self.members.get(id) {
             let native = entry.native()?;
             if native.parent_id.as_deref() != identity.parent_id()
                 || entry.identity != identity.agent
@@ -375,7 +398,7 @@ impl SessionState {
     pub fn publish_native_child(
         &mut self,
         id: &str,
-    ) -> Result<Option<UnpublishedChild>, ThreadAssemblyError> {
+    ) -> Result<Option<UnpublishedChild<B::NativeCtx>>, ThreadAssemblyError> {
         let cancelled = self
             .activation
             .preparing_child(id)
@@ -389,7 +412,7 @@ impl SessionState {
     pub fn publish_acp_child(
         &mut self,
         id: &str,
-    ) -> Result<Option<UnpublishedChild>, ThreadAssemblyError> {
+    ) -> Result<Option<UnpublishedChild<B::NativeCtx>>, ThreadAssemblyError> {
         let cancelled = self
             .activation
             .preparing_child(id)
@@ -410,14 +433,11 @@ impl SessionState {
         ThreadActivation::resolve_native(explicit, directory, session, thread_id)
     }
 
-    fn preparing_resources(&self, id: &str) -> Option<&PreparedResources> {
+    fn preparing_resources(&self, id: &str) -> Option<&PreparedResources<B>> {
         Some(&self.activation.preparation(id)?.resources)
     }
 
-    pub fn native_preparation(
-        &self,
-        id: &str,
-    ) -> Result<&Arc<dyn NativePreparationHost>, ThreadAssemblyError> {
+    pub fn native_preparation(&self, id: &str) -> Result<&Arc<B::NativeCtx>, ThreadAssemblyError> {
         self.preparing_resources(id)
             .ok_or(ThreadAssemblyError::Closed)?
             .native()
@@ -436,13 +456,13 @@ impl SessionState {
     pub fn validate_acp_preparation(
         &self,
         id: &str,
-        host: &dyn AcpMemberHost,
+        host: &B::AcpThread,
     ) -> Result<(), ThreadAssemblyError> {
         if self.close.publication_blocked(id) || host.is_cancelled() {
             return Err(ThreadAssemblyError::Closed);
         }
         if !matches!(self.preparing_resources(id),
-            Some(PreparedResources::Acp(current)) if std::ptr::addr_eq(Arc::as_ptr(current), host)
+            Some(PreparedResources::Acp(current)) if std::ptr::eq(Arc::as_ptr(current), host)
         ) {
             return Err(ThreadAssemblyError::Identity(id.into()));
         }
@@ -453,7 +473,7 @@ impl SessionState {
         &mut self,
         identity: &AgentThreadIdentity,
         binding: AgentBinding,
-        host: Arc<dyn AcpMemberHost>,
+        host: Arc<B::AcpThread>,
     ) -> Result<AgentThreadIdentity, ThreadAssemblyError> {
         self.validate_acp_preparation(identity.thread_id.as_str(), host.as_ref())?;
         self.members.register_acp(identity.clone(), binding, host);
@@ -462,7 +482,7 @@ impl SessionState {
 
     pub fn seal_execution(&mut self) {
         self.close.execution_sealed = true;
-        for entry in self.members.entries.values() {
+        for entry in self.members.values() {
             if let Ok(native) = entry.native() {
                 native.thread.seal_execution_admission();
             }
@@ -486,13 +506,13 @@ impl SessionState {
         for (_, child) in self.activation.preparing_children() {
             child.cancellation.cancel();
         }
-        for entry in self.members.entries.values() {
+        for entry in self.members.values() {
             entry.cancel();
         }
     }
 }
 
-impl SessionState {
+impl<B: SessionBackends> SessionState<B> {
     /// The existing table uses this while holding the generation slot through
     /// preflight and commit. Adapter collisions come from the actual host slots.
     pub fn assignment_admission(&self, host_slots_fit: bool) -> crate::AssignmentAdmission {
@@ -507,7 +527,7 @@ impl SessionState {
 
     pub fn require_assignment(&self, host_slots_fit: bool) -> Result<(), ThreadAssemblyError> {
         if self.close.execution_is_sealed()
-            || !self.members.entries.is_empty()
+            || !self.members.is_empty()
             || self.activation.has_root_preparations()
             || !host_slots_fit
         {
@@ -523,7 +543,10 @@ impl SessionState {
         id: String,
         setup: ThreadAssemblyError,
         cleanup: Result<(), ThreadAssemblyError>,
-    ) -> (Option<crate::members::AgentInstance>, ThreadAssemblyError) {
+    ) -> (
+        Option<crate::members::AgentInstance<B>>,
+        ThreadAssemblyError,
+    ) {
         match cleanup {
             Ok(()) => (self.members.remove_entry(&id), setup),
             Err(cleanup) => (
@@ -537,13 +560,17 @@ impl SessionState {
         }
     }
 
-    pub fn failed_preparation_is_current(&self, id: &str, failed: &Arc<FailedPreparation>) -> bool {
+    pub fn failed_preparation_is_current(
+        &self,
+        id: &str,
+        failed: &Arc<FailedPreparation<B>>,
+    ) -> bool {
         self.activation
             .failed(id)
             .is_some_and(|current| Arc::ptr_eq(current, failed))
     }
 
-    pub fn acknowledge_failed_preparation(&mut self, id: &str, failed: &Arc<FailedPreparation>) {
+    pub fn acknowledge_failed_preparation(&mut self, id: &str, failed: &Arc<FailedPreparation<B>>) {
         if self.failed_preparation_is_current(id, failed) {
             self.activation.take_failed(id);
         }
@@ -551,12 +578,12 @@ impl SessionState {
 }
 
 /// Synchronous cancellation signals captured by the closing cut, delivered after the lock releases.
-pub struct ShutdownSignals {
+pub struct ShutdownSignals<N: NativePreparationHost> {
     preparing: Vec<CancellationToken>,
     executing: Vec<AgentHost>,
-    resources: Vec<Arc<dyn NativePreparationHost>>,
+    resources: Vec<Arc<N>>,
 }
-impl ShutdownSignals {
+impl<N: NativePreparationHost> ShutdownSignals<N> {
     pub fn cancel(self) {
         for cancellation in self.preparing {
             cancellation.cancel();
@@ -570,8 +597,8 @@ impl ShutdownSignals {
     }
 }
 
-impl SessionState {
-    pub fn prepare_shutdown(&mut self) -> ShutdownSignals {
+impl<B: SessionBackends> SessionState<B> {
+    pub fn prepare_shutdown(&mut self) -> ShutdownSignals<B::NativeCtx> {
         self.close.closing = true;
         for (_, preparation) in self.activation.preparations() {
             preparation.resources.cancel();
@@ -589,14 +616,13 @@ impl SessionState {
                     .map(|(_, preparation)| preparation.cancellation.clone()),
             )
             .collect::<Vec<_>>();
-        for entry in self.members.entries.values() {
+        for entry in self.members.values() {
             if let crate::members::AgentRuntime::Acp(acp) = &entry.runtime {
                 acp.cancel();
             }
         }
         let executing = self
             .members
-            .entries
             .values_mut()
             .filter_map(|entry| {
                 let native = entry.native_mut().ok()?;
@@ -608,7 +634,6 @@ impl SessionState {
             .collect::<Vec<_>>();
         let resources = self
             .members
-            .entries
             .values()
             .filter_map(|entry| {
                 let native = entry.native().ok()?;

@@ -1,10 +1,10 @@
 //! Close order frozen from the original live index and canonical Storage identities.
-use super::EntryRegistry;
+use super::{EntryRegistry, SessionBackends};
 use crate::ThreadAssemblyError;
 use pl_studio_storage::{ClosePurpose, thread_preparation::PreparationIdentity};
 use std::collections::{BTreeMap, BTreeSet};
 
-impl EntryRegistry {
+impl<B: SessionBackends> EntryRegistry<B> {
     pub fn close_targets(
         &self,
         root: &str,
@@ -12,9 +12,7 @@ impl EntryRegistry {
     ) -> Result<Vec<(usize, String)>, ThreadAssemblyError> {
         let mut targets = Vec::new();
         let identities = self
-            .entries
-            .keys()
-            .map(String::as_str)
+            .thread_ids()
             .chain(members.iter().map(|member| member.thread_id.as_str()))
             .collect::<BTreeSet<_>>();
         for id in identities {
@@ -26,11 +24,10 @@ impl EntryRegistry {
                     break;
                 }
                 depth += 1;
-                if depth > self.entries.len() + members.len() {
+                if depth > self.len() + members.len() {
                     return Err(ThreadAssemblyError::Identity(id.to_owned()));
                 }
                 cursor = self
-                    .entries
                     .get(current)
                     .and_then(|entry| self.membership_parent(entry))
                     .or_else(|| {
@@ -54,7 +51,7 @@ impl EntryRegistry {
         let live = targets
             .iter()
             .map(|(_, id)| id.as_str())
-            .filter(|id| purpose == ClosePurpose::Delete || self.entries.contains_key(*id))
+            .filter(|id| purpose == ClosePurpose::Delete || self.contains_thread(*id))
             .collect::<BTreeSet<_>>();
         let mut dependencies: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for id in &live {
@@ -68,7 +65,6 @@ impl EntryRegistry {
                     return Err(ThreadAssemblyError::Identity((*id).to_owned()));
                 }
                 let parent = self
-                    .entries
                     .get(cursor)
                     .and_then(|entry| self.membership_parent(entry))
                     .or_else(|| {

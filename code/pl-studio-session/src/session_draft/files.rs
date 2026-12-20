@@ -4,7 +4,7 @@ use pl_protocol::ThreadId;
 use pl_studio_protocol::{DraftStartRequest, SessionDraft, StudioError, StudioErrorCode};
 use pl_studio_storage::paths::StudioPaths;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const DRAFT_SCHEMA_VERSION: u32 = 1;
 
@@ -76,33 +76,85 @@ pub fn finish_discard(paths: &StudioPaths, scope: &Path, thread_id: &ThreadId) -
 // The existing JSON slot stores either an active scope or null. Replace it atomically
 // so successful handoff has the same durability as saving an editable draft.
 pub fn read_draft_scope(paths: &StudioPaths) -> Result<Option<DraftScope>> {
-    Ok(read_json::<Option<DraftScope>>(paths, &paths.draft_scope_file()?)?.flatten())
+    read_draft_scope_at(paths, &paths.draft_scope_file()?)
+}
+
+pub fn read_draft_scope_at(paths: &StudioPaths, scope_path: &Path) -> Result<Option<DraftScope>> {
+    Ok(read_json::<Option<DraftScope>>(paths, scope_path)?.flatten())
+}
+
+pub fn find_active_scope(
+    paths: &StudioPaths,
+    thread_id: &ThreadId,
+    workspace_hint: Option<&str>,
+) -> Result<Option<(PathBuf, DraftScope)>> {
+    if let Some(workspace_id) = workspace_hint {
+        let candidate = paths.draft_scope_file_for_workspace(Some(workspace_id))?;
+        if let Some(scope) = read_draft_scope_at(paths, &candidate)?
+            && scope.thread_id == *thread_id
+        {
+            return Ok(Some((candidate, scope)));
+        }
+    }
+    let legacy = paths.draft_scope_file()?;
+    if let Some(scope) = read_draft_scope_at(paths, &legacy)?
+        && scope.thread_id == *thread_id
+    {
+        return Ok(Some((legacy, scope)));
+    }
+    let scopes_dir = paths.draft_scopes_dir();
+    if let Ok(entries) = std::fs::read_dir(&scopes_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(scope) = read_draft_scope_at(paths, &path)?
+                && scope.thread_id == *thread_id
+            {
+                return Ok(Some((path, scope)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub fn resolve_active_scope(
+    paths: &StudioPaths,
+    thread_id: &ThreadId,
+    workspace_hint: Option<&str>,
+) -> Result<(PathBuf, DraftScope)> {
+    let hint = workspace_hint.map(str::to_owned).or_else(|| {
+        read_draft(paths, thread_id)
+            .ok()
+            .and_then(|draft| draft.content.workspace_id)
+    });
+    find_active_scope(paths, thread_id, hint.as_deref())?.ok_or_else(|| {
+        StudioError::new(
+            StudioErrorCode::Conflict,
+            "session draft is no longer active",
+            false,
+        )
+        .into()
+    })
 }
 
 pub fn retire_scope_if_matches(paths: &StudioPaths, request: &DraftStartRequest) -> Result<()> {
-    if read_draft_scope(paths)?.is_some_and(|scope| {
-        scope.thread_id == request.thread_id && scope.start.as_ref() == Some(request)
-    }) {
-        write_json(
-            paths,
-            &paths.draft_scope_file()?,
-            &Option::<DraftScope>::None,
-        )?;
+    for candidate in [
+        paths.draft_scope_file_for_workspace(Some(&request.workspace_id))?,
+        paths.draft_scope_file()?,
+    ] {
+        if read_draft_scope_at(paths, &candidate)?.is_some_and(|scope| {
+            scope.thread_id == request.thread_id && scope.start.as_ref() == Some(request)
+        }) {
+            write_json(paths, &candidate, &Option::<DraftScope>::None)?;
+        }
     }
     Ok(())
 }
 
 pub fn active_scope(paths: &StudioPaths, thread_id: &ThreadId) -> Result<DraftScope> {
-    read_draft_scope(paths)?
-        .filter(|scope| scope.thread_id == *thread_id)
-        .ok_or_else(|| {
-            StudioError::new(
-                StudioErrorCode::Conflict,
-                "session draft is no longer active",
-                false,
-            )
-            .into()
-        })
+    resolve_active_scope(paths, thread_id, None).map(|(_, scope)| scope)
 }
 
 pub fn load_revision(
@@ -207,4 +259,64 @@ pub fn write_draft_at(paths: &StudioPaths, file: &Path, draft: &SessionDraft) ->
 
 pub(super) fn draft_document_exists(paths: &StudioPaths, path: &Path) -> Result<bool> {
     Ok(read_json::<DraftDocument>(paths, path)?.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_draft_scopes_resolve_independently() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let paths = StudioPaths::from_home(dir.path().to_path_buf());
+        let alpha_id = ThreadId::new("draft-alpha")?;
+        let beta_id = ThreadId::new("draft-beta")?;
+        let alpha_scope_file = paths.draft_scope_file_for_workspace(Some("ws-alpha"))?;
+        let beta_scope_file = paths.draft_scope_file_for_workspace(Some("ws-beta"))?;
+        assert_ne!(alpha_scope_file, beta_scope_file);
+
+        let alpha_start = DraftStartRequest {
+            workspace_id: "ws-alpha".to_owned(),
+            thread_id: alpha_id.clone(),
+            operation_id: "op-alpha".to_owned(),
+            expected_revision: 0,
+        };
+        write_json(
+            &paths,
+            &alpha_scope_file,
+            &DraftScope {
+                thread_id: alpha_id.clone(),
+                discarding: false,
+                reopening: false,
+                reopen_workspace: None,
+                start: Some(alpha_start.clone()),
+            },
+        )?;
+        write_json(
+            &paths,
+            &beta_scope_file,
+            &DraftScope {
+                thread_id: beta_id.clone(),
+                discarding: false,
+                reopening: false,
+                reopen_workspace: None,
+                start: None,
+            },
+        )?;
+
+        let (resolved_alpha_path, resolved_alpha) =
+            find_active_scope(&paths, &alpha_id, Some("ws-alpha"))?
+                .context("alpha scope missing")?;
+        let (resolved_beta_path, resolved_beta) =
+            find_active_scope(&paths, &beta_id, None)?.context("beta scope missing")?;
+        assert_eq!(resolved_alpha_path, alpha_scope_file);
+        assert_eq!(resolved_beta_path, beta_scope_file);
+        assert_eq!(resolved_alpha.thread_id, alpha_id);
+        assert_eq!(resolved_beta.thread_id, beta_id);
+
+        retire_scope_if_matches(&paths, &alpha_start)?;
+        assert!(find_active_scope(&paths, &alpha_id, Some("ws-alpha"))?.is_none());
+        assert!(find_active_scope(&paths, &beta_id, Some("ws-beta"))?.is_some());
+        Ok(())
+    }
 }

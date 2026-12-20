@@ -1,8 +1,10 @@
 //! Runtime supplies the concrete Native physical preparation resources.
+use super::NativeResources;
 #[cfg(test)]
 use super::{StudioThreadSpec, ThreadAssemblyError};
-pub(crate) use pl_studio_session::child_factory::ChildFactory;
-pub use pl_studio_session::child_factory::{ChildThreadRequest, StudioChildFactory};
+pub(crate) type ChildFactory = pl_studio_session::child_factory::ChildFactory<NativeResources>;
+pub type ChildThreadRequest = pl_studio_session::child_factory::ChildThreadRequest<NativeResources>;
+pub use pl_studio_session::child_factory::StudioChildFactory;
 pub(crate) use pl_studio_session::session_state::ChildReservation;
 #[cfg(test)]
 pub(crate) use pl_studio_session::session_state::PreparingChild;
@@ -22,9 +24,8 @@ impl super::SessionRuntime {
         &self,
         context: &pl_tool::collaboration::control::AgentCallContext,
     ) -> Result<(ChildFactory, ChildReservation), pl_studio_session::ThreadAssemblyError> {
-        self.0.reserve_child(context, || {
-            Arc::new(crate::session::NativeResources::default())
-        })
+        self.0
+            .reserve_child(context, || Arc::new(NativeResources::default()))
     }
 }
 
@@ -33,7 +34,7 @@ impl super::SessionRuntime {
 pub(crate) struct TestChildFactory;
 
 #[cfg(test)]
-impl StudioChildFactory for TestChildFactory {
+impl pl_studio_session::child_factory::StudioChildFactory<NativeResources> for TestChildFactory {
     type Admission = ();
 
     async fn admit(
@@ -65,7 +66,7 @@ impl StudioChildFactory for TestChildFactory {
 
 #[cfg(test)]
 impl super::SessionAssignment {
-    pub(crate) fn child_factory(factory: impl StudioChildFactory) -> Self {
+    pub(crate) fn child_factory(factory: impl StudioChildFactory<NativeResources>) -> Self {
         Self::ChildFactory(ChildFactory::new(factory))
     }
 }

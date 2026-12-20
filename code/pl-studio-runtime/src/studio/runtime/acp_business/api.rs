@@ -42,6 +42,8 @@ pub(crate) struct AcpBusinessOwner {
     events: crate::studio::StudioDirectoryState,
     connections: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
     statistics: crate::studio::runtime::statistics::StatisticsService,
+    #[cfg(test)]
+    manual_permissions_for_test: Arc<std::sync::atomic::AtomicBool>,
 }
 
 enum OpenAttempt {
@@ -465,6 +467,15 @@ impl StudioAcpHandle<'_> {
             .await
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_manual_permissions_for_test(self, manual: bool) {
+        self.runtime
+            .session_commands
+            .acp_business
+            .manual_permissions_for_test
+            .store(manual, std::sync::atomic::Ordering::Release);
+    }
+
     pub async fn list_sessions(
         self,
         target: AcpSessionTarget,
@@ -736,6 +747,16 @@ impl SessionCommandOwner {
             && let AcpOpenIntent::Load { session_id } | AcpOpenIntent::Resume { session_id } =
                 &request.intent
         {
+            ensure!(
+                self.directory
+                    .find_acp_thread_for_remote_session(&definition.id, session_id)
+                    .is_none(),
+                crate::StudioError::new(
+                    crate::StudioErrorCode::Conflict,
+                    "External ACP session is already bound to an existing Studio thread",
+                    false,
+                )
+            );
             let paths = self.store.product().paths().clone();
             let account_id = definition.id.clone();
             let probes = tokio::task::spawn_blocking(move || {

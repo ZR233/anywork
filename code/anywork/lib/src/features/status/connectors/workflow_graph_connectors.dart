@@ -11,7 +11,7 @@ class ThreadWorkflowGraphPanelConnector extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) =>
-      _buildPanel(ref.watch(threadWorkflowGraphProvider(threadId)));
+      _buildPanel(threadId, ref.watch(threadWorkflowGraphProvider(threadId)));
 }
 
 class AcpWorkflowGraphPanelConnector extends ConsumerWidget {
@@ -21,12 +21,13 @@ class AcpWorkflowGraphPanelConnector extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) =>
-      _buildPanel(ref.watch(acpWorkflowGraphProvider(threadId)));
+      _buildPanel(threadId, ref.watch(acpWorkflowGraphProvider(threadId)));
 }
 
-WorkflowGraphPanel _buildPanel(WorkflowGraphReadout state) {
+WorkflowGraphPanel _buildPanel(String threadId, WorkflowGraphReadout state) {
   final (:run, :graph, :retry) = state;
   return WorkflowGraphPanel(
+    key: ValueKey('workflow-graph-$threadId'),
     graph: graph.isLoading ? null : graph.asData?.value,
     run: run,
     loading: graph.isLoading,

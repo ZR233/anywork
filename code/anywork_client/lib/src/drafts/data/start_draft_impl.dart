@@ -85,13 +85,47 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   @override
   Future<void> open(String workspaceId) async {
     if (_closed || _exitRequested || _dependencies.isClosed) return;
-    final changed = _workspaceId != workspaceId;
+    final previousWorkspaceId = _workspaceId;
+    final changed = previousWorkspaceId != workspaceId;
     if (!changed && _saved != null) return;
+    if (changed && _pendingStart == null) {
+      // Flush any debounced edit belonging to the previous workspace before
+      // switching to the target workspace's independent draft scope.
+      if (previousWorkspaceId != null &&
+          _saved != null &&
+          _editVersion != _savedVersion) {
+        _saveTimer?.cancel();
+        _saveTimer = null;
+        try {
+          await _writes.enqueue(_save);
+        } catch (_) {
+          // Best-effort flush of previous workspace draft before switching.
+        }
+      }
+      if (_closed || _exitRequested || _dependencies.isClosed) return;
+      _saveTimer?.cancel();
+      _saveTimer = null;
+      _saved = null;
+      _project = const StartSessionProjectDraft();
+      _acpSelections = const {};
+      _acpMode = null;
+      _config.publish(null);
+      _editVersion = 0;
+      _savedVersion = 0;
+      state = state.copyWith(
+        modelIntents: const {},
+        effortIntents: const {},
+        serviceTierIntents: const {},
+      );
+      _dependencies.attachments.showSessionDraft(
+        const ComposerThreadState.idle(),
+      );
+    }
     _workspaceId = workspaceId;
     if (changed) _publish();
     try {
       await _writes.enqueue(() async {
-        final draft = await _load();
+        final draft = await _load(workspaceId: workspaceId);
         if (draft.activeStart case final request?
             when _pendingStart == request) {
           final navigation = _dependencies.selectionNavigationGeneration
@@ -106,27 +140,30 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
             return;
           }
         }
-        if (_editable &&
-            changed &&
-            _workspaceId == workspaceId &&
-            _saved?.edit.workspaceId != workspaceId) {
+        if (_editable && _workspaceId == workspaceId) {
           final selected = _dependencies.project.value.projects?.values
               .where((project) => project.id == workspaceId)
               .firstOrNull;
+          var adjusted = false;
           if (selected?.isStandalone == true &&
               _project.workspaceMode.isWorktree) {
             _project = _project.copyWith(
               workspaceMode: ThreadWorkspaceMode.local,
               worktreeBaseRef: null,
             );
-            _publish();
-          } else if (_project.worktreeBaseRef != null) {
+            adjusted = true;
+          } else if (changed &&
+              _saved?.edit.workspaceId != workspaceId &&
+              _project.worktreeBaseRef != null) {
             // 起始引用属于被切换走的项目仓库；新项目从仓库 `HEAD` 开始。
             _project = _project.copyWith(worktreeBaseRef: null);
-            _publish();
+            adjusted = true;
           }
-          _editVersion++;
-          _scheduleSave();
+          if (adjusted) {
+            _publish();
+            _editVersion++;
+            _scheduleSave();
+          }
         }
       });
       if (_project.acpAccountId != null) {
@@ -138,9 +175,11 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     }
   }
 
-  Future<SavedSessionDraft> _load() async {
+  Future<SavedSessionDraft> _load({String? workspaceId}) async {
     if (_saved case final saved?) return saved;
-    final fresh = await _transport.openSessionDraft();
+    final fresh = await _transport.openSessionDraft(
+      workspaceId: workspaceId ?? _workspaceId,
+    );
     _saved = fresh;
     if (fresh.activeStart case final request?) {
       _pendingStart = request;
@@ -160,6 +199,11 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         case AcpSessionDraftBackend(:final selections, :final legacyMode):
           _acpSelections = selections;
           _acpMode = legacyMode;
+          state = state.copyWith(
+            modelIntents: const {},
+            effortIntents: const {},
+            serviceTierIntents: const {},
+          );
         case NativeSessionDraftBackend(:final route, :final serviceTier):
           if (route != null) {
             state = state.copyWith(
@@ -173,6 +217,12 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
               serviceTierIntents: {
                 if (serviceTier != null) route.modeId.id: serviceTier,
               },
+            );
+          } else {
+            state = state.copyWith(
+              modelIntents: const {},
+              effortIntents: const {},
+              serviceTierIntents: const {},
             );
           }
       }
@@ -760,8 +810,13 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         );
       }
     }
+    _saveTimer?.cancel();
+    _saveTimer = null;
     _pendingStart = null;
     _saved = null;
+    _workspaceId = null;
+    _editVersion = 0;
+    _savedVersion = 0;
     _project = const StartSessionProjectDraft();
     _acpSelections = const {};
     _acpMode = null;
@@ -770,8 +825,13 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     _dependencies.attachments.showSessionDraft(
       const ComposerThreadState.idle(),
     );
-    _preparation(request.workspaceId, null);
-    markInputsPresented([request.operationId]);
+    _submissions.publish(const {});
+    state = state.copyWith(
+      preparations: const {},
+      modelIntents: const {},
+      effortIntents: const {},
+      serviceTierIntents: const {},
+    );
     _publish();
     final current = _dependencies.selection.value;
     if (!_closed &&
@@ -926,8 +986,13 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         _preparation(pending.workspaceId, null);
         markInputsPresented([pending.operationId]);
       }
+      _saveTimer?.cancel();
+      _saveTimer = null;
       _pendingStart = null;
       _saved = null;
+      _workspaceId = null;
+      _editVersion = 0;
+      _savedVersion = 0;
       _project = const StartSessionProjectDraft();
       _acpSelections = const {};
       _acpMode = null;
@@ -935,6 +1000,13 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       _observeAuth();
       _dependencies.attachments.showSessionDraft(
         const ComposerThreadState.idle(),
+      );
+      _submissions.publish(const {});
+      state = state.copyWith(
+        preparations: const {},
+        modelIntents: const {},
+        effortIntents: const {},
+        serviceTierIntents: const {},
       );
       _publish();
     });

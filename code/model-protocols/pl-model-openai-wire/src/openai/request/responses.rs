@@ -149,10 +149,23 @@ pub(super) struct ResponsesRequestBody {
 }
 
 fn additional_tools_item_id(prompt_cache_key: Option<&str>, tools: &[ResponsesTool]) -> String {
+    static EPHEMERAL_SALT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
     let mut hasher = Sha256::new();
     hasher.update(b"anywork.additional_tools.v1\0");
-    if let Some(key) = prompt_cache_key {
+    if let Some(key) = prompt_cache_key.filter(|key| !key.trim().is_empty()) {
         hasher.update(key.as_bytes());
+    } else {
+        // Without a per-thread prompt_cache_key, never derive a shared constant ID across
+        // unrelated threads; salt with a monotonic per-request counter + process timestamp.
+        let seq = EPHEMERAL_SALT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        hasher.update(b"ephemeral:");
+        hasher.update(seq.to_le_bytes());
+        hasher.update(nanos.to_le_bytes());
     }
     hasher.update(b"\0");
     if let Ok(bytes) = serde_json::to_vec(tools) {
@@ -735,4 +748,42 @@ fn responses_content_for_message(
         }
     }
     Ok(response_content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_tools() -> Vec<ResponsesTool> {
+        vec![ResponsesTool::Function {
+            name: "read_file".to_owned(),
+            description: "Read a file".to_owned(),
+            parameters: Value::Object(serde_json::Map::new()),
+            strict: false,
+            allowed_callers: Vec::new(),
+            output_schema: None,
+        }]
+    }
+
+    #[test]
+    fn additional_tools_item_id_is_deterministic_per_cache_key_and_distinct_across_keys() {
+        let tools = sample_tools();
+        let a1 = additional_tools_item_id(Some("session-alpha"), &tools);
+        let a2 = additional_tools_item_id(Some("session-alpha"), &tools);
+        let b1 = additional_tools_item_id(Some("session-beta"), &tools);
+        assert_eq!(a1, a2);
+        assert_ne!(a1, b1);
+        assert!(a1.starts_with("at_"));
+    }
+
+    #[test]
+    fn additional_tools_item_id_without_cache_key_never_collides() {
+        let tools = sample_tools();
+        let id1 = additional_tools_item_id(None, &tools);
+        let id2 = additional_tools_item_id(None, &tools);
+        let id3 = additional_tools_item_id(Some("   "), &tools);
+        assert_ne!(id1, id2);
+        assert_ne!(id2, id3);
+        assert_ne!(id1, id3);
+    }
 }

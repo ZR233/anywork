@@ -453,12 +453,11 @@ mod tests {
             let entry = state
                 .session
                 .members
-                .entries
                 .get(id)
                 .with_context(|| format!("{id} is not assembled"))?;
             (
                 entry.identity.clone(),
-                crate::session::native_preparation_scope(&entry.native()?.attachment.resources),
+                entry.native()?.attachment.resources.clone(),
             )
         };
         let host = owner.native_agent_host(
@@ -777,7 +776,7 @@ mod tests {
                     .is_err()
             );
             assert_eq!(
-                owner.0.state().session.members.entries.len(),
+                owner.0.state().session.members.len(),
                 1,
                 "reading must not activate another execution"
             );

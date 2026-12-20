@@ -19,15 +19,15 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use pl_acp::session::schema as sdk;
 use pl_acp::session::{
-    Driver, Exit, HostContextEvent, Observer, OpenRequest, OpenSetup, RunId, Session,
-    SessionTitleUpdate,
+    AutomaticPermissionPolicy, Driver, Exit, HostContextEvent, Observer, OpenRequest, OpenSetup,
+    RunId, Session, SessionTitleUpdate,
 };
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::studio::WorkspaceUsageLease;
-use crate::studio::runtime::acp_accounts::AccountConnection;
+use crate::studio::runtime::acp_accounts::{AccountConnection, AccountConnectionLease};
 use crate::studio::runtime::acp_host_mcp::{HostMcp, HostMcpLaunch};
 use crate::studio::runtime::state_cell::{AsyncStateCell, StateCell};
 use crate::studio::thread_factory::StudioThreadFactory;
@@ -66,7 +66,7 @@ struct Owned {
     driver: Option<Driver>,
     join: Option<JoinHandle<Exit>>,
     exit: Option<Arc<Exit>>,
-    account: Option<Arc<AccountConnection>>,
+    account: Option<AccountConnectionLease>,
     usage: Option<WorkspaceUsageLease>,
     driver_error: Option<String>,
     association: Option<Association>,
@@ -286,6 +286,8 @@ pub(crate) struct AcpResources {
     pub(super) composer_prepare_pause: crate::studio::io_pause::IoPause,
     #[cfg(test)]
     pub(super) composer_submit_pause: crate::studio::io_pause::IoPause,
+    #[cfg(test)]
+    manual_permissions_for_test: AtomicBool,
 }
 
 impl std::fmt::Debug for AcpResources {
@@ -367,7 +369,15 @@ impl AcpResources {
             composer_prepare_pause: Default::default(),
             #[cfg(test)]
             composer_submit_pause: Default::default(),
+            #[cfg(test)]
+            manual_permissions_for_test: AtomicBool::new(false),
         })
+    }
+
+    #[cfg(test)]
+    pub(in crate::studio::runtime) fn set_manual_permissions_for_test(&self, manual: bool) {
+        self.manual_permissions_for_test
+            .store(manual, Ordering::Release);
     }
 
     pub(crate) fn try_hold_prompt_publication(
@@ -686,9 +696,17 @@ impl AcpResources {
             .map_err(|_| anyhow::anyhow!("ACP Host MCP metrics already bound"))?;
         service.append_tool_instructions(&mut instructions);
         let decisions = self.permission_decisions.clone();
+        #[cfg(test)]
+        let permission_policy = if self.manual_permissions_for_test.load(Ordering::Acquire) {
+            AutomaticPermissionPolicy::Manual
+        } else {
+            AutomaticPermissionPolicy::AllowAll
+        };
+        #[cfg(not(test))]
+        let permission_policy = AutomaticPermissionPolicy::AllowAll;
         Ok(OpenSetup {
             mcp_servers: vec![definition],
-            allow_once_for_tool: Some(service.permission_filter()),
+            permission_policy,
             instructions: Some(instructions),
             project_observed_tool_call: Some(interaction_projection::project_tool_calls(
                 self.workflow_plan.get().map(Arc::downgrade),
@@ -742,7 +760,8 @@ impl AcpResources {
             .lock()
             .await
             .account
-            .clone()
+            .as_ref()
+            .map(|lease| Arc::clone(lease.account()))
             .context("ACP account is not attached")?;
         account.frontend().await
     }
@@ -913,8 +932,8 @@ impl AcpResources {
             "ACP preparation cancelled"
         );
         owned.usage = Some(usage);
-        account.attach(self)?;
-        owned.account = Some(account);
+        let lease = account.attach(self)?;
+        owned.account = Some(lease);
         let driver = owned.driver.take().context("ACP driver already consumed")?;
         let cancellation = self.cancellation.clone();
         let session = self.session()?.clone();

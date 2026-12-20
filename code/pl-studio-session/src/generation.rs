@@ -13,10 +13,10 @@ use crate::{
     AssignmentAdmission, AssignmentSlot, CloseAdmission, CloseLife, SessionId, SessionPhase,
     ThreadAssemblyError,
     close_storage::{NativeStorageAttachment, StorageAttachment},
-    members::ThreadActivation,
+    members::{SessionBackends, ThreadActivation},
     session_state::{
-        NativeActivationAdmission, NativePreparationHost, PreparationSettlement, PreparedResources,
-        Reservation, SessionState, await_activation,
+        NativeActivationAdmission, PreparationSettlement, PreparedResources, Reservation,
+        SessionState, await_activation,
     },
     shutdown::{GenerationCloseReport, ShutdownResources, close_generation},
     unpublished_child::UnpublishedChild,
@@ -27,44 +27,50 @@ pub type SessionCloseReport = Arc<GenerationCloseReport>;
 /// The registry owns the actual generation data and retains only the host's prepared
 /// installation slots alongside it. Installing them never calls an I/O or lifecycle hook.
 #[derive(Debug)]
-pub struct GenerationState<H> {
-    child_factory: Option<crate::child_factory::ChildFactory>,
+pub struct GenerationState<H, B: SessionBackends> {
+    child_factory: Option<crate::child_factory::ChildFactory<B::NativeCtx>>,
     pub(crate) product: Option<crate::generation_storage::GenerationProduct>,
-    pub(crate) observer: Option<Arc<dyn crate::generation_observation::NativeAssemblyObserver>>,
-    pub session: SessionState,
+    pub(crate) observer:
+        Option<Arc<dyn crate::generation_observation::NativeAssemblyObserver<B::NativeCtx>>>,
+    pub session: SessionState<B>,
     pub storage_attachment: Arc<dyn StorageAttachment>,
     pub host: H,
 }
 
-impl<H> GenerationState<H> {
-    pub fn published_workspace_factory(&self) -> Option<&crate::child_factory::ChildFactory> {
+impl<H, B: SessionBackends> GenerationState<H, B> {
+    pub fn published_workspace_factory(
+        &self,
+    ) -> Option<&crate::child_factory::ChildFactory<B::NativeCtx>> {
         self.child_factory.as_ref()
     }
 
     #[cfg(feature = "test-support")]
-    pub fn replace_child_factory_for_test(&mut self, factory: crate::child_factory::ChildFactory) {
+    pub fn replace_child_factory_for_test(
+        &mut self,
+        factory: crate::child_factory::ChildFactory<B::NativeCtx>,
+    ) {
         self.child_factory = Some(factory);
     }
 }
 
 /// Physical bindings and observation wiring prepared by the host. The Session
 /// guard checks lifecycle and membership before permitting any installation.
-pub trait HostAssignment<A> {
+pub trait HostAssignment<A, B: SessionBackends> {
     fn product(assignment: &A) -> Option<&crate::generation_storage::GenerationProduct>;
-    fn child_factory(assignment: &A) -> Option<&crate::child_factory::ChildFactory>;
+    fn child_factory(assignment: &A) -> Option<&crate::child_factory::ChildFactory<B::NativeCtx>>;
     fn observer(
         assignment: &A,
-    ) -> Option<&Arc<dyn crate::generation_observation::NativeAssemblyObserver>>;
+    ) -> Option<&Arc<dyn crate::generation_observation::NativeAssemblyObserver<B::NativeCtx>>>;
     fn fits(&self, assignment: &A) -> bool;
     fn install(&mut self, assignment: &A);
 }
 
-pub struct AssignmentGuard<'a, H>(MutexGuard<'a, GenerationState<H>>);
+pub struct AssignmentGuard<'a, H, B: SessionBackends>(MutexGuard<'a, GenerationState<H, B>>);
 
-impl<H> AssignmentGuard<'_, H> {
+impl<H, B: SessionBackends> AssignmentGuard<'_, H, B> {
     fn fits<A>(&self, assignment: &A) -> bool
     where
-        H: HostAssignment<A>,
+        H: HostAssignment<A, B>,
     {
         (H::product(assignment).is_none() || self.0.product.is_none())
             && (H::child_factory(assignment).is_none() || self.0.child_factory.is_none())
@@ -78,7 +84,9 @@ impl<H> AssignmentGuard<'_, H> {
     }
 }
 
-impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
+impl<A, H: HostAssignment<A, B>, B: SessionBackends> AssignmentSlot<A>
+    for AssignmentGuard<'_, H, B>
+{
     fn admission(&mut self, assignment: &A) -> AssignmentAdmission {
         self.0.session.assignment_admission(self.fits(assignment))
     }
@@ -108,14 +116,14 @@ impl<A, H: HostAssignment<A>> AssignmentSlot<A> for AssignmentGuard<'_, H> {
 /// Owns one session identity, its single member/activation transaction lock, and its single
 /// shared close completion. None of these can be recreated by a suspended waiter or an observer.
 #[derive(Debug)]
-pub struct GenerationRegistry<H> {
+pub struct GenerationRegistry<H, B: SessionBackends> {
     id: SessionId,
-    state: Mutex<GenerationState<H>>,
+    state: Mutex<GenerationState<H, B>>,
     pub changed: Notify,
     life: Mutex<CloseLife<SessionCloseReport>>,
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     pub fn open(id: SessionId) -> Self
     where
         H: Default,
@@ -139,18 +147,18 @@ impl<H> GenerationRegistry<H> {
         &self.id
     }
 
-    pub fn state(&self) -> MutexGuard<'_, GenerationState<H>> {
+    pub fn state(&self) -> MutexGuard<'_, GenerationState<H, B>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn lock_assignment(&self) -> AssignmentGuard<'_, H> {
+    pub fn lock_assignment(&self) -> AssignmentGuard<'_, H, B> {
         AssignmentGuard(self.state())
     }
 
     #[cfg(feature = "test-support")]
     pub fn install_observer_for_test(
         &self,
-        observer: Arc<dyn crate::generation_observation::NativeAssemblyObserver>,
+        observer: Arc<dyn crate::generation_observation::NativeAssemblyObserver<B::NativeCtx>>,
     ) -> Result<(), ThreadAssemblyError> {
         let mut state = self.state();
         state.session.require_assignment(state.observer.is_none())?;
@@ -172,7 +180,7 @@ impl<H> GenerationRegistry<H> {
     }
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     /// Admit or join the real generation close. A cancelled observer leaves the task and
     /// original report with this registry; a completed failure permits another attempt.
     pub async fn close_session(
@@ -230,7 +238,7 @@ impl<H> GenerationRegistry<H> {
     }
 }
 
-impl<H> Drop for GenerationRegistry<H> {
+impl<H, B: SessionBackends> Drop for GenerationRegistry<H, B> {
     fn drop(&mut self) {
         self.state().session.cancel_preparations_and_members();
     }
@@ -242,13 +250,13 @@ pub enum NativeActivation {
     Prepare(Reservation),
 }
 
-impl<H: Send + 'static> GenerationRegistry<H> {
+impl<H: Send + 'static, B: SessionBackends> GenerationRegistry<H, B> {
     /// Register the paused Native Core and exact storage/lease before any setup callback.
     pub fn register_native_entry(
         &self,
         spec: &mut crate::native_assembly::StudioThreadSpec,
         activation: ThreadActivation,
-    ) -> Result<(AgentHost, Arc<dyn NativePreparationHost>), ThreadAssemblyError> {
+    ) -> Result<(AgentHost, Arc<B::NativeCtx>), ThreadAssemblyError> {
         // The paused owner receives the entire physical package before its admission or
         // observation becomes visible. Its retirement path also owns failed candidates.
         let thread = crate::native_resources::open_paused_native(&spec.id, spec.current.take())?;
@@ -286,7 +294,9 @@ impl<H: Send + 'static> GenerationRegistry<H> {
         self: &Arc<Self>,
         id: &str,
         parent: Option<&str>,
-        resources: impl FnOnce(Option<&UnpublishedChild>) -> (PreparedResources, CancellationToken),
+        resources: impl FnOnce(
+            Option<&UnpublishedChild<B::NativeCtx>>,
+        ) -> (PreparedResources<B>, CancellationToken),
     ) -> Result<Reservation, ThreadAssemblyError> {
         let owner = self.clone();
         self.state()
@@ -302,7 +312,7 @@ impl<H: Send + 'static> GenerationRegistry<H> {
     pub async fn admit_native_activation(
         self: &Arc<Self>,
         identity: &ThreadActivation,
-        allocate: impl Fn() -> Arc<dyn NativePreparationHost>,
+        allocate: impl Fn() -> Arc<B::NativeCtx>,
     ) -> Result<NativeActivation, ThreadAssemblyError> {
         identity.ensure_native()?;
         if &identity.agent.session_id != self.id() {
@@ -343,7 +353,7 @@ impl<H: Send + 'static> GenerationRegistry<H> {
                     if {
                         let state = self.state();
                         state.session.activation.is_creating(identity.id())
-                            || state.session.members.entries.contains_key(identity.id())
+                            || state.session.members.contains_thread(identity.id())
                     } =>
                 {
                     continue;
@@ -401,7 +411,7 @@ impl<H: Send + 'static> GenerationRegistry<H> {
     }
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     /// The per-member gate orders close, evaluation, retained activation and input.
     /// Never wait while holding the generation lock.
     pub async fn agent_operation(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
@@ -483,10 +493,10 @@ impl<H> GenerationRegistry<H> {
     }
 }
 
-impl<H: Send + 'static> GenerationRegistry<H> {
+impl<H: Send + 'static, B: SessionBackends> GenerationRegistry<H, B> {
     pub fn bind_workspace_preparation(
         self: &Arc<Self>,
-        workspace: &crate::workspace_preparation::WorkspacePreparationOwner,
+        workspace: &crate::workspace_preparation::WorkspacePreparationOwner<B::NativeCtx>,
         id: &str,
         cancellation: &CancellationToken,
     ) -> Result<(), ThreadAssemblyError> {
@@ -537,7 +547,7 @@ impl<H: Send + 'static> GenerationRegistry<H> {
     }
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     pub fn retain_directory_identity(
         &self,
         identity: &pl_studio_protocol::AgentThreadIdentity,
@@ -572,7 +582,6 @@ impl<H> GenerationRegistry<H> {
         match state
             .session
             .members
-            .entries
             .get(id)?
             .native()
             .ok()?
@@ -608,13 +617,13 @@ impl<H> GenerationRegistry<H> {
         let candidate =
             {
                 let state = self.state();
-                if state.session.members.entries.get(id).is_some_and(|entry| {
+                if state.session.members.get(id).is_some_and(|entry| {
                     matches!(entry.runtime, crate::members::AgentRuntime::Acp(_))
                 }) {
                     return Ok(false);
                 }
                 if state.session.activation.is_creating(id)
-                    || state.session.members.entries.get(id).is_some_and(|entry| {
+                    || state.session.members.get(id).is_some_and(|entry| {
                         entry.native().is_ok_and(|native| {
                             entry.identity.parent_agent_id.is_some()
                                 && native.thread.snapshot().lifecycle != ThreadLifecycle::Closed
@@ -623,7 +632,6 @@ impl<H> GenerationRegistry<H> {
                     || state
                         .session
                         .members
-                        .entries
                         .values()
                         .any(|entry| state.session.members.membership_parent(entry) == Some(id))
                     || state
@@ -643,7 +651,7 @@ impl<H> GenerationRegistry<H> {
                 {
                     return Ok(false);
                 }
-                state.session.members.entries.get(id).and_then(|entry| {
+                state.session.members.get(id).and_then(|entry| {
                     let native = entry.native().ok()?;
                     Some(native.thread.clone())
                 })
@@ -666,11 +674,11 @@ impl<H> GenerationRegistry<H> {
     }
 }
 
-impl<H: Send + 'static> GenerationRegistry<H> {
+impl<H: Send + 'static, B: SessionBackends> GenerationRegistry<H, B> {
     pub fn child_factory(
         &self,
         context: &pl_tool::collaboration::control::AgentCallContext,
-    ) -> Result<crate::child_factory::ChildFactory, ThreadAssemblyError> {
+    ) -> Result<crate::child_factory::ChildFactory<B::NativeCtx>, ThreadAssemblyError> {
         let state = self.state();
         state.session.require_child_caller(context)?;
         state
@@ -682,10 +690,10 @@ impl<H: Send + 'static> GenerationRegistry<H> {
     pub fn reserve_child(
         self: &Arc<Self>,
         context: &pl_tool::collaboration::control::AgentCallContext,
-        allocate: impl FnOnce() -> Arc<dyn NativePreparationHost>,
+        allocate: impl FnOnce() -> Arc<B::NativeCtx>,
     ) -> Result<
         (
-            crate::child_factory::ChildFactory,
+            crate::child_factory::ChildFactory<B::NativeCtx>,
             crate::session_state::ChildReservation,
         ),
         ThreadAssemblyError,
@@ -715,7 +723,7 @@ impl<H: Send + 'static> GenerationRegistry<H> {
     }
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     pub async fn close_published_resources(
         &self,
         id: &str,
@@ -729,7 +737,6 @@ impl<H> GenerationRegistry<H> {
             state
                 .session
                 .members
-                .entries
                 .get(id)
                 .filter(|entry| {
                     entry.native().is_ok_and(|native| {
@@ -751,7 +758,6 @@ impl<H> GenerationRegistry<H> {
             state
                 .session
                 .members
-                .entries
                 .get(id)
                 .filter(|entry| {
                     entry.native().is_ok_and(|native| {
@@ -773,7 +779,7 @@ impl<H> GenerationRegistry<H> {
         };
         if let Some((factory, disposition)) = resource {
             factory.close_published(id, disposition).await?;
-            if let Some(entry) = self.state().session.members.entries.get_mut(id)
+            if let Some(entry) = self.state().session.members.get_mut(id)
                 && Arc::ptr_eq(&entry.native()?.incarnation, incarnation)
             {
                 entry.native_mut()?.published_resources_closed = true;
@@ -783,7 +789,7 @@ impl<H> GenerationRegistry<H> {
     }
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     pub fn consume_native_activation(
         &self,
         id: &str,

@@ -680,11 +680,49 @@ void main() {
     await owner.open(_project.id);
     owner.updateDraft(_project.id, '初稿');
     owner.updateDraft(_project.id, '退出前的最新输入');
-    expect((await transport.openSessionDraft()).edit.project.text, isEmpty);
+    expect(
+      (await transport.openSessionDraft(workspaceId: _project.id))
+          .edit
+          .project
+          .text,
+      isEmpty,
+    );
     await owner.flushForExit();
     owner.updateDraft(_project.id, '退出后不能写入');
-    expect((await transport.openSessionDraft()).edit.project.text, '退出前的最新输入');
+    expect(
+      (await transport.openSessionDraft(workspaceId: _project.id))
+          .edit
+          .project
+          .text,
+      '退出前的最新输入',
+    );
     expect(await owner.submit(_project.id), isFalse);
+  });
+
+  test('discard clears model, effort, and service tier intents so next new session starts clean', () async {
+    final transport = _DraftTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    final owner = client.drafts.startDraft;
+    await owner.open(_project.id);
+    owner.updateDraft(_project.id, 'draft with custom model');
+    owner.setModelIntent(ThreadModeId.auto, 'acc-custom', 'model-custom');
+    owner.setEffortIntent(ThreadModeId.auto, 'high');
+    owner.setServiceTierIntent(ThreadModeId.auto, 'fast');
+    expect(owner.state.modelIntents, isNotEmpty);
+    expect(owner.state.effortIntents, isNotEmpty);
+    expect(owner.state.serviceTierIntents, isNotEmpty);
+
+    await owner.discard();
+    expect(owner.state.modelIntents, isEmpty);
+    expect(owner.state.effortIntents, isEmpty);
+    expect(owner.state.serviceTierIntents, isEmpty);
+
+    await owner.open(_project.id);
+    expect(owner.state.forProject(_project.id).text, isEmpty);
+    expect(owner.state.modelIntents, isEmpty);
+    expect(owner.state.effortIntents, isEmpty);
+    expect(owner.state.serviceTierIntents, isEmpty);
   });
 
   test(

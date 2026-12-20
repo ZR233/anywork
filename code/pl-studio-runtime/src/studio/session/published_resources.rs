@@ -101,7 +101,7 @@ impl SessionRuntime {
                 }
                 Ok(())
             };
-            for (id, entry) in &state.session.members.entries {
+            for (id, entry) in state.session.members.iter() {
                 observe(id, state.session.members.membership_parent(entry))?;
             }
             for (id, entry) in state.session.activation.preparations() {
@@ -315,7 +315,7 @@ impl SessionRuntime {
         }
         let mut state = self.0.state();
         for (_, id) in targets {
-            if let Some(entry) = state.session.members.entries.get(id)
+            if let Some(entry) = state.session.members.get(id)
                 && entry.native().is_ok_and(|native| {
                     native
                         .workspace_disposition
@@ -327,7 +327,7 @@ impl SessionRuntime {
         }
         let standalone = state.host.agent_services.is_none();
         for (_, id) in targets {
-            if let Some(entry) = state.session.members.entries.get_mut(id) {
+            if let Some(entry) = state.session.members.get_mut(id) {
                 // Standalone assemblers have no Studio persistence contract. Studio seals only
                 // admission here: publishing Cleanup before a successful flush would let ordinary
                 // shutdown consume an uncommitted request after the owned close fails.
@@ -354,7 +354,6 @@ impl SessionRuntime {
         let entry = state
             .session
             .members
-            .entries
             .get_mut(id)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
         if let Some(current) = entry.native()?.workspace_disposition {
@@ -499,7 +498,7 @@ mod archive_scope_tests {
         )>,
     }
 
-    impl StudioChildFactory for Disposal {
+    impl StudioChildFactory<crate::session::NativeResources> for Disposal {
         type Admission = ();
 
         async fn admit(
@@ -706,15 +705,7 @@ mod archive_scope_tests {
         ));
         assert!(owner.0.state().session.is_unpublished_child("child"));
         owner.drain_archive_preparations(&scope).await.unwrap();
-        assert!(
-            !owner
-                .0
-                .state()
-                .session
-                .members
-                .entries
-                .contains_key("child")
-        );
+        assert!(!owner.0.state().session.members.contains_thread("child"));
         assert!(!resource.exists());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         drop(scope);

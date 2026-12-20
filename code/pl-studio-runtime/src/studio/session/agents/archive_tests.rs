@@ -4,14 +4,12 @@ use any_agent::tool::{ToolOutput, opaque::ToolError};
 
 fn host(owner: &SessionRuntime, id: &str) -> StudioAgentHost {
     let state = owner.0.state();
-    let entry = &state.session.members.entries[id];
+    let entry = state.session.members.get(id).expect("member");
     StudioAgentHost {
         registry: Arc::downgrade(&owner.0),
         identity: entry.identity.clone(),
         resources: AgentHostResources::Native(Arc::downgrade(
-            &crate::session::native_preparation_scope(
-                &entry.native().unwrap().attachment.resources,
-            ),
+            &entry.native().unwrap().attachment.resources,
         )),
         catalog: Default::default(),
         selection: crate::studio::delegation::saved(&entry.native().unwrap().thread.snapshot())
@@ -40,7 +38,7 @@ struct SpawnFactory {
     dispositions: Arc<Mutex<Vec<pl_tool::collaboration::thread::WorkspaceRelease>>>,
     root: std::path::PathBuf,
 }
-impl StudioChildFactory for SpawnFactory {
+impl StudioChildFactory<crate::session::NativeResources> for SpawnFactory {
     type Admission = ();
 
     async fn admit(
@@ -76,7 +74,7 @@ impl StudioChildFactory for SpawnFactory {
 #[derive(Debug)]
 struct UnsupportedAdmission;
 
-impl StudioChildFactory for UnsupportedAdmission {
+impl StudioChildFactory<crate::session::NativeResources> for UnsupportedAdmission {
     type Admission = ();
 
     async fn admit(
@@ -112,7 +110,7 @@ impl StudioChildFactory for UnsupportedAdmission {
 pub(crate) async fn spawn_failed_archive_fixture(
     owner: SessionRuntime,
     root: String,
-    factory: impl StudioChildFactory,
+    factory: impl StudioChildFactory<crate::session::NativeResources>,
 ) -> Result<AgentSpawnResult, ControlError> {
     owner
         .0
@@ -202,7 +200,7 @@ async fn unsupported_profile_fails_outer_spawn_before_reservation_or_review_work
             .is_none()
     );
     assert!(state.session.unpublished_children().next().is_none());
-    assert_eq!(state.session.members.entries.len(), 1);
+    assert_eq!(state.session.members.len(), 1);
 }
 
 #[tokio::test]
@@ -398,7 +396,6 @@ async fn deletion_joins_original_binding_after_queued_attachment_is_sealed_close
             .state()
             .session
             .members
-            .entries
             .get_mut(&protocol.id)
             .unwrap()
             .native_mut()
@@ -466,7 +463,13 @@ async fn deletion_joins_original_binding_after_queued_attachment_is_sealed_close
         if !execution {
             assert!(
                 matches!(
-                    owner.0.state().session.members.entries[&protocol.id]
+                    owner
+                        .0
+                        .state()
+                        .session
+                        .members
+                        .get(&protocol.id)
+                        .expect("member")
                         .native()
                         .unwrap()
                         .attachment
@@ -580,7 +583,11 @@ async fn archive_setup_failure_before_observer_retains_original_current_until_sa
     {
         let state = owner.0.state();
         assert!(matches!(
-            state.session.members.entries[&protocol.id]
+            state
+                .session
+                .members
+                .get(&protocol.id)
+                .expect("member")
                 .native()
                 .unwrap()
                 .attachment

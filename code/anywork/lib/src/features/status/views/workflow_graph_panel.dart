@@ -160,15 +160,16 @@ class _WorkflowGraphPanelState extends State<WorkflowGraphPanel>
   void didUpdateWidget(covariant WorkflowGraphPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     final modeChanged = oldWidget.graph?.modeId != widget.graph?.modeId;
+    final runIdentityChanged = oldWidget.run?.runId != widget.run?.runId;
     final graphChanged = oldWidget.graph != widget.graph;
     final runChanged = oldWidget.run != widget.run;
-    if (modeChanged) {
+    if (modeChanged || runIdentityChanged) {
       _selectedStateId = widget.initialSelectedStateId;
       _selectedEdgeId = null;
       _hoveredStateId = null;
     }
     if (graphChanged || runChanged) {
-      _syncGraph(refit: modeChanged);
+      _syncGraph(refit: modeChanged || runIdentityChanged);
     }
   }
 

@@ -403,13 +403,12 @@ impl SessionRuntime {
                 state
                     .session
                     .members
-                    .entries
                     .get(&terminal.thread.id)
                     .and_then(|entry| {
                         let native = entry.native().ok()?;
                         Some(native.incarnation.clone())
                     }),
-                state.session.members.entries.get(parent).and_then(|entry| {
+                state.session.members.get(parent).and_then(|entry| {
                     let native = entry.native().ok()?;
                     Some(native.incarnation.clone())
                 }),

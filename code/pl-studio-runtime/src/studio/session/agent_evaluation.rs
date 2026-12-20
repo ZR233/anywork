@@ -61,7 +61,6 @@ impl StudioSessionOwner {
             let target = state
                 .session
                 .members
-                .entries
                 .get(&request.target)
                 .context("evaluation target has no current owner")?
                 .native()

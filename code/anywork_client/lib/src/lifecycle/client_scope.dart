@@ -396,7 +396,9 @@ final class _ResourceEntry<R extends ClientResource> extends _Entry
           if (!(_ready?.isCompleted ?? true)) {
             _ready!.completeError(error, stack);
           }
-          _businessFailure(error, stack);
+          if (!closeRequested) {
+            _businessFailure(error, stack);
+          }
           requestClose();
         },
       ),

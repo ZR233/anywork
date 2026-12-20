@@ -82,13 +82,13 @@ impl std::fmt::Debug for StudioThreadSpec {
     }
 }
 
-use crate::members::ThreadActivation;
+use crate::{members::ThreadActivation, session_state::NativePreparationHost};
 use std::future::Future;
 
 /// Preparation cancellation belongs to the assembler, independently of individual waiting clients.
 #[derive(Debug)]
-pub struct ThreadPreparation {
-    pub workspace_owner: crate::workspace_preparation::WorkspacePreparationOwner,
+pub struct ThreadPreparation<N: NativePreparationHost> {
+    pub workspace_owner: crate::workspace_preparation::WorkspacePreparationOwner<N>,
     pub identity: ThreadActivation,
     pub cancellation: tokio_util::sync::CancellationToken,
     /// Preflighted collaboration registrations; no physical tool allocation has started yet.
@@ -100,7 +100,9 @@ pub struct ThreadPreparation {
 }
 
 /// Resolves an existing product task into fresh model/tool resources and saved facts.
-pub trait StudioActivationFactory: std::fmt::Debug + Send + Sync + 'static {
+pub trait StudioActivationFactory<N: NativePreparationHost>:
+    std::fmt::Debug + Send + Sync + 'static
+{
     /// Reads this generation's complete Current and, for a root, selects its frozen strategy.
     /// Runs only for the activation owner, before allocating physical resources.
     fn prepare_execution(
@@ -120,6 +122,6 @@ pub trait StudioActivationFactory: std::fmt::Debug + Send + Sync + 'static {
     /// Must honor cancellation and must not execute restored model calls or tool effects.
     fn prepare(
         &self,
-        request: ThreadPreparation,
+        request: ThreadPreparation<N>,
     ) -> impl Future<Output = Result<StudioThreadSpec, ThreadAssemblyError>> + Send;
 }

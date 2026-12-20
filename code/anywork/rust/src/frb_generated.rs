@@ -8771,12 +8771,16 @@ fn wire__crate__api__studio__session_draft__studio_open_session_draft_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_workspace_id = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::studio::types::error::BridgeError>(
                     (move || async move {
                         let output_ok =
-                            crate::api::studio::session_draft::studio_open_session_draft().await?;
+                            crate::api::studio::session_draft::studio_open_session_draft(
+                                api_workspace_id,
+                            )
+                            .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,

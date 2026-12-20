@@ -11,7 +11,7 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
         entered: tokio::sync::watch::Sender<bool>,
         release: Arc<tokio::sync::Semaphore>,
     }
-    impl StudioChildFactory for DelayedDisposal {
+    impl StudioChildFactory<crate::session::NativeResources> for DelayedDisposal {
         type Admission = ();
 
         async fn admit(

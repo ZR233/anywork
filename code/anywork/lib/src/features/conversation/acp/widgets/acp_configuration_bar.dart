@@ -107,11 +107,10 @@ class AcpConfigurationBar extends StatelessWidget {
               ComposerConfigurationEntry(
                 id: control.id,
                 measureInlineWidth: inlineIds.contains(control.id)
-                    ? (context) =>
-                          _inlineLabel(control, interactive).measureWidth(
-                            context,
-                            leadingWidth: _isModeControl(control) ? 15 : 0,
-                          )
+                    ? (context) => _inlineLabel(
+                        control,
+                        interactive,
+                      ).measureWidth(context)
                     : null,
                 inline: inlineIds.contains(control.id)
                     ? StudioMenuButton(
@@ -212,21 +211,11 @@ class AcpConfigurationBar extends StatelessWidget {
   }
 }
 
-bool _isModeControl(AcpConfigControlPresentation control) => switch (control) {
-  AcpLegacyModeConfigControl() => true,
-  AcpSelectConfigControl(:final category) =>
-    category == AcpConfigCategoryKind.mode,
-  AcpBooleanConfigControl() => false,
-};
-
 StudioMenuLabel _inlineLabel(
   AcpConfigControlPresentation control,
   bool interactive,
 ) => StudioMenuLabel(
   label: _currentLabel(control),
-  leading: _isModeControl(control)
-      ? const Icon(Icons.shield_outlined, size: 15)
-      : null,
   enabled: interactive,
   maxWidth: 160,
 );

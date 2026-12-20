@@ -17,7 +17,6 @@ impl SessionRuntime {
             .state()
             .session
             .members
-            .entries
             .get(&thread_id)
             .and_then(|entry| entry.native().ok().map(|native| native.thread.clone()))
             .ok_or(UserInteractionError::Identity)?;

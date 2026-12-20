@@ -135,7 +135,6 @@ impl SessionRuntime {
                 state
                     .session
                     .members
-                    .entries
                     .get(id)
                     .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?,
             )
@@ -191,7 +190,6 @@ impl SessionRuntime {
         state
             .session
             .members
-            .entries
             .get(parent)
             .is_some_and(|entry| matches!(entry.runtime, crate::session::AgentRuntime::Acp(_)))
             || state.host.agent_services.as_ref().is_some_and(|services| {

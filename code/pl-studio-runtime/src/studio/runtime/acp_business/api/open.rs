@@ -248,6 +248,8 @@ impl AcpBusinessOwner {
             events,
             connections,
             statistics,
+            #[cfg(test)]
+            manual_permissions_for_test: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -266,25 +268,19 @@ impl AcpBusinessOwner {
         {
             if let Some(options) = snapshot.config_options {
                 for option in options {
-                    if option.category == Some(sdk::schema::SessionConfigOptionCategory::Mode) {
-                        let value = match option.kind {
-                            sdk::schema::SessionConfigKind::Select(select) => {
-                                sdk::schema::SessionConfigOptionValue::value_id(
-                                    select.current_value,
-                                )
-                            }
-                            sdk::schema::SessionConfigKind::Boolean(boolean) => {
-                                sdk::schema::SessionConfigOptionValue::boolean(
-                                    boolean.current_value,
-                                )
-                            }
-                            _ => continue,
-                        };
-                        selections.push(crate::studio::DraftAcpSelection {
-                            id: option.id,
-                            value,
-                        });
-                    }
+                    let value = match option.kind {
+                        sdk::schema::SessionConfigKind::Select(select) => {
+                            sdk::schema::SessionConfigOptionValue::value_id(select.current_value)
+                        }
+                        sdk::schema::SessionConfigKind::Boolean(boolean) => {
+                            sdk::schema::SessionConfigOptionValue::boolean(boolean.current_value)
+                        }
+                        _ => continue,
+                    };
+                    selections.push(crate::studio::DraftAcpSelection {
+                        id: option.id,
+                        value,
+                    });
                 }
             } else if let Some(modes) = snapshot.modes {
                 legacy_mode = Some(modes.current_mode_id);
@@ -364,6 +360,13 @@ impl AcpBusinessOwner {
             completion.clone(),
             headless,
         );
+        #[cfg(test)]
+        if self
+            .manual_permissions_for_test
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            resources.set_manual_permissions_for_test(true);
+        }
         if initial.is_some() || (identity.parent_agent_id.is_some() && previous.is_none()) {
             resources.begin_initial_configuration();
         }
@@ -604,6 +607,7 @@ impl AcpBusinessOwner {
                         }
                         configured
                     } else {
+                        let is_new_child_inheritance = inherited_config.is_some();
                         let paths = business.store.product().paths().clone();
                         let load_thread_id = identity.thread_id.to_string();
                         let saved = match inherited_config {
@@ -624,18 +628,22 @@ impl AcpBusinessOwner {
                                 saved.legacy_mode.clone(),
                             )
                             .await;
-                            if !applied.is_empty() || saved.legacy_mode.is_some() {
+                            // Load/Resume/Recover replay is strictly read-only so transient peer
+                            // option differences never overwrite saved user intent on disk.
+                            // Only persist inherited selections for a newly created child thread.
+                            if is_new_child_inheritance
+                                && (!applied.selections.is_empty() || applied.legacy_mode.is_some())
+                            {
                                 let paths = business.store.product().paths().clone();
                                 let save_thread_id = identity.thread_id.to_string();
                                 let save_account_id = definition.id.clone();
-                                let save_legacy = saved.legacy_mode.clone();
                                 let _ = tokio::task::spawn_blocking(move || {
                                     super::super::saved_config::record_initial(
                                         &paths,
                                         &save_thread_id,
                                         &save_account_id,
-                                        &applied,
-                                        save_legacy,
+                                        &applied.selections,
+                                        applied.legacy_mode,
                                     )
                                 })
                                 .await;

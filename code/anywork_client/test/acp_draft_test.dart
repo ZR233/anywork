@@ -1466,36 +1466,60 @@ void main() {
     },
   );
 
-  test(
-    'switching projects and services preserves one draft across restarts',
-    () async {
-      final h = _Harness();
-      final start = h.repository.startDraft;
-      await start.open('workspace');
-      final original = h.transport.storedDraft!.threadId;
-      start.updateDraft('workspace', 'portable draft');
-      await start.addAttachments('workspace', [
-        AttachmentSource.bytes('proof.bin', Uint8List.fromList([1, 2, 3])),
-      ]);
-      final attachment = h.transport.storedDraft!.attachments.single;
-      for (var i = 0; i < 100; i++) {
-        final workspace = i.isEven ? 'other' : 'workspace';
-        await start.open(workspace);
-        start.setAcpService(workspace, i.isEven ? 'other-account' : 'account');
-        expect(start.state.forProject(workspace).text, 'portable draft');
-      }
-      await start.close();
-      final saved = await h.transport.openSessionDraft();
-      expect(saved.threadId, original);
-      expect(saved.attachments.single.id, attachment.id);
-      expect(
-        await h.transport.readSessionDraftAttachment(original, attachment.id),
-        [1, 2, 3],
-      );
-      expect(h.calls('open'), isEmpty);
-      expect(h.transport.startRequests, isEmpty);
-    },
-  );
+  test('switching projects isolates drafts per workspace and preserves each across restarts', () async {
+    final h = _Harness();
+    final start = h.repository.startDraft;
+    await start.open('workspace');
+    final original = h.transport.storedDraftFor('workspace')!.threadId;
+    start.updateDraft('workspace', 'workspace-only draft');
+    await start.addAttachments('workspace', [
+      AttachmentSource.bytes('proof.bin', Uint8List.fromList([1, 2, 3])),
+    ]);
+    final attachment = h.transport
+        .storedDraftFor('workspace')!
+        .attachments
+        .single;
+
+    // Switching to another workspace starts cleanly without leaking text or attachments.
+    await start.open('other');
+    expect(start.state.forProject('other').text, isEmpty);
+    expect(
+      h.repository.attachments.state.newThread('other').attachments,
+      isEmpty,
+    );
+    start.setAcpService('other', 'other-account');
+    start.updateDraft('other', 'other workspace draft');
+
+    // Switching back restores the first workspace's own draft.
+    await start.open('workspace');
+    expect(start.state.forProject('workspace').text, 'workspace-only draft');
+    expect(
+      h.repository.attachments.state
+          .newThread('workspace')
+          .attachments
+          .single
+          .id,
+      attachment.id,
+    );
+    start.setAcpService('workspace', 'account');
+
+    await start.close();
+    final savedWorkspace = await h.transport.openSessionDraft(
+      workspaceId: 'workspace',
+    );
+    expect(savedWorkspace.threadId, original);
+    expect(savedWorkspace.edit.project.text, 'workspace-only draft');
+    expect(savedWorkspace.attachments.single.id, attachment.id);
+    expect(
+      await h.transport.readSessionDraftAttachment(original, attachment.id),
+      [1, 2, 3],
+    );
+    final savedOther = await h.transport.openSessionDraft(workspaceId: 'other');
+    expect(savedOther.edit.project.text, 'other workspace draft');
+    expect(savedOther.attachments, isEmpty);
+    expect(h.calls('open'), isEmpty);
+    expect(h.transport.startRequests, isEmpty);
+  });
 
   test('first ACP input freezes explicit choices and hands rejected input to the original thread', () async {
     final h = _Harness();

@@ -117,28 +117,41 @@ pub(super) async fn apply(
     Ok(())
 }
 
-/// Replays previously saved session configuration on Load/Resume/Recover or child activation.
+pub(super) struct AppliedSavedConfig {
+    pub(super) selections: Vec<DraftAcpSelection>,
+    pub(super) legacy_mode: Option<SessionModeId>,
+}
+
+/// Replays previously saved dynamic session configuration on Load/Resume/Recover or child activation.
 /// Only applies options that the peer currently supports and whose value differs from the peer's
-/// current state (for example when `agy acp` resets `mode` to `"default"` on `session/load`).
-/// Unsupported or stale options are skipped so reopening an older session never fails.
+/// current state. Unsupported or stale options are skipped so reopening an older session never fails.
 pub(super) async fn apply_saved(
     session: &session::Session,
     selections: &[DraftAcpSelection],
     legacy_mode: Option<SessionModeId>,
-) -> Vec<DraftAcpSelection> {
-    let mut applied = Vec::new();
+) -> AppliedSavedConfig {
+    let mut applied = AppliedSavedConfig {
+        selections: Vec::new(),
+        legacy_mode: None,
+    };
     let Ok(snapshot) = session.snapshot().await else {
         return applied;
     };
     if let Some(mode) = legacy_mode
         && snapshot.config_options.is_none()
-        && snapshot.modes.as_ref().is_some_and(|modes| {
-            modes.current_mode_id != mode
-                && modes.available_modes.iter().any(|item| item.id == mode)
-        })
-        && let Err(error) = session.set_mode(mode).await
+        && let Some(modes) = snapshot.modes.as_ref()
+        && modes.available_modes.iter().any(|item| item.id == mode)
     {
-        tracing::warn!(%error, "failed to restore saved ACP legacy mode");
+        if modes.current_mode_id == mode {
+            applied.legacy_mode = Some(mode);
+        } else {
+            match session.set_mode(mode.clone()).await {
+                Ok(()) => applied.legacy_mode = Some(mode),
+                Err(error) => {
+                    tracing::warn!(%error, "failed to restore saved ACP legacy mode");
+                }
+            }
+        }
     }
 
     let mut pending: Vec<_> = selections.iter().collect();
@@ -173,14 +186,14 @@ pub(super) async fn apply_saved(
             continue;
         }
         if current_matches(option, &selection.value) {
-            applied.push(selection.clone());
+            applied.selections.push(selection.clone());
             continue;
         }
         match session
             .set_config(selection.id.clone(), selection.value.clone())
             .await
         {
-            Ok(()) => applied.push(selection.clone()),
+            Ok(()) => applied.selections.push(selection.clone()),
             Err(error) => {
                 tracing::warn!(
                     config_id = %selection.id.0,

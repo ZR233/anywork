@@ -230,10 +230,7 @@ impl StudioThreadFactory {
                 backend: crate::AgentBackendKind::Acp,
             });
         }
-        self.bind_resource_scope(
-            &request.id,
-            &crate::session::native_preparation_scope(&request.workspace_owner.native_resources()),
-        )?;
+        self.bind_resource_scope(&request.id, &request.workspace_owner.native_resources())?;
         let PreparedChildWorkspace {
             caller_identity,
             child_identity,
@@ -438,7 +435,7 @@ impl StudioThreadFactory {
 
 // Admission freezes the Profile/config/route once, before the session reserves a child.
 // Preparation consumes that snapshot without rereading current settings.
-impl StudioChildFactory for StudioThreadFactory {
+impl StudioChildFactory<crate::session::NativeResources> for StudioThreadFactory {
     type Admission = crate::config::ResolvedAgentProfile;
 
     async fn admit(

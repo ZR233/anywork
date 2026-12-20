@@ -241,14 +241,16 @@ impl WireCodec for OpenAiWireCodec {
             ),
         };
         let mut extra_headers = Vec::new();
-        if api == WireApi::Responses
-            && input.endpoint.authorization.is_some()
-            && input.model.base.use_responses_lite.unwrap_or(false)
-        {
-            extra_headers.push((
-                "x-openai-internal-codex-responses-lite".to_owned(),
-                "true".to_owned(),
-            ));
+        if api == WireApi::Responses && input.endpoint.authorization.is_some() {
+            if let Some(session_id) = input.prompt_cache_key.filter(|key| !key.trim().is_empty()) {
+                extra_headers.push(("session_id".to_owned(), session_id.to_owned()));
+            }
+            if input.model.base.use_responses_lite.unwrap_or(false) {
+                extra_headers.push((
+                    "x-openai-internal-codex-responses-lite".to_owned(),
+                    "true".to_owned(),
+                ));
+            }
         }
         Ok(PreparedHttpRequest {
             path_and_query,

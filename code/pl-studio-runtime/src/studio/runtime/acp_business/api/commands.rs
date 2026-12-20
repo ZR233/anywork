@@ -242,8 +242,12 @@ impl SessionCommandOwner {
         let probe_root = dunce::simplified(&probe_root);
         let paths = self.store.product().paths().clone();
         let account_id = resources.account_summary.id.clone();
+        let probe_account_id = account_id.clone();
         let probes = tokio::task::spawn_blocking(move || {
-            crate::studio::runtime::acp_accounts::config_cache::known_probe_ids(&paths, &account_id)
+            crate::studio::runtime::acp_accounts::config_cache::known_probe_ids(
+                &paths,
+                &probe_account_id,
+            )
         })
         .await
         .map_err(|error| projection::preparation(&error.to_string()))?;
@@ -258,6 +262,12 @@ impl SessionCommandOwner {
                 .record_acp_list_titles(&target.thread_id, &source, &response.sessions)
                 .await;
         }
+        // Exclude remote sessions already bound to an existing Studio thread so external
+        // adoption cannot mint a duplicate thread sharing the same remote ACP context.
+        let bound_remote_ids = events.bound_acp_session_ids(&account_id);
+        response
+            .sessions
+            .retain(|session| !bound_remote_ids.contains(session.session_id.0.as_ref()));
         Ok(response)
     }
 

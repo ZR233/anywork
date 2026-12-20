@@ -1,12 +1,12 @@
 //! Owned, coalesced preparation before publishing a root or restored Thread.
 use super::*;
 
-use crate::session::native_preparation_scope;
 use pl_studio_session::{generation::NativeActivation, session_state::PreparationSettlement};
 
 pub use pl_studio_session::members::ThreadActivation;
 
-pub use pl_studio_session::native_assembly::{StudioActivationFactory, ThreadPreparation};
+pub type ThreadPreparation = pl_studio_session::native_assembly::ThreadPreparation<NativeResources>;
+pub use pl_studio_session::native_assembly::StudioActivationFactory;
 
 impl SessionRuntime {
     /// Coalesces concurrent activation and owns preparation even if a waiting client disconnects.
@@ -16,7 +16,7 @@ impl SessionRuntime {
     pub async fn activate(
         &self,
         identity: ThreadActivation,
-        factory: impl StudioActivationFactory,
+        factory: impl StudioActivationFactory<NativeResources>,
     ) -> Result<AgentHost, ThreadAssemblyError> {
         identity.ensure_native()?;
         if &identity.agent.session_id != self.id() {
@@ -81,9 +81,12 @@ impl SessionRuntime {
                         if cancellation.is_cancelled() {
                             return Err(ThreadAssemblyError::Closed);
                         }
-                        let resources = native_preparation_scope(
-                            owner.0.state().session.native_preparation(identity.id())?,
-                        );
+                        let resources = owner
+                            .0
+                            .state()
+                            .session
+                            .native_preparation(identity.id())?
+                            .clone();
                         let agent_controls = match delegation {
                             Some(selection) => {
                                 let profiles = owner.agent_profiles_snapshot()?;
@@ -143,7 +146,7 @@ mod backend_tests {
         preparations: Arc<AtomicUsize>,
     }
 
-    impl StudioActivationFactory for CountingFactory {
+    impl StudioActivationFactory<NativeResources> for CountingFactory {
         async fn prepare_execution(
             &self,
             identity: &ThreadActivation,
@@ -219,7 +222,7 @@ mod backend_tests {
         assert_eq!(child_preparations.load(Ordering::SeqCst), 0);
         let state = child_owner.0.state();
         assert!(!state.session.activation.is_creating("acp-child"));
-        assert!(!state.session.members.entries.contains_key("acp-child"));
+        assert!(!state.session.members.contains_thread("acp-child"));
     }
 }
 
@@ -237,7 +240,7 @@ mod checkpoint_tests {
         seen: Arc<Mutex<Option<ThreadLifecycle>>>,
     }
 
-    impl StudioActivationFactory for ReadCheckpoint {
+    impl StudioActivationFactory<NativeResources> for ReadCheckpoint {
         async fn prepare_execution(
             &self,
             identity: &ThreadActivation,

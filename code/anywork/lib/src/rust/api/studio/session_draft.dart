@@ -37,8 +37,10 @@ Future<bool> studioCancelSessionDraftStart({
 }) => RustLib.instance.api
     .crateApiStudioSessionDraftStudioCancelSessionDraftStart(request: request);
 
-Future<BridgeSessionDraft> studioOpenSessionDraft() =>
-    RustLib.instance.api.crateApiStudioSessionDraftStudioOpenSessionDraft();
+Future<BridgeSessionDraft> studioOpenSessionDraft({String? workspaceId}) =>
+    RustLib.instance.api.crateApiStudioSessionDraftStudioOpenSessionDraft(
+      workspaceId: workspaceId,
+    );
 
 Future<BridgeSessionDraft?> studioReadSessionRetryInput({
   required String threadId,

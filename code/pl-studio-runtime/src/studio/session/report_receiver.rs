@@ -93,7 +93,6 @@ impl StudioSessionOwner {
                     .state()
                     .session
                     .members
-                    .entries
                     .get(parent)
                     .is_some_and(|entry| {
                         matches!(entry.runtime, crate::session::AgentRuntime::Acp(_))

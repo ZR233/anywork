@@ -10,7 +10,7 @@ use crate::{
     },
     conversation_store::ProjectionBinding,
     generation::GenerationRegistry,
-    members::EntryPurpose,
+    members::{EntryPurpose, SessionBackends},
     session_data_error::adapt_preparation_error,
 };
 use any_agent::thread::{ThreadError, ThreadLifecycle, current::ThreadCurrent};
@@ -60,7 +60,7 @@ impl GenerationProduct {
     }
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     pub async fn attach_execution_storage(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let services = self.state().product.clone();
         let preparation = match &services {
@@ -77,7 +77,6 @@ impl<H> GenerationRegistry<H> {
             let entry = state
                 .session
                 .members
-                .entries
                 .get(id)
                 .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
             let native = entry.native()?;
@@ -130,7 +129,6 @@ impl<H> GenerationRegistry<H> {
             let native = state
                 .session
                 .members
-                .entries
                 .get_mut(id)
                 .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?
                 .native_mut()?;
@@ -204,7 +202,6 @@ impl<H> GenerationRegistry<H> {
             let statistics = state
                 .session
                 .members
-                .entries
                 .get_mut(id)
                 .and_then(|entry| entry.native_mut().ok())
                 .and_then(|native| match native.attachment.close_storage.as_mut() {
@@ -290,7 +287,7 @@ pub async fn confirm_preparation_closed(
     Ok(())
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     pub fn require_activation_checkpoint_ready(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let storage = self
             .state()
@@ -349,7 +346,7 @@ impl<H> GenerationRegistry<H> {
     }
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     pub async fn attach_close_storage_for_purpose(
         &self,
         id: &str,
@@ -363,22 +360,16 @@ impl<H> GenerationRegistry<H> {
         + Sync,
     ) -> Result<(), ThreadAssemblyError> {
         loop {
-            let owned = self
-                .state()
-                .session
-                .members
-                .entries
-                .get(id)
-                .and_then(|entry| {
-                    let native = entry.native().ok()?;
-                    Some({
-                        (
-                            native.incarnation.clone(),
-                            native.thread.clone(),
-                            native.attachment.close_storage.clone(),
-                        )
-                    })
-                });
+            let owned = self.state().session.members.get(id).and_then(|entry| {
+                let native = entry.native().ok()?;
+                Some({
+                    (
+                        native.incarnation.clone(),
+                        native.thread.clone(),
+                        native.attachment.close_storage.clone(),
+                    )
+                })
+            });
             let (incarnation, thread, storage) =
                 owned.ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
             if purpose == ClosePurpose::Delete
@@ -441,18 +432,11 @@ impl<H> GenerationRegistry<H> {
                     return Ok(());
                 }
                 None => {
-                    if self
-                        .state()
-                        .session
-                        .members
-                        .entries
-                        .get(id)
-                        .is_some_and(|entry| {
-                            entry
-                                .native()
-                                .is_ok_and(|native| native.purpose == EntryPurpose::Execution)
-                        })
-                    {
+                    if self.state().session.members.get(id).is_some_and(|entry| {
+                        entry
+                            .native()
+                            .is_ok_and(|native| native.purpose == EntryPurpose::Execution)
+                    }) {
                         return Ok(());
                     }
                     return Err(ThreadAssemblyError::Identity(id.to_owned()));
@@ -464,7 +448,6 @@ impl<H> GenerationRegistry<H> {
                         let entry = state
                             .session
                             .members
-                            .entries
                             .get_mut(id)
                             .filter(|entry| {
                                 entry.native().is_ok_and(|native| {
@@ -492,7 +475,6 @@ impl<H> GenerationRegistry<H> {
                         let entry = state
                             .session
                             .members
-                            .entries
                             .get(id)
                             .filter(|entry| {
                                 entry.native().is_ok_and(|native| {
@@ -515,7 +497,6 @@ impl<H> GenerationRegistry<H> {
                         let entry = state
                             .session
                             .members
-                            .entries
                             .get_mut(id)
                             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
                         entry.native_mut()?.attachment.close_storage =
@@ -551,7 +532,6 @@ impl<H> GenerationRegistry<H> {
                     let entry = state
                         .session
                         .members
-                        .entries
                         .get_mut(id)
                         .filter(|entry| {
                             entry
@@ -611,7 +591,6 @@ impl<H> GenerationRegistry<H> {
         let entry = state
             .session
             .members
-            .entries
             .get(id)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
         match entry.native()?.attachment.close_storage.as_ref() {
@@ -634,7 +613,6 @@ impl<H> GenerationRegistry<H> {
         let entry = state
             .session
             .members
-            .entries
             .get(id)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
         match entry.native()?.attachment.close_storage.as_ref() {
@@ -682,7 +660,6 @@ impl<H> GenerationRegistry<H> {
                 .state()
                 .session
                 .members
-                .entries
                 .get_mut(id)
                 .and_then(|entry| entry.native_mut().ok()?.attachment.close_storage.as_mut())
             {
@@ -695,7 +672,6 @@ impl<H> GenerationRegistry<H> {
             match state
                 .session
                 .members
-                .entries
                 .get(id)
                 .and_then(|entry| entry.native().ok()?.attachment.close_storage.as_ref())
             {
@@ -724,7 +700,6 @@ impl<H> GenerationRegistry<H> {
             .state()
             .session
             .members
-            .entries
             .get_mut(id)
             .and_then(|entry| entry.native_mut().ok()?.attachment.close_storage.as_mut())
         {

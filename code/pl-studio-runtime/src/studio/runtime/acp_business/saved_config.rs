@@ -1,5 +1,5 @@
-//! Persisted ACP session configuration intent so Load/Resume/Recover and child activation
-//! restore user-selected ACP options (such as `mode = "auto"`) when the peer resets them on load.
+//! Persisted generic dynamic ACP session configuration intent so Load/Resume/Recover and
+//! same-account child activation can replay peer-declared options without any hardcoded option semantics.
 
 use std::fs;
 
@@ -141,15 +141,19 @@ mod tests {
         record_initial(
             &paths,
             thread_id,
-            "agy-1",
+            "peer-1",
             &[
                 DraftAcpSelection {
-                    id: SessionConfigId::new("mode"),
-                    value: SessionConfigOptionValue::value_id("default"),
+                    id: SessionConfigId::new("workflow"),
+                    value: SessionConfigOptionValue::value_id("plan"),
                 },
                 DraftAcpSelection {
-                    id: SessionConfigId::new("mode"),
-                    value: SessionConfigOptionValue::value_id("auto"),
+                    id: SessionConfigId::new("workflow"),
+                    value: SessionConfigOptionValue::value_id("execute"),
+                },
+                DraftAcpSelection {
+                    id: SessionConfigId::new("verbose"),
+                    value: SessionConfigOptionValue::boolean(true),
                 },
             ],
             None,
@@ -157,36 +161,41 @@ mod tests {
         .unwrap();
 
         let loaded = load(&paths, thread_id).expect("saved config");
-        assert_eq!(loaded.account_id, "agy-1");
-        assert_eq!(loaded.selections.len(), 1);
-        assert_eq!(loaded.selections[0].id.0.as_ref(), "mode");
+        assert_eq!(loaded.account_id, "peer-1");
+        assert_eq!(loaded.selections.len(), 2);
+        assert_eq!(loaded.selections[0].id.0.as_ref(), "workflow");
         assert_eq!(
             loaded.selections[0].value,
-            SessionConfigOptionValue::value_id("auto")
+            SessionConfigOptionValue::value_id("execute")
+        );
+        assert_eq!(loaded.selections[1].id.0.as_ref(), "verbose");
+        assert_eq!(
+            loaded.selections[1].value,
+            SessionConfigOptionValue::boolean(true)
         );
 
         record_selection(
             &paths,
             thread_id,
-            "agy-1",
+            "peer-1",
             SessionConfigId::new("model"),
-            SessionConfigOptionValue::value_id("gemini-3"),
+            SessionConfigOptionValue::value_id("model-x"),
         )
         .unwrap();
         let loaded = load(&paths, thread_id).expect("updated config");
-        assert_eq!(loaded.selections.len(), 2);
+        assert_eq!(loaded.selections.len(), 3);
 
         // Switching to a different account replaces stale selections from the old account.
         record_legacy_mode(
             &paths,
             thread_id,
             "other-account",
-            SessionModeId::new("yolo"),
+            SessionModeId::new("plan-flow"),
         )
         .unwrap();
         let loaded = load(&paths, thread_id).expect("account-switched config");
         assert_eq!(loaded.account_id, "other-account");
         assert!(loaded.selections.is_empty());
-        assert_eq!(loaded.legacy_mode, Some(SessionModeId::new("yolo")));
+        assert_eq!(loaded.legacy_mode, Some(SessionModeId::new("plan-flow")));
     }
 }

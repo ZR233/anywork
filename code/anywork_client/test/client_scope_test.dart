@@ -948,6 +948,39 @@ void main() {
       },
     );
 
+    test('closing a proxy while its factory awaits owner ready does not report business failure', () async {
+      final root = ClientScope(owner: 'root');
+      final sdk = root.child('sdk');
+      final transport = root.child('transport');
+      final allowNativeCreate = Completer<void>();
+      final nativeCreated = Completer<void>();
+      final failures = <Object>[];
+      late _Raw raw;
+      final proxy = sdk.open<_Port>(
+        'sdk-port',
+        (operation) async {
+          final actual = transport.open<_Raw>('native-owner', (op) async {
+            await allowNativeCreate.future;
+            raw = _Raw(op.resourceId);
+            nativeCreated.complete();
+            return raw;
+          }, identity: operation.resourceId);
+          await actual.ready;
+          return _Port(actual);
+        },
+        ownership: ClientOwnership.proxy,
+        onFailure: (error, _) => failures.add(error),
+      );
+      final closing = proxy.close();
+      allowNativeCreate.complete();
+      await nativeCreated.future;
+      await closing;
+      expect(failures, isEmpty);
+      expect(raw.requests, 1);
+      expect(raw.closes, 1);
+      expect((await root.close(budget: _budget())).complete, isTrue);
+    });
+
     test(
       'same-labelled aliases retain distinct scope paths after owner ACK',
       () async {

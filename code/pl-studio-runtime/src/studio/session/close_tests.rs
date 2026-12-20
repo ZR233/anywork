@@ -72,7 +72,7 @@ struct RefusedFactory {
     owner: SessionRuntime,
     panic: bool,
 }
-impl StudioActivationFactory for RefusedFactory {
+impl StudioActivationFactory<crate::session::NativeResources> for RefusedFactory {
     async fn prepare_execution(
         &self,
         identity: &ThreadActivation,
@@ -325,7 +325,13 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
             .await
             .unwrap();
         assert!(
-            owner.0.state().session.members.entries[id]
+            owner
+                .0
+                .state()
+                .session
+                .members
+                .get(id)
+                .expect("member")
                 .native()
                 .unwrap()
                 .thread

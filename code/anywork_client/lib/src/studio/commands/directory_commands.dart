@@ -249,10 +249,6 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
             await _api.activateProject(project.id);
           }
           if (!_ownsNavigation(intent)) return;
-          _client.drafts.startDraft.setWorkspaceMode(
-            project.id,
-            ThreadWorkspaceMode.local,
-          );
           _setStandalonePreparation(isPreparing: false, error: null);
           _client.selection.selectProject(project.id);
         } catch (error) {
