@@ -313,9 +313,13 @@ mod tests {
         let (resolved_alpha_path, resolved_alpha) =
             find_active_scope(&paths, &alpha_id, Some("ws-alpha"))?
                 .context("alpha scope missing")?;
-        let (resolved_beta_path, resolved_beta) =
-            find_active_scope(&paths, &beta_id, None)?.context("beta scope missing")?;
+        let (resolved_beta_direct_path, resolved_beta_direct) =
+            find_active_scope(&paths, &beta_id, Some("ws-beta"))?.context("beta scope missing")?;
+        assert!(find_active_scope(&paths, &beta_id, Some("ws-alpha"))?.is_none());
+        let (resolved_beta_path, resolved_beta) = resolve_active_scope(&paths, &beta_id, None)?;
         assert_eq!(resolved_alpha_path, alpha_scope_file);
+        assert_eq!(resolved_beta_direct_path, beta_scope_file);
+        assert_eq!(resolved_beta_direct.thread_id, beta_id);
         assert_eq!(resolved_beta_path, beta_scope_file);
         assert_eq!(resolved_alpha.thread_id, alpha_id);
         assert_eq!(resolved_beta.thread_id, beta_id);
