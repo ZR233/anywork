@@ -39,7 +39,6 @@ pub(super) struct OwnerIo {
     event_open: bool,
     wake_open: bool,
     stop_seen: bool,
-    ready_cursor: usize,
 }
 
 enum AdvanceOutcome {
@@ -461,10 +460,10 @@ impl Owner {
             event_open: true,
             wake_open: true,
             stop_seen: false,
-            ready_cursor: 0,
         };
         loop {
-            self.apply_ready_events(&mut io);
+            self.drain_ready_events(&mut io);
+            self.reconcile_post_events(&mut io);
             match self.advance(&io) {
                 AdvanceOutcome::Continue => continue,
                 AdvanceOutcome::Yield => {
@@ -551,8 +550,34 @@ impl Owner {
         self.bump_delivery();
     }
 
-    fn apply_ready_events(&mut self, io: &mut OwnerIo) {
-        self.drain_ready_fair(io);
+    fn settle_ready_primary(&mut self, io: &mut OwnerIo) {
+        use futures::FutureExt;
+        if let Some(completion) = self
+            .primary
+            .as_mut()
+            .and_then(|work| (&mut work.future).now_or_never())
+        {
+            self.apply_event(io, OwnerEvent::PrimaryCompleted(Box::new(completion)));
+        }
+    }
+
+    fn drain_ready_events(&mut self, io: &mut OwnerIo) {
+        use futures::FutureExt;
+        const MAX_READY_BATCH: usize = 32;
+
+        // Business-state boundary: if the active primary operation (model prepare/call or close
+        // step) has already completed, settle it first so subsequent queued commands observe the
+        // settled state boundary before mutating state.
+        self.settle_ready_primary(io);
+        for _ in 0..MAX_READY_BATCH {
+            let Some(event) = self.next_event(io).now_or_never() else {
+                break;
+            };
+            self.apply_event(io, event);
+        }
+    }
+
+    fn reconcile_post_events(&mut self, io: &mut OwnerIo) {
         io.stop_seen = self
             .interrupt
             .active_token()
@@ -678,13 +703,19 @@ impl Owner {
         }
     }
 
+    /// Settles one event received from `next_event`.
     fn apply_event(&mut self, io: &mut OwnerIo, event: OwnerEvent) {
         match event {
             OwnerEvent::TurnCancelled => {
                 io.stop_seen = true;
                 self.publish_snapshot();
             }
-            OwnerEvent::User(Some(command)) => self.handle_user_command(*command),
+            OwnerEvent::User(Some(command)) => {
+                // Business-state boundary: settle an already-completed primary operation before a
+                // concurrently-delivered user command mutates state.
+                self.settle_ready_primary(io);
+                self.handle_user_command(*command);
+            }
             OwnerEvent::User(None) => {
                 io.user_open = false;
                 self.begin_closing(ClosePurpose::Preserve, None);
@@ -730,6 +761,12 @@ impl Owner {
             }
             OwnerEvent::WakeTimerElapsed => {
                 io.wake_sleep_deadline = None;
+                if let Err(error) = self.poll_program_clocks() {
+                    self.fail_owner_work(error);
+                }
+                if let Err(error) = self.poll_wake_timers() {
+                    self.fail_owner_work(error);
+                }
             }
             OwnerEvent::ModelProgressChanged(ok) => {
                 if ok {
@@ -761,114 +798,6 @@ impl Owner {
                 self.admit_cold();
                 self.sync_storage_signal();
                 self.publish_observation();
-            }
-        }
-    }
-
-    /// Bounded fair ready-batch drain: rotates across all ready event sources so no sustained
-    /// burst on one channel can starve completions, admissions, or maintenance work.
-    fn drain_ready_fair(&mut self, io: &mut OwnerIo) {
-        use futures::{FutureExt, StreamExt};
-        const MAX_READY_BATCH: usize = 32;
-        const SOURCES: usize = 7;
-
-        let mut drained = 0;
-        let mut idle_checks = 0;
-        while drained < MAX_READY_BATCH && idle_checks < SOURCES {
-            let source = io.ready_cursor % SOURCES;
-            io.ready_cursor = (source + 1) % SOURCES;
-            let handled = match source {
-                0 => {
-                    if !io.user_open {
-                        false
-                    } else {
-                        match io.user_rx.try_recv() {
-                            Ok(command) => {
-                                self.handle_user_command(command);
-                                true
-                            }
-                            Err(mpsc::error::TryRecvError::Disconnected) => {
-                                io.user_open = false;
-                                self.begin_closing(ClosePurpose::Preserve, None);
-                                true
-                            }
-                            Err(mpsc::error::TryRecvError::Empty) => false,
-                        }
-                    }
-                }
-                1 => {
-                    if let Some(admission) = self
-                        .model_members
-                        .as_mut()
-                        .and_then(|call| call.receiver.try_recv().ok())
-                    {
-                        self.admit_model_member(admission);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                2 => {
-                    if let Some(reply) = self
-                        .compaction_call
-                        .as_mut()
-                        .and_then(|call| call.receiver.try_recv().ok())
-                    {
-                        self.admit_context_compaction(reply);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                3 => {
-                    if !io.event_open {
-                        false
-                    } else {
-                        match io.event_rx.try_recv() {
-                            Ok(event) => {
-                                self.handle_loop_event(event);
-                                true
-                            }
-                            Err(mpsc::error::TryRecvError::Disconnected) => {
-                                io.event_open = false;
-                                false
-                            }
-                            Err(mpsc::error::TryRecvError::Empty) => false,
-                        }
-                    }
-                }
-                4 => {
-                    if let Some(Some(completion)) = self.background.next().now_or_never() {
-                        self.finish_background(completion);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                5 => {
-                    if let Some(Some(completion)) = self.maintenance.next().now_or_never() {
-                        self.finish_maintenance(completion);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                _ => {
-                    if let Some(Some(attempt)) = self.auxiliary_maintenance.next().now_or_never() {
-                        self.finish_maintenance(
-                            super::execution::MaintenanceCompletion::RetireAuxiliaryModel(attempt),
-                        );
-                        true
-                    } else {
-                        false
-                    }
-                }
-            };
-            if handled {
-                drained += 1;
-                idle_checks = 0;
-            } else {
-                idle_checks += 1;
             }
         }
     }

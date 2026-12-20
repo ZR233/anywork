@@ -1,4 +1,4 @@
-//! Contracts for the priority-window Thread loop and single ordered CoreEvent exit.
+//! Contracts for the single-loop Thread owner and single ordered CoreEvent exit.
 use crate::support;
 
 use std::sync::Arc;
@@ -147,22 +147,21 @@ impl ModelSession for StreamingToolAndTextModel {
 }
 
 #[tokio::test]
-async fn user_rx_preempts_event_backlog_in_priority_window() {
-    let thread = crate::support::start_current("priority".into(), None)
+async fn fair_event_loop_settles_concurrent_commands_under_event_backlog() {
+    let thread = crate::support::start_current("fair-backlog".into(), None)
         .await
         .unwrap();
     thread
         .request_interaction(InteractionRequest {
-            id: "prio-interaction".into(),
-            turn_id: "prio-turn".into(),
+            id: "fair-interaction".into(),
+            turn_id: "fair-turn".into(),
             payload: OpaquePayload::text("confirm"),
         })
         .await
         .unwrap();
     let mut subscription = thread.subscribe_events();
 
-    // Queue both kinds of work before yielding to the Owner on the current-thread runtime.
-    // One event may win the unbiased receive that wakes it; the ready drain then has priority.
+    // Queue a sustained event_rx backlog concurrently with a user_rx command before yielding.
     let messages = futures::future::join_all((0..40).map(|index| {
         thread.send_message(ThreadMessage {
             id: format!("msg-{index}"),
@@ -176,7 +175,7 @@ async fn user_rx_preempts_event_backlog_in_priority_window() {
     assert!(futures::poll!(&mut messages).is_pending());
     let resolution = thread.resolve_interaction(InteractionResolution {
         continuation: None,
-        id: "prio-interaction".into(),
+        id: "fair-interaction".into(),
         expected_revision: 1,
         response: InteractionResponse {
             payload: OpaquePayload::text("approve"),
@@ -191,20 +190,73 @@ async fn user_rx_preempts_event_backlog_in_priority_window() {
         result.unwrap();
     }
 
+    let durable: Vec<_> = support::drain_loop_events(&mut subscription)
+        .into_iter()
+        .filter_map(|event| match event {
+            CoreEvent::Durable(commit) => Some(commit),
+            CoreEvent::Live(_) => None,
+        })
+        .collect();
     assert!(
-        support::drain_loop_events(&mut subscription)
-            .into_iter()
-            .filter_map(|event| match event {
-                CoreEvent::Durable(commit) => Some(commit),
-                CoreEvent::Live(_) => None,
-            })
-            .take(2)
-            .any(|commit| commit
-                .interactions
-                .iter()
-                .any(|row| { row.request.id == "prio-interaction" })),
-        "Tier 1 user_rx ResolveInteraction must preempt Tier 2 event_rx SendMessage backlog"
+        durable.iter().any(|commit| commit
+            .interactions
+            .iter()
+            .any(|row| row.request.id == "fair-interaction")),
+        "ResolveInteraction must settle alongside the concurrent SendMessage backlog"
     );
+    assert_eq!(
+        thread.snapshot().inbox.len(),
+        40,
+        "all 40 reliable inbox messages must settle without drops"
+    );
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_owner_does_not_poll_or_advance_steps_until_reliable_event_wakes_it() {
+    let (model, requests) = support::ScriptedModel::new(&[]);
+    let thread =
+        crate::support::start_current("idle-wait".into(), Some(DynModelSession::new(model)))
+            .await
+            .unwrap();
+    let mut subscription = thread.subscribe_events();
+
+    let first = thread.run_turn(turn("turn-1")).await.unwrap();
+    assert_eq!(first.outcome, TurnOutcome::Completed);
+    assert_eq!(first.model_steps, 1);
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let _ = support::drain_loop_events(&mut subscription);
+    let idle_commit = thread.snapshot().commit_sequence;
+
+    // Advance virtual time substantially while idle: no polling tick, no extra model steps,
+    // and no spurious commits or live events may occur.
+    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(thread.snapshot().commit_sequence, idle_commit);
+    assert!(support::drain_loop_events(&mut subscription).is_empty());
+
+    // Reliable inbox message wakes the parked Owner cleanly without launching a model step.
+    thread
+        .send_message(ThreadMessage {
+            id: "wake-msg".into(),
+            source_id: "test".into(),
+            kind: Default::default(),
+            payload: OpaquePayload::text("hello after idle"),
+            context: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(thread.snapshot().inbox.len(), 1);
+    assert_eq!(requests.lock().unwrap().len(), 1);
+
+    // Explicit follow-up turn wakes the Owner and runs exactly one additional model step.
+    let second = thread.run_turn(turn("turn-2")).await.unwrap();
+    assert_eq!(second.outcome, TurnOutcome::Completed);
+    assert_eq!(second.model_steps, 1);
+    assert_eq!(requests.lock().unwrap().len(), 2);
     thread.close().await.unwrap();
 }
 

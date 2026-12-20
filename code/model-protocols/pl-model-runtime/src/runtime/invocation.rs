@@ -1232,9 +1232,30 @@ pub(in crate::runtime) mod chatgpt_tests {
         )];
 
         let (prepared_first, _) = runner
-            .prepare_request_body(req.clone(), None, &InvocationPurpose::Completion)
+            .prepare_request_body(
+                req.clone(),
+                Some("thread-cache-key"),
+                &InvocationPurpose::Completion,
+            )
             .unwrap();
         let (prepared_second, _) = runner
+            .prepare_request_body(
+                req.clone(),
+                Some("thread-cache-key"),
+                &InvocationPurpose::Completion,
+            )
+            .unwrap();
+        let (prepared_other_thread, _) = runner
+            .prepare_request_body(
+                req.clone(),
+                Some("other-thread-cache-key"),
+                &InvocationPurpose::Completion,
+            )
+            .unwrap();
+        let (prepared_ephemeral_first, _) = runner
+            .prepare_request_body(req.clone(), None, &InvocationPurpose::Completion)
+            .unwrap();
+        let (prepared_ephemeral_second, _) = runner
             .prepare_request_body(req.clone(), None, &InvocationPurpose::Completion)
             .unwrap();
 
@@ -1246,6 +1267,9 @@ pub(in crate::runtime) mod chatgpt_tests {
         );
         let body = serde_json::Value::Object(prepared_first.body.clone());
         let body_second = serde_json::Value::Object(prepared_second.body);
+        let body_other_thread = serde_json::Value::Object(prepared_other_thread.body);
+        let body_ephemeral_first = serde_json::Value::Object(prepared_ephemeral_first.body);
+        let body_ephemeral_second = serde_json::Value::Object(prepared_ephemeral_second.body);
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
         assert_eq!(body["parallel_tool_calls"], json!(false));
         assert_eq!(body["reasoning"]["context"], json!("all_turns"));
@@ -1260,7 +1284,15 @@ pub(in crate::runtime) mod chatgpt_tests {
         assert!(at_id.starts_with("at_"), "unexpected id: {at_id}");
         assert_eq!(
             body["input"][1]["id"], body_second["input"][1]["id"],
-            "additional_tools id must be deterministic"
+            "additional_tools id must be deterministic for the same prompt_cache_key"
+        );
+        assert_ne!(
+            body["input"][1]["id"], body_other_thread["input"][1]["id"],
+            "additional_tools id must stay distinct across threads"
+        );
+        assert_ne!(
+            body_ephemeral_first["input"][1]["id"], body_ephemeral_second["input"][1]["id"],
+            "additional_tools id without prompt_cache_key must not collide across requests"
         );
 
         // Standard OpenAI API (non-ChatGPT) with the exact same bundled gpt-6.3-astra model

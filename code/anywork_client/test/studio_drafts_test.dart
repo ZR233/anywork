@@ -4214,6 +4214,133 @@ void main() {
     expect(owner.state.forProject(_project.id).acpAccountId, 'acp-a');
     expect(owner.acpConfiguration.value?.snapshot?.accountId, 'acp-a');
   });
+
+  test('archiving a workspace flushes unsaved edits for reopen without affecting other workspaces or explicit discard', () async {
+    const projectB = StudioProject(
+      id: 'ws-b',
+      name: 'Workspace B',
+      path: '/workspace-b',
+    );
+    final transport = _MultiWorkspaceDraftTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    client.project.applyProjectDirectory(
+      ProjectDirectoryState(values: const [_project, projectB], revision: 2),
+    );
+    final owner = client.drafts.startDraft;
+
+    await owner.open(projectB.id);
+    owner.updateDraft(projectB.id, 'keep workspace B');
+
+    // Fast edit on workspace A followed immediately by archive before the 300ms timer fires.
+    await owner.open(_project.id);
+    owner.updateDraft(_project.id, 'unsaved A before archive');
+    await owner.discardProject(_project.id);
+
+    expect(owner.state.project.text, isEmpty);
+
+    // Workspace B remains intact and unaffected.
+    await owner.open(projectB.id);
+    expect(owner.state.forProject(projectB.id).text, 'keep workspace B');
+
+    // Reopening archived workspace A restores the flushed draft from persistence.
+    await owner.open(_project.id);
+    expect(
+      owner.state.forProject(_project.id).text,
+      'unsaved A before archive',
+    );
+
+    // Explicit discard deletes A's persisted draft without affecting B.
+    await owner.discard();
+    expect(owner.state.forProject(_project.id).text, isEmpty);
+    await owner.open(projectB.id);
+    expect(owner.state.forProject(projectB.id).text, 'keep workspace B');
+    await owner.discardProject(_project.id);
+    await owner.open(_project.id);
+    expect(owner.state.forProject(_project.id).text, isEmpty);
+  });
+
+  test('archiving during in-flight submit joins settlement, preserves recovery, and blocks stale controller callbacks', () async {
+    final transport = _GatedArchiveSubmitTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    final owner = client.drafts.startDraft;
+
+    await owner.open(_project.id);
+    owner.updateDraft(_project.id, 'submit before archive');
+    final submitting = owner.submit(_project.id);
+    final entered = await transport.submitEntered.future;
+
+    // Archive while submit is in flight; controller detaches immediately but joins settlement.
+    final archiving = owner.discardProject(_project.id);
+    expect(owner.state.project.text, isEmpty);
+    expect(owner.state.preparations[_project.id], isNull);
+
+    // Reopen workspace immediately while old controller is still settling.
+    final reopening = owner.open(_project.id);
+    await Future<void>.delayed(Duration.zero);
+
+    // Late progress from the detached controller must not overwrite Manager preparations.
+    entered.onProgress(
+      ThreadPreparationProgress(
+        workspaceId: _project.id,
+        inputId: entered.request.operationId,
+        stage: ThreadPreparationStage.creatingWorktree,
+        workspacePath: '/isolated/worktree',
+      ),
+    );
+    expect(owner.state.preparations[_project.id], isNull);
+
+    // Complete the old controller's submission with SessionDraftNeedsInput:
+    // recovery obligation must still transfer to the created thread's composer.
+    transport.submitReply.complete(
+      SessionDraftNeedsInput(
+        entered.request.threadId,
+        StateError('model turn rejected'),
+      ),
+    );
+
+    expect(await submitting, isTrue);
+    await archiving;
+    await reopening;
+
+    // Created thread retains the recovered draft text.
+    expect(
+      client.drafts.composer(entered.request.threadId).state.draft,
+      'submit before archive',
+    );
+    // Reopened workspace starts clean with no stale preparation or submission badges.
+    expect(owner.state.forProject(_project.id).text, isEmpty);
+    expect(owner.state.preparations[_project.id], isNull);
+    expect(owner.submissions.value[_project.id], isNull);
+  });
+}
+
+final class _GatedArchiveSubmitTransport extends _DraftTransport {
+  final submitEntered =
+      Completer<
+        ({
+          SessionDraftStartRequest request,
+          void Function(ThreadPreparationProgress) onProgress,
+        })
+      >();
+  final submitReply = Completer<SessionDraftStartResult>();
+
+  @override
+  Future<SessionDraftStartResult> submitSessionDraft(
+    SessionDraftStartRequest request, {
+    required void Function(ThreadPreparationProgress) onProgress,
+  }) async {
+    submitEntered.complete((request: request, onProgress: onProgress));
+    final result = await submitReply.future;
+    if (result is SessionDraftNeedsInput) {
+      await super.discardSessionDraft(
+        request.threadId,
+        request.expectedRevision,
+      );
+    }
+    return result;
+  }
 }
 
 final class _MultiWorkspaceDraftTransport extends _DraftTransport {

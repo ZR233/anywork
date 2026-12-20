@@ -144,7 +144,7 @@ impl AcpAccountInner {
                     retryable: true,
                 })
             };
-            let intentional_upgrade = !cleanup && account.pending_upgrade_version.lock().is_some();
+            let intentional_upgrade = !cleanup && account.has_pending_upgrade();
             // A cleanup owner with outstanding physical obligations stays registered.
             if account.settled.load(Ordering::Acquire) {
                 slot.connection.take();
@@ -263,7 +263,7 @@ impl AcpAccountRuntime {
                         .as_deref()
                         .is_some_and(|v| v != installed_version)
                         && let Some(connection) = slot.connection.as_ref().cloned()
-                        && !connection.mark_pending_upgrade_if_active(installed_version)
+                        && !connection.defer_upgrade_or_seal_idle(installed_version)
                     {
                         slot.connection.take();
                         retiring.push(connection.clone());
@@ -319,11 +319,18 @@ impl AcpAccountRuntime {
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                let (retiring, current) = {
+                let (retiring, current, sealed_upgrades) = {
                     let registry = inner.lock();
                     let finished = |account: &&Arc<AccountConnection>| {
                         account.supervisor_finished.load(Ordering::Acquire)
                     };
+                    let sealed_upgrades = registry
+                        .slots
+                        .values()
+                        .filter_map(|slot| slot.connection.as_ref())
+                        .filter(|account| account.seal_if_idle_pending_upgrade())
+                        .cloned()
+                        .collect::<Vec<_>>();
                     (
                         registry
                             .retiring
@@ -338,8 +345,12 @@ impl AcpAccountRuntime {
                             .filter(finished)
                             .cloned()
                             .collect::<Vec<_>>(),
+                        sealed_upgrades,
                     )
                 };
+                for account in sealed_upgrades {
+                    account.signal_cancel();
+                }
                 for account in retiring {
                     let result = account.wait().await;
                     if account.settled.load(Ordering::Acquire) {

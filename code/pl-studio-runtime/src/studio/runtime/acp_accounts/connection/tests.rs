@@ -334,7 +334,6 @@ fn pending_account(
         retry: tokio::sync::Notify::new(),
         member_close_changed: tokio::sync::Notify::new(),
         installed_version: StateCell::new(None),
-        pending_upgrade_version: StateCell::new(None),
     });
     (account, release)
 }

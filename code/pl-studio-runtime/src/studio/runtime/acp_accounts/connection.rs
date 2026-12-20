@@ -49,6 +49,7 @@ struct MemberRegistry {
     next_lease_id: u64,
     closing: bool,
     abandoned_unsettled: bool,
+    pending_upgrade_version: Option<String>,
     leases: Vec<MemberLeaseRecord>,
 }
 
@@ -127,7 +128,6 @@ pub(crate) struct AccountConnection {
     pub(super) failure: StateCell<Option<AcpFailure>>,
     pub(super) initialized_at: StateCell<Option<tokio::time::Instant>>,
     pub(super) installed_version: StateCell<Option<String>>,
-    pub(super) pending_upgrade_version: StateCell<Option<String>>,
     pub(super) launch_now: tokio::sync::Notify,
     retirement_wake: Arc<tokio::sync::Notify>,
     issue: StateCell<Option<String>>,
@@ -143,13 +143,19 @@ struct Frontend {
 
 impl AccountConnection {
     pub(super) fn is_closing(&self) -> bool {
-        self.cancel.is_cancelled()
+        self.members.lock().closing
+            || self.cancel.is_cancelled()
             || self
                 .protocol
                 .lock()
                 .as_ref()
                 .is_some_and(pl_acp::connection::Connection::is_closed)
     }
+
+    pub(super) fn has_pending_upgrade(&self) -> bool {
+        self.members.lock().pending_upgrade_version.is_some()
+    }
+
     pub(crate) fn signal_cancel(&self) {
         let retry = self.cancel.is_cancelled();
         self.close_members();
@@ -159,12 +165,8 @@ impl AccountConnection {
     }
 
     fn close_members(&self) {
-        self.cancel.cancel();
-        if let Some(protocol) = self.protocol.lock().as_ref() {
-            protocol.cancel();
-        }
-        // Seal new attachments under the same lock and collect upgraded strong references
-        // strictly so they are used and dropped OUTSIDE `members.lock()`.
+        // Atomically seal new attachments under `members.lock()` and collect upgraded strong
+        // references strictly so cancellation, `begin_close`, and drops run OUTSIDE the lock.
         let members: Vec<Arc<AcpResources>> = {
             let mut registry = self.members.lock();
             registry.closing = true;
@@ -175,6 +177,10 @@ impl AccountConnection {
                 .filter_map(|record| record.member.upgrade())
                 .collect()
         };
+        self.cancel.cancel();
+        if let Some(protocol) = self.protocol.lock().as_ref() {
+            protocol.cancel();
+        }
         for member in members {
             member.begin_close(crate::session::ClosePurpose::Preserve);
         }
@@ -205,34 +211,62 @@ impl AccountConnection {
         })
     }
 
-    /// 在持 `members` 锁期间检查活跃成员并在非空时原子写入待升级目标版本，避免与成员关闭发生竞态，
-    /// 且不在持锁内提升或释放任何 `Arc<AcpResources>`。
-    pub(super) fn mark_pending_upgrade_if_active(&self, version: &str) -> bool {
+    /// 在持 `members` 锁期间原子决定版本升级是否延后或立即封闭空闲代次：
+    /// - 存在活跃成员时记录目标版本并返回 `true`（延后至最后一个成员结算后退役）；
+    /// - 无活跃成员时在同一把锁内原子置 `closing = true` 封闭准入并返回 `false`（调用方在锁外执行取消与退役）；
+    /// - 已处于关闭/退役态时直接返回 `false`。
+    pub(super) fn defer_upgrade_or_seal_idle(&self, version: &str) -> bool {
         let mut registry = self.members.lock();
         registry.prune_without_upgrade();
-        if registry.leases.is_empty() {
+        if registry.closing || self.cancel.is_cancelled() {
+            registry.closing = true;
             return false;
         }
-        *self.pending_upgrade_version.lock() = Some(version.to_owned());
+        registry.pending_upgrade_version = Some(version.to_owned());
+        if registry.leases.is_empty() {
+            registry.closing = true;
+            return false;
+        }
         true
     }
 
-    /// 显式结算指定租约（幂等），并在最后活跃成员结算且存在待升级版本时触发连接退役。
+    /// 若连接已记录待升级版本且所有活跃租约均已退出（含无锁 `Drop` 遗弃场景），在同一 `members`
+    /// 锁内原子封闭准入并返回 `true`，由调用方在锁外触发取消与退役。
+    pub(super) fn seal_if_idle_pending_upgrade(&self) -> bool {
+        let mut registry = self.members.lock();
+        registry.prune_without_upgrade();
+        if !registry.closing
+            && registry.leases.is_empty()
+            && registry.pending_upgrade_version.is_some()
+        {
+            registry.closing = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 显式结算指定租约（幂等），并在最后活跃成员结算且存在待升级版本时于同一 `members` 锁内原子
+    /// 封闭准入，随后在锁外触发取消与退役唤醒。
     pub(crate) fn settle_member_lease(&self, lease_id: u64) {
-        let should_cancel = {
+        let should_retire = {
             let mut registry = self.members.lock();
             registry.leases.retain(|record| record.lease_id != lease_id);
             registry.prune_without_upgrade();
-            if !registry.leases.is_empty() {
-                false
+            if !registry.closing
+                && registry.leases.is_empty()
+                && registry.pending_upgrade_version.is_some()
+            {
+                registry.closing = true;
+                true
             } else {
-                self.pending_upgrade_version.lock().is_some()
+                false
             }
         };
         // The retirement supervisor is the sole waiter at this phase. Keep a permit
         // if the close finished between its last snapshot and registering the wait.
         self.notify_member_close_changed();
-        if should_cancel {
+        if should_retire {
             self.signal_cancel();
             self.retirement_wake.notify_one();
         }
@@ -499,7 +533,6 @@ impl AcpAccountRuntime {
                 failure: StateCell::new(None),
                 initialized_at: StateCell::new(None),
                 installed_version: StateCell::new(None),
-                pending_upgrade_version: StateCell::new(None),
                 launch_now: tokio::sync::Notify::new(),
                 retirement_wake: inner.retirement_wake.clone(),
                 issue: StateCell::new(None),
@@ -938,7 +971,6 @@ mod lease_tests {
             failure: StateCell::new(None),
             initialized_at: StateCell::new(None),
             installed_version: StateCell::new(None),
-            pending_upgrade_version: StateCell::new(None),
             launch_now: tokio::sync::Notify::new(),
             retirement_wake: Arc::new(tokio::sync::Notify::new()),
             issue: StateCell::new(None),
@@ -973,7 +1005,7 @@ mod lease_tests {
     fn lease_drop_does_not_reenter_members_lock_and_tracks_abandoned_obligations() {
         let connection = test_connection();
         let lease = attach_dummy(&connection).expect("attach");
-        assert!(connection.mark_pending_upgrade_if_active("2.0.0"));
+        assert!(connection.defer_upgrade_or_seal_idle("2.0.0"));
 
         // Hold `members.lock()` on the same thread while dropping an unsettled lease:
         // must not self-deadlock, and must mark `abandoned_unsettled` on subsequent prune.
@@ -981,8 +1013,31 @@ mod lease_tests {
             let _guard = connection.members.lock();
             drop(lease);
         }
-        assert!(!connection.mark_pending_upgrade_if_active("2.0.1"));
+        assert!(connection.seal_if_idle_pending_upgrade());
+        assert!(connection.is_closing());
         assert!(connection.members.lock().abandoned_unsettled);
+        // Once sealed for idle pending-upgrade retirement, new attach is rejected immediately
+        // even before out-of-lock `signal_cancel()` executes.
+        assert!(attach_dummy(&connection).is_err());
+        assert!(!connection.seal_if_idle_pending_upgrade());
+    }
+
+    #[test]
+    fn idle_pending_upgrade_atomically_seals_before_out_of_lock_cancel() {
+        let connection = test_connection();
+        assert!(!connection.is_closing());
+
+        // Idle connection seals `closing = true` inside `members.lock()` immediately.
+        assert!(!connection.defer_upgrade_or_seal_idle("2.0.0"));
+        assert!(connection.is_closing());
+        assert!(connection.has_pending_upgrade());
+        // Even before `signal_cancel()` runs, concurrent attach is atomically rejected.
+        assert!(!connection.cancel.is_cancelled());
+        assert!(attach_dummy(&connection).is_err());
+
+        // Out-of-lock cancel finishes cancellation and subsequent calls trigger retry only.
+        connection.signal_cancel();
+        assert!(connection.cancel.is_cancelled());
     }
 
     #[test]
@@ -990,16 +1045,66 @@ mod lease_tests {
         let connection = test_connection();
         let lease = attach_dummy(&connection).expect("attach");
         let lease_id = lease.lease_id;
-        assert!(connection.mark_pending_upgrade_if_active("2.0.0"));
+        assert!(connection.defer_upgrade_or_seal_idle("2.0.0"));
         assert!(!connection.cancel.is_cancelled());
 
         lease.settle();
-        // Repeat settle is idempotent and does not panic or set abandoned_unsettled.
+        // Repeat settle is idempotent and does not panic, set abandoned_unsettled, or re-trigger retry.
+        let retry_fut = connection.retry.notified();
+        tokio::pin!(retry_fut);
+        retry_fut.as_mut().enable();
         connection.settle_member_lease(lease_id);
+        assert!(retry_fut.as_mut().now_or_never().is_none());
         assert!(connection.cancel.is_cancelled());
         assert!(!connection.members.lock().abandoned_unsettled);
 
         // Once closing, new attach must be rejected atomically under the same lock.
         assert!(attach_dummy(&connection).is_err());
+
+        // Explicit retry via `signal_cancel()` wakes cleanup retry waiters.
+        connection.signal_cancel();
+        assert!(retry_fut.now_or_never().is_some());
+    }
+
+    #[test]
+    fn concurrent_last_member_settle_and_attach_are_mutually_exclusive() {
+        for _ in 0..64 {
+            let connection = test_connection();
+            let first = attach_dummy(&connection).expect("initial attach");
+            assert!(connection.defer_upgrade_or_seal_idle("2.0.0"));
+
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let conn_a = Arc::clone(&connection);
+            let bar_a = Arc::clone(&barrier);
+            let t_attach = std::thread::spawn(move || {
+                bar_a.wait();
+                attach_dummy(&conn_a)
+            });
+
+            barrier.wait();
+            first.settle();
+            let second = t_attach.join().expect("attach thread");
+
+            match second {
+                Ok(second_lease) => {
+                    // `attach` won the lock before settlement sealed the generation:
+                    // connection MUST remain open until `second_lease` also settles.
+                    assert!(
+                        !connection.is_closing(),
+                        "admitted member must prevent premature retirement"
+                    );
+                    second_lease.settle();
+                    assert!(connection.is_closing());
+                    assert!(connection.cancel.is_cancelled());
+                    assert!(attach_dummy(&connection).is_err());
+                }
+                Err(_) => {
+                    // Settlement won the lock first and sealed the generation:
+                    // `attach` was rejected atomically and the connection is retiring.
+                    assert!(connection.is_closing());
+                    assert!(connection.cancel.is_cancelled());
+                }
+            }
+        }
     }
 }

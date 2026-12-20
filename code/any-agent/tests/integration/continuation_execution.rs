@@ -530,6 +530,14 @@ async fn a_step_limited_turn_stays_continuable_without_replaying_inputs_or_tools
     .await;
     let point = thread.snapshot().continuation.clone().unwrap();
     assert!(paused(&thread));
+    wait_until(|| {
+        thread
+            .snapshot()
+            .tasks
+            .values()
+            .all(|task| task.status.is_terminal())
+    })
+    .await;
     assert_eq!(log.lock().unwrap().len(), 1);
     assert!(thread.effects().await.unwrap().iter().any(|effect| {
         effect.turn.as_ref().is_some_and(|turn| {

@@ -35,6 +35,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   final DraftsDependencies _dependencies;
   final Zone _ownerZone = Zone.current;
   final Map<String, _WorkspaceDraftController> _controllers = {};
+  final Map<String, Future<void>> _closingByWorkspace = {};
   final _config = LatestValue<DraftAcpCacheState?>(null);
   final _submissions = LatestValue<Map<String, List<ComposerSubmission>>>(
     const {},
@@ -46,6 +47,9 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   Future<void>? _closing;
   bool _exitRequested = false;
   bool _closed = false;
+
+  bool get _hasDraftTransport =>
+      _dependencies.transport is SessionDraftTransport;
 
   SessionDraftTransport get _transport {
     final transport = _dependencies.transport;
@@ -69,6 +73,14 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
 
   bool _isActive(String workspaceId) =>
       (_activeWorkspaceId ?? _unassignedWorkspaceKey) == workspaceId;
+
+  bool _isCurrentController(_WorkspaceDraftController controller) =>
+      !_closed &&
+      !controller.disposed &&
+      identical(_controllers[controller.workspaceId], controller);
+
+  bool _isActiveController(_WorkspaceDraftController controller) =>
+      _isCurrentController(controller) && _isActive(controller.workspaceId);
 
   @override
   ValueObservation<DraftAcpCacheState?> get acpConfiguration => _config;
@@ -109,7 +121,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     _WorkspaceDraftController controller, {
     bool syncAttachments = false,
   }) {
-    if (_closed || !_isActive(controller.workspaceId)) {
+    if (!_isActiveController(controller)) {
       _observeAuth();
       return;
     }
@@ -117,13 +129,21 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   }
 
   void _publishConfigIfActive(_WorkspaceDraftController controller) {
-    if (_closed || !_isActive(controller.workspaceId)) return;
+    if (!_isActiveController(controller)) return;
     _config.publish(controller.acpConfig);
   }
 
   void _publishAttachmentsIfActive(_WorkspaceDraftController controller) {
-    if (_closed || !_isActive(controller.workspaceId)) return;
+    if (!_isActiveController(controller)) return;
     _dependencies.attachments.showSessionDraft(controller.attachmentState);
+  }
+
+  void _reportFailure(_WorkspaceDraftController controller, Object error) {
+    if (!_isCurrentController(controller)) return;
+    _dependencies.attachments.reportNewThreadFailure(
+      controller.workspaceId,
+      error,
+    );
   }
 
   void _observeAuth() {
@@ -167,8 +187,29 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       .account(AcpAccountIdentity(accountId))
       ?.acpConnectionRevision;
 
-  void _preparation(String workspace, NewThreadPreparation? value) {
-    if (_closed) return;
+  void _removePreparationForWorkspace(String workspace) {
+    if (_closed || !state.preparations.containsKey(workspace)) return;
+    final preparations = {...state.preparations}..remove(workspace);
+    state = state.copyWith(preparations: preparations);
+  }
+
+  void _removeSubmissionsForWorkspace(String workspace) {
+    if (_closed || !_submissions.value.containsKey(workspace)) return;
+    final remaining = {..._submissions.value}..remove(workspace);
+    _submissions.publish(remaining);
+  }
+
+  void _preparation(
+    _WorkspaceDraftController controller,
+    NewThreadPreparation? value, {
+    String? expectedInputId,
+  }) {
+    if (!_isCurrentController(controller)) return;
+    final workspace = controller.workspaceId;
+    if (expectedInputId != null &&
+        state.preparations[workspace]?.inputId != expectedInputId) {
+      return;
+    }
     final preparations = {...state.preparations};
     if (value == null) {
       preparations.remove(workspace);
@@ -178,8 +219,12 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     state = state.copyWith(preparations: preparations);
   }
 
-  void _publishSubmission(String workspace, ComposerSubmission submission) {
-    if (_closed) return;
+  void _publishSubmission(
+    _WorkspaceDraftController controller,
+    ComposerSubmission submission,
+  ) {
+    if (!_isCurrentController(controller)) return;
+    final workspace = controller.workspaceId;
     _submissions.publish({
       ..._submissions.value,
       workspace: [
@@ -191,25 +236,25 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     });
   }
 
-  void _clearWorkspaceSubmissions(String workspace) {
-    if (_closed) return;
-    if (!_submissions.value.containsKey(workspace)) return;
-    final remaining = {..._submissions.value}..remove(workspace);
-    _submissions.publish(remaining);
+  void _clearWorkspaceSubmissions(_WorkspaceDraftController controller) {
+    if (!_isCurrentController(controller)) return;
+    _removeSubmissionsForWorkspace(controller.workspaceId);
   }
 
   void _updateSubmission(
-    String workspace,
+    _WorkspaceDraftController controller,
     String inputId,
     ComposerSubmissionPhase phase,
     Object error,
   ) {
+    if (!_isCurrentController(controller)) return;
+    final workspace = controller.workspaceId;
     final items = _submissions.value[workspace] ?? const <ComposerSubmission>[];
     final submission = items
         .where((item) => item.inputId == inputId)
         .firstOrNull;
     if (submission != null) {
-      _publishSubmission(workspace, submission.withPhase(phase, error: error));
+      _publishSubmission(controller, submission.withPhase(phase, error: error));
     }
   }
 
@@ -400,19 +445,40 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     _submissions.publish(remaining);
   }
 
+  /// Closes the live controller for an archived/closed workspace:
+  /// - flushes any unsaved edits to workspace persistence (archival is reversible),
+  /// - settles/joins in-flight writes and submissions so recovery obligations survive,
+  /// - detaches the controller without affecting other workspaces.
   @override
   Future<void> discardProject(String workspaceId) async {
     final removed = _controllers.remove(workspaceId);
-    if (removed == null) return;
-    removed.disposeLocal();
-    _preparation(workspaceId, null);
-    _clearWorkspaceSubmissions(workspaceId);
+    if (removed == null) {
+      await _closingByWorkspace[workspaceId];
+      return;
+    }
+    _removePreparationForWorkspace(workspaceId);
+    _removeSubmissionsForWorkspace(workspaceId);
     if (_activeWorkspaceId == workspaceId) {
       _activeWorkspaceId = null;
       _syncActiveView(syncAttachments: true);
     } else {
       _observeAuth();
     }
+    final previous = _closingByWorkspace[workspaceId];
+    late final Future<void> closing;
+    closing =
+        () async {
+          if (previous != null) {
+            await previous;
+          }
+          await removed.closeForArchive();
+        }().whenComplete(() {
+          if (identical(_closingByWorkspace[workspaceId], closing)) {
+            unawaited(_closingByWorkspace.remove(workspaceId));
+          }
+        });
+    _closingByWorkspace[workspaceId] = closing;
+    await closing;
   }
 
   @override
@@ -449,6 +515,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       }
       await Future.wait([
         for (final controller in _controllers.values) controller.join(),
+        ..._closingByWorkspace.values,
       ]);
       await _authDemand?.release();
     }
@@ -480,9 +547,11 @@ final class _WorkspaceDraftController {
   int editVersion = 0;
   int savedVersion = 0;
   int configGeneration = 0;
+  bool closing = false;
   bool disposed = false;
 
   bool get _closed =>
+      closing ||
       disposed ||
       _manager._closed ||
       _manager._exitRequested ||
@@ -516,6 +585,10 @@ final class _WorkspaceDraftController {
     try {
       await _writes.enqueue(() async {
         if (_closed || saved != null) return;
+        if (_manager._closingByWorkspace[workspaceId] case final priorClose?) {
+          await priorClose;
+          if (_closed || saved != null) return;
+        }
         final draft = await _load();
         if (draft.activeStart case final request?
             when pendingStart == request) {
@@ -528,7 +601,11 @@ final class _WorkspaceDraftController {
           );
           if (result == null) {
             pendingStart = null;
-            _manager._preparation(request.workspaceId, null);
+            _manager._preparation(
+              this,
+              null,
+              expectedInputId: request.operationId,
+            );
             _publish();
           } else if (result is! SessionDraftStartPending) {
             await _settle(draft, request, result, navigation);
@@ -560,12 +637,7 @@ final class _WorkspaceDraftController {
         await readAcpConfiguration();
       }
     } catch (error) {
-      if (!disposed) {
-        _manager._dependencies.attachments.reportNewThreadFailure(
-          workspaceId,
-          error,
-        );
-      }
+      _manager._reportFailure(this, error);
     }
   }
 
@@ -578,7 +650,7 @@ final class _WorkspaceDraftController {
     if (fresh.activeStart case final request?) {
       pendingStart = request;
       _manager._preparation(
-        request.workspaceId,
+        this,
         NewThreadPreparation(
           workspaceId: request.workspaceId,
           inputId: request.operationId,
@@ -744,12 +816,7 @@ final class _WorkspaceDraftController {
             .then<void>(
               (_) {},
               onError: (Object error, StackTrace stack) {
-                if (!disposed) {
-                  _manager._dependencies.attachments.reportNewThreadFailure(
-                    workspaceId,
-                    error,
-                  );
-                }
+                _manager._reportFailure(this, error);
               },
             ),
       );
@@ -774,16 +841,15 @@ final class _WorkspaceDraftController {
         revision,
         refresh: refresh,
       );
-      if (!_closed && generation == configGeneration) {
+      if (!_closed &&
+          _manager._isCurrentController(this) &&
+          generation == configGeneration) {
         acpConfig = value;
         _manager._publishConfigIfActive(this);
       }
     } catch (error) {
       if (!_closed && generation == configGeneration) {
-        _manager._dependencies.attachments.reportNewThreadFailure(
-          workspaceId,
-          error,
-        );
+        _manager._reportFailure(this, error);
       }
     }
   }
@@ -959,9 +1025,9 @@ final class _WorkspaceDraftController {
         inputId: request.operationId,
         workspaceMode: draft.edit.project.workspaceMode,
       );
-      _manager._preparation(workspaceId, preparation);
+      _manager._preparation(this, preparation);
       _manager._publishSubmission(
-        workspaceId,
+        this,
         ComposerSubmission(
           inputId: request.operationId,
           text: draft.edit.project.text,
@@ -977,8 +1043,9 @@ final class _WorkspaceDraftController {
       final result = await _manager._transport.submitSessionDraft(
         request,
         onProgress: (progress) => _manager._preparation(
-          workspaceId,
+          this,
           preparation.withProgress(progress),
+          expectedInputId: request.operationId,
         ),
       );
       return await _settle(draft, request, result, navigation);
@@ -1007,7 +1074,7 @@ final class _WorkspaceDraftController {
       _publish();
       if (sent != null) {
         _manager._updateSubmission(
-          workspaceId,
+          this,
           sent.operationId,
           known
               ? ComposerSubmissionPhase.failed
@@ -1015,15 +1082,14 @@ final class _WorkspaceDraftController {
           error,
         );
       }
-      _manager._dependencies.attachments.reportNewThreadFailure(
-        workspaceId,
-        error,
-      );
+      _manager._reportFailure(this, error);
       final current = _manager.state.preparations[workspaceId];
-      if (current != null) {
+      if (current != null &&
+          (sent == null || current.inputId == sent.operationId)) {
         _manager._preparation(
-          workspaceId,
+          this,
           current.withFailure(error, known: known),
+          expectedInputId: sent?.operationId,
         );
       }
       return false;
@@ -1038,16 +1104,17 @@ final class _WorkspaceDraftController {
   ) async {
     if (result case SessionDraftBackendRejected(:final error)) {
       _manager._updateSubmission(
-        request.workspaceId,
+        this,
         request.operationId,
         ComposerSubmissionPhase.failed,
         error,
       );
       final current = _manager.state.preparations[request.workspaceId];
-      if (current != null) {
+      if (current != null && current.inputId == request.operationId) {
         _manager._preparation(
-          request.workspaceId,
+          this,
           current.withFailure(error, known: true, canReopen: true),
+          expectedInputId: request.operationId,
         );
       }
       return false;
@@ -1055,16 +1122,17 @@ final class _WorkspaceDraftController {
     if (result is SessionDraftStartPending) {
       final failure = StateError('The first input is still unresolved');
       _manager._updateSubmission(
-        request.workspaceId,
+        this,
         request.operationId,
         ComposerSubmissionPhase.unknownOutcome,
         failure,
       );
       final current = _manager.state.preparations[request.workspaceId];
-      if (current != null) {
+      if (current != null && current.inputId == request.operationId) {
         _manager._preparation(
-          request.workspaceId,
+          this,
           current.withFailure(failure, known: false),
+          expectedInputId: request.operationId,
         );
       }
       return false;
@@ -1114,11 +1182,11 @@ final class _WorkspaceDraftController {
       }
     }
     _resetWorkspaceState();
-    _manager._preparation(request.workspaceId, null);
-    _manager._clearWorkspaceSubmissions(request.workspaceId);
+    _manager._preparation(this, null, expectedInputId: request.operationId);
+    _manager._clearWorkspaceSubmissions(this);
     _publish(syncAttachments: true);
     final current = _manager._dependencies.selection.value;
-    if (!_manager._closed &&
+    if (_manager._isCurrentController(this) &&
         !_manager._dependencies.isClosed &&
         current.selectedProjectId == request.workspaceId &&
         current.selectedThreadId == null &&
@@ -1186,7 +1254,7 @@ final class _WorkspaceDraftController {
 
   Future<void> removeSubmission(String inputId) async {
     if (pendingStart == null) {
-      _manager._preparation(workspaceId, null);
+      _manager._preparation(this, null, expectedInputId: inputId);
       _manager.markInputsPresented([inputId]);
     }
   }
@@ -1199,7 +1267,7 @@ final class _WorkspaceDraftController {
       final draft = await _manager._transport.reopenSessionDraft(pending);
       saved = draft;
       pendingStart = null;
-      _manager._preparation(pending.workspaceId, null);
+      _manager._preparation(this, null, expectedInputId: pending.operationId);
       _manager.markInputsPresented([pending.operationId]);
       _showAttachments(draft);
       _publish();
@@ -1216,12 +1284,12 @@ final class _WorkspaceDraftController {
         draft.revision,
       );
       if (pending != null) {
-        _manager._preparation(pending.workspaceId, null);
+        _manager._preparation(this, null, expectedInputId: pending.operationId);
         _manager.markInputsPresented([pending.operationId]);
       }
       _resetWorkspaceState();
-      _manager._preparation(workspaceId, null);
-      _manager._clearWorkspaceSubmissions(workspaceId);
+      _manager._preparation(this, null);
+      _manager._clearWorkspaceSubmissions(this);
       _publish(syncAttachments: true);
     });
   }
@@ -1230,8 +1298,10 @@ final class _WorkspaceDraftController {
     saveTimer?.cancel();
     saveTimer = null;
     if (workspaceId.isEmpty ||
+        closing ||
         disposed ||
         _manager._closed ||
+        !_manager._hasDraftTransport ||
         pendingStart != null ||
         editVersion == savedVersion) {
       return null;
@@ -1239,12 +1309,29 @@ final class _WorkspaceDraftController {
     return _writes.enqueue(_save).then<void>((_) {});
   }
 
-  void disposeLocal() {
-    disposed = true;
+  Future<void> closeForArchive() async {
+    closing = true;
+    configGeneration++;
     saveTimer?.cancel();
     saveTimer = null;
-    configGeneration++;
+    if (workspaceId.isNotEmpty &&
+        !disposed &&
+        !_manager._closed &&
+        _manager._hasDraftTransport &&
+        pendingStart == null &&
+        editVersion != savedVersion) {
+      try {
+        await _writes.enqueue(_save);
+      } catch (_) {
+        // Archiving must still release local resources if persistence rejects the flush.
+      }
+    }
     _writes.seal();
+    try {
+      await _writes.join();
+    } finally {
+      disposed = true;
+    }
   }
 
   void seal() => _writes.seal();
