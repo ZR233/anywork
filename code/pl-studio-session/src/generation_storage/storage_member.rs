@@ -13,8 +13,8 @@ use crate::{
     generation::GenerationRegistry,
     members::{
         AgentInstance, AgentRuntime, EntryPurpose, NativeMemberAttachment, NativeThreadRuntime,
+        SessionBackends,
     },
-    session_state::NativePreparationHost,
 };
 
 pub enum ReportRecipient {
@@ -31,7 +31,7 @@ pub struct StorageOnlyMember {
     pub report_receiver: Option<Arc<()>>,
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     /// The caller holds this identity's operation permit. A normal activation can reserve before
     /// taking that permit, so adjudicate its reservation and install the retained owner atomically.
     /// Replacing a closed owner additionally requires the caller to have drained its observation
@@ -41,7 +41,7 @@ impl<H> GenerationRegistry<H> {
         record: &Thread,
         current: ThreadCurrent,
         purpose: EntryPurpose,
-        new_empty_resources: impl FnOnce() -> Arc<dyn NativePreparationHost>,
+        new_empty_resources: impl FnOnce() -> Arc<B::NativeCtx>,
     ) -> Result<StorageOnlyMember, ThreadAssemblyError> {
         let product = self
             .state()
@@ -77,7 +77,7 @@ impl<H> GenerationRegistry<H> {
         {
             return Err(ThreadAssemblyError::Preparing(record.id.clone()));
         }
-        if let Some(entry) = state.session.members.entries.get(&record.id)
+        if let Some(entry) = state.session.members.get(&record.id)
             && (purpose == EntryPurpose::ReportReceiver
                 || entry.native()?.thread.snapshot().lifecycle != ThreadLifecycle::Closed
                 || !matches!(
@@ -95,49 +95,56 @@ impl<H> GenerationRegistry<H> {
             .transpose()?
             .unwrap_or_default();
         let incarnation = Arc::new(());
-        state.session.members.insert_entry(
-            record.id.clone(),
-            AgentInstance {
-                identity,
-                binding,
-                runtime: AgentRuntime::Native(Box::new(NativeThreadRuntime {
-                    attachment: NativeMemberAttachment {
-                        resources: previous
-                            .as_ref()
-                            .and_then(|entry| {
-                                let native = entry.native().ok()?;
-                                Some(native.attachment.resources.clone())
-                            })
-                            .unwrap_or_else(new_empty_resources),
-                        workspace_usage: previous.as_ref().and_then(|entry| {
-                            entry.native().ok()?.attachment.workspace_usage.clone()
-                        }),
-                        close_storage: Some(CloseStorage::Pending {
-                            record: Box::new(record.clone()),
-                            current: Box::new(current),
-                        }),
-                    },
-                    purpose,
-                    published_resources_closed: previous.as_ref().is_some_and(|entry| {
-                        entry
-                            .native()
-                            .is_ok_and(|native| native.published_resources_closed)
-                    }),
-                    workspace_disposition: previous
+        let inserted = state.session.members.insert_entry(AgentInstance::new(
+            identity,
+            binding,
+            AgentRuntime::Native(Box::new(NativeThreadRuntime {
+                attachment: NativeMemberAttachment {
+                    resources: previous
                         .as_ref()
-                        .and_then(|entry| entry.native().ok()?.workspace_disposition),
-                    cleanup,
-                    execution: any_agent::thread::input::InputDriverOptions {
-                        max_model_steps: crate::child_factory::CHILD_MODEL_STEP_LIMIT,
-                    },
-                    incarnation: incarnation.clone(),
-                    parent_id: record.parent_thread_id.clone(),
-                    ready: false,
-                    thread: thread.clone(),
-                })),
-            },
-        );
+                        .and_then(|entry| {
+                            let native = entry.native().ok()?;
+                            Some(native.attachment.resources.clone())
+                        })
+                        .unwrap_or_else(new_empty_resources),
+                    workspace_usage: previous
+                        .as_ref()
+                        .and_then(|entry| entry.native().ok()?.attachment.workspace_usage.clone()),
+                    close_storage: Some(CloseStorage::Pending {
+                        record: Box::new(record.clone()),
+                        current: Box::new(current),
+                    }),
+                },
+                purpose,
+                published_resources_closed: previous.as_ref().is_some_and(|entry| {
+                    entry
+                        .native()
+                        .is_ok_and(|native| native.published_resources_closed)
+                }),
+                workspace_disposition: previous
+                    .as_ref()
+                    .and_then(|entry| entry.native().ok()?.workspace_disposition),
+                cleanup,
+                execution: any_agent::thread::input::InputDriverOptions {
+                    max_model_steps: crate::child_factory::CHILD_MODEL_STEP_LIMIT,
+                },
+                incarnation: incarnation.clone(),
+                parent_id: record.parent_thread_id.clone(),
+                ready: false,
+                thread: thread.clone(),
+            })),
+        ));
+        if let Err(boxed) = inserted {
+            let (rejected, error) = *boxed;
+            if let Some(previous) = previous {
+                let _ = state.session.members.insert_entry(previous);
+            }
+            drop(state);
+            drop(rejected);
+            return Err(error);
+        }
         drop(state);
+        drop(previous);
         Ok(StorageOnlyMember {
             thread,
             report_receiver: (purpose == EntryPurpose::ReportReceiver).then_some(incarnation),
@@ -148,13 +155,7 @@ impl<H> GenerationRegistry<H> {
     /// existing report and close obligations.
     pub fn unpublish_saved_closing_native(&self, id: &str) -> Option<AgentHost> {
         let mut state = self.state();
-        let native = state
-            .session
-            .members
-            .entries
-            .get_mut(id)?
-            .native_mut()
-            .ok()?;
+        let native = state.session.members.native_mut(id)?;
         native.ready = false;
         Some(native.thread.clone())
     }
@@ -173,7 +174,7 @@ impl<H> GenerationRegistry<H> {
 
     pub fn report_receiver_incarnation(&self, id: &str) -> Option<Arc<()>> {
         let state = self.state();
-        let native = state.session.members.entries.get(id)?.native().ok()?;
+        let native = state.session.members.get(id)?.native().ok()?;
         (native.purpose == EntryPurpose::ReportReceiver).then(|| native.incarnation.clone())
     }
 
@@ -187,7 +188,7 @@ impl<H> GenerationRegistry<H> {
     pub fn retire_joined_report_receiver(&self, id: &str, incarnation: &Arc<()>) {
         let removed = {
             let mut state = self.state();
-            if state.session.members.entries.get(id).is_some_and(|entry| {
+            if state.session.members.get(id).is_some_and(|entry| {
                 entry.native().is_ok_and(|native| {
                     native.purpose == EntryPurpose::ReportReceiver
                         && Arc::ptr_eq(&native.incarnation, incarnation)
@@ -227,7 +228,7 @@ impl<H> GenerationRegistry<H> {
             {
                 ReportRecipient::Preparing
             } else {
-                match state.session.members.entries.get(parent) {
+                match state.session.members.get(parent) {
                     None => ReportRecipient::Cold(EntryPurpose::ReportReceiver),
                     Some(entry) => match entry.native()?.purpose {
                         EntryPurpose::ReportReceiver => {

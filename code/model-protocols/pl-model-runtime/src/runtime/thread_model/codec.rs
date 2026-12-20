@@ -776,7 +776,7 @@ pub(super) fn response(
     let failure_settlements = response.settlements.clone();
     let failure_progress = context
         .request
-        .progress
+        .stream
         .as_ref()
         .map(|progress| progress.latest());
     response_inner(context, response).map_err(|error| {

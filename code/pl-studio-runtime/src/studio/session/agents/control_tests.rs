@@ -31,14 +31,12 @@ fn native_call(thread: &str) -> CallContext {
 
 fn host(owner: &SessionRuntime, thread: &str) -> Arc<StudioAgentHost> {
     let state = owner.0.state();
-    let entry = &state.session.members.entries[thread];
+    let entry = state.session.members.get(thread).expect("member");
     Arc::new(StudioAgentHost {
         registry: Arc::downgrade(&owner.0),
-        identity: entry.identity.clone(),
+        identity: entry.identity().clone(),
         resources: AgentHostResources::Native(Arc::downgrade(
-            &crate::session::native_preparation_scope(
-                &entry.native().unwrap().attachment.resources,
-            ),
+            &entry.native().unwrap().attachment.resources,
         )),
         catalog: Default::default(),
         selection: crate::studio::delegation::saved(&entry.native().unwrap().thread.snapshot())
@@ -110,19 +108,13 @@ async fn product_tree_controls_native_members_with_distinct_typed_ids() {
         state
             .session
             .members
-            .entries
-            .get_mut("native-root")
-            .unwrap()
-            .native_mut()
+            .native_mut("native-root")
             .unwrap()
             .parent_id = Some("irrelevant".into());
         state
             .session
             .members
-            .entries
-            .get_mut("native-child")
-            .unwrap()
-            .native_mut()
+            .native_mut("native-child")
             .unwrap()
             .parent_id = None;
     }
@@ -282,7 +274,7 @@ struct PhysicalFactory {
     wait_for_cancel: bool,
 }
 
-impl StudioChildFactory for PhysicalFactory {
+impl StudioChildFactory<crate::session::NativeResources> for PhysicalFactory {
     type Admission = ();
     async fn admit(
         &self,
@@ -306,8 +298,14 @@ impl StudioChildFactory for PhysicalFactory {
         let owner = SessionRuntime(self.owner.upgrade().unwrap());
         activation.agent.session_id = owner.id().clone();
         activation.agent.parent_agent_id = Some(
-            owner.0.state().session.members.entries[&request.caller]
-                .identity
+            owner
+                .0
+                .state()
+                .session
+                .members
+                .get(&request.caller)
+                .expect("caller")
+                .identity()
                 .agent_id
                 .clone(),
         );
@@ -398,19 +396,13 @@ async fn preparing_capacity_and_root_policy_use_product_membership() {
         state
             .session
             .members
-            .entries
-            .get_mut("native-root")
-            .unwrap()
-            .native_mut()
+            .native_mut("native-root")
             .unwrap()
             .parent_id = Some("irrelevant".into());
         state
             .session
             .members
-            .entries
-            .get_mut("native-child")
-            .unwrap()
-            .native_mut()
+            .native_mut("native-child")
             .unwrap()
             .parent_id = None;
     }
@@ -509,7 +501,7 @@ mod publication_commit {
         }
     }
 
-    impl StudioChildFactory for PersistentFactory {
+    impl StudioChildFactory<crate::session::NativeResources> for PersistentFactory {
         type Admission = ();
 
         async fn admit(
@@ -705,7 +697,7 @@ mod publication_commit {
             "{error:?}"
         );
         assert_eq!(
-            owner.0.state().session.members.entries.len(),
+            owner.0.state().session.members.len(),
             2,
             "the child was already published"
         );

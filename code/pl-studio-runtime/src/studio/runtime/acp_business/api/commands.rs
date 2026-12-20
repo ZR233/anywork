@@ -146,9 +146,29 @@ impl SessionCommandOwner {
         resources
             .session()
             .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .set_config(id, value)
+            .set_config(id.clone(), value.clone())
             .await
-            .map_err(projection::failure)
+            .map_err(projection::failure)?;
+        let paths = self.store.product().paths().clone();
+        let thread_id = target.thread_id.clone();
+        let account_id = resources.account_summary.id.clone();
+        if let Err(error) = self
+            .acp_business
+            .config_store
+            .record_selection(paths, thread_id.clone(), account_id, id.clone(), value)
+            .await
+        {
+            tracing::warn!(
+                %thread_id,
+                config_id = %id.0,
+                %error,
+                "ACP peer accepted config change, but persisting desired config failed"
+            );
+            return Err(projection::preparation(&format!(
+                "ACP config change succeeded on peer, but saving session config failed: {error}"
+            )));
+        }
+        Ok(())
     }
 
     pub(super) async fn set_acp_session_mode(
@@ -160,9 +180,29 @@ impl SessionCommandOwner {
         resources
             .session()
             .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .set_mode(mode)
+            .set_mode(mode.clone())
             .await
-            .map_err(projection::failure)
+            .map_err(projection::failure)?;
+        let paths = self.store.product().paths().clone();
+        let thread_id = target.thread_id.clone();
+        let account_id = resources.account_summary.id.clone();
+        if let Err(error) = self
+            .acp_business
+            .config_store
+            .record_legacy_mode(paths, thread_id.clone(), account_id, mode.clone())
+            .await
+        {
+            tracing::warn!(
+                %thread_id,
+                mode = %mode.0,
+                %error,
+                "ACP peer accepted mode change, but persisting desired config failed"
+            );
+            return Err(projection::preparation(&format!(
+                "ACP mode change succeeded on peer, but saving session config failed: {error}"
+            )));
+        }
+        Ok(())
     }
 
     pub(super) async fn set_acp_thread_mode(
@@ -226,8 +266,12 @@ impl SessionCommandOwner {
         let probe_root = dunce::simplified(&probe_root);
         let paths = self.store.product().paths().clone();
         let account_id = resources.account_summary.id.clone();
+        let probe_account_id = account_id.clone();
         let probes = tokio::task::spawn_blocking(move || {
-            crate::studio::runtime::acp_accounts::config_cache::known_probe_ids(&paths, &account_id)
+            crate::studio::runtime::acp_accounts::config_cache::known_probe_ids(
+                &paths,
+                &probe_account_id,
+            )
         })
         .await
         .map_err(|error| projection::preparation(&error.to_string()))?;
@@ -242,6 +286,12 @@ impl SessionCommandOwner {
                 .record_acp_list_titles(&target.thread_id, &source, &response.sessions)
                 .await;
         }
+        // Exclude remote sessions already bound to an existing Studio thread so external
+        // adoption cannot mint a duplicate thread sharing the same remote ACP context.
+        let bound_remote_ids = events.bound_acp_session_ids(&account_id);
+        response
+            .sessions
+            .retain(|session| !bound_remote_ids.contains(session.session_id.0.as_ref()));
         Ok(response)
     }
 

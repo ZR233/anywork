@@ -240,9 +240,22 @@ impl WireCodec for OpenAiWireCodec {
                 false,
             ),
         };
+        let mut extra_headers = Vec::new();
+        if api == WireApi::Responses && input.endpoint.authorization.is_some() {
+            if let Some(session_id) = input.prompt_cache_key.filter(|key| !key.trim().is_empty()) {
+                extra_headers.push(("session_id".to_owned(), session_id.to_owned()));
+            }
+            if input.model.base.use_responses_lite.unwrap_or(false) {
+                extra_headers.push((
+                    "x-openai-internal-codex-responses-lite".to_owned(),
+                    "true".to_owned(),
+                ));
+            }
+        }
         Ok(PreparedHttpRequest {
             path_and_query,
             body: map,
+            extra_headers,
             sent_model,
             capture_protocol,
             sse_content_type,
@@ -393,11 +406,13 @@ impl OpenAiWireStreamDecoder {
         if let Some(normalize) = self.responses_argument_normalizer {
             normalize_response_arguments(&mut value, &self.tool_schemas, normalize);
         }
+        let interrupted_incomplete = is_interrupted_incomplete(&value);
         let mut failure = context.decode_failure(&value).or_else(|| {
-            matches!(
-                value.get("type").and_then(Value::as_str),
-                Some("error" | "response.failed" | "response.incomplete")
-            )
+            (!interrupted_incomplete
+                && matches!(
+                    value.get("type").and_then(Value::as_str),
+                    Some("error" | "response.failed" | "response.incomplete")
+                ))
             .then(|| ClassifiedProviderError::from_http_status(None).into_failure(&context.failure))
         });
         if let Some(problem) = responses_terminal_conflict(&value, context) {
@@ -454,7 +469,8 @@ impl OpenAiWireStreamDecoder {
                 .protocol_failure("OpenAI stream event has no type or choices")
                 .into());
         }
-        if event.kind == "response.completed"
+        let completed_responses = event.kind == "response.completed" || interrupted_incomplete;
+        if completed_responses
             && event
                 .response
                 .as_ref()
@@ -471,7 +487,7 @@ impl OpenAiWireStreamDecoder {
                 ModelStreamEvent::ResponseServiceTierObserved { service_tier },
             );
         }
-        let reached_terminal = event.kind == "response.completed";
+        let reached_terminal = completed_responses;
         let usage_capture = sample.map(|(usage, capture)| {
             let terminal = match context.wire_api {
                 WireApi::ChatCompletions => {
@@ -511,6 +527,16 @@ impl OpenAiWireStreamDecoder {
             reached_terminal: self.terminal_failure || reached_terminal,
         })
     }
+}
+
+fn is_interrupted_incomplete(value: &Value) -> bool {
+    value.get("type").and_then(Value::as_str) == Some("response.incomplete")
+        && value
+            .get("response")
+            .and_then(|response| response.get("incomplete_details"))
+            .and_then(|details| details.get("reason"))
+            .and_then(Value::as_str)
+            == Some("interrupted")
 }
 
 fn responses_terminal_conflict(

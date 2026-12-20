@@ -375,8 +375,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         committed_private_context: None,
         resources: None,
         cancellation: Default::default(),
-        members: None,
-        progress: None,
+        stream: None,
     };
     let mut session = model.open_session().await?;
     let source = session
@@ -574,10 +573,10 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     struct ManualCompactor(ThreadModel);
     impl ContextPreparationHook for ManualCompactor {
         async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
-            let (attempt, members) = request.enter_model_compacting().await.unwrap();
+            let (attempt, stream) = request.enter_model_compacting().await.unwrap();
             let mut model = request.model;
             model.attempt_id = attempt;
-            model.members = Some(members);
+            model.stream = Some(stream);
             let result = self
                 .0
                 .compact(

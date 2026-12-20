@@ -1,7 +1,7 @@
 part of 'studio_shell.dart';
 
 class _ConversationDirectoryUnavailable extends ConsumerWidget {
-  const _ConversationDirectoryUnavailable({required this.threadId});
+  const _ConversationDirectoryUnavailable({required this.threadId, super.key});
 
   final String threadId;
 
@@ -72,15 +72,20 @@ class AgentWorkspacePane extends ConsumerWidget {
     final threadId = this.threadId;
     if (threadId == null) return const _StudioStartPage();
     return switch (ref.watch(conversationBackendViewModelProvider(threadId))) {
-      ConversationBackendKind.acp => AcpWorkspaceConnector(threadId: threadId),
+      ConversationBackendKind.acp => AcpWorkspaceConnector(
+        key: ValueKey('acp-workspace-$threadId'),
+        threadId: threadId,
+      ),
       ConversationBackendKind.loading => const Center(
         key: ValueKey('agent-workspace-loading'),
         child: CircularProgressIndicator(),
       ),
       ConversationBackendKind.unresolved => _ConversationDirectoryUnavailable(
+        key: ValueKey('unresolved-workspace-$threadId'),
         threadId: threadId,
       ),
       ConversationBackendKind.native => LatestScrollScope(
+        key: ValueKey('native-workspace-$threadId'),
         child: _buildNativeWorkspace(context, ref, threadId),
       ),
     };
@@ -159,10 +164,10 @@ class AgentWorkspacePane extends ConsumerWidget {
     final hasTodo = todo != null || todoState.hasError;
     final pendingPlan = workspace.pendingPlan;
     final planIdentity = pendingPlan != null
-        ? 'interaction:${pendingPlan.interactionId}'
+        ? 'interaction:$threadId:${pendingPlan.interactionId}'
         : planHead == null
         ? null
-        : 'plan:${planHead.revision}';
+        : 'plan:$threadId:${planHead.revision}';
     final timelineDisplay = ref
         .watch(timelineViewModelProvider(threadId))
         .asData
@@ -181,7 +186,10 @@ class AgentWorkspacePane extends ConsumerWidget {
         threadId: threadId,
       ),
       workflowPanel: hasWorkflow
-          ? (_) => ThreadWorkflowGraphPanelConnector(threadId: threadId)
+          ? (_) => ThreadWorkflowGraphPanelConnector(
+              key: ValueKey('workflow-panel-$threadId'),
+              threadId: threadId,
+            )
           : null,
       plan: planIdentity == null
           ? null

@@ -111,6 +111,10 @@ pub enum ModelStreamEvent<Replay = OpaquePayload> {
         item_id: String,
         caller: ToolCallCaller,
     },
+    /// Discards any uncompleted streamed tool input accumulators before terminal completion
+    /// (e.g., on `response.incomplete(reason="interrupted")`), so partial tool calls are never
+    /// promoted into executable `ToolCall`s while already-completed tool calls are preserved.
+    IncompleteToolInputsDiscarded,
     NativeContext {
         payload: OpaquePayload,
     },
@@ -223,6 +227,7 @@ impl<Replay> ModelStreamEvent<Replay> {
             | Self::BlockClosed { .. }
             | Self::ToolInputStarted { .. }
             | Self::ToolCallCaller { .. }
+            | Self::IncompleteToolInputsDiscarded
             | Self::NativeContext { .. }
             | Self::PresentationItem { .. }
             | Self::Replay(_)

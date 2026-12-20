@@ -59,8 +59,6 @@ pub enum AgentExecutionPhase {
     Preparing,
     /// 等待已认领的事实达到保存水位。
     AwaitingStorage,
-    /// 等待轮次准入。
-    AwaitingAdmission,
     /// 轮次正在 owner 内执行。
     Running,
     /// 停止已受理，该执行正在收束。

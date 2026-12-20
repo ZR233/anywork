@@ -127,7 +127,7 @@ impl CorruptCurrentAfterLoad {
     }
 }
 
-impl StudioActivationFactory for CorruptCurrentAfterLoad {
+impl StudioActivationFactory<crate::session::NativeResources> for CorruptCurrentAfterLoad {
     async fn prepare_execution(
         &self,
         identity: &ThreadActivation,
@@ -282,7 +282,7 @@ pub(crate) async fn drain(
 
 #[derive(Debug)]
 pub(crate) struct ResourceIo(Arc<Mutex<Vec<(String, WorkspaceRelease)>>>);
-impl StudioChildFactory for ResourceIo {
+impl StudioChildFactory<crate::session::NativeResources> for ResourceIo {
     type Admission = ();
 
     async fn admit(
@@ -442,12 +442,15 @@ impl Fixture {
         conversation.attach_current(thread.clone()).await?;
         let binding = ProjectionBinding::new(sink.into_storage(), channel, conversation);
         let activation = self.activation(id, parent);
-        self.owner.0.state().session.members.insert_entry(
-            id.into(),
-            crate::session::AgentInstance {
-                identity: activation.agent,
-                binding: activation.binding,
-                runtime: crate::session::AgentRuntime::Native(Box::new(
+        self.owner
+            .0
+            .state()
+            .session
+            .members
+            .insert_entry(crate::session::AgentInstance::new(
+                activation.agent,
+                activation.binding,
+                crate::session::AgentRuntime::Native(Box::new(
                     crate::session::NativeThreadRuntime {
                         attachment: pl_studio_session::members::NativeMemberAttachment {
                             resources: Arc::new(crate::session::NativeResources::default()),
@@ -469,8 +472,8 @@ impl Fixture {
                         workspace_disposition: None,
                     },
                 )),
-            },
-        );
+            ))
+            .unwrap();
         self.owner.publish_observation(id, &thread);
         Ok(thread)
     }

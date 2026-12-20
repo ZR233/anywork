@@ -257,12 +257,14 @@ fn start_state(
     Ok(BridgeDraftStartState::Starting { phase })
 }
 
-pub async fn studio_open_session_draft() -> Result<BridgeSessionDraft, BridgeError> {
+pub async fn studio_open_session_draft(
+    workspace_id: Option<String>,
+) -> Result<BridgeSessionDraft, BridgeError> {
     let draft = active_bridge()
         .await?
         .studio
         .sessions()
-        .get_or_create_session_draft()
+        .get_or_create_session_draft_for_workspace(workspace_id)
         .await?;
     draft_view(draft)
 }

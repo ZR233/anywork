@@ -315,7 +315,7 @@ void main() {
     });
   }
 
-  testStartPage('Composer 切换项目保留同一份草稿，旧输入控件的粘贴结果失效', (tester) async {
+  testStartPage('Composer 切换项目隔离各工作区草稿，旧输入控件的粘贴结果失效', (tester) async {
     final firstId = container.read(selectionStoreProvider).selectedProjectId!;
     await pumpClientFuture(
       tester,
@@ -324,8 +324,10 @@ void main() {
     );
     final secondId = container.read(selectionStoreProvider).selectedProjectId!;
     expect(secondId, isNot(firstId));
+    graph.client.directoryCommands.selectProject(firstId);
     final drafts = graph.client.drafts.startDraft;
-    drafts.updateDraft(firstId, 'shared draft');
+    await pumpClientFuture(tester, drafts.open(firstId), 'open first draft');
+    drafts.updateDraft(firstId, 'first workspace draft');
     final reader = clipboardReader;
     Widget composerFor(String id) =>
         harness(Composer(target: ComposerTarget.start(workspaceId: id)));
@@ -334,26 +336,39 @@ void main() {
     final input = find.byKey(StudioDriverKeys.composerInput);
     expect(
       tester.widget<TextField>(input).controller!.text,
-      'shared draft',
-      reason: '目标切换时继续呈现同一份草稿',
+      'first workspace draft',
+      reason: '呈现当前工作区独立草稿',
     );
     await tester.enterText(input, 'first edited');
     await tester.pump();
     await _pasteShortcut(tester);
     await tester.pump();
     expect(reader.calls, 1);
+    graph.client.directoryCommands.selectProject(secondId);
+    await pumpClientFuture(tester, drafts.open(secondId), 'open second draft');
     await tester.pumpWidget(composerFor(secondId));
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(input).controller!.text, 'first edited');
+    expect(
+      tester.widget<TextField>(input).controller!.text,
+      isEmpty,
+      reason: '切换工作区后不携带上一工作区的草稿文本',
+    );
     reader.result.complete(null);
     await tester.pump();
     expect(
       tester.widget<TextField>(input).controller!.text,
-      'first edited',
+      isEmpty,
       reason: '旧 editor 的官方 paste 委托已经失效',
     );
-    expect(drafts.state.forProject(firstId).text, 'first edited');
-    expect(drafts.state.forProject(secondId).text, 'first edited');
+    graph.client.directoryCommands.selectProject(firstId);
+    await pumpClientFuture(tester, drafts.open(firstId), 'reopen first draft');
+    await tester.pumpWidget(composerFor(firstId));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(input).controller!.text,
+      'first edited',
+      reason: '切回原工作区后恢复该工作区自己的草稿',
+    );
   });
 
   testStartPage('BMP 粘贴进入本目标附件，保留文本和编辑焦点', (tester) async {
@@ -1116,7 +1131,7 @@ void main() {
     );
   });
 
-  testStartPage('创建栏切换项目与无项目时保留同一份草稿与可移植附件', (tester) async {
+  testStartPage('创建栏切换项目与无项目时隔离各工作区草稿与附件，切回各自恢复', (tester) async {
     final firstId = container.read(selectionStoreProvider).selectedProjectId!;
     await pumpClientFuture(
       tester,
@@ -1165,8 +1180,8 @@ void main() {
         .read(selectionStoreProvider)
         .selectedProjectId!;
     expect(standaloneId, isNot(firstId));
-    expect(tester.widget<TextField>(input).controller!.text, '切换前的草稿');
-    expect(find.text('project-context.txt'), findsOneWidget);
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+    expect(find.text('project-context.txt'), findsNothing);
     expect(find.text('固定项目目录'), findsOneWidget);
     await tester.enterText(input, '切换后编辑的草稿');
 
@@ -1179,21 +1194,14 @@ void main() {
       'restore project target',
     );
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(input).controller!.text, '切换后编辑的草稿');
+    expect(tester.widget<TextField>(input).controller!.text, '切换前的草稿');
     expect(find.text('project-context.txt'), findsOneWidget);
     expect(
       container
           .read(startSessionControllerProvider)
           .forProject(firstId)
           .workspaceMode,
-      ThreadWorkspaceMode.local,
-    );
-    expect(
-      container
-          .read(startSessionControllerProvider)
-          .forProject(standaloneId)
-          .text,
-      '切换后编辑的草稿',
+      ThreadWorkspaceMode.worktree,
     );
 
     await tester.tap(find.byKey(const ValueKey('start-project-selector')));
@@ -1212,7 +1220,7 @@ void main() {
       standaloneId,
     );
     expect(tester.widget<TextField>(input).controller!.text, '切换后编辑的草稿');
-    expect(find.text('project-context.txt'), findsOneWidget);
+    expect(find.text('project-context.txt'), findsNothing);
   });
 
   testStartPage('窄窗长名称及两倍文字时输入、选择器与主按钮不发生布局溢出', (tester) async {

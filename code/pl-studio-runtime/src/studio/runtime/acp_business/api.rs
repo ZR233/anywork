@@ -42,6 +42,9 @@ pub(crate) struct AcpBusinessOwner {
     events: crate::studio::StudioDirectoryState,
     connections: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
     statistics: crate::studio::runtime::statistics::StatisticsService,
+    config_store: super::saved_config::AcpConfigStore,
+    permission_policy:
+        Arc<crate::studio::runtime::state_cell::StateCell<sdk::AutomaticPermissionPolicy>>,
 }
 
 enum OpenAttempt {
@@ -200,6 +203,8 @@ impl super::super::session_draft::FirstInputDriver {
                     usage: None,
                     cancellation: Some(draft.cancellation().clone()),
                     headless: true,
+                    inherited_config: None,
+                    remote_claim: None,
                 },
                 Some(open::InitialRoot {
                     draft: draft.clone(),
@@ -462,6 +467,29 @@ impl StudioAcpHandle<'_> {
             .session_commands
             .answer_acp_host_interaction(target, interaction_id, answer)
             .await
+    }
+
+    /// Returns the runtime-wide automatic permission policy applied to newly opened ACP sessions.
+    pub fn permission_policy(self) -> sdk::AutomaticPermissionPolicy {
+        self.runtime
+            .session_commands
+            .acp_business
+            .permission_policy
+            .lock()
+            .clone()
+    }
+
+    /// Configures the automatic permission policy applied to subsequently opened ACP sessions.
+    ///
+    /// Studio defaults to [`sdk::AutomaticPermissionPolicy::AllowAll`] independently of ACP
+    /// workflow `mode`; callers and tests can explicitly switch to `Manual` or `AllowOnceMatching`.
+    pub fn set_permission_policy(self, policy: sdk::AutomaticPermissionPolicy) {
+        *self
+            .runtime
+            .session_commands
+            .acp_business
+            .permission_policy
+            .lock() = policy;
     }
 
     pub async fn list_sessions(
@@ -731,10 +759,16 @@ impl SessionCommandOwner {
             .reads
             .config
             .resolve_acp_definition(&request.account_id, request.expected_connection_revision)?;
+        let mut remote_claim = None;
         if previous.is_none()
             && let AcpOpenIntent::Load { session_id } | AcpOpenIntent::Resume { session_id } =
                 &request.intent
         {
+            remote_claim = Some(self.directory.reserve_acp_remote_session(
+                &definition.id,
+                session_id,
+                &thread_id,
+            )?);
             let paths = self.store.product().paths().clone();
             let account_id = definition.id.clone();
             let probes = tokio::task::spawn_blocking(move || {
@@ -798,6 +832,8 @@ impl SessionCommandOwner {
             usage: None,
             cancellation: None,
             headless,
+            inherited_config: None,
+            remote_claim,
         })?;
         Ok(OpenAttempt::Preparing(pending))
     }

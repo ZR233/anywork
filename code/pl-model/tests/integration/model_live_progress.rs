@@ -13,8 +13,8 @@ use pl_model_types::context::{
 };
 use pl_model_types::model::presentation::PresentationPart;
 use pl_model_types::model::{
-    AggregateChannel, ModelError, ModelFactory, ModelFailureKind, ModelProgress,
-    ModelProgressSender, ModelRequest, ToolCallMode,
+    AggregateChannel, ModelError, ModelFactory, ModelFailureKind, ModelProgress, ModelRequest,
+    ModelStreamSender, ToolCallMode,
 };
 use pl_protocol::PureError;
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
@@ -133,11 +133,10 @@ async fn a_provider_failure_withdraws_the_live_pair_before_the_attempt_returns()
         ),
     )
     .expect("fixture endpoint is valid");
-    let sender = ModelProgressSender::detached(1 << 20);
+    let sender = ModelStreamSender::detached(1 << 20);
     sender.publish(ModelProgress::live("failed-turn", "failed-attempt"));
     let request = ModelRequest {
-        progress: Some(sender.clone()),
-        members: None,
+        stream: Some(sender.clone()),
         cache_scope_id: pl_model_types::model::CacheScopeId::for_thread("failed-thread"),
         thread_id: "failed-thread".into(),
         turn_id: "failed-turn".into(),

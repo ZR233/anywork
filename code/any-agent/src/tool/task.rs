@@ -94,7 +94,6 @@ struct State<R> {
 /// or panic path.
 pub(crate) struct PreparedExecution<R> {
     state: Arc<Mutex<State<R>>>,
-    changes: watch::Sender<()>,
     id: String,
     work: Option<Pin<Box<dyn Future<Output = ()> + Send + 'static>>>,
 }
@@ -123,8 +122,6 @@ impl<R> Drop for PreparedExecution<R> {
             {
                 state.entries.remove(&self.id);
             }
-            drop(state);
-            self.changes.send_replace(());
         }
     }
 }
@@ -133,7 +130,6 @@ impl<R> Drop for PreparedExecution<R> {
 /// Native attaches committed TaskRecords and persistence outside this execution-only boundary.
 pub struct ExecutionTasks<R> {
     state: Arc<Mutex<State<R>>>,
-    changes: watch::Sender<()>,
     tracker: TaskTracker,
 }
 impl<R> Default for ExecutionTasks<R> {
@@ -143,7 +139,6 @@ impl<R> Default for ExecutionTasks<R> {
                 closed: false,
                 entries: BTreeMap::new(),
             })),
-            changes: watch::channel(()).0,
             tracker: TaskTracker::new(),
         }
     }
@@ -189,7 +184,6 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
                 result: result.clone(),
             },
         );
-        let changes = self.changes.clone();
         let work = self.tracker.track_future(async move {
             let output = std::panic::AssertUnwindSafe(future)
                 .catch_unwind()
@@ -197,14 +191,11 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
                 .map(Arc::new)
                 .map_err(|_| ExecutionError::Panicked);
             result.send_replace(Some(output));
-            changes.send_replace(());
         });
-        self.changes.send_replace(());
         Ok((
             ExecutionLease { result: receiver },
             PreparedExecution {
                 state: Arc::clone(&self.state),
-                changes: self.changes.clone(),
                 id,
                 work: Some(Box::pin(work)),
             },
@@ -251,7 +242,6 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .closed = true;
         self.tracker.close();
-        self.changes.send_replace(());
     }
 
     /// Cancellation of this observer leaves all tracked futures owned and progressing.

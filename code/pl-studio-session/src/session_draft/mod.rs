@@ -8,9 +8,10 @@ mod start;
 use crate::records::ThreadRecord;
 pub use direct::{DirectStartInput, bind_direct_start};
 pub use files::{
-    DraftScope, active_scope, finish_discard, load_editable_draft, load_revision, read_draft,
-    read_draft_at, read_draft_scope, read_json, retire_scope_if_matches, save_edit, validate_path,
-    write_draft, write_draft_at, write_json,
+    DraftScope, active_scope, find_active_scope, finish_discard, load_editable_draft,
+    load_revision, read_draft, read_draft_at, read_draft_scope, read_draft_scope_at, read_json,
+    resolve_active_scope, retire_scope_if_matches, save_edit, validate_path, write_draft,
+    write_draft_at, write_json,
 };
 pub use pl_studio_protocol::DraftStartRequest;
 pub(crate) use running::RunningStarts;

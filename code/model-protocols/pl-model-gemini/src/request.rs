@@ -358,6 +358,7 @@ pub fn build_http_request(
     Ok(PreparedHttpRequest {
         path_and_query,
         body,
+        extra_headers: Vec::new(),
         sent_model,
         capture_protocol: "geminiGenerateContent",
         sse_content_type: SseContentTypePolicy::Required,

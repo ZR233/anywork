@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context, Result};
 use axum::{Router, body::Body, middleware::Next, response::Response};
 use http::{Request, StatusCode, header::AUTHORIZATION};
-use pl_acp::session::{AllowOnceForTool, PermissionToolCall, PrepareOpen, schema};
+use pl_acp::session::{PrepareOpen, schema};
 use pl_agent_tool::{ToolData, ToolDefinition, ToolResult};
 use pl_studio_mcp::{
     HostCall, HostCallOutcome, HostCallState, HostCatalog, HostContent, HostError, HostInvocation,
@@ -48,7 +48,6 @@ use interactions::{Disposition, InteractionCalls};
 use workflow_plan::attach_workflow_and_plan_tools;
 
 const SERVER_NAME: &str = "anywork";
-const MCP_NAME_SEPARATORS: [&str; 6] = ["__", "_", ":", "/", ".", "-"];
 
 pub(crate) struct HostMcpLaunch {
     pub(crate) host: StudioAgentHost,
@@ -142,82 +141,6 @@ pub(crate) async fn prepare_open(
                 .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))
         })
     }))
-}
-
-fn strip_mcp_separator(input: &str) -> Option<&str> {
-    MCP_NAME_SEPARATORS
-        .iter()
-        .find_map(|separator| input.strip_prefix(separator))
-}
-
-fn host_mcp_tool_from_name(name: &str) -> Option<&str> {
-    let qualified = name
-        .strip_prefix("mcp")
-        .and_then(strip_mcp_separator)
-        .unwrap_or(name);
-    qualified
-        .strip_prefix(SERVER_NAME)
-        .and_then(strip_mcp_separator)
-        .filter(|tool| !tool.is_empty())
-}
-
-fn check_meta_server_declarations(meta: &schema::Meta, declared: &mut bool) -> bool {
-    if let Some(flag) = meta.get("is_mcp_tool_call")
-        && flag.as_bool() != Some(true)
-    {
-        return false;
-    }
-    if let Some(mcp) = meta.get("mcp") {
-        let Some(server) = mcp.get("server") else {
-            return false;
-        };
-        if server.as_str() != Some(SERVER_NAME) {
-            return false;
-        }
-        *declared = true;
-    }
-    if let Some(gemini_cli) = meta
-        .get("gemini-cli")
-        .and_then(serde_json::Value::as_object)
-    {
-        for key in ["server", "serverName", "server_name"] {
-            if let Some(server) = gemini_cli.get(key) {
-                if server.as_str() != Some(SERVER_NAME) {
-                    return false;
-                }
-                *declared = true;
-            }
-        }
-    }
-    true
-}
-
-fn matches_host_mcp_tool_call(
-    tool_call: PermissionToolCall<'_>,
-    tools: &BTreeMap<String, HostBinding>,
-) -> bool {
-    // Every explicit declaration must identify our service. Tool policy belongs to the host.
-    let mut declared = false;
-    for meta in [tool_call.meta, tool_call.request_meta]
-        .into_iter()
-        .flatten()
-    {
-        if !check_meta_server_declarations(meta, &mut declared) {
-            return false;
-        }
-    }
-    if let Some(server) = tool_call.wrapped_mcp_server {
-        if server.as_str() != Some(SERVER_NAME) {
-            return false;
-        }
-        declared = true;
-    }
-    match tool_call.name {
-        None | Some("call_mcp_tool") => declared,
-        Some(name) => {
-            host_mcp_tool_from_name(name).is_some_and(|tool| declared || tools.contains_key(tool))
-        }
-    }
 }
 
 /// Held directly by AcpResources. Debug deliberately omits its bearer and URL.
@@ -511,17 +434,6 @@ impl HostMcp {
                 schema::HttpHeader::new("Authorization", format!("Bearer {bearer}")),
             ]),
         ))
-    }
-
-    pub(super) fn permission_filter(&self) -> AllowOnceForTool {
-        let tools = Arc::downgrade(&self.tools);
-        let closed = self.domain_closed.clone();
-        Arc::new(move |tool_call| {
-            !closed.is_cancelled()
-                && tools
-                    .upgrade()
-                    .is_some_and(|tools| matches_host_mcp_tool_call(tool_call, &tools))
-        })
     }
 
     pub(super) fn ordinary_task_observation(&self) -> impl Fn(&str) -> bool + Send + 'static {

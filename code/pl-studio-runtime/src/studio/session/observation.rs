@@ -2,9 +2,7 @@
 use super::*;
 use crate::session::native_delivery::WeakNativeDelivery;
 use futures::future::BoxFuture;
-use pl_studio_session::{
-    generation_observation::NativeAssemblyObserver, session_state::NativePreparationHost,
-};
+use pl_studio_session::generation_observation::NativeAssemblyObserver;
 
 #[cfg(test)]
 type Observe = dyn Fn(String, AgentHost, Arc<crate::session::NativeResources>) + Send + Sync;
@@ -220,9 +218,9 @@ impl SessionRuntime {
     }
 }
 
-impl NativeAssemblyObserver for WeakNativeDelivery {
-    fn attach(&self, id: String, thread: AgentHost, scope: Arc<dyn NativePreparationHost>) {
-        self.attach(id, thread, crate::session::native_preparation_scope(&scope));
+impl NativeAssemblyObserver<crate::session::NativeResources> for WeakNativeDelivery {
+    fn attach(&self, id: String, thread: AgentHost, scope: Arc<crate::session::NativeResources>) {
+        self.attach(id, thread, scope);
     }
 
     fn drain<'a>(
@@ -253,9 +251,9 @@ impl NativeAssemblyObserver for WeakNativeDelivery {
 }
 
 #[cfg(test)]
-impl NativeAssemblyObserver for ObservationCallbacks {
-    fn attach(&self, id: String, thread: AgentHost, scope: Arc<dyn NativePreparationHost>) {
-        (self.observe)(id, thread, crate::session::native_preparation_scope(&scope));
+impl NativeAssemblyObserver<crate::session::NativeResources> for ObservationCallbacks {
+    fn attach(&self, id: String, thread: AgentHost, scope: Arc<crate::session::NativeResources>) {
+        (self.observe)(id, thread, scope);
     }
 
     fn drain<'a>(

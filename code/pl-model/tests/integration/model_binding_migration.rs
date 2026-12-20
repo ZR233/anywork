@@ -789,8 +789,7 @@ async fn assistant_request_reconstruction_requires_explicit_producer_preparation
         committed_private_context: None,
         resources: None,
         cancellation: Default::default(),
-        progress: None,
-        members: None,
+        stream: None,
     };
     assert!(
         model

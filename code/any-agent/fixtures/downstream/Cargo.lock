@@ -2257,6 +2257,7 @@ dependencies = [
  "pl-protocol",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tracing",
 ]
 

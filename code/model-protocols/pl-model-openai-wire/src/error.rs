@@ -128,8 +128,10 @@ pub fn decode_openai_error(
     } else {
         None
     };
-    let explicit_failure = matches!(event, Some("response.failed" | "response.incomplete"));
-    let response_event = explicit_failure || event == Some("response.completed");
+    let response_event = matches!(
+        event,
+        Some("response.completed" | "response.failed" | "response.incomplete")
+    );
     let outer = if response_event {
         match value.get("response") {
             Some(response) if response.is_object() => response,
@@ -138,6 +140,14 @@ pub fn decode_openai_error(
     } else {
         value
     };
+    let interrupted_incomplete = event == Some("response.incomplete")
+        && outer
+            .get("incomplete_details")
+            .and_then(|details| details.get("reason"))
+            .and_then(Value::as_str)
+            == Some("interrupted");
+    let explicit_failure = matches!(event, Some("response.failed"))
+        || (event == Some("response.incomplete") && !interrupted_incomplete);
     let body_error = outer.get("error").filter(|error| !error.is_null());
     let terminal = terminal_reason(input, event, outer)?;
     if body_error.is_none() && !explicit_failure && event != Some("error") && terminal.is_none() {
@@ -208,6 +218,11 @@ fn terminal_reason<'a>(
                 ))?,
             _ => "incomplete",
         };
+        // Codex Responses streams emit `response.incomplete` with `reason = "interrupted"`
+        // for graceful mid-turn interruption / continuation rather than an error.
+        if event == Some("response.incomplete") && reason == "interrupted" {
+            return Ok(None);
+        }
         let kind = match reason {
             "max_output_tokens" => Kind::OutputLimit,
             "content_filter" => Kind::ContentBlocked,

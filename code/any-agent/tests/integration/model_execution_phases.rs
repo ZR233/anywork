@@ -122,7 +122,7 @@ async fn gated_call(
 impl ModelSession for GatedModel {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         if let Some(grant) = request
-            .members
+            .stream
             .as_ref()
             .and_then(|members| members.context_recovery())
         {

@@ -40,7 +40,7 @@ impl std::fmt::Debug for FailingPreparer {
         f.write_str("FailingPreparer")
     }
 }
-impl StudioChildFactory for FailingPreparer {
+impl StudioChildFactory<crate::session::NativeResources> for FailingPreparer {
     type Admission = ();
 
     async fn admit(

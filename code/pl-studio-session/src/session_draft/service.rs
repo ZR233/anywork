@@ -114,9 +114,9 @@ impl SessionDraftService {
                 )
             });
         tokio::task::spawn_blocking(move || {
-            let Some(scope) =
-                read_draft_scope(&paths)?.filter(|scope| scope.thread_id.as_str() == root)
-            else {
+            let root_id = ThreadId::new(root)?;
+            let workspace_hint = member.as_ref().map(|(workspace, _, _)| workspace.as_str());
+            let Some((_, scope)) = find_active_scope(&paths, &root_id, workspace_hint)? else {
                 return Ok(());
             };
             let conflict = || {
@@ -156,12 +156,29 @@ impl SessionDraftService {
         closing: impl Future<Output = ()> + Send,
         host: Arc<dyn DraftWorkspaceHost>,
     ) -> Result<SessionDraft> {
+        self.get_or_create_session_draft_for_workspace(None, closing, host)
+            .await
+    }
+
+    pub async fn get_or_create_session_draft_for_workspace(
+        &self,
+        workspace_id: Option<String>,
+        closing: impl Future<Output = ()> + Send,
+        host: Arc<dyn DraftWorkspaceHost>,
+    ) -> Result<SessionDraft> {
+        let workspace_id = workspace_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
         let paths = self.store.paths().clone();
         let studio = self.clone();
         self.run_command(closing, async move {
+            let scope_path = paths.draft_scope_file_for_workspace(workspace_id.as_deref())?;
             let initial_paths = paths.clone();
-            let active =
-                tokio::task::spawn_blocking(move || read_draft_scope(&initial_paths)).await??;
+            let initial_scope_path = scope_path.clone();
+            let active = tokio::task::spawn_blocking(move || {
+                read_draft_scope_at(&initial_paths, &initial_scope_path)
+            })
+            .await??;
             let active = match active {
                 Some(scope) if scope.reopening => {
                     let request = scope
@@ -170,13 +187,13 @@ impl SessionDraftService {
                         .context("reopening draft lacks its original operation")?;
                     let start = DraftStart::bind(paths.clone(), request)?;
                     return studio
-                        .finish_reopening_draft(host.as_ref(), start, scope)
+                        .finish_reopening_draft(host.as_ref(), start, scope_path, scope)
                         .await;
                 }
                 active => active,
             };
             tokio::task::spawn_blocking(move || {
-                let scope = paths.draft_scope_file()?;
+                let scope = scope_path;
                 if let Some(active) = active {
                     if !active.discarding {
                         if let Some(request) = active.start {
@@ -195,10 +212,14 @@ impl SessionDraftService {
                         finish_discard(&paths, &scope, &active.thread_id)?;
                     }
                 }
+                let content = SessionDraftContent {
+                    workspace_id,
+                    ..SessionDraftContent::default()
+                };
                 let draft = SessionDraft {
                     identity: new_root_identity()?,
                     revision: 0,
-                    content: SessionDraftContent::default(),
+                    content,
                     attachments: Vec::new(),
                     active_start: None,
                 };
@@ -254,11 +275,22 @@ impl SessionDraftService {
         let paths = self.store.paths().clone();
         self.run_command(closing, async move {
             tokio::task::spawn_blocking(move || {
+                let (scope_path, _) = resolve_active_scope(&paths, &thread_id, None)?;
                 let mut draft = load_editable_draft(&paths, &thread_id, expected_revision)?;
-                // 切换工作区或工作区模式后，上一次选择的起始引用不再是本次会话的事实。
-                if draft.content.workspace_id != content.workspace_id
-                    || draft.content.workspace_mode != content.workspace_mode
+                // 工作区专属 scope 草案的 workspace_id 不可通过普通 save 改写，避免 scope 指针与草案内容漂移。
+                if scope_path != paths.draft_scope_file()?
+                    && draft.content.workspace_id.is_some()
+                    && draft.content.workspace_id != content.workspace_id
                 {
+                    return Err(StudioError::new(
+                        StudioErrorCode::Conflict,
+                        "session draft workspace cannot be changed",
+                        false,
+                    )
+                    .into());
+                }
+                // 切换工作区模式后，上一次选择的起始引用不再是本次会话的事实。
+                if draft.content.workspace_mode != content.workspace_mode {
                     content.worktree_base_ref = None;
                 }
                 if draft.content != content {
@@ -360,7 +392,9 @@ impl SessionDraftService {
         self.run_command(closing, async move {
             let read_paths = paths.clone();
             let (root, reference) = tokio::task::spawn_blocking(move || -> Result<_> {
-                let active = read_draft_scope(&read_paths)?
+                let active = resolve_active_scope(&read_paths, &thread_id, None)
+                    .ok()
+                    .map(|(_, scope)| scope)
                     .filter(|scope| !scope.discarding && scope.thread_id == thread_id);
                 let root = match active {
                     Some(DraftScope {
@@ -409,12 +443,16 @@ impl SessionDraftService {
                 .await
                 .into_iter()
                 .find(|project| project.id == request.workspace_id);
-            let (start, mut scope, lease, draft) = tokio::task::spawn_blocking({
+            let (start, scope_path, mut scope, lease, draft) = tokio::task::spawn_blocking({
                 let studio = studio.clone();
                 let host = host.clone();
                 let paths = paths.clone();
                 move || {
-                    let scope = active_scope(&paths, &request.thread_id)?;
+                    let (scope_path, scope) = resolve_active_scope(
+                        &paths,
+                        &request.thread_id,
+                        Some(&request.workspace_id),
+                    )?;
                     let start = DraftStart::bind(paths, request.clone())?;
                     ensure!(
                         !scope.discarding && scope.start.as_ref() == Some(&request),
@@ -430,7 +468,7 @@ impl SessionDraftService {
                         StudioError::new(StudioErrorCode::Busy, "first input is running", true)
                     );
                     if scope.reopening {
-                        return Ok((start, scope, None, None));
+                        return Ok((start, scope_path, scope, None, None));
                     }
                     let draft = start.read_draft()?;
                     let lease = host.worktree(request.thread_id.as_str());
@@ -448,13 +486,15 @@ impl SessionDraftService {
                             false
                         )
                     );
-                    Ok::<_, anyhow::Error>((start, scope, lease, Some(draft)))
+                    Ok::<_, anyhow::Error>((start, scope_path, scope, lease, Some(draft)))
                 }
             })
             .await??;
 
             if scope.reopening {
-                return studio.finish_reopening_draft(host.as_ref(), start, scope).await;
+                return studio
+                    .finish_reopening_draft(host.as_ref(), start, scope_path, scope)
+                    .await;
             }
             let binding = if lease.is_none() && let Some(project) = project.filter(|project| project.kind == WorkspaceKind::Project) {
                 match studio.rejected_draft_workspace(host.as_ref(), &start, project.ssh_alias.is_some(), scope.thread_id.as_str()).await {
@@ -491,19 +531,22 @@ impl SessionDraftService {
                     save_edit(&paths, &mut draft)?;
                     scope.thread_id = draft.identity.thread_id.clone();
                     scope.start = None;
-                    write_json(&paths, &paths.draft_scope_file()?, &scope)?;
+                    write_json(&paths, &scope_path, &scope)?;
                     Ok(draft)
                 })
                 .await?;
             }
+            let reopen_scope_path = scope_path.clone();
             let scope = tokio::task::spawn_blocking(move || {
                 scope.reopening = true;
                 scope.reopen_workspace = binding.flatten();
-                write_json(&paths, &paths.draft_scope_file()?, &scope)?;
+                write_json(&paths, &reopen_scope_path, &scope)?;
                 Ok::<_, anyhow::Error>(scope)
             })
             .await??;
-            studio.finish_reopening_draft(host.as_ref(), start, scope).await
+            studio
+                .finish_reopening_draft(host.as_ref(), start, scope_path, scope)
+                .await
         })
         .await
     }
@@ -536,6 +579,7 @@ impl SessionDraftService {
         &self,
         host: &dyn DraftWorkspaceHost,
         start: DraftStart,
+        scope_path: std::path::PathBuf,
         scope: DraftScope,
     ) -> Result<SessionDraft> {
         let owner = scope.thread_id.as_str();
@@ -558,7 +602,7 @@ impl SessionDraftService {
                 .await?;
         }
         start
-            .update_preparation(move |start| start.finish_reopen(scope))
+            .update_preparation(move |start| start.finish_reopen(&scope_path, scope))
             .await
     }
 
@@ -576,8 +620,7 @@ impl SessionDraftService {
                     !running.is_active(&thread_id),
                     StudioError::new(StudioErrorCode::Busy, "first input is running", true)
                 );
-                let mut scope = active_scope(&paths, &thread_id)?;
-                let path = paths.draft_scope_file()?;
+                let (path, mut scope) = resolve_active_scope(&paths, &thread_id, None)?;
                 if !scope.discarding {
                     if let Some(request) = scope.start {
                         let start = DraftStart::bind(paths.clone(), request)?;

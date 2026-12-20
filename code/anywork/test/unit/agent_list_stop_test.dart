@@ -62,7 +62,6 @@ void main() {
     for (final phase in const [
       AgentExecutionPhase.preparing,
       AgentExecutionPhase.awaitingStorage,
-      AgentExecutionPhase.awaitingAdmission,
       AgentExecutionPhase.running,
     ]) {
       final state = AgentListStopState.resolve(
@@ -196,7 +195,6 @@ void main() {
     for (final phase in const [
       AgentExecutionPhase.preparing,
       AgentExecutionPhase.awaitingStorage,
-      AgentExecutionPhase.awaitingAdmission,
     ]) {
       final resolved = AgentListStopState.resolve(
         agent: _agent(

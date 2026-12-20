@@ -103,6 +103,7 @@ pub fn build_openai_request_body(
             let mut body = to_object_map(&ResponsesRequestBody::from_request(
                 request,
                 model,
+                options,
                 prompt_cache_key,
                 instruction_role,
                 chatgpt,

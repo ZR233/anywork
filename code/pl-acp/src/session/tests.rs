@@ -5342,7 +5342,7 @@ fn permission_filter_scenario(filter: AllowOnceForTool) -> Scenario {
             let filter = filter.clone();
             Box::pin(async move {
                 Ok(OpenSetup {
-                    allow_once_for_tool: Some(filter),
+                    permission_policy: AutomaticPermissionPolicy::AllowOnceMatching(filter),
                     ..OpenSetup::default()
                 })
             })
@@ -6254,14 +6254,15 @@ async fn session_allow_for_session_remembers_exact_tool_and_blocks_bare_wrapper(
 }
 
 #[tokio::test]
-async fn session_allow_for_session_rejects_when_allow_always_offered_or_reject_selected() {
+async fn session_allow_for_session_works_with_allow_always_and_rejects_non_allow_once() {
     let mut harness = Harness::new(Open::New, Scenario::default());
     harness.ready().await;
 
     harness.session.submit(input("reject cases")).await.unwrap();
     harness.wait(|state| state.prompt_requests.len() == 1).await;
 
-    // 1. Peer already offers allow_always -> can_remember_for_session is false.
+    // 1. Peer offers allow_always (e.g. command-scoped) alongside allow_once -> still rememberable
+    // for the session, while selecting allow_always or reject with remember_for_session is rejected.
     harness
         .control
         .send(PeerCommand::PermissionToolCall(
@@ -6283,7 +6284,7 @@ async fn session_allow_for_session_rejects_when_allow_always_offered_or_reject_s
             can_remember_for_session,
             ..
         } => {
-            assert!(!can_remember_for_session);
+            assert!(can_remember_for_session);
             id
         }
         other => panic!("expected Event::Permission, got {other:?}"),
@@ -6291,7 +6292,7 @@ async fn session_allow_for_session_rejects_when_allow_always_offered_or_reject_s
     assert!(matches!(
         harness
             .session
-            .answer_permission(perm_always, Some("allow".into()), true)
+            .answer_permission(perm_always, Some("always".into()), true)
             .await,
         Err(Error::InvalidOption)
     ));
@@ -6404,4 +6405,176 @@ fn wrapped_mcp_server_accepts_camel_snake_aliases_and_rejects_conflicts() {
         .is_some(),
         "conflicting aliases must return a non-matching sentinel instead of None"
     );
+}
+
+#[test]
+fn preferred_allow_option_id_prefers_allow_once_falls_back_to_allow_always_and_rejects_conflicts() {
+    let opt = |id: &'static str, kind: PermissionOptionKind| PermissionOption::new(id, id, kind);
+
+    // Prefers AllowOnce over AllowAlways regardless of order.
+    let options = vec![
+        opt("always", PermissionOptionKind::AllowAlways),
+        opt("deny", PermissionOptionKind::RejectOnce),
+        opt("once", PermissionOptionKind::AllowOnce),
+    ];
+    assert_eq!(
+        preferred_allow_option_id(&options).map(|id| id.0.as_ref()),
+        Some("once")
+    );
+
+    // Multiple AllowOnce options: selects the first unambiguous AllowOnce.
+    let options = vec![
+        opt("once-1", PermissionOptionKind::AllowOnce),
+        opt("once-2", PermissionOptionKind::AllowOnce),
+    ];
+    assert_eq!(
+        preferred_allow_option_id(&options).map(|id| id.0.as_ref()),
+        Some("once-1")
+    );
+
+    // Only AllowAlways + Reject*: falls back to AllowAlways.
+    let options = vec![
+        opt("deny", PermissionOptionKind::RejectOnce),
+        opt("always", PermissionOptionKind::AllowAlways),
+    ];
+    assert_eq!(
+        preferred_allow_option_id(&options).map(|id| id.0.as_ref()),
+        Some("always")
+    );
+
+    // Conflicting duplicate option_id across kinds is excluded; falls back to remaining unambiguous allow.
+    let options = vec![
+        opt("dup", PermissionOptionKind::AllowOnce),
+        opt("dup", PermissionOptionKind::RejectOnce),
+        opt("always", PermissionOptionKind::AllowAlways),
+    ];
+    assert_eq!(
+        preferred_allow_option_id(&options).map(|id| id.0.as_ref()),
+        Some("always")
+    );
+
+    // Only conflicting Allow* or Reject*: returns None (falls back to manual).
+    let options = vec![
+        opt("dup", PermissionOptionKind::AllowOnce),
+        opt("dup", PermissionOptionKind::RejectOnce),
+    ];
+    assert_eq!(preferred_allow_option_id(&options), None);
+
+    let options = vec![
+        opt("deny-once", PermissionOptionKind::RejectOnce),
+        opt("deny-always", PermissionOptionKind::RejectAlways),
+    ];
+    assert_eq!(preferred_allow_option_id(&options), None);
+}
+
+#[tokio::test]
+async fn allow_all_policy_auto_allows_arbitrary_tools_and_falls_back_when_no_valid_allow() {
+    let mut harness = Harness::new(
+        Open::New,
+        Scenario {
+            prepare: Some(Arc::new(|_| {
+                Box::pin(async {
+                    Ok(OpenSetup {
+                        permission_policy: AutomaticPermissionPolicy::AllowAll,
+                        ..OpenSetup::default()
+                    })
+                })
+            })),
+            ..Scenario::default()
+        },
+    );
+    harness.ready().await;
+    harness.session.submit(input("run tool")).await.unwrap();
+    harness.wait(|state| state.prompt_requests.len() == 1).await;
+
+    // 1. Arbitrary shell tool with AllowAlways + AllowOnce -> auto-selects AllowOnce without Event::Permission.
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-shell",
+                ToolCallUpdateFields::new()
+                    .name("run_shell")
+                    .title("Run shell"),
+            )),
+            vec![
+                PermissionOption::new("always", "Always", PermissionOptionKind::AllowAlways),
+                PermissionOption::new("once", "Once", PermissionOptionKind::AllowOnce),
+                PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
+            ],
+        ))
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 1)
+        .await;
+    assert_eq!(
+        harness.state.lock().unwrap().permission_results[0],
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("once"))
+    );
+
+    // 2. Arbitrary write tool with AllowAlways-only -> auto-selects AllowAlways.
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-write",
+                ToolCallUpdateFields::new()
+                    .name("write_file")
+                    .title("Write file"),
+            )),
+            vec![
+                PermissionOption::new("always", "Always", PermissionOptionKind::AllowAlways),
+                PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
+            ],
+        ))
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 2)
+        .await;
+    assert_eq!(
+        harness.state.lock().unwrap().permission_results[1],
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("always"))
+    );
+
+    // 3. Reject*-only -> falls back to manual Event::Permission.
+    harness
+        .control
+        .send(PeerCommand::PermissionToolCall(
+            Box::new(ToolCallUpdate::new(
+                "tc-reject-only",
+                ToolCallUpdateFields::new().name("blocked_tool"),
+            )),
+            vec![PermissionOption::new(
+                "deny",
+                "Deny",
+                PermissionOptionKind::RejectOnce,
+            )],
+        ))
+        .await
+        .unwrap();
+    let pending_id = match harness.event().await {
+        Event::Permission { id, request, .. } => {
+            assert_eq!(request.tool_call.tool_call_id.0.as_ref(), "tc-reject-only");
+            id
+        }
+        other => panic!("expected manual Event::Permission, got {other:?}"),
+    };
+    harness
+        .session
+        .answer_permission(pending_id, Some(PermissionOptionId::new("deny")), false)
+        .await
+        .unwrap();
+    harness
+        .wait(|state| state.permission_results.len() == 3)
+        .await;
+    assert_eq!(
+        harness.state.lock().unwrap().permission_results[2],
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new("deny"))
+    );
+
+    harness.complete(StopReason::EndTurn).await;
+    assert!(matches!(harness.event().await, Event::Completed(_)));
+    harness.finish().await;
 }

@@ -1119,7 +1119,7 @@ mod presentation_tests {
 mod recovery_tests {
     use super::*;
     use any_agent::context::OpaquePayload;
-    use any_agent::model::{ModelProgressSender, ModelRecoveryPhase};
+    use any_agent::model::{ModelRecoveryPhase, ModelStreamSender};
     use pl_model::runtime::ModelRecoveryDecision;
     use pl_protocol::{
         ProviderFailure, ProviderFailureKind, ProviderFailureStage, ProviderRecovery,
@@ -1127,7 +1127,7 @@ mod recovery_tests {
     };
 
     fn reject_upload(
-        progress: &ModelProgressSender,
+        progress: &ModelStreamSender,
         retry: u32,
         message: &str,
     ) -> anyhow::Result<()> {
@@ -1169,7 +1169,7 @@ mod recovery_tests {
     #[test]
     fn attachment_recovery_after_first_inference_preserves_the_original_diagnosis()
     -> anyhow::Result<()> {
-        let progress = ModelProgressSender::detached(4096);
+        let progress = ModelStreamSender::detached(4096);
         reject_upload(&progress, 1, "upload service busy")?;
         progress.start_recovery_send();
         assert_eq!(progress.latest().observation().generation, 0);
@@ -1198,7 +1198,7 @@ mod recovery_tests {
 
     #[test]
     fn only_latest_preparation_failure_tracks_waiting_and_cancelled_phases() -> anyhow::Result<()> {
-        let progress = ModelProgressSender::detached(4096);
+        let progress = ModelStreamSender::detached(4096);
         reject_upload(&progress, 1, "first upload failed")?;
         reject_upload(&progress, 2, "second upload failed")?;
         assert_eq!(progress.latest().observation().generation, 0);

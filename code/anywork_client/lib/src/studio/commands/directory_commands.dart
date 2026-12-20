@@ -249,10 +249,6 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
             await _api.activateProject(project.id);
           }
           if (!_ownsNavigation(intent)) return;
-          _client.drafts.startDraft.setWorkspaceMode(
-            project.id,
-            ThreadWorkspaceMode.local,
-          );
           _setStandalonePreparation(isPreparing: false, error: null);
           _client.selection.selectProject(project.id);
         } catch (error) {
@@ -395,6 +391,10 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
       if (_selectedProjectBusy(workspaceId)) return;
       // Capture logical draft owners before directory removal can arrive.
       final draftOwners = _client.drafts.projectComposers(workspaceId);
+      // Persist any debounced start-draft edits while the workspace is still active on the
+      // backend; archived workspaces reject subsequent draft saves.
+      await _client.drafts.startDraft.flushProject(workspaceId);
+      if (_client.isClosed) return;
       await _api.archiveProject(workspaceId);
       if (_client.isClosed) return;
       await _client.drafts.discardProjectDrafts(workspaceId, draftOwners);

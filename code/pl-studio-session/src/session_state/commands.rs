@@ -3,7 +3,7 @@ use crate::{
     AgentId, SessionId,
     collaboration::ServiceError,
     directory_state::StudioDirectoryState,
-    members::{AcpMemberHost, AgentRuntime, EntryPurpose},
+    members::{AcpMemberHost, AgentRuntime, EntryPurpose, SessionBackends},
 };
 use any_agent::thread::{AgentHost, ThreadLifecycle};
 use pl_studio_protocol::AgentThreadIdentity;
@@ -12,21 +12,20 @@ use std::sync::Arc;
 
 use super::SessionState;
 
-impl SessionState {
+impl<B: SessionBackends> SessionState<B> {
     /// The host compares the original physical binding; Session checks the
     /// published identity and backend-specific eligibility under the same lock.
     pub fn require_control_caller(
         &self,
         identity: &AgentThreadIdentity,
-        matches_physical_owner: impl Fn(&AgentRuntime) -> bool,
+        matches_physical_owner: impl Fn(&AgentRuntime<B>) -> bool,
     ) -> Result<(), ControlError> {
         let id = identity.thread_id.as_str();
         let entry = self
             .members
-            .entries
             .get(id)
             .ok_or_else(|| ControlError::Missing(id.into()))?;
-        if self.close.is_sealed(id) || &entry.identity != identity {
+        if self.close.is_sealed(id) || entry.identity() != identity {
             return Err(ControlError::Closed);
         }
         match &entry.runtime {
@@ -58,11 +57,10 @@ impl SessionState {
         target: &str,
     ) -> Result<AgentThreadIdentity, ControlError> {
         let agent = AgentId::new(target).map_err(ControlError::service)?;
-        if let Some(id) = self.members.thread_of(&agent)
-            && let Some(entry) = self.members.entries.get(id)
-            && entry.identity.session_id == *session
+        if let Some(entry) = self.members.get_by_agent(&agent)
+            && entry.identity().session_id == *session
         {
-            return Ok(entry.identity.clone());
+            return Ok(entry.identity().clone());
         }
         directory
             .and_then(|directory| directory.member_identity(session, &agent))
@@ -102,9 +100,8 @@ impl SessionState {
             }
             let identity = self
                 .members
-                .entries
                 .get(&id)
-                .map(|entry| entry.identity.clone())
+                .map(|entry| entry.identity().clone())
                 .or_else(|| {
                     directory?
                         .agent_execution_identity(&id)
@@ -145,7 +142,6 @@ impl SessionState {
     ) -> Result<(), ControlError> {
         if !self
             .members
-            .entries
             .get(caller)
             .is_some_and(|entry| entry.is_open())
         {
@@ -174,11 +170,10 @@ impl SessionState {
         directory: Option<&StudioDirectoryState>,
         caller: &str,
         target: &str,
-    ) -> Result<Option<Arc<dyn AcpMemberHost>>, ControlError> {
+    ) -> Result<Option<Arc<B::AcpThread>>, ControlError> {
         self.require_descendant(directory, caller, target)?;
         Ok(self
             .members
-            .entries
             .get(target)
             .and_then(|entry| match &entry.runtime {
                 AgentRuntime::Acp(acp) => Some(acp.clone()),
@@ -200,7 +195,6 @@ impl SessionState {
         self.require_descendant(directory, caller, target)?;
         let entry = self
             .members
-            .entries
             .get(target)
             .ok_or_else(|| ControlError::Missing(target.into()))?;
         let native = entry.native().map_err(|_| ControlError::Closed)?;

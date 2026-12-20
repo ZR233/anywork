@@ -1,10 +1,13 @@
 part of 'studio_demo_api.dart';
 
 mixin _DemoSessionDraft on StudioTransport implements SessionDraftTransport {
-  SavedSessionDraft? _demoDraft;
+  final _demoDrafts = <String, SavedSessionDraft>{};
   final _demoDraftBytes = <String, Uint8List>{};
   final _demoStartResults = <String, SessionDraftStartResult>{};
   SessionDraftStartRequest? _demoDraftStart;
+
+  String _demoScopeKey(String? workspaceId) =>
+      (workspaceId == null || workspaceId.isEmpty) ? '_default' : workspaceId;
 
   @override
   Future<SavedSessionDraft?> readSessionRetryInput(String threadId) async =>
@@ -17,40 +20,55 @@ mixin _DemoSessionDraft on StudioTransport implements SessionDraftTransport {
   ) async {}
 
   @override
-  Future<SavedSessionDraft> openSessionDraft() async =>
-      _demoDraft ??= SavedSessionDraft(
-        sessionId: newPromptInputId(),
-        agentId: newPromptInputId(),
-        threadId: newPromptInputId(),
-        revision: 0,
-        edit: const SessionDraftEdit(
-          workspaceId: null,
-          project: StartSessionProjectDraft(),
-          backend: NativeSessionDraftBackend(),
-        ),
-        attachments: const [],
-      );
-
-  SavedSessionDraft _currentDemoDraft(String id, int revision) {
-    final draft = _demoDraft;
-    if (draft == null || draft.threadId != id || draft.revision != revision) {
-      throw StateError('The demo draft changed');
-    }
-    return draft;
+  Future<SavedSessionDraft> openSessionDraft({String? workspaceId}) async {
+    final key = _demoScopeKey(workspaceId);
+    return _demoDrafts[key] ??= SavedSessionDraft(
+      sessionId: newPromptInputId(),
+      agentId: newPromptInputId(),
+      threadId: newPromptInputId(),
+      revision: 0,
+      edit: SessionDraftEdit(
+        workspaceId: workspaceId,
+        project: const StartSessionProjectDraft(),
+        backend: const NativeSessionDraftBackend(),
+      ),
+      attachments: const [],
+    );
   }
+
+  (String, SavedSessionDraft) _currentDemoDraftEntry(String id, int revision) {
+    for (final entry in _demoDrafts.entries) {
+      final draft = entry.value;
+      if (draft.threadId == id && draft.revision == revision) {
+        return (entry.key, draft);
+      }
+    }
+    throw StateError('The demo draft changed');
+  }
+
+  SavedSessionDraft _currentDemoDraft(String id, int revision) =>
+      _currentDemoDraftEntry(id, revision).$2;
 
   SavedSessionDraft _replaceDemoDraft(
     SavedSessionDraft draft, {
     SessionDraftEdit? edit,
     List<SavedDraftAttachment>? attachments,
-  }) => _demoDraft = SavedSessionDraft(
-    sessionId: draft.sessionId,
-    agentId: draft.agentId,
-    threadId: draft.threadId,
-    revision: draft.revision + 1,
-    edit: edit ?? draft.edit,
-    attachments: attachments ?? draft.attachments,
-  );
+  }) {
+    final key = _demoDrafts.entries
+        .firstWhere(
+          (entry) => entry.value.threadId == draft.threadId,
+          orElse: () => MapEntry(_demoScopeKey(draft.edit.workspaceId), draft),
+        )
+        .key;
+    return _demoDrafts[key] = SavedSessionDraft(
+      sessionId: draft.sessionId,
+      agentId: draft.agentId,
+      threadId: draft.threadId,
+      revision: draft.revision + 1,
+      edit: edit ?? draft.edit,
+      attachments: attachments ?? draft.attachments,
+    );
+  }
 
   @override
   Future<SavedSessionDraft> saveSessionDraft(
@@ -110,12 +128,15 @@ mixin _DemoSessionDraft on StudioTransport implements SessionDraftTransport {
     String threadId,
     int expectedRevision,
     String attachmentId,
-  ) async => _replaceDemoDraft(
-    _currentDemoDraft(threadId, expectedRevision),
-    attachments: _demoDraft!.attachments
-        .where((item) => item.id != attachmentId)
-        .toList(),
-  );
+  ) async {
+    final draft = _currentDemoDraft(threadId, expectedRevision);
+    return _replaceDemoDraft(
+      draft,
+      attachments: draft.attachments
+          .where((item) => item.id != attachmentId)
+          .toList(),
+    );
+  }
 
   @override
   Future<Uint8List> readSessionDraftAttachment(
@@ -137,11 +158,11 @@ mixin _DemoSessionDraft on StudioTransport implements SessionDraftTransport {
     String threadId,
     int expectedRevision,
   ) async {
-    final draft = _currentDemoDraft(threadId, expectedRevision);
+    final (key, draft) = _currentDemoDraftEntry(threadId, expectedRevision);
     for (final item in draft.attachments) {
       _demoDraftBytes.remove(item.id);
     }
-    _demoDraft = null;
+    _demoDrafts.remove(key);
   }
 
   @override
@@ -166,7 +187,10 @@ mixin _DemoSessionDraft on StudioTransport implements SessionDraftTransport {
     required void Function(ThreadPreparationProgress) onProgress,
   }) async {
     if (_demoStartResults[request.operationId] case final saved?) return saved;
-    final draft = _currentDemoDraft(request.threadId, request.expectedRevision);
+    final (key, draft) = _currentDemoDraftEntry(
+      request.threadId,
+      request.expectedRevision,
+    );
     final backend = draft.edit.backend;
     if (backend is! NativeSessionDraftBackend || backend.route == null) {
       throw StateError('The demo requires a Native model route');
@@ -208,7 +232,7 @@ mixin _DemoSessionDraft on StudioTransport implements SessionDraftTransport {
           case NewThreadStartProgress(:final progress):
             onProgress(progress);
           case NewThreadStartSucceeded(:final result):
-            _demoDraft = null;
+            _demoDrafts.remove(key);
             return _demoStartResults[request.operationId] =
                 SessionDraftNativeSubmitted(result);
           case NewThreadStartFailed(:final error):

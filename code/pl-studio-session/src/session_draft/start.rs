@@ -285,7 +285,11 @@ impl DraftStart {
             )
         );
         let scope = if self.direct_request()?.is_none() {
-            let scope = active_scope(&self.paths, &self.request.thread_id)?;
+            let (scope_path, scope) = resolve_active_scope(
+                &self.paths,
+                &self.request.thread_id,
+                Some(&self.request.workspace_id),
+            )?;
             ensure!(
                 !scope.discarding
                     && !scope.reopening
@@ -299,7 +303,7 @@ impl DraftStart {
                     true
                 )
             );
-            Some(scope)
+            Some((scope_path, scope))
         } else {
             None
         };
@@ -329,9 +333,9 @@ impl DraftStart {
             self.root()? == self.source,
             "cannot freeze a promoted draft"
         );
-        if let Some(mut scope) = scope {
+        if let Some((scope_path, mut scope)) = scope {
             scope.start = Some(self.request.clone());
-            write_json(&self.paths, &self.paths.draft_scope_file()?, &scope)?;
+            write_json(&self.paths, &scope_path, &scope)?;
         }
         write_json(&self.paths, &self.source.join("first-input.json"), &first)?;
         Ok(first.root)
@@ -382,7 +386,11 @@ impl DraftStart {
         if self.direct_request()?.is_some() {
             return Ok(());
         }
-        let mut scope = active_scope(&self.paths, &self.request.thread_id)?;
+        let (scope_path, mut scope) = resolve_active_scope(
+            &self.paths,
+            &self.request.thread_id,
+            Some(&self.request.workspace_id),
+        )?;
         ensure!(
             scope.start.as_ref() == Some(&self.request)
                 && self.root()? == self.source
@@ -393,7 +401,7 @@ impl DraftStart {
         );
         std::fs::remove_file(self.source.join("first-input.json"))?;
         scope.start = None;
-        write_json(&self.paths, &self.paths.draft_scope_file()?, &scope)
+        write_json(&self.paths, &scope_path, &scope)
     }
 
     pub fn release_unprepared_if_frozen(&self) -> Result<()> {
@@ -414,7 +422,11 @@ impl DraftStart {
             }))
     }
 
-    pub fn finish_reopen(&self, mut scope: DraftScope) -> Result<SessionDraft> {
+    pub fn finish_reopen(
+        &self,
+        scope_path: &std::path::Path,
+        mut scope: DraftScope,
+    ) -> Result<SessionDraft> {
         let root = self.root()?;
         let manifest = self
             .paths
@@ -442,7 +454,7 @@ impl DraftStart {
         scope.start = None;
         scope.reopening = false;
         scope.reopen_workspace = None;
-        write_json(&self.paths, &self.paths.draft_scope_file()?, &scope)?;
+        write_json(&self.paths, scope_path, &scope)?;
         Ok(draft)
     }
 
@@ -608,15 +620,19 @@ impl DraftStart {
     /// Under the original draft scope lock, repair only an unowned scope whose journal was never created.
     pub fn read_or_clear_unowned_claim(&self, active: bool) -> Result<Option<Journal>> {
         let journal = self.journal()?;
-        if !active && journal.is_none() && self.root()? == self.source {
-            let path = self.paths.draft_scope_file()?;
-            if let Some(mut scope) = read_draft_scope(&self.paths)?
-                && scope.start.as_ref() == Some(&self.request)
-                && !scope.reopening
-            {
-                scope.start = None;
-                write_json(&self.paths, &path, &scope)?;
-            }
+        if !active
+            && journal.is_none()
+            && self.root()? == self.source
+            && let Some((path, mut scope)) = find_active_scope(
+                &self.paths,
+                &self.request.thread_id,
+                Some(&self.request.workspace_id),
+            )?
+            && scope.start.as_ref() == Some(&self.request)
+            && !scope.reopening
+        {
+            scope.start = None;
+            write_json(&self.paths, &path, &scope)?;
         }
         Ok::<_, anyhow::Error>(journal)
     }

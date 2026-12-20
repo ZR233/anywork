@@ -69,7 +69,7 @@ impl Owner {
         {
             return Err(ThreadError::TaskAccessExpired);
         }
-        if !authority.remains_authorized(&self.tools) {
+        if !authority.authorization_active() {
             return Err(ThreadError::ToolPermissionRevoked);
         }
         let id = format!("permission:{}", task.call_id);
@@ -191,7 +191,7 @@ impl Owner {
             .permission_leases
             .get(&resolution.id)
             .ok_or(ThreadError::ToolPermissionRevoked)?;
-        if !authority.remains_authorized(&self.tools) {
+        if !authority.authorization_active() {
             return Err(ThreadError::ToolPermissionRevoked);
         }
         let task = self
@@ -237,7 +237,7 @@ impl Owner {
         let stale = self
             .permission_leases
             .iter()
-            .filter(|(_, authority)| !authority.remains_authorized(&self.tools))
+            .filter(|(_, authority)| !authority.authorization_active())
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         let mut permissions = self.state.permissions.clone();

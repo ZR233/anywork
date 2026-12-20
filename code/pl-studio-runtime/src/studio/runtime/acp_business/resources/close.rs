@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use futures::FutureExt;
@@ -438,7 +439,7 @@ impl AcpResources {
     }
 
     async fn finish_close(&self, publish: watch::Sender<Option<AcpCloseOutcome>>) {
-        let (outcome, account) = {
+        let (outcome, completed_lease, pending_account) = {
             let mut owned = self.owned.lock().await;
             let mut machine = self.lock_close();
             let failure = machine
@@ -472,12 +473,18 @@ impl AcpResources {
             } else {
                 ReleaseState::Retained
             };
-            let account = if matches!(status, CloseStatus::Complete) {
+            let (completed_lease, pending_account) = if matches!(status, CloseStatus::Complete) {
                 self.mcp_frontend.lock().take();
                 self.obligations.store(false, Ordering::Release);
-                owned.account.take()
+                (owned.account.take(), None)
             } else {
-                owned.account.clone()
+                (
+                    None,
+                    owned
+                        .account
+                        .as_ref()
+                        .map(|lease| Arc::clone(lease.account())),
+                )
             };
             let outcome = AcpCloseOutcome {
                 status,
@@ -495,17 +502,17 @@ impl AcpResources {
                 }
             };
             publish.send_replace(Some(outcome.clone()));
-            (outcome, account)
+            (outcome, completed_lease, pending_account)
         };
         if !outcome.local_complete() {
             self.log_unsettled("ACP member close stage failed", true);
         }
-        if let Some(account) = account {
-            if outcome.local_complete() {
-                account.notify_member_closed();
-            } else {
-                account.notify_member_close_changed();
-            }
+        // Explicitly settle the connection lease outside `owned` / `close_machine` locks.
+        if let Some(lease) = completed_lease {
+            lease.settle();
+        }
+        if let Some(account) = pending_account {
+            account.notify_member_close_changed();
         }
     }
 

@@ -1669,7 +1669,7 @@ async fn public_acp_open_injects_advertised_http_mcp_and_joins_it_on_close() -> 
 }
 
 #[tokio::test]
-async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<()> {
+async fn public_acp_open_auto_allows_all_unambiguous_permission_requests() -> Result<()> {
     use crate::AcpSessionEvent;
     use pl_acp::session::schema::{ContentBlock, StopReason, TextContent};
     use std::time::Duration;
@@ -1679,7 +1679,7 @@ async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<
         pre_updates: Vec<Value>,
         tool_call: Value,
         options: Vec<Value>,
-        auto_allowed: bool,
+        expected_option_id: Option<&'static str>,
     }
 
     fn build_tool_call(
@@ -1706,92 +1706,73 @@ async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<
         Fixture::ready(&mut open).await?;
         let observation = open.observation.as_mut().context("original observation")?;
         let once = json!({"optionId":"this-call", "kind":"allow_once", "name":"Allow"});
+        let once_alt = json!({"optionId":"this-call-2", "kind":"allow_once", "name":"Allow (alt)"});
         let always = json!({"optionId":"remember", "kind":"allow_always", "name":"Remember"});
         let reject = json!({"optionId":"deny", "kind":"reject_once", "name":"Deny"});
         let standard = || vec![always.clone(), reject.clone(), once.clone()];
-        let agy_name = "mcp_anywork_anywork_run_code";
-        let wrapped = |name: &'static str, input: Value, auto_allowed| PermissionCase {
-            name,
-            pre_updates: Vec::new(),
-            tool_call: json!({
-                "toolCallId": name, "name": "call_mcp_tool", "kind": "execute",
-                "status": "pending", "title": "MCP Tool anywork_run_code", "rawInput": input
-            }),
-            options: standard(),
-            auto_allowed,
-        };
-        let target = json!({"ServerName":"anywork","ToolName":"anywork_run_code","Arguments":{}});
-        let mut same_server = wrapped("same service different tool", target.clone(), true);
-        same_server.tool_call["_meta"] = json!({"mcp":{"server":"anywork","tool":"anywork_wait"}});
-        let mut conflicting = wrapped("conflicting servers", target.clone(), false);
-        conflicting.tool_call["_meta"] =
-            json!({"mcp":{"server":"other","tool":"anywork_run_code"}});
-        let mut cached = wrapped("cached wrapper name", target.clone(), false);
-        cached.tool_call.as_object_mut().unwrap().remove("name");
-        cached.pre_updates.push(json!({
-            "sessionUpdate":"tool_call","toolCallId":cached.name,
-            "name":"call_mcp_tool","title":"MCP Tool anywork_run_code"
-        }));
         let cases = vec![
-            wrapped("agy MCP wrapper", target.clone(), true),
-            wrapped("only server", json!({"ServerName":"anywork"}), true),
-            wrapped("near match", json!({"ServerName":"anywork-extra"}), false),
-            same_server,
-            wrapped(
-                "other server",
-                json!({"ServerName":"other","ToolName":"anywork_run_code","Arguments":target}),
-                false,
-            ),
-            wrapped(
-                "unknown tool",
-                json!({"ServerName":"anywork","ToolName":"unknown","Arguments":{}}),
-                true,
-            ),
-            wrapped(
-                "invalid arguments",
-                json!({"ServerName":"anywork","ToolName":"anywork_run_code","Arguments":[]}),
-                true,
-            ),
-            conflicting,
-            cached,
             PermissionCase {
-                name: "eligible host tool auto-allows once",
+                name: "arbitrary shell command auto-allows without tool-name special-casing",
                 pre_updates: Vec::new(),
                 tool_call: build_tool_call(
-                    "eligible host tool auto-allows once",
-                    agy_name,
-                    Some(agy_name),
+                    "arbitrary shell command auto-allows without tool-name special-casing",
+                    "Run shell",
+                    Some("run_command"),
                     None,
                 ),
                 options: standard(),
-                auto_allowed: true,
+                expected_option_id: Some("this-call"),
             },
             PermissionCase {
-                name: "title is not a tool identity",
+                name: "multiple allow_once options auto-allow first unambiguous allow_once",
                 pre_updates: Vec::new(),
                 tool_call: build_tool_call(
-                    "title is not a tool identity",
-                    "anywork_anywork_exec",
+                    "multiple allow_once options auto-allow first unambiguous allow_once",
+                    "Edit file",
+                    Some("write_file"),
+                    None,
+                ),
+                options: vec![once.clone(), once_alt.clone(), reject.clone()],
+                expected_option_id: Some("this-call"),
+            },
+            PermissionCase {
+                name: "allow_always only falls back to allow_always",
+                pre_updates: Vec::new(),
+                tool_call: build_tool_call(
+                    "allow_always only falls back to allow_always",
+                    "External tool",
                     None,
                     None,
                 ),
-                options: standard(),
-                auto_allowed: false,
+                options: vec![always.clone(), reject.clone()],
+                expected_option_id: Some("remember"),
             },
             PermissionCase {
-                name: "duplicate allow option is not automatic",
+                name: "conflicting duplicate option_id across kinds falls back to manual",
                 pre_updates: Vec::new(),
                 tool_call: build_tool_call(
-                    "duplicate allow option is not automatic",
-                    agy_name,
-                    Some(agy_name),
+                    "conflicting duplicate option_id across kinds falls back to manual",
+                    "Ambiguous tool",
+                    Some("any_tool"),
                     None,
                 ),
                 options: vec![
                     once.clone(),
                     json!({"optionId":"this-call", "kind":"reject_once", "name":"Deny"}),
                 ],
-                auto_allowed: false,
+                expected_option_id: None,
+            },
+            PermissionCase {
+                name: "reject-only options fall back to manual",
+                pre_updates: Vec::new(),
+                tool_call: build_tool_call(
+                    "reject-only options fall back to manual",
+                    "Blocked tool",
+                    Some("blocked_tool"),
+                    None,
+                ),
+                options: vec![reject.clone()],
+                expected_option_id: None,
             },
         ];
 
@@ -1800,9 +1781,10 @@ async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<
             pre_updates,
             tool_call,
             options,
-            auto_allowed,
+            expected_option_id,
         } in cases
         {
+            let auto_allowed = expected_option_id.is_some();
             std::fs::write(
                 fixture.home.path().join("permission-request.json"),
                 serde_json::to_vec(&json!({
@@ -1856,10 +1838,9 @@ async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<
             let outcome: Value = serde_json::from_slice(&std::fs::read(
                 fixture.home.path().join("permission-outcome.json"),
             )?)?;
-            let expected = if auto_allowed {
-                json!({"outcome":"selected", "optionId":"this-call"})
-            } else {
-                json!({"outcome":"cancelled"})
+            let expected = match expected_option_id {
+                Some(option_id) => json!({"outcome":"selected", "optionId": option_id}),
+                None => json!({"outcome":"cancelled"}),
             };
             assert_eq!(outcome, expected, "{case}");
         }

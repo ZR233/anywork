@@ -395,9 +395,6 @@ pub(crate) fn runtime_snapshot(value: ThreadRuntimeSnapshot) -> BridgeThreadRunt
                 pl_studio_runtime::AgentExecutionPhase::AwaitingStorage => {
                     BridgeAgentExecutionPhase::AwaitingStorage
                 }
-                pl_studio_runtime::AgentExecutionPhase::AwaitingAdmission => {
-                    BridgeAgentExecutionPhase::AwaitingAdmission
-                }
                 pl_studio_runtime::AgentExecutionPhase::Running => {
                     BridgeAgentExecutionPhase::Running
                 }

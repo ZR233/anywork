@@ -25,8 +25,7 @@ pub struct ModelInvocationContext {
     pub(super) location_resolver: Option<Arc<dyn pl_model_wire::files::LocationResolver>>,
     pub(super) cancellation: Option<tokio_util::sync::CancellationToken>,
     pub(super) prompt_cache_scope: Option<super::PromptCacheScope>,
-    pub(super) progress: Option<pl_model_types::model::ModelProgressSender>,
-    pub(super) members: Option<pl_model_types::model::ModelMemberSender>,
+    pub(super) stream: Option<pl_model_types::model::ModelStreamSender>,
     pub(super) call_port: Option<ModelCallPort>,
     pub(super) current: Option<super::current::CurrentInvocation>,
     pub(super) observer: Option<StreamObserver>,
@@ -45,11 +44,7 @@ impl ModelInvocationContext {
     }
 
     pub(super) fn bind_call_port(mut self) -> Self {
-        if let Some(port) = self
-            .members
-            .as_ref()
-            .and_then(|members| members.call_port())
-        {
+        if let Some(port) = self.stream.as_ref().and_then(|stream| stream.call_port()) {
             self.trace = Some(call_trace(port));
             self.call_port = Some(port.clone());
         }
@@ -72,11 +67,11 @@ impl ModelInvocationContext {
         self.current = Some(current);
         self
     }
-    pub(super) fn with_members(
+    pub(super) fn with_stream(
         mut self,
-        members: Option<pl_model_types::model::ModelMemberSender>,
+        stream: Option<pl_model_types::model::ModelStreamSender>,
     ) -> Self {
-        self.members = members;
+        self.stream = stream;
         self
     }
     /// Binds core request identities for wire diagnostics without a parallel event sink.
@@ -85,21 +80,13 @@ impl ModelInvocationContext {
         self
     }
 
-    pub(super) fn with_progress(
-        mut self,
-        progress: Option<pl_model_types::model::ModelProgressSender>,
-    ) -> Self {
-        self.progress = progress;
-        self
-    }
-
     /// Withdraws this generation's live usage and response time as one group.
     ///
     /// Used by every outer failure, cancellation and exhausted-retry path that never produced a
     /// `Failed` event, so no published snapshot can pair pre-failure tokens with a failure clock.
     pub(super) fn close_live_usage(&self) {
-        if let Some(progress) = &self.progress {
-            progress.close_live_usage();
+        if let Some(stream) = &self.stream {
+            stream.close_live_usage();
         }
     }
 
@@ -119,8 +106,7 @@ impl ModelInvocationContext {
             location_resolver: None,
             cancellation: None,
             prompt_cache_scope: None,
-            progress: None,
-            members: None,
+            stream: None,
             call_port: None,
             current: None,
         }
@@ -168,7 +154,7 @@ impl ModelInvocationContext {
         meta: pl_model_types::model::ModelRecoveryMeta,
     ) -> Result<()> {
         let sender = self
-            .progress
+            .stream
             .as_ref()
             .expect("invocation owns its observation");
         let message = decision
@@ -218,17 +204,21 @@ impl ModelInvocationContext {
         &self,
         fact: pl_model_types::model::ModelConnectionFact,
     ) -> std::result::Result<(), pl_model_types::model::ModelMemberError> {
-        let Some(members) = self.members.as_ref() else {
+        let Some(stream) = self
+            .stream
+            .as_ref()
+            .filter(|stream| stream.has_member_observer())
+        else {
             return Ok(());
         };
-        let admission = members.connection(fact, self.cancellation.as_ref());
+        let admission = stream.connection(fact, self.cancellation.as_ref());
         admission.await
     }
 
     pub(super) fn current_generation(&self) -> u32 {
-        self.progress
+        self.stream
             .as_ref()
-            .map_or(0, |progress| progress.latest().observation().generation)
+            .map_or(0, |stream| stream.latest().observation().generation)
     }
 }
 

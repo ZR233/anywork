@@ -1,28 +1,37 @@
 //! The concrete reservation and failure records of one Session generation.
 use crate::{
     ThreadAssemblyError,
-    members::{AcpMemberHost, ThreadActivation},
+    members::{AcpMemberHost, SessionBackends, ThreadActivation},
 };
 use any_agent::thread::AgentHost;
 use futures::future::BoxFuture;
 use pl_studio_protocol::AgentThreadIdentity;
-use std::{any::Any, collections::BTreeMap, fmt, sync::Arc};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
-/// The already-created physical Native binding/MCP/observer scope; no product operations.
-pub trait NativePreparationHost: Any + fmt::Debug + Send + Sync {
+/// The already-created physical Native thread context (bindings/MCP/observers); no product operations.
+pub trait NativePreparationHost: fmt::Debug + Send + Sync + 'static {
     fn has_obligations(&self) -> bool;
     fn cancel_tool_producers(&self);
 }
 
-#[derive(Debug, Clone)]
-pub enum PreparedResources {
-    Native(Arc<dyn NativePreparationHost>),
-    Acp(Arc<dyn AcpMemberHost>),
+#[derive(Debug)]
+pub enum PreparedResources<B: SessionBackends> {
+    Native(Arc<B::NativeCtx>),
+    Acp(Arc<B::AcpThread>),
 }
 
-impl PreparedResources {
+impl<B: SessionBackends> Clone for PreparedResources<B> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Native(native) => Self::Native(Arc::clone(native)),
+            Self::Acp(acp) => Self::Acp(Arc::clone(acp)),
+        }
+    }
+}
+
+impl<B: SessionBackends> PreparedResources<B> {
     pub fn has_obligations(&self) -> bool {
         match self {
             Self::Native(native) => native.has_obligations(),
@@ -37,10 +46,17 @@ impl PreparedResources {
         }
     }
 
-    pub fn native(&self) -> Option<&Arc<dyn NativePreparationHost>> {
+    pub fn native(&self) -> Option<&Arc<B::NativeCtx>> {
         match self {
             Self::Native(native) => Some(native),
             Self::Acp(_) => None,
+        }
+    }
+
+    pub fn acp(&self) -> Option<&Arc<B::AcpThread>> {
+        match self {
+            Self::Acp(acp) => Some(acp),
+            Self::Native(_) => None,
         }
     }
 }
@@ -75,8 +91,8 @@ impl fmt::Debug for PreparationSettlement {
 }
 
 #[derive(Debug)]
-pub struct Preparation {
-    pub resources: PreparedResources,
+pub struct Preparation<B: SessionBackends> {
+    pub resources: PreparedResources<B>,
     pub identity: Option<AgentThreadIdentity>,
     pub settlement: Option<PreparationSettlement>,
     pub parent_id: Option<String>,
@@ -84,12 +100,12 @@ pub struct Preparation {
     pub result: Option<ActivationWait>,
 }
 
-impl Preparation {
+impl<B: SessionBackends> Preparation<B> {
     fn retains_obligations(&self, registered_owner: bool) -> bool {
         self.settlement.is_some() || (!registered_owner && self.resources.has_obligations())
     }
 
-    fn into_failed(self) -> FailedPreparation {
+    fn into_failed(self) -> FailedPreparation<B> {
         FailedPreparation {
             resources: self.resources,
             identity: self.identity,
@@ -100,8 +116,8 @@ impl Preparation {
 }
 
 #[derive(Debug)]
-pub struct FailedPreparation {
-    pub resources: PreparedResources,
+pub struct FailedPreparation<B: SessionBackends> {
+    pub resources: PreparedResources<B>,
     pub identity: Option<AgentThreadIdentity>,
     pub settlement: Option<PreparationSettlement>,
     pub gate: Mutex<()>,
@@ -113,25 +129,36 @@ pub struct PreparingChild {
     pub cancellation: CancellationToken,
 }
 
-#[derive(Debug, Default)]
-pub struct Preparations {
-    creating: BTreeMap<String, Preparation>,
+#[derive(Debug)]
+pub struct Preparations<B: SessionBackends> {
+    creating: BTreeMap<String, Preparation<B>>,
     preparing_children: BTreeMap<String, PreparingChild>,
     pending_activation: BTreeMap<String, ThreadActivation>,
-    failed_preparations: BTreeMap<String, Arc<FailedPreparation>>,
+    failed_preparations: BTreeMap<String, Arc<FailedPreparation<B>>>,
 }
 
-impl Preparations {
+impl<B: SessionBackends> Default for Preparations<B> {
+    fn default() -> Self {
+        Self {
+            creating: BTreeMap::new(),
+            preparing_children: BTreeMap::new(),
+            pending_activation: BTreeMap::new(),
+            failed_preparations: BTreeMap::new(),
+        }
+    }
+}
+
+impl<B: SessionBackends> Preparations<B> {
     /// 登记一份新的 root 预备；调用者已确认该身份没有成员条目或在途预备。
-    pub fn reserve(&mut self, id: &str, preparation: Preparation) {
+    pub fn reserve(&mut self, id: &str, preparation: Preparation<B>) {
         self.creating.insert(id.to_owned(), preparation);
     }
 
-    pub fn preparation(&self, id: &str) -> Option<&Preparation> {
+    pub fn preparation(&self, id: &str) -> Option<&Preparation<B>> {
         self.creating.get(id)
     }
 
-    pub fn preparation_mut(&mut self, id: &str) -> Option<&mut Preparation> {
+    pub fn preparation_mut(&mut self, id: &str) -> Option<&mut Preparation<B>> {
         self.creating.get_mut(id)
     }
 
@@ -139,7 +166,7 @@ impl Preparations {
         self.creating.contains_key(id)
     }
 
-    pub fn preparations(&self) -> impl Iterator<Item = (&String, &Preparation)> {
+    pub fn preparations(&self) -> impl Iterator<Item = (&String, &Preparation<B>)> {
         self.creating.iter()
     }
 
@@ -148,15 +175,15 @@ impl Preparations {
     }
 
     /// 结算完成后交还保留的失败 owner。
-    pub fn take_failed(&mut self, id: &str) -> Option<Arc<FailedPreparation>> {
+    pub fn take_failed(&mut self, id: &str) -> Option<Arc<FailedPreparation<B>>> {
         self.failed_preparations.remove(id)
     }
 
-    pub fn failed(&self, id: &str) -> Option<&Arc<FailedPreparation>> {
+    pub fn failed(&self, id: &str) -> Option<&Arc<FailedPreparation<B>>> {
         self.failed_preparations.get(id)
     }
 
-    pub fn failures(&self) -> impl Iterator<Item = (&String, &Arc<FailedPreparation>)> {
+    pub fn failures(&self) -> impl Iterator<Item = (&String, &Arc<FailedPreparation<B>>)> {
         self.failed_preparations.iter()
     }
 
@@ -237,7 +264,7 @@ impl Preparations {
     }
 }
 
-impl FailedPreparation {
+impl<B: SessionBackends> FailedPreparation<B> {
     /// ACP serializes (and retains) the connection's close in its own coordinator.
     /// Only a failed Native preparation waits on this existing cleanup gate.
     pub async fn retry_gate(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {

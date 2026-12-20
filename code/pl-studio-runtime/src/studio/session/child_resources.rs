@@ -1,13 +1,14 @@
 //! Retained unpublished product resources and serialized cleanup outside registry locks.
-use super::ThreadAssemblyError;
 #[cfg(test)]
 use super::children::ChildFactory;
+use super::{NativeResources, ThreadAssemblyError};
 use std::sync::Arc;
 
-pub use pl_studio_session::workspace_preparation::WorkspacePreparationOwner;
+pub type WorkspacePreparationOwner =
+    pl_studio_session::workspace_preparation::WorkspacePreparationOwner<NativeResources>;
 
 pub(crate) fn new_workspace_preparation() -> WorkspacePreparationOwner {
-    WorkspacePreparationOwner::new(Arc::new(crate::session::NativeResources::default()))
+    WorkspacePreparationOwner::new(Arc::new(NativeResources::default()))
 }
 
 /// Serializes a binding handoff with the original preparation's close admission.
@@ -28,7 +29,7 @@ impl WorkspaceBindingAdmission for WorkspacePreparationOwner {
         WorkspacePreparationOwner::with_binding_admission(self, id, handoff)
     }
 }
-use pl_studio_session::unpublished_child::UnpublishedChild;
+type UnpublishedChild = pl_studio_session::unpublished_child::UnpublishedChild<NativeResources>;
 
 #[cfg(test)]
 pub(crate) fn unpublished_child(
@@ -84,18 +85,10 @@ impl super::SessionRuntime {
         } else {
             super::ClosePurpose::Preserve
         };
-        let closing = self
-            .0
-            .state()
-            .session
-            .members
-            .entries
-            .get_mut(id)
-            .and_then(|entry| {
-                let native = entry.native_mut().ok()?;
-                native.ready = false;
-                Some(native.thread.clone())
-            });
+        let closing = self.0.state().session.members.native_mut(id).map(|native| {
+            native.ready = false;
+            native.thread.clone()
+        });
         if let Some(thread) = closing {
             drop(self.prepare_close_for_purpose(id, &thread, purpose));
         }

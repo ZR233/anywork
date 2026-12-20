@@ -30,15 +30,6 @@ pub(crate) use capture::CurrentPublication;
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
-/// Historic wait checkpoint. Only local recovery reads this record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LegacyPlanWait {
-    call_id: String,
-    until_ms: i64,
-    interrupted_output: Option<crate::tool::ToolOutput>,
-}
-
 /// Releasing these calls was durably authorized after the named wait. A recovered process
 /// must only use known results for them, since the executor may have acted after capture.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,8 +172,6 @@ pub struct ThreadCurrentState {
     #[serde(with = "serde_views::tasks")]
     pub tasks: BTreeMap<String, task::TaskRecord>,
     pub task_start_ordinal: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    plan_wait: Option<LegacyPlanWait>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending_process_notices: Vec<super::process_delivery::ProcessNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -457,7 +446,6 @@ impl ThreadCurrentState {
             private_context: state.private_context.clone(),
             tasks,
             task_start_ordinal,
-            plan_wait: None,
             pending_process_notices: Vec::new(),
 
             plan_tail: None,
@@ -593,20 +581,7 @@ impl ThreadCurrent {
                 return Err(CurrentError::InvalidIdentity);
             }
         }
-        let pending_calls = self.state.context.pending_calls()?;
-        if let Some(wait) = &self.state.plan_wait
-            && (wait.until_ms <= 0
-                || !pending_calls
-                    .iter()
-                    .any(|call| call.call_id == wait.call_id)
-                || !self.state.tasks.values().any(|task| {
-                    task.call_id == wait.call_id
-                        && !task.status.is_terminal()
-                        && task.parent_call_id.is_none()
-                }))
-        {
-            return Err(CurrentError::InvalidIdentity);
-        }
+        let _pending_calls = self.state.context.pending_calls()?;
         if let Some(tail) = &self.state.plan_tail {
             let matches_declared_tail = self.state.context.records.iter().any(|record| {
                 record
@@ -762,14 +737,6 @@ impl ThreadCurrent {
                 .iter()
                 .flat_map(|notice| &notice.context),
         );
-        if let Some(output) = self
-            .state
-            .plan_wait
-            .as_ref()
-            .and_then(|wait| wait.interrupted_output.as_ref())
-        {
-            content.extend(output.content());
-        }
         content.extend(
             self.state
                 .runtime_facts
@@ -1188,7 +1155,6 @@ impl ThreadCurrent {
         }
         next.deliveries = deliveries.into();
         next.context.validate_complete()?;
-        next.plan_wait = None;
         next.plan_tail = None;
         self.state = next;
         Ok(())

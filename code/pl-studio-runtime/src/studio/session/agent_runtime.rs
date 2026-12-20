@@ -6,8 +6,18 @@ pub(crate) use resources::NativeResources;
 use std::sync::Arc;
 
 use crate::studio::runtime::acp_business::AcpResources;
-use pl_studio_session::members::AcpMemberHost;
-use pl_studio_session::session_state::{NativePreparationHost, PreparedResources};
+use pl_studio_session::members::{AcpMemberHost, SessionBackends};
+use pl_studio_session::session_state::NativePreparationHost;
+
+/// Strongly-typed backend pair for Studio sessions (`Session -> Agent -> Thread -> Ctx`).
+/// Eliminates all runtime `Any::downcast` between `pl-studio-session` and `pl-studio-runtime`.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct StudioBackends;
+
+impl SessionBackends for StudioBackends {
+    type NativeCtx = NativeResources;
+    type AcpThread = AcpResources;
+}
 
 impl AcpMemberHost for AcpResources {
     fn cancel(&self) {
@@ -47,25 +57,6 @@ impl AcpMemberHost for AcpResources {
     }
 }
 
-pub(crate) trait AcpHostExt {
-    fn host(&self) -> &AcpResources;
-    fn host_arc(&self) -> Arc<AcpResources>;
-}
-
-impl AcpHostExt for Arc<dyn AcpMemberHost> {
-    fn host(&self) -> &AcpResources {
-        (self.as_ref() as &dyn std::any::Any)
-            .downcast_ref()
-            .expect("Runtime-installed ACP member")
-    }
-
-    fn host_arc(&self) -> Arc<AcpResources> {
-        (self.clone() as Arc<dyn std::any::Any + Send + Sync>)
-            .downcast()
-            .expect("Runtime-installed ACP member")
-    }
-}
-
 impl NativePreparationHost for NativeResources {
     fn has_obligations(&self) -> bool {
         NativeResources::has_obligations(self)
@@ -73,22 +64,5 @@ impl NativePreparationHost for NativeResources {
 
     fn cancel_tool_producers(&self) {
         NativeResources::cancel_tool_producers(self)
-    }
-}
-
-pub(crate) fn native_preparation_scope(
-    scope: &Arc<dyn NativePreparationHost>,
-) -> Arc<NativeResources> {
-    (scope.clone() as Arc<dyn std::any::Any + Send + Sync>)
-        .downcast()
-        .expect("Runtime-installed Native preparation scope")
-}
-
-pub(crate) trait PreparedResourcesExt {
-    fn native_scope(&self) -> Option<Arc<NativeResources>>;
-}
-impl PreparedResourcesExt for PreparedResources {
-    fn native_scope(&self) -> Option<Arc<NativeResources>> {
-        self.native().map(native_preparation_scope)
     }
 }

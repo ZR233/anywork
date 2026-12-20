@@ -30,7 +30,6 @@ impl SessionRuntime {
                 .state()
                 .session
                 .members
-                .entries
                 .get(thread_id)
                 .and_then(|entry| {
                     let native = entry.native().ok()?;

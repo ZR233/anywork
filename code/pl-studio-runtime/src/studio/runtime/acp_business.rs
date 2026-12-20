@@ -6,6 +6,7 @@ mod agent_info;
 mod observation;
 mod projection;
 pub(in crate::studio::runtime) mod resources;
+pub(in crate::studio::runtime) mod saved_config;
 #[cfg(all(test, target_os = "linux"))]
 mod title_tests;
 mod workflow_plan;

@@ -8771,12 +8771,16 @@ fn wire__crate__api__studio__session_draft__studio_open_session_draft_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_workspace_id = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::studio::types::error::BridgeError>(
                     (move || async move {
                         let output_ok =
-                            crate::api::studio::session_draft::studio_open_session_draft().await?;
+                            crate::api::studio::session_draft::studio_open_session_draft(
+                                api_workspace_id,
+                            )
+                            .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -15471,9 +15475,8 @@ impl SseDecode for crate::api::studio::types::runtime::BridgeAgentExecutionPhase
         return match inner {
             0 => crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Preparing,
             1 => crate::api::studio::types::runtime::BridgeAgentExecutionPhase::AwaitingStorage,
-            2 => crate::api::studio::types::runtime::BridgeAgentExecutionPhase::AwaitingAdmission,
-            3 => crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Running,
-            4 => crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Stopping,
+            2 => crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Running,
+            3 => crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Stopping,
             _ => unreachable!("Invalid variant for BridgeAgentExecutionPhase: {}", inner),
         };
     }
@@ -39396,9 +39399,8 @@ impl flutter_rust_bridge::IntoDart
         match self {
             Self::Preparing => 0.into_dart(),
             Self::AwaitingStorage => 1.into_dart(),
-            Self::AwaitingAdmission => 2.into_dart(),
-            Self::Running => 3.into_dart(),
-            Self::Stopping => 4.into_dart(),
+            Self::Running => 2.into_dart(),
+            Self::Stopping => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -59538,12 +59540,18 @@ impl SseEncode for crate::api::studio::types::runtime::BridgeAgentExecution {
 impl SseEncode for crate::api::studio::types::runtime::BridgeAgentExecutionPhase {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(match self {crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Preparing => { 0 }
-crate::api::studio::types::runtime::BridgeAgentExecutionPhase::AwaitingStorage => { 1 }
-crate::api::studio::types::runtime::BridgeAgentExecutionPhase::AwaitingAdmission => { 2 }
-crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Running => { 3 }
-crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Stopping => { 4 }
- _ => { unimplemented!(""); }}, serializer);
+        <i32>::sse_encode(
+            match self {
+                crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Preparing => 0,
+                crate::api::studio::types::runtime::BridgeAgentExecutionPhase::AwaitingStorage => 1,
+                crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Running => 2,
+                crate::api::studio::types::runtime::BridgeAgentExecutionPhase::Stopping => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 

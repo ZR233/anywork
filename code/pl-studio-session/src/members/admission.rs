@@ -1,5 +1,5 @@
 //! Synchronous execution/publication admission under the generation state lock.
-use super::{AcpMemberHost, AgentRuntime, EntryRegistry};
+use super::{AcpMemberHost, AgentRuntime, EntryRegistry, SessionBackends};
 use crate::{OperationGates, SessionId, ThreadAssemblyError};
 use any_agent::thread::{AgentHost, ThreadLifecycle};
 use pl_studio_protocol::{AgentBackendKind, AgentThreadIdentity};
@@ -31,9 +31,9 @@ impl MemberAdmission {
         self.closing || self.sealed_agents.contains_key(id)
     }
 
-    pub fn check_reservation<'a>(
+    pub fn check_reservation<'a, B: SessionBackends>(
         &self,
-        members: &EntryRegistry,
+        members: &EntryRegistry<B>,
         id: &str,
         parent: Option<&str>,
         is_failed: bool,
@@ -48,11 +48,11 @@ impl MemberAdmission {
         if is_failed {
             return Err(ThreadAssemblyError::Unpublished(id.into()));
         }
-        if is_preparing || members.entries.contains_key(id) {
+        if is_preparing || members.contains_thread(id) {
             return Err(ThreadAssemblyError::Identity(id.to_owned()));
         }
         if let Some(parent) = parent {
-            let admitted = match members.entries.get(parent) {
+            let admitted = match members.get(parent) {
                 Some(entry) => entry.is_open(),
                 None => members.retains_address_of(parent),
             };
@@ -67,7 +67,6 @@ impl MemberAdmission {
                 return Err(ThreadAssemblyError::Identity(id.to_owned()));
             }
             cursor = members
-                .entries
                 .get(parent)
                 .and_then(|entry| members.membership_parent(entry))
                 .or_else(|| preparing_parent(parent));
@@ -75,9 +74,9 @@ impl MemberAdmission {
         Ok(())
     }
 
-    pub fn retain_directory_identity(
+    pub fn retain_directory_identity<B: SessionBackends>(
         &self,
-        members: &mut EntryRegistry,
+        members: &mut EntryRegistry<B>,
         session: &SessionId,
         identity: &AgentThreadIdentity,
     ) -> Result<(), ThreadAssemblyError> {
@@ -89,17 +88,15 @@ impl MemberAdmission {
         if self.execution_is_sealed() {
             return Err(ThreadAssemblyError::Closed);
         }
-        members
-            .reserve_address(&identity.agent_id, identity.thread_id.as_str())
-            .map_err(|_| ThreadAssemblyError::Identity(identity.thread_id.to_string()))
+        members.reserve_address(&identity.agent_id, &identity.thread_id)
     }
 
-    pub fn ensure_execution_open(
+    pub fn ensure_execution_open<B: SessionBackends>(
         &self,
-        members: &EntryRegistry,
+        members: &EntryRegistry<B>,
         id: &str,
     ) -> Result<(), ThreadAssemblyError> {
-        let entry = members.entries.get(id);
+        let entry = members.get(id);
         // Preserve typed saved-data errors even when closure already sealed admission.
         if let Some(entry) = entry
             && let AgentRuntime::Native(native) = &entry.runtime
@@ -123,26 +120,30 @@ impl MemberAdmission {
         Ok(())
     }
 
-    pub fn native_for_execution(&self, members: &EntryRegistry, id: &str) -> Option<AgentHost> {
+    pub fn native_for_execution<B: SessionBackends>(
+        &self,
+        members: &EntryRegistry<B>,
+        id: &str,
+    ) -> Option<AgentHost> {
         if self.execution_is_sealed() {
             return None;
         }
-        let native = members.entries.get(id)?.native().ok()?;
+        let native = members.get(id)?.native().ok()?;
         native.is_executable().then(|| native.thread.clone())
     }
 
-    pub fn acp_for_control<'a>(
+    pub fn acp_for_control<'a, B: SessionBackends>(
         &self,
-        members: &'a EntryRegistry,
+        members: &'a EntryRegistry<B>,
         thread_id: &str,
         agent_id: &str,
         instance: u64,
         preparing: bool,
-    ) -> Result<&'a Arc<dyn AcpMemberHost>, ThreadAssemblyError> {
+    ) -> Result<&'a Arc<B::AcpThread>, ThreadAssemblyError> {
         if self.is_sealed(thread_id) {
             return Err(ThreadAssemblyError::Closed);
         }
-        let entry = members.entries.get(thread_id).ok_or_else(|| {
+        let entry = members.get(thread_id).ok_or_else(|| {
             if preparing {
                 ThreadAssemblyError::Preparing(thread_id.into())
             } else {
@@ -165,9 +166,9 @@ impl MemberAdmission {
 impl MemberAdmission {
     /// Execution is published only after the host completes Core binding, storage and observers.
     /// A registered child stays unready until its directory publication is acknowledged.
-    pub fn finish_native_installation(
+    pub fn finish_native_installation<B: SessionBackends>(
         &self,
-        members: &mut EntryRegistry,
+        members: &mut EntryRegistry<B>,
         id: &str,
         ready: bool,
     ) -> Result<(), ThreadAssemblyError> {
@@ -175,18 +176,13 @@ impl MemberAdmission {
         if self.closing {
             return Err(ThreadError::Closed.into());
         }
-        members
-            .entries
-            .get_mut(id)
-            .ok_or(ThreadError::Closed)?
-            .native_mut()?
-            .ready = ready;
+        members.native_mut(id).ok_or(ThreadError::Closed)?.ready = ready;
         Ok(())
     }
 
-    pub fn publish_native_child(
+    pub fn publish_native_child<B: SessionBackends>(
         &self,
-        members: &mut EntryRegistry,
+        members: &mut EntryRegistry<B>,
         id: &str,
         cancelled: bool,
         unpublished: bool,
@@ -198,10 +194,8 @@ impl MemberAdmission {
             return Err(ThreadAssemblyError::Identity(id.into()));
         }
         let native = members
-            .entries
-            .get_mut(id)
-            .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?
-            .native_mut()?;
+            .native_mut(id)
+            .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
         if native.thread.snapshot().lifecycle != ThreadLifecycle::Open {
             return Err(ThreadAssemblyError::Closed);
         }
@@ -209,16 +203,16 @@ impl MemberAdmission {
         Ok(())
     }
 
-    pub fn check_acp_child_publication(
+    pub fn check_acp_child_publication<B: SessionBackends>(
         &self,
-        members: &EntryRegistry,
+        members: &EntryRegistry<B>,
         id: &str,
         cancelled: bool,
     ) -> Result<(), ThreadAssemblyError> {
         if self.publication_blocked(id) || cancelled {
             return Err(ThreadAssemblyError::Closed);
         }
-        if !members.entries.get(id).is_some_and(
+        if !members.get(id).is_some_and(
             |entry| matches!(&entry.runtime, AgentRuntime::Acp(acp) if !acp.is_cancelled()),
         ) {
             return Err(ThreadAssemblyError::Identity(id.into()));

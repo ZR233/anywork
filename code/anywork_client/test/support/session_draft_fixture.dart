@@ -6,15 +6,20 @@ import 'package:anywork_client/studio_client.dart';
 /// In-memory stand-in for the Rust draft port. Tests supply only the backend result.
 mixin MemorySessionDraftFixture on StudioTransport
     implements SessionDraftTransport {
-  SavedSessionDraft? _stored;
+  final _drafts = <String, SavedSessionDraft>{};
+  String? _lastScope;
   int _identity = 0;
+  int _threadCounter = 0;
   final _contents = <String, Uint8List>{};
   final startRequests = <SessionDraftStartRequest>[];
   final statuses = <String, SessionDraftStartResult>{};
   final cancellationRequests = <SessionDraftStartRequest>[];
   final retryInputs = <String, SavedSessionDraft>{};
 
-  SavedSessionDraft? get storedDraft => _stored;
+  SavedSessionDraft? get storedDraft =>
+      _lastScope == null ? null : _drafts[_lastScope!];
+
+  SavedSessionDraft? storedDraftFor(String workspaceId) => _drafts[workspaceId];
 
   String get nextDraftThreadId => 'new-thread';
   String get nextDraftSessionId => 'draft-session-${++_identity}';
@@ -26,41 +31,63 @@ mixin MemorySessionDraftFixture on StudioTransport
     void Function(ThreadPreparationProgress) onProgress,
   );
 
-  @override
-  Future<SavedSessionDraft> openSessionDraft() async =>
-      _stored ??= SavedSessionDraft(
-        sessionId: nextDraftSessionId,
-        agentId: draftAgentId,
-        threadId: nextDraftThreadId,
-        revision: 0,
-        edit: const SessionDraftEdit(
-          workspaceId: null,
-          project: StartSessionProjectDraft(),
-          backend: NativeSessionDraftBackend(),
-        ),
-        attachments: const [],
-      );
+  String _scopeKey(String? workspaceId) =>
+      (workspaceId == null || workspaceId.isEmpty) ? '_default' : workspaceId;
 
-  SavedSessionDraft _atRevision(String id, int revision) {
-    final draft = _stored;
-    if (draft == null || draft.threadId != id || draft.revision != revision) {
-      throw StateError('Stale draft');
-    }
-    return draft;
+  @override
+  Future<SavedSessionDraft> openSessionDraft({String? workspaceId}) async {
+    final key = _scopeKey(workspaceId);
+    _lastScope = key;
+    return _drafts[key] ??= SavedSessionDraft(
+      sessionId: nextDraftSessionId,
+      agentId: draftAgentId,
+      threadId: ++_threadCounter == 1
+          ? nextDraftThreadId
+          : '$nextDraftThreadId-$_threadCounter',
+      revision: 0,
+      edit: SessionDraftEdit(
+        workspaceId: workspaceId,
+        project: const StartSessionProjectDraft(),
+        backend: const NativeSessionDraftBackend(),
+      ),
+      attachments: const [],
+    );
   }
+
+  (String, SavedSessionDraft) _entryAtRevision(String id, int revision) {
+    for (final entry in _drafts.entries) {
+      final draft = entry.value;
+      if (draft.threadId == id && draft.revision == revision) {
+        return (entry.key, draft);
+      }
+    }
+    throw StateError('Stale draft');
+  }
+
+  SavedSessionDraft _atRevision(String id, int revision) =>
+      _entryAtRevision(id, revision).$2;
 
   SavedSessionDraft _replace(
     SavedSessionDraft draft, {
     SessionDraftEdit? edit,
     List<SavedDraftAttachment>? attachments,
-  }) => _stored = SavedSessionDraft(
-    sessionId: draft.sessionId,
-    agentId: draft.agentId,
-    threadId: draft.threadId,
-    revision: draft.revision + 1,
-    edit: edit ?? draft.edit,
-    attachments: attachments ?? draft.attachments,
-  );
+  }) {
+    final key = _drafts.entries
+        .firstWhere(
+          (entry) => entry.value.threadId == draft.threadId,
+          orElse: () => MapEntry(_scopeKey(draft.edit.workspaceId), draft),
+        )
+        .key;
+    _lastScope = key;
+    return _drafts[key] = SavedSessionDraft(
+      sessionId: draft.sessionId,
+      agentId: draft.agentId,
+      threadId: draft.threadId,
+      revision: draft.revision + 1,
+      edit: edit ?? draft.edit,
+      attachments: attachments ?? draft.attachments,
+    );
+  }
 
   @override
   Future<SavedSessionDraft?> readSessionRetryInput(String threadId) async =>
@@ -164,11 +191,11 @@ mixin MemorySessionDraftFixture on StudioTransport
     String threadId,
     int expectedRevision,
   ) async {
-    final draft = _atRevision(threadId, expectedRevision);
+    final (key, draft) = _entryAtRevision(threadId, expectedRevision);
     for (final attachment in draft.attachments) {
       _contents.remove(attachment.id);
     }
-    _stored = null;
+    _drafts.remove(key);
   }
 
   @override
@@ -184,11 +211,14 @@ mixin MemorySessionDraftFixture on StudioTransport
     required void Function(ThreadPreparationProgress) onProgress,
   }) async {
     if (statuses[request.operationId] case final result?) return result;
-    final draft = _atRevision(request.threadId, request.expectedRevision);
+    final (key, draft) = _entryAtRevision(
+      request.threadId,
+      request.expectedRevision,
+    );
     startRequests.add(request);
     final result = await startDraftAtHost(draft, request, onProgress);
     statuses[request.operationId] = result;
-    if (result is! SessionDraftStartPending) _stored = null;
+    if (result is! SessionDraftStartPending) _drafts.remove(key);
     return result;
   }
 

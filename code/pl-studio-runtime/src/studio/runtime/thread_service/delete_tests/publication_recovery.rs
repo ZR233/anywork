@@ -111,7 +111,9 @@ impl std::fmt::Debug for FailedRestoreFactory {
     }
 }
 
-impl crate::session::StudioActivationFactory for FailedRestoreFactory {
+impl crate::session::StudioActivationFactory<crate::session::NativeResources>
+    for FailedRestoreFactory
+{
     async fn prepare_execution(
         &self,
         identity: &crate::session::ThreadActivation,

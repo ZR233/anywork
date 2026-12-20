@@ -2,7 +2,7 @@
 use pl_studio_session::members::AcpMemberHost;
 use std::sync::Arc;
 
-use crate::session::{AcpHostExt, AgentRuntime, PreparedResources};
+use crate::session::{AgentRuntime, PreparedResources};
 use crate::studio::runtime::acp_business::AcpResources;
 
 use super::{Reservation, SessionRuntime, ThreadAssemblyError};
@@ -119,11 +119,10 @@ impl SessionRuntime {
         state
             .session
             .members
-            .entries
             .values()
             .filter_map(|entry| match &entry.runtime {
-                AgentRuntime::Acp(acp) if acp.host().workspace_id == workspace_id => {
-                    Some(entry.identity.thread_id.to_string())
+                AgentRuntime::Acp(acp) if acp.workspace_id == workspace_id => {
+                    Some(entry.identity().thread_id.to_string())
                 }
                 _ => None,
             })
@@ -133,7 +132,7 @@ impl SessionRuntime {
                     .activation
                     .preparations()
                     .filter_map(|(id, preparation)| match &preparation.resources {
-                        PreparedResources::Acp(acp) if acp.host().workspace_id == workspace_id => {
+                        PreparedResources::Acp(acp) if acp.workspace_id == workspace_id => {
                             Some(id.clone())
                         }
                         _ => None,
@@ -145,7 +144,7 @@ impl SessionRuntime {
                     .activation
                     .failures()
                     .filter_map(|(id, failed)| match &failed.resources {
-                        PreparedResources::Acp(acp) if acp.host().workspace_id == workspace_id => {
+                        PreparedResources::Acp(acp) if acp.workspace_id == workspace_id => {
                             Some(id.clone())
                         }
                         _ => None,
@@ -159,9 +158,8 @@ impl SessionRuntime {
         state
             .session
             .members
-            .entries
             .get(thread_id)
-            .map(|entry| entry.identity.clone())
+            .map(|entry| entry.identity().clone())
             .or_else(|| {
                 state
                     .session
@@ -182,9 +180,9 @@ impl SessionRuntime {
         thread_id: &str,
     ) -> Result<Option<Arc<AcpResources>>, ThreadAssemblyError> {
         let state = self.0.state();
-        if let Some(entry) = state.session.members.entries.get(thread_id) {
+        if let Some(entry) = state.session.members.get(thread_id) {
             return match &entry.runtime {
-                AgentRuntime::Acp(acp) => Ok(Some(acp.host_arc())),
+                AgentRuntime::Acp(acp) => Ok(Some(acp.clone())),
                 AgentRuntime::Native(_) => Err(ThreadAssemblyError::UnsupportedBackend {
                     backend: crate::AgentBackendKind::Native,
                 }),
@@ -203,7 +201,7 @@ impl SessionRuntime {
                     .map(|failed| &failed.resources)
             });
         match resources {
-            Some(PreparedResources::Acp(acp)) => Ok(Some(acp.host_arc())),
+            Some(PreparedResources::Acp(acp)) => Ok(Some(acp.clone())),
             Some(PreparedResources::Native(_)) => Err(ThreadAssemblyError::UnsupportedBackend {
                 backend: crate::AgentBackendKind::Native,
             }),
@@ -264,10 +262,10 @@ impl SessionRuntime {
         }
         let retired = if state.session.members.finish_acp_retirement(id, acp.as_ref(), true).is_some() {
             state.session.child_wake_leases.take_all(id)
-        } else if !state.session.members.entries.contains_key(id)
+        } else if !state.session.members.contains_thread(id)
             && !state.session.activation.is_creating(id)
             && state.session.activation.failed(id).is_some_and(|failed| {
-                matches!(&failed.resources, PreparedResources::Acp(current) if std::ptr::eq(current.host(), acp.as_ref()))
+                matches!(&failed.resources, PreparedResources::Acp(current) if Arc::ptr_eq(current, acp))
             })
         {
             state.session.activation.take_failed(id);
@@ -302,9 +300,8 @@ impl SessionRuntime {
                         state
                             .session
                             .members
-                            .entries
                             .get(thread)
-                            .map(|entry| entry.identity.clone())
+                            .map(|entry| entry.identity().clone())
                     })
                     .or_else(|| {
                         state
@@ -498,7 +495,7 @@ impl SessionRuntime {
                 instance,
                 state.session.activation.is_creating(thread_id),
             )
-            .map(AcpHostExt::host_arc)
+            .cloned()
     }
 }
 

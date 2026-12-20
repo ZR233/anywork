@@ -170,6 +170,8 @@ fn family() -> ModelFamily {
         },
         base: CodexModel {
             supports_parallel_tool_calls: Some(true),
+            use_responses_lite: Some(true),
+            support_verbosity: Some(true),
             truncation_policy: TruncationPolicy {
                 mode: TruncationMode::Tokens,
                 limit: 10_000,
@@ -181,6 +183,7 @@ fn family() -> ModelFamily {
         request_profile: ModelRequestProfile {
             protocol: ModelProtocolOptions::Responses(ResponsesRequestOptions {
                 programmatic_tool_calling: true,
+                include_encrypted_reasoning: true,
                 ..Default::default()
             }),
             media: vec![

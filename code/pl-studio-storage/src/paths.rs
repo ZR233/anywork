@@ -159,10 +159,23 @@ impl StudioPaths {
     }
 
     pub fn draft_scope_file(&self) -> Result<PathBuf> {
+        self.draft_scope_file_for_workspace(None)
+    }
+
+    /// Per-workspace draft scope file; `None` selects the legacy global scope slot.
+    pub fn draft_scope_file_for_workspace(&self, workspace_id: Option<&str>) -> Result<PathBuf> {
+        let key = match workspace_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(workspace_id) => format!("workspace:{workspace_id}"),
+            None => "studio".to_owned(),
+        };
         Ok(self
             .data_dir
             .join("drafts/scopes")
-            .join(format!("{}.json", storage_key("studio", "draft scope")?)))
+            .join(format!("{}.json", storage_key(&key, "draft scope")?)))
+    }
+
+    pub fn draft_scopes_dir(&self) -> PathBuf {
+        self.data_dir.join("drafts/scopes")
     }
 
     pub fn draft_session_dir(&self, thread_id: &str) -> Result<PathBuf> {
@@ -192,6 +205,13 @@ impl StudioPaths {
             .data_dir
             .join("acp-config-cache")
             .join(format!("{}.json", storage_key(account_id, "ACP account")?,)))
+    }
+
+    pub fn acp_session_config_file(&self, thread_id: &str) -> Result<PathBuf> {
+        Ok(self
+            .data_dir
+            .join("acp-session-config")
+            .join(format!("{}.json", storage_key(thread_id, "ACP thread")?)))
     }
 
     /// 官方 ACP server 安装根：`<Studio home>/studio/acp-servers`。

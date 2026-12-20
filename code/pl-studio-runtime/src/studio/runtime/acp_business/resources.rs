@@ -19,15 +19,15 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use pl_acp::session::schema as sdk;
 use pl_acp::session::{
-    Driver, Exit, HostContextEvent, Observer, OpenRequest, OpenSetup, RunId, Session,
-    SessionTitleUpdate,
+    AutomaticPermissionPolicy, Driver, Exit, HostContextEvent, Observer, OpenRequest, OpenSetup,
+    RunId, Session, SessionTitleUpdate,
 };
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::studio::WorkspaceUsageLease;
-use crate::studio::runtime::acp_accounts::AccountConnection;
+use crate::studio::runtime::acp_accounts::{AccountConnection, AccountConnectionLease};
 use crate::studio::runtime::acp_host_mcp::{HostMcp, HostMcpLaunch};
 use crate::studio::runtime::state_cell::{AsyncStateCell, StateCell};
 use crate::studio::thread_factory::StudioThreadFactory;
@@ -66,10 +66,11 @@ struct Owned {
     driver: Option<Driver>,
     join: Option<JoinHandle<Exit>>,
     exit: Option<Arc<Exit>>,
-    account: Option<Arc<AccountConnection>>,
+    account: Option<AccountConnectionLease>,
     usage: Option<WorkspaceUsageLease>,
     driver_error: Option<String>,
     association: Option<Association>,
+    remote_claim: Option<pl_studio_session::directory_state::AcpRemoteSessionClaim>,
     activity_join: Option<JoinHandle<()>>,
     title_join: Option<JoinHandle<()>>,
     report_join: Option<JoinHandle<()>>,
@@ -278,6 +279,8 @@ pub(crate) struct AcpResources {
     /// prompt/replacement/Stop invalidation.  It is held only for the SDK
     /// admission call, never while waiting for readiness or delivery.
     pub(super) prompt_admission: Mutex<()>,
+    /// Formal host-level automatic permission policy frozen at session open.
+    permission_policy: AutomaticPermissionPolicy,
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) retirement_pause: crate::studio::io_pause::IoPause,
     #[cfg(all(test, target_os = "linux"))]
@@ -302,6 +305,7 @@ impl AcpResources {
         account_summary: AcpAccountSummary,
         completion: super::AcpSessionCompletion,
         opens_headless: bool,
+        permission_policy: AutomaticPermissionPolicy,
     ) -> Arc<Self> {
         let sdk_cleanup = pl_acp::auth::CleanupBudget::new(Duration::from_secs(5));
         let cancellation = CancellationToken::new();
@@ -332,6 +336,7 @@ impl AcpResources {
                 usage: None,
                 driver_error: None,
                 association: None,
+                remote_claim: None,
                 activity_join: None,
                 title_join: None,
                 report_join: None,
@@ -359,6 +364,7 @@ impl AcpResources {
             composer_receipts: Default::default(),
             continuation: Default::default(),
             prompt_admission: Mutex::new(()),
+            permission_policy,
             #[cfg(all(test, target_os = "linux"))]
             retirement_pause: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
@@ -686,9 +692,10 @@ impl AcpResources {
             .map_err(|_| anyhow::anyhow!("ACP Host MCP metrics already bound"))?;
         service.append_tool_instructions(&mut instructions);
         let decisions = self.permission_decisions.clone();
+        let permission_policy = self.permission_policy.clone();
         Ok(OpenSetup {
             mcp_servers: vec![definition],
-            allow_once_for_tool: Some(service.permission_filter()),
+            permission_policy,
             instructions: Some(instructions),
             project_observed_tool_call: Some(interaction_projection::project_tool_calls(
                 self.workflow_plan.get().map(Arc::downgrade),
@@ -742,7 +749,8 @@ impl AcpResources {
             .lock()
             .await
             .account
-            .clone()
+            .as_ref()
+            .map(|lease| Arc::clone(lease.account()))
             .context("ACP account is not attached")?;
         account.frontend().await
     }
@@ -913,8 +921,8 @@ impl AcpResources {
             "ACP preparation cancelled"
         );
         owned.usage = Some(usage);
-        account.attach(self)?;
-        owned.account = Some(account);
+        let lease = account.attach(self)?;
+        owned.account = Some(lease);
         let driver = owned.driver.take().context("ACP driver already consumed")?;
         let cancellation = self.cancellation.clone();
         let session = self.session()?.clone();
@@ -1141,6 +1149,13 @@ impl AcpResources {
         self.obligations.load(Ordering::Acquire)
     }
 
+    pub(super) async fn retain_remote_claim(
+        &self,
+        claim: pl_studio_session::directory_state::AcpRemoteSessionClaim,
+    ) {
+        self.owned.lock().await.remote_claim = Some(claim);
+    }
+
     pub(super) async fn retain_association(
         &self,
         events: crate::studio::StudioDirectoryState,
@@ -1211,6 +1226,7 @@ impl AcpResources {
                     .await?;
             }
             let mut owned = self.owned.lock().await;
+            owned.remote_claim.take();
             if !self.cancellation.is_cancelled()
                 && let Some(session) = self.session.get()
                 && let Some(observation) =
@@ -1374,6 +1390,7 @@ mod tests {
             },
             super::super::AcpSessionCompletion { publication },
             false,
+            AutomaticPermissionPolicy::AllowAll,
         )
     }
 

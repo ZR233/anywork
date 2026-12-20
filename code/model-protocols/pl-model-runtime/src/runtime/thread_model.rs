@@ -297,7 +297,7 @@ impl CoreModelSession for ThreadModelSession {
             max_context_window: binding.max_context_window,
             auto_compact_limit: binding.auto_compact_limit,
         };
-        let terminal_progress = request.progress.clone();
+        let terminal_progress = request.stream.clone();
         let observed = self.observed.clone();
         let marker = OpaquePayload::new("pl.model.continuation", 1, request.attempt_id.clone())
             .map_err(|error| failure(ModelFailureKind::InvalidResponse, error))?;
@@ -308,8 +308,7 @@ impl CoreModelSession for ThreadModelSession {
                 inference_id: request.attempt_id.clone(),
             })
             .with_cancellation(Some(request.cancellation.clone()))
-            .with_progress(request.progress.clone())
-            .with_members(request.members.clone())
+            .with_stream(request.stream.clone())
             .with_billing_purpose(binding.purpose.clone())
             .with_billing_prompt(prompt)
             .with_prompt_cache_scope(super::PromptCacheScope::conversation(
@@ -487,8 +486,7 @@ mod contract_tests {
             committed_private_context: None,
             resources: None,
             cancellation: pl_model_types::model::CancellationToken::new(),
-            progress: None,
-            members: None,
+            stream: None,
         };
         let (_temp, legacy) = fixture_for(false);
         let unsupported = ResolvedModelRoute {
@@ -581,8 +579,7 @@ mod contract_tests {
                 committed_private_context: None,
                 resources: None,
                 cancellation: pl_model_types::model::CancellationToken::new(),
-                progress: None,
-                members: None,
+                stream: None,
             })
             .await
             .expect("prepare isolated model request");

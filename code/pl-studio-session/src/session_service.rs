@@ -748,6 +748,19 @@ impl<G: SessionGeneration> SessionService<G> {
             .await
     }
 
+    pub async fn get_or_create_session_draft_for_workspace(
+        &self,
+        workspace_id: Option<String>,
+    ) -> Result<SessionDraft> {
+        self.drafts
+            .get_or_create_session_draft_for_workspace(
+                workspace_id,
+                self.shutdown.committed(),
+                self.draft_workspaces.clone(),
+            )
+            .await
+    }
+
     pub async fn save_session_draft(
         &self,
         id: ThreadId,

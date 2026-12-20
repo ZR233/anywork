@@ -1,12 +1,11 @@
 //! Frozen model operations and the single synchronous result reducer.
 use super::execution::{PrimaryCompletion, PrimaryWork, RunReply};
-use super::owner::OwnerIo;
 use super::*;
 
 pub(super) struct StepSeed {
-    content: Vec<ContextContent>,
-    retry_of: Option<String>,
-    recovery_error: Option<Arc<ModelError>>,
+    pub(super) content: Vec<ContextContent>,
+    pub(super) retry_of: Option<String>,
+    pub(super) recovery_error: Option<Arc<ModelError>>,
 }
 
 impl StepSeed {
@@ -145,7 +144,7 @@ impl Owner {
             && (self.recovering_request() || !self.has_pending_model_switch())
     }
 
-    fn recovering_request(&self) -> bool {
+    pub(super) fn recovering_request(&self) -> bool {
         self.active
             .as_ref()
             .is_some_and(|run| run.recovering_request)
@@ -163,90 +162,28 @@ impl Owner {
             })
     }
 
-    async fn wait_model_boundary(
+    pub(super) fn try_model_boundary(
         &mut self,
-        io: &mut OwnerIo,
         starting_next_step: bool,
-    ) -> Result<(), ThreadError> {
-        self.pump_until(io, |owner, _| {
-            if !owner.recovering_request() {
-                owner.install_ready_bundle();
-            }
-            if let Err(error) = owner.check_turn_terminal() {
-                return Some(Err(error));
-            }
-            if owner.model_boundary_open() && !(starting_next_step && owner.turn_admission_held()) {
-                return Some(Ok(()));
-            }
-            if owner.state.model_execution.take().is_some() {
-                owner.publish_snapshot();
-            }
-            owner.note_execution_waiting();
-            None
-        })
-        .await
+    ) -> Result<bool, ThreadError> {
+        if !self.recovering_request() {
+            self.install_ready_bundle();
+        }
+        self.check_turn_terminal()?;
+        if self.model_boundary_open() && !(starting_next_step && self.turn_admission_held()) {
+            return Ok(true);
+        }
+        if self.state.model_execution.take().is_some() {
+            self.publish_snapshot();
+        }
+        self.note_execution_waiting();
+        Ok(false)
     }
 
-    // Never block the owner on a host callback. Pumping primary work lets the
-    // host stage matching tools/model, open the session and finish resource transfer.
-    async fn prepare_request_target(&mut self, io: &mut OwnerIo) -> Result<(), ThreadError> {
-        let Some(policy) = self.request_preparation.clone() else {
-            return Ok(());
-        };
-        if self.recovering_request() {
-            return Ok(());
-        }
-        let mut retried_stale = false;
-        loop {
-            let inputs =
-                extensions::ExtensionInputs::capture(&self.state.extensions, &[&policy.selector]);
-            let revision = self.state.runtime_bundle.revision;
-            let prepare = (policy.prepare)();
-            self.primary = Some(PrimaryWork::new(
-                self.model
-                    .as_ref()
-                    .is_some_and(DynModelSession::is_available),
-                async move { PrimaryCompletion::RequestTarget(prepare.await) },
-            ));
-            let PrimaryCompletion::RequestTarget(result) = self.wait_primary(io).await else {
-                unreachable!("request target owns the preparation");
-            };
-            // Opening succeeded, but authorization or fact installation can still fail.
-            // Inspect the receipt only after pumping the owner through installation.
-            let receipt = result
-                .as_ref()
-                .ok()
-                .and_then(|identity| self.pending_model_receipt(identity));
-            self.wait_model_boundary(io, false).await?;
-            if inputs.validate(&self.state.extensions).is_err() {
-                retried_stale = false;
-                continue;
-            }
-            if let Some(error) = receipt.and_then(|receipt| receipt.installation_error())
-                && !matches!(*error, ThreadError::StaleRuntimeBundle)
-            {
-                return Err(ThreadError::RuntimeInstallation(error));
-            }
-            match result {
-                Ok(target)
-                    if self.state.runtime_bundle.model_identity.as_deref() == Some(&target) =>
-                {
-                    self.active.as_mut().unwrap().request_selector = Some(inputs);
-                    return Ok(());
-                }
-                Ok(_) | Err(ThreadError::StaleRuntimeBundle) => (),
-                Err(error) => return Err(error),
-            }
-            // Allow a resample after an external invalidation, but don't spin forever
-            // when neither the selector nor the installed package makes progress.
-            if retried_stale && revision == self.state.runtime_bundle.revision {
-                return Err(ThreadError::StaleRuntimeBundle);
-            }
-            retried_stale = revision == self.state.runtime_bundle.revision;
-        }
-    }
-
-    fn allocate_step(&mut self, content: Vec<ContextContent>) -> Result<StepInput, ThreadError> {
+    pub(super) fn allocate_step(
+        &mut self,
+        content: Vec<ContextContent>,
+    ) -> Result<StepInput, ThreadError> {
         let run = self.active.as_mut().expect("model step owns a run");
         let attempt_id = if let Some(attempt) = run.next_attempt.take() {
             attempt
@@ -265,199 +202,65 @@ impl Owner {
         })
     }
 
-    pub(super) async fn model_step(
+    pub(super) fn begin_request_target_preparation(
         &mut self,
-        io: &mut OwnerIo,
-        seed: &mut StepSeed,
-        mut starting_next_step: bool,
-    ) -> Result<ModelStepOutput, ThreadError> {
-        loop {
-            self.active.as_mut().unwrap().recovering_request = seed.recovery_error.is_some();
-            // Join may have yielded before this boundary. Check the hold once more before
-            // allocating a new Step, but keep admission across preparation and repair.
-            self.wait_model_boundary(io, std::mem::take(&mut starting_next_step))
-                .await?;
-            let input = self.allocate_step(std::mem::take(&mut seed.content))?;
-            self.prepare_model_step(io, input, seed).await?;
-            let PrimaryCompletion::Model { model, step, exit } = self.wait_primary(io).await else {
-                unreachable!("model owns the admitted call");
-            };
-            self.model = Some(model);
-            self.active.as_mut().unwrap().recovering_request = false;
-            let attempt_id = step.input.attempt_id.clone();
-            let turn_id = step.input.turn_id.clone();
-            let result = self.reduce_model_result(&step, exit);
-            self.finish_step(&attempt_id);
-            let run = self.active.as_mut().unwrap();
-            run.steps = run
-                .steps
-                .checked_add(1)
-                .ok_or(ThreadError::RevisionExhausted)?;
-            self.check_turn_terminal()?;
-            let run = self.active.as_mut().unwrap();
-            let can_retry = !run.input.max_model_steps.reached(run.steps);
-            match result {
-                Ok(output) => return Ok(output),
-                Err(ThreadError::ModelOutput(reason)) if can_retry && reason.is_correctable() => {
-                    *seed = StepSeed::initial(
-                        vec![ContextContent::Text {
-                            text: Arc::from(reason.correction_feedback()),
-                        }],
-                        Some(attempt_id),
-                    );
-                }
-                Err(ThreadError::Model(error))
-                    if can_retry
-                        && !run.recovery_used
-                        && error.kind == crate::model::ModelFailureKind::ContextLimit
-                        && error.context_recovery.as_ref().is_some_and(|recovery| {
-                            recovery.belongs_to(&self.id, &turn_id, &attempt_id)
-                        }) =>
-                {
-                    run.recovery_used = true;
-                    *seed = StepSeed {
-                        content: Vec::new(),
-                        retry_of: Some(attempt_id),
-                        recovery_error: Some(error),
-                    };
-                }
-                Err(error) => {
-                    return Err(
-                        if step
-                            .recovery_error
-                            .as_ref()
-                            .and_then(|error| error.context_recovery.as_ref())
-                            .is_some_and(|grant| !grant.is_consumed())
-                        {
-                            step.repair_failure(error)
-                        } else {
-                            error
-                        },
-                    );
+    ) -> Option<(extensions::ExtensionInputs, u64)> {
+        let policy = self.request_preparation.clone()?;
+        if self.recovering_request() {
+            return None;
+        }
+        let inputs =
+            extensions::ExtensionInputs::capture(&self.state.extensions, &[&policy.selector]);
+        let revision = self.state.runtime_bundle.revision;
+        let prepare = (policy.prepare)();
+        self.primary = Some(PrimaryWork::new(
+            self.model
+                .as_ref()
+                .is_some_and(DynModelSession::is_available),
+            async move { PrimaryCompletion::RequestTarget(prepare.await) },
+        ));
+        Some((inputs, revision))
+    }
+
+    pub(super) fn settle_request_target_preparation(
+        &mut self,
+        inputs: extensions::ExtensionInputs,
+        revision: u64,
+        retried_stale: bool,
+        result: Result<String, ThreadError>,
+        receipt: Option<runtime_bundle::RuntimeBundleReceipt>,
+    ) -> Result<Option<bool>, ThreadError> {
+        if inputs.validate(&self.state.extensions).is_err() {
+            return Ok(Some(false));
+        }
+        if let Some(error) = receipt.and_then(|receipt| receipt.installation_error())
+            && !matches!(*error, ThreadError::StaleRuntimeBundle)
+        {
+            return Err(ThreadError::RuntimeInstallation(error));
+        }
+        match result {
+            Ok(target) if self.state.runtime_bundle.model_identity.as_deref() == Some(&target) => {
+                self.active.as_mut().unwrap().request_selector = Some(inputs);
+                Ok(None)
+            }
+            Ok(_) | Err(ThreadError::StaleRuntimeBundle) => {
+                // Allow a resample after an external invalidation, but don't spin forever
+                // when neither the selector nor the installed package makes progress.
+                if retried_stale && revision == self.state.runtime_bundle.revision {
+                    Err(ThreadError::StaleRuntimeBundle)
+                } else {
+                    Ok(Some(revision == self.state.runtime_bundle.revision))
                 }
             }
+            Err(error) => Err(error),
         }
     }
 
-    // The logical attempt keeps its identity and recovery budget across an unsent preview.
-    async fn prepare_model_step(
+    pub(super) fn begin_step_context_preparation(
         &mut self,
-        io: &mut OwnerIo,
-        input: StepInput,
-        seed: &mut StepSeed,
-    ) -> Result<(), ThreadError> {
-        let mut forced = seed.recovery_error.is_some();
-        let mut compacted = false;
-        let mut refreshed = false;
-        loop {
-            self.wait_model_boundary(io, false).await?;
-            self.prepare_request_target(io).await?;
-            if seed.retry_of.is_none() {
-                self.prepare_inbox_delivery()?;
-            }
-            self.apply_pending_runtime_facts()
-                .map_err(|error| with_model_repair(seed.recovery_error.clone(), error))?;
-            let mut step = self
-                .freeze_step(&input, self.tools.freeze(), seed.retry_of.clone())
-                .map_err(|error| with_model_repair(seed.recovery_error.clone(), error))?;
-            step.recovery_error = seed.recovery_error.clone();
-            step.compaction_applied = compacted;
-            let result = self.prepare_context(io, &mut step, forced).await;
-            self.check_turn_terminal()?;
-            match result {
-                Ok(applied) => compacted |= applied,
-                Err(ThreadError::PendingInteraction) => {
-                    self.finish_step(&input.attempt_id);
-                    continue;
-                }
-                Err(
-                    ThreadError::ContextConflict { .. } | ThreadError::ExtensionConflict { .. },
-                ) if !refreshed && !step.compaction_applied => {
-                    refreshed = true;
-                    self.finish_step(&input.attempt_id);
-                    continue;
-                }
-                Err(error) => return Err(step.repair_failure(error)),
-            }
-            if forced && seed.retry_of.take().is_some() {
-                forced = false;
-                self.finish_step(&input.attempt_id);
-                continue;
-            }
-            forced = false;
-
-            let generation = step.interaction_generation;
-            let ready = self
-                .pump_until(io, |owner, _| {
-                    if let Err(error) = owner.check_turn_terminal() {
-                        return Some(Err(error));
-                    }
-                    if !owner.candidate_gate_open(generation) {
-                        return Some(Ok(false));
-                    }
-                    if !owner.storage_admission_ready() {
-                        return None;
-                    }
-                    owner.register_model_output(&input.attempt_id);
-                    owner.enter_running_execution(&input.turn_id);
-                    Some(Ok(true))
-                })
-                .await?;
-            if !ready {
-                self.finish_step(&input.attempt_id);
-                continue;
-            }
-
-            let repair = step.recovery_error.clone();
-            self.build_model_request(step)
-                .map_err(|error| with_model_repair(repair, error))?;
-            let PrimaryCompletion::PreparedModel {
-                model,
-                step,
-                result,
-            } = self.wait_primary(io).await
-            else {
-                unreachable!("model owns the prepared request");
-            };
-            self.model = Some(model);
-            if result.is_ok() {
-                // Preparation has returned ownership, but the request has not been sent.
-                self.service_ready(io);
-            }
-            self.check_turn_terminal()?;
-            match result {
-                Ok(prepared)
-                    if self.candidate_gate_open(generation) && self.storage_admission_ready() =>
-                {
-                    let repair = step.recovery_error.clone();
-                    match self.admit_prepared_model(step, prepared) {
-                        Ok(()) => return Ok(()),
-                        Err(ThreadError::ContextConflict { .. }) if !refreshed => refreshed = true,
-                        Err(error) => return Err(with_model_repair(repair, error)),
-                    }
-                }
-                Ok(_) => (),
-                Err(error)
-                    if error.kind == crate::model::ModelFailureKind::ContextLimit
-                        && !self.active.as_ref().unwrap().recovery_used =>
-                {
-                    self.active.as_mut().unwrap().recovery_used = true;
-                    self.active.as_mut().unwrap().recovering_request = true;
-                    seed.recovery_error = Some(Arc::new(error));
-                    forced = true;
-                }
-                Err(error) => return Err(step.repair_failure(ThreadError::Model(Arc::new(error)))),
-            }
-            self.finish_step(&input.attempt_id);
-        }
-    }
-
-    async fn prepare_context(
-        &mut self,
-        io: &mut OwnerIo,
         step: &mut StepWork,
         forced: bool,
-    ) -> Result<bool, ThreadError> {
+    ) -> Result<Option<bool>, ThreadError> {
         self.enter_model_execution(ModelExecutionPhase::PreparingContext);
         let work = self.start_context_preparation(
             &step.input,
@@ -475,15 +278,21 @@ impl Owner {
             return if forced {
                 Err(ThreadError::InvalidContext)
             } else {
-                Ok(false)
+                Ok(Some(false))
             };
         };
         self.primary = Some(PrimaryWork::new(false, async move {
             PrimaryCompletion::Preparation(work.await)
         }));
-        let PrimaryCompletion::Preparation(completion) = self.wait_primary(io).await else {
-            unreachable!("model owns context preparation");
-        };
+        Ok(None)
+    }
+
+    pub(super) fn settle_step_context_preparation(
+        &mut self,
+        step: &mut StepWork,
+        completion: context_preparation::PreparationCompletion,
+        forced: bool,
+    ) -> Result<bool, ThreadError> {
         let has_candidate = completion.has_compaction_candidate();
         let result = self.finish_context_preparation(
             &step.input,
@@ -505,23 +314,6 @@ impl Owner {
             return Err(ThreadError::InvalidContext);
         }
         Ok(compacted)
-    }
-
-    pub(super) async fn run_compact(&mut self, io: &mut OwnerIo) -> Result<(), ThreadError> {
-        self.wait_model_boundary(io, false).await?;
-        let input = self.allocate_step(Vec::new())?;
-        loop {
-            self.prepare_request_target(io).await?;
-            self.apply_pending_runtime_facts()?;
-            let mut step = self.freeze_step(&input, self.tools.freeze(), None)?;
-            let result = self.prepare_context(io, &mut step, true).await;
-            self.finish_step(&input.attempt_id);
-            self.check_turn_terminal()?;
-            match result {
-                Err(ThreadError::PendingInteraction) => self.wait_model_boundary(io, false).await?,
-                result => return result.map(|_| ()),
-            }
-        }
     }
 
     pub(super) fn check_model_admission(&mut self) -> Result<(), ThreadError> {
@@ -689,12 +481,12 @@ impl Owner {
             .get(&input.attempt_id)
             .cloned()
             .ok_or(ThreadError::InvalidIdentity)?;
-        let (progress, observations) = crate::model::ModelProgressSender::channel(
+        let (stream, observations) = crate::model::ModelStreamSender::channel(
             &input.turn_id,
             &input.attempt_id,
             Arc::new(crate::model::ModelOutputPort::new(output_budget.clone())),
         );
-        let progress = progress.with_telemetry(Arc::new(
+        let stream = stream.with_telemetry(Arc::new(
             self.api_stats.bind(&input.turn_id, &input.attempt_id),
         ));
         self.model_progress = Some((input.attempt_id.clone(), observations));
@@ -702,12 +494,13 @@ impl Owner {
             crate::model::MemberAdmissionSender::channel(&input.turn_id, &input.attempt_id);
         let members = members.with_output(output_budget.clone());
         let member_registry = members.registry();
-        let members = members.into_model_observer(
+        let stream = stream.with_member_observer(
+            members,
             step.recovery_error
                 .as_ref()
                 .and_then(|error| error.context_recovery.as_deref())
                 .cloned(),
-            self.model_call_port(Some(input.turn_id.clone()), input.attempt_id.clone()),
+            Some(self.model_call_port(Some(input.turn_id.clone()), input.attempt_id.clone())),
         );
         let tools = plan.declarations();
         if tools.len() != 5 {
@@ -721,8 +514,7 @@ impl Owner {
         let request = ModelRequest {
             tool_call_mode: plan.call_mode(),
             solo_tool_ids: plan.solo_tool_ids(),
-            progress: Some(progress),
-            members: Some(members),
+            stream: Some(stream),
             cache_scope_id: self.cache_scope_id.clone(),
             thread_id: self.id.clone(),
             turn_id: input.turn_id.clone(),

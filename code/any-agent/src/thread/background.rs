@@ -246,9 +246,6 @@ impl Owner {
         inbox::admit_message(&mut self.state, message)?;
         self.state.wake_messages_through = self.state.wake_messages_through.max(seq);
         self.publish()?;
-        self.publish_snapshot();
-        // An explicit timer fired, so the delivery frontier moves.
-        self.bump_delivery();
         Ok(())
     }
 
@@ -408,8 +405,6 @@ impl Owner {
         if !consumed.is_empty() {
             self.state = staged;
             self.publish()?;
-            // A reliable Inbox fact is published, so the delivery frontier moves.
-            self.bump_delivery();
             for id in consumed {
                 if let Some(clock) = self.program_clocks.get_mut(&id) {
                     clock.tick_pending = false;

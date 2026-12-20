@@ -52,9 +52,55 @@ mod index;
 
 use agent_directory::cold_native_activity;
 use commands::*;
-pub use index::NativeAgentObservation;
 pub(super) use index::ThreadDirectoryIndex;
 use index::*;
+pub use index::{AcpRemoteSessionConflict, NativeAgentObservation};
+
+/// RAII atomic claim for `(account_id, acp_session_id) -> thread_id` in [`StudioDirectoryState`].
+///
+/// Dropping this claim before directory commit promotes the slot to `Bound` releases only the
+/// matching `Reserved` entry (leaving committed `Bound` bindings untouched).
+pub struct AcpRemoteSessionClaim {
+    thread_index: Arc<Mutex<ThreadDirectoryIndex>>,
+    account_id: String,
+    acp_session_id: String,
+    thread_id: String,
+    claim_id: Option<u64>,
+}
+
+impl std::fmt::Debug for AcpRemoteSessionClaim {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AcpRemoteSessionClaim")
+            .field("account_id", &self.account_id)
+            .field("acp_session_id", &self.acp_session_id)
+            .field("thread_id", &self.thread_id)
+            .field("claim_id", &self.claim_id)
+            .finish()
+    }
+}
+
+impl Drop for AcpRemoteSessionClaim {
+    fn drop(&mut self) {
+        let Some(claim_id) = self.claim_id.take() else {
+            return;
+        };
+        let mut index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (self.account_id.clone(), self.acp_session_id.clone());
+        if matches!(
+            index.acp_remote_sessions.get(&key),
+            Some(index::AcpRemoteSessionBinding::Reserved {
+                thread_id,
+                claim_id: current_claim_id,
+            }) if *thread_id == self.thread_id && *current_claim_id == claim_id
+        ) {
+            index.acp_remote_sessions.remove(&key);
+        }
+    }
+}
 
 /// A single-session RAM cut. Deleted has no fabricated deletion revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -508,6 +554,100 @@ impl StudioDirectoryState {
             .map(|(session, agent)| (session.clone(), agent.clone()))
     }
 
+    /// Atomically reserves or validates `(account_id, acp_session_id) -> thread_id` in the
+    /// directory owner before async ACP open/prepare starts.
+    ///
+    /// - Existing `Bound` entry for the SAME `thread_id` succeeds (cold/hot thread recovery).
+    /// - Any `Bound` or in-flight `Reserved` entry owned by another thread fails with `Conflict`.
+    /// - Unbound `(account_id, acp_session_id)` is atomically marked `Reserved` until promoted to
+    ///   `Bound` by directory commit or automatically released when the returned claim is dropped.
+    pub fn reserve_acp_remote_session(
+        &self,
+        account_id: &str,
+        acp_session_id: &str,
+        thread_id: &str,
+    ) -> std::result::Result<AcpRemoteSessionClaim, StudioError> {
+        let mut index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (account_id.to_owned(), acp_session_id.to_owned());
+        match index.acp_remote_sessions.get(&key) {
+            Some(index::AcpRemoteSessionBinding::Bound {
+                thread_id: existing,
+            }) if existing == thread_id => Ok(AcpRemoteSessionClaim {
+                thread_index: Arc::clone(&self.thread_index),
+                account_id: key.0,
+                acp_session_id: key.1,
+                thread_id: thread_id.to_owned(),
+                claim_id: None,
+            }),
+            Some(index::AcpRemoteSessionBinding::Bound { .. })
+            | Some(index::AcpRemoteSessionBinding::Reserved { .. }) => Err(StudioError::new(
+                StudioErrorCode::Conflict,
+                "External ACP session is already bound or being opened by another Studio thread",
+                false,
+            )),
+            None => {
+                index.acp_claim_seq = index.acp_claim_seq.wrapping_add(1);
+                let claim_id = index.acp_claim_seq;
+                index.acp_remote_sessions.insert(
+                    key.clone(),
+                    index::AcpRemoteSessionBinding::Reserved {
+                        thread_id: thread_id.to_owned(),
+                        claim_id,
+                    },
+                );
+                Ok(AcpRemoteSessionClaim {
+                    thread_index: Arc::clone(&self.thread_index),
+                    account_id: key.0,
+                    acp_session_id: key.1,
+                    thread_id: thread_id.to_owned(),
+                    claim_id: Some(claim_id),
+                })
+            }
+        }
+    }
+
+    /// Returns all remote `acp_session_id`s currently reserved or bound under `account_id`.
+    pub fn bound_acp_session_ids(&self, account_id: &str) -> std::collections::BTreeSet<String> {
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        index
+            .acp_remote_sessions
+            .keys()
+            .filter(|(account, _)| account == account_id)
+            .map(|(_, session_id)| session_id.clone())
+            .collect()
+    }
+
+    /// Finds an existing or reserved Studio thread for `(account_id, acp_session_id)` in O(1).
+    pub fn find_acp_thread_for_remote_session(
+        &self,
+        account_id: &str,
+        acp_session_id: &str,
+    ) -> Option<String> {
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        index
+            .acp_remote_sessions
+            .get(&(account_id.to_owned(), acp_session_id.to_owned()))
+            .map(|binding| binding.thread_id().to_owned())
+    }
+
+    /// Returns duplicate ACP remote session conflicts observed when loading legacy catalogs.
+    pub fn acp_remote_session_conflicts(&self) -> Vec<AcpRemoteSessionConflict> {
+        self.thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .acp_remote_conflicts
+            .clone()
+    }
+
     /// Session eligibility and its checked per-session generation, independent of activity.
     /// Register the session signal before this read. The cut is scoped to this Owner epoch;
     /// SQL readers must recheck it after I/O and never compare generations across Owners.
@@ -629,5 +769,127 @@ impl StudioDirectoryState {
             next_cursor,
             updated_at,
         })
+    }
+}
+
+#[cfg(test)]
+mod acp_remote_claim_tests {
+    use super::*;
+    use crate::directory_state::thread_directory::tests::fixture;
+    use pl_studio_protocol::{AcpSessionReference, AgentBackend};
+
+    #[tokio::test]
+    async fn atomic_acp_remote_claim_prevents_concurrent_race_and_releases_on_drop() {
+        let (_dir, state) = fixture(vec![], vec![]).await.expect("fixture");
+
+        // First claim atomically reserves `(acct-1, remote-1)` for `thread-1`.
+        let claim = state
+            .reserve_acp_remote_session("acct-1", "remote-1", "thread-1")
+            .expect("initial claim");
+        assert_eq!(
+            state
+                .find_acp_thread_for_remote_session("acct-1", "remote-1")
+                .as_deref(),
+            Some("thread-1")
+        );
+        assert!(state.bound_acp_session_ids("acct-1").contains("remote-1"));
+
+        // Concurrent claim from another thread fails with Conflict.
+        let conflict = state
+            .reserve_acp_remote_session("acct-1", "remote-1", "thread-2")
+            .expect_err("concurrent claim must conflict");
+        assert_eq!(conflict.code, StudioErrorCode::Conflict);
+
+        // Different account with identical remote session ID does not collide.
+        let other_account_claim = state
+            .reserve_acp_remote_session("acct-2", "remote-1", "thread-other")
+            .expect("cross-account same remote id");
+        drop(other_account_claim);
+
+        // Dropping an uncommitted claim releases the reservation so a retry succeeds.
+        drop(claim);
+        assert!(
+            state
+                .find_acp_thread_for_remote_session("acct-1", "remote-1")
+                .is_none()
+        );
+        let retry_claim = state
+            .reserve_acp_remote_session("acct-1", "remote-1", "thread-2")
+            .expect("retry after failed open");
+
+        // Committing the directory record promotes Reserved -> Bound; dropping claim keeps Bound.
+        let s = SessionDirectoryRecord {
+            session_id: "sess-2".into(),
+            workspace_id: "ws-1".into(),
+            workspace_path: "/tmp".into(),
+            root_agent_id: "agent-2".into(),
+            title: "ACP".into(),
+            acp_title: Some(AcpDirectoryTitle {
+                label: AcpTitleLabel::Legacy,
+                peer: None,
+            }),
+            native_mode: Default::default(),
+            delegation_mode: Default::default(),
+            delegation_preference: Default::default(),
+            workspace_mode: Default::default(),
+            archived: false,
+            last_user_message_at: None,
+            created_at: 10,
+            updated_at: 10,
+        };
+        let a = AgentDirectoryRecord {
+            session_id: "sess-2".into(),
+            agent_id: "agent-2".into(),
+            parent_agent_id: None,
+            thread_id: "thread-2".into(),
+            role: "root".into(),
+            title: None,
+            backend: AgentBackend::Acp {
+                reference: AcpSessionReference {
+                    account_id: "acct-1".into(),
+                    acp_session_id: "remote-1".into(),
+                    cwd: "/tmp".into(),
+                },
+            },
+            explicitly_closed: false,
+            created_at: 10,
+            updated_at: 10,
+        };
+        state
+            .commit_directory(DirectoryDelta {
+                session_upserts: vec![s],
+                agent_upserts: vec![a],
+                ..Default::default()
+            })
+            .await
+            .expect("commit");
+        drop(retry_claim);
+
+        // Existing bound thread can re-validate its own binding; another thread is still rejected.
+        state
+            .reserve_acp_remote_session("acct-1", "remote-1", "thread-2")
+            .expect("same-thread recovery");
+        assert_eq!(
+            state
+                .reserve_acp_remote_session("acct-1", "remote-1", "thread-3")
+                .expect_err("bound session must reject other thread")
+                .code,
+            StudioErrorCode::Conflict
+        );
+
+        // Deleting the thread releases the bound remote session.
+        state
+            .commit_directory(DirectoryDelta {
+                thread_deletions: vec!["thread-2".into()],
+                ..Default::default()
+            })
+            .await
+            .expect("delete");
+        assert!(
+            state
+                .find_acp_thread_for_remote_session("acct-1", "remote-1")
+                .is_none()
+        );
+        state.writer.shutdown().await.expect("shutdown");
     }
 }

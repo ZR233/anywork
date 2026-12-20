@@ -611,7 +611,11 @@ impl ExecutionAuthority {
     pub(crate) fn may_call_nested(&self) -> bool {
         self.capabilities.call_nested
     }
-    pub(crate) fn remains_authorized(&self, manager: &ToolManager) -> bool {
+    pub(crate) fn authorization_active(&self) -> bool {
+        authorization_active(self.authorization.as_ref())
+    }
+
+    pub(crate) fn remains_in_catalog(&self, manager: &ToolManager) -> bool {
         self.matches_registration(manager.tools.get(&self.tool_id))
     }
 
@@ -827,12 +831,12 @@ impl FrozenTool {
         self.exposure == ToolExposure::Control
             && self.declaration.tool_id == crate::control::api::NAME
     }
-    fn authorization_active(&self) -> bool {
+    pub(crate) fn authorization_active(&self) -> bool {
         authorization_active(self.authorization.as_ref())
     }
 
-    pub(crate) fn remains_authorized(&self, manager: &ToolManager) -> bool {
-        self.authority().remains_authorized(manager)
+    pub(crate) fn remains_in_catalog(&self, manager: &ToolManager) -> bool {
+        self.authority().remains_in_catalog(manager)
     }
 
     pub(crate) fn authority(&self) -> ExecutionAuthority {
@@ -1026,17 +1030,15 @@ impl PreparedTools {
         Ok(Self(tools))
     }
 
-    pub(crate) fn authorizes(&self, authority: &ExecutionAuthority) -> bool {
-        authority.matches_registration(self.0.get(&authority.tool_id))
-    }
-
     pub(crate) fn is_authorized(&self) -> bool {
         self.0.values().all(FrozenTool::authorization_active)
     }
 
     pub(crate) fn retire(self, manager: &mut ToolManager) {
         for (id, tool) in self.0 {
-            manager.executors.retain(&id, &tool.executor);
+            manager
+                .executors
+                .retain(&id, &tool.executor, tool.authorization.as_ref());
         }
     }
 }
@@ -1067,6 +1069,7 @@ impl ToolManager {
             self.executors.retain(
                 &registration.binding.declaration.tool_id,
                 &registration.binding.executor,
+                registration.binding.authorization.as_ref(),
             );
         }
     }
@@ -1082,9 +1085,14 @@ impl ToolManager {
 
     pub(crate) fn install(&mut self, PreparedTools(tools): PreparedTools) {
         for (id, tool) in &tools {
-            self.executors.retain(id, &tool.executor);
+            self.executors
+                .retain(id, &tool.executor, tool.authorization.as_ref());
         }
         self.tools = tools;
+    }
+
+    pub(crate) fn has_pending_revoked_cleanup(&self) -> bool {
+        self.executors.has_pending_revoked()
     }
 
     pub(crate) fn retire_revoked(&mut self) -> bool {
@@ -1258,10 +1266,8 @@ impl ToolPlan {
         Arc::from([])
     }
 
-    pub(crate) fn is_authorized_by(&self, candidate: &PreparedTools) -> bool {
-        self.tools
-            .values()
-            .all(|tool| candidate.authorizes(&tool.authority()))
+    pub(crate) fn all_authorized(&self) -> bool {
+        self.tools.values().all(FrozenTool::authorization_active)
     }
 
     pub(crate) fn retry_compatible(&self, current: &Self) -> bool {

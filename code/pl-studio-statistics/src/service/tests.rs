@@ -2267,9 +2267,9 @@ impl any_agent::model::ModelSession for TelemetryScript {
     ) -> Result<any_agent::model::PreparedModelCall, any_agent::model::ModelError> {
         use any_agent::model::{ApiStatsObservation, ModelStepOutput};
         let telemetry = request
-            .progress
+            .stream
             .as_ref()
-            .and_then(|progress| progress.api_telemetry().cloned());
+            .and_then(|stream| stream.api_telemetry().cloned());
         *self
             .attempt_id
             .lock()

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::studio::store::thread_archive::ArchiveScope;
+use pl_studio_session::session_draft::{DraftScope, read_draft, read_draft_scope_at, write_json};
 use pl_studio_storage::thread_delete::DeletePhase;
 use sha2::{Digest, Sha256};
 
@@ -17,7 +18,20 @@ impl StudioRuntime {
                 if scope.discarding || scope.reopening {
                     return Ok(None);
                 }
-                let Some(request) = scope.start else {
+                let legacy_path = paths.draft_scope_file()?;
+                let Some(request) = scope.start.clone() else {
+                    // One-time migration of a legacy global editable draft into its bound workspace slot.
+                    // Unassigned drafts (`workspace_id == None`) stay in the unassigned slot.
+                    if let Ok(draft) = read_draft(&paths, &scope.thread_id)
+                        && let Some(workspace_id) = draft.content.workspace_id.as_deref()
+                    {
+                        let target_scope =
+                            paths.draft_scope_file_for_workspace(Some(workspace_id))?;
+                        if read_draft_scope_at(&paths, &target_scope)?.is_none() {
+                            write_json(&paths, &target_scope, &Some(&scope))?;
+                            write_json(&paths, &legacy_path, &Option::<DraftScope>::None)?;
+                        }
+                    }
                     return Ok(None);
                 };
                 ensure!(
@@ -37,7 +51,16 @@ impl StudioRuntime {
                         false,
                     )
                     .into()),
-                    _ => Ok(None),
+                    _ => {
+                        // Migrate an unsettled legacy first-input scope into its target workspace slot.
+                        let target_scope =
+                            paths.draft_scope_file_for_workspace(Some(&request.workspace_id))?;
+                        if read_draft_scope_at(&paths, &target_scope)?.is_none() {
+                            write_json(&paths, &target_scope, &Some(&scope))?;
+                            write_json(&paths, &legacy_path, &Option::<DraftScope>::None)?;
+                        }
+                        Ok(None)
+                    }
                 }
             }
         })

@@ -46,6 +46,8 @@ pub(super) struct MemberOpen {
     pub(super) usage: Option<crate::studio::WorkspaceUsageLease>,
     pub(super) cancellation: Option<tokio_util::sync::CancellationToken>,
     pub(super) headless: bool,
+    pub(super) inherited_config: Option<super::super::saved_config::SavedAcpSessionConfig>,
+    pub(super) remote_claim: Option<pl_studio_session::directory_state::AcpRemoteSessionClaim>,
 }
 
 pub(super) struct PendingOpen {
@@ -165,6 +167,8 @@ impl AcpBusinessOwner {
             usage: Some(usage),
             cancellation: None,
             headless: true,
+            inherited_config: None,
+            remote_claim: None,
         })?;
         let resources = pending.resources.clone();
         pending
@@ -194,6 +198,9 @@ impl AcpBusinessOwner {
             .factory
             .prepare_acp_child_workspace(request, profile.workspace_mode)
             .await?;
+        let inherited_config = self
+            .resolve_inherited_child_config(&prepared.parent.agent.thread_id, &definition.id)
+            .await;
         let pending = self.begin_open(MemberOpen {
             owner: owner.clone(),
             identity: prepared.child_identity,
@@ -209,6 +216,8 @@ impl AcpBusinessOwner {
             usage: Some(prepared.workspace_usage),
             cancellation: Some(request.cancellation.clone()),
             headless: true,
+            inherited_config,
+            remote_claim: None,
         })?;
         let resources = pending.resources.clone();
         pending
@@ -242,6 +251,34 @@ impl AcpBusinessOwner {
             events,
             connections,
             statistics,
+            config_store: super::super::saved_config::AcpConfigStore::new(),
+            permission_policy: Arc::new(crate::studio::runtime::state_cell::StateCell::new(
+                sdk::AutomaticPermissionPolicy::AllowAll,
+            )),
+        }
+    }
+
+    async fn resolve_inherited_child_config(
+        &self,
+        parent_thread_id: &str,
+        child_account_id: &str,
+    ) -> Option<super::super::saved_config::SavedAcpSessionConfig> {
+        let paths = self.store.product().paths().clone();
+        match self
+            .config_store
+            .load(paths, parent_thread_id.to_owned())
+            .await
+        {
+            Ok(Some(saved)) if saved.account_id == child_account_id => Some(saved),
+            Ok(_) => None,
+            Err(error) => {
+                tracing::warn!(
+                    parent_thread_id,
+                    %error,
+                    "failed to load saved ACP desired config for child inheritance"
+                );
+                None
+            }
         }
     }
 
@@ -269,6 +306,8 @@ impl AcpBusinessOwner {
             usage,
             cancellation,
             headless,
+            inherited_config,
+            remote_claim,
         } = request;
         let agent_id = identity.agent_id.to_string();
         let thread_id = identity.thread_id.to_string();
@@ -291,11 +330,13 @@ impl AcpBusinessOwner {
             }
         };
         let requested_mode = initial.as_ref().map(|root| root.mode.clone());
+        let permission_policy = self.permission_policy.lock().clone();
         let resources = AcpResources::new(
             project.id.clone(),
             (&definition).into(),
             completion.clone(),
             headless,
+            permission_policy,
         );
         if initial.is_some() || (identity.parent_agent_id.is_some() && previous.is_none()) {
             resources.begin_initial_configuration();
@@ -410,6 +451,9 @@ impl AcpBusinessOwner {
                         }
                     };
                     let remote_id = &opened.session_id;
+                    if let Some(remote_claim) = remote_claim {
+                        resources.retain_remote_claim(remote_claim).await;
+                    }
                     resources.retain_remote_session(&remote_id.0);
                     let reference = AcpSessionReference {
                         account_id: definition.id.clone(),
@@ -458,14 +502,45 @@ impl AcpBusinessOwner {
                                 "ACP session opened but its journal could not be saved",
                             ))
                         } else {
-                            initial_config::apply(
+                            let applied = initial_config::apply(
                                 session,
                                 &root.selections,
                                 &root.textual_config,
                                 root.legacy_mode.clone(),
+                                initial_config::ApplyMode::Strict,
                             )
                             .await
-                            .map_err(projection::failure)
+                            .map_err(projection::failure);
+                            match applied {
+                                Ok(report) => {
+                                    let paths = business.store.product().paths().clone();
+                                    let saved_thread_id = identity.thread_id.to_string();
+                                    let saved_account_id = definition.id.clone();
+                                    if let Err(error) = business
+                                        .config_store
+                                        .record_initial(
+                                            paths,
+                                            saved_thread_id.clone(),
+                                            saved_account_id,
+                                            report.applied_selections,
+                                            report.applied_legacy_mode,
+                                        )
+                                        .await
+                                    {
+                                        tracing::warn!(
+                                            thread_id = %saved_thread_id,
+                                            %error,
+                                            "ACP initial config applied on peer, but persisting desired config failed"
+                                        );
+                                        Err(projection::preparation(&format!(
+                                            "ACP initial config succeeded on peer, but saving session config failed: {error}"
+                                        )))
+                                    } else {
+                                        Ok(())
+                                    }
+                                }
+                                Err(error) => Err(error),
+                            }
                         };
                         if let Some((observation_id, cached)) = &root.cached_configuration
                             && (opened.config_options != cached.config_options
@@ -483,6 +558,68 @@ impl AcpBusinessOwner {
                         }
                         configured
                     } else {
+                        let is_new_child_inheritance = inherited_config.is_some();
+                        let paths = business.store.product().paths().clone();
+                        let load_thread_id = identity.thread_id.to_string();
+                        let saved = match inherited_config {
+                            Some(config) => Some(config),
+                            None => match business
+                                .config_store
+                                .load(paths, load_thread_id.clone())
+                                .await
+                            {
+                                Ok(saved) => saved,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        thread_id = %load_thread_id,
+                                        %error,
+                                        "failed to load saved ACP desired config on reopen; continuing with peer defaults"
+                                    );
+                                    None
+                                }
+                            },
+                        };
+                        if let Some(saved) = saved.filter(|cfg| {
+                            cfg.account_id == definition.id && !cfg.is_empty()
+                        }) {
+                            let applied = initial_config::apply(
+                                session,
+                                &saved.selections,
+                                &[],
+                                saved.legacy_mode.clone(),
+                                initial_config::ApplyMode::BestEffort,
+                            )
+                            .await
+                            .unwrap_or_default();
+                            // Load/Resume/Recover replay is strictly read-only so transient peer
+                            // option differences never overwrite saved user intent on disk.
+                            // Only persist inherited selections for a newly created child thread.
+                            if is_new_child_inheritance
+                                && (!applied.applied_selections.is_empty()
+                                    || applied.applied_legacy_mode.is_some())
+                            {
+                                let paths = business.store.product().paths().clone();
+                                let save_thread_id = identity.thread_id.to_string();
+                                let save_account_id = definition.id.clone();
+                                if let Err(error) = business
+                                    .config_store
+                                    .record_initial(
+                                        paths,
+                                        save_thread_id.clone(),
+                                        save_account_id,
+                                        applied.applied_selections,
+                                        applied.applied_legacy_mode,
+                                    )
+                                    .await
+                                {
+                                    tracing::warn!(
+                                        thread_id = %save_thread_id,
+                                        %error,
+                                        "failed to persist inherited ACP desired config for child thread"
+                                    );
+                                }
+                            }
+                        }
                         Ok(())
                     };
                     if let Some(source) = prepared.throughput_source {

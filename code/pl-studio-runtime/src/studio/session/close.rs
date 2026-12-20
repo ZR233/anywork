@@ -75,12 +75,9 @@ impl SessionRuntime {
             targets
                 .iter()
                 .filter_map(|(_, id)| {
-                    state.session.members.entries.get_mut(id).and_then(|entry| {
-                        let native = entry.native_mut().ok()?;
-                        Some({
-                            native.ready = false;
-                            (id.clone(), native.thread.clone())
-                        })
+                    state.session.members.native_mut(id).map(|native| {
+                        native.ready = false;
+                        (id.clone(), native.thread.clone())
                     })
                 })
                 .collect::<Vec<_>>()
@@ -123,7 +120,7 @@ impl SessionRuntime {
                         let state = self.0.state();
                         for member in members {
                             let id = &member.thread_id;
-                            if state.session.members.entries.contains_key(id)
+                            if state.session.members.contains_thread(id)
                                 || state.session.is_admitted(id)
                             {
                                 return Err(ThreadAssemblyError::Preparing(id.clone()));
@@ -260,7 +257,6 @@ impl SessionRuntime {
             .state()
             .session
             .members
-            .entries
             .get(id)
             .is_some_and(|entry| matches!(entry.runtime, crate::session::AgentRuntime::Acp(_)));
         drop(operation);
@@ -295,7 +291,7 @@ impl SessionRuntime {
         if let Some(preparation) = state.session.activation.preparation(id) {
             preparation.cancellation.cancel();
         }
-        if let Some(entry) = state.session.members.entries.get(id)
+        if let Some(entry) = state.session.members.get(id)
             && let crate::session::AgentRuntime::Acp(acp) = &entry.runtime
         {
             acp.cancel();
@@ -330,11 +326,10 @@ impl SessionRuntime {
         if let Some((child, _)) = state
             .session
             .members
-            .entries
             .iter()
             .find(|(_, entry)| state.session.members.membership_parent(entry) == Some(id))
         {
-            return Err(ThreadAssemblyError::Descendant(child.clone()));
+            return Err(ThreadAssemblyError::Descendant(child.to_owned()));
         }
         if let Some((child, _)) = state
             .session
@@ -357,12 +352,7 @@ impl SessionRuntime {
             changed.as_mut().enable();
             let preparing = {
                 let mut state = self.0.state();
-                if let Some(entry) = state.session.members.entries.get_mut(id) {
-                    match &mut entry.runtime {
-                        crate::session::AgentRuntime::Native(native) => native.ready = false,
-                        crate::session::AgentRuntime::Acp(acp) => acp.cancel(),
-                    }
-                }
+                state.session.members.unpublish_or_cancel_member(id);
                 state
                     .session
                     .activation
@@ -440,18 +430,11 @@ impl SessionRuntime {
                 source: source.into(),
             })?;
         let operation = self.agent_operation(id).await;
-        let replaced = self
-            .0
-            .state()
-            .session
-            .members
-            .entries
-            .get(id)
-            .is_some_and(|entry| {
-                entry
-                    .native()
-                    .is_ok_and(|native| !Arc::ptr_eq(&native.incarnation, incarnation))
-            });
+        let replaced = self.0.state().session.members.get(id).is_some_and(|entry| {
+            entry
+                .native()
+                .is_ok_and(|native| !Arc::ptr_eq(&native.incarnation, incarnation))
+        });
         Ok((operation, replaced))
     }
 
@@ -483,7 +466,6 @@ impl SessionRuntime {
             .state()
             .session
             .members
-            .entries
             .get(id)
             .is_some_and(|entry| matches!(entry.runtime, crate::session::AgentRuntime::Acp(_)));
         let operation = if acp_member {
@@ -497,24 +479,22 @@ impl SessionRuntime {
         let (thread, acp) = {
             let mut state = self.0.state();
             let thread = Self::close_entry(&mut state, id)?;
-            let acp =
-                state
-                    .session
-                    .members
-                    .entries
-                    .get(id)
-                    .and_then(|entry| match &entry.runtime {
-                        crate::session::AgentRuntime::Acp(acp) => Some(acp.clone()),
-                        crate::session::AgentRuntime::Native(_) => None,
-                    });
+            let acp = state
+                .session
+                .members
+                .get(id)
+                .and_then(|entry| match &entry.runtime {
+                    crate::session::AgentRuntime::Acp(acp) => Some(acp.clone()),
+                    crate::session::AgentRuntime::Native(_) => None,
+                });
             (thread, acp)
         };
         if let Some(acp) = acp {
             drop(operation);
+            use pl_studio_session::members::AcpMemberHost as _;
             let outcome = acp.clone().close_member(purpose, wait).await;
-            use crate::session::AcpHostExt;
             use pl_studio_protocol::prelude::ReleaseState;
-            let release = acp.host().close_release();
+            let release = acp.close_release();
             report.consumers.lsp = release.lsp;
             report.consumers.ssh = [
                 release.host_ipc,
@@ -645,19 +625,19 @@ impl SessionRuntime {
         use pl_studio_protocol::prelude::{ShutdownResourceDomain as Domain, ShutdownResourceId};
 
         let state = self.0.state();
-        let entry = state.session.members.entries.get(id);
+        let entry = state.session.members.get(id);
         let epoch = entry
             .and_then(|entry| entry.native().ok())
             .map(|native| native.thread.runtime_epoch());
         let acp_instance = entry
             .and_then(|entry| match &entry.runtime {
-                AgentRuntime::Acp(acp) => Some(acp.instance()),
+                AgentRuntime::Acp(acp) => Some(acp.instance),
                 AgentRuntime::Native(_) => None,
             })
             .or_else(|| {
                 let failed = state.session.activation.failed(id)?;
                 match &failed.resources {
-                    PreparedResources::Acp(acp) => Some(acp.instance()),
+                    PreparedResources::Acp(acp) => Some(acp.instance),
                     PreparedResources::Native(_) => None,
                 }
             });
@@ -669,7 +649,7 @@ impl SessionRuntime {
             },
             owner_id: self.id().to_string(),
             agent_id: entry
-                .map(|entry| entry.identity.agent_id.clone())
+                .map(|entry| entry.identity().agent_id.clone())
                 .or_else(|| {
                     state
                         .session
@@ -747,10 +727,9 @@ impl pl_studio_session::shutdown::ShutdownResources for SessionRuntime {
                 state
                     .session
                     .members
-                    .entries
                     .iter()
                     .filter(|(_, entry)| state.session.members.membership_parent(entry) == Some(id))
-                    .map(|(child, _)| child.clone())
+                    .map(|(child, _)| child.to_owned())
                     .collect()
             },
             <[String]>::to_vec,

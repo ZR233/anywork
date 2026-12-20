@@ -4,7 +4,7 @@ mod fork;
 
 use super::observation::DeliveryDisposition;
 use super::{Registry, SessionRuntime, State, ThreadAssemblyError};
-use crate::session::{AcpHostExt, AgentRuntime};
+use crate::session::AgentRuntime;
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{ThreadLifecycle, input::InputState, task::TaskStatus},
@@ -85,12 +85,11 @@ impl StudioAgentHost {
         state
             .session
             .require_control_caller(&self.identity, |runtime| match (&self.resources, runtime) {
-                (AgentHostResources::Native(physical), AgentRuntime::Native(native)) => physical
-                    .ptr_eq(&Arc::downgrade(&crate::session::native_preparation_scope(
-                        &native.attachment.resources,
-                    ))),
+                (AgentHostResources::Native(physical), AgentRuntime::Native(native)) => {
+                    physical.ptr_eq(&Arc::downgrade(&native.attachment.resources))
+                }
                 (AgentHostResources::Acp(physical), AgentRuntime::Acp(acp)) => {
-                    physical.ptr_eq(&Arc::downgrade(&acp.host_arc()))
+                    physical.ptr_eq(&Arc::downgrade(acp))
                 }
                 _ => false,
             })
@@ -236,9 +235,8 @@ impl StudioAgentHost {
             .state()
             .session
             .members
-            .entries
             .get(thread)
-            .map(|entry| entry.identity.agent_id.clone())
+            .map(|entry| entry.identity().agent_id.clone())
             .ok_or_else(|| ControlError::Missing(thread.into()))
     }
 
@@ -282,9 +280,8 @@ fn push_preparing_row(
         let identity = state
             .session
             .members
-            .entries
             .get(id)
-            .map(|entry| entry.identity.clone())
+            .map(|entry| entry.identity().clone())
             .or_else(|| {
                 state
                     .session
@@ -308,10 +305,9 @@ fn push_preparing_row(
         let parent = state
             .session
             .members
-            .entries
             .get(parent)
             .ok_or_else(|| ControlError::Missing(parent.into()))?
-            .identity
+            .identity()
             .agent_id
             .as_str();
         rows.insert(
@@ -1172,7 +1168,6 @@ impl AgentControlHost for StudioAgentHost {
             .state()
             .session
             .members
-            .entries
             .get(&message.target)
             .is_some_and(|entry| matches!(entry.runtime, crate::session::AgentRuntime::Acp(_)));
         if acp_target {
@@ -1230,7 +1225,6 @@ impl AgentControlHost for StudioAgentHost {
             let entry = state
                 .session
                 .members
-                .entries
                 .get(&message.target)
                 .filter(|entry| {
                     entry.native().is_ok_and(|native| {
@@ -1310,7 +1304,6 @@ impl AgentControlHost for StudioAgentHost {
             if !state
                 .session
                 .members
-                .entries
                 .get(caller)
                 .is_some_and(|entry| entry.is_open())
             {
@@ -1336,7 +1329,7 @@ impl AgentControlHost for StudioAgentHost {
                     preparation.parent_id.as_deref(),
                 )?;
             }
-            for (id, entry) in &state.session.members.entries {
+            for (id, entry) in state.session.members.iter() {
                 if state
                     .session
                     .control_ancestry(control_directory(&state), id)?
@@ -1348,7 +1341,7 @@ impl AgentControlHost for StudioAgentHost {
                 let native = match &entry.runtime {
                     crate::session::AgentRuntime::Native(native) => native,
                     crate::session::AgentRuntime::Acp(acp) => {
-                        acp_members.push((entry.identity.clone(), acp.host_arc()));
+                        acp_members.push((entry.identity().clone(), acp.clone()));
                         continue;
                     }
                 };
@@ -1366,11 +1359,11 @@ impl AgentControlHost for StudioAgentHost {
                     continue;
                 }
                 rows.insert(
-                    id.clone(),
+                    id.to_owned(),
                     agent_row(
-                        entry.identity.agent_id.as_str(),
+                        entry.identity().agent_id.as_str(),
                         entry
-                            .identity
+                            .identity()
                             .parent_agent_id
                             .as_ref()
                             .map(crate::AgentId::as_str),
@@ -1454,7 +1447,6 @@ impl AgentControlHost for StudioAgentHost {
             state
                 .session
                 .acp_interrupt_target(control_directory(&state), caller, target)?
-                .map(|host| host.host_arc())
         };
         if let Some(acp) = acp {
             let session = acp
@@ -1513,40 +1505,36 @@ impl AgentControlHost for StudioAgentHost {
             let root = caller.to_owned();
             let caller = caller.to_owned();
             let target_id = target.to_owned();
-            let outcome = owner
-                .review_dispatcher()
-                .run(
-                    caller.clone(),
-                    format!(
-                        "close:{}:{target}:{}",
-                        target.len(),
-                        any_agent::context::content_hash(
-                            &serde_json::to_vec(&options).map_err(ControlError::service)?
-                        )
-                    ),
-                    move || {
-                        admission.ensure_agent_admission_open(&root)?;
-                        anyhow::ensure!(
-                            admission
-                                .0
-                                .state()
-                                .session
-                                .members
-                                .entries
-                                .get(&root)
-                                .is_some_and(|entry| entry.identity.parent_agent_id.is_none()),
-                            "only a root may close child agents"
-                        );
-                        Ok(())
-                    },
-                    Box::pin(async move {
-                        services
-                            .close_child_tree(owner, caller, target_id, options, root_operation)
-                            .await
-                    }),
-                )
-                .await
-                .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
+            let outcome =
+                owner
+                    .review_dispatcher()
+                    .run(
+                        caller.clone(),
+                        format!(
+                            "close:{}:{target}:{}",
+                            target.len(),
+                            any_agent::context::content_hash(
+                                &serde_json::to_vec(&options).map_err(ControlError::service)?
+                            )
+                        ),
+                        move || {
+                            admission.ensure_agent_admission_open(&root)?;
+                            anyhow::ensure!(
+                                admission.0.state().session.members.get(&root).is_some_and(
+                                    |entry| entry.identity().parent_agent_id.is_none()
+                                ),
+                                "only a root may close child agents"
+                            );
+                            Ok(())
+                        },
+                        Box::pin(async move {
+                            services
+                                .close_child_tree(owner, caller, target_id, options, root_operation)
+                                .await
+                        }),
+                    )
+                    .await
+                    .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
             return Ok(outcome);
         }
         Err(ControlError::service(super::owner::ServiceError(
@@ -1565,12 +1553,11 @@ impl SessionRuntime {
             if let Some(root_agent) = state
                 .session
                 .members
-                .entries
                 .get(root)
-                .map(|entry| &entry.identity.agent_id)
+                .map(|entry| &entry.identity().agent_id)
             {
-                for entry in state.session.members.entries.values() {
-                    if entry.identity.parent_agent_id.as_ref() == Some(root_agent) {
+                for entry in state.session.members.values() {
+                    if entry.identity().parent_agent_id.as_ref() == Some(root_agent) {
                         any = true;
                         native |= matches!(entry.runtime, crate::session::AgentRuntime::Native(_));
                     }
@@ -1671,7 +1658,6 @@ impl SessionRuntime {
         let entry = state
             .session
             .members
-            .entries
             .get(id)
             .filter(|entry| {
                 entry
@@ -1680,8 +1666,8 @@ impl SessionRuntime {
             })
             .ok_or(ThreadAssemblyError::Closed)?;
         Ok((
-            entry.identity.clone(),
-            crate::session::native_preparation_scope(&entry.native()?.attachment.resources),
+            entry.identity().clone(),
+            entry.native()?.attachment.resources.clone(),
         ))
     }
 

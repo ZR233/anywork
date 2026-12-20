@@ -40,7 +40,9 @@ use tokio::sync::Mutex;
 use crate::unix_seconds;
 use pl_studio_storage::studio_store::StudioStorage;
 use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
-pub use thread_directory::NativeAgentObservation;
+pub use thread_directory::{
+    AcpRemoteSessionClaim, AcpRemoteSessionConflict, NativeAgentObservation,
+};
 
 /// Studio 低频产品状态 owner 与事件通道。
 ///

@@ -329,7 +329,7 @@ mod tests {
         .unwrap();
         let session = ModelSession::default();
         let cancellation = CancellationToken::new();
-        let progress = pl_model_types::model::ModelProgressSender::detached(1024 * 1024);
+        let progress = pl_model_types::model::ModelStreamSender::detached(1024 * 1024);
         let invocation = runner.complete(
             CompletionRequest::builder()
                 .messages(vec![Message {
@@ -343,7 +343,7 @@ mod tests {
                 }])
                 .build(),
             ModelInvocationContext::new(session.clone())
-                .with_progress(Some(progress.clone()))
+                .with_stream(Some(progress.clone()))
                 .with_cancellation(Some(cancellation.clone())),
         );
         tokio::pin!(invocation);
@@ -544,7 +544,7 @@ mod tests {
             &pl_model_openai_wire::files::OpenAiFiles::new(),
         )
         .unwrap();
-        let progress = pl_model_types::model::ModelProgressSender::detached(1024 * 1024);
+        let progress = pl_model_types::model::ModelStreamSender::detached(1024 * 1024);
         let run = runner.complete(
             CompletionRequest::builder()
                 .messages(vec![Message {
@@ -558,7 +558,7 @@ mod tests {
                 }])
                 .build(),
             ModelInvocationContext::new(ModelSession::default())
-                .with_progress(Some(progress.clone())),
+                .with_stream(Some(progress.clone())),
         );
         tokio::pin!(run);
         tokio::time::timeout(

@@ -41,8 +41,7 @@ fn request(attempt_id: &str, cancellation: CancellationToken) -> ModelRequest {
         committed_private_context: None,
         resources: None,
         cancellation,
-        progress: None,
-        members: None,
+        stream: None,
     }
 }
 

@@ -1,6 +1,6 @@
 //! Optional host-owned context transformation before an ordinary model request is admitted.
 use super::*;
-use crate::{model::ModelMemberSender, tool::opaque::ProgramCatalogEntry};
+use crate::{model::ModelStreamSender, tool::opaque::ProgramCatalogEntry};
 use extensions::{ExtensionMutation, ExtensionRecord};
 use std::{collections::BTreeMap, fmt, future::Future};
 
@@ -102,7 +102,7 @@ impl ContextPreparationRequest {
     /// Starts this preparation's model settlement stream with an owner-assigned attempt ID.
     /// Reentering the same preparation returns the original ID and sender.
     /// Has the same deferral and cancellation contract as [`Self::enter_compacting`].
-    pub async fn enter_model_compacting(&self) -> Result<(String, ModelMemberSender), ThreadError> {
+    pub async fn enter_model_compacting(&self) -> Result<(String, ModelStreamSender), ThreadError> {
         self.admit_compacting(Some(self.model.cancellation.clone()))
             .await?
             .ok_or(ThreadError::InvalidIdentity)
@@ -126,7 +126,7 @@ impl ContextPreparationRequest {
     }
 }
 
-type AdmittedCompactionModel = (String, ModelMemberSender);
+type AdmittedCompactionModel = (String, ModelStreamSender);
 
 pub(super) struct CompactionAdmission {
     model: Option<CancellationToken>,
@@ -365,8 +365,7 @@ impl Owner {
                 committed_private_context: self.state.private_context.clone(),
                 resources: self.resources.clone(),
                 cancellation: input.cancellation.clone(),
-                progress: None,
-                members: None,
+                stream: None,
             },
             committed_context: self.state.context.clone(),
             current_facts: self.state.runtime_facts.clone(),
@@ -797,9 +796,10 @@ impl Owner {
         let budget = self.register_model_output(&inference_id);
         let (sender, receiver) =
             crate::model::MemberAdmissionSender::channel(&input.turn_id, &input.attempt_id);
-        let sender = sender.with_output(budget);
+        let sender = sender.with_output(budget.clone());
         let call = super::model_members::MemberCall::new(receiver, &input, sender.registry());
         let sender = sender.into_model_observer(
+            budget,
             None,
             self.auxiliary_call_port(source_turn, input.attempt_id.clone()),
         );

@@ -42,6 +42,11 @@ impl ModelTurnRequest {
     /// 从已校验的模型路由继承模型能力、token 限制和 reasoning 配置。
     pub fn from_route(route: &ResolvedModelRoute) -> Self {
         let reasoning = route.reasoning_config();
+        let max_tokens = if route.endpoint.authorization.is_some() {
+            None
+        } else {
+            route.model.extra.max_output_tokens
+        };
         Self::new()
             .with_parallel_tool_calls(
                 route
@@ -50,7 +55,7 @@ impl ModelTurnRequest {
                     .supports_parallel_tool_calls
                     .unwrap_or_default(),
             )
-            .with_max_tokens(route.model.extra.max_output_tokens)
+            .with_max_tokens(max_tokens)
             .with_reasoning(reasoning)
     }
 
@@ -86,6 +91,11 @@ impl ModelTurnRequest {
     pub fn with_reasoning(mut self, reasoning: Option<ReasoningConfig>) -> Self {
         self.reasoning = reasoning;
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn max_tokens(&self) -> Option<u64> {
+        self.max_tokens
     }
 }
 

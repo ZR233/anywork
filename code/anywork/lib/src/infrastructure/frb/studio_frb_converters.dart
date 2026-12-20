@@ -187,8 +187,6 @@ AgentExecutionView _agentExecutionFromFrb(frb.BridgeAgentExecution execution) =>
           AgentExecutionPhase.preparing,
         frb.BridgeAgentExecutionPhase.awaitingStorage =>
           AgentExecutionPhase.awaitingStorage,
-        frb.BridgeAgentExecutionPhase.awaitingAdmission =>
-          AgentExecutionPhase.awaitingAdmission,
         frb.BridgeAgentExecutionPhase.running => AgentExecutionPhase.running,
         frb.BridgeAgentExecutionPhase.stopping => AgentExecutionPhase.stopping,
       },

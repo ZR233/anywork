@@ -7,13 +7,13 @@ use std::{fmt, sync::Arc};
 
 use crate::{
     ThreadAssemblyError, close_storage::CloseStorage, generation::GenerationRegistry,
-    session_state::NativePreparationHost,
+    members::SessionBackends, session_state::NativePreparationHost,
 };
 
 /// Effects provided by the one existing Native observation owner. No member state or
 /// close admission can be modified through the port.
-pub trait NativeAssemblyObserver: fmt::Debug + Send + Sync {
-    fn attach(&self, id: String, thread: AgentHost, scope: Arc<dyn NativePreparationHost>);
+pub trait NativeAssemblyObserver<N: NativePreparationHost>: fmt::Debug + Send + Sync {
+    fn attach(&self, id: String, thread: AgentHost, scope: Arc<N>);
     fn drain<'a>(
         &'a self,
         id: &'a str,
@@ -29,23 +29,23 @@ pub trait NativeAssemblyObserver: fmt::Debug + Send + Sync {
     fn current_turn(&self, id: &str) -> Option<Arc<Turn>>;
 }
 
-impl<H> GenerationRegistry<H> {
+impl<H, B: SessionBackends> GenerationRegistry<H, B> {
     pub fn publish_observation(&self, id: &str, thread: &AgentHost) {
-        let observer =
+        let observer = {
+            let mut state = self.state();
+            if let Some(CloseStorage::Execution {
+                observation_installed,
+                ..
+            }) = state
+                .session
+                .members
+                .native_mut(id)
+                .and_then(|native| native.attachment.close_storage.as_mut())
             {
-                let mut state = self.state();
-                if let Some(CloseStorage::Execution {
-                    observation_installed,
-                    ..
-                }) =
-                    state.session.members.entries.get_mut(id).and_then(|entry| {
-                        entry.native_mut().ok()?.attachment.close_storage.as_mut()
-                    })
-                {
-                    *observation_installed = true;
-                }
-                state.observer.clone()
-            };
+                *observation_installed = true;
+            }
+            state.observer.clone()
+        };
         if let Some(observer) = observer
             && let Some(scope) = self.native_scope(thread)
         {
@@ -53,11 +53,10 @@ impl<H> GenerationRegistry<H> {
         }
     }
 
-    pub fn native_scope(&self, thread: &AgentHost) -> Option<Arc<dyn NativePreparationHost>> {
+    pub fn native_scope(&self, thread: &AgentHost) -> Option<Arc<B::NativeCtx>> {
         self.state()
             .session
             .members
-            .entries
             .values()
             .filter_map(|entry| entry.native().ok())
             .find(|native| native.thread.same_instance(thread))
@@ -66,12 +65,12 @@ impl<H> GenerationRegistry<H> {
 
     fn observation_installed(&self, id: &str) -> bool {
         !matches!(
-            self.state()
-                .session
-                .members
-                .entries
-                .get(id)
-                .and_then(|entry| entry.native().ok()?.attachment.close_storage.as_ref()),
+            self.state().session.members.get(id).and_then(|entry| entry
+                .native()
+                .ok()?
+                .attachment
+                .close_storage
+                .as_ref()),
             Some(CloseStorage::Execution {
                 observation_installed: false,
                 ..

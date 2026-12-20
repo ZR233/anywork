@@ -3,6 +3,7 @@ use crate::{
     ThreadAssemblyError,
     native_resources::CleanupGate,
     session_data_error::adapt_preparation_error,
+    session_state::NativePreparationHost,
     workspace_preparation::{WorkspacePreparationOwner, WorkspaceUsageLease},
 };
 use futures::future::BoxFuture;
@@ -26,9 +27,8 @@ type PhysicalRelease = dyn for<'a> Fn(
 
 type DisposalTask = tokio::task::JoinHandle<Result<(), ThreadAssemblyError>>;
 
-#[derive(Clone)]
-pub struct UnpublishedChild {
-    pub workspace: WorkspacePreparationOwner,
+pub struct UnpublishedChild<N: NativePreparationHost> {
+    pub workspace: WorkspacePreparationOwner<N>,
     pub parent: String,
     release: Arc<PhysicalRelease>,
     cleanup: Arc<CleanupGate>,
@@ -36,7 +36,20 @@ pub struct UnpublishedChild {
     retirement: Arc<Mutex<Option<WorkspaceRelease>>>,
 }
 
-impl fmt::Debug for UnpublishedChild {
+impl<N: NativePreparationHost> Clone for UnpublishedChild<N> {
+    fn clone(&self) -> Self {
+        Self {
+            workspace: self.workspace.clone(),
+            parent: self.parent.clone(),
+            release: Arc::clone(&self.release),
+            cleanup: Arc::clone(&self.cleanup),
+            disposal: Arc::clone(&self.disposal),
+            retirement: Arc::clone(&self.retirement),
+        }
+    }
+}
+
+impl<N: NativePreparationHost> fmt::Debug for UnpublishedChild<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnpublishedChild")
             .field("parent", &self.parent)
@@ -44,10 +57,10 @@ impl fmt::Debug for UnpublishedChild {
     }
 }
 
-impl UnpublishedChild {
+impl<N: NativePreparationHost> UnpublishedChild<N> {
     pub fn new(
         parent: String,
-        workspace: WorkspacePreparationOwner,
+        workspace: WorkspacePreparationOwner<N>,
         release: impl for<'a> Fn(
             &'a str,
             Option<&'a WorkspaceUsageLease>,

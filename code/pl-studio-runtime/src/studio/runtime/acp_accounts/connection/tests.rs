@@ -318,7 +318,7 @@ fn pending_account(
         cleanup: pl_acp::auth::CleanupBudget::new(PROCESS_CLEANUP_LIMIT),
         ready,
         protocol: StateCell::new(None),
-        members: StateCell::new(Vec::new()),
+        members: StateCell::new(MemberRegistry::default()),
         mcp_source: crate::HostMcpSource::External,
         frontend: AsyncStateCell::new(Frontend::default()),
         join,
@@ -334,7 +334,6 @@ fn pending_account(
         retry: tokio::sync::Notify::new(),
         member_close_changed: tokio::sync::Notify::new(),
         installed_version: StateCell::new(None),
-        pending_upgrade_version: StateCell::new(None),
     });
     (account, release)
 }

@@ -839,7 +839,7 @@ fn make_channel<O>(
         on_statistics_observation: request.on_statistics_observation.clone(),
         statistics,
         next_run: 0,
-        allow_once_for_tool: None,
+        permission_policy: AutomaticPermissionPolicy::Manual,
         session_allow_once: HashSet::new(),
         session_allow_once_order: VecDeque::new(),
         project_observed_tool_call: None,
@@ -1009,10 +1009,26 @@ fn unique_allow_once_option_id(options: &[PermissionOption]) -> Option<&Permissi
     (!ambiguous_id).then_some(&selected.option_id)
 }
 
-fn has_allow_always_option(options: &[PermissionOption]) -> bool {
+/// Selects the preferred unambiguous allow option for [`AutomaticPermissionPolicy::AllowAll`].
+///
+/// Any `option_id` duplicated across conflicting `PermissionOptionKind`s is treated as ambiguous
+/// and excluded. Prefers the first unambiguous `AllowOnce` option (avoiding silent mutation of
+/// external CLI persistent allowlists) and falls back to the first unambiguous `AllowAlways`.
+fn preferred_allow_option_id(options: &[PermissionOption]) -> Option<&PermissionOptionId> {
+    let is_unambiguous = |candidate: &PermissionOption| {
+        !options
+            .iter()
+            .any(|other| other.option_id == candidate.option_id && other.kind != candidate.kind)
+    };
     options
         .iter()
-        .any(|option| option.kind == PermissionOptionKind::AllowAlways)
+        .find(|option| option.kind == PermissionOptionKind::AllowOnce && is_unambiguous(option))
+        .or_else(|| {
+            options.iter().find(|option| {
+                option.kind == PermissionOptionKind::AllowAlways && is_unambiguous(option)
+            })
+        })
+        .map(|option| &option.option_id)
 }
 
 fn meta_mcp_identity(meta: &Meta) -> Option<(&str, &str)> {
@@ -1073,7 +1089,7 @@ pub(crate) struct State {
     /// completions are published by the delivering task; see [`PendingStatistics`].
     statistics: watch::Sender<StatisticsSettlement>,
     next_run: u64,
-    allow_once_for_tool: Option<AllowOnceForTool>,
+    permission_policy: AutomaticPermissionPolicy,
     session_allow_once: HashSet<SessionAllowKey>,
     session_allow_once_order: VecDeque<SessionAllowKey>,
     project_observed_tool_call: Option<ProjectObservedToolCall>,
@@ -1658,29 +1674,35 @@ impl State {
         request: &RequestPermissionRequest,
         session_allow_key: Option<&SessionAllowKey>,
     ) -> Option<PermissionOptionId> {
+        if matches!(self.permission_policy, AutomaticPermissionPolicy::AllowAll) {
+            return preferred_allow_option_id(&request.options).cloned();
+        }
         let name = self.resolved_permission_tool_name(request);
         let wrapped = wrapped_mcp_server(request);
-        let host_matched = self
-            .allow_once_for_tool
-            .as_ref()
-            .is_some_and(|matches_tool| {
+        let host_matched = match &self.permission_policy {
+            AutomaticPermissionPolicy::AllowOnceMatching(matches_tool) => {
                 matches_tool(PermissionToolCall {
                     name,
                     wrapped_mcp_server: wrapped,
                     meta: request.tool_call.meta.as_ref(),
                     request_meta: request.meta.as_ref(),
                 })
-            });
+            }
+            AutomaticPermissionPolicy::Manual | AutomaticPermissionPolicy::AllowAll => false,
+        };
         let session_matched = !host_matched
             && session_allow_key.is_some_and(|key| self.session_allow_once.contains(key));
         if !host_matched && !session_matched {
-            if self.allow_once_for_tool.is_some() {
+            if matches!(
+                self.permission_policy,
+                AutomaticPermissionPolicy::AllowOnceMatching(_)
+            ) {
                 tracing::debug!(
                     tool_call_id = %request.tool_call.tool_call_id.0,
                     tool_name = ?name,
                     has_wrapped_server = wrapped.is_some(),
                     has_tool_meta = request.tool_call.meta.is_some(),
-                    has_request_meta = request.meta.is_some(),
+                    has_request_meta = request.meta.as_ref().is_some(),
                     option_count = request.options.len(),
                     "ACP permission request did not match automatic allow-once policy"
                 );
@@ -1729,9 +1751,8 @@ impl State {
         let session_allow_key = self.session_allow_key_for_request(&request);
         let automatic_option =
             self.automatic_permission_option(&request, session_allow_key.as_ref());
-        let can_remember_for_session = session_allow_key.is_some()
-            && !has_allow_always_option(&request.options)
-            && unique_allow_once_option_id(&request.options).is_some();
+        let can_remember_for_session =
+            session_allow_key.is_some() && unique_allow_once_option_id(&request.options).is_some();
         let observation_run = self.tool_observation_run();
         if let Some(project) = self.project_observed_tool_call.as_mut()
             && project(
@@ -2283,7 +2304,7 @@ impl Driver {
             owner.fail_open(Error::Unsupported);
             return;
         }
-        owner.allow_once_for_tool = setup.allow_once_for_tool;
+        owner.permission_policy = setup.permission_policy;
         owner.project_observed_tool_call = setup.project_observed_tool_call;
         owner.on_permission_cancelled = setup.on_permission_cancelled;
         owner.on_host_context = setup.on_host_context;

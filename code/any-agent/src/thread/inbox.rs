@@ -230,9 +230,6 @@ impl Owner {
         };
         self.state = candidate;
         self.publish()?;
-        self.publish_snapshot();
-        // A reliable Inbox fact is published, so the delivery frontier moves.
-        self.bump_delivery();
         Ok(sequence)
     }
 
@@ -333,7 +330,6 @@ impl Owner {
         if let Some(sequence) = previous {
             self.request_message_wakeup(sequence, wake);
             self.publish()?;
-            self.publish_snapshot();
             return Ok(sequence);
         }
         // The commit that admits the message is also the commit that will carry its claim and the
@@ -341,9 +337,6 @@ impl Owner {
         let sequence = admit_message(&mut self.state, message)?;
         self.request_message_wakeup(sequence, wake);
         self.publish()?;
-        self.publish_snapshot();
-        // A reliable Inbox fact is published, so the delivery frontier moves.
-        self.bump_delivery();
         Ok(sequence)
     }
 

@@ -102,13 +102,23 @@ void main() {
     await session.source
         .waitFor((state) => state.workspace?.thread.workspaceId == workspaceId)
         .timeout(const Duration(seconds: 5));
+    await client.drafts.startDraft.open('other-workspace');
+    client.drafts.startDraft.updateDraft(
+      'other-workspace',
+      'other project draft',
+    );
+    await client.drafts.startDraft.open(workspaceId);
     client.drafts.startDraft.updateDraft(workspaceId, 'closed project draft');
     final composer = client.drafts.composer('thread-main')
       ..updateDraft('closed Thread draft');
     await client.directoryCommands.archiveProject(workspaceId);
-    expect(client.drafts.startDraft.state.project.text, 'closed project draft');
+    expect(client.drafts.startDraft.state.project.text, isEmpty);
     expect(client.drafts.existingComposer('thread-main')?.state, isNull);
     expect(composer.state.draft, isEmpty);
+    await client.drafts.startDraft.open('other-workspace');
+    expect(client.drafts.startDraft.state.project.text, 'other project draft');
+    await client.drafts.startDraft.open(workspaceId);
+    expect(client.drafts.startDraft.state.project.text, 'closed project draft');
     expect((await client.close(budget: testCloseBudget())).complete, isTrue);
   });
 

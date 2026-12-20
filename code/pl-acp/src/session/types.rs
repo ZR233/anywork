@@ -98,6 +98,19 @@ pub(super) fn wrapped_mcp_tool_identity(
 /// Runs under the session lock, so it must be fast and must not reenter the session.
 pub type AllowOnceForTool = Arc<dyn Fn(PermissionToolCall<'_>) -> bool + Send + Sync>;
 
+/// Session-level automatic handling for `session/request_permission`.
+#[derive(Clone, Default)]
+pub enum AutomaticPermissionPolicy {
+    /// Leave permission requests for manual host/user decisions (SDK default).
+    #[default]
+    Manual,
+    /// Automatically allow every permission request that offers an unambiguous
+    /// `AllowOnce` or `AllowAlways` option (preferring `AllowOnce`, falling back to `AllowAlways`).
+    AllowAll,
+    /// Automatically answer `AllowOnce` only for tool calls matched by the host predicate.
+    AllowOnceMatching(AllowOnceForTool),
+}
+
 /// A tool observation about to be published to the host. Permission decisions
 /// still use the original request.
 pub enum ObservedToolCall<'a> {
@@ -147,7 +160,7 @@ pub type OnHostContext = Box<dyn FnMut(HostContextEvent<'_>) + Send>;
 pub struct OpenSetup {
     pub mcp_servers: Vec<McpServer>,
     pub instructions: Option<String>,
-    pub allow_once_for_tool: Option<AllowOnceForTool>,
+    pub permission_policy: AutomaticPermissionPolicy,
     pub project_observed_tool_call: Option<ProjectObservedToolCall>,
     pub on_permission_cancelled: Option<OnPermissionCancelled>,
     pub on_host_context: Option<OnHostContext>,

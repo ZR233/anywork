@@ -114,7 +114,7 @@ impl Owner {
             return Err(ThreadError::Cancelled);
         }
         let call = self.pending.get(&id).ok_or(ThreadError::MissingCall)?;
-        if !call.executor.remains_authorized(&self.tools) {
+        if !call.executor.remains_in_catalog(&self.tools) {
             return Err(ThreadError::ToolPermissionRevoked);
         }
         let admission = match call.executor.execution() {
@@ -152,7 +152,7 @@ impl Owner {
             return Err(ThreadError::Cancelled);
         }
         let call = self.pending.remove(&id).ok_or(ThreadError::MissingCall)?;
-        if !call.executor.remains_authorized(&self.tools) {
+        if !call.executor.remains_in_catalog(&self.tools) {
             self.release_tool_admission(&id);
             self.pending.insert(id, call);
             return Err(ThreadError::ToolPermissionRevoked);
@@ -281,7 +281,7 @@ impl Owner {
             let result =
                 if admission_cancellation.is_cancelled() || self.interrupt.execution_is_sealed() {
                     Err(ThreadError::Cancelled)
-                } else if !failed_call.executor.remains_authorized(&self.tools) {
+                } else if !failed_call.executor.remains_in_catalog(&self.tools) {
                     Err(ThreadError::ToolPermissionRevoked)
                 } else {
                     self.start_task(&failed_call, &admission)
@@ -409,7 +409,7 @@ impl Owner {
         }
         published?;
         if matches!(committed.outcome(), ToolOutcome::Succeeded)
-            && review_binding.remains_authorized(&self.tools)
+            && review_binding.authorization_active()
             && let Some(run) = self
                 .active
                 .as_mut()
@@ -468,15 +468,6 @@ impl Owner {
         self.state.deliveries = deliveries.into();
         self.claim_output(receipt_operation.to_owned());
         self.publish()
-    }
-
-    pub(super) fn retry_history_admission(&mut self) -> Result<(), ThreadError> {
-        self.publish()?;
-        self.admit_cold();
-        self.sync_storage_signal();
-        self.cold_error
-            .as_ref()
-            .map_or(Ok(()), |error| Err(ThreadError::Storage(error.clone())))
     }
 
     /// Accepts one increment of a running tool call's live output under its reliable output quota.
@@ -630,7 +621,7 @@ impl Owner {
         {
             return Err(ThreadError::TaskAccessExpired);
         }
-        if !executor.remains_authorized(&self.tools) {
+        if !executor.authorization_active() {
             return Err(ThreadError::ToolPermissionRevoked);
         }
         Ok(())
@@ -668,7 +659,7 @@ impl Owner {
         // failure through the tool boundary. Latch the exact category it named before the failure is
         // delivered, so the Thread pauses further admission instead of continuing as if the capture
         // had succeeded; the accepted output still rides along with the failed result.
-        let authorized = call.executor.remains_authorized(&self.tools);
+        let authorized = call.executor.authorization_active();
         if authorized
             && let ToolOutcome::Failed(error) = &outcome
             && let Some(fault) = error

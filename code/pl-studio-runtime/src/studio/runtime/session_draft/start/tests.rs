@@ -787,3 +787,116 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
     runtime.shutdown_runtime().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn workspace_draft_forbids_workspace_mutation_reads_attachment_and_migrates_legacy_scope()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("studio");
+    let _provider = configure(&home).await?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let workspace_a = temp.path().join("workspace-a");
+    let workspace_b = temp.path().join("workspace-b");
+    std::fs::create_dir(&workspace_a)?;
+    std::fs::create_dir(&workspace_b)?;
+    let project_a = runtime.open_project(&workspace_a).await?;
+    let project_b = runtime.open_project(&workspace_b).await?;
+
+    // Workspace-scoped draft rejects mutating its bound workspace_id.
+    let draft_a = runtime
+        .sessions()
+        .get_or_create_session_draft_for_workspace(Some(project_a.id.clone()))
+        .await?;
+    assert_eq!(
+        draft_a.content.workspace_id.as_deref(),
+        Some(project_a.id.as_str())
+    );
+    let mutate_err = runtime
+        .sessions()
+        .save_session_draft(
+            draft_a.identity.thread_id.clone(),
+            draft_a.revision,
+            SessionDraftContent {
+                workspace_id: Some(project_b.id.clone()),
+                text: "cross-workspace mutation".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("bound workspace_id must be immutable");
+    assert_eq!(
+        mutate_err
+            .downcast_ref::<StudioError>()
+            .map(|error| error.code),
+        Some(StudioErrorCode::Conflict)
+    );
+
+    // Attachment staged on a workspace-scoped draft is readable via read_session_draft_attachment.
+    let file_a = temp.path().join("scoped.txt");
+    std::fs::write(&file_a, b"workspace-a-payload")?;
+    let draft_a = runtime
+        .add_session_draft_attachments(
+            draft_a.identity.thread_id.clone(),
+            draft_a.revision,
+            "stage-workspace-a".into(),
+            vec![crate::ComposerAttachmentSource::LocalFile {
+                path: file_a,
+                security_bookmark: None,
+            }],
+        )
+        .await?;
+    let attachment_id = draft_a.attachments[0].id.clone();
+    let bytes = runtime
+        .sessions()
+        .read_session_draft_attachment(draft_a.identity.thread_id.clone(), attachment_id)
+        .await?;
+    assert_eq!(bytes, b"workspace-a-payload");
+
+    // Simulate a legacy global studio scope holding an editable draft bound to project_b,
+    // restart runtime, and verify startup migrates it into workspace:<project_b> scope.
+    let paths = runtime.store.product().paths().clone();
+    let legacy_draft = runtime.sessions().get_or_create_session_draft().await?;
+    let legacy_draft = runtime
+        .sessions()
+        .save_session_draft(
+            legacy_draft.identity.thread_id,
+            legacy_draft.revision,
+            SessionDraftContent {
+                workspace_id: Some(project_b.id.clone()),
+                text: "legacy global draft for B".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    runtime.shutdown_runtime().await?;
+
+    // Confirm legacy file exists before restart, and workspace_b scope does not yet exist.
+    assert!(paths.draft_scope_file()?.is_file());
+    assert!(
+        !paths
+            .draft_scope_file_for_workspace(Some(&project_b.id))?
+            .is_file()
+    );
+
+    let restarted = StudioRuntime::initialize(options(&home)).await?;
+    assert!(read_draft_scope(&paths)?.is_none());
+    let migrated = restarted
+        .sessions()
+        .get_or_create_session_draft_for_workspace(Some(project_b.id.clone()))
+        .await?;
+    assert_eq!(migrated.identity, legacy_draft.identity);
+    assert_eq!(migrated.content.text, "legacy global draft for B");
+    assert_eq!(
+        migrated.content.workspace_id.as_deref(),
+        Some(project_b.id.as_str())
+    );
+    // Project A's draft remains isolated and intact.
+    let still_a = restarted
+        .sessions()
+        .get_or_create_session_draft_for_workspace(Some(project_a.id.clone()))
+        .await?;
+    assert_eq!(still_a.identity, draft_a.identity);
+    assert_eq!(still_a.attachments.len(), 1);
+    restarted.shutdown_runtime().await?;
+    Ok(())
+}

@@ -182,12 +182,16 @@ pub(super) fn failure_error_with_report(
 ) -> ModelError {
     let kind = if failure.is_cancelled() {
         pl_model_types::model::ModelFailureKind::Cancelled
-    } else if failure
-        .source
-        .provider_failure_ref()
-        .is_some_and(|failure| failure.kind == pl_protocol::ProviderFailureKind::ContextLimit)
-    {
-        pl_model_types::model::ModelFailureKind::ContextLimit
+    } else if let Some(provider_failure) = failure.source.provider_failure_ref() {
+        match provider_failure.kind {
+            pl_protocol::ProviderFailureKind::ContextLimit => {
+                pl_model_types::model::ModelFailureKind::ContextLimit
+            }
+            pl_protocol::ProviderFailureKind::OutputLimit => {
+                pl_model_types::model::ModelFailureKind::OutputLimit
+            }
+            _ => pl_model_types::model::ModelFailureKind::Unavailable,
+        }
     } else {
         pl_model_types::model::ModelFailureKind::Unavailable
     };

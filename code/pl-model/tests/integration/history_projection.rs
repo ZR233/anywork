@@ -65,8 +65,7 @@ fn request() -> ModelRequest {
         committed_private_context: None,
         resources: None,
         cancellation: Default::default(),
-        progress: None,
-        members: None,
+        stream: None,
     };
     request.context.records.push(user("start"));
     request

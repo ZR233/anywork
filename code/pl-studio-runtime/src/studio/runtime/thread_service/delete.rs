@@ -206,6 +206,10 @@ impl DeleteHost for DeletePhysical {
     fn forget_deleted_resources(&self, id: &str) -> Result<()> {
         self.archive.bindings.worktrees.forget_deleted(id)?;
         self.archive.recovery.delete_thread(id);
+        crate::studio::runtime::acp_business::saved_config::delete(
+            self.archive.store.product().paths(),
+            id,
+        )?;
         Ok(())
     }
 }

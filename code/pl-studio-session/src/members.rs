@@ -6,89 +6,288 @@ use crate::native_resources::CleanupGate;
 use crate::{AgentId, SessionId, ThreadAssemblyError};
 use any_agent::thread::{AgentHost, ThreadLifecycle};
 use pl_studio_protocol::{AgentBackendKind, AgentBinding, AgentThreadIdentity};
-use std::{
-    any::Any,
-    collections::{BTreeMap, btree_map::Entry},
-    fmt,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 mod admission;
 mod close_graph;
 
 pub use admission::MemberAdmission;
 
-/// 一个代次内成员的唯一索引：按 Thread id 的成员条目，以及按 Agent id 保留的规范
-/// Thread 地址（活动成员或尚未物化的冷目录成员）。两个索引的写入只经过本类型的方法：
-/// `entries` 暂供直读，Agent id 索引不对调用者开放。
-#[derive(Debug, Default)]
-pub struct EntryRegistry {
-    pub entries: BTreeMap<String, AgentInstance>,
-    by_agent: BTreeMap<AgentId, String>,
+/// Typed backend pair owned by a Session generation (`Session -> Agent -> Thread -> Ctx`).
+///
+/// Replaces type-erased `dyn Any` downcasts between `pl-studio-session` and `pl-studio-runtime`.
+pub trait SessionBackends: fmt::Debug + Send + Sync + 'static {
+    type NativeCtx: crate::session_state::NativePreparationHost;
+    type AcpThread: AcpMemberHost;
 }
 
-impl EntryRegistry {
-    /// 该 Agent id 当前保留的规范 Thread 地址。
-    pub fn thread_of(&self, agent: &AgentId) -> Option<&str> {
-        self.by_agent.get(agent).map(String::as_str)
+/// 一个代次内成员的规范槽位：
+/// - `Cold`：已保留的规范地址（尚未物化，或退役后为后代保留父地址）；
+/// - `Resident`：已物化成员（`Session -> Agent -> Thread -> Ctx`）。
+#[derive(Debug)]
+enum AgentSlot<B: SessionBackends> {
+    Cold { thread_id: crate::ThreadId },
+    Resident(AgentInstance<B>),
+}
+
+impl<B: SessionBackends> AgentSlot<B> {
+    fn thread_id(&self) -> &crate::ThreadId {
+        match self {
+            Self::Cold { thread_id } => thread_id,
+            Self::Resident(instance) => &instance.identity.thread_id,
+        }
     }
 
-    /// 是否有 Agent id 保留的规范地址指向 `thread`。
-    pub fn retains_address_of(&self, thread: &str) -> bool {
-        self.by_agent.values().any(|current| current == thread)
+    fn resident(&self) -> Option<&AgentInstance<B>> {
+        match self {
+            Self::Cold { .. } => None,
+            Self::Resident(instance) => Some(instance),
+        }
     }
 
-    /// 为尚未物化的成员保留规范 Thread 地址，不写入任何条目。同一 Agent id 已保留其它
-    /// 地址时不写入并返回该地址；地址相同则保持不变。检查与写入在同一次 entry 匹配内
-    /// 完成，返回的借用不与插入交叠。
-    pub fn reserve_address(&mut self, agent: &AgentId, thread: &str) -> Result<(), &str> {
-        match self.by_agent.entry(agent.clone()) {
-            Entry::Occupied(current) if current.get() != thread => Err(current.into_mut()),
-            Entry::Occupied(_) => Ok(()),
-            Entry::Vacant(vacant) => {
-                vacant.insert(thread.to_owned());
-                Ok(())
+    fn resident_mut(&mut self) -> Option<&mut AgentInstance<B>> {
+        match self {
+            Self::Cold { .. } => None,
+            Self::Resident(instance) => Some(instance),
+        }
+    }
+}
+
+/// 一个代次内成员的唯一索引：以 `AgentId -> AgentSlot<B>` 为唯一规范所有权表（`Session -> Agent -> Thread -> Ctx`），
+/// 并维护 1:1 覆盖所有槽位（含冷成员）的强类型 `ThreadId -> AgentId` 反向索引。
+/// 所有写入均经显式前置校验，禁止静默覆盖现存成员或在持锁内丢弃旧实例。
+#[derive(Debug)]
+pub struct EntryRegistry<B: SessionBackends> {
+    slots: BTreeMap<AgentId, AgentSlot<B>>,
+    thread_to_agent: BTreeMap<crate::ThreadId, AgentId>,
+}
+
+impl<B: SessionBackends> Default for EntryRegistry<B> {
+    fn default() -> Self {
+        Self {
+            slots: BTreeMap::new(),
+            thread_to_agent: BTreeMap::new(),
+        }
+    }
+}
+
+impl<B: SessionBackends> EntryRegistry<B> {
+    /// 按 Thread id 读取已物化成员，并校验主表与反向索引一致。
+    pub fn get(&self, thread_id: &str) -> Option<&AgentInstance<B>> {
+        let agent = self.thread_to_agent.get(thread_id)?;
+        let slot = self
+            .slots
+            .get(agent)
+            .expect("EntryRegistry invariant violated: thread_to_agent points to missing AgentId");
+        debug_assert_eq!(slot.thread_id().as_str(), thread_id);
+        slot.resident()
+    }
+
+    /// 按 Thread id 可变访问 Native 后端运行时（不暴露 `&mut AgentInstance`，防止外部修改 `identity`）。
+    pub fn native_mut(
+        &mut self,
+        thread_id: &str,
+    ) -> Option<&mut NativeThreadRuntime<B::NativeCtx>> {
+        let agent = self.thread_to_agent.get(thread_id)?;
+        let slot = self
+            .slots
+            .get_mut(agent)
+            .expect("EntryRegistry invariant violated: thread_to_agent points to missing AgentId");
+        debug_assert_eq!(slot.thread_id().as_str(), thread_id);
+        slot.resident_mut()?.native_mut().ok()
+    }
+
+    /// 撤销成员执行发布资格：Native 置 `ready = false`，ACP 触发 `cancel()`。
+    pub fn unpublish_or_cancel_member(&mut self, thread_id: &str) {
+        let Some(agent) = self.thread_to_agent.get(thread_id) else {
+            return;
+        };
+        let slot = self
+            .slots
+            .get_mut(agent)
+            .expect("EntryRegistry invariant violated: thread_to_agent points to missing AgentId");
+        if let Some(instance) = slot.resident_mut() {
+            match &mut instance.runtime {
+                AgentRuntime::Native(native) => native.ready = false,
+                AgentRuntime::Acp(acp) => acp.cancel(),
             }
         }
     }
 
-    /// 只退役成员条目并保留其规范地址，让已物化的后代仍能解析父 Thread。
-    pub fn retire_entry_retaining_address(&mut self, id: &str) -> Option<AgentInstance> {
-        self.entries.remove(id)
-    }
-}
-
-impl EntryRegistry {
-    pub fn insert_entry(&mut self, id: String, entry: AgentInstance) {
-        self.by_agent
-            .insert(entry.identity.agent_id.clone(), id.clone());
-        self.entries.insert(id, entry);
+    /// 按 AgentId 读取已物化成员。
+    pub fn get_by_agent(&self, agent: &AgentId) -> Option<&AgentInstance<B>> {
+        self.slots.get(agent).and_then(AgentSlot::resident)
     }
 
-    /// 移除成员条目及其规范地址；地址已被其它 Thread 保留时不动它。
-    pub fn remove_entry(&mut self, id: &str) -> Option<AgentInstance> {
-        let entry = self.entries.remove(id)?;
-        if self.thread_of(&entry.identity.agent_id) == Some(id) {
-            self.by_agent.remove(&entry.identity.agent_id);
+    /// 是否有已物化的成员占用该 Thread id。
+    pub fn contains_thread(&self, thread_id: &str) -> bool {
+        self.get(thread_id).is_some()
+    }
+
+    /// 已物化成员数量（不含纯冷地址槽）。
+    pub fn len(&self) -> usize {
+        self.slots
+            .values()
+            .filter(|slot| matches!(slot, AgentSlot::Resident(_)))
+            .count()
+    }
+
+    /// 是否没有任何已物化成员。
+    pub fn is_empty(&self) -> bool {
+        self.slots
+            .values()
+            .all(|slot| matches!(slot, AgentSlot::Cold { .. }))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &AgentInstance<B>)> {
+        self.slots.values().filter_map(|slot| {
+            let entry = slot.resident()?;
+            debug_assert_eq!(
+                self.thread_to_agent.get(&entry.identity.thread_id),
+                Some(&entry.identity.agent_id)
+            );
+            Some((entry.identity.thread_id.as_str(), entry))
+        })
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &AgentInstance<B>> {
+        self.slots.values().filter_map(AgentSlot::resident)
+    }
+
+    pub fn native_values_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut NativeThreadRuntime<B::NativeCtx>> {
+        self.slots
+            .values_mut()
+            .filter_map(|slot| slot.resident_mut()?.native_mut().ok())
+    }
+
+    pub fn thread_ids(&self) -> impl Iterator<Item = &str> {
+        self.values().map(|entry| entry.identity.thread_id.as_str())
+    }
+
+    /// 该 Agent id 当前保留的规范 Thread 地址（覆盖冷成员与已物化成员）。
+    pub fn thread_of(&self, agent: &AgentId) -> Option<&str> {
+        self.slots.get(agent).map(|slot| slot.thread_id().as_str())
+    }
+
+    /// 是否有 Agent id 保留的规范地址指向 `thread`（覆盖冷成员与已物化成员）。
+    pub fn retains_address_of(&self, thread: &str) -> bool {
+        self.thread_to_agent.contains_key(thread)
+    }
+
+    /// 为尚未物化的成员保留规范 Thread 地址（写入 `Cold` 槽）。
+    /// 同一 `(agent, thread)` 幂等返回 `Ok(())`；与现存任意 Agent/Thread 绑定冲突时拒绝且不改状态。
+    pub fn reserve_address(
+        &mut self,
+        agent: &AgentId,
+        thread: &crate::ThreadId,
+    ) -> Result<(), ThreadAssemblyError> {
+        if let Some(existing) = self.slots.get(agent) {
+            return if existing.thread_id() == thread {
+                Ok(())
+            } else {
+                Err(ThreadAssemblyError::Identity(thread.to_string()))
+            };
         }
-        Some(entry)
+        if let Some(existing_agent) = self.thread_to_agent.get(thread) {
+            return if existing_agent == agent {
+                Ok(())
+            } else {
+                Err(ThreadAssemblyError::Identity(thread.to_string()))
+            };
+        }
+        self.slots.insert(
+            agent.clone(),
+            AgentSlot::Cold {
+                thread_id: thread.clone(),
+            },
+        );
+        self.thread_to_agent.insert(thread.clone(), agent.clone());
+        Ok(())
+    }
+
+    /// 只退役已物化成员并保留其规范地址（转为 `Cold` 槽），让已物化后代仍能解析父 Thread。
+    /// 返回被移除的实例由调用方在锁外释放。
+    pub fn retire_entry_retaining_address(&mut self, id: &str) -> Option<AgentInstance<B>> {
+        let agent = self.thread_to_agent.get(id)?.clone();
+        let slot = self.slots.get_mut(&agent)?;
+        if !matches!(slot, AgentSlot::Resident(_)) {
+            return None;
+        }
+        let thread_id = slot.thread_id().clone();
+        match std::mem::replace(slot, AgentSlot::Cold { thread_id }) {
+            AgentSlot::Resident(instance) => Some(instance),
+            AgentSlot::Cold { .. } => unreachable!(),
+        }
+    }
+
+    /// 原子写入或将同身份的 `Cold` 槽升级为 `Resident`；禁止覆盖任何已物化成员或冲突地址。
+    /// 冲突时把被拒绝的 `AgentInstance` 归还调用方以便锁外释放。
+    pub fn insert_entry(
+        &mut self,
+        entry: AgentInstance<B>,
+    ) -> Result<(), Box<(AgentInstance<B>, ThreadAssemblyError)>> {
+        let agent = entry.identity.agent_id.clone();
+        let thread_id = entry.identity.thread_id.clone();
+        match self.slots.get(&agent) {
+            Some(AgentSlot::Resident(_)) => {
+                return Err(Box::new((
+                    entry,
+                    ThreadAssemblyError::Identity(thread_id.to_string()),
+                )));
+            }
+            Some(AgentSlot::Cold {
+                thread_id: reserved,
+            }) if *reserved != thread_id => {
+                return Err(Box::new((
+                    entry,
+                    ThreadAssemblyError::Identity(thread_id.to_string()),
+                )));
+            }
+            Some(AgentSlot::Cold { .. }) | None => {}
+        }
+        if let Some(existing_agent) = self.thread_to_agent.get(&thread_id)
+            && *existing_agent != agent
+        {
+            return Err(Box::new((
+                entry,
+                ThreadAssemblyError::Identity(thread_id.to_string()),
+            )));
+        }
+        self.slots.insert(agent.clone(), AgentSlot::Resident(entry));
+        self.thread_to_agent.insert(thread_id, agent);
+        Ok(())
+    }
+
+    /// 移除已物化成员条目及其规范地址，返回被移除的实例由调用方在锁外释放。
+    pub fn remove_entry(&mut self, id: &str) -> Option<AgentInstance<B>> {
+        let agent = self.thread_to_agent.get(id)?.clone();
+        if !matches!(self.slots.get(&agent), Some(AgentSlot::Resident(_))) {
+            return None;
+        }
+        self.thread_to_agent.remove(id);
+        match self.slots.remove(&agent) {
+            Some(AgentSlot::Resident(instance)) => Some(instance),
+            _ => None,
+        }
     }
 
     /// 成员树父 Thread。只用冻结 `parent_agent_id` 解析，不从运行时字段回退。
-    pub fn membership_parent(&self, entry: &AgentInstance) -> Option<&str> {
+    pub fn membership_parent(&self, entry: &AgentInstance<B>) -> Option<&str> {
         entry
             .identity
             .parent_agent_id
             .as_ref()
-            .and_then(|parent| self.by_agent.get(parent))
-            .map(String::as_str)
+            .and_then(|parent| self.slots.get(parent))
+            .map(|slot| slot.thread_id().as_str())
     }
 }
 
 /// ACP's local connection owner is kept alive by the entry. Session owns the
 /// admission and retirement decision; the physical owner settles its original
 /// local close task and reports the actual outcome, without exposing peer state.
-pub trait AcpMemberHost: Any + fmt::Debug + Send + Sync {
+pub trait AcpMemberHost: fmt::Debug + Send + Sync + 'static {
     fn cancel(&self);
     fn is_cancelled(&self) -> bool;
     fn instance(&self) -> u64;
@@ -102,10 +301,10 @@ pub trait AcpMemberHost: Any + fmt::Debug + Send + Sync {
     ) -> futures::future::BoxFuture<'static, Result<(), crate::ThreadAssemblyError>>;
 }
 
-/// Exact Native preparation scope, workspace use and attached storage retained by an entry.
+/// Exact Native preparation context, workspace use and attached storage retained by an entry.
 #[derive(Debug)]
-pub struct NativeMemberAttachment {
-    pub resources: Arc<dyn crate::session_state::NativePreparationHost>,
+pub struct NativeMemberAttachment<N: crate::session_state::NativePreparationHost> {
+    pub resources: Arc<N>,
     pub workspace_usage: Option<crate::workspace_preparation::WorkspaceUsageLease>,
     pub close_storage: Option<crate::close_storage::CloseStorage>,
 }
@@ -117,22 +316,39 @@ pub enum EntryPurpose {
     ReportReceiver,
 }
 
-/// 一个已物化成员。冷成员不构造本对象。
+/// 一个已物化成员（`Session -> Agent -> Thread -> Ctx` 中的 Agent 节点）。冷成员不构造本对象。
+/// `identity` 在实例生命周期内不可变，保证与 `EntryRegistry` 索引严格一致。
 #[derive(Debug)]
-pub struct AgentInstance {
-    pub identity: AgentThreadIdentity,
+pub struct AgentInstance<B: SessionBackends> {
+    identity: AgentThreadIdentity,
     pub binding: AgentBinding,
-    pub runtime: AgentRuntime,
+    pub runtime: AgentRuntime<B>,
 }
 
 #[derive(Debug)]
-pub enum AgentRuntime {
-    Native(Box<NativeThreadRuntime>),
-    Acp(Arc<dyn AcpMemberHost>),
+pub enum AgentRuntime<B: SessionBackends> {
+    Native(Box<NativeThreadRuntime<B::NativeCtx>>),
+    Acp(Arc<B::AcpThread>),
 }
 
-impl AgentInstance {
-    pub fn native(&self) -> Result<&NativeThreadRuntime, ThreadAssemblyError> {
+impl<B: SessionBackends> AgentInstance<B> {
+    pub fn new(
+        identity: AgentThreadIdentity,
+        binding: AgentBinding,
+        runtime: AgentRuntime<B>,
+    ) -> Self {
+        Self {
+            identity,
+            binding,
+            runtime,
+        }
+    }
+
+    pub fn identity(&self) -> &AgentThreadIdentity {
+        &self.identity
+    }
+
+    pub fn native(&self) -> Result<&NativeThreadRuntime<B::NativeCtx>, ThreadAssemblyError> {
         match &self.runtime {
             AgentRuntime::Native(native) => Ok(native),
             AgentRuntime::Acp(_) => Err(ThreadAssemblyError::UnsupportedBackend {
@@ -141,11 +357,22 @@ impl AgentInstance {
         }
     }
 
-    pub fn native_mut(&mut self) -> Result<&mut NativeThreadRuntime, ThreadAssemblyError> {
+    pub fn native_mut(
+        &mut self,
+    ) -> Result<&mut NativeThreadRuntime<B::NativeCtx>, ThreadAssemblyError> {
         match &mut self.runtime {
             AgentRuntime::Native(native) => Ok(native),
             AgentRuntime::Acp(_) => Err(ThreadAssemblyError::UnsupportedBackend {
                 backend: AgentBackendKind::Acp,
+            }),
+        }
+    }
+
+    pub fn acp(&self) -> Result<&Arc<B::AcpThread>, ThreadAssemblyError> {
+        match &self.runtime {
+            AgentRuntime::Acp(acp) => Ok(acp),
+            AgentRuntime::Native(_) => Err(ThreadAssemblyError::UnsupportedBackend {
+                backend: AgentBackendKind::Native,
             }),
         }
     }
@@ -168,14 +395,13 @@ impl AgentInstance {
     }
 }
 
-/// 一个已登记 Native 成员的产品资源。
+/// 一个已登记 Native 成员的产品线程对象（`Thread -> Ctx`）。
 ///
-/// 执行状态、工具与检查点由 `any-agent` 持有；这里只组合会话关闭、存储交接和
-/// 发布资格所需的产品句柄，不复制 core 的 activeTurn。
-/// 字段来自原全局 `Entry` 的 Native 资源组合。成员关系不在这里用 Thread id 推断。
+/// 执行状态、工具与检查点由 `any-agent` 持有；这里直接强类型组合本线程上下文（`attachment.resources`）
+/// 以及会话关闭、存储交接和发布资格所需的产品句柄，不复制 core 的 activeTurn。
 #[derive(Debug)]
-pub struct NativeThreadRuntime {
-    pub attachment: NativeMemberAttachment,
+pub struct NativeThreadRuntime<N: crate::session_state::NativePreparationHost> {
+    pub attachment: NativeMemberAttachment<N>,
     pub purpose: EntryPurpose,
     pub published_resources_closed: bool,
     /// Studio 只在显式关闭标记持久后发布 `Some`。普通退役保持 `None`，消费默认 Preserve。
@@ -187,6 +413,12 @@ pub struct NativeThreadRuntime {
     pub parent_id: Option<String>,
     pub ready: bool,
     pub thread: AgentHost,
+}
+
+impl<N: crate::session_state::NativePreparationHost> NativeThreadRuntime<N> {
+    pub fn ctx(&self) -> &Arc<N> {
+        &self.attachment.resources
+    }
 }
 
 /// Product identity selected before allocating physical resources.
@@ -216,68 +448,60 @@ impl ThreadActivation {
     }
 }
 
-impl NativeThreadRuntime {
+impl<N: crate::session_state::NativePreparationHost> NativeThreadRuntime<N> {
     pub fn is_executable(&self) -> bool {
         self.ready && self.thread.snapshot().lifecycle == ThreadLifecycle::Open
     }
 }
 
-impl EntryRegistry {
+impl<B: SessionBackends> EntryRegistry<B> {
     pub fn register_paused_native(
         &mut self,
-        id: String,
         activation: ThreadActivation,
         thread: AgentHost,
         execution: any_agent::thread::input::InputDriverOptions,
         parent_id: Option<String>,
-        attachment: NativeMemberAttachment,
-    ) {
-        self.insert_entry(
-            id,
-            AgentInstance {
-                identity: activation.agent,
-                binding: activation.binding,
-                runtime: AgentRuntime::Native(Box::new(NativeThreadRuntime {
-                    attachment,
-                    purpose: EntryPurpose::Execution,
-                    published_resources_closed: false,
-                    workspace_disposition: None,
-                    cleanup: Arc::new(CleanupGate::default()),
-                    execution,
-                    incarnation: Arc::new(()),
-                    parent_id,
-                    ready: false,
-                    thread,
-                })),
-            },
-        );
+        attachment: NativeMemberAttachment<B::NativeCtx>,
+    ) -> Result<(), Box<(AgentInstance<B>, ThreadAssemblyError)>> {
+        self.insert_entry(AgentInstance::new(
+            activation.agent,
+            activation.binding,
+            AgentRuntime::Native(Box::new(NativeThreadRuntime {
+                attachment,
+                purpose: EntryPurpose::Execution,
+                published_resources_closed: false,
+                workspace_disposition: None,
+                cleanup: Arc::new(CleanupGate::default()),
+                execution,
+                incarnation: Arc::new(()),
+                parent_id,
+                ready: false,
+                thread,
+            })),
+        ))
     }
 
     pub fn register_acp(
         &mut self,
         identity: AgentThreadIdentity,
         binding: AgentBinding,
-        host: Arc<dyn AcpMemberHost>,
-    ) {
-        self.insert_entry(
-            identity.thread_id.to_string(),
-            AgentInstance {
-                identity,
-                binding,
-                runtime: AgentRuntime::Acp(host),
-            },
-        );
+        host: Arc<B::AcpThread>,
+    ) -> Result<(), Box<(AgentInstance<B>, ThreadAssemblyError)>> {
+        self.insert_entry(AgentInstance::new(
+            identity,
+            binding,
+            AgentRuntime::Acp(host),
+        ))
     }
 
     /// Read resident Native members regardless of execution readiness or closure.
     pub fn observed_thread(&self, id: &str) -> Option<AgentHost> {
-        Some(self.entries.get(id)?.native().ok()?.thread.clone())
+        Some(self.get(id)?.native().ok()?.thread.clone())
     }
 
     pub fn observed_threads(&self) -> Vec<(String, AgentHost)> {
-        self.entries
-            .iter()
-            .filter_map(|(id, entry)| Some((id.clone(), entry.native().ok()?.thread.clone())))
+        self.iter()
+            .filter_map(|(id, entry)| Some((id.to_owned(), entry.native().ok()?.thread.clone())))
             .collect()
     }
 }
@@ -307,9 +531,9 @@ impl ThreadActivation {
     }
 }
 
-impl EntryRegistry {
+impl<B: SessionBackends> EntryRegistry<B> {
     pub fn unpublish_native(&mut self, id: &str) -> Option<(Arc<()>, AgentHost)> {
-        let native = self.entries.get_mut(id)?.native_mut().ok()?;
+        let native = self.native_mut(id)?;
         native.ready = false;
         Some((native.incarnation.clone(), native.thread.clone()))
     }
@@ -320,8 +544,8 @@ impl EntryRegistry {
         &mut self,
         id: &str,
         incarnation: &Arc<()>,
-    ) -> Option<AgentInstance> {
-        let native = self.entries.get(id)?.native().ok()?;
+    ) -> Option<AgentInstance<B>> {
+        let native = self.get(id)?.native().ok()?;
         if !Arc::ptr_eq(&native.incarnation, incarnation) {
             return None;
         }
@@ -331,15 +555,13 @@ impl EntryRegistry {
     pub fn finish_acp_retirement(
         &mut self,
         id: &str,
-        closed: &dyn AcpMemberHost,
+        closed: &B::AcpThread,
         retain_address: bool,
-    ) -> Option<AgentInstance> {
-        let AgentRuntime::Acp(current) = &self.entries.get(id)?.runtime else {
+    ) -> Option<AgentInstance<B>> {
+        let AgentRuntime::Acp(current) = &self.get(id)?.runtime else {
             return None;
         };
-        // The caller retains the same allocation through the physical close; compare its
-        // address, not the trait object's metadata or the remotely supplied session ID.
-        if !std::ptr::addr_eq(Arc::as_ptr(current), closed) {
+        if !std::ptr::eq(Arc::as_ptr(current), closed) {
             return None;
         }
         if retain_address {
@@ -377,5 +599,148 @@ impl ThreadActivation {
             return Err(ThreadAssemblyError::Identity(thread_id.to_owned()));
         }
         Ok(activation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ThreadId;
+
+    #[derive(Debug)]
+    struct TestBackends;
+    #[derive(Debug)]
+    struct TestNativeCtx;
+    #[derive(Debug)]
+    struct TestAcp {
+        id: u64,
+    }
+
+    impl crate::session_state::NativePreparationHost for TestNativeCtx {
+        fn has_obligations(&self) -> bool {
+            false
+        }
+        fn cancel_tool_producers(&self) {}
+    }
+    impl AcpMemberHost for TestAcp {
+        fn cancel(&self) {}
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+        fn instance(&self) -> u64 {
+            self.id
+        }
+        fn has_session(&self) -> bool {
+            true
+        }
+        fn has_preparation_obligations(&self) -> bool {
+            false
+        }
+        fn close_member(
+            self: Arc<Self>,
+            _: pl_studio_storage::ClosePurpose,
+            _: crate::shutdown::CloseWait,
+        ) -> futures::future::BoxFuture<'static, Result<(), crate::ThreadAssemblyError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    impl SessionBackends for TestBackends {
+        type NativeCtx = TestNativeCtx;
+        type AcpThread = TestAcp;
+    }
+
+    fn acp_instance(
+        agent: &str,
+        parent: Option<&str>,
+        thread: &str,
+        id: u64,
+    ) -> AgentInstance<TestBackends> {
+        AgentInstance::new(
+            AgentThreadIdentity {
+                session_id: SessionId::new("sess-1").unwrap(),
+                agent_id: AgentId::new(agent).unwrap(),
+                parent_agent_id: parent.map(|p| AgentId::new(p).unwrap()),
+                thread_id: ThreadId::new(thread).unwrap(),
+            },
+            AgentBinding::Acp(pl_studio_protocol::AcpAgentConfig {
+                account_id: "acp-1".into(),
+            }),
+            AgentRuntime::Acp(Arc::new(TestAcp { id })),
+        )
+    }
+
+    #[test]
+    fn registry_rejects_duplicate_agent_or_thread_without_overwriting_existing_member() {
+        let mut reg = EntryRegistry::<TestBackends>::default();
+        reg.insert_entry(acp_instance("agent-a", None, "thread-a", 1))
+            .unwrap();
+
+        // Duplicate AgentId with same or different ThreadId must fail atomically.
+        let (rejected, _) = *reg
+            .insert_entry(acp_instance("agent-a", None, "thread-other", 2))
+            .unwrap_err();
+        assert_eq!(rejected.acp().unwrap().instance(), 2);
+        assert_eq!(reg.get("thread-a").unwrap().acp().unwrap().instance(), 1);
+        assert!(reg.get("thread-other").is_none());
+        assert_eq!(reg.len(), 1);
+
+        // Duplicate ThreadId under a different AgentId must fail atomically.
+        let (rejected, _) = *reg
+            .insert_entry(acp_instance("agent-b", None, "thread-a", 3))
+            .unwrap_err();
+        assert_eq!(rejected.acp().unwrap().instance(), 3);
+        assert_eq!(
+            reg.get("thread-a").unwrap().identity().agent_id.as_str(),
+            "agent-a"
+        );
+        assert!(
+            reg.get_by_agent(&AgentId::new("agent-b").unwrap())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn registry_cold_reservation_materializes_and_retires_retaining_parent_address() {
+        let mut reg = EntryRegistry::<TestBackends>::default();
+        let parent_agent = AgentId::new("agent-root").unwrap();
+        let parent_thread = ThreadId::new("thread-root").unwrap();
+        reg.reserve_address(&parent_agent, &parent_thread).unwrap();
+        // Idempotent repeat succeeds; mismatched reservation fails.
+        reg.reserve_address(&parent_agent, &parent_thread).unwrap();
+        assert!(
+            reg.reserve_address(&parent_agent, &ThreadId::new("thread-other").unwrap())
+                .is_err()
+        );
+        assert!(
+            reg.reserve_address(&AgentId::new("agent-other").unwrap(), &parent_thread)
+                .is_err()
+        );
+        assert!(reg.is_empty());
+        assert!(reg.retains_address_of("thread-root"));
+
+        // Materializing child while parent is cold resolves parent thread via Cold slot.
+        reg.insert_entry(acp_instance(
+            "agent-child",
+            Some("agent-root"),
+            "thread-child",
+            10,
+        ))
+        .unwrap();
+        let child = reg.get("thread-child").unwrap();
+        assert_eq!(reg.membership_parent(child), Some("thread-root"));
+
+        // Materializing parent promotes Cold -> Resident; retiring returns to Cold.
+        reg.insert_entry(acp_instance("agent-root", None, "thread-root", 11))
+            .unwrap();
+        assert_eq!(reg.len(), 2);
+        let retired = reg.retire_entry_retaining_address("thread-root").unwrap();
+        assert_eq!(retired.acp().unwrap().instance(), 11);
+        assert_eq!(reg.len(), 1);
+        assert!(reg.get("thread-root").is_none());
+        assert!(reg.retains_address_of("thread-root"));
+        assert_eq!(
+            reg.membership_parent(reg.get("thread-child").unwrap()),
+            Some("thread-root")
+        );
     }
 }

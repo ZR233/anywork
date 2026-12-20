@@ -178,7 +178,7 @@ async fn resolved_transfer_and_resident_are_distinct_cuts_and_restart_keeps_the_
 }
 
 struct Streaming {
-    progress: tokio::sync::mpsc::UnboundedSender<any_agent::model::ModelProgressSender>,
+    progress: tokio::sync::mpsc::UnboundedSender<any_agent::model::ModelStreamSender>,
     release: CancellationToken,
 }
 
@@ -187,7 +187,7 @@ impl ModelSession for Streaming {
         let sender = self.progress.clone();
         let release = self.release.clone();
         Ok(PreparedModelCall::new(async move {
-            sender.send(request.progress.clone().unwrap()).unwrap();
+            sender.send(request.stream.clone().unwrap()).unwrap();
             release.cancelled().await;
             let mut output = response(&request, vec![]);
             output.usage.output_tokens = Some(17);

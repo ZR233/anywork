@@ -9,8 +9,12 @@ mixin _FrbSessionDraftTransport implements SessionDraftTransport {
   }
 
   @override
-  Future<SavedSessionDraft> openSessionDraft() async =>
-      _savedDraftFromFrb(await _draftCall(frb_draft.studioOpenSessionDraft));
+  Future<SavedSessionDraft> openSessionDraft({String? workspaceId}) async =>
+      _savedDraftFromFrb(
+        await _draftCall(
+          () => frb_draft.studioOpenSessionDraft(workspaceId: workspaceId),
+        ),
+      );
 
   @override
   Future<SavedSessionDraft?> readSessionRetryInput(String threadId) async {

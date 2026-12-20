@@ -5,8 +5,10 @@ use crate::completion::{
 use pl_protocol::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::completion::{CompletionRequest, ReasoningConfig, ReasoningSummary};
+use crate::model::ResponsesRequestOptions;
 use crate::protocol::InstructionWireRole;
 
 use super::body::ToolFormatBody;
@@ -136,20 +138,71 @@ pub(super) struct ResponsesRequestBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
     store: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    include: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt_cache_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning: Option<ResponsesReasoning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<ResponsesTextControls>,
+}
+
+fn additional_tools_item_id(prompt_cache_key: Option<&str>, tools: &[ResponsesTool]) -> String {
+    static EPHEMERAL_SALT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"anywork.additional_tools.v1\0");
+    if let Some(key) = prompt_cache_key.filter(|key| !key.trim().is_empty()) {
+        hasher.update(key.as_bytes());
+    } else {
+        // Without a per-thread prompt_cache_key, never derive a shared constant ID across
+        // unrelated threads; salt with a monotonic per-request counter + process timestamp.
+        let seq = EPHEMERAL_SALT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        hasher.update(b"ephemeral:");
+        hasher.update(seq.to_le_bytes());
+        hasher.update(nanos.to_le_bytes());
+    }
+    hasher.update(b"\0");
+    if let Ok(bytes) = serde_json::to_vec(tools) {
+        hasher.update(bytes);
+    }
+    let digest = hasher.finalize();
+    format!(
+        "at_{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        digest[0],
+        digest[1],
+        digest[2],
+        digest[3],
+        digest[4],
+        digest[5],
+        (digest[6] & 0x0f) | 0x50,
+        digest[7],
+        (digest[8] & 0x3f) | 0x80,
+        digest[9],
+        digest[10],
+        digest[11],
+        digest[12],
+        digest[13],
+        digest[14],
+        digest[15],
+    )
 }
 
 impl ResponsesRequestBody {
     pub(super) fn from_request(
         request: &CompletionRequest,
         model: &crate::model::ModelDefinition,
+        options: &ResponsesRequestOptions,
         prompt_cache_key: Option<&str>,
         instruction_role: InstructionWireRole,
         chatgpt: bool,
     ) -> Result<Self> {
+        let use_responses_lite = chatgpt && model.base.use_responses_lite.unwrap_or(false);
         let mut input = Vec::new();
         if let Some(system_prompt) = &request.system_prompt
             && !system_prompt.content().is_empty()
@@ -167,12 +220,16 @@ impl ResponsesRequestBody {
                 .iter()
                 .any(|tool| matches!(tool, ToolSpec::Function { .. } | ToolSpec::Custom { .. }))
         {
+            let projected_tools =
+                ResponsesTool::project_all(request.tools.iter().filter(|tool| {
+                    matches!(tool, ToolSpec::Function { .. } | ToolSpec::Custom { .. })
+                }))?;
+            let id = Some(additional_tools_item_id(prompt_cache_key, &projected_tools));
             input.push(ResponsesInputItem::typed(
                 ResponsesTypedInputItem::AdditionalTools {
+                    id,
                     role: ResponsesRole::Developer,
-                    tools: ResponsesTool::project_all(request.tools.iter().filter(|tool| {
-                        matches!(tool, ToolSpec::Function { .. } | ToolSpec::Custom { .. })
-                    }))?,
+                    tools: projected_tools,
                 },
             ));
         }
@@ -308,6 +365,45 @@ impl ResponsesRequestBody {
         )?;
         let tools = (!tools.is_empty()).then_some(tools);
 
+        let mut include = Vec::new();
+        if model.extra.capabilities.reasoning && (chatgpt || options.include_encrypted_reasoning) {
+            include.push("reasoning.encrypted_content".to_owned());
+        }
+        let default_summary_none = model
+            .base
+            .default_reasoning_summary
+            .as_deref()
+            .map_or(use_responses_lite, |summary| {
+                summary.eq_ignore_ascii_case("none")
+            });
+        let reasoning = match request.reasoning.as_ref() {
+            Some(reasoning) => Some(ResponsesReasoning::from_request(
+                reasoning,
+                default_summary_none,
+                use_responses_lite,
+            )),
+            None if use_responses_lite => Some(ResponsesReasoning {
+                summary: None,
+                context: Some("all_turns"),
+            }),
+            None => None,
+        };
+        let text = model
+            .base
+            .support_verbosity
+            .filter(|supported| *supported)
+            .and_then(|_| {
+                model
+                    .base
+                    .default_verbosity
+                    .as_deref()
+                    .or(use_responses_lite.then_some("low"))
+            })
+            .filter(|verbosity| !verbosity.trim().is_empty())
+            .map(|verbosity| ResponsesTextControls {
+                verbosity: verbosity.to_owned(),
+            });
+
         Ok(Self {
             model: model
                 .extra
@@ -319,12 +415,14 @@ impl ResponsesRequestBody {
             input,
             stream: true,
             tool_choice: request.tool_choice.clone(),
-            parallel_tool_calls: request.parallel_tool_calls,
+            parallel_tool_calls: request.parallel_tool_calls && !use_responses_lite,
             tools,
             temperature: request.temperature,
             store: false,
+            include,
             prompt_cache_key: prompt_cache_key.map(ToString::to_string),
-            reasoning: request.reasoning.as_ref().map(ResponsesReasoning::from),
+            reasoning,
+            text,
         })
     }
 }
@@ -340,6 +438,8 @@ enum ResponsesInputItem {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ResponsesTypedInputItem {
     AdditionalTools {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         role: ResponsesRole,
         tools: Vec<ResponsesTool>,
     },
@@ -583,17 +683,31 @@ impl ResponsesTool {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct ResponsesTextControls {
+    verbosity: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct ResponsesReasoning {
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<ResponsesReasoningSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<&'static str>,
 }
 
-impl From<&ReasoningConfig> for ResponsesReasoning {
-    fn from(reasoning: &ReasoningConfig) -> Self {
+impl ResponsesReasoning {
+    fn from_request(
+        reasoning: &ReasoningConfig,
+        default_summary_none: bool,
+        use_responses_lite: bool,
+    ) -> Self {
+        let summary = reasoning.summary.and_then(|summary| match summary {
+            ReasoningSummary::Auto if default_summary_none => None,
+            other => ResponsesReasoningSummary::from_summary(other),
+        });
         Self {
-            summary: reasoning
-                .summary
-                .and_then(ResponsesReasoningSummary::from_summary),
+            summary,
+            context: use_responses_lite.then_some("all_turns"),
         }
     }
 }
@@ -642,4 +756,42 @@ fn responses_content_for_message(
         }
     }
     Ok(response_content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_tools() -> Vec<ResponsesTool> {
+        vec![ResponsesTool::Function {
+            name: "read_file".to_owned(),
+            description: "Read a file".to_owned(),
+            parameters: Value::Object(serde_json::Map::new()),
+            strict: false,
+            allowed_callers: Vec::new(),
+            output_schema: None,
+        }]
+    }
+
+    #[test]
+    fn additional_tools_item_id_is_deterministic_per_cache_key_and_distinct_across_keys() {
+        let tools = sample_tools();
+        let a1 = additional_tools_item_id(Some("session-alpha"), &tools);
+        let a2 = additional_tools_item_id(Some("session-alpha"), &tools);
+        let b1 = additional_tools_item_id(Some("session-beta"), &tools);
+        assert_eq!(a1, a2);
+        assert_ne!(a1, b1);
+        assert!(a1.starts_with("at_"));
+    }
+
+    #[test]
+    fn additional_tools_item_id_without_cache_key_never_collides() {
+        let tools = sample_tools();
+        let id1 = additional_tools_item_id(None, &tools);
+        let id2 = additional_tools_item_id(None, &tools);
+        let id3 = additional_tools_item_id(Some("   "), &tools);
+        assert_ne!(id1, id2);
+        assert_ne!(id2, id3);
+        assert_ne!(id1, id3);
+    }
 }

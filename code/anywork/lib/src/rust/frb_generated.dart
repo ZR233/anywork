@@ -1266,7 +1266,9 @@ abstract class RustLibApi extends BaseApi {
     required String operationId,
   });
 
-  Future<BridgeSessionDraft> crateApiStudioSessionDraftStudioOpenSessionDraft();
+  Future<BridgeSessionDraft> crateApiStudioSessionDraftStudioOpenSessionDraft({
+    String? workspaceId,
+  });
 
   Future<BridgeAcpAgentInfoSnapshot>
   crateApiStudioHandlersAgentInfoStudioReadAcpAgentInfo({
@@ -9859,12 +9861,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<BridgeSessionDraft>
-  crateApiStudioSessionDraftStudioOpenSessionDraft() {
+  Future<BridgeSessionDraft> crateApiStudioSessionDraftStudioOpenSessionDraft({
+    String? workspaceId,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_opt_String(workspaceId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -9877,7 +9881,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiStudioSessionDraftStudioOpenSessionDraftConstMeta,
-        argValues: [],
+        argValues: [workspaceId],
         apiImpl: this,
       ),
     );
@@ -9885,7 +9889,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta
   get kCrateApiStudioSessionDraftStudioOpenSessionDraftConstMeta =>
-      const TaskConstMeta(debugName: "studio_open_session_draft", argNames: []);
+      const TaskConstMeta(
+        debugName: "studio_open_session_draft",
+        argNames: ["workspaceId"],
+      );
 
   @override
   Future<BridgeAcpAgentInfoSnapshot>

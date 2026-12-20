@@ -25,7 +25,7 @@ pub use current::{DraftPublisher, ModelCallExit, ModelDraft};
 pub use member::{
     ApiCallEvent, ModelCompletedMember, ModelConnectionEvent, ModelConnectionEventKind,
     ModelConnectionFact, ModelConnectionReasonKind, ModelContentAvailableMember, ModelMemberError,
-    ModelMemberObservation, ModelMemberObserver, ModelMemberSender, ModelStartedMember,
+    ModelMemberObservation, ModelMemberObserver, ModelStartedMember,
 };
 
 /// Factory for independent Thread sessions. Clients may share pools, but never mutable history.
@@ -144,10 +144,8 @@ impl CacheScopeId {
 /// Immutable preparation input. Cancellation remains live while the content stays frozen.
 #[derive(Debug, Clone)]
 pub struct ModelRequest {
-    /// Optional coalescing live observation; never commits canonical content.
-    pub progress: Option<ModelProgressSender>,
-    /// Reliable, independently ended members of this call; never a progress snapshot.
-    pub members: Option<ModelMemberSender>,
+    /// Single ordered stream port carrying coalescing live previews, recovery state, and reliable members.
+    pub stream: Option<ModelStreamSender>,
     pub thread_id: String,
     /// Frozen by the owner, including for context preparation and retries.
     pub cache_scope_id: CacheScopeId,
@@ -1474,12 +1472,16 @@ pub enum ApiAttemptOutcome {
     Cancelled,
 }
 
-/// A bounded latest-value observer. Slow observers coalesce previews without blocking execution.
+/// Single ordered stream port for one model invocation: carries coalescing live previews,
+/// recovery staging, output budgeting, telemetry, and optional reliable member admission.
 #[derive(Debug, Clone)]
-pub struct ModelProgressSender {
+pub struct ModelStreamSender {
     telemetry: Option<Arc<dyn ModelTelemetry>>,
     sender: tokio::sync::watch::Sender<ModelProgress>,
     output: Arc<dyn ModelOutputBudget>,
+    observer: Option<Arc<dyn ModelMemberObserver>>,
+    context_recovery: Option<ModelContextRecovery>,
+    call_port: Option<ModelCallPort>,
 }
 
 #[derive(Debug)]
@@ -1517,10 +1519,130 @@ impl ModelOutputBudget for DetachedModelOutput {
     }
 }
 
-impl ModelProgressSender {
+impl ModelStreamSender {
     pub fn with_telemetry(mut self, telemetry: Arc<dyn ModelTelemetry>) -> Self {
         self.telemetry = Some(telemetry);
         self
+    }
+
+    pub fn with_member_observer(
+        mut self,
+        observer: impl ModelMemberObserver + 'static,
+        context_recovery: Option<ModelContextRecovery>,
+        call_port: Option<ModelCallPort>,
+    ) -> Self {
+        self.observer = Some(Arc::new(observer));
+        self.context_recovery = context_recovery;
+        self.call_port = call_port;
+        self
+    }
+
+    /// Creates a detached stream port backed by a reliable member observer and explicit output
+    /// budget (for compaction or tests that deliver reliable members without a live progress
+    /// subscriber).
+    pub fn for_members(
+        output: Arc<dyn ModelOutputBudget>,
+        observer: impl ModelMemberObserver + 'static,
+        context_recovery: Option<ModelContextRecovery>,
+        call_port: Option<ModelCallPort>,
+    ) -> Self {
+        let (sender, _) = tokio::sync::watch::channel(ModelProgress::default());
+        Self {
+            sender,
+            telemetry: None,
+            output,
+            observer: Some(Arc::new(observer)),
+            context_recovery,
+            call_port,
+        }
+    }
+
+    pub fn has_member_observer(&self) -> bool {
+        self.observer.is_some()
+    }
+
+    pub fn context_recovery(&self) -> Option<&ModelContextRecovery> {
+        self.context_recovery.as_ref()
+    }
+
+    /// The registered settlement capability of this call, independent of content delivery.
+    pub fn call_port(&self) -> Option<&ModelCallPort> {
+        self.call_port.as_ref()
+    }
+
+    pub async fn start(
+        &self,
+        generation: u32,
+        identity: ObservedPartIdentity,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<(), ModelMemberError> {
+        let Some(observer) = &self.observer else {
+            return Ok(());
+        };
+        observer
+            .admit(
+                ModelMemberObservation::Started {
+                    generation,
+                    identity,
+                },
+                cancellation,
+            )
+            .await
+    }
+
+    pub async fn content_available(
+        &self,
+        generation: u32,
+        identity: ObservedPartIdentity,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<(), ModelMemberError> {
+        let Some(observer) = &self.observer else {
+            return Ok(());
+        };
+        observer
+            .admit(
+                ModelMemberObservation::ContentAvailable {
+                    generation,
+                    identity,
+                },
+                cancellation,
+            )
+            .await
+    }
+
+    pub async fn submit(
+        &self,
+        generation: u32,
+        member_id: String,
+        payload: OpaquePayload,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<(), ModelMemberError> {
+        let Some(observer) = &self.observer else {
+            return Ok(());
+        };
+        observer
+            .admit(
+                ModelMemberObservation::Completed {
+                    generation,
+                    member_id,
+                    payload,
+                },
+                cancellation,
+            )
+            .await
+    }
+
+    pub async fn connection(
+        &self,
+        fact: ModelConnectionFact,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<(), ModelMemberError> {
+        let Some(observer) = &self.observer else {
+            return Ok(());
+        };
+        observer
+            .admit(ModelMemberObservation::Connection(fact), cancellation)
+            .await
     }
 
     pub fn api_telemetry(&self) -> Option<&Arc<dyn ModelTelemetry>> {
@@ -1538,6 +1660,9 @@ impl ModelProgressSender {
                 limit: output_limit,
                 charged: Default::default(),
             }),
+            observer: None,
+            context_recovery: None,
+            call_port: None,
         }
     }
 
@@ -1776,6 +1901,9 @@ impl ModelProgressSender {
                 sender,
                 telemetry: None,
                 output,
+                observer: None,
+                context_recovery: None,
+                call_port: None,
             },
             receiver,
         )
@@ -2034,6 +2162,7 @@ pub enum ModelFailureKind {
     UnsupportedContent,
     IncompatibleContext,
     ContextLimit,
+    OutputLimit,
     Unavailable,
     InvalidResponse,
     ImplementationPanicked,

@@ -133,14 +133,13 @@ impl SessionRuntime {
                 .state()
                 .session
                 .members
-                .entries
                 .get(thread_id)
                 .and_then(|entry| {
                     let native = entry.native().ok()?;
                     Some({
                         (
                             native.thread.clone(),
-                            entry.identity.parent_agent_id.is_none(),
+                            entry.identity().parent_agent_id.is_none(),
                         )
                     })
                 })

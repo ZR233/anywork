@@ -173,7 +173,7 @@ impl ThreadModel {
         let session = ModelSession::default();
         let invocation = ModelInvocationContext::new(session.clone())
             .with_cancellation(Some(request.cancellation.clone()))
-            .with_members(request.members.clone())
+            .with_stream(request.stream.clone())
             .with_billing_purpose("compaction".into())
             .with_prompt_cache_scope(crate::runtime::PromptCacheScope::conversation(
                 request.cache_scope_id.clone(),

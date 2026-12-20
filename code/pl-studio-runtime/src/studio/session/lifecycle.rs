@@ -1,6 +1,5 @@
 //! Studio resource handoff, preservation and publication around Core transactions.
 use super::*;
-use crate::session::native_preparation_scope;
 use pl_studio_protocol::prelude::ReleaseState;
 use pl_studio_session::shutdown::{MemberCloseReport, WriteConfirmation};
 
@@ -12,8 +11,9 @@ impl SessionRuntime {
         wait: crate::session::AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
         let scope = match resources {
-            crate::session::PreparedResources::Native(native) => native_preparation_scope(native),
+            crate::session::PreparedResources::Native(native) => native.clone(),
             crate::session::PreparedResources::Acp(acp) => {
+                use pl_studio_session::members::AcpMemberHost as _;
                 let purpose =
                     self.operation_close_purpose(id, crate::session::ClosePurpose::Preserve);
                 return acp.clone().close_member(purpose, wait).await;

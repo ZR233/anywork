@@ -72,7 +72,7 @@ struct RefusedFactory {
     owner: SessionRuntime,
     panic: bool,
 }
-impl StudioActivationFactory for RefusedFactory {
+impl StudioActivationFactory<crate::session::NativeResources> for RefusedFactory {
     async fn prepare_execution(
         &self,
         identity: &ThreadActivation,
@@ -86,13 +86,20 @@ impl StudioActivationFactory for RefusedFactory {
         );
         {
             let mut state = self.owner.0.state();
-            let mut entry = state.session.members.remove_entry(identity.id()).unwrap();
-            entry.identity = identity.agent.clone();
-            entry.native_mut()?.ready = false;
+            let entry = state.session.members.remove_entry(identity.id()).unwrap();
+            let crate::session::AgentRuntime::Native(mut native) = entry.runtime else {
+                unreachable!();
+            };
+            native.ready = false;
             state
                 .session
                 .members
-                .insert_entry(identity.id().into(), entry);
+                .insert_entry(AgentInstance::new(
+                    identity.agent.clone(),
+                    entry.binding,
+                    crate::session::AgentRuntime::Native(native),
+                ))
+                .unwrap();
         }
         assert!(
             !self.panic,
@@ -325,7 +332,13 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
             .await
             .unwrap();
         assert!(
-            owner.0.state().session.members.entries[id]
+            owner
+                .0
+                .state()
+                .session
+                .members
+                .get(id)
+                .expect("member")
                 .native()
                 .unwrap()
                 .thread
@@ -367,21 +380,24 @@ pub(crate) fn register_member(
     parent: Option<&str>,
     thread: AgentHost,
 ) {
-    owner.0.state().session.members.insert_entry(
-        id.into(),
-        AgentInstance {
-            identity: crate::AgentThreadIdentity {
+    owner
+        .0
+        .state()
+        .session
+        .members
+        .insert_entry(AgentInstance::new(
+            crate::AgentThreadIdentity {
                 session_id: owner.id().clone(),
                 agent_id: crate::AgentId::new(format!("agent-{id}")).unwrap(),
                 parent_agent_id: parent
                     .map(|id| crate::AgentId::new(format!("agent-{id}")).unwrap()),
                 thread_id: crate::ThreadId::new(id).unwrap(),
             },
-            binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
+            crate::AgentBinding::Native(crate::NativeAgentConfig {
                 route: None,
                 system_instructions: None,
             }),
-            runtime: crate::session::AgentRuntime::Native(Box::new(NativeThreadRuntime {
+            crate::session::AgentRuntime::Native(Box::new(NativeThreadRuntime {
                 attachment: pl_studio_session::members::NativeMemberAttachment {
                     resources: Arc::new(NativeResources::default()),
                     workspace_usage: None,
@@ -399,8 +415,8 @@ pub(crate) fn register_member(
                 ready: true,
                 thread,
             })),
-        },
-    );
+        ))
+        .unwrap();
 }
 
 async fn start_turn(

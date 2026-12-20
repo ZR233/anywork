@@ -216,10 +216,6 @@ impl EffectWindow {
     /// The gap check and the copy happen under one lock, so a concurrent durable release can never
     /// turn "no gap" into a silently empty page. The copy is bounded by `limit`, so reading a page
     /// never duplicates a whole window.
-    pub(super) fn page_after(&self, after: u64, limit: usize) -> WindowPage {
-        self.page_through(after, u64::MAX, limit)
-    }
-
     pub(super) fn page_through(&self, after: u64, through: u64, limit: usize) -> WindowPage {
         let state = self.read();
         if let Some(next_available) = state
@@ -758,6 +754,7 @@ impl ThreadSnapshot {
         self.process_capture_repairs = Default::default();
 
         if let Some(attempt) = self.attempts.last()
+            && attempt.status == AttemptStatus::Committed
             && let Some(facts) = &attempt.facts
             && let Some(usage) = attempt.usage().filter(|usage| usage.input_tokens.is_some())
         {
@@ -1089,11 +1086,10 @@ pub struct ActiveExecution {
 #[serde(rename_all = "camelCase")]
 pub enum ExecutionPhase {
     /// Work was selected; no Turn record and no storage wait exist yet.
+    #[serde(alias = "awaitingAdmission")]
     Preparing,
     /// Waiting for actual storage or output capacity.
     AwaitingStorage,
-    /// Historical preparation phase retained for decoding saved execution state.
-    AwaitingAdmission,
     /// The Turn is executing inside the owner.
     Running,
     /// A Program or a new event is needed before the next model request.

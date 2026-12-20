@@ -136,13 +136,7 @@ class BridgeAgentExecution {
           followupPending == other.followupPending;
 }
 
-enum BridgeAgentExecutionPhase {
-  preparing,
-  awaitingStorage,
-  awaitingAdmission,
-  running,
-  stopping,
-}
+enum BridgeAgentExecutionPhase { preparing, awaitingStorage, running, stopping }
 
 @freezed
 sealed class BridgeAgentState with _$BridgeAgentState {

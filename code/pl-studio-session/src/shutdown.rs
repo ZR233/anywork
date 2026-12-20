@@ -8,7 +8,10 @@ use std::{
 use futures::future::BoxFuture;
 use pl_studio_storage::ClosePurpose;
 
-use crate::{SessionId, ThreadAssemblyError, members::EntryRegistry};
+use crate::{
+    SessionId, ThreadAssemblyError,
+    members::{EntryRegistry, SessionBackends},
+};
 use pl_studio_protocol::prelude::{CloseStatus, ReleaseState};
 use std::{sync::Arc, time::Instant};
 
@@ -67,27 +70,26 @@ pub struct CloseBatch {
 
 /// Select the current independent roots. A late member whose parent is covered must be closed in
 /// a later batch: the earlier close no longer owns that dependency.
-pub fn select_uncovered<'a>(
-    members: &EntryRegistry,
+pub fn select_uncovered<'a, B: SessionBackends>(
+    members: &EntryRegistry<B>,
     unpublished: impl Iterator<Item = (&'a String, &'a str)>,
     covered: &BTreeSet<String>,
 ) -> CloseBatch {
     let parent_unavailable =
-        |parent: &str| !members.entries.contains_key(parent) || covered.contains(parent);
+        |parent: &str| !members.contains_thread(parent) || covered.contains(parent);
     let mut roots = Vec::new();
-    for (id, entry) in &members.entries {
+    for (id, entry) in members.iter() {
         if !covered.contains(id)
             && members
                 .membership_parent(entry)
                 .is_none_or(parent_unavailable)
         {
-            roots.push(id.clone());
+            roots.push(id.to_owned());
         }
     }
     let mut orphan_unpublished = Vec::new();
     for (id, parent) in unpublished {
-        if !covered.contains(id) && !members.entries.contains_key(id) && parent_unavailable(parent)
-        {
+        if !covered.contains(id) && !members.contains_thread(id) && parent_unavailable(parent) {
             orphan_unpublished.push(id.clone());
         }
     }

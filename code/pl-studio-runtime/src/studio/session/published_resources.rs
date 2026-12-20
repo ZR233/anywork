@@ -101,7 +101,7 @@ impl SessionRuntime {
                 }
                 Ok(())
             };
-            for (id, entry) in &state.session.members.entries {
+            for (id, entry) in state.session.members.iter() {
                 observe(id, state.session.members.membership_parent(entry))?;
             }
             for (id, entry) in state.session.activation.preparations() {
@@ -315,7 +315,7 @@ impl SessionRuntime {
         }
         let mut state = self.0.state();
         for (_, id) in targets {
-            if let Some(entry) = state.session.members.entries.get(id)
+            if let Some(entry) = state.session.members.get(id)
                 && entry.native().is_ok_and(|native| {
                     native
                         .workspace_disposition
@@ -327,17 +327,15 @@ impl SessionRuntime {
         }
         let standalone = state.host.agent_services.is_none();
         for (_, id) in targets {
-            if let Some(entry) = state.session.members.entries.get_mut(id) {
-                // Standalone assemblers have no Studio persistence contract. Studio seals only
-                // admission here: publishing Cleanup before a successful flush would let ordinary
-                // shutdown consume an uncommitted request after the owned close fails.
-                if standalone && let Ok(native) = entry.native_mut() {
-                    if native.workspace_disposition != Some(disposition) {
-                        native.published_resources_closed = false;
-                    }
-                    native.workspace_disposition = Some(disposition);
-                    native.ready = false;
+            // Standalone assemblers have no Studio persistence contract. Studio seals only
+            // admission here: publishing Cleanup before a successful flush would let ordinary
+            // shutdown consume an uncommitted request after the owned close fails.
+            if standalone && let Some(native) = state.session.members.native_mut(id) {
+                if native.workspace_disposition != Some(disposition) {
+                    native.published_resources_closed = false;
                 }
+                native.workspace_disposition = Some(disposition);
+                native.ready = false;
             }
         }
         Ok(close_seal)
@@ -351,21 +349,20 @@ impl SessionRuntime {
         disposition: WorkspaceRelease,
     ) -> Result<(), ThreadAssemblyError> {
         let mut state = self.0.state();
-        let entry = state
+        let native = state
             .session
             .members
-            .entries
-            .get_mut(id)
+            .native_mut(id)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-        if let Some(current) = entry.native()?.workspace_disposition {
+        if let Some(current) = native.workspace_disposition {
             if current != disposition {
                 return Err(ThreadAssemblyError::CloseDisposition(id.to_owned()));
             }
         } else {
             // A previous default Preserve is not an explicit policy; first durable Cleanup must
             // still run even if that ordinary resource retirement had already completed.
-            entry.native_mut()?.published_resources_closed = false;
-            entry.native_mut()?.workspace_disposition = Some(disposition);
+            native.published_resources_closed = false;
+            native.workspace_disposition = Some(disposition);
         }
         Ok(())
     }
@@ -499,7 +496,7 @@ mod archive_scope_tests {
         )>,
     }
 
-    impl StudioChildFactory for Disposal {
+    impl StudioChildFactory<crate::session::NativeResources> for Disposal {
         type Admission = ();
 
         async fn admit(
@@ -656,12 +653,13 @@ mod archive_scope_tests {
         let activation = crate::session::ThreadActivation::native_test("child", Some("root"));
         {
             let mut state = owner.0.state();
-            state.session.members.insert_entry(
-                "child".into(),
-                crate::session::AgentInstance {
-                    identity: activation.agent,
-                    binding: activation.binding,
-                    runtime: crate::session::AgentRuntime::Native(Box::new(
+            state
+                .session
+                .members
+                .insert_entry(crate::session::AgentInstance::new(
+                    activation.agent,
+                    activation.binding,
+                    crate::session::AgentRuntime::Native(Box::new(
                         crate::session::NativeThreadRuntime {
                             attachment: pl_studio_session::members::NativeMemberAttachment {
                                 resources: Arc::new(crate::session::NativeResources::default()),
@@ -683,8 +681,8 @@ mod archive_scope_tests {
                             thread: child,
                         },
                     )),
-                },
-            );
+                ))
+                .unwrap();
             state.session.insert_unpublished_child_for_test(
                 "child".into(),
                 unpublished_child(
@@ -706,15 +704,7 @@ mod archive_scope_tests {
         ));
         assert!(owner.0.state().session.is_unpublished_child("child"));
         owner.drain_archive_preparations(&scope).await.unwrap();
-        assert!(
-            !owner
-                .0
-                .state()
-                .session
-                .members
-                .entries
-                .contains_key("child")
-        );
+        assert!(!owner.0.state().session.members.contains_thread("child"));
         assert!(!resource.exists());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         drop(scope);

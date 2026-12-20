@@ -163,7 +163,8 @@ impl FirstInputDriver {
         delta.session_upserts = vec![session];
         // Stage before publication: a directory observer may concurrently
         // activate this identity, and must use this exact request route.
-        self.commands
+        let _initial_route_guard = self
+            .commands
             .thread_factory
             .stage_initial_route(&thread.id, selector);
         if let Some(exporter) = &self.run_export {
@@ -174,7 +175,6 @@ impl FirstInputDriver {
             if let Some(exporter) = &self.run_export {
                 exporter.unenroll_or_abort_root(&thread.id, "start_thread_directory_failed");
             }
-            self.commands.thread_factory.clear_initial_route(&thread.id);
             self.clear_creating_session_worktree(&session_lease);
             let error = match self
                 .preserve_session_worktree(
@@ -214,7 +214,7 @@ impl FirstInputDriver {
             .domain
             .submit_native_draft_input(prompt, &draft_start)
             .await;
-        self.commands.thread_factory.clear_initial_route(&thread.id);
+        drop(_initial_route_guard);
         tracing::debug!(target: "thread_preparation", thread_id = %thread.id, stage = "first_input", elapsed_ms = submission_started.elapsed().as_millis() as u64, success = submission.is_ok(), total_elapsed_ms = started.elapsed().as_millis() as u64, "completed");
         let submission = match submission {
             Ok(submission) => submission,

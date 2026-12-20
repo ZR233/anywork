@@ -2228,8 +2228,7 @@ async fn compaction_keeps_recent_execution_proof_without_reexecuting_the_tool() 
                 committed_private_context: None,
                 resources: None,
                 cancellation: Default::default(),
-                progress: None,
-                members: None,
+                stream: None,
             },
             ThreadCompactionOptions {
                 strategy: ThreadCompactionStrategy::TextSummary,
@@ -2487,8 +2486,7 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
         committed_private_context: None,
         resources: None,
         cancellation: Default::default(),
-        progress: None,
-        members: None,
+        stream: None,
     };
     let call = session.prepare(request.clone()).await.unwrap();
     call.execute().await.unwrap();

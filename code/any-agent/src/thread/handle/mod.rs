@@ -1,4 +1,4 @@
-//! Bounded priority command submission and independent snapshot/event/interrupt handles.
+//! Bounded command submission and independent snapshot/event/interrupt handles.
 use super::*;
 
 mod commands;

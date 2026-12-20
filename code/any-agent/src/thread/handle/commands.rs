@@ -1,7 +1,7 @@
-//! Priority-split owner commands: Tier 1 user controls vs Tier 2 internal runtime events.
+//! Owner command and internal runtime event protocols.
 use super::*;
 
-/// Tier 1 (priority) commands initiated directly by user/host control actions.
+/// Commands initiated directly by user/host control actions.
 #[derive(Debug)]
 pub(in crate::thread) enum UserCommand {
     SubmitExternal(
@@ -218,7 +218,7 @@ impl UserCommand {
     }
 }
 
-/// Tier 2 general runtime/tool/context events processed after ready Tier 1 user commands.
+/// Runtime, tool, and context events settled by the Thread owner.
 #[derive(Debug)]
 pub(in crate::thread) enum LoopEvent {
     ReadResume(
@@ -338,7 +338,6 @@ pub(in crate::thread) enum LoopEvent {
         target: String,
         reply: oneshot::Sender<Result<task::TaskCancellationReceipt, ThreadError>>,
     },
-    RetryHistoryAdmission(oneshot::Sender<Result<(), ThreadError>>),
     ResumeStorage {
         generation: u64,
         reply: oneshot::Sender<Result<(), ThreadError>>,
@@ -405,13 +404,13 @@ pub(in crate::thread) enum LoopEvent {
         Vec<RuntimeFact>,
         oneshot::Sender<Result<ContextSnapshot, ThreadError>>,
     ),
+    ReplaceContext(
+        ReplaceContext,
+        oneshot::Sender<Result<ContextSnapshot, ThreadError>>,
+    ),
     CompactContext(
         u64,
         CancellationToken,
-        oneshot::Sender<Result<ContextSnapshot, ThreadError>>,
-    ),
-    ReplaceContext(
-        ReplaceContext,
         oneshot::Sender<Result<ContextSnapshot, ThreadError>>,
     ),
     Step(
@@ -451,7 +450,6 @@ impl LoopEvent {
             | Self::ToolExecutionMetadata { reply, .. }
             | Self::ToolOutputStorageFault { reply, .. }
             | Self::RecordTaskObservation { reply, .. }
-            | Self::RetryHistoryAdmission(reply)
             | Self::ResumeStorage { reply, .. } => send(reply, error),
             Self::ValidateExecution { reply, .. } => send(reply, error),
             Self::LiveInteraction { reply, .. } => send(reply, error),
@@ -471,8 +469,8 @@ impl LoopEvent {
             Self::Retry { reply, .. } | Self::Step(_, reply) => send(reply, error),
             Self::PatchRuntimeFacts(_, reply)
             | Self::UpdateFacts(_, reply)
-            | Self::CompactContext(_, _, reply)
-            | Self::ReplaceContext(_, reply) => send(reply, error),
+            | Self::ReplaceContext(_, reply)
+            | Self::CompactContext(_, _, reply) => send(reply, error),
         }
     }
 }

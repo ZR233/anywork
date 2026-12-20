@@ -471,33 +471,44 @@ impl StudioThreadFactory {
         {
             let skills_started = std::time::Instant::now();
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_skills", "starting");
-            let catalog = if matches!(preparation, CatalogPreparation::Refresh { .. }) {
-                let catalog = self
-                    .services
-                    .skills
-                    .freeze_thread_catalog(
-                        &root,
-                        &config.skills,
-                        cancellation.clone(),
-                        Some(Arc::new(execution.files())),
-                    )
-                    .await
-                    .map_err(|error| resource_error("refresh Thread skill catalog", error))?;
-                let sources = catalog.discovery_sources();
-                Some((catalog, sources))
-            } else {
-                self.services
-                    .skills
-                    .prepare_thread_catalog(
-                        &project.id,
-                        &root,
-                        &config.skills,
-                        cancellation.clone(),
-                        Some(Arc::new(execution.files())),
-                    )
-                    .await
-                    .map_err(|error| resource_error("discover child skills", error))?
+            let is_worktree_root = remote.is_none() && {
+                let project_root = std::path::Path::new(&project.path);
+                match (
+                    dunce::canonicalize(&root),
+                    dunce::canonicalize(project_root),
+                ) {
+                    (Ok(actual), Ok(base)) => actual != base,
+                    _ => root != project_root,
+                }
             };
+            let catalog =
+                if matches!(preparation, CatalogPreparation::Refresh { .. }) || is_worktree_root {
+                    let catalog = self
+                        .services
+                        .skills
+                        .freeze_thread_catalog(
+                            &root,
+                            &config.skills,
+                            cancellation.clone(),
+                            Some(Arc::new(execution.files())),
+                        )
+                        .await
+                        .map_err(|error| resource_error("refresh Thread skill catalog", error))?;
+                    let sources = catalog.discovery_sources();
+                    Some((catalog, sources))
+                } else {
+                    self.services
+                        .skills
+                        .prepare_thread_catalog(
+                            &project.id,
+                            &root,
+                            &config.skills,
+                            cancellation.clone(),
+                            Some(Arc::new(execution.files())),
+                        )
+                        .await
+                        .map_err(|error| resource_error("discover child skills", error))?
+                };
             if let Some((catalog, sources)) = catalog {
                 skill_catalog = Some(catalog.clone());
                 tools = tools.with_skills(sources)?;

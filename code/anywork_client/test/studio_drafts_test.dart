@@ -1,3 +1,4 @@
+import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/observation_composition.dart';
 
@@ -506,6 +507,7 @@ ChildInteractionSummary _childInteractionSummary(String childThreadId) =>
 Future<AnyworkClient> _client(
   _DraftTransport transport, {
   String id = 'client',
+  List<AcpAccountSettingsView> acpAccounts = const [],
 }) async {
   final coordinator = SettingsWriteCoordinator();
   final board = MutationBoard(clientId: id);
@@ -569,6 +571,7 @@ Future<AnyworkClient> _client(
         ],
       ),
     ],
+    acpAccounts: acpAccounts,
     modeModelRoutes: const [
       ModeModelRouteView(
         modeId: ThreadModeId.auto,
@@ -680,11 +683,49 @@ void main() {
     await owner.open(_project.id);
     owner.updateDraft(_project.id, '初稿');
     owner.updateDraft(_project.id, '退出前的最新输入');
-    expect((await transport.openSessionDraft()).edit.project.text, isEmpty);
+    expect(
+      (await transport.openSessionDraft(workspaceId: _project.id))
+          .edit
+          .project
+          .text,
+      isEmpty,
+    );
     await owner.flushForExit();
     owner.updateDraft(_project.id, '退出后不能写入');
-    expect((await transport.openSessionDraft()).edit.project.text, '退出前的最新输入');
+    expect(
+      (await transport.openSessionDraft(workspaceId: _project.id))
+          .edit
+          .project
+          .text,
+      '退出前的最新输入',
+    );
     expect(await owner.submit(_project.id), isFalse);
+  });
+
+  test('discard clears model, effort, and service tier intents so next new session starts clean', () async {
+    final transport = _DraftTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    final owner = client.drafts.startDraft;
+    await owner.open(_project.id);
+    owner.updateDraft(_project.id, 'draft with custom model');
+    owner.setModelIntent(ThreadModeId.auto, 'acc-custom', 'model-custom');
+    owner.setEffortIntent(ThreadModeId.auto, 'high');
+    owner.setServiceTierIntent(ThreadModeId.auto, 'fast');
+    expect(owner.state.modelIntents, isNotEmpty);
+    expect(owner.state.effortIntents, isNotEmpty);
+    expect(owner.state.serviceTierIntents, isNotEmpty);
+
+    await owner.discard();
+    expect(owner.state.modelIntents, isEmpty);
+    expect(owner.state.effortIntents, isEmpty);
+    expect(owner.state.serviceTierIntents, isEmpty);
+
+    await owner.open(_project.id);
+    expect(owner.state.forProject(_project.id).text, isEmpty);
+    expect(owner.state.modelIntents, isEmpty);
+    expect(owner.state.effortIntents, isEmpty);
+    expect(owner.state.serviceTierIntents, isEmpty);
   });
 
   test(
@@ -3940,4 +3981,524 @@ void main() {
     await owner.discard();
     await _close(client, transport);
   });
+
+  test('workspace A in-flight submit does not block workspace B editing, attachments, or submit, and settling/discarding A preserves B', () async {
+    final transport = _MultiWorkspaceDraftTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    const projectB = StudioProject(
+      id: 'project-b',
+      name: 'Project B',
+      path: '/project-b',
+    );
+    client.project.applyProjectDirectory(
+      ProjectDirectoryState(values: const [_project, projectB], revision: 2),
+    );
+    final owner = client.drafts.startDraft;
+
+    // Open and populate workspace A.
+    await owner.open(_project.id);
+    owner.updateDraft(_project.id, 'draft for A');
+    owner.setModelIntent(ThreadModeId.auto, 'account', 'beta');
+    owner.setEffortIntent(ThreadModeId.auto, 'high');
+    owner.setServiceTierIntent(ThreadModeId.auto, 'fast');
+    await client.drafts.attachments.admitNewThread(
+      workspaceId: _project.id,
+      mode: ThreadModeId.auto,
+      sources: [const AttachmentSource.localFile('/workspace-a/a.txt')],
+    );
+
+    // Start submitting workspace A and hold it in flight.
+    final submitA = owner.submit(_project.id);
+    final startedA = await transport.enteredFor(_project.id).future;
+    expect(startedA.input.text, 'draft for A');
+    expect(owner.state.submitting, isTrue);
+
+    // Switch to workspace B while A is still submitting.
+    await owner.open(projectB.id);
+    expect(owner.state.submitting, isFalse);
+    expect(owner.state.forProject(projectB.id).text, isEmpty);
+    expect(owner.state.modelIntents, isEmpty);
+    expect(owner.state.effortIntents, isEmpty);
+    expect(owner.state.serviceTierIntents, isEmpty);
+
+    // Edit, attach, and submit workspace B independently while A is still in flight.
+    owner.updateDraft(projectB.id, 'draft for B');
+    await client.drafts.attachments.admitNewThread(
+      workspaceId: projectB.id,
+      mode: ThreadModeId.auto,
+      sources: [const AttachmentSource.localFile('/workspace-b/b.txt')],
+    );
+    expect(
+      client.drafts.attachments.state.newThread(projectB.id).attachments,
+      hasLength(1),
+    );
+    expect(
+      client.drafts.attachments.state
+          .newThread(projectB.id)
+          .attachments
+          .single
+          .filename,
+      'b.txt',
+    );
+
+    // Complete A's submit while B is active; B's draft and attachment must remain intact.
+    final draftIdA = transport.storedDraftFor(_project.id)!.threadId;
+    transport.completeStart(
+      _project.id,
+      StartNewThreadResult(
+        thread: _thread(draftIdA),
+        receipt: SubmitPromptReceipt(
+          threadId: draftIdA,
+          inputId: startedA.input.inputId,
+          cursor: 1,
+        ),
+      ),
+    );
+    expect(await submitA, isTrue);
+    expect(owner.state.forProject(projectB.id).text, 'draft for B');
+    expect(
+      client.drafts.attachments.state.newThread(projectB.id).attachments,
+      hasLength(1),
+    );
+
+    // Switch to A, create a new draft, discard A, and confirm B is untouched.
+    await owner.open(_project.id);
+    owner.updateDraft(_project.id, 'discardable A');
+    await owner.discard();
+    await owner.open(projectB.id);
+    expect(owner.state.forProject(projectB.id).text, 'draft for B');
+    expect(
+      client.drafts.attachments.state.newThread(projectB.id).attachments,
+      hasLength(1),
+    );
+
+    // Now submit B and verify it completes cleanly with B's payload.
+    final draftIdB = transport.storedDraftFor(projectB.id)!.threadId;
+    final submitB = owner.submit(projectB.id);
+    final startedB = await transport.enteredFor(projectB.id).future;
+    expect(startedB.input.text, 'draft for B');
+    expect(startedB.input.attachments.single.filename, 'b.txt');
+    transport.completeStart(
+      projectB.id,
+      StartNewThreadResult(
+        thread: StudioThread(
+          id: draftIdB,
+          workspaceId: projectB.id,
+          title: 'Thread B',
+          mode: ThreadModeId.auto,
+          delegationMode: DelegationMode.profile,
+          delegationPreference: DelegationPreference.balanced,
+          updatedAt: DateTime.utc(2026),
+          rootThreadId: '',
+          workspacePath: projectB.path,
+        ),
+        receipt: SubmitPromptReceipt(
+          threadId: draftIdB,
+          inputId: startedB.input.inputId,
+          cursor: 1,
+        ),
+      ),
+    );
+    expect(await submitB, isTrue);
+  });
+
+  test('rapid workspace switching and stale ACP config callbacks never overwrite another workspace', () async {
+    final transport = _MultiWorkspaceDraftTransport();
+    final client = await _client(
+      transport,
+      acpAccounts: [
+        AcpAccountSettingsView(
+          accountId: 'acp-a',
+          name: 'ACP A',
+          documentRevision: BigInt.one,
+          connectionRevision: 1,
+        ),
+        AcpAccountSettingsView(
+          accountId: 'acp-b',
+          name: 'ACP B',
+          documentRevision: BigInt.one,
+          connectionRevision: 1,
+        ),
+      ],
+    );
+    addTearDown(() => _close(client, transport));
+    const projectB = StudioProject(
+      id: 'project-b',
+      name: 'Project B',
+      path: '/project-b',
+    );
+    client.project.applyProjectDirectory(
+      ProjectDirectoryState(values: const [_project, projectB], revision: 2),
+    );
+    final owner = client.drafts.startDraft;
+
+    // Workspace A selects ACP A, whose configuration read stays in flight.
+    await owner.open(_project.id);
+    owner.updateDraft(_project.id, 'A text');
+    final configA = transport.deferAcpConfig('acp-a');
+    owner.setAcpService(_project.id, 'acp-a');
+
+    // Switch to Workspace B and select ACP B, which resolves immediately.
+    await owner.open(projectB.id);
+    owner.updateDraft(projectB.id, 'B text');
+    final configB = transport.deferAcpConfig('acp-b');
+    owner.setAcpService(projectB.id, 'acp-b');
+    configB.complete(
+      DraftAcpCacheState(
+        DraftAcpCachePhase.ready,
+        snapshot: DraftAcpConfiguration(
+          accountId: 'acp-b',
+          connectionRevision: 1,
+          fetchedAt: DateTime.utc(2026),
+          options: [
+            AcpSessionConfigOptionView(
+              id: const AcpConfigId('opt-b'),
+              name: 'Option B',
+              kind: AcpSelectConfigView(
+                currentValue: const AcpConfigValueId('val-b'),
+                options: AcpUngroupedOptionsView(const [
+                  AcpSelectOptionView(
+                    value: AcpConfigValueId('val-b'),
+                    name: 'Val B',
+                  ),
+                ]),
+              ),
+            ),
+          ],
+          modes: null,
+        ),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(owner.state.forProject(projectB.id).acpAccountId, 'acp-b');
+    expect(owner.acpConfiguration.value?.snapshot?.accountId, 'acp-b');
+
+    // Now Workspace A's slow ACP config callback completes while B is active.
+    configA.complete(
+      DraftAcpCacheState(
+        DraftAcpCachePhase.ready,
+        snapshot: DraftAcpConfiguration(
+          accountId: 'acp-a',
+          connectionRevision: 1,
+          fetchedAt: DateTime.utc(2026),
+          options: [
+            AcpSessionConfigOptionView(
+              id: const AcpConfigId('opt-a'),
+              name: 'Option A',
+              kind: AcpSelectConfigView(
+                currentValue: const AcpConfigValueId('val-a'),
+                options: AcpUngroupedOptionsView(const [
+                  AcpSelectOptionView(
+                    value: AcpConfigValueId('val-a'),
+                    name: 'Val A',
+                  ),
+                ]),
+              ),
+            ),
+          ],
+          modes: null,
+        ),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    // Workspace B's active projection must remain untouched by A's callback.
+    expect(owner.state.forProject(projectB.id).text, 'B text');
+    expect(owner.state.forProject(projectB.id).acpAccountId, 'acp-b');
+    expect(owner.acpConfiguration.value?.snapshot?.accountId, 'acp-b');
+
+    // Switching back to A shows A's own text and ACP A config.
+    await owner.open(_project.id);
+    expect(owner.state.forProject(_project.id).text, 'A text');
+    expect(owner.state.forProject(_project.id).acpAccountId, 'acp-a');
+    expect(owner.acpConfiguration.value?.snapshot?.accountId, 'acp-a');
+  });
+
+  test('archiving a workspace flushes unsaved edits for reopen without affecting other workspaces or explicit discard', () async {
+    const projectB = StudioProject(
+      id: 'ws-b',
+      name: 'Workspace B',
+      path: '/workspace-b',
+    );
+    final transport = _MultiWorkspaceDraftTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    client.project.applyProjectDirectory(
+      ProjectDirectoryState(values: const [_project, projectB], revision: 2),
+    );
+    final owner = client.drafts.startDraft;
+
+    await owner.open(projectB.id);
+    owner.updateDraft(projectB.id, 'keep workspace B');
+
+    // Fast edit on workspace A followed immediately by archive before the 300ms timer fires.
+    await owner.open(_project.id);
+    owner.updateDraft(_project.id, 'unsaved A before archive');
+    await owner.discardProject(_project.id);
+
+    expect(owner.state.project.text, isEmpty);
+
+    // Workspace B remains intact and unaffected.
+    await owner.open(projectB.id);
+    expect(owner.state.forProject(projectB.id).text, 'keep workspace B');
+
+    // Reopening archived workspace A restores the flushed draft from persistence.
+    await owner.open(_project.id);
+    expect(
+      owner.state.forProject(_project.id).text,
+      'unsaved A before archive',
+    );
+
+    // Explicit discard deletes A's persisted draft without affecting B.
+    await owner.discard();
+    expect(owner.state.forProject(_project.id).text, isEmpty);
+    await owner.open(projectB.id);
+    expect(owner.state.forProject(projectB.id).text, 'keep workspace B');
+    await owner.discardProject(_project.id);
+    await owner.open(_project.id);
+    expect(owner.state.forProject(_project.id).text, isEmpty);
+  });
+
+  test('archiving during in-flight submit joins settlement, preserves recovery, and blocks stale controller callbacks', () async {
+    final transport = _GatedArchiveSubmitTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    final owner = client.drafts.startDraft;
+
+    await owner.open(_project.id);
+    owner.updateDraft(_project.id, 'submit before archive');
+    final submitting = owner.submit(_project.id);
+    final entered = await transport.submitEntered.future;
+
+    // Archive while submit is in flight; controller detaches immediately but joins settlement.
+    final archiving = owner.discardProject(_project.id);
+    expect(owner.state.project.text, isEmpty);
+    expect(owner.state.preparations[_project.id], isNull);
+
+    // Reopen workspace immediately while old controller is still settling.
+    final reopening = owner.open(_project.id);
+    await Future<void>.delayed(Duration.zero);
+
+    // Late progress from the detached controller must not overwrite Manager preparations.
+    entered.onProgress(
+      ThreadPreparationProgress(
+        workspaceId: _project.id,
+        inputId: entered.request.operationId,
+        stage: ThreadPreparationStage.creatingWorktree,
+        workspacePath: '/isolated/worktree',
+      ),
+    );
+    expect(owner.state.preparations[_project.id], isNull);
+
+    // Complete the old controller's submission with SessionDraftNeedsInput:
+    // recovery obligation must still transfer to the created thread's composer.
+    transport.submitReply.complete(
+      SessionDraftNeedsInput(
+        entered.request.threadId,
+        StateError('model turn rejected'),
+      ),
+    );
+
+    expect(await submitting, isTrue);
+    await archiving;
+    await reopening;
+
+    // Created thread retains the recovered draft text.
+    expect(
+      client.drafts.composer(entered.request.threadId).state.draft,
+      'submit before archive',
+    );
+    // Reopened workspace starts clean with no stale preparation or submission badges.
+    expect(owner.state.forProject(_project.id).text, isEmpty);
+    expect(owner.state.preparations[_project.id], isNull);
+    expect(owner.submissions.value[_project.id], isNull);
+  });
+
+  test('DirectoryCommands.archiveProject flushes debounced edits before backend archive rejects saves', () async {
+    final transport = _ArchiveRejectsDraftSaveTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    final owner = client.drafts.startDraft;
+
+    await owner.open(_project.id);
+    // Edit and immediately archive within the 300ms debounce window.
+    owner.updateDraft(_project.id, 'fast edit before archive');
+    await client.directoryCommands.archiveProject(_project.id);
+
+    expect(transport.events, ['save:${_project.id}', 'archive:${_project.id}']);
+    expect(owner.state.project.text, isEmpty);
+
+    // Unarchive/reopen restores the flushed draft text cleanly.
+    transport.archivedWorkspaces.remove(_project.id);
+    await owner.open(_project.id);
+    expect(
+      owner.state.forProject(_project.id).text,
+      'fast edit before archive',
+    );
+
+    // If flushing the draft fails before archive, archiveProject must not silently drop the draft.
+    transport.failNextSave = true;
+    owner.updateDraft(_project.id, 'unsaved edit must survive failed flush');
+    await expectLater(
+      client.directoryCommands.archiveProject(_project.id),
+      throwsStateError,
+    );
+    expect(transport.archivedWorkspaces, isNot(contains(_project.id)));
+    expect(
+      owner.state.forProject(_project.id).text,
+      'unsaved edit must survive failed flush',
+    );
+  });
+}
+
+final class _ArchiveRejectsDraftSaveTransport extends _DraftTransport {
+  final Set<String> archivedWorkspaces = {};
+  final List<String> events = [];
+  bool failNextSave = false;
+
+  @override
+  Future<void> archiveProject(String workspaceId) async {
+    archivedWorkspaces.add(workspaceId);
+    events.add('archive:$workspaceId');
+  }
+
+  @override
+  Future<SavedSessionDraft> saveSessionDraft(
+    String threadId,
+    int expectedRevision,
+    SessionDraftEdit edit,
+  ) async {
+    if (failNextSave) {
+      failNextSave = false;
+      throw StateError('transient draft save failure');
+    }
+    if (edit.workspaceId case final workspaceId?
+        when archivedWorkspaces.contains(workspaceId)) {
+      throw StateError('selected Project not found');
+    }
+    events.add('save:${edit.workspaceId}');
+    return super.saveSessionDraft(threadId, expectedRevision, edit);
+  }
+}
+
+final class _GatedArchiveSubmitTransport extends _DraftTransport {
+  final submitEntered =
+      Completer<
+        ({
+          SessionDraftStartRequest request,
+          void Function(ThreadPreparationProgress) onProgress,
+        })
+      >();
+  final submitReply = Completer<SessionDraftStartResult>();
+
+  @override
+  Future<SessionDraftStartResult> submitSessionDraft(
+    SessionDraftStartRequest request, {
+    required void Function(ThreadPreparationProgress) onProgress,
+  }) async {
+    submitEntered.complete((request: request, onProgress: onProgress));
+    final result = await submitReply.future;
+    if (result is SessionDraftNeedsInput) {
+      await super.discardSessionDraft(
+        request.threadId,
+        request.expectedRevision,
+      );
+    }
+    return result;
+  }
+}
+
+final class _MultiWorkspaceDraftTransport extends _DraftTransport {
+  final Map<
+    String,
+    Completer<
+      ({
+        StudioPromptInput input,
+        ModeModelRouteView route,
+        String? serviceTier,
+        ThreadModeId mode,
+        DelegationMode delegationMode,
+        DelegationPreference delegationPreference,
+        String? workspaceMode,
+      })
+    >
+  >
+  _entered = {};
+  final Map<String, StreamController<NewThreadStartEvent>> _streams = {};
+  final Map<String, Completer<DraftAcpCacheState>> _acpConfigs = {};
+
+  Completer<
+    ({
+      StudioPromptInput input,
+      ModeModelRouteView route,
+      String? serviceTier,
+      ThreadModeId mode,
+      DelegationMode delegationMode,
+      DelegationPreference delegationPreference,
+      String? workspaceMode,
+    })
+  >
+  enteredFor(String workspaceId) =>
+      _entered.putIfAbsent(workspaceId, () => Completer());
+
+  void completeStart(String workspaceId, StartNewThreadResult result) {
+    seedThread(_row(result.thread.id));
+    final stream = _streams[workspaceId]!;
+    stream.add(NewThreadStartSucceeded(result));
+    unawaited(stream.close());
+  }
+
+  Completer<DraftAcpCacheState> deferAcpConfig(String accountId) {
+    final completer = Completer<DraftAcpCacheState>();
+    _acpConfigs[accountId] = completer;
+    return completer;
+  }
+
+  @override
+  Future<DraftAcpCacheState> readDraftAcpConfiguration(
+    String accountId,
+    int expectedConnectionRevision, {
+    bool refresh = false,
+  }) {
+    if (_acpConfigs[accountId] case final deferred?) {
+      return deferred.future;
+    }
+    return super.readDraftAcpConfiguration(
+      accountId,
+      expectedConnectionRevision,
+      refresh: refresh,
+    );
+  }
+
+  @override
+  Stream<NewThreadStartEvent> startNewThread(
+    String workspaceId,
+    StudioPromptInput input,
+    ThreadModeId mode, {
+    required ModeModelRouteView route,
+    String? serviceTier,
+    required DelegationMode delegationMode,
+    required DelegationPreference delegationPreference,
+    String? workspaceMode,
+    String? worktreeBaseRef,
+  }) {
+    startCalls += 1;
+    final stream = StreamController<NewThreadStartEvent>.broadcast();
+    _streams[workspaceId] = stream;
+    addTearDown(() => stream.close());
+    final entered = enteredFor(workspaceId);
+    if (!entered.isCompleted) {
+      entered.complete((
+        input: input,
+        route: route,
+        serviceTier: serviceTier,
+        mode: mode,
+        delegationMode: delegationMode,
+        delegationPreference: delegationPreference,
+        workspaceMode: workspaceMode,
+      ));
+    }
+    return stream.stream;
+  }
 }
