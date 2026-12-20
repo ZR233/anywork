@@ -21,7 +21,7 @@
 
 原生会话有两个独立的观察出口。主循环在同一切面更新 `LoopEventBus` 的最新内存视图与单调序号。订阅时原子取得初始视图及游标。后续广播仅传递事件、提交序号与本批所需的调用归属，避免慢观察者固定旧视图。提交观察者用最新发布水位唤醒，按序从同一个 `EffectWindow` 读取正文，遇到已释放前缀显式报告缺口。模型适配器在实际传输时直接向 `ApiTelemetryBus` 发布观测。历史仍经 `EffectWindow`、`HistoryExport` 及可靠写入端口交接，模型适配器通过 `ApiCallEventSink` 投递已完成的调用，统计写入在独立任务中推进。独立的 `CurrentWriter` 按已发布业务版本增量保存消息和执行检查点。运行期主循环只读内存。
 
-每个 Native Thread 只有一个串行执行决策循环：一份确认状态、一份 `Enabled`／`Paused(reason)` 授权和一个 ActiveRun。主循环采用三层优先级窗口：Tier 0（非阻塞取消与关闭令牌）→ Tier 1（`user_rx` 用户消息、打断继续、精确停止、交互/权限决议与手动压缩）→ Tier 2（`event_rx` 模型流事件、工具完成与进度、邮箱消息与后台维护完成）。模型调用、上下文压缩（单一在途 `PrimaryIO`）与并发工具执行（`ToolTasks`）均在外部异步任务中运行并通过 `event_rx` 回流，主循环处理事件与派发从不阻塞在外部 I/O 上。
+每个 Native Thread 只有一个串行执行决策循环：一份确认状态、一份 `Enabled`／`Paused(reason)` 授权和一个 ActiveRun。主循环在 `tokio::select! { biased; ... }` 上严格执行优先级窗口：Tier 0（非阻塞取消与关闭令牌）→ Tier 1（`user_rx` 用户消息、打断继续、精确停止、交互/权限决议与手动压缩 `CompactContext`）→ 在途主步骤与同步往返准入（`primary` / `model_members` / `compaction_call`）→ Tier 2（`event_rx` 运行时控制事件、任务生命周期与邮箱消息）→ 低优先级工具实时进度（独立有界 `progress_rx` 通道，避免高频遥测背压关键控制）与复用 pinned 定时器。模型调用、上下文压缩（单一在途 `PrimaryIO`）与并发工具执行（`ToolTasks`）均在外部异步任务中运行，主循环处理事件与派发从不阻塞在外部 I/O 上。`last_attempt_usage` 上下文基线仅由已提交成功尝试（`AttemptStatus::Committed`）更新，失败尝试的计费通过结算通道独立入账而不污染压缩水位。
 
 模型流式输出通过单一有序端口（`ModelStreamSender`）交付流式增量、part 开始/完成与连接恢复态，不再并存 `ModelProgressSender` 与 `ModelMemberSender` 双通道。运行期工具任务结果在内核内存表中保留供 `TaskAccess` 直接查询，严禁在实时主循环中回查历史数据库。
 
@@ -71,7 +71,7 @@ owner 在一次串行处理中验证身份、预留原输出预算、登记原�
 
 正常保留式关闭停止新准入，收束已开始调用并等待已受理结算的原 writer 确认，再越过最终保存栅栏。Current 的及时摘要与真实保存状态分别表达；保存失败保留原件与责任。关闭不开放新的结算或一般扩展写入，永久删除仍遵守自己的生命周期契约。
 
-`ModelRequest.members` 是调用所有者提供的可选 `ModelMemberSender`，与 `progress` 分开。`submit(generation, member_id, payload)` 只接收适配器已校验的独立结束事实；Core 补入原 `turn_id/attempt_id`，形成 `ModelCompletedMember`。`member_id` 是厂商真实成员身份，part 身份及内容由模型拥有的版本化 `OpaquePayload` 表达，Core 不解释厂商或产品 schema。`ThreadEffectBatch.model_members` 保存同一冻结信封，缺失字段表示没有成员事实，不是从 progress 恢复它们的许可。
+`ModelRequest.stream` 是调用所有者提供的单一有序端口 `ModelStreamSender`，同时承载可合并实时预览、连接恢复态与可靠成员准入。`submit(generation, member_id, payload)` 只接收适配器已校验的独立结束事实；Core 补入原 `turn_id/attempt_id`，形成 `ModelCompletedMember`。`member_id` 是厂商真实成员身份，part 身份及内容由模型拥有的版本化 `OpaquePayload` 表达，Core 不解释厂商或产品 schema。`ThreadEffectBatch.model_members` 保存同一冻结信封，缺失字段表示没有成员事实，不是从 progress 恢复它们的许可。
 
 同一端口的 `start(generation, identity)` 接纳已经由 canonical accumulator 校验的规范 part 开始，形成 `ModelStartedMember`。`identity` 复用 `ObservedPartIdentity`：有真实 provider part 时保留其身份和类型/频道，无 itemized 协议时使用原 attempt 的明确 aggregate channel，不解析字符串补造身份。开始信封只含调用与 part 身份，不含正文、结束标记或产品分组。`ThreadEffectBatch.model_member_starts` 保存同一冻结事实；同一开始只准入一次，开始和结束的去重空间明确分离。开始事实不能伪装为完成成员，不能推进上下文、用量或 Turn 终态，也不能根据正文开始推断前一成员已经结束。
 

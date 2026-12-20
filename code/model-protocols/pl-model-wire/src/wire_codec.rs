@@ -38,6 +38,7 @@ pub struct EncodeHttpRequestInput<'a> {
 pub struct PreparedHttpRequest {
     pub path_and_query: String,
     pub body: Map<String, Value>,
+    pub extra_headers: Vec<(String, String)>,
     pub sent_model: String,
     pub capture_protocol: &'static str,
     pub sse_content_type: SseContentTypePolicy,

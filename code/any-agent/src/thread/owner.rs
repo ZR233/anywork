@@ -30,6 +30,9 @@ pub(super) struct NestedScope {
 pub(super) struct OwnerIo {
     user_rx: mpsc::Receiver<UserCommand>,
     event_rx: mpsc::Receiver<LoopEvent>,
+    progress_rx: mpsc::Receiver<handle::ToolProgressEvent>,
+    wake_sleep: std::pin::Pin<Box<tokio::time::Sleep>>,
+    wake_sleep_deadline: Option<tokio::time::Instant>,
     pub(super) signal_updates: Option<watch::Receiver<history_sink::StorageSignal>>,
     pub(super) wake_updates: watch::Receiver<u64>,
     signal_subscribed: bool,
@@ -93,6 +96,7 @@ pub(super) struct Owner {
     pub(super) turn_admission_inbox_through: u64,
     pub(super) driver: input::ExecutionDriver,
     pub(super) task_commands: mpsc::WeakSender<handle::LoopEvent>,
+    pub(super) task_progress: mpsc::WeakSender<handle::ToolProgressEvent>,
     pub(super) event_bus: events::EventBatch,
     pub(super) api_stats: Arc<super::api_stats::ApiTelemetryBus>,
     pub(super) domain_events: Arc<super::loop_events::LoopEventBus>,
@@ -413,10 +417,14 @@ impl Owner {
         mut self,
         user_rx: mpsc::Receiver<UserCommand>,
         event_rx: mpsc::Receiver<LoopEvent>,
+        progress_rx: mpsc::Receiver<handle::ToolProgressEvent>,
     ) {
         let mut io = OwnerIo {
             user_rx,
             event_rx,
+            progress_rx,
+            wake_sleep: Box::pin(tokio::time::sleep_until(tokio::time::Instant::now())),
+            wake_sleep_deadline: None,
             signal_updates: self
                 .cold
                 .as_ref()
@@ -481,14 +489,18 @@ impl Owner {
 
     fn sync_wake_updates(&mut self, io: &mut OwnerIo) {
         if io.wake_updates.has_changed().unwrap_or(false) {
-            let _ = io.wake_updates.borrow_and_update();
-            // A wake source appeared or disappeared, so the delivery frontier moves.
-            self.bump_delivery();
+            self.apply_wake_update(io);
         }
     }
 
+    fn apply_wake_update(&mut self, io: &mut OwnerIo) {
+        let _ = io.wake_updates.borrow_and_update();
+        // A wake source appeared or disappeared, so the delivery frontier moves.
+        self.bump_delivery();
+    }
+
     pub(super) fn service_ready(&mut self, io: &mut OwnerIo) {
-        self.drain_ready(&mut io.user_rx, &mut io.event_rx);
+        self.drain_ready(&mut io.user_rx, &mut io.event_rx, &mut io.progress_rx);
         io.stop_seen = self
             .interrupt
             .active_token()
@@ -562,23 +574,39 @@ impl Owner {
         let settlements = Arc::clone(&self.auxiliary_settlements);
         let cancelled = self.interrupt.active_token().filter(|_| !io.stop_seen);
         let wake_deadline = self.next_wake_deadline();
+        if let Some(deadline) = wake_deadline
+            && io.wake_sleep_deadline != Some(deadline)
+        {
+            io.wake_sleep.as_mut().reset(deadline);
+            io.wake_sleep_deadline = Some(deadline);
+        } else if wake_deadline.is_none() {
+            io.wake_sleep_deadline = None;
+        }
         tokio::select! {
+            biased;
+            // Tier 0: cancellation / close interruption
             () = async { match cancelled { Some(token) => token.cancelled().await, None => std::future::pending().await } } => self.publish_snapshot(),
+            // Tier 1: user/host priority commands
             command = io.user_rx.recv(), if io.user_open => match command {
                 Some(command) => self.handle_user_command(command),
                 None => { io.user_open = false; self.begin_closing(ClosePurpose::Preserve, None); }
             },
+            // In-flight primary step & synchronous round-trip completions
+            completion = async { match self.primary.as_mut() { Some(work) => (&mut work.future).await, None => std::future::pending().await } } => {
+                self.primary = None;
+                io.primary_completion = Some(completion);
+            },
+            Some(admission) = async { match self.model_members.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.model_members.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_model_member(admission),
+            Some(reply) = async { match self.compaction_call.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.compaction_call.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_context_compaction(reply),
             () = self.turn_admission.released.notified() => {},
-            event = io.event_rx.recv(), if !io.event_rx.is_closed() || !io.event_rx.is_empty() => if let Some(event) = event { self.handle_loop_event(event); },
             () = settlements.ready.notified() => {
                 if let Err(error) = self.publish() {
                     self.fail_owner_work(error);
                 }
             },
-            completion = async { match self.primary.as_mut() { Some(work) => (&mut work.future).await, None => std::future::pending().await } } => {
-                self.primary = None;
-                io.primary_completion = Some(completion);
-            },
+            // Tier 2: runtime control events (isolated from high-frequency tool progress)
+            event = io.event_rx.recv(), if !io.event_rx.is_closed() || !io.event_rx.is_empty() => if let Some(event) = event { self.handle_loop_event(event); },
+            // Background tasks, maintenance, interactions & process delivery
             Some(completion) = self.background.next(), if !self.background.is_empty() => self.finish_background(completion),
             Some(completion) = self.maintenance.next(), if !self.maintenance.is_empty() => self.finish_maintenance(completion),
             Some(attempt) = self.auxiliary_maintenance.next(), if !self.auxiliary_maintenance.is_empty() => {
@@ -588,12 +616,18 @@ impl Owner {
             Some(wait) = self.process_delivery.dropped.next(), if !self.process_delivery.dropped.is_empty() => {
                 if let Err(error) = self.drop_process_wait(wait) { self.fail_owner_work(error); }
             },
-            () = async { match wake_deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
+            // Wake registry & reusable pinned deadline timer
             changed = io.wake_updates.changed() => if changed.is_ok() {
-                self.sync_wake_updates(io);
+                self.apply_wake_update(io);
             },
-            Some(admission) = async { match self.model_members.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.model_members.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_model_member(admission),
-            Some(reply) = async { match self.compaction_call.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.compaction_call.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_context_compaction(reply),
+            () = io.wake_sleep.as_mut(), if wake_deadline.is_some() => {
+                io.wake_sleep_deadline = None;
+            },
+            // Low-priority live telemetry & observations
+            progress = io.progress_rx.recv(), if !io.progress_rx.is_closed() || !io.progress_rx.is_empty() => if let Some(progress) = progress {
+                let result = self.report_tool_progress(progress.caller, progress.executor, progress.update);
+                let _ = progress.reply.send(result);
+            },
             changed = async { match self.model_progress.as_mut() { Some((_, receiver)) => receiver.changed().await, None => std::future::pending().await } } => {
                 if changed.is_ok() {
                     if let Some((attempt_id, receiver)) = &self.model_progress {
@@ -624,13 +658,14 @@ impl Owner {
         }
     }
 
-    /// Bounded priority drain: Tier 1 user commands always drain before Tier 2 events and ready
-    /// background/maintenance completions. The asynchronous poll also gives primary, progress
-    /// and storage work a chance to run when a mailbox remains ready.
+    /// Bounded priority drain: Tier 1 user commands always drain before synchronous model/compaction
+    /// round-trips, Tier 2 control events, ready background/maintenance completions, and finally
+    /// low-priority tool progress telemetry.
     fn drain_ready(
         &mut self,
         user_rx: &mut mpsc::Receiver<UserCommand>,
         event_rx: &mut mpsc::Receiver<LoopEvent>,
+        progress_rx: &mut mpsc::Receiver<handle::ToolProgressEvent>,
     ) {
         use futures::{FutureExt, StreamExt};
         const DRAIN_BUDGET: usize = 32;
@@ -638,6 +673,18 @@ impl Owner {
         while drained < DRAIN_BUDGET {
             if let Ok(command) = user_rx.try_recv() {
                 self.handle_user_command(command);
+            } else if let Some(admission) = self
+                .model_members
+                .as_mut()
+                .and_then(|call| call.receiver.try_recv().ok())
+            {
+                self.admit_model_member(admission);
+            } else if let Some(reply) = self
+                .compaction_call
+                .as_mut()
+                .and_then(|call| call.receiver.try_recv().ok())
+            {
+                self.admit_context_compaction(reply);
             } else if let Ok(event) = event_rx.try_recv() {
                 self.handle_loop_event(event);
             } else if let Some(Some(completion)) = self.background.next().now_or_never() {
@@ -648,6 +695,10 @@ impl Owner {
                 self.finish_maintenance(
                     super::execution::MaintenanceCompletion::RetireAuxiliaryModel(attempt),
                 );
+            } else if let Ok(progress) = progress_rx.try_recv() {
+                let result =
+                    self.report_tool_progress(progress.caller, progress.executor, progress.update);
+                let _ = progress.reply.send(result);
             } else {
                 break;
             }
@@ -660,6 +711,7 @@ impl Owner {
             && matches!(
                 command,
                 UserCommand::CurrentResume { .. }
+                    | UserCommand::CompactContext(_, _, _)
                     | UserCommand::Turn(_, _)
                     | UserCommand::Resume(_, _, _, _)
                     | UserCommand::ContinueMessage(_, _, _, _)
@@ -674,6 +726,7 @@ impl Owner {
             && matches!(
                 command,
                 UserCommand::CurrentResume { .. }
+                    | UserCommand::CompactContext(_, _, _)
                     | UserCommand::Turn(_, _)
                     | UserCommand::ResolveInteraction(_, _)
                     | UserCommand::CancelInteraction(_, _)
@@ -890,6 +943,9 @@ impl Owner {
             UserCommand::Close(purpose, reply) => {
                 self.begin_closing(purpose, Some(reply));
             }
+            UserCommand::CompactContext(revision, cancellation, reply) => {
+                self.schedule_compaction(revision, cancellation, reply);
+            }
         }
     }
 
@@ -899,7 +955,6 @@ impl Owner {
                 event,
                 LoopEvent::Step(_, _)
                     | LoopEvent::Retry { .. }
-                    | LoopEvent::CompactContext(_, _, _)
                     | LoopEvent::RequestPreparation(_, _)
                     | LoopEvent::InstallRuntimeBundle(_, _, _)
                     | LoopEvent::Message(
@@ -926,7 +981,6 @@ impl Owner {
                     | LoopEvent::Capacity(_, _)
                     | LoopEvent::PatchRuntimeFacts(_, _)
                     | LoopEvent::UpdateFacts(_, _)
-                    | LoopEvent::CompactContext(_, _, _)
                     | LoopEvent::ReplaceContext(_, _)
                     | LoopEvent::Step(_, _)
             )
@@ -1074,15 +1128,6 @@ impl Owner {
             LoopEvent::QueueRuntimeFacts(facts, reply) => {
                 let _ = reply.send(self.queue_runtime_facts(facts));
             }
-            LoopEvent::ToolProgress {
-                caller,
-                executor,
-                update,
-                reply,
-            } => {
-                let result = self.report_tool_progress(caller, executor, update);
-                let _ = reply.send(result);
-            }
             LoopEvent::ToolExecutionMetadata {
                 caller,
                 executor,
@@ -1219,9 +1264,6 @@ impl Owner {
                 };
                 let _ = reply.send(result);
             }
-            LoopEvent::RetryHistoryAdmission(reply) => {
-                let _ = reply.send(self.retry_history_admission());
-            }
             LoopEvent::ResumeStorage { generation, reply } => {
                 let result = if self.interrupt.is_closing() {
                     Err(ThreadError::Closed)
@@ -1339,9 +1381,6 @@ impl Owner {
             }
             LoopEvent::UpdateFacts(facts, reply) => {
                 let _ = reply.send(self.update_facts(facts));
-            }
-            LoopEvent::CompactContext(revision, cancellation, reply) => {
-                self.schedule_compaction(revision, cancellation, reply);
             }
             LoopEvent::ReplaceContext(replacement, reply) => {
                 let _ = reply.send(self.replace_context(replacement));

@@ -28,6 +28,7 @@ mod gpt_6_luna;
 mod gpt_6_sol;
 
 const EXTENDED_CONTEXT: u64 = 1_050_000;
+const ASTRA_MAX_CONTEXT: u64 = 872_000;
 const STANDARD_CONTEXT: u64 = 272_000;
 const COMMON_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const OPTIONAL_EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
@@ -90,12 +91,16 @@ struct Definition {
 
 impl Definition {
     fn instantiate(&self, family: &ModelFamily) -> ModelDefinition {
+        let max_context_window = match self.id {
+            "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6-astra" => ASTRA_MAX_CONTEXT,
+            _ => self.context,
+        };
         let mut model = family.instantiate(ModelInstanceSpec {
             model_id: self.id,
             display_name: self.name,
             description: self.description,
             context_window: self.context,
-            max_context_window: self.context,
+            max_context_window,
             max_output_tokens: self.max_output_tokens,
             standard_tariffs: vec![pl_model_wire::model::StandardTariff {
                 reference_only: false,
@@ -170,6 +175,10 @@ fn family() -> ModelFamily {
         },
         base: CodexModel {
             supports_parallel_tool_calls: Some(true),
+            use_responses_lite: Some(true),
+            support_verbosity: Some(true),
+            default_verbosity: Some("low".into()),
+            default_reasoning_summary: Some("none".into()),
             truncation_policy: TruncationPolicy {
                 mode: TruncationMode::Tokens,
                 limit: 10_000,
@@ -181,6 +190,7 @@ fn family() -> ModelFamily {
         request_profile: ModelRequestProfile {
             protocol: ModelProtocolOptions::Responses(ResponsesRequestOptions {
                 programmatic_tool_calling: true,
+                include_encrypted_reasoning: true,
                 ..Default::default()
             }),
             media: vec![

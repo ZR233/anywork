@@ -1,12 +1,12 @@
 use super::{
-    COMMON_EFFORTS, Definition, EXTENDED_CONTEXT, PRICING_SOURCE, TokenPriceTier, context_tiers,
+    COMMON_EFFORTS, Definition, PRICING_SOURCE, STANDARD_CONTEXT, TokenPriceTier, context_tiers,
 };
 
 pub(super) const MODEL: Definition = Definition {
     id: "gpt-6-astra",
     name: "GPT-6 Astra",
     description: "OpenAI flagship model for complex reasoning, coding and agent tasks.",
-    context: EXTENDED_CONTEXT,
+    context: STANDARD_CONTEXT,
     max_output_tokens: Some(128_000),
     auto_compact_token_limit: None,
     efforts: COMMON_EFFORTS,

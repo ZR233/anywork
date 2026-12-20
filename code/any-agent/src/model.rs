@@ -1,5 +1,4 @@
 //! Model contracts and the Agent's admission adapters.
-pub use crate::sdk::model_exports::*;
 pub use pl_model_types::model::session::*;
 
 mod member;

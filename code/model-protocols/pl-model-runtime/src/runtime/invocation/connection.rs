@@ -106,7 +106,18 @@ impl ModelRuntime {
                 });
             }
             let capture = wire_capture::capture_http(&prepared, trace.as_ref()).await?;
-            let headers = endpoint.request_headers(token.as_deref(), &model_headers)?;
+            let mut headers = endpoint.request_headers(token.as_deref(), &model_headers)?;
+            for (name, value) in &prepared.extra_headers {
+                let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|error| {
+                        PureError::Protocol(format!("invalid wire header name `{name}`: {error}"))
+                    })?;
+                let header_value =
+                    reqwest::header::HeaderValue::from_str(value).map_err(|error| {
+                        PureError::Protocol(format!("invalid wire header value `{name}`: {error}"))
+                    })?;
+                headers.insert(header_name, header_value);
+            }
             let request = http_client
                 .post(format!("{api_base}{}", prepared.path_and_query))
                 .json(&prepared.body)

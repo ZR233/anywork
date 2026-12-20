@@ -1028,8 +1028,7 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
                 committed_private_context: None,
                 resources: None,
                 cancellation: Default::default(),
-                progress: None,
-                members: None,
+                stream: None,
             })
             .await
             .unwrap()
@@ -1108,8 +1107,7 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
             committed_private_context: None,
             resources: None,
             cancellation: Default::default(),
-            progress: None,
-            members: None,
+            stream: None,
         })
         .await
         .unwrap()

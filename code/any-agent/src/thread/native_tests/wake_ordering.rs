@@ -352,3 +352,22 @@ async fn a_foreign_ticket_cannot_hide_a_receipt() {
     thread.close().await.unwrap();
     other.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn wake_lease_transition_while_owner_parked_notifies_delivery_subscription() {
+    let (thread, _steps) = model_thread();
+    // Let Owner park inside `pump_one` before acquiring/releasing the wake lease.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut delivery = thread.subscribe_delivery();
+    let lease = thread.acquire_wake_lease("parked-observer").unwrap();
+    tokio::time::timeout(Duration::from_secs(1), delivery.changed())
+        .await
+        .expect("acquiring a wake lease while owner is parked must advance delivery frontier")
+        .unwrap();
+    drop(lease);
+    tokio::time::timeout(Duration::from_secs(1), delivery.changed())
+        .await
+        .expect("dropping a wake lease while owner is parked must advance delivery frontier")
+        .unwrap();
+    thread.close().await.unwrap();
+}

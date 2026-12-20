@@ -334,7 +334,7 @@ impl StudioCompaction {
                         || matches!(source_id.as_str(), PROJECT_INSTRUCTIONS_SOURCE | PLATFORM_SOURCE | SESSION_FILES_SOURCE))
             });
         model_request.attempt_id = call.inference_id.clone();
-        model_request.members = Some(members);
+        model_request.stream = Some(members);
         match self
             .model
             .compact(model_request, self.options.clone())

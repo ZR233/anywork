@@ -102,7 +102,7 @@ impl any_agent::model::ModelSession for CapacityModel {
         self.observed.lock().unwrap().push(request.context.clone());
         let input_bytes = serde_json::to_vec(&request.context.records).unwrap().len();
         if let Some(grant) = request
-            .members
+            .stream
             .as_ref()
             .and_then(|members| members.context_recovery())
         {

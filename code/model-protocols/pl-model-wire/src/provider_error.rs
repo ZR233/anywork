@@ -224,10 +224,18 @@ impl StreamFrameContext<'_> {
             &self.failure,
         )
         .or_else(|| {
-            matches!(
-                self.event_name,
-                Some("error" | "response.failed" | "response.incomplete")
-            )
+            let interrupted_incomplete = self.event_name == Some("response.incomplete")
+                && payload
+                    .get("response")
+                    .and_then(|response| response.get("incomplete_details"))
+                    .and_then(|details| details.get("reason"))
+                    .and_then(Value::as_str)
+                    == Some("interrupted");
+            (!interrupted_incomplete
+                && matches!(
+                    self.event_name,
+                    Some("error" | "response.failed" | "response.incomplete")
+                ))
             .then(|| ClassifiedProviderError::from_http_status(None).into_failure(&self.failure))
         })
     }

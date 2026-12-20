@@ -112,7 +112,7 @@ impl CompactionHook {
         let mut model_request = request.model;
         model_request.context = request.committed_context;
         model_request.attempt_id = inference_id;
-        model_request.members = Some(members);
+        model_request.stream = Some(members);
         model_request.tools = Default::default();
         model_request.solo_tool_ids = Default::default();
         let result = self

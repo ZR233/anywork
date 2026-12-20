@@ -142,7 +142,9 @@ impl Owner {
 
     fn model_gate_open(&self) -> bool {
         !self.has_pending_interaction()
-            && (self.recovering_request() || !self.has_pending_model_switch())
+            && (self.recovering_request()
+                || !self.has_pending_model_switch()
+                || self.pending_bundle_blocked_by_executing_tools())
     }
 
     fn recovering_request(&self) -> bool {
@@ -689,12 +691,12 @@ impl Owner {
             .get(&input.attempt_id)
             .cloned()
             .ok_or(ThreadError::InvalidIdentity)?;
-        let (progress, observations) = crate::model::ModelProgressSender::channel(
+        let (stream, observations) = crate::model::ModelStreamSender::channel(
             &input.turn_id,
             &input.attempt_id,
             Arc::new(crate::model::ModelOutputPort::new(output_budget.clone())),
         );
-        let progress = progress.with_telemetry(Arc::new(
+        let stream = stream.with_telemetry(Arc::new(
             self.api_stats.bind(&input.turn_id, &input.attempt_id),
         ));
         self.model_progress = Some((input.attempt_id.clone(), observations));
@@ -702,12 +704,13 @@ impl Owner {
             crate::model::MemberAdmissionSender::channel(&input.turn_id, &input.attempt_id);
         let members = members.with_output(output_budget.clone());
         let member_registry = members.registry();
-        let members = members.into_model_observer(
+        let stream = stream.with_member_observer(
+            members,
             step.recovery_error
                 .as_ref()
                 .and_then(|error| error.context_recovery.as_deref())
                 .cloned(),
-            self.model_call_port(Some(input.turn_id.clone()), input.attempt_id.clone()),
+            Some(self.model_call_port(Some(input.turn_id.clone()), input.attempt_id.clone())),
         );
         let tools = plan.declarations();
         if tools.len() != 5 {
@@ -721,8 +724,7 @@ impl Owner {
         let request = ModelRequest {
             tool_call_mode: plan.call_mode(),
             solo_tool_ids: plan.solo_tool_ids(),
-            progress: Some(progress),
-            members: Some(members),
+            stream: Some(stream),
             cache_scope_id: self.cache_scope_id.clone(),
             thread_id: self.id.clone(),
             turn_id: input.turn_id.clone(),

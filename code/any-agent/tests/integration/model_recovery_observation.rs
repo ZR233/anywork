@@ -3,8 +3,8 @@ use std::sync::Arc;
 use any_agent::{
     model::presentation::{PresentationPart, presentation_item_id, presentation_prefix},
     model::{
-        ModelConnectionReasonKind, ModelProgress, ModelProgressSender, ModelRecoveryMeta,
-        ModelRecoveryPhase, ModelTextChannel, ObservedItemKind, ObservedPart, ObservedPartIdentity,
+        ModelConnectionReasonKind, ModelProgress, ModelRecoveryMeta, ModelRecoveryPhase,
+        ModelStreamSender, ModelTextChannel, ObservedItemKind, ObservedPart, ObservedPartIdentity,
         ObservedPartKind, ProviderPartIdentity,
     },
 };
@@ -22,7 +22,7 @@ fn part(text: &str) -> ObservedPart {
 
 #[test]
 fn latest_snapshot_retains_failed_boundary_and_shared_content_for_a_slow_observer() {
-    let sender = ModelProgressSender::detached(1024);
+    let sender = ModelStreamSender::detached(1024);
     sender.edit_parts(|parts| parts.push(part("failed body")));
     sender.charge_output(11).unwrap();
     let held = sender.latest();
@@ -95,7 +95,7 @@ fn latest_snapshot_retains_failed_boundary_and_shared_content_for_a_slow_observe
 
 #[test]
 fn preparation_retries_share_the_budget_without_creating_inference_generations() {
-    let sender = ModelProgressSender::detached(1024);
+    let sender = ModelStreamSender::detached(1024);
     for retry in 1..=2 {
         sender
             .stage_preparation_recovery(
@@ -147,7 +147,7 @@ fn preparation_retries_share_the_budget_without_creating_inference_generations()
 
 #[test]
 fn exhausted_observation_policy_never_discards_an_earlier_boundary() {
-    let sender = ModelProgressSender::detached(1024);
+    let sender = ModelStreamSender::detached(1024);
     for generation in 0..5 {
         sender.edit_parts(|parts| parts.push(part(&format!("generation {generation}"))));
         sender.begin_recovery(5, Arc::from("retry")).unwrap();
@@ -193,7 +193,7 @@ fn old_v2_observations_default_to_original_generation_and_original_display_ident
 
 #[test]
 fn live_usage_is_typed_monotonic_and_not_persisted() {
-    let sender = ModelProgressSender::detached(1024);
+    let sender = ModelStreamSender::detached(1024);
     sender.publish(ModelProgress::live("turn-1", "attempt-1"));
     sender.observe_usage(Some(12), Some(100));
     sender.observe_response_millis(8);
@@ -223,7 +223,7 @@ fn live_usage_is_typed_monotonic_and_not_persisted() {
 
 #[test]
 fn recovery_clears_the_abandoned_generation_usage_and_restarts_its_clock() {
-    let sender = ModelProgressSender::detached(1024);
+    let sender = ModelStreamSender::detached(1024);
     sender.publish(ModelProgress::live("turn-1", "attempt-1"));
     sender.observe_usage(Some(40), Some(900));
     sender.observe_response_millis(30_000);
@@ -262,7 +262,7 @@ fn recovery_clears_the_abandoned_generation_usage_and_restarts_its_clock() {
 
 #[test]
 fn closing_the_live_usage_withdraws_the_pair_and_refuses_later_observations() {
-    let sender = ModelProgressSender::detached(1024);
+    let sender = ModelStreamSender::detached(1024);
     sender.publish(ModelProgress::live("turn-1", "attempt-1"));
     sender.edit_parts(|parts| parts.push(part("observed body")));
     sender.observe_usage(Some(12), Some(100));

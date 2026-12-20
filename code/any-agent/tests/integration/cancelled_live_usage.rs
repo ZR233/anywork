@@ -146,7 +146,7 @@ struct HangingLiveSession {
 impl ModelSession for HangingLiveSession {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         let progress = request
-            .progress
+            .stream
             .clone()
             .expect("core attaches a live observation channel");
         let seeded = self.barriers.seeded.clone();

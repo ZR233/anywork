@@ -242,6 +242,7 @@ pub struct TaskAccess {
     pub(crate) reader: TaskReader,
     cancellation: CancellationToken,
     commands: mpsc::WeakSender<handle::LoopEvent>,
+    progress: mpsc::WeakSender<handle::ToolProgressEvent>,
     caller: String,
     may_cancel: bool,
     nested_catalog: Arc<[NestedToolDeclaration]>,
@@ -420,6 +421,7 @@ impl TaskAccess {
             reader: TaskReader::new(owner),
             cancellation,
             commands: owner.task_commands.clone(),
+            progress: owner.task_progress.clone(),
             caller: format!("task:{caller}"),
             may_cancel: permissions.cancel,
             nested_catalog: Arc::from([]),
@@ -568,10 +570,10 @@ impl TaskAccess {
         update: crate::model::ToolProgressUpdate,
     ) -> Result<(), ThreadError> {
         self.ensure_running(&self.reader.snapshots.borrow())?;
-        let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
+        let progress = self.progress.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
-        commands
-            .send(handle::LoopEvent::ToolProgress {
+        progress
+            .send(handle::ToolProgressEvent {
                 caller: self.caller.clone(),
                 executor: self.executor.clone(),
                 update,

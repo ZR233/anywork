@@ -226,6 +226,8 @@ impl Default for ModelProtocolOptions {
 pub struct ResponsesRequestOptions {
     pub programmatic_tool_calling: bool,
     pub max_tokens_field: ResponsesMaxTokensField,
+    #[serde(default)]
+    pub include_encrypted_reasoning: bool,
 }
 /// Chat-only request controls. Usage requests are independent of tool streaming.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

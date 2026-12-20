@@ -82,7 +82,7 @@ impl ModelRuntime {
             Err(error) => return StreamAttempt::unsent(error.into()),
         };
         let dispatch = AttemptDispatch::new(
-            context.progress.as_ref(),
+            context.stream.as_ref(),
             generation,
             self.run_budget.as_ref(),
         );
@@ -132,7 +132,7 @@ impl ModelRuntime {
                         let mut first_output_observed = false;
                         let mut progress =
                             crate::runtime::thread_model::progress::ProgressProjection::new(
-                                context.progress.clone(),
+                                context.stream.clone(),
                             );
                         move |event| {
                             if let Ok(event) = &event
@@ -201,11 +201,17 @@ impl ModelRuntime {
                         model_observation: Some(model_observation),
                         on_stream_end: &on_stream_end,
                         members: (context.billing_purpose != "compaction")
-                            .then(|| context.members.clone())
+                            .then(|| {
+                                context
+                                    .stream
+                                    .as_ref()
+                                    .filter(|stream| stream.has_member_observer())
+                                    .cloned()
+                            })
                             .flatten(),
                         pending_reconnect,
                         generation: context
-                            .progress
+                            .stream
                             .as_ref()
                             .map_or(0, |p| p.latest().observation().generation),
                     },

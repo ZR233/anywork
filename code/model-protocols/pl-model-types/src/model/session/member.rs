@@ -5,7 +5,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use super::{CancellationToken, ModelCallPort, ModelContextRecovery, ObservedPartIdentity};
+use super::{CancellationToken, ObservedPartIdentity};
 use crate::context::OpaquePayload;
 
 /// An immutable, producer-validated member, not a model context or attempt outcome.
@@ -178,97 +178,4 @@ pub trait ModelMemberObserver: fmt::Debug + Send + Sync {
         observation: ModelMemberObservation,
         cancellation: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<(), ModelMemberError>>;
-}
-
-#[derive(Debug, Clone)]
-pub struct ModelMemberSender {
-    observer: Arc<dyn ModelMemberObserver>,
-    context_recovery: Option<ModelContextRecovery>,
-    call_port: Option<ModelCallPort>,
-}
-
-impl ModelMemberSender {
-    pub fn new(
-        observer: impl ModelMemberObserver + 'static,
-        context_recovery: Option<ModelContextRecovery>,
-        call_port: Option<ModelCallPort>,
-    ) -> Self {
-        Self {
-            observer: Arc::new(observer),
-            context_recovery,
-            call_port,
-        }
-    }
-
-    pub fn context_recovery(&self) -> Option<&ModelContextRecovery> {
-        self.context_recovery.as_ref()
-    }
-
-    /// The registered settlement capability of this call, independent of content delivery.
-    pub fn call_port(&self) -> Option<&ModelCallPort> {
-        self.call_port.as_ref()
-    }
-
-    pub async fn start(
-        &self,
-        generation: u32,
-        identity: ObservedPartIdentity,
-        cancellation: Option<&CancellationToken>,
-    ) -> Result<(), ModelMemberError> {
-        self.observer
-            .admit(
-                ModelMemberObservation::Started {
-                    generation,
-                    identity,
-                },
-                cancellation,
-            )
-            .await
-    }
-
-    pub async fn content_available(
-        &self,
-        generation: u32,
-        identity: ObservedPartIdentity,
-        cancellation: Option<&CancellationToken>,
-    ) -> Result<(), ModelMemberError> {
-        self.observer
-            .admit(
-                ModelMemberObservation::ContentAvailable {
-                    generation,
-                    identity,
-                },
-                cancellation,
-            )
-            .await
-    }
-
-    pub async fn submit(
-        &self,
-        generation: u32,
-        member_id: String,
-        payload: OpaquePayload,
-        cancellation: Option<&CancellationToken>,
-    ) -> Result<(), ModelMemberError> {
-        self.observer
-            .admit(
-                ModelMemberObservation::Completed {
-                    generation,
-                    member_id,
-                    payload,
-                },
-                cancellation,
-            )
-            .await
-    }
-
-    pub async fn connection(
-        &self,
-        fact: ModelConnectionFact,
-        cancellation: Option<&CancellationToken>,
-    ) -> Result<(), ModelMemberError> {
-        self.observer
-            .admit(ModelMemberObservation::Connection(fact), cancellation)
-            .await
-    }
 }

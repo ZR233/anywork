@@ -98,9 +98,9 @@ impl ModelRuntime {
             .len();
         let original_id = identity.inference_id.as_str();
         let (logical_id, mut retry, earliest_send) = match context
-            .members
+            .stream
             .as_ref()
-            .and_then(|members| members.context_recovery())
+            .and_then(|stream| stream.context_recovery())
         {
             Some(grant) => {
                 let trace = original_trace.expect("thread recovery has an owner identity");
@@ -144,9 +144,9 @@ impl ModelRuntime {
             }
             let prepared = if !attachments_prepared && !request.attachments.is_empty() {
                 if (previous.is_some() || attachment_repair.is_some())
-                    && let Some(progress) = &context.progress
+                    && let Some(stream) = &context.stream
                 {
-                    progress.finish_recovery(ModelRecoveryPhase::Repairing);
+                    stream.finish_recovery(ModelRecoveryPhase::Repairing);
                 }
                 let preparation = self.prepare_attachments(&mut request, &context);
                 preparation.await
@@ -406,7 +406,10 @@ impl ModelRuntime {
             if !preparation_failed && failure.kind == ProviderFailureKind::ContextLimit {
                 if retry < MODEL_MAX_RETRIES
                     && let Some(trace) = original_trace
-                    && context.members.is_some()
+                    && context
+                        .stream
+                        .as_ref()
+                        .is_some_and(|stream| stream.has_member_observer())
                 {
                     report.recovery = Some(ModelContextRecovery::new(
                         trace.session_id.clone(),
@@ -493,8 +496,8 @@ impl ModelRuntime {
                     }
                 }
                 report.stop = Some(ModelRecoveryStopReason::BudgetExhausted);
-                if let Some(progress) = &context.progress {
-                    progress.finish_recovery(pl_model_types::model::ModelRecoveryPhase::Exhausted);
+                if let Some(stream) = &context.stream {
+                    stream.finish_recovery(pl_model_types::model::ModelRecoveryPhase::Exhausted);
                 }
                 return Err(preserve_recovery_failure(attachment_repair.take(), error));
             }
@@ -658,8 +661,8 @@ impl ModelRuntime {
                     }
                 }
             }
-            if let Some(progress) = &context.progress {
-                progress.finish_recovery(ModelRecoveryPhase::Waiting);
+            if let Some(stream) = &context.stream {
+                stream.finish_recovery(ModelRecoveryPhase::Waiting);
             }
             let backoff = wait_for_retry(deadline, cancellation);
             backoff.await;

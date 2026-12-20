@@ -6,7 +6,7 @@ use any_agent::{
     context::{ContextContent, ContextSource, OpaquePayload},
     model::{
         AggregateChannel, DynModelSession, ModelError, ModelFailureKind, ModelMemberError,
-        ModelMemberSender, ModelRequest, ModelSession, ModelStepOutput, ObservedItemKind,
+        ModelRequest, ModelSession, ModelStepOutput, ModelStreamSender, ObservedItemKind,
         ObservedPartIdentity, ObservedPartKind, PreparedModelCall, ProviderPartIdentity,
     },
     thread::{
@@ -70,7 +70,7 @@ enum Ending {
 struct MemberModel {
     admitted: Arc<Notify>,
     release: Arc<Notify>,
-    held_sender: Arc<Mutex<Option<ModelMemberSender>>>,
+    held_sender: Arc<Mutex<Option<ModelStreamSender>>>,
     ending: Ending,
     body: String,
 }
@@ -85,7 +85,7 @@ impl ModelSession for MemberModel {
         let duplicate = matches!(ending, Ending::DuplicateAllocation)
             .then(|| OpaquePayload::text(self.body.clone()));
         Ok(PreparedModelCall::new(async move {
-            let sender = request.members.as_ref().unwrap();
+            let sender = request.stream.as_ref().unwrap();
             *held_sender.lock().unwrap() = Some(sender.clone());
             if matches!(ending, Ending::ShortMembers) {
                 for index in 0..128 {
@@ -193,7 +193,7 @@ impl ModelSession for StartingModel {
         let content = self.content;
         let identity = self.identity.clone();
         Ok(PreparedModelCall::new(async move {
-            let sender = request.members.as_ref().unwrap();
+            let sender = request.stream.as_ref().unwrap();
             if queued {
                 use futures::FutureExt;
                 assert!(sender.start(0, identity, None).now_or_never().is_none());
@@ -443,7 +443,7 @@ impl ModelSession for ContentModel {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         let ending = self.ending;
         Ok(PreparedModelCall::new(async move {
-            let sender = request.members.as_ref().unwrap();
+            let sender = request.stream.as_ref().unwrap();
             let mut identity = starting_identity();
             if !matches!(ending, ContentEnding::MissingStart) {
                 sender

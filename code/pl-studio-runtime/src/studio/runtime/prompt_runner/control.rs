@@ -27,12 +27,13 @@ impl super::super::SessionCommandOwner {
             "Thread is busy"
         );
         let thread = self.domain.ensure_thread_owner(thread_id).await?;
-        let (gate, cancellation) = self.thread_factory.tool_operation(thread_id)?;
-        let _installation = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Closed.into()),
-            guard = gate.lock_owned() => guard,
-        };
+        let (_, cancellation) = self.thread_factory.tool_operation(thread_id)?;
+        if cancellation.is_cancelled() {
+            return Err(any_agent::thread::ThreadError::Closed.into());
+        }
+        // Never hold `tool_operation` across `compact_context`: Owner's compaction step
+        // invokes `prepare_request_target` -> `prepare_request_model` -> `stage_native_model`,
+        // which acquires the same per-thread gate when staging or refreshing the model.
         thread
             .compact_context(thread.snapshot().context.revision, cancellation)
             .await?;
@@ -581,5 +582,80 @@ mod tests {
             env.finish(result).await?;
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn compact_thread_stages_stale_model_without_deadlocking() -> Result<()> {
+        const PROMPT: &str = "run one turn then compact after model identity drifts";
+        #[derive(Debug)]
+        struct StaleModel;
+        impl any_agent::model::ModelSession for StaleModel {
+            async fn prepare(
+                &mut self,
+                _request: any_agent::model::ModelRequest,
+            ) -> std::result::Result<
+                any_agent::model::PreparedModelCall,
+                any_agent::model::ModelError,
+            > {
+                unreachable!("stale model must be replaced before compaction")
+            }
+            async fn close(&mut self) -> std::result::Result<(), any_agent::model::ModelError> {
+                Ok(())
+            }
+        }
+        #[derive(Debug)]
+        struct StaleFactory;
+        impl any_agent::model::Model for StaleFactory {
+            async fn open_session(
+                &self,
+            ) -> std::result::Result<any_agent::model::DynModelSession, any_agent::model::ModelError>
+            {
+                Ok(any_agent::model::DynModelSession::new(StaleModel))
+            }
+        }
+
+        let compaction_prompt = format!(
+            "{}\n\n请根据以上完整上下文生成压缩摘要。",
+            crate::instruction::load_builtin_catalog()
+                .standalone(crate::instruction::StandalonePurpose::Compaction)
+        );
+        let env = support::Environment::new(
+            vec![
+                support::prompt_step(PROMPT, 0, support::text_reply("initial answer", "resp-1")),
+                // Compaction summary request runs after `replace_model` invalidates the resident
+                // `model_identity`, forcing `prepare_request_model` -> `stage_native_model` to
+                // acquire `tool_operation`.
+                pl_provider_fixture::Step::prompt(
+                    pl_provider_fixture::Protocol::ResponsesHttp,
+                    compaction_prompt,
+                    1,
+                    support::text_reply("compacted summary", "resp-2"),
+                ),
+            ],
+            vec![],
+        )
+        .await?;
+        let result = async {
+            let id = env
+                .start(ThreadWorkspaceMode::Local, PROMPT)
+                .await?
+                .thread
+                .id;
+            support::completed(&env, &id, PROMPT).await?;
+            let session = env.runtime.require_session(&id)?;
+            let thread = session.thread(&id).context("resident owner")?;
+            thread
+                .replace_model(any_agent::model::ModelFactory::new(StaleFactory))
+                .await?;
+            tokio::time::timeout(
+                support::integration_test_deadline()?,
+                env.runtime.compact_thread(&id),
+            )
+            .await
+            .context("compact_thread deadlocked while staging the thread model")??;
+            Ok(())
+        }
+        .await;
+        env.finish(result).await
     }
 }

@@ -6,7 +6,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::{
     AggregateChannel, ModelCompletedMember, ModelConnectionEvent, ModelConnectionFact,
     ModelContentAvailableMember, ModelMemberError, ModelMemberObservation, ModelMemberObserver,
-    ModelMemberSender, ModelStartedMember, ObservedPartIdentity, ObservedPartKind,
+    ModelStartedMember, ModelStreamSender, ObservedPartIdentity, ObservedPartKind,
 };
 use crate::context::OpaquePayload;
 use crate::thread::{ThreadError, journal::encoded_json_bytes};
@@ -308,8 +308,8 @@ impl MemberAdmissionSender {
         self,
         recovery: Option<super::ModelContextRecovery>,
         call_port: super::ModelCallPort,
-    ) -> ModelMemberSender {
-        ModelMemberSender::new(self, recovery, Some(call_port))
+    ) -> ModelStreamSender {
+        ModelStreamSender::for_members(self, recovery, Some(call_port))
     }
 
     /// Transfers a validated, independently ended member to the original call owner.

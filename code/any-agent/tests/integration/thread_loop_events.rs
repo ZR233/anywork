@@ -80,8 +80,8 @@ impl ModelSession for StreamingToolAndTextModel {
         let tool_started = self.tool_started.clone();
         let tool_release = self.tool_release.clone();
         Ok(PreparedModelCall::new(async move {
-            let sender = request.members.as_ref().unwrap();
-            let progress = request.progress.as_ref().unwrap();
+            let sender = request.stream.as_ref().unwrap();
+            let progress = sender;
             if step == 0 {
                 progress.publish(ModelProgress::new(
                     1,

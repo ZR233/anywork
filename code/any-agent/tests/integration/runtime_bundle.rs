@@ -1101,6 +1101,72 @@ async fn ordinary_incompatible_refresh_waits_for_the_original_command_input() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn incompatible_refresh_with_pending_model_switch_does_not_deadlock_detached_process() {
+    let thread =
+        crate::support::start("stdin-model-switch".into(), DynModelSession::new(TaskModel))
+            .await
+            .unwrap();
+    let input = Arc::new(Notify::new());
+    let reader = thread.runtime_binding();
+    let first = bundle(
+        &thread,
+        "first",
+        vec![
+            command(
+                "command",
+                CommandTool::Wait {
+                    input: input.clone(),
+                    cancelled: None,
+                },
+            ),
+            command("write_stdin", CommandTool::Write(input)),
+        ],
+    );
+    installed(thread.apply_runtime_update(first).await.unwrap()).await;
+    thread.run_turn(support::turn("start")).await.unwrap();
+    let mut next = bundle(
+        &thread,
+        "next-model",
+        vec![command(
+            "write_stdin",
+            CommandTool::Write(Arc::new(Notify::new())),
+        )],
+    );
+    next.wait_for_model_before_input = true;
+    struct TaskModelFactory;
+    impl Model for TaskModelFactory {
+        async fn open_session(&self) -> Result<DynModelSession, ModelError> {
+            Ok(DynModelSession::new(TaskModel))
+        }
+    }
+    next.model = Some(RuntimeModel::new(
+        "next-model".into(),
+        ModelFactory::new(TaskModelFactory),
+        None,
+    ));
+    let receipt = thread.apply_runtime_update(next).await.unwrap();
+    let mut pending = Box::pin(receipt.installed());
+    assert!(futures::poll!(&mut pending).is_pending());
+    assert_eq!(binding(&reader), Some("first"));
+
+    // The active model must still be allowed to drive `write_stdin` so the detached process
+    // can terminate and unblock the pending model+tool bundle installation.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        thread.run_turn(support::turn("send")),
+    )
+    .await
+    .expect("turn must not deadlock against pending model switch blocked by detached process")
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding(&reader), Some("next-model"));
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn revoked_authority_cancels_the_old_task_and_waits_for_its_exit() {
     let thread =
         crate::support::start_current("revocation".into(), Some(DynModelSession::new(TaskModel)))

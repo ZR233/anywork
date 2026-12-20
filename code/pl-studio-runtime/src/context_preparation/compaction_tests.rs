@@ -615,8 +615,7 @@ async fn larger_model_replays_history_directly_even_after_target_failure() -> Re
         committed_private_context: None,
         resources: None,
         cancellation: Default::default(),
-        progress: None,
-        members: None,
+        stream: None,
     };
     let estimate = target_model
         .estimate_input(&request, None)

@@ -203,8 +203,7 @@ async fn context_preview_includes_frozen_hosted_solo_tools_and_pending_input() {
         committed_private_context: None,
         resources: None,
         cancellation: Default::default(),
-        progress: None,
-        members: None,
+        stream: None,
     };
     let base = plain.estimate_input(&request, None).await.unwrap().unwrap();
     let with_hosted = hosted
@@ -2160,8 +2159,7 @@ async fn apply_patch_freeform_declares_custom_grammar_for_native_responses() {
             committed_private_context: None,
             resources: None,
             cancellation: Default::default(),
-            progress: None,
-            members: None,
+            stream: None,
         })
         .await
         .unwrap();
@@ -2673,8 +2671,7 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
                     committed_private_context: None,
                     resources: Some(resources.clone()),
                     cancellation: Default::default(),
-                    progress: None,
-                    members: None,
+                    stream: None,
                 })
                 .await
                 .unwrap()
@@ -2846,8 +2843,7 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
                     committed_private_context: None,
                     resources: Some(resources.clone()),
                     cancellation: Default::default(),
-                    progress: None,
-                    members: None,
+                    stream: None,
                 };
                 assert!(
                     session.prepare(invalid).await.is_err(),
@@ -4049,8 +4045,7 @@ async fn disabled_policy_uses_text_summary_even_when_service_declares_native_sup
                 committed_private_context: None,
                 resources: None,
                 cancellation: Default::default(),
-                progress: None,
-                members: None,
+                stream: None,
             },
             ThreadCompactionOptions {
                 strategy: ThreadCompactionStrategy::PreferNative,
@@ -4222,8 +4217,7 @@ async fn codex_oauth_auto_native_checkpoint_replays_after_policy_is_disabled() {
         committed_private_context: None,
         resources: None,
         cancellation: Default::default(),
-        progress: None,
-        members: None,
+        stream: None,
     }
     };
 
@@ -4487,8 +4481,7 @@ async fn native_checkpoint_replay_requires_exact_origin_even_with_explicit_model
                 committed_private_context: None,
                 resources: Default::default(),
                 cancellation: Default::default(),
-                progress: None,
-                members: None,
+                stream: None,
             },
             ThreadCompactionOptions {
                 strategy: ThreadCompactionStrategy::PreferNative,
@@ -4570,8 +4563,7 @@ async fn native_checkpoint_replay_requires_exact_origin_even_with_explicit_model
                 committed_private_context: None,
                 resources: Default::default(),
                 cancellation: Default::default(),
-                progress: None,
-                members: None,
+                stream: None,
             },
             None,
         )
@@ -4745,8 +4737,7 @@ async fn instruction_snapshot_revision_and_hash_are_validated_before_admission()
         committed_private_context: None,
         resources: None,
         cancellation: Default::default(),
-        progress: None,
-        members: None,
+        stream: None,
     };
     for (label, records) in [
         (
@@ -4847,8 +4838,7 @@ async fn appended_full_snapshot_keeps_tool_scheduling_rules_and_stable_prefix() 
             committed_private_context: None,
             resources: None,
             cancellation: Default::default(),
-            progress: None,
-            members: None,
+            stream: None,
         })
         .await
         .unwrap();
@@ -4947,8 +4937,7 @@ async fn deepseek_responses_replaces_instruction_prefix_instead_of_appending() {
             committed_private_context: None,
             resources: None,
             cancellation: Default::default(),
-            progress: None,
-            members: None,
+            stream: None,
         })
         .await
         .unwrap();
@@ -5272,8 +5261,7 @@ async fn stable_cache_hint_keeps_diagnostics_separate_from_changed_instructions(
                 committed_private_context: None,
                 resources: None,
                 cancellation: Default::default(),
-                progress: None,
-                members: None,
+                stream: None,
             })
             .await
             .unwrap();

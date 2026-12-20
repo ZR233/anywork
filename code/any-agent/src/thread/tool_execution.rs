@@ -470,15 +470,6 @@ impl Owner {
         self.publish()
     }
 
-    pub(super) fn retry_history_admission(&mut self) -> Result<(), ThreadError> {
-        self.publish()?;
-        self.admit_cold();
-        self.sync_storage_signal();
-        self.cold_error
-            .as_ref()
-            .map_or(Ok(()), |error| Err(ThreadError::Storage(error.clone())))
-    }
-
     /// Accepts one increment of a running tool call's live output under its reliable output quota.
     ///
     /// The increment is charged against the call's reservation *before* it becomes resident: an

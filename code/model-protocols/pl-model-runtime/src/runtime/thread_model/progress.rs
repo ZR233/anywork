@@ -28,7 +28,7 @@ use crate::stream::event::{
     ModelBlockContent, ModelBlockKind, ModelStreamEvent, ProviderBlockIdentity,
 };
 use pl_model_types::model::{
-    AggregateChannel, ModelParts, ModelProgressSender, ObservedItemKind, ObservedPart,
+    AggregateChannel, ModelParts, ModelStreamSender, ObservedItemKind, ObservedPart,
     ObservedPartIdentity, ObservedPartKind, ProviderPartIdentity,
 };
 use pl_model_types::usage::UsageStatus;
@@ -67,7 +67,7 @@ struct Book {
 }
 
 pub(crate) struct ProgressProjection {
-    sender: Option<ModelProgressSender>,
+    sender: Option<ModelStreamSender>,
     budget_base: u64,
     /// Bookkeeping paired with the stored part list, which lives in the published snapshot.
     book: Book,
@@ -102,17 +102,15 @@ pub(crate) struct ProgressProjection {
 struct Edit<'a> {
     parts: &'a mut ModelParts,
     book: &'a mut Book,
-    sender: &'a ModelProgressSender,
+    sender: &'a ModelStreamSender,
     /// Bytes the call's tool arguments are charged, fixed for the duration of one part edit.
     tool_total: u64,
     budget_base: u64,
 }
 
 impl ProgressProjection {
-    pub(crate) fn new(sender: Option<ModelProgressSender>) -> Self {
-        let budget_base = sender
-            .as_ref()
-            .map_or(0, ModelProgressSender::charged_output);
+    pub(crate) fn new(sender: Option<ModelStreamSender>) -> Self {
+        let budget_base = sender.as_ref().map_or(0, ModelStreamSender::charged_output);
         Self {
             sender,
             budget_base,
@@ -139,7 +137,7 @@ impl ProgressProjection {
         let tool_total = self.tool_bytes.values().copied().sum::<u64>();
         let book = &mut self.book;
         let budget_base = self.budget_base;
-        let sender_ref: &ModelProgressSender = &sender;
+        let sender_ref: &ModelStreamSender = &sender;
         sender.edit_parts(move |parts| {
             work(&mut Edit {
                 parts,

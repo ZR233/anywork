@@ -7,7 +7,6 @@ import 'delegation_models.dart';
 enum AgentExecutionPhase {
   preparing,
   awaitingStorage,
-  awaitingAdmission,
   running,
   stopping;
 

@@ -47,7 +47,7 @@ pub(crate) struct StreamCollectContext<'a> {
     pub(crate) cancellation: Option<tokio_util::sync::CancellationToken>,
     pub(crate) model_observation: Option<crate::completion::InferenceModelObservation>,
     pub(crate) on_stream_end: &'a (dyn Fn() + Send + Sync),
-    pub(crate) members: Option<pl_model_types::model::ModelMemberSender>,
+    pub(crate) members: Option<pl_model_types::model::ModelStreamSender>,
     pub(crate) generation: u32,
     pub(crate) pending_reconnect: Option<(
         pl_model_types::model::ModelConnectionFact,
@@ -284,7 +284,7 @@ mod admission_tests {
     use crate::runtime::ModelMemberState;
     use pl_model_types::model::{
         CancellationToken, ModelMemberError, ModelMemberObservation, ModelMemberObserver,
-        ModelMemberSender,
+        ModelStreamSender,
     };
     use std::sync::{Arc, Mutex};
 
@@ -350,7 +350,11 @@ mod admission_tests {
                 cancellation: Some(CancellationToken::new()),
                 model_observation: None,
                 on_stream_end: &|| {},
-                members: Some(ModelMemberSender::new(admission.clone(), None, None)),
+                members: Some(ModelStreamSender::for_members(
+                    admission.clone(),
+                    None,
+                    None,
+                )),
                 generation: 0,
                 pending_reconnect: None,
             },

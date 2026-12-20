@@ -27,6 +27,17 @@ pub fn replay_update(event: &super::SseStreamEvent) -> Option<ReplayUpdate> {
                 .cloned()
                 .unwrap_or_default(),
         }),
+        "response.incomplete" if super::is_interrupted_incomplete_event(event) => {
+            Some(ReplayUpdate::Output {
+                items: event
+                    .response
+                    .as_ref()
+                    .and_then(|response| response.get("output"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+        }
         _ => None,
     }
 }

@@ -23,16 +23,6 @@ impl AgentHost {
         (snapshot, events)
     }
 
-    /// Reads committed facts after a cursor, using the current published watermark.
-    pub fn committed_after(
-        &self,
-        after: u64,
-        limit: std::num::NonZeroUsize,
-    ) -> Result<Vec<AgentCommittedEvent>, EventReadError> {
-        let published = self.snapshots.borrow().snapshot.commit_sequence;
-        super::super::observation::page(&self.effect_window, after, published, limit)
-    }
-
     /// Returns whether both handles address the same physical owner incarnation.
     pub fn same_instance(&self, other: &Self) -> bool {
         self.user_commands.same_channel(&other.user_commands)
@@ -185,6 +175,7 @@ impl AgentHost {
         let published = state.clone();
         let (user_commands, user_rx) = mpsc::channel(64);
         let (events, event_rx) = mpsc::channel(128);
+        let (progress_events, progress_rx) = mpsc::channel(128);
         let event_bus = super::super::events::EventBatch::default();
         let initial_view = Arc::new(published.clone());
         let observation_epoch = current::RuntimeEpoch::new();
@@ -274,6 +265,7 @@ impl AgentHost {
             },
             interrupt: interrupt.clone(),
             task_commands: events.downgrade(),
+            task_progress: progress_events.downgrade(),
             event_bus,
             domain_events: Arc::clone(&domain_events),
             api_stats: Arc::clone(&api_stats),
@@ -332,7 +324,7 @@ impl AgentHost {
         };
         owner.publish()?;
         owner.publish_snapshot();
-        tokio::spawn(owner.run(user_rx, event_rx));
+        tokio::spawn(owner.run(user_rx, event_rx, progress_rx));
         let lifetime = Arc::new(HandleLifetime {
             interrupt: interrupt.clone(),
             owner_exit: final_current_rx.clone(),
@@ -346,6 +338,7 @@ impl AgentHost {
             _lifetime: lifetime,
             user_commands,
             events,
+            _progress_events: progress_events,
             domain_events,
             call_events,
             api_stats,
@@ -875,19 +868,6 @@ impl AgentHost {
         }
     }
 
-    /// Retries only result commits retained after execution, without repeating tool side effects.
-    ///
-    /// # Errors
-    /// Returns the original commit boundary failure if the state still cannot accept the result.
-    pub async fn retry_history_admission(&self) -> Result<(), ThreadError> {
-        let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::RetryHistoryAdmission(reply))
-            .await
-            .map_err(|_| ThreadError::Closed)?;
-        response.await.map_err(|_| ThreadError::Closed)?
-    }
-
     /// Requests cancellation of this owner's task without waiting for physical completion.
     ///
     /// # Errors
@@ -1149,8 +1129,8 @@ impl AgentHost {
         cancellation: CancellationToken,
     ) -> Result<ContextSnapshot, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::CompactContext(
+        self.user_commands
+            .send(UserCommand::CompactContext(
                 expected_revision,
                 cancellation,
                 reply,
@@ -1255,24 +1235,6 @@ impl AgentHost {
         ThreadSubscription {
             snapshots: self.snapshots.clone(),
             initial: true,
-        }
-    }
-
-    /// Reads the transient live effect window after a known sequence.
-    ///
-    /// # Errors
-    /// Rejects a future watermark. Closing execution does not revoke read access.
-    pub async fn effect_page(
-        &self,
-        after: u64,
-        limit: std::num::NonZeroUsize,
-    ) -> Result<Vec<Arc<ThreadEffectBatch>>, ThreadError> {
-        if after > self.snapshot().commit_sequence {
-            return Err(ThreadError::InvalidContext);
-        }
-        match self.effect_window.page_after(after, limit.get()) {
-            WindowPage::Page(page) => Ok(page),
-            WindowPage::Gap { .. } => Err(ThreadError::InvalidContext),
         }
     }
 
@@ -1547,11 +1509,7 @@ mod tool_transfer_tests {
         let mut host = AgentHost::start_current("queued-transfer".into(), None).unwrap();
         let (sender, mut mailbox) = mpsc::channel(1);
         let (reply, _response) = oneshot::channel();
-        assert!(
-            sender
-                .try_send(LoopEvent::RetryHistoryAdmission(reply))
-                .is_ok()
-        );
+        assert!(sender.try_send(LoopEvent::RetryToolCleanup(reply)).is_ok());
         host.events = sender;
 
         let (tool, mut attempts) = candidate(2, None);
@@ -1583,7 +1541,7 @@ mod tool_transfer_tests {
         .unwrap();
         assert!(matches!(
             mailbox.try_recv(),
-            Ok(LoopEvent::RetryHistoryAdmission(_))
+            Ok(LoopEvent::RetryToolCleanup(_))
         ));
         assert!(mailbox.try_recv().is_err());
         host.close().await.unwrap();

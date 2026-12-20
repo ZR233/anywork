@@ -72,7 +72,7 @@ impl OpenAiStreamDecoder {
         let mut events = Vec::new();
         // A full terminal envelope may contain items whose done event was omitted.
         // Complete them through the same decoder so calls, final text and replay agree.
-        if event.kind == "response.completed"
+        if (event.kind == "response.completed" || super::is_interrupted_incomplete_event(event))
             && let Some(output) = event
                 .response
                 .as_ref()

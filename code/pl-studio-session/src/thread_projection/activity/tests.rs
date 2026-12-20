@@ -79,10 +79,6 @@ fn pre_turn_execution_uses_real_identity_in_all_five_phases() {
             ExecutionPhase::AwaitingStorage,
             ThreadActivityKind::Preparing,
         ),
-        (
-            ExecutionPhase::AwaitingAdmission,
-            ThreadActivityKind::Preparing,
-        ),
         (ExecutionPhase::Running, ThreadActivityKind::Preparing),
         (ExecutionPhase::Stopping, ThreadActivityKind::Stopping),
     ] {

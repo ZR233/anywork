@@ -8,8 +8,8 @@ use std::time::Duration;
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     model::{
-        DynModelSession, ModelError, ModelMemberSender, ModelRequest, ModelSession,
-        ModelStepOutput, PreparedModelCall,
+        DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput,
+        ModelStreamSender, PreparedModelCall,
     },
     thread::{
         AgentHost, AttemptOutcome, HistoryExport, ModelStepLimit, ThreadError, TurnInput,
@@ -146,13 +146,13 @@ fn storage_error() -> ColdStoreError {
     }
 }
 
-struct WaitingModel(Option<oneshot::Sender<ModelMemberSender>>);
+struct WaitingModel(Option<oneshot::Sender<ModelStreamSender>>);
 
 impl ModelSession for WaitingModel {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         let ready = self.0.take().unwrap();
         Ok(PreparedModelCall::new(async move {
-            ready.send(request.members.clone().unwrap()).unwrap();
+            ready.send(request.stream.clone().unwrap()).unwrap();
             request.cancellation.cancelled().await;
             Ok(ModelStepOutput {
                 turn_action: Default::default(),
@@ -243,12 +243,7 @@ async fn receipt_releases_window(while_running: bool) {
     })
     .await;
     assert_eq!(thread.effect_window_start(), Some(target + 1));
-    assert!(
-        within(thread.effect_page(target, 8.try_into().unwrap()))
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(within(thread.effects()).await.unwrap().is_empty());
     if let Some(runner) = runner {
         within(thread.interrupt_turn(None)).await.unwrap();
         assert!(matches!(

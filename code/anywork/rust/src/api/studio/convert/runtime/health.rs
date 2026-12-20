@@ -34,9 +34,6 @@ pub(crate) fn bridge_agent_directory_entry(
                         AgentExecutionPhase::AwaitingStorage => {
                             BridgeAgentExecutionPhase::AwaitingStorage
                         }
-                        AgentExecutionPhase::AwaitingAdmission => {
-                            BridgeAgentExecutionPhase::AwaitingAdmission
-                        }
                         AgentExecutionPhase::Running => BridgeAgentExecutionPhase::Running,
                         AgentExecutionPhase::Stopping => BridgeAgentExecutionPhase::Stopping,
                     },

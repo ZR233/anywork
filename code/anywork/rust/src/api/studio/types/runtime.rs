@@ -311,7 +311,6 @@ pub struct BridgeAgentExecution {
 pub enum BridgeAgentExecutionPhase {
     Preparing,
     AwaitingStorage,
-    AwaitingAdmission,
     Running,
     Stopping,
 }

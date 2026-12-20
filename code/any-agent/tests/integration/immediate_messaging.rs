@@ -208,7 +208,7 @@ async fn input_during_streaming_waits_for_the_committed_step() {
             let release = self.release.clone();
             Ok(PreparedModelCall::new(async move {
                 if idx == 0 {
-                    if let Some(progress) = &request.progress {
+                    if let Some(progress) = &request.stream {
                         progress.publish(ModelProgress::new(
                             1,
                             vec![provider_output_text("item-stream-0", "First half...")],

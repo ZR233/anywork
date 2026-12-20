@@ -287,8 +287,10 @@ async fn generate_title(
         runtime.thread_factory.builtin_agents(),
     )?;
     let mut route = crate::config::resolve_profile_route(&config.config, &explorer)?;
-    if let pl_model::model::ModelProtocolOptions::Responses(options) =
-        &mut route.model.extra.binding.request.protocol
+    let is_chatgpt_subscription = route.endpoint.authorization.is_some();
+    if !is_chatgpt_subscription
+        && let pl_model::model::ModelProtocolOptions::Responses(options) =
+            &mut route.model.extra.binding.request.protocol
     {
         options.max_tokens_field = ResponsesMaxTokensField::MaxOutputTokens;
     }
@@ -320,7 +322,7 @@ async fn generate_title(
         .with_tools(Vec::new())
         .with_tool_choice("none")
         .with_parallel_tool_calls(false)
-        .with_max_tokens(Some(TITLE_MAX_OUTPUT_TOKENS))
+        .with_max_tokens((!is_chatgpt_subscription).then_some(TITLE_MAX_OUTPUT_TOKENS))
         .with_reasoning(reasoning);
     let token = cancellation.child_token();
     let turn_id = owner

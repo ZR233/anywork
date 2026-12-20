@@ -260,6 +260,28 @@ impl Owner {
             .is_some_and(|model| self.state.runtime_bundle.model_identity.as_ref() != Some(&model))
     }
 
+    /// Returns whether a ready pending bundle cannot install yet because an active, non-revoked
+    /// tool execution (for example a detached background process) is not authorized by the
+    /// candidate tool set. Keeping the model gate open lets the active model interact with or
+    /// finish that task instead of deadlocking between the model gate and bundle installation.
+    pub(super) fn pending_bundle_blocked_by_executing_tools(&self) -> bool {
+        let Some(pending) = self.pending_bundle.as_ref() else {
+            return false;
+        };
+        if pending.opening || self.primary.is_some() {
+            return false;
+        }
+        let Some(tools) = pending.tools.as_ref() else {
+            return false;
+        };
+        if !tools.is_authorized() {
+            return false;
+        }
+        self.executing_authorities.values().any(|authority| {
+            authority.remains_authorized(&self.tools) && !tools.authorizes(authority)
+        })
+    }
+
     pub(super) fn pending_model_receipt(&self, identity: &str) -> Option<RuntimeBundleReceipt> {
         let pending = self.pending_bundle.as_ref()?;
         (self.pending_input_model().as_deref() == Some(identity))

@@ -171,11 +171,10 @@ void main() {
       expect(action.enterSubmits, isTrue);
     });
 
-    test('准备与等待准入阶段同样只提供停止', () {
+    test('准备与等待保存阶段同样只提供停止', () {
       for (final phase in const [
         AgentExecutionPhase.preparing,
         AgentExecutionPhase.awaitingStorage,
-        AgentExecutionPhase.awaitingAdmission,
       ]) {
         final action = _resolve(
           execution: AgentExecutionView(id: 'exec-1', phase: phase),

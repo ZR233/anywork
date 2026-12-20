@@ -260,7 +260,8 @@ fn astra_63_has_a_sourced_guide_and_standard_base_rates() {
             .iter()
             .any(|source| source.url.ends_with("/gpt-6.3-astra"))
     );
-    assert_eq!(model.base.context_window, Some(1_050_000));
+    assert_eq!(model.base.context_window, Some(272_000));
+    assert_eq!(model.base.max_context_window, Some(872_000));
     assert_eq!(model.extra.max_output_tokens, Some(128_000));
     let rates = pl_model::model::official_usd_quote(&model.extra.standard_tariffs, 1_797_206_400)
         .unwrap()
