@@ -449,6 +449,27 @@ impl std::fmt::Debug for ProtocolEndpoint {
 }
 
 impl ProtocolEndpoint {
+    /// Injects the delegated account identity headers shared by real requests and by the
+    /// catalog query identity, so both views agree on `chatgpt-account-id` and `originator`.
+    fn apply_account_identity_headers(
+        headers: &mut reqwest::header::HeaderMap,
+        session: &EndpointAuthorization,
+    ) -> crate::Result<()> {
+        if let Some(workspace_id) = session.workspace_id() {
+            let mut account =
+                reqwest::header::HeaderValue::from_str(workspace_id).map_err(|_| {
+                    crate::PureError::ConfigError("Invalid ChatGPT account identity".into())
+                })?;
+            account.set_sensitive(true);
+            headers.insert("chatgpt-account-id", account);
+            headers.insert(
+                "originator",
+                reqwest::header::HeaderValue::from_static("anywork"),
+            );
+        }
+        Ok(())
+    }
+
     /// Checks a protected static binding against the same header layering used for sending.
     /// Delegated credentials are checked once they are resolved, without refreshing here.
     pub fn validate_bound_headers(
@@ -482,18 +503,33 @@ impl ProtocolEndpoint {
                 &HashMap::new(),
             )?;
             headers.extend(canonical);
-            if let Some(workspace_id) = session.workspace_id() {
-                let mut account =
-                    reqwest::header::HeaderValue::from_str(workspace_id).map_err(|_| {
-                        crate::PureError::ConfigError("Invalid ChatGPT account identity".into())
-                    })?;
-                account.set_sensitive(true);
-                headers.insert("chatgpt-account-id", account);
-                headers.insert(
-                    "originator",
-                    reqwest::header::HeaderValue::from_static("anywork"),
-                );
-            }
+            Self::apply_account_identity_headers(&mut headers, session)?;
+        }
+        if let Some(guard) = self.service_capabilities.bearer_key_guard
+            && let Some(value) = headers.get(reqwest::header::AUTHORIZATION)
+            && let Ok(value) = std::str::from_utf8(value.as_bytes())
+        {
+            guard.validate_authorization(value)?;
+        }
+        Ok(headers)
+    }
+
+    /// Headers that identify a catalog query before any delegated token is resolved.
+    ///
+    /// A delegated credential is only resolved immediately before a request, so the query
+    /// identity cannot depend on it. A static custom `Authorization` never reaches the wire
+    /// for such an account, therefore it must not leak into the query identity either.
+    pub fn catalog_identity_headers(&self) -> crate::Result<reqwest::header::HeaderMap> {
+        let mut headers = crate::headers_with_scheme(
+            self.api_key_header,
+            self.bearer_token.as_deref(),
+            self.http_headers.as_ref(),
+            &HashMap::new(),
+        )?;
+        if let Some(session) = &self.authorization {
+            headers.remove(reqwest::header::AUTHORIZATION);
+            Self::apply_account_identity_headers(&mut headers, session)?;
+            return Ok(headers);
         }
         if let Some(guard) = self.service_capabilities.bearer_key_guard
             && let Some(value) = headers.get(reqwest::header::AUTHORIZATION)
