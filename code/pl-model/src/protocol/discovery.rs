@@ -1,7 +1,10 @@
 //! Endpoint-owned model discovery, independent of inference/model selection.
 
 /// Version of the Codex model catalog contract decoded by this client.
-const CATALOG_CLIENT_VERSION: &str = "0.177.3";
+const CATALOG_CLIENT_VERSION: &str = "0.179.0";
+/// Catalog contract versions this client shipped before, newest first. Their snapshots stay
+/// adoptable through an explicit cache upgrade boundary until a full refresh replaces them.
+const RETIRED_CATALOG_CLIENT_VERSIONS: [&str; 2] = ["0.177.3", "0.170.0"];
 pub(crate) use pl_model_wire::discovery::enrich_unknown_model_fallback;
 use pl_model_wire::{adapter::Adapter, catalog_http::CatalogResponse, discovery::models};
 
@@ -120,7 +123,7 @@ impl ModelCatalogQuery {
         }
         let standard_url = url.clone();
         let headers = endpoint
-            .request_headers(endpoint.bearer_token.as_deref(), &HashMap::new())
+            .catalog_identity_headers()
             .map_err(|_| ModelCatalogQueryError::Configuration)?;
         // 当前身份包含厂商协议；同一 catalog/URL/headers 换成另一协议时，旧 decoder 的结果
         // 不能被复用。
@@ -174,10 +177,15 @@ impl ModelCatalogQuery {
         })
     }
 
-    /// Last versioned catalog snapshot, for offline use until a full refresh.
-    pub fn retired_catalog_identity(&self) -> Option<String> {
-        (self.identity != self.previous_identity)
-            .then(|| versioned_identity("0.170.0", &self.previous_identity))
+    /// Retired versioned catalog snapshots, newest first, for offline use until a full refresh.
+    pub fn retired_catalog_identities(&self) -> Vec<String> {
+        if self.identity == self.previous_identity {
+            return Vec::new();
+        }
+        RETIRED_CATALOG_CLIENT_VERSIONS
+            .into_iter()
+            .map(|version| versioned_identity(version, &self.previous_identity))
+            .collect()
     }
 
     /// Retired v2 fingerprint, used only to locate the last successful snapshot.

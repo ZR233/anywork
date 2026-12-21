@@ -407,19 +407,24 @@ fn import_legacy_cache(
     account: &AccountConfig,
     migrate_model: LegacyModelUpgrade,
 ) -> std::result::Result<Option<SuccessCache>, CacheWarning> {
-    let retired = query.retired_catalog_identity();
+    let retired = query.retired_catalog_identities();
     let previous = query.previous_identity_for_migration();
     let previous_path = cache_path(directory, account_id, previous);
-    let legacy = if let Some(identity) = retired.as_deref()
-        && cache_path(directory, account_id, identity)
+    // 退役版本按从新到旧认领：最近一次成功快照最接近当前目录契约。
+    let mut legacy = None;
+    for identity in &retired {
+        if cache_path(directory, account_id, identity)
             .try_exists()
             .map_err(|_| CacheWarning::Read)?
-    {
-        identity
-    } else if previous_path.try_exists().map_err(|_| CacheWarning::Read)? {
-        previous
-    } else {
-        query.legacy_v1_identity_for_migration()
+        {
+            legacy = Some(identity.as_str());
+            break;
+        }
+    }
+    let legacy = match legacy {
+        Some(identity) => identity,
+        None if previous_path.try_exists().map_err(|_| CacheWarning::Read)? => previous,
+        None => query.legacy_v1_identity_for_migration(),
     };
     let legacy_path = cache_path(directory, account_id, legacy);
     let source_identity = full_identity(account_id, legacy);
@@ -544,26 +549,68 @@ mod tests {
 
     #[test]
     fn catalog_version_upgrade_keeps_offline_models_without_reusing_etag() {
-        let directory = tempfile::tempdir().unwrap();
-        let id = AccountId::new("test").unwrap();
         let account = AccountConfig::from_bundled_catalog(
             openai::endpoint(None),
             ModelCatalogId::new("openai").unwrap(),
             Vec::new(),
         );
         let query = ModelCatalogQuery::for_account(&account).unwrap();
-        let retired = query.retired_catalog_identity().unwrap();
-        let mut model = ModelDefinition::compatible("online");
-        model
-            .extra
-            .binding
-            .set_transport(pl_model::model::ModelTransportProfile::responses_websocket());
-        let cache = SuccessCache::new(&id, &retired, Some("old".into()), vec![model], 1, 1);
-        cache.persist(directory.path(), &id, &retired).unwrap();
+        let retired = query.retired_catalog_identities();
+        let slugs = ["from-0.177.3", "from-0.170.0"];
+        assert_eq!(
+            retired.len(),
+            slugs.len(),
+            "every previously shipped catalog version stays adoptable"
+        );
+        let id = AccountId::new("test").unwrap();
+        let snapshot = |slug: &str| {
+            let mut model = ModelDefinition::compatible(slug);
+            model
+                .extra
+                .binding
+                .set_transport(pl_model::model::ModelTransportProfile::responses_websocket());
+            model
+        };
+
+        // 每个退役版本各自升级：离线模型保留，旧 ETag 不参与条件请求。
+        for (identity, slug) in retired.iter().zip(slugs) {
+            let directory = tempfile::tempdir().unwrap();
+            SuccessCache::new(
+                &id,
+                identity,
+                Some("old".into()),
+                vec![snapshot(slug)],
+                1,
+                1,
+            )
+            .persist(directory.path(), &id, identity)
+            .unwrap();
+            let imported = import_legacy_cache(directory.path(), &id, &query, &account, Ok)
+                .unwrap()
+                .unwrap();
+            assert_eq!(imported.models[0].base.slug, slug);
+            assert!(!imported.is_verified());
+            assert_eq!(imported.query_etag(), None);
+        }
+
+        // 两份退役快照并存时认领最晚退役的那一份。
+        let directory = tempfile::tempdir().unwrap();
+        for (identity, slug) in retired.iter().zip(slugs) {
+            SuccessCache::new(
+                &id,
+                identity,
+                Some("old".into()),
+                vec![snapshot(slug)],
+                1,
+                1,
+            )
+            .persist(directory.path(), &id, identity)
+            .unwrap();
+        }
         let imported = import_legacy_cache(directory.path(), &id, &query, &account, Ok)
             .unwrap()
             .unwrap();
-        assert_eq!(imported.models[0].base.slug, "online");
+        assert_eq!(imported.models[0].base.slug, slugs[0]);
         assert!(!imported.is_verified());
         assert_eq!(imported.query_etag(), None);
     }
