@@ -30,7 +30,7 @@ impl std::fmt::Debug for RuntimeBinding {
 #[derive(Debug, Clone)]
 pub struct RuntimeBindingReader {
     pub(super) snapshots: watch::Receiver<super::subscription::OwnerPublication>,
-    pub(super) commands: mpsc::WeakSender<super::handle::LoopEvent>,
+    pub(super) commands: command_queue::WeakCommandSender,
     pub(super) authorization_dirty: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -44,10 +44,14 @@ impl RuntimeBindingReader {
 
     /// Wakes the owner after a host has synchronously revoked an existing authorization.
     pub fn authorization_changed(&self) {
-        self.authorization_dirty
-            .store(true, std::sync::atomic::Ordering::Release);
+        if self
+            .authorization_dirty
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
         if let Some(commands) = self.commands.upgrade() {
-            let _ = commands.try_send(super::handle::LoopEvent::RuntimeAuthorizationChanged);
+            let _ = commands.send((super::handle::LoopEvent::RuntimeAuthorizationChanged).into());
         }
     }
 }
@@ -678,7 +682,11 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binding::{ToolCallPolicy, TypedTool, prepare_registration, prepare_tool};
     use crate::model::{Model, ModelFactory, ModelFailureKind};
+    use crate::thread::handle::{LoopEvent, OwnerCommand};
+    use crate::tool::opaque::{Registration, RuntimeTool, ToolAuthorization};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::{sync::Mutex, time::Duration};
     use tokio::sync::Notify;
 
@@ -719,6 +727,78 @@ mod tests {
             payload: OpaquePayload::text(id),
             context: vec![ContextContent::Text { text: id.into() }],
         }
+    }
+
+    macro_rules! revocable_probe {
+        ($probe:ident, $build:ident, $name:literal) => {
+            struct $probe {
+                closes: Arc<AtomicUsize>,
+            }
+
+            impl TypedTool for $probe {
+                const NAME: &'static str = $name;
+                const DESCRIPTION: &'static str = "Authorization retirement probe";
+                type Args = std::collections::BTreeMap<String, serde_json::Value>;
+                type Context = ();
+                type Output = ();
+                type Error = std::io::Error;
+
+                async fn execute(&self, _: Self::Args, _: ()) -> Result<(), Self::Error> {
+                    unreachable!("a revocable probe is never executed")
+                }
+
+                async fn close(&self) -> Result<(), Self::Error> {
+                    self.closes.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            }
+
+            fn $build(authorization: &ToolAuthorization, closes: Arc<AtomicUsize>) -> Registration {
+                let binding = prepare_tool::<$probe>().unwrap();
+                prepare_registration(
+                    $probe::NAME,
+                    binding.definition(),
+                    ToolCallPolicy::DirectOnly,
+                )
+                .unwrap()
+                .attach(RuntimeTool::new(binding.attach($probe { closes })))
+                .guard_authorization(authorization)
+            }
+        };
+    }
+
+    revocable_probe!(AlphaProbe, revocable_alpha, "alpha_probe");
+    revocable_probe!(BetaProbe, revocable_beta, "beta_probe");
+    revocable_probe!(GammaProbe, revocable_gamma, "gamma_probe");
+
+    fn take_commands(inbox: &mut super::super::command_queue::CommandInbox) -> Vec<OwnerCommand> {
+        let mut taken = Vec::new();
+        inbox.take_all(&mut taken);
+        taken
+    }
+
+    fn reader_fixture(
+        host: &AgentHost,
+    ) -> (
+        RuntimeBindingReader,
+        Arc<AtomicBool>,
+        super::super::command_queue::CommandSender,
+        super::super::command_queue::CommandInbox,
+    ) {
+        let snapshot = Arc::new(host.snapshot());
+        let (_publications, publications) =
+            tokio::sync::watch::channel(super::super::subscription::OwnerPublication {
+                snapshot,
+                binding: None,
+            });
+        let (sender, inbox) = super::super::command_queue::new();
+        let dirty = Arc::new(AtomicBool::new(false));
+        let reader = RuntimeBindingReader {
+            snapshots: publications,
+            commands: sender.downgrade(),
+            authorization_dirty: dirty.clone(),
+        };
+        (reader, dirty, sender, inbox)
     }
 
     #[tokio::test]
@@ -763,7 +843,7 @@ mod tests {
 
             let mut update = candidate(&host, "second", second.clone());
             let (_, mut commits) = host.observe();
-            let mailbox = host.user_commands.clone();
+            let mailbox = host.commands.clone();
             let (reply, accepted) = tokio::sync::oneshot::channel();
             let reply = Mutex::new(Some(reply));
             // The owner drains this input after staging the second candidate and before
@@ -772,7 +852,7 @@ mod tests {
                 if let Some(reply) = reply.lock().unwrap().take() {
                     assert!(
                         mailbox
-                            .try_send(UserCommand::SubmitInput(input("next"), drive, reply))
+                            .send((UserCommand::SubmitInput(input("next"), drive, reply)).into())
                             .is_ok()
                     );
                 }
@@ -833,5 +913,153 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paused_owner_authorization_notifications_coalesce_into_one_dirty_wakeup() {
+        let host = AgentHost::start_current("authorization-coalesce".into(), None).unwrap();
+        let (reader, dirty, _sender, mut inbox) = reader_fixture(&host);
+        // The owner cannot run while this task stays synchronous, so 100000 host notifications
+        // arrive as one burst against the still-dirty flag.
+        for _ in 0..100_000 {
+            reader.authorization_changed();
+        }
+        assert!(dirty.load(Ordering::Acquire));
+        let taken = take_commands(&mut inbox);
+        assert_eq!(
+            taken.len(),
+            1,
+            "a paused owner receives exactly one dirty wakeup for the whole burst"
+        );
+        let OwnerCommand::Runtime(command) = taken.into_iter().next().unwrap() else {
+            panic!("expected the runtime authorization event");
+        };
+        assert!(matches!(*command, LoopEvent::RuntimeAuthorizationChanged));
+
+        // More notifications while the flag is still dirty add no further wakeup.
+        for _ in 0..1_000 {
+            reader.authorization_changed();
+        }
+        assert!(take_commands(&mut inbox).is_empty());
+
+        // The owner clears the flag before scanning real authorizations. A change landing after
+        // swap(false), while that scan runs, must post its own wakeup and stay dirty.
+        assert!(dirty.swap(false, Ordering::AcqRel));
+        reader.authorization_changed();
+        assert!(dirty.load(Ordering::Acquire));
+        let post_scan = take_commands(&mut inbox);
+        assert_eq!(
+            post_scan.len(),
+            1,
+            "the old wakeup must not swallow a change in the scan window"
+        );
+        let OwnerCommand::Runtime(command) = post_scan.into_iter().next().unwrap() else {
+            panic!("expected the runtime authorization event");
+        };
+        assert!(matches!(*command, LoopEvent::RuntimeAuthorizationChanged));
+
+        // A change recorded before swap(false) needs no payload: the scan reads real authority.
+        assert!(dirty.swap(false, Ordering::AcqRel));
+        assert!(!dirty.load(Ordering::Acquire));
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn authorization_notifications_ignore_a_closed_queue_and_a_dead_weak_reference() {
+        let host = AgentHost::start_current("authorization-closed".into(), None).unwrap();
+        let (reader, dirty, sender, inbox) = reader_fixture(&host);
+        // The owner closed the queue while a strong sender is still alive.
+        drop(inbox);
+        reader.authorization_changed();
+        assert!(dirty.load(Ordering::Acquire));
+        assert!(
+            reader.commands.upgrade().is_some(),
+            "the allocation is alive while a strong sender remains"
+        );
+        // A failed send is final: it neither retries nor clears the dirty state.
+        assert!(dirty.swap(false, Ordering::AcqRel));
+        // Once every strong sender is gone the weak reference cannot upgrade.
+        drop(sender);
+        assert!(reader.commands.upgrade().is_none());
+        reader.authorization_changed();
+        assert!(dirty.load(Ordering::Acquire));
+
+        // The same no-op behavior after closing a real owner.
+        let closed = AgentHost::start_current("authorization-host-closed".into(), None).unwrap();
+        let reader = closed.runtime_binding();
+        closed.close().await.unwrap();
+        reader.authorization_changed();
+        assert_eq!(closed.snapshot().lifecycle, ThreadLifecycle::Closed);
+        drop(closed);
+        reader.authorization_changed();
+        assert!(reader.commands.upgrade().is_none());
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn latest_revocations_are_retired_from_the_owner_scan_state() {
+        let host = AgentHost::start_current("authorization-latest".into(), None).unwrap();
+        let read = host.runtime_binding();
+        let alpha = ToolAuthorization::unique();
+        let beta = ToolAuthorization::unique();
+        let alpha_closes = Arc::new(AtomicUsize::new(0));
+        let beta_closes = Arc::new(AtomicUsize::new(0));
+        host.register_tools(vec![
+            revocable_alpha(&alpha, alpha_closes.clone()),
+            revocable_beta(&beta, beta_closes.clone()),
+        ])
+        .await
+        .unwrap();
+
+        // Both revocations land before the owner runs, and the second notification coalesces
+        // into the first. The scan must still reflect the latest authorization state.
+        alpha.revoke();
+        read.authorization_changed();
+        beta.revoke();
+        read.authorization_changed();
+        assert_eq!(alpha_closes.load(Ordering::SeqCst), 0);
+        assert_eq!(beta_closes.load(Ordering::SeqCst), 0);
+        let mut snapshots = host.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snapshot = snapshots.next().await.unwrap();
+                if snapshot.tool_cleanup.pending == 0
+                    && snapshot.tool_cleanup.failures.is_empty()
+                    && alpha_closes.load(Ordering::SeqCst) == 1
+                    && beta_closes.load(Ordering::SeqCst) == 1
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("one dirty wakeup retires both revoked executors");
+
+        // A later revocation after the scan already settled posts another dirty wakeup and is
+        // reflected on resume as well.
+        let gamma = ToolAuthorization::unique();
+        let gamma_closes = Arc::new(AtomicUsize::new(0));
+        host.register_tools(vec![revocable_gamma(&gamma, gamma_closes.clone())])
+            .await
+            .unwrap();
+        gamma.revoke();
+        read.authorization_changed();
+        let mut snapshots = host.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snapshot = snapshots.next().await.unwrap();
+                if snapshot.tool_cleanup.pending == 0
+                    && snapshot.tool_cleanup.failures.is_empty()
+                    && gamma_closes.load(Ordering::SeqCst) == 1
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("a revocation after the previous scan is reflected too");
+        assert_eq!(alpha_closes.load(Ordering::SeqCst), 1);
+        assert_eq!(beta_closes.load(Ordering::SeqCst), 1);
+        host.close().await.unwrap();
     }
 }

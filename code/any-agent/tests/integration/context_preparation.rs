@@ -16,6 +16,1225 @@ use std::sync::{Arc, Mutex};
 use support::{ScriptedModel, text, turn};
 use tokio_util::sync::CancellationToken;
 
+/// Gates carry the frozen request and a one-shot release. Receiving a gate proves freeze happened;
+/// an input receipt proves the owner accepted the insertion before that gate is released.
+pub(super) type FrozenGate = (
+    any_agent::context::ContextSnapshot,
+    tokio::sync::oneshot::Sender<()>,
+);
+
+#[derive(Debug)]
+struct InputBatchHook {
+    gates: Option<tokio::sync::mpsc::UnboundedSender<FrozenGate>>,
+}
+
+impl ContextPreparationHook for InputBatchHook {
+    async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+        if let Some(gates) = &self.gates {
+            let (release, wait) = tokio::sync::oneshot::channel();
+            gates
+                .send((request.model.context.clone(), release))
+                .unwrap();
+            wait.await.unwrap();
+        }
+        ContextPreparation::Unchanged
+    }
+}
+
+struct InputBatchModel {
+    gates: Option<tokio::sync::mpsc::UnboundedSender<FrozenGate>>,
+    prepared: Arc<std::sync::atomic::AtomicUsize>,
+    executes: tokio::sync::mpsc::UnboundedSender<FrozenGate>,
+}
+
+impl any_agent::model::ModelSession for InputBatchModel {
+    async fn prepare(
+        &mut self,
+        request: any_agent::model::ModelRequest,
+    ) -> Result<any_agent::model::PreparedModelCall, any_agent::model::ModelError> {
+        self.prepared
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(gates) = &self.gates {
+            let (release, wait) = tokio::sync::oneshot::channel();
+            gates.send((request.context.clone(), release)).unwrap();
+            wait.await.unwrap();
+        }
+        let executes = self.executes.clone();
+        Ok(any_agent::model::PreparedModelCall::new(async move {
+            let (release, wait) = tokio::sync::oneshot::channel();
+            executes.send((request.context.clone(), release)).unwrap();
+            wait.await.unwrap();
+            assert!(
+                !request.cancellation.is_cancelled(),
+                "a refreshed candidate must execute without a second insertion cancellation"
+            );
+            Ok(support::response(&request, Vec::new()))
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), any_agent::model::ModelError> {
+        Ok(())
+    }
+}
+
+pub(super) fn batch_input(id: &str) -> any_agent::thread::input::ThreadInput {
+    any_agent::thread::input::ThreadInput {
+        id: id.into(),
+        purpose: InputPurpose::Message,
+        payload: any_agent::context::OpaquePayload::text(id),
+        context: vec![text(id)],
+    }
+}
+
+pub(super) async fn receive_frozen(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<FrozenGate>,
+) -> FrozenGate {
+    tokio::time::timeout(std::time::Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("the next frozen boundary must be reached")
+        .expect("the candidate producer remains alive")
+}
+
+pub(super) async fn batch_idle(thread: &AgentHost) {
+    let mut updates = thread.subscribe();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(snapshot) = updates.next().await {
+            if snapshot.execution.is_none() && snapshot.inputs.is_empty() {
+                return;
+            }
+        }
+        panic!("owner closed before the input batch completed");
+    })
+    .await
+    .unwrap();
+}
+
+pub(super) fn user_ids(context: &any_agent::context::ContextSnapshot) -> Vec<&str> {
+    context
+        .records
+        .iter()
+        .filter(|record| record.source == ContextSource::User)
+        .map(|record| record.id.as_str())
+        .collect()
+}
+
+pub(super) struct InputBatchFixture {
+    pub(super) thread: AgentHost,
+    pub(super) gates: tokio::sync::mpsc::UnboundedReceiver<FrozenGate>,
+    pub(super) executes: tokio::sync::mpsc::UnboundedReceiver<FrozenGate>,
+    pub(super) prepared: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl InputBatchFixture {
+    pub(super) async fn start(in_hook: bool) -> Self {
+        let (gates, gate_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (executes, execute_rx) = tokio::sync::mpsc::unbounded_channel();
+        let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let thread = support::start(
+            format!("frozen-inputs-{in_hook}"),
+            DynModelSession::new(InputBatchModel {
+                gates: (!in_hook).then(|| gates.clone()),
+                prepared: prepared.clone(),
+                executes,
+            }),
+        )
+        .await
+        .unwrap();
+        thread
+            .set_context_preparation(Some(ContextPreparer::new(InputBatchHook {
+                gates: in_hook.then_some(gates),
+            })))
+            .await
+            .unwrap();
+        thread
+            .submit_input(
+                batch_input("initial"),
+                Some(any_agent::thread::input::InputDriverOptions {
+                    max_model_steps: any_agent::thread::ModelStepLimit::Limited(
+                        8.try_into().unwrap(),
+                    ),
+                }),
+            )
+            .await
+            .unwrap();
+        Self {
+            thread,
+            gates: gate_rx,
+            executes: execute_rx,
+            prepared,
+        }
+    }
+
+    pub(super) async fn insert(&self, id: &str) {
+        let receipt = self
+            .thread
+            .submit_input(batch_input(id), None)
+            .await
+            .unwrap();
+        assert_eq!(receipt.state, any_agent::thread::input::InputState::Pending);
+        assert!(
+            self.thread
+                .snapshot()
+                .context
+                .records
+                .iter()
+                .all(|record| record.id != format!("input:{id}"))
+        );
+    }
+}
+
+pub(super) async fn check_user_candidate_refresh(in_hook: bool) {
+    let mut fixture = InputBatchFixture::start(in_hook).await;
+    let (first, release) = receive_frozen(&mut fixture.gates).await;
+    assert_eq!(user_ids(&first), ["input:initial"]);
+    fixture.insert("second").await;
+    assert!(
+        fixture.executes.try_recv().is_err(),
+        "old candidate must not execute"
+    );
+    release.send(()).unwrap();
+    let (rebuilt, release) = receive_frozen(&mut fixture.gates).await;
+    assert_eq!(user_ids(&rebuilt), ["input:initial", "input:second"]);
+    assert!(
+        fixture.executes.try_recv().is_err(),
+        "refresh must precede execute"
+    );
+    release.send(()).unwrap();
+    let (executed, release) = receive_frozen(&mut fixture.executes).await;
+    assert_eq!(user_ids(&executed), ["input:initial", "input:second"]);
+    assert!(fixture.gates.try_recv().is_err(), "at most one rebuild");
+    release.send(()).unwrap();
+    batch_idle(&fixture.thread).await;
+    assert!(
+        fixture.executes.try_recv().is_err(),
+        "no residual empty step"
+    );
+    assert_eq!(
+        fixture.prepared.load(std::sync::atomic::Ordering::SeqCst),
+        if in_hook { 1 } else { 2 }
+    );
+    let effects = fixture.thread.effects().await.unwrap();
+    assert_eq!(
+        effects
+            .iter()
+            .filter_map(|effect| effect.attempt.as_ref())
+            .filter(|attempt| matches!(attempt.outcome, any_agent::thread::AttemptOutcome::Running))
+            .count(),
+        1
+    );
+    fixture.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn user_input_during_the_hook_rebuilds_before_any_candidate_executes() {
+    check_user_candidate_refresh(true).await;
+}
+
+#[derive(Debug)]
+struct CompactBatchOnce(std::sync::atomic::AtomicUsize);
+
+impl ContextPreparationHook for CompactBatchOnce {
+    async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 0 {
+            return ContextPreparation::Unchanged;
+        }
+        request.enter_compacting().await.unwrap();
+        let mut records = request.committed_context.records.to_vec();
+        records.push(any_agent::context::ContextRecord {
+            id: "compact-once".into(),
+            turn_id: None,
+            source: ContextSource::Runtime {
+                source_id: "summary".into(),
+            },
+            content: vec![text("committed summary")],
+            tool_data: Default::default(),
+            tool_calls: Vec::new(),
+        });
+        ContextPreparation::Prepared {
+            excluded_tool_ids: Vec::new(),
+            inputs: Default::default(),
+            instruction_binding: None,
+            rejected_mutations: Vec::new(),
+            replacement: Some(any_agent::thread::ReplaceContext {
+                expected_revision: request.committed_context.revision,
+                reason: any_agent::thread::ContextReplacementReason::Compaction,
+                records,
+            }),
+            facts: request.current_facts.to_vec(),
+            mutations: Vec::new(),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn input_after_committed_compaction_does_not_replay_the_compaction_candidate() {
+    let (gates, mut gate_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (executes, mut execute_rx) = tokio::sync::mpsc::unbounded_channel();
+    let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let thread = support::start(
+        "compaction-no-refresh".into(),
+        DynModelSession::new(InputBatchModel {
+            gates: Some(gates),
+            prepared: prepared.clone(),
+            executes,
+        }),
+    )
+    .await
+    .unwrap();
+    thread
+        .set_context_preparation(Some(ContextPreparer::new(CompactBatchOnce(
+            Default::default(),
+        ))))
+        .await
+        .unwrap();
+    thread
+        .submit_input(
+            batch_input("initial"),
+            Some(any_agent::thread::input::InputDriverOptions {
+                max_model_steps: any_agent::thread::ModelStepLimit::Limited(8.try_into().unwrap()),
+            }),
+        )
+        .await
+        .unwrap();
+    let (first, release) = receive_frozen(&mut gate_rx).await;
+    assert!(
+        thread
+            .snapshot()
+            .context
+            .records
+            .iter()
+            .any(|record| record.id == "compact-once")
+    );
+    assert_eq!(user_ids(&first), ["input:initial"]);
+    thread
+        .submit_input(batch_input("second"), None)
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    let (executed, release) = receive_frozen(&mut execute_rx).await;
+    assert_eq!(user_ids(&executed), ["input:initial"]);
+    assert!(
+        gate_rx.try_recv().is_err(),
+        "compaction is not a replayable input refresh"
+    );
+    release.send(()).unwrap();
+    let (second, release) = receive_frozen(&mut gate_rx).await;
+    assert_eq!(user_ids(&second), ["input:initial", "input:second"]);
+    release.send(()).unwrap();
+    let (second, release) = receive_frozen(&mut execute_rx).await;
+    assert_eq!(
+        second
+            .records
+            .iter()
+            .filter(|record| record.id == "compact-once")
+            .count(),
+        1
+    );
+    release.send(()).unwrap();
+    batch_idle(&thread).await;
+    assert_eq!(prepared.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let effects = thread.effects().await.unwrap();
+    assert_eq!(
+        effects
+            .iter()
+            .flat_map(|effect| effect.context_compactions.iter())
+            .filter(|event| matches!(
+                event,
+                any_agent::thread::ContextCompactionEvent::Started { .. }
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(
+        effects
+            .iter()
+            .flat_map(|effect| effect.context_compactions.iter())
+            .filter(|event| matches!(
+                event,
+                any_agent::thread::ContextCompactionEvent::Finished { .. }
+            ))
+            .count(),
+        1
+    );
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn runtime_switch_during_preparation_does_not_execute_the_retired_candidate() {
+    struct Replacement(Arc<Mutex<Vec<any_agent::context::ContextSnapshot>>>);
+    impl any_agent::model::Model for Replacement {
+        async fn open_session(&self) -> Result<DynModelSession, any_agent::model::ModelError> {
+            let (mut model, _) = ScriptedModel::new(&[]);
+            model.requests = self.0.clone();
+            Ok(DynModelSession::new(model))
+        }
+    }
+    for in_hook in [true, false] {
+        let mut fixture = InputBatchFixture::start(in_hook).await;
+        let (_, release) = receive_frozen(&mut fixture.gates).await;
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let model = any_agent::thread::RuntimeModel::new(
+            "replacement".into(),
+            any_agent::model::ModelFactory::new(Replacement(requests.clone())),
+            None,
+        );
+        let mut update = any_agent::thread::RuntimeBundle::model_only(
+            &fixture.thread,
+            &fixture.thread.snapshot(),
+            model,
+        );
+        update.wait_for_model_before_input = true;
+        let mut receipt = fixture.thread.apply_runtime_update(update).await.unwrap();
+        receipt.prepared().await.unwrap();
+        fixture.insert("second").await;
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), receipt.installed())
+            .await
+            .unwrap()
+            .unwrap();
+        batch_idle(&fixture.thread).await;
+        assert!(
+            fixture.executes.try_recv().is_err(),
+            "the retired candidate must never execute"
+        );
+        let snapshots = requests.lock().unwrap().clone();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(user_ids(&snapshots[0]), ["input:initial", "input:second"]);
+        assert_eq!(
+            fixture
+                .thread
+                .snapshot()
+                .runtime_bundle
+                .model_identity
+                .as_deref(),
+            Some("replacement")
+        );
+        fixture.thread.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn receipt_waits_for_its_exact_ticket_not_an_unrelated_same_label_lease() {
+    use any_agent::{
+        context::OpaquePayload,
+        model::{ModelError, ModelRequest, ModelSession, PreparedModelCall},
+        tool::{
+            ToolOutput,
+            opaque::{CallContext, ToolError},
+        },
+    };
+    struct TicketProgram(any_agent::thread::WakeTicket);
+    impl pl_agent_tool::Tool for TicketProgram {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+        fn definition(&self) -> &pl_agent_tool::ToolDefinition {
+            crate::native_program::definition()
+        }
+        async fn execute(&self, _: OpaquePayload, _: CallContext) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::json(serde_json::json!({"accepted": true}))
+                .with_receipt_wake(Some(self.0.clone())))
+        }
+    }
+    struct TicketModel {
+        first: bool,
+        inner: InputBatchModel,
+    }
+    impl ModelSession for TicketModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            if !std::mem::take(&mut self.first) {
+                return self.inner.prepare(request).await;
+            }
+            Ok(PreparedModelCall::new(async move {
+                Ok(support::response(
+                    &request,
+                    vec![any_agent::model::ModelToolCall {
+                        call_id: "ticket-submit".into(),
+                        tool_id: "run_code".into(),
+                        arguments: OpaquePayload::text("{}"),
+                        presentation_contract: None,
+                        rejection: None,
+                    }],
+                ))
+            }))
+        }
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+    let (gates, mut gate_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (executes, mut execute_rx) = tokio::sync::mpsc::unbounded_channel();
+    let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let thread = support::start(
+        "exact-ticket".into(),
+        DynModelSession::new(TicketModel {
+            first: true,
+            inner: InputBatchModel {
+                gates: Some(gates),
+                prepared: prepared.clone(),
+                executes,
+            },
+        }),
+    )
+    .await
+    .unwrap();
+    let exact = thread.acquire_wake_lease("same-label").unwrap();
+    let unrelated = thread.acquire_wake_lease("same-label").unwrap();
+    thread
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(TicketProgram(exact.ticket())),
+        ]))
+        .await
+        .unwrap();
+    thread
+        .submit_input(
+            batch_input("initial"),
+            Some(any_agent::thread::input::InputDriverOptions {
+                max_model_steps: any_agent::thread::ModelStepLimit::Limited(8.try_into().unwrap()),
+            }),
+        )
+        .await
+        .unwrap();
+    let mut updates = thread.subscribe();
+    let receipt_sequence = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(snapshot) = updates.next().await {
+            if snapshot.wake_messages_through > snapshot.consumed_messages
+                && snapshot.execution.as_ref().is_some_and(|execution| {
+                    execution.phase == any_agent::thread::ExecutionPhase::Waiting
+                })
+            {
+                return snapshot.wake_messages_through;
+            }
+        }
+        panic!("receipt must park on the exact ticket");
+    })
+    .await
+    .unwrap();
+    assert!(gate_rx.try_recv().is_err());
+    unrelated.release();
+    thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        gate_rx.try_recv().is_err(),
+        "same label is not the same ticket"
+    );
+    tokio::time::advance(std::time::Duration::from_secs(600)).await;
+    assert_eq!(prepared.load(std::sync::atomic::Ordering::SeqCst), 0);
+    exact.release();
+    let (context, release) = receive_frozen(&mut gate_rx).await;
+    assert_eq!(
+        context
+            .records
+            .iter()
+            .filter(|record| record.id == format!("inbox:{receipt_sequence}"))
+            .count(),
+        1
+    );
+    release.send(()).unwrap();
+    let (_, release) = receive_frozen(&mut execute_rx).await;
+    assert_eq!(thread.snapshot().consumed_messages, receipt_sequence);
+    release.send(()).unwrap();
+    batch_idle(&thread).await;
+    assert_eq!(prepared.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(gate_rx.try_recv().is_err());
+    thread.close().await.unwrap();
+}
+
+fn batch_report(id: &str) -> any_agent::thread::inbox::ThreadMessage {
+    any_agent::thread::inbox::ThreadMessage {
+        id: id.into(),
+        source_id: "agent:child".into(),
+        kind: any_agent::context::AgentMessageKind::Report,
+        payload: any_agent::context::OpaquePayload::text(id),
+        context: vec![text(id)],
+    }
+}
+
+// Model the producer-owned terminal envelope, not the task reducer. The owner must treat the
+// payload as opaque and derive wake eligibility and tick suppression from the public envelope.
+fn batch_terminal(source: &str) -> any_agent::thread::inbox::ThreadMessage {
+    any_agent::thread::inbox::ThreadMessage {
+        id: format!("task-result:{source}"),
+        source_id: source.into(),
+        kind: any_agent::context::AgentMessageKind::Report,
+        payload: any_agent::context::OpaquePayload::new(
+            "pl.core.tool-result-reference",
+            1,
+            format!("result:{source}"),
+        )
+        .unwrap(),
+        context: vec![text(source)],
+    }
+}
+
+struct BackgroundBatchModel {
+    first: bool,
+    inner: InputBatchModel,
+}
+
+impl any_agent::model::ModelSession for BackgroundBatchModel {
+    async fn prepare(
+        &mut self,
+        request: any_agent::model::ModelRequest,
+    ) -> Result<any_agent::model::PreparedModelCall, any_agent::model::ModelError> {
+        if !std::mem::take(&mut self.first) {
+            return any_agent::model::ModelSession::prepare(&mut self.inner, request).await;
+        }
+        Ok(any_agent::model::PreparedModelCall::new(async move {
+            Ok(support::response(
+                &request,
+                vec![any_agent::model::ModelToolCall {
+                    call_id: "batch-bootstrap".into(),
+                    tool_id: "run_code".into(),
+                    arguments: any_agent::context::OpaquePayload::text("{}"),
+                    presentation_contract: None,
+                    rejection: None,
+                }],
+            ))
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), any_agent::model::ModelError> {
+        Ok(())
+    }
+}
+
+struct BatchProcess {
+    label: &'static str,
+    started: CancellationToken,
+    release: CancellationToken,
+}
+
+impl pl_agent_tool::Tool for BatchProcess {
+    type Input = any_agent::context::OpaquePayload;
+    type Context = any_agent::tool::opaque::CallContext;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
+
+    fn definition(&self) -> &pl_agent_tool::ToolDefinition {
+        static DEFINITION: std::sync::LazyLock<pl_agent_tool::ToolDefinition> =
+            std::sync::LazyLock::new(|| {
+                pl_agent_tool::ToolDefinition::text(
+                    "batch-process",
+                    "Frozen-batch background fixture",
+                )
+                .unwrap()
+            });
+        &DEFINITION
+    }
+
+    async fn execute(
+        &self,
+        _: Self::Input,
+        context: Self::Context,
+    ) -> Result<Self::Output, Self::Error> {
+        let access = context.tasks.as_ref().unwrap();
+        let bootstrap = access
+            .take_process_bootstrap()
+            .expect("real Process admission");
+        assert_eq!(
+            bootstrap.into_reservation::<String>().unwrap(),
+            access.current_task_id()
+        );
+        self.started.cancel();
+        tokio::select! {
+            () = self.release.cancelled() => Ok(any_agent::tool::ToolOutput::text(format!("{} finished", self.label))),
+            () = context.cancellation.cancelled() => Err(any_agent::tool::opaque::ToolError::new(any_agent::thread::ThreadError::Cancelled)),
+        }
+    }
+}
+
+struct SpawnBatchProcesses {
+    ready: Mutex<Option<tokio::sync::oneshot::Sender<[String; 2]>>>,
+}
+
+impl pl_agent_tool::Tool for SpawnBatchProcesses {
+    type Input = any_agent::context::OpaquePayload;
+    type Context = any_agent::tool::opaque::CallContext;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
+
+    fn definition(&self) -> &pl_agent_tool::ToolDefinition {
+        crate::native_program::definition()
+    }
+
+    async fn execute(
+        &self,
+        _: Self::Input,
+        context: Self::Context,
+    ) -> Result<Self::Output, Self::Error> {
+        let access = context.tasks.as_ref().unwrap();
+        let a = access
+            .spawn_nested(
+                "background-a".into(),
+                any_agent::context::OpaquePayload::text("a"),
+            )
+            .await
+            .map_err(any_agent::tool::opaque::ToolError::new)?;
+        let b = access
+            .spawn_nested(
+                "background-b".into(),
+                any_agent::context::OpaquePayload::text("b"),
+            )
+            .await
+            .map_err(any_agent::tool::opaque::ToolError::new)?;
+        self.ready
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .send([a.id, b.id])
+            .unwrap();
+        Ok(any_agent::tool::ToolOutput::text(
+            "both processes admitted".into(),
+        ))
+    }
+}
+
+async fn background_batch_fixture(
+    in_hook: bool,
+) -> (InputBatchFixture, [CancellationToken; 2], [String; 2]) {
+    use any_agent::tool::opaque::{ProcessAdmission, ProcessBootstrap, RuntimeTool};
+    let (gates, gate_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (executes, execute_rx) = tokio::sync::mpsc::unbounded_channel();
+    let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let thread = support::start(
+        format!("background-batch-{in_hook}"),
+        DynModelSession::new(BackgroundBatchModel {
+            first: true,
+            inner: InputBatchModel {
+                gates: (!in_hook).then(|| gates.clone()),
+                prepared: prepared.clone(),
+                executes,
+            },
+        }),
+    )
+    .await
+    .unwrap();
+    let releases = [CancellationToken::new(), CancellationToken::new()];
+    let started = [CancellationToken::new(), CancellationToken::new()];
+    let (ready, processes) = tokio::sync::oneshot::channel();
+    let mut registrations = Vec::new();
+    for (index, label) in ["background-a", "background-b"].into_iter().enumerate() {
+        registrations.push(
+            tool_support::prepare_text(label, label)
+                .unwrap()
+                .attach(RuntimeTool::new(BatchProcess {
+                    label,
+                    started: started[index].clone(),
+                    release: releases[index].clone(),
+                }))
+                .with_process_spawn(ProcessAdmission::new(
+                    |_| Ok("workspace".into()),
+                    |admission, domain| {
+                        Ok(ProcessBootstrap::new(
+                            domain.to_owned(),
+                            admission.task_id.to_owned(),
+                        ))
+                    },
+                )),
+        );
+    }
+    registrations.push(crate::native_program::program(SpawnBatchProcesses {
+        ready: Mutex::new(Some(ready)),
+    }));
+    thread
+        .register_tools(crate::native_program::controls(registrations))
+        .await
+        .unwrap();
+    thread
+        .step(any_agent::thread::StepInput {
+            turn_id: "bootstrap".into(),
+            attempt_id: "bootstrap-attempt".into(),
+            content: Vec::new(),
+            cancellation: CancellationToken::new(),
+        })
+        .await
+        .unwrap();
+    let ids = tokio::time::timeout(std::time::Duration::from_secs(5), processes)
+        .await
+        .unwrap()
+        .unwrap();
+    for signal in &started {
+        tokio::time::timeout(std::time::Duration::from_secs(5), signal.cancelled())
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        thread.wait_task("task:batch-bootstrap", CancellationToken::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    thread
+        .set_context_preparation(Some(ContextPreparer::new(InputBatchHook {
+            gates: in_hook.then_some(gates),
+        })))
+        .await
+        .unwrap();
+    thread
+        .submit_input(
+            batch_input("initial"),
+            Some(any_agent::thread::input::InputDriverOptions {
+                max_model_steps: any_agent::thread::ModelStepLimit::Limited(8.try_into().unwrap()),
+            }),
+        )
+        .await
+        .unwrap();
+    (
+        InputBatchFixture {
+            thread,
+            gates: gate_rx,
+            executes: execute_rx,
+            prepared,
+        },
+        releases,
+        ids,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn real_background_terminals_and_insertions_share_one_refreshed_request() {
+    for in_hook in [true, false] {
+        let (mut fixture, releases, task_ids) = background_batch_fixture(in_hook).await;
+        let (first, release) = receive_frozen(&mut fixture.gates).await;
+        assert_eq!(user_ids(&first), ["input:initial"]);
+        let turn_id = first
+            .records
+            .iter()
+            .find(|record| record.id == "input:initial")
+            .unwrap()
+            .turn_id
+            .clone()
+            .unwrap();
+        let through = fixture.thread.snapshot().inbox_sequence;
+        for (signal, id) in releases.iter().zip(&task_ids) {
+            assert_eq!(
+                fixture.thread.snapshot().tasks[id].status,
+                any_agent::thread::task::TaskStatus::Running
+            );
+            signal.cancel();
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                fixture.thread.wait_task(id, CancellationToken::new()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(matches!(
+                result.outcome,
+                any_agent::thread::ToolOutcome::Succeeded
+            ));
+        }
+        let mut updates = fixture.thread.subscribe();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(snapshot) = updates.next().await {
+                if task_ids.iter().all(|id| {
+                    snapshot.inbox.iter().any(|record| {
+                        record.is_task_completion() && &record.message.source_id == id
+                    })
+                }) {
+                    return;
+                }
+            }
+            panic!("both background terminals must reach the inbox");
+        })
+        .await
+        .unwrap();
+        for (id, label) in task_ids.iter().zip(["background-a", "background-b"]) {
+            let snapshot = fixture.thread.snapshot();
+            let terminal = snapshot
+                .inbox
+                .iter()
+                .find(|record| record.is_task_completion() && &record.message.source_id == id)
+                .expect("the owner committed the background terminal");
+            assert!(terminal.sequence > through);
+            assert!(
+                serde_json::to_string(&terminal.message.context)
+                    .unwrap()
+                    .contains(&format!("{label} finished"))
+            );
+        }
+        fixture
+            .thread
+            .send_message(batch_report("passive"))
+            .await
+            .unwrap();
+        let wake_through = fixture
+            .thread
+            .send_message_wake_if_active(batch_report("waking"))
+            .await
+            .unwrap();
+        fixture.insert("second").await;
+        fixture.insert("third").await;
+        let expected: Vec<_> = fixture
+            .thread
+            .snapshot()
+            .inbox
+            .iter()
+            .filter(|record| record.sequence > through)
+            .cloned()
+            .collect();
+        assert_eq!(expected.len(), 4);
+        assert!(fixture.executes.try_recv().is_err());
+        release.send(()).unwrap();
+        let (rebuilt, release) = receive_frozen(&mut fixture.gates).await;
+        assert_eq!(
+            user_ids(&rebuilt),
+            ["input:initial", "input:second", "input:third"]
+        );
+        assert!(
+            fixture.executes.try_recv().is_err(),
+            "the old candidate was not executed"
+        );
+        release.send(()).unwrap();
+        let (executed, release) = receive_frozen(&mut fixture.executes).await;
+        assert_eq!(
+            user_ids(&executed),
+            ["input:initial", "input:second", "input:third"]
+        );
+        let delivered: Vec<_> = executed
+            .records
+            .iter()
+            .filter(|record| {
+                expected
+                    .iter()
+                    .any(|accepted| record.id == format!("inbox:{}", accepted.sequence))
+            })
+            .collect();
+        assert_eq!(delivered.len(), expected.len());
+        for (actual, accepted) in delivered.iter().zip(&expected) {
+            assert_eq!(actual.id, format!("inbox:{}", accepted.sequence));
+            assert_eq!(
+                actual.source,
+                ContextSource::AgentMessage {
+                    source_id: accepted.message.source_id.clone(),
+                    purpose: accepted.message.kind,
+                }
+            );
+            assert_eq!(actual.content, accepted.message.context);
+        }
+        assert_eq!(fixture.thread.snapshot().consumed_messages, wake_through);
+        release.send(()).unwrap();
+        batch_idle(&fixture.thread).await;
+        assert!(
+            fixture.gates.try_recv().is_err(),
+            "no second refresh or residual empty step"
+        );
+        assert!(fixture.executes.try_recv().is_err());
+        assert_eq!(
+            fixture.prepared.load(std::sync::atomic::Ordering::SeqCst),
+            if in_hook { 1 } else { 2 }
+        );
+        let effects = fixture.thread.effects().await.unwrap();
+        assert_eq!(
+            effects
+                .iter()
+                .filter_map(|effect| effect.attempt.as_ref())
+                .filter(|attempt| attempt.turn_id == turn_id
+                    && matches!(attempt.outcome, any_agent::thread::AttemptOutcome::Running))
+                .count(),
+            1
+        );
+        assert_eq!(
+            effects
+                .iter()
+                .filter_map(|effect| effect.attempt.as_ref())
+                .filter(|attempt| attempt.turn_id == turn_id
+                    && !matches!(attempt.outcome, any_agent::thread::AttemptOutcome::Running))
+                .count(),
+            1
+        );
+        assert_eq!(
+            effects
+                .iter()
+                .filter_map(|effect| effect.turn.as_ref())
+                .filter(|turn| turn.turn_id == turn_id
+                    && turn.state != any_agent::thread::TurnState::Running)
+                .count(),
+            1
+        );
+        fixture.thread.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn mixed_eligible_sources_refresh_once_and_execute_one_complete_request() {
+    for in_hook in [true, false] {
+        let mut fixture = InputBatchFixture::start(in_hook).await;
+        let (_, release) = receive_frozen(&mut fixture.gates).await;
+        let mut expected = Vec::new();
+        for source in ["task:a", "task:b"] {
+            let sequence = fixture
+                .thread
+                .send_message_wake_if_active(batch_terminal(source))
+                .await
+                .unwrap();
+            expected.push((sequence, source, source));
+        }
+        let sequence = fixture
+            .thread
+            .send_message(batch_report("passive"))
+            .await
+            .unwrap();
+        expected.push((sequence, "agent:child", "passive"));
+        let sequence = fixture
+            .thread
+            .send_message_wake_if_active(batch_report("waking"))
+            .await
+            .unwrap();
+        expected.push((sequence, "agent:child", "waking"));
+        fixture.insert("second").await;
+        fixture.insert("third").await;
+        assert!(fixture.executes.try_recv().is_err());
+        release.send(()).unwrap();
+        let (rebuilt, release) = receive_frozen(&mut fixture.gates).await;
+        assert_eq!(
+            user_ids(&rebuilt),
+            ["input:initial", "input:second", "input:third"]
+        );
+        release.send(()).unwrap();
+        let (executed, release) = receive_frozen(&mut fixture.executes).await;
+        assert_eq!(
+            user_ids(&executed),
+            ["input:initial", "input:second", "input:third"]
+        );
+        let messages: Vec<_> = executed
+            .records
+            .iter()
+            .filter(|record| matches!(record.source, ContextSource::AgentMessage { .. }))
+            .collect();
+        assert_eq!(messages.len(), expected.len());
+        for (record, (sequence, source, body)) in messages.iter().zip(&expected) {
+            assert_eq!(record.id, format!("inbox:{sequence}"));
+            assert_eq!(
+                record.source,
+                ContextSource::AgentMessage {
+                    source_id: (*source).into(),
+                    purpose: any_agent::context::AgentMessageKind::Report,
+                }
+            );
+            assert_eq!(record.content, [text(body)]);
+        }
+        assert_eq!(fixture.thread.snapshot().consumed_messages, sequence);
+        release.send(()).unwrap();
+        batch_idle(&fixture.thread).await;
+        assert!(fixture.executes.try_recv().is_err());
+        assert!(
+            fixture.gates.try_recv().is_err(),
+            "exactly one refresh, no empty tail"
+        );
+        assert_eq!(
+            fixture.prepared.load(std::sync::atomic::Ordering::SeqCst),
+            if in_hook { 1 } else { 2 }
+        );
+        fixture.thread.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_terminal_alone_refreshes_and_suppresses_its_older_tick() {
+    for (in_hook, include_tick) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut fixture = InputBatchFixture::start(in_hook).await;
+        let (_, release) = receive_frozen(&mut fixture.gates).await;
+        let next = fixture.thread.snapshot().inbox_sequence + 1;
+        let tick = if include_tick {
+            Some(
+                fixture
+                    .thread
+                    .send_message_wake_if_active(any_agent::thread::inbox::ThreadMessage {
+                        id: format!("task-tick:{next}"),
+                        source_id: "task:a".into(),
+                        kind: any_agent::context::AgentMessageKind::Report,
+                        payload: any_agent::context::OpaquePayload::new(
+                            "pl.core.task-tick",
+                            1,
+                            "tick",
+                        )
+                        .unwrap(),
+                        context: vec![text("obsolete tick")],
+                    })
+                    .await
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        if let Some(tick) = tick {
+            assert_eq!(tick, next);
+        }
+        let terminal = fixture
+            .thread
+            .send_message_wake_if_active(batch_terminal("task:a"))
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        let (rebuilt, release) = receive_frozen(&mut fixture.gates).await;
+        if let Some(tick) = tick {
+            assert!(
+                !rebuilt
+                    .records
+                    .iter()
+                    .any(|record| record.id == format!("inbox:{tick}"))
+            );
+        }
+        assert_eq!(
+            rebuilt
+                .records
+                .iter()
+                .filter(|record| record.id == format!("inbox:{terminal}"))
+                .count(),
+            1
+        );
+        release.send(()).unwrap();
+        let (_, release) = receive_frozen(&mut fixture.executes).await;
+        assert_eq!(
+            fixture.thread.snapshot().consumed_messages,
+            terminal,
+            "a suppressed tick is still inside the frozen consumption watermark"
+        );
+        release.send(()).unwrap();
+        batch_idle(&fixture.thread).await;
+        assert!(fixture.executes.try_recv().is_err());
+        fixture.thread.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn passive_report_alone_does_not_rebuild_a_frozen_candidate() {
+    for in_hook in [true, false] {
+        let mut fixture = InputBatchFixture::start(in_hook).await;
+        let (_, release) = receive_frozen(&mut fixture.gates).await;
+        let sequence = fixture
+            .thread
+            .send_message(batch_report("passive"))
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        let (executed, release) = receive_frozen(&mut fixture.executes).await;
+        assert!(
+            !executed
+                .records
+                .iter()
+                .any(|record| record.id == format!("inbox:{sequence}"))
+        );
+        assert_eq!(fixture.thread.snapshot().consumed_messages, 0);
+        assert!(fixture.gates.try_recv().is_err());
+        release.send(()).unwrap();
+        batch_idle(&fixture.thread).await;
+        assert!(fixture.executes.try_recv().is_err());
+        fixture.insert("next").await;
+        let (_, release) = receive_frozen(&mut fixture.gates).await;
+        release.send(()).unwrap();
+        let (executed, release) = receive_frozen(&mut fixture.executes).await;
+        assert_eq!(
+            executed
+                .records
+                .iter()
+                .filter(|record| record.id == format!("inbox:{sequence}"))
+                .count(),
+            1
+        );
+        release.send(()).unwrap();
+        batch_idle(&fixture.thread).await;
+        assert_eq!(fixture.thread.snapshot().consumed_messages, sequence);
+        fixture.thread.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rebuilt_batch_is_immutable_and_commits_only_its_own_watermark() {
+    for in_hook in [true, false] {
+        let mut fixture = InputBatchFixture::start(in_hook).await;
+        let (_, release) = receive_frozen(&mut fixture.gates).await;
+        let passive = fixture
+            .thread
+            .send_message(batch_report("passive"))
+            .await
+            .unwrap();
+        let waking = fixture
+            .thread
+            .send_message_wake_if_active(batch_report("waking"))
+            .await
+            .unwrap();
+        fixture.insert("second").await;
+        release.send(()).unwrap();
+        let (rebuilt, release) = receive_frozen(&mut fixture.gates).await;
+        assert_eq!(user_ids(&rebuilt), ["input:initial", "input:second"]);
+        let messages: Vec<_> = rebuilt
+            .records
+            .iter()
+            .filter(|record| matches!(record.source, ContextSource::AgentMessage { .. }))
+            .collect();
+        assert_eq!(
+            messages
+                .iter()
+                .map(|record| record.id.clone())
+                .collect::<Vec<_>>(),
+            [format!("inbox:{passive}"), format!("inbox:{waking}")]
+        );
+        assert!(messages.iter().all(|record| record.source
+            == ContextSource::AgentMessage {
+                source_id: "agent:child".into(),
+                purpose: any_agent::context::AgentMessageKind::Report,
+            }));
+        assert_eq!(messages[0].content, [text("passive")]);
+        assert_eq!(messages[1].content, [text("waking")]);
+        fixture.insert("third").await;
+        let late = fixture
+            .thread
+            .send_message(batch_report("after-refreeze"))
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        let (executed, release) = receive_frozen(&mut fixture.executes).await;
+        assert_eq!(user_ids(&executed), ["input:initial", "input:second"]);
+        assert_eq!(fixture.thread.snapshot().consumed_messages, waking);
+        assert!(
+            fixture
+                .thread
+                .snapshot()
+                .inputs
+                .iter()
+                .any(|record| record.input.id == "third"
+                    && record.state == any_agent::thread::input::InputState::Pending)
+        );
+        assert!(
+            fixture.gates.try_recv().is_err(),
+            "a second refresh would starve execution"
+        );
+        release.send(()).unwrap();
+        let (next, release) = receive_frozen(&mut fixture.gates).await;
+        assert_eq!(
+            user_ids(&next),
+            ["input:initial", "input:second", "input:third"]
+        );
+        release.send(()).unwrap();
+        let (next, release) = receive_frozen(&mut fixture.executes).await;
+        for sequence in [passive, waking, late] {
+            assert_eq!(
+                next.records
+                    .iter()
+                    .filter(|record| record.id == format!("inbox:{sequence}"))
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(fixture.thread.snapshot().consumed_messages, late);
+        release.send(()).unwrap();
+        batch_idle(&fixture.thread).await;
+        assert!(fixture.executes.try_recv().is_err(), "no empty tail step");
+        fixture.thread.close().await.unwrap();
+    }
+}
+
 #[derive(Debug)]
 struct ObserveTurnInput(Arc<Mutex<Vec<Option<any_agent::thread::input::ThreadInput>>>>);
 

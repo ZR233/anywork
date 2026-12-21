@@ -1,3 +1,37 @@
+//! Host-facing agent operations.
+//!
+//! The Owner uses one unbounded command FIFO. Enqueue is not acceptance: public operations await
+//! their own receipts, which may describe acceptance or completion depending on the operation.
+//! Hosts must bound concurrent producers before spawning tasks or copying payloads. Cloning a
+//! handle does not impose a process memory limit. Reuse existing source-specific task slots, and
+//! never retain a permit across a nested wait that needs the same permit to finish.
+//!
+//! For independent, reorderable submissions, use a nonzero host limit without spawning a task
+//! for every input:
+//!
+//! ```no_run
+//! use any_agent::thread::{AgentHost, ThreadError};
+//! use any_agent::thread::input::{InputRecord, ThreadInput};
+//! use futures::{stream, StreamExt, TryStreamExt};
+//!
+//! # async fn accept_independent(host: &AgentHost, inputs: Vec<ThreadInput>, host_limit: usize)
+//! #     -> Result<Vec<InputRecord>, ThreadError> {
+//! assert!(host_limit > 0);
+//! let receipts = stream::iter(inputs)
+//!     .map(|input| host.submit_input(input, None))
+//!     .buffer_unordered(host_limit)
+//!     .try_collect::<Vec<_>>()
+//!     .await?;
+//! # Ok(receipts)
+//! # }
+//! ```
+//!
+//! Submit ordered inputs serially per thread. For an unlimited input stream, acceptance alone is
+//! not backpressure on accepted-but-unconsumed data: wait for consumption or completion at the
+//! producer before replenishing it. Keep interactive steer independently available; do not lock
+//! all submissions until a turn completes. Different IDs are reliable facts, never dropped or
+//! merged to control memory. Apply the same concurrency limit before using `tokio::spawn`.
+
 mod build_operation;
 mod builder;
 mod compaction;
@@ -93,6 +127,12 @@ impl Agent {
     }
 
     /// Admits input for immediate execution or, during a Turn, for steering.
+    ///
+    /// The receipt means the Owner accepted the input, not that it was persisted or read by the
+    /// model. Delivery commits at model admission; the answer commits only after final validation.
+    /// Before observed output, a normal automatic step can replace an unexecuted candidate once
+    /// or request cooperative sampling cancellation. Providers that ignore cancellation finish
+    /// first; after observed content, input waits for the next step in the same Turn.
     pub async fn submit(&self, text: impl Into<String>) -> Result<InputRecord, ThreadError> {
         self.submit_text(text.into(), InputPurpose::Message).await
     }

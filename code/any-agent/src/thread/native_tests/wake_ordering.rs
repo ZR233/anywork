@@ -371,3 +371,797 @@ async fn wake_lease_transition_while_owner_parked_notifies_delivery_subscription
         .unwrap();
     thread.close().await.unwrap();
 }
+
+fn steer_input(id: &str) -> input::ThreadInput {
+    input::ThreadInput {
+        id: id.into(),
+        purpose: input::InputPurpose::Message,
+        payload: OpaquePayload::text(id),
+        context: vec![ContextContent::Text { text: id.into() }],
+    }
+}
+
+fn report_message(id: &str) -> inbox::ThreadMessage {
+    inbox::ThreadMessage {
+        id: id.into(),
+        source_id: "worker".into(),
+        kind: crate::context::AgentMessageKind::Report,
+        payload: OpaquePayload::text(id),
+        context: vec![ContextContent::Text {
+            text: json!({"event": id}).to_string().into(),
+        }],
+    }
+}
+
+fn user_occurrences(context: &ContextSnapshot, id: &str) -> usize {
+    context
+        .records
+        .iter()
+        .filter(|record| {
+            record.source == ContextSource::User
+                && record.id == input::immediate_context_record_id(id)
+        })
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn user_input_bypasses_long_wait_lease_and_program_without_replaying_old_wakes() {
+    let (thread, mut steps) = model_thread();
+    let started = CancellationToken::new();
+    let finish = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let started = started.clone();
+            let finish = finish.clone();
+            move |_, _| {
+                let started = started.clone();
+                let finish = finish.clone();
+                async move {
+                    started.cancel();
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(
+                        json!({"output":"late-result","error":null}),
+                    ))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let lease = thread.acquire_wake_lease("independent").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "held",
+            "run_code",
+            json!({"code":"hold", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    started.cancelled().await;
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call("long-wait", "wait", json!({"delayMs":600_000}))])
+        .unwrap();
+    waiting(&thread).await;
+
+    let before = tokio::time::Instant::now();
+    thread
+        .submit_input(steer_input("wake-now"), None)
+        .await
+        .unwrap();
+    let next = next_step(&mut steps).await;
+    assert_eq!(
+        tokio::time::Instant::now(),
+        before,
+        "user input must not wait for the 600-second timer"
+    );
+    assert_eq!(user_occurrences(&next.request.context, "wake-now"), 1);
+    assert!(!finish.is_cancelled());
+    assert!(
+        reports(&next.request.context)
+            .iter()
+            .all(|r| r["event"] != "timer_fired")
+    );
+
+    finish.cancel();
+    observe(&thread, |s| task_is_terminal(s, "task:held")).await;
+    next.respond.send(vec![]).unwrap();
+    let late = next_step(&mut steps).await;
+    assert_eq!(
+        reports(&late.request.context)
+            .iter()
+            .filter(|r| { r["event"] == "task_completed" && r["id"] == "task:held" })
+            .count(),
+        1
+    );
+    assert_eq!(user_occurrences(&late.request.context, "wake-now"), 1);
+    drop(lease);
+    late.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 4);
+    let snapshot = thread.snapshot();
+    let completed_sequence = snapshot.consumed_messages;
+    tokio::time::advance(Duration::from_secs(600)).await;
+    // A reliable round trip observes the owner after the obsolete deadline, not just the channel.
+    thread
+        .send_message(report_message("after-old-deadline"))
+        .await
+        .unwrap();
+    assert_eq!(thread.snapshot().consumed_messages, completed_sequence);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_ticks_and_agent_reports_do_not_cancel_sampling_but_user_input_does() {
+    let (thread, mut steps) = model_thread();
+    let started = CancellationToken::new();
+    let finish = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let started = started.clone();
+            let finish = finish.clone();
+            move |_, _| {
+                let started = started.clone();
+                let finish = finish.clone();
+                async move {
+                    started.cancel();
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output":"done","error":null})))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let lease = thread.acquire_wake_lease("keep-open").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "ticker",
+            "run_code",
+            json!({"code":"hold", "wakeIntervalMs":1000}),
+        )])
+        .unwrap();
+    started.cancelled().await;
+    let sampling = next_step(&mut steps).await;
+    let stream = sampling.request.stream.as_ref().unwrap();
+    // Publish all replacements without an await, so this current-thread owner sees the latest cut.
+    for version in 1..=1000 {
+        stream.publish(crate::model::ModelProgress::new(version, vec![]));
+    }
+    observe(&thread, |s| {
+        s.model_progress
+            .as_ref()
+            .is_some_and(|p| p.progress.version() == 1000)
+    })
+    .await;
+    for _ in 0..64 {
+        stream.publish(crate::model::ModelProgress::new(1000, vec![]));
+    }
+    thread
+        .send_message_wake_if_active(report_message("passive-agent-report"))
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    observe(&thread, |s| s.inbox.iter().any(|r| r.is_program_tick())).await;
+    assert!(!sampling.request.cancellation.is_cancelled());
+    assert_no_step(&mut steps);
+
+    thread
+        .submit_input(steer_input("actual-steer"), None)
+        .await
+        .unwrap();
+    let replacement = next_step(&mut steps).await;
+    assert!(sampling.request.cancellation.is_cancelled());
+    assert_eq!(replacement.request.turn_id, sampling.request.turn_id);
+    assert_eq!(
+        user_occurrences(&replacement.request.context, "actual-steer"),
+        1
+    );
+    assert_eq!(
+        reports(&replacement.request.context)
+            .iter()
+            .filter(|r| r["event"] == "passive-agent-report")
+            .count(),
+        1
+    );
+    finish.cancel();
+    observe(&thread, |s| task_is_terminal(s, "task:ticker")).await;
+    assert!(
+        !replacement.request.cancellation.is_cancelled(),
+        "a background result must not preempt the protected replacement"
+    );
+    replacement.respond.send(vec![]).unwrap();
+    let terminal = next_step(&mut steps).await;
+    drop(lease);
+    terminal.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 4);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn connection_facts_allow_steer_while_started_completed_and_nonempty_parts_disable_it() {
+    use crate::model::{ModelConnectionEventKind, ModelConnectionFact};
+    for content_kind in ["none", "completed", "started", "parts"] {
+        let content_member = content_kind != "none";
+        let (thread, mut steps) = model_thread();
+        install_idle_controls(&thread).await;
+        let running = run(&thread);
+        let sampling = next_step(&mut steps).await;
+        let stream = sampling.request.stream.as_ref().unwrap();
+        for kind in [
+            ModelConnectionEventKind::Disconnected,
+            ModelConnectionEventKind::Reconnected,
+        ] {
+            stream
+                .connection(
+                    ModelConnectionFact {
+                        generation: 0,
+                        incident_id: 1,
+                        kind,
+                        transport: "websocket".into(),
+                        fallback_transport: None,
+                        retry: 1,
+                        max_retries: 2,
+                        recoverable: true,
+                        reason_kind: None,
+                        reason: None,
+                        duration_ms: None,
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        match content_kind {
+            "completed" => stream
+                .submit(
+                    0,
+                    "visible-member".into(),
+                    OpaquePayload::text("content"),
+                    None,
+                )
+                .await
+                .unwrap(),
+            "started" => stream
+                .start(
+                    0,
+                    crate::model::ObservedPartIdentity::Aggregate {
+                        channel: crate::model::AggregateChannel::Text,
+                    },
+                    None,
+                )
+                .await
+                .unwrap(),
+            "parts" => {
+                let part = crate::model::ObservedPart::new(
+                    crate::model::ObservedPartIdentity::Aggregate {
+                        channel: crate::model::AggregateChannel::Reasoning,
+                    },
+                )
+                .appended("reasoning");
+                stream.publish(crate::model::ModelProgress::new(1, vec![part]));
+                observe(&thread, |s| {
+                    s.model_progress
+                        .as_ref()
+                        .is_some_and(|p| !p.progress.parts().is_empty())
+                })
+                .await;
+            }
+            "none" => (),
+            _ => unreachable!(),
+        }
+        thread
+            .submit_input(steer_input("after-connection"), None)
+            .await
+            .unwrap();
+        if content_member {
+            assert!(!sampling.request.cancellation.is_cancelled());
+            sampling.respond.send(vec![]).unwrap();
+        }
+        let next = next_step(&mut steps).await;
+        assert_eq!(
+            sampling.request.cancellation.is_cancelled(),
+            !content_member
+        );
+        assert_eq!(next.request.turn_id, sampling.request.turn_id);
+        assert_eq!(
+            user_occurrences(&next.request.context, "after-connection"),
+            1
+        );
+        next.respond.send(vec![]).unwrap();
+        assert_eq!(complete(running).await.model_steps, 2);
+        let effects = thread.effects().await.unwrap();
+        assert_eq!(
+            effects
+                .iter()
+                .flat_map(|e| e.model_connection_events.iter())
+                .count(),
+            2
+        );
+        assert_eq!(
+            effects.iter().flat_map(|e| e.model_members.iter()).count(),
+            usize::from(content_kind == "completed")
+        );
+        assert_eq!(
+            effects
+                .iter()
+                .flat_map(|e| e.model_member_starts.iter())
+                .count(),
+            usize::from(content_kind == "started")
+        );
+        thread.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn already_ready_primary_is_settled_before_a_simultaneously_queued_user_command() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    let primary = next_step(&mut steps).await;
+    let cancellation = primary.request.cancellation.clone();
+    // No await between these two operations: both are ready when Owner next runs.
+    primary.respond.send(vec![]).unwrap();
+    let (reply, receipt) = oneshot::channel();
+    thread
+        .commands
+        .send(UserCommand::SubmitInput(steer_input("after-ready-primary"), None, reply).into())
+        .unwrap();
+    receipt.await.unwrap().unwrap();
+    let next = next_step(&mut steps).await;
+    assert!(!cancellation.is_cancelled());
+    assert_eq!(
+        user_occurrences(&next.request.context, "after-ready-primary"),
+        1
+    );
+    let snapshot = thread.snapshot();
+    assert_eq!(snapshot.attempts[0].status, AttemptStatus::Committed);
+    assert_eq!(snapshot.turns.len(), 1);
+    next.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn primary_terminal_drains_member_enqueued_before_its_completion_exactly_once() {
+    use futures::FutureExt;
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    let primary = next_step(&mut steps).await;
+    let stream = primary.request.stream.as_ref().unwrap().clone();
+    // Poll until the reliable member is in its capacity-one mailbox, without waiting for its ACK.
+    assert!(
+        stream
+            .submit(
+                0,
+                "terminal-member".into(),
+                OpaquePayload::text("kept"),
+                None
+            )
+            .now_or_never()
+            .is_none()
+    );
+    primary.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 1);
+    let effects = thread.effects().await.unwrap();
+    let members = effects
+        .iter()
+        .flat_map(|effect| effect.model_members.iter())
+        .collect::<Vec<_>>();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].member_id, "terminal-member");
+    assert_eq!(members[0].payload.content(), "kept");
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_and_close_race_does_not_convert_real_cancellation_into_steer() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    let sampling = next_step(&mut steps).await;
+    assert!(thread.interrupt());
+    thread.close().await.unwrap();
+    assert!(sampling.request.cancellation.is_cancelled());
+    let result = running.await.unwrap();
+    assert!(matches!(result, Err(ThreadError::Cancelled)));
+    assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closed);
+    assert_no_step(&mut steps);
+}
+
+#[tokio::test(start_paused = true)]
+async fn continuous_refill_does_not_starve_advance_or_ready_background_work() {
+    let (thread, mut steps) = model_thread();
+    let started = CancellationToken::new();
+    let release = CancellationToken::new();
+    let (nested_started, mut nested_started_rx) = mpsc::unbounded_channel();
+    let (nested_leases, mut nested_lease_rx) = mpsc::unbounded_channel();
+    let nested = DeferredLease {
+        host: thread.clone(),
+        started: nested_started,
+        leases: nested_leases,
+    };
+    install(
+        &thread,
+        {
+            let started = started.clone();
+            let release = release.clone();
+            move |input, context| {
+                let started = started.clone();
+                let release = release.clone();
+                async move {
+                    let input: Value = serde_json::from_str(input.content()).unwrap();
+                    if input["code"] == "slow" {
+                        started.cancel();
+                        release.cancelled().await;
+                    }
+                    if input["code"] == "fast-a" {
+                        context
+                            .tasks
+                            .expect("Program task access")
+                            .call_nested(
+                                "deferred_tool".into(),
+                                OpaquePayload::text("mid-batch registration"),
+                                CancellationToken::new(),
+                            )
+                            .await
+                            .map_err(ToolError::new)?;
+                    }
+                    Ok(ToolOutput::json(
+                        json!({"output":input["code"],"error":null}),
+                    ))
+                }
+            }
+        },
+        vec![nested.registration()],
+    )
+    .await;
+    let lease = thread.acquire_wake_lease("refill").unwrap();
+    let running = run(&thread);
+    let first = step_request(&mut steps).await;
+    let stream = first.request.stream.as_ref().unwrap().clone();
+    let stop = CancellationToken::new();
+    let (filled, full) = oneshot::channel();
+    // This producer remains alive until an actual next execute proves advance has run.
+    let producer = tokio::spawn({
+        let events = thread.commands.clone();
+        let stop = stop.clone();
+        async move {
+            let mut count = 0_usize;
+            for _ in 0..128 {
+                events
+                    .send(LoopEvent::RuntimeAuthorizationChanged.into())
+                    .unwrap();
+                count += 1;
+            }
+            filled.send(()).unwrap();
+            loop {
+                tokio::select! {
+                    biased;
+                    () = stop.cancelled() => break,
+                    result = async {
+                        events.send(LoopEvent::RuntimeAuthorizationChanged.into()).unwrap();
+                        tokio::task::yield_now().await;
+                    } => result,
+                }
+                count += 1;
+                stream.publish(crate::model::ModelProgress::new(count as u64, vec![]));
+            }
+            count
+        }
+    });
+    full.await.unwrap();
+    first
+        .respond
+        .send(vec![
+            call(
+                "fast-a",
+                "run_code",
+                json!({"code":"fast-a", "wakeIntervalMs":-1}),
+            ),
+            call(
+                "slow",
+                "run_code",
+                json!({"code":"slow", "wakeIntervalMs":1000}),
+            ),
+            call(
+                "fast-b",
+                "run_code",
+                json!({"code":"fast-b", "wakeIntervalMs":-1}),
+            ),
+        ])
+        .unwrap();
+    started.cancelled().await;
+    let advanced = step_request(&mut steps).await;
+    assert!(
+        !stop.is_cancelled(),
+        "advance must precede producer shutdown"
+    );
+    assert!(!producer.is_finished());
+    assert!(
+        !release.is_cancelled(),
+        "pending background work cannot block advance"
+    );
+    observe(&thread, |s| {
+        ["task:fast-a", "task:fast-b"]
+            .iter()
+            .all(|id| task_is_terminal(s, id))
+    })
+    .await;
+    nested_started_rx.recv().await.unwrap();
+    let nested_lease = nested_lease_rx.recv().await.unwrap();
+    assert!(
+        !producer.is_finished(),
+        "a task registered during dispatch must run before the refill stops"
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    observe(&thread, |s| {
+        s.inbox.iter().any(|record| record.is_program_tick())
+    })
+    .await;
+    assert!(
+        !producer.is_finished(),
+        "background and timer progress must also precede producer shutdown"
+    );
+    assert!(!advanced.request.cancellation.is_cancelled());
+    stop.cancel();
+    assert!(
+        producer.await.unwrap() > 128,
+        "producer must have continued after the initial backlog"
+    );
+    release.cancel();
+    observe(&thread, |s| {
+        ["task:fast-a", "task:fast-b", "task:slow"]
+            .iter()
+            .all(|id| task_is_terminal(s, id))
+    })
+    .await;
+    advanced.respond.send(vec![]).unwrap();
+    // Immediate completions may land in different bounded batches; keep servicing until parked.
+    answer_until_parked(&thread, &mut steps).await;
+    let effects = thread.effects().await.unwrap();
+    for id in ["task:fast-a", "task:fast-b", "task:slow"] {
+        assert_eq!(
+            effects
+                .iter()
+                .flat_map(|effect| effect.tasks.iter())
+                .filter(|task| task.id == id && task.status.is_terminal())
+                .count(),
+            1
+        );
+    }
+    drop((lease, nested_lease));
+    complete(running).await;
+    thread.close().await.unwrap();
+}
+
+fn task_is_terminal(snapshot: &ThreadSnapshot, id: &str) -> bool {
+    snapshot
+        .tasks
+        .get(id)
+        .is_some_and(|task| task.status.is_terminal())
+        || snapshot
+            .terminal_tasks
+            .iter()
+            .any(|task| task.id == id && task.status.is_terminal())
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounded_business_commands_do_not_starve_native_progress() {
+    let (thread, mut steps) = model_thread();
+    let started = CancellationToken::new();
+    let release = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let started = started.clone();
+            let release = release.clone();
+            move |input, _| {
+                let started = started.clone();
+                let release = release.clone();
+                async move {
+                    let input: Value = serde_json::from_str(input.content()).unwrap();
+                    if input["code"] == "slow" {
+                        started.cancel();
+                        release.cancelled().await;
+                    }
+                    Ok(ToolOutput::json(
+                        json!({"output": input["code"], "error": null}),
+                    ))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let lease = thread.acquire_wake_lease("bounded").unwrap();
+    let running = run(&thread);
+    let first = step_request(&mut steps).await;
+    let stream = first.request.stream.as_ref().unwrap().clone();
+    let stop = CancellationToken::new();
+    let (filled, full) = oneshot::channel();
+
+    // A bounded-rate producer: one business command in flight at a time, plus a high-frequency
+    // progress watch that never enters the business queue.
+    let producer = tokio::spawn({
+        let commands = thread.commands.clone();
+        let stop = stop.clone();
+        let stream = stream.clone();
+        async move {
+            let mut count = 0_u64;
+            for _ in 0..8 {
+                let (reply, receipt) = oneshot::channel();
+                commands
+                    .send(LoopEvent::RetryToolCleanup(reply).into())
+                    .unwrap();
+                receipt.await.unwrap().unwrap();
+                count += 1;
+                stream.publish(crate::model::ModelProgress::new(count, vec![]));
+            }
+            filled.send(()).unwrap();
+            loop {
+                tokio::select! {
+                    biased;
+                    () = stop.cancelled() => break,
+                    () = async {
+                        let (reply, receipt) = oneshot::channel();
+                        commands
+                            .send(LoopEvent::RetryToolCleanup(reply).into())
+                            .unwrap();
+                        receipt.await.unwrap().unwrap();
+                        tokio::task::yield_now().await;
+                    } => {}
+                }
+                count += 1;
+                stream.publish(crate::model::ModelProgress::new(count, vec![]));
+            }
+            count
+        }
+    });
+    full.await.unwrap();
+    first
+        .respond
+        .send(vec![
+            call(
+                "fast",
+                "run_code",
+                json!({"code":"fast", "wakeIntervalMs":-1}),
+            ),
+            call(
+                "slow",
+                "run_code",
+                json!({"code":"slow", "wakeIntervalMs":1000}),
+            ),
+        ])
+        .unwrap();
+    started.cancelled().await;
+    let advanced = step_request(&mut steps).await;
+    assert!(
+        !stop.is_cancelled(),
+        "advance must precede producer shutdown"
+    );
+    assert!(!producer.is_finished());
+    assert!(
+        !release.is_cancelled(),
+        "pending background work cannot block advance"
+    );
+    observe(&thread, |s| task_is_terminal(s, "task:fast")).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    observe(&thread, |s| {
+        s.inbox.iter().any(|record| record.is_program_tick())
+    })
+    .await;
+    assert!(
+        !producer.is_finished(),
+        "background and timer progress must also precede producer shutdown"
+    );
+    assert!(!advanced.request.cancellation.is_cancelled());
+    stop.cancel();
+    assert!(
+        producer.await.unwrap() > 8,
+        "the producer must have continued after the initial backlog"
+    );
+    release.cancel();
+    observe(&thread, |s| task_is_terminal(s, "task:slow")).await;
+    advanced.respond.send(vec![]).unwrap();
+    answer_until_parked(&thread, &mut steps).await;
+    let effects = thread.effects().await.unwrap();
+    for id in ["task:fast", "task:slow"] {
+        assert_eq!(
+            effects
+                .iter()
+                .flat_map(|effect| effect.tasks.iter())
+                .filter(|task| task.id == id && task.status.is_terminal())
+                .count(),
+            1
+        );
+    }
+    drop(lease);
+    complete(running).await;
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_events_alone_wake_a_parked_owner_when_the_business_queue_is_empty() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let lease = thread.acquire_wake_lease("native-only").unwrap();
+    let running = run(&thread);
+    let sampling = next_step(&mut steps).await;
+    let stream = sampling.request.stream.as_ref().unwrap().clone();
+    assert_no_step(&mut steps);
+
+    // No command is ever enqueued: a pure progress watch must still reach the parked Owner.
+    stream.publish(crate::model::ModelProgress::new(7, vec![]));
+    observe(&thread, |s| {
+        s.model_progress
+            .as_ref()
+            .is_some_and(|progress| progress.progress.version() == 7)
+    })
+    .await;
+    assert!(!sampling.request.cancellation.is_cancelled());
+    assert_no_step(&mut steps);
+
+    // A completed primary is a native event as well and settles without any queued command.
+    drop(lease);
+    sampling.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 1);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_direct_stop_settles_the_turn_without_any_queued_command() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    let sampling = next_step(&mut steps).await;
+    assert_no_step(&mut steps);
+
+    // The cancellation token is a native wake source: nothing is enqueued for it.
+    assert!(thread.interrupt());
+    let result = tokio::time::timeout(Duration::from_secs(1), running)
+        .await
+        .expect("a direct stop must settle the Turn")
+        .unwrap();
+    assert!(matches!(result, Err(ThreadError::Cancelled)));
+    assert!(sampling.request.cancellation.is_cancelled());
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stale_targeted_stop_does_not_touch_a_newer_turn() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+
+    let first = run_with_limit(&thread, "old-turn", ModelStepLimit::Unlimited);
+    next_step(&mut steps).await.respond.send(vec![]).unwrap();
+    assert_eq!(complete(first).await.model_steps, 1);
+
+    let second = run_with_limit(&thread, "new-turn", ModelStepLimit::Unlimited);
+    let fresh = next_step(&mut steps).await;
+
+    // The stop still names the already settled Turn, so it must not reach the newer one.
+    assert!(matches!(
+        thread.interrupt_turn(Some("old-turn".into())).await,
+        Err(ThreadError::InvalidIdentity)
+    ));
+    assert!(!fresh.request.cancellation.is_cancelled());
+    fresh.respond.send(vec![]).unwrap();
+    assert_eq!(complete(second).await.model_steps, 1);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}

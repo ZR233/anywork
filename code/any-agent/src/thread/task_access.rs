@@ -241,7 +241,7 @@ pub struct TaskAccess {
     authorization: Option<crate::tool::opaque::ToolAuthorization>,
     pub(crate) reader: TaskReader,
     cancellation: CancellationToken,
-    commands: mpsc::WeakSender<handle::LoopEvent>,
+    commands: command_queue::WeakCommandSender,
     caller: String,
     may_cancel: bool,
     nested_catalog: Arc<[NestedToolDeclaration]>,
@@ -271,14 +271,16 @@ impl TaskAccess {
         let _withdraw = cancellation.clone().drop_guard();
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::LiveInteraction {
-                caller: self.caller.clone(),
-                authority: self.executor.clone(),
-                payload,
-                cancellation,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::LiveInteraction {
+                    caller: self.caller.clone(),
+                    authority: self.executor.clone(),
+                    payload,
+                    cancellation,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         let answer = response.await.map_err(|_| ThreadError::Closed)??;
         self.validate_execution().await?;
@@ -358,15 +360,17 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::InvokeNested {
-                caller: self.caller.clone(),
-                executor: self.executor.clone(),
-                tool_id,
-                arguments,
-                cancellation,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::InvokeNested {
+                    caller: self.caller.clone(),
+                    executor: self.executor.clone(),
+                    tool_id,
+                    arguments,
+                    cancellation,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -381,15 +385,17 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::SpawnNested {
-                caller: self.caller.clone(),
-                executor: self.executor.clone(),
-                tool_id,
-                arguments,
-                cancellation,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::SpawnNested {
+                    caller: self.caller.clone(),
+                    executor: self.executor.clone(),
+                    tool_id,
+                    arguments,
+                    cancellation,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -438,12 +444,14 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::RecordTaskObservation {
-                caller: self.caller.clone(),
-                payload,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::RecordTaskObservation {
+                    caller: self.caller.clone(),
+                    payload,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -457,12 +465,14 @@ impl TaskAccess {
         self.commands
             .upgrade()
             .ok_or(ModelMemberError::Closed)?
-            .send(handle::LoopEvent::OpenAuxiliaryModel {
-                caller: Some(self.caller.clone()),
-                turn_id: None,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::OpenAuxiliaryModel {
+                    caller: Some(self.caller.clone()),
+                    turn_id: None,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ModelMemberError::Closed)?;
         response.await.map_err(|_| ModelMemberError::Closed)?
     }
@@ -484,13 +494,15 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::ValidateExecution {
-                caller: self.caller.clone(),
-                executor: self.executor.clone(),
-                discovery,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::ValidateExecution {
+                    caller: self.caller.clone(),
+                    executor: self.executor.clone(),
+                    discovery,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -510,13 +522,15 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::RequestPermission {
-                caller: self.caller.clone(),
-                authority: self.executor.clone(),
-                payload,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::RequestPermission {
+                    caller: self.caller.clone(),
+                    authority: self.executor.clone(),
+                    payload,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         let record = response.await.map_err(|_| ThreadError::Closed)??;
         let mut snapshots = self.reader.snapshots.clone();
@@ -571,13 +585,15 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::ToolProgress {
-                caller: self.caller.clone(),
-                executor: self.executor.clone(),
-                update,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::ToolProgress {
+                    caller: self.caller.clone(),
+                    executor: self.executor.clone(),
+                    update,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -597,13 +613,15 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::ToolExecutionMetadata {
-                caller: self.caller.clone(),
-                executor: self.executor.clone(),
-                execution,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::ToolExecutionMetadata {
+                    caller: self.caller.clone(),
+                    executor: self.executor.clone(),
+                    execution,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -627,13 +645,15 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::ToolOutputStorageFault {
-                caller: self.caller.clone(),
-                executor: self.executor.clone(),
-                fault,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::ToolOutputStorageFault {
+                    caller: self.caller.clone(),
+                    executor: self.executor.clone(),
+                    fault,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -742,13 +762,15 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::ToolCancelTask {
-                caller: self.caller.clone(),
-                authorization: self.authorization.clone(),
-                target: id.clone(),
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::ToolCancelTask {
+                    caller: self.caller.clone(),
+                    authorization: self.authorization.clone(),
+                    target: id.clone(),
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         match response.await.map_err(|_| ThreadError::Closed)? {
             Ok(receipt) => Ok(receipt),
@@ -785,13 +807,15 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::AuthorizeProcess {
-                caller: self.caller.clone(),
-                executor: self.executor.clone(),
-                tool_id: tool_id.to_owned(),
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::AuthorizeProcess {
+                    caller: self.caller.clone(),
+                    executor: self.executor.clone(),
+                    tool_id: tool_id.to_owned(),
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -894,14 +918,16 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::CancelProcess {
-                caller: self.caller.clone(),
-                executor: self.executor.clone(),
-                target: id.to_owned(),
-                domain: domain.map(str::to_owned),
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::CancelProcess {
+                    caller: self.caller.clone(),
+                    executor: self.executor.clone(),
+                    target: id.to_owned(),
+                    domain: domain.map(str::to_owned),
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         match response.await.map_err(|_| ThreadError::Closed)? {
             Err(ThreadError::TaskNotFound { .. })
@@ -937,16 +963,18 @@ impl TaskAccess {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::RegisterProcessWait {
-                bounded: deadline.is_some(),
-                caller: self.caller.clone(),
-                executor: self.executor.clone(),
-                target: id.to_owned(),
-                domain: domain.map(str::to_owned),
-                dropped: token.clone(),
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::RegisterProcessWait {
+                    bounded: deadline.is_some(),
+                    caller: self.caller.clone(),
+                    executor: self.executor.clone(),
+                    target: id.to_owned(),
+                    domain: domain.map(str::to_owned),
+                    dropped: token.clone(),
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         let observation = match response.await.map_err(|_| ThreadError::Closed)? {
             Ok(observation) => Some(observation),
@@ -1091,13 +1119,15 @@ impl ProcessObservation {
         let commands = self.access.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
-            .send(handle::LoopEvent::ObserveProcessTerminal {
-                caller: self.access.caller.clone(),
-                executor: self.access.executor.clone(),
-                observation,
-                reply,
-            })
-            .await
+            .send(
+                (handle::LoopEvent::ObserveProcessTerminal {
+                    caller: self.access.caller.clone(),
+                    executor: self.access.executor.clone(),
+                    observation,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         let receipt = response.await.map_err(|_| ThreadError::Closed)??;
         receipt.receive(self)

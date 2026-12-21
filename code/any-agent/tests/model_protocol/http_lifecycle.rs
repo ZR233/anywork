@@ -217,3 +217,172 @@ async fn context_compaction_resumes_the_original_retry_budget() {
     assert_eq!(fixture.finish().await.unwrap().len(), 6);
     thread.close().await.unwrap();
 }
+
+pub(super) fn cancellable_request(
+    prompts: &[&str],
+    attempt: &str,
+    cancellation: any_agent::model::CancellationToken,
+) -> any_agent::model::ModelRequest {
+    use any_agent::context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource};
+    use any_agent::model::{CacheScopeId, ModelRequest, ToolCallMode};
+
+    ModelRequest {
+        cache_scope_id: CacheScopeId::for_thread("request-cancellation"),
+        thread_id: "request-cancellation".into(),
+        turn_id: "same-turn".into(),
+        attempt_id: attempt.into(),
+        context: ContextSnapshot {
+            revision: prompts.len() as u64,
+            records: prompts
+                .iter()
+                .enumerate()
+                .map(|(index, prompt)| ContextRecord {
+                    tool_data: Default::default(),
+                    id: format!("input-{index}"),
+                    turn_id: Some("same-turn".into()),
+                    source: ContextSource::User,
+                    content: vec![ContextContent::Text {
+                        text: (*prompt).into(),
+                    }],
+                    tool_calls: Vec::new(),
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        },
+        tools: Default::default(),
+        tool_call_mode: ToolCallMode::Sequential,
+        solo_tool_ids: Default::default(),
+        committed_private_context: None,
+        resources: None,
+        cancellation,
+        stream: None,
+    }
+}
+
+#[tokio::test]
+async fn request_token_cancels_http_first_packet_and_backoff_without_old_retries() {
+    use any_agent::model::{
+        CancellationToken, ModelFactory, ModelFailureKind, ModelRecoveryPhase, ModelStreamSender,
+    };
+    use pl_provider_fixture::ReplyStage;
+    use std::{future::Future, task::Poll};
+
+    for backoff in [false, true] {
+        let first_packet = ReplyStage::new();
+        let old_reply = if backoff {
+            Reply::HttpErrorWithRetryAfter {
+                status: 429,
+                code: "rate_limit_exceeded".into(),
+                message: "wait before retry".into(),
+                retry_after_ms: 30_000,
+            }
+        } else {
+            first_packet.gated(
+                vec![],
+                responses_text("obsolete HTTP answer", "obsolete-http", "http-model"),
+            )
+        };
+        let fixture = FixtureServer::start(vec![
+            Step::prompt(Protocol::ResponsesHttp, "original request", 0, old_reply),
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                "replacement request",
+                1,
+                Reply::Sse(responses_text(
+                    "fresh HTTP answer",
+                    "fresh-http",
+                    "http-model",
+                )),
+            ),
+        ])
+        .await
+        .unwrap();
+        let mut session = ModelFactory::new(pl_model::runtime::ThreadModel::new(
+            runtime(fixture.base_url(), false),
+            None,
+        ))
+        .open_session()
+        .await
+        .unwrap();
+        let token = CancellationToken::new();
+        let stream = ModelStreamSender::detached(1024 * 1024);
+        let mut request = cancellable_request(&["original request"], "old-http", token.clone());
+        request.stream = Some(stream.clone());
+        let call = session.prepare(request).await.unwrap();
+        let invocation = call.execute();
+        tokio::pin!(invocation);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            if backoff {
+                // Poll the real call until it parks in retry backoff. No timer or scheduler
+                // yield is used to guess whether the HTTP error has been processed.
+                futures::future::poll_fn(|cx| {
+                    if let Poll::Ready(result) = invocation.as_mut().poll(cx) {
+                        panic!("HTTP call ended before backoff: {result:?}");
+                    }
+                    if stream.latest().observation().recovery.as_ref().is_some_and(
+                        |recovery| recovery.phase == ModelRecoveryPhase::Waiting,
+                    ) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
+            } else {
+                tokio::select! {
+                    result = &mut invocation => panic!("HTTP call ended before first packet: {result:?}"),
+                    () = first_packet.wait_reached() => {},
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(stream.latest().parts().is_empty());
+        tokio::time::pause();
+        token.cancel();
+        let error = tokio::time::timeout(Duration::from_secs(1), &mut invocation)
+            .await
+            .expect("request cancellation must not wait for the retry/first packet")
+            .unwrap_err();
+        assert_eq!(error.kind, ModelFailureKind::Cancelled);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::time::resume();
+        assert_eq!(fixture.recorded().len(), 1, "old request must not retry");
+        first_packet.release();
+
+        let next = session
+            .prepare(cancellable_request(
+                &["original request", "replacement request"],
+                "next-http",
+                CancellationToken::new(),
+            ))
+            .await
+            .unwrap()
+            .execute()
+            .await
+            .unwrap();
+        let receipt = pl_model::runtime::model_response_receipt(&next)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            receipt.response.content.as_deref(),
+            Some("fresh HTTP answer")
+        );
+        assert_eq!(receipt.response.orchestration.transport_attempts, 1);
+        session.close().await.unwrap();
+        let records = fixture.finish().await.unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|record| record.accepted));
+        assert_eq!(records[1].body["model"], "http-model");
+        assert_eq!(records[1].body["stream"], true);
+        assert!(records[1].body.get("previous_response_id").is_none());
+        assert_eq!(
+            records[1].body["input"],
+            json!([
+                {"type":"message","role":"developer","content":[{"type":"input_text","text":"Call at most one tool in each model response. Wait for its result before making another tool call."}]},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"original request"}]},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"replacement request"}]},
+            ])
+        );
+    }
+}

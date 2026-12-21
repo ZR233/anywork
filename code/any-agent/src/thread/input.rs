@@ -1,4 +1,11 @@
-//! Durable input admission, separate from model-request admission and execution.
+//! Owner acceptance, model-request admission and final output commit are distinct boundaries.
+//! Acceptance does not imply model delivery or persistence. Ordinary messages can rebuild one
+//! unexecuted candidate or cooperatively cancel sampling before observed content; once output is
+//! observed they wait for the next step. A provider that ignores cancellation must finish first.
+//! The shared unbounded command FIFO preserves host/runtime enqueue order, not acceptance or
+//! completion. Hosts bound producer concurrency before spawning; ordered input is sent serially
+//! per thread. Endless producers wait for consumption/completion before replenishing accepted
+//! work, without blocking independently submitted interactive steering for the whole turn.
 use super::*;
 
 /// Immutable host-authored input. Only `context` is placed in the user context record.
@@ -319,12 +326,33 @@ impl Owner {
     }
 
     pub(super) fn has_pending_immediate_inputs(&self, include_waiting_for_model: bool) -> bool {
-        self.state.inputs.iter().any(|record| {
-            self.driveable(record)
-                && record.input.purpose == InputPurpose::Message
-                && (include_waiting_for_model
-                    || !self.input_waits_for_runtime_candidate(&record.input.id))
-        })
+        self.state
+            .inputs
+            .iter()
+            .any(|record| self.eligible_immediate_input(record, include_waiting_for_model))
+    }
+
+    fn eligible_immediate_input(
+        &self,
+        record: &InputRecord,
+        include_waiting_for_model: bool,
+    ) -> bool {
+        self.driveable(record)
+            && record.input.purpose == InputPurpose::Message
+            && (include_waiting_for_model
+                || !self.input_waits_for_runtime_candidate(&record.input.id))
+    }
+
+    pub(super) fn has_fresh_steer(&self) -> bool {
+        let Some(run) = self.active.as_ref() else {
+            return false;
+        };
+        !self.turn_admission_held()
+            && self.state.inputs.iter().any(|record| {
+                self.eligible_immediate_input(record, false)
+                    && run.primary_input_id.as_deref() != Some(record.input.id.as_str())
+                    && !run.current_step_inputs.contains(&record.input.id)
+            })
     }
 
     pub(super) fn first_pending_input_id(&self) -> Option<String> {
@@ -544,11 +572,8 @@ impl Owner {
             .inputs
             .iter()
             .filter(|record| {
-                self.driveable(record)
-                    && (primary_input_id == Some(record.input.id.as_str())
-                        || (gate_open
-                            && record.input.purpose == InputPurpose::Message
-                            && !self.input_waits_for_runtime_candidate(&record.input.id)))
+                (self.driveable(record) && primary_input_id == Some(record.input.id.as_str()))
+                    || (gate_open && self.eligible_immediate_input(record, false))
             })
             .collect();
         pending.sort_by_key(|record| record.ordinal);

@@ -1,5 +1,5 @@
 //! Execution decisions belong to the owner; futures own only the concrete I/O they perform.
-use super::model_step::{StepSeed, StepWork, with_model_repair};
+use super::model_step::{ReducedModel, StepSeed, StepWork, with_model_repair};
 use super::*;
 use crate::tool::WakePolicy;
 use futures::future::BoxFuture;
@@ -119,6 +119,7 @@ pub(super) struct PrepareStepState {
     forced: bool,
     compacted: bool,
     refreshed: bool,
+    inputs_refreshed: bool,
     sub: PrepareStepSub,
 }
 
@@ -159,6 +160,13 @@ pub(super) enum CompactSub {
     WaitPendingInteractionBoundary,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SamplingSteer {
+    Disabled,
+    Armed,
+    Requested,
+}
+
 pub(super) enum RunPhase {
     BeginTurn,
     StepWaitBoundary {
@@ -168,6 +176,7 @@ pub(super) enum RunPhase {
     PrepareStep(Box<PrepareStepState>),
     AwaitingModel {
         seed: StepSeed,
+        steer: SamplingSteer,
     },
     DispatchTools {
         output: Box<ModelStepOutput>,
@@ -389,6 +398,162 @@ pub(super) enum MaintenanceCompletion {
 }
 
 impl Owner {
+    pub(super) fn is_native_auto_turn(&self) -> bool {
+        !self.driver_mode.is_external()
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|run| !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)))
+    }
+
+    fn refresh_candidate_inputs(&mut self, state: &mut PrepareStepState, step: &StepWork) -> bool {
+        if !self.is_native_auto_turn()
+            || state.inputs_refreshed
+            || state.seed.protect_from_steer
+            || state.seed.retry_of.is_some()
+            || state.seed.recovery_error.is_some()
+            || state.forced
+            || state.compacted
+            || step.compaction_applied
+            || step.recovery_error.is_some()
+            || !self.has_new_deliverable_input(&step.inputs)
+        {
+            return false;
+        }
+        state.inputs_refreshed = true;
+        tracing::debug!(
+            turn_id = %state.input.turn_id,
+            attempt_id = %state.input.attempt_id,
+            result = "candidate_discarded",
+            turn_elapsed_ms = self.active.as_ref().unwrap().started.elapsed().as_millis() as u64,
+            "step_inputs_refreshed"
+        );
+        self.finish_step(&state.input.attempt_id);
+        true
+    }
+
+    fn sampling_steer_for(&self, state: &PrepareStepState) -> SamplingSteer {
+        let run = self.active.as_ref().unwrap();
+        if self.is_native_auto_turn()
+            && !state.inputs_refreshed
+            && !state.seed.protect_from_steer
+            && state.seed.retry_of.is_none()
+            && state.seed.recovery_error.is_none()
+            && !state.forced
+            && !state.compacted
+            && run
+                .steps
+                .checked_add(1)
+                .is_some_and(|steps| !run.input.max_model_steps.reached(steps))
+        {
+            SamplingSteer::Armed
+        } else {
+            SamplingSteer::Disabled
+        }
+    }
+
+    /// Content observed by this Owner is irreversible for steering, even if a later watch
+    /// generation no longer retains it. A watch is a snapshot, not an event queue.
+    pub(super) fn observe_sampling_content(&mut self) {
+        let Some(run) = self.active.as_ref() else {
+            return;
+        };
+        if !matches!(
+            run.phase,
+            RunPhase::AwaitingModel {
+                steer: SamplingSteer::Armed,
+                ..
+            }
+        ) {
+            return;
+        }
+        let Some(call) = self.model_members.as_ref() else {
+            return;
+        };
+        let observed = call.retains_content_members()
+            || self
+                .model_progress
+                .as_ref()
+                .is_some_and(|(attempt_id, rx)| {
+                    attempt_id == &call.attempt_id && !rx.borrow().parts().is_empty()
+                });
+        if observed
+            && let RunPhase::AwaitingModel { steer, .. } = &mut self.active.as_mut().unwrap().phase
+        {
+            *steer = SamplingSteer::Disabled;
+        }
+    }
+
+    pub(super) fn maybe_preempt_sampling(&mut self) {
+        self.observe_sampling_content();
+        let Some(run) = self.active.as_ref() else {
+            return;
+        };
+        if !matches!(
+            run.phase,
+            RunPhase::AwaitingModel {
+                steer: SamplingSteer::Armed,
+                ..
+            }
+        ) || !self.is_native_auto_turn()
+            || run.fault.is_some()
+            || run.is_turn_cancelled(self.interrupt.is_closing())
+            || self.state.lifecycle != ThreadLifecycle::Open
+            || self.lifecycle.is_closing()
+            || self.stopping_turn.is_some()
+            || self.has_pending_interaction()
+            || self.has_pending_model_switch()
+            || self.recovering_request()
+            || self.turn_admission_held()
+            || !self.has_fresh_steer()
+        {
+            return;
+        }
+        let Some(call) = self.model_members.as_ref() else {
+            return;
+        };
+        if call.turn_id != run.input.turn_id
+            || call.has_error()
+            || call.cancellation.is_cancelled()
+            || call.sampling_cancel.is_cancelled()
+            || self
+                .operation_budgets
+                .get(&call.attempt_id)
+                .is_none_or(|budget| budget.local_failure().is_some())
+            || !self
+                .model_progress
+                .as_ref()
+                .is_some_and(|(attempt_id, rx)| {
+                    attempt_id == &call.attempt_id && rx.borrow().parts().is_empty()
+                })
+        {
+            return;
+        }
+        // Storage admission can synchronize a fault, so recheck the run after it.
+        if !self.storage_admission_ready()
+            || self.active.as_ref().is_none_or(|run| {
+                run.fault.is_some() || run.is_turn_cancelled(self.interrupt.is_closing())
+            })
+        {
+            return;
+        }
+        let run = self.active.as_mut().unwrap();
+        let RunPhase::AwaitingModel { steer, .. } = &mut run.phase else {
+            return;
+        };
+        *steer = SamplingSteer::Requested;
+        let call = self.model_members.as_mut().unwrap();
+        call.steer_requested_at = Some(tokio::time::Instant::now());
+        tracing::debug!(
+            turn_id = %call.turn_id,
+            attempt_id = %call.attempt_id,
+            result = "sampling_cancelled",
+            turn_elapsed_ms = run.started.elapsed().as_millis() as u64,
+            "steer_requested"
+        );
+        call.sampling_cancel.cancel();
+    }
+
     pub(super) fn finish_maintenance(&mut self, completion: MaintenanceCompletion) {
         match completion {
             MaintenanceCompletion::RuntimeModelOpened { generation, result } => {
@@ -1066,12 +1231,15 @@ impl Owner {
                 };
                 self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
             }
-            (RunPhase::AwaitingModel { .. }, PrimaryCompletion::Model { model, step, exit }) => {
+            (
+                RunPhase::AwaitingModel { steer, .. },
+                PrimaryCompletion::Model { model, step, exit },
+            ) => {
                 self.model = Some(model);
                 self.active.as_mut().unwrap().recovering_request = false;
                 let attempt_id = step.input.attempt_id.clone();
                 let turn_id = step.input.turn_id.clone();
-                let result = self.reduce_model_result(&step, exit);
+                let result = self.reduce_model_result(&step, exit, steer);
                 self.finish_step(&attempt_id);
                 let step_inc = {
                     let run = self.active.as_mut().unwrap();
@@ -1090,7 +1258,15 @@ impl Owner {
                 let run = self.active.as_mut().unwrap();
                 let can_retry = !run.input.max_model_steps.reached(run.steps);
                 match result {
-                    Ok(output) => {
+                    Ok(ReducedModel::Steered) => {
+                        let mut seed = StepSeed::next();
+                        seed.protect_from_steer = true;
+                        run.phase = RunPhase::StepWaitBoundary {
+                            seed,
+                            starting_next_step: true,
+                        };
+                    }
+                    Ok(ReducedModel::Output(output)) => {
                         if output.tool_calls.is_empty() {
                             match self.step_boundary_completion(&output) {
                                 Ok(Some(outcome)) => {
@@ -1143,6 +1319,7 @@ impl Owner {
                             content: Vec::new(),
                             retry_of: Some(attempt_id),
                             recovery_error: Some(error),
+                            protect_from_steer: false,
                         };
                         run.phase = RunPhase::StepWaitBoundary {
                             seed,
@@ -1353,6 +1530,7 @@ impl Owner {
                                         forced,
                                         compacted: false,
                                         refreshed: false,
+                                        inputs_refreshed: false,
                                         sub: PrepareStepSub::WaitBoundary,
                                     }));
                                 RunAdvance::Continue
@@ -1370,7 +1548,8 @@ impl Owner {
                 }
             }
             RunPhase::PrepareStep(mut state) => {
-                let outcome: Result<RunAdvance, ThreadError> = (|| match state.sub {
+                let sub = std::mem::replace(&mut state.sub, PrepareStepSub::WaitBoundary);
+                let outcome: Result<RunAdvance, ThreadError> = (|| match sub {
                     PrepareStepSub::WaitBoundary => {
                         if !self.try_model_boundary(false)? {
                             state.sub = PrepareStepSub::WaitBoundary;
@@ -1499,6 +1678,11 @@ impl Owner {
                             self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
                             return Ok(RunAdvance::Wait);
                         }
+                        if self.refresh_candidate_inputs(&mut state, &step) {
+                            state.sub = PrepareStepSub::WaitBoundary;
+                            self.active.as_mut().unwrap().phase = RunPhase::PrepareStep(state);
+                            return Ok(RunAdvance::Continue);
+                        }
                         self.register_model_output(&state.input.attempt_id);
                         self.enter_running_execution(&state.input.turn_id);
                         let repair = step.recovery_error.clone();
@@ -1524,12 +1708,25 @@ impl Owner {
                                 if self.candidate_gate_open(generation)
                                     && self.storage_admission_ready() =>
                             {
+                                if self.refresh_candidate_inputs(&mut state, &step) {
+                                    state.sub = PrepareStepSub::WaitBoundary;
+                                    self.active.as_mut().unwrap().phase =
+                                        RunPhase::PrepareStep(state);
+                                    return Ok(RunAdvance::Continue);
+                                }
+                                let steer = self.sampling_steer_for(&state);
                                 let repair = step.recovery_error.clone();
                                 match self.admit_prepared_model(*step, prepared) {
                                     Ok(()) => {
                                         self.active.as_mut().unwrap().phase =
-                                            RunPhase::AwaitingModel { seed: state.seed };
-                                        return Ok(RunAdvance::Wait);
+                                            RunPhase::AwaitingModel {
+                                                seed: state.seed,
+                                                steer,
+                                            };
+                                        // Register the call, then revisit the Owner's pending-input
+                                        // check before sleeping. No extra event is owed for input
+                                        // already accepted while this candidate was preparing.
+                                        return Ok(RunAdvance::Continue);
                                     }
                                     Err(ThreadError::ContextConflict { .. })
                                         if !state.refreshed =>
@@ -1570,8 +1767,8 @@ impl Owner {
                     }
                 }
             }
-            RunPhase::AwaitingModel { seed } => {
-                self.active.as_mut().unwrap().phase = RunPhase::AwaitingModel { seed };
+            RunPhase::AwaitingModel { seed, steer } => {
+                self.active.as_mut().unwrap().phase = RunPhase::AwaitingModel { seed, steer };
                 RunAdvance::Wait
             }
             RunPhase::DispatchTools {
@@ -1701,11 +1898,24 @@ impl Owner {
                 }
                 let run = self.active.as_ref().unwrap();
                 let limit = run.input.max_model_steps.reached(run.steps);
-                if dispatch.end_turn && !dispatch.immediate_wake && !self.has_pending_interaction()
+                // A Turn that ends on its last budgeted step still owes eligible pending work.
+                // Finishing it as StepLimit keeps that work for an explicit continuation instead
+                // of letting the driver start a fresh Turn budget for it.
+                let limit_outcome = if limit && self.has_pending_deliverable_work() {
+                    TurnOutcome::StepLimit
+                } else {
+                    TurnOutcome::Completed
+                };
+                if dispatch.end_turn
+                    && !dispatch.immediate_wake
+                    && !self.has_pending_interaction()
+                    && !(!limit
+                        && !self.turn_admission_held()
+                        && self.has_pending_immediate_inputs(true))
                 {
                     match self.try_finish_turn(limit) {
                         Ok(true) => {
-                            let completion = self.turn_completion(*output, TurnOutcome::Completed);
+                            let completion = self.turn_completion(*output, limit_outcome);
                             self.begin_run_settlement(Ok(completion));
                             return RunAdvance::Continue;
                         }
@@ -1740,7 +1950,7 @@ impl Owner {
                 if can_finish {
                     match self.try_finish_turn(limit) {
                         Ok(true) => {
-                            let completion = self.turn_completion(*output, TurnOutcome::Completed);
+                            let completion = self.turn_completion(*output, limit_outcome);
                             self.begin_run_settlement(Ok(completion));
                             return RunAdvance::Continue;
                         }

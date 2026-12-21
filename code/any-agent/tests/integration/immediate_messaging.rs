@@ -19,9 +19,6 @@ use any_agent::{
     thread::{
         AgentHost, ContinuationReason, CoreEvent, CoreLiveEvent, ExecutionPhase, ModelStepLimit,
         ResumeRequest, ThreadError, TurnOutcome, TurnState,
-        context_preparation::{
-            ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
-        },
         current::{RuntimeEpoch, ThreadCurrent},
         input::{InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput},
     },
@@ -62,10 +59,10 @@ fn provider_output_text(item_id: &str, text_chunk: &str) -> ObservedPart {
 }
 
 async fn wait_for(thread: &AgentHost, pred: impl Fn(&any_agent::thread::ThreadSnapshot) -> bool) {
+    let mut updates = thread.subscribe();
     if pred(&thread.snapshot()) {
         return;
     }
-    let mut updates = thread.subscribe();
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(snapshot) = updates.next().await {
             if pred(&snapshot) {
@@ -394,36 +391,54 @@ async fn tool_batch_injection_does_not_cancel_running_tool_and_continues_same_tu
 
 #[tokio::test]
 async fn rapid_multi_message_preserves_strict_fifo_distinct_context_records() {
-    #[derive(Debug)]
-    struct GatePrep {
+    struct FifoModel {
+        requests: Arc<Mutex<Vec<ContextSnapshot>>>,
         entered: Arc<Notify>,
         release: Arc<Notify>,
-        used: AtomicBool,
+        first: bool,
     }
-    impl ContextPreparationHook for GatePrep {
-        async fn before_step(&self, _: ContextPreparationRequest) -> ContextPreparation {
-            if !self.used.swap(true, Ordering::SeqCst) {
-                self.entered.notify_one();
-                self.release.notified().await;
-            }
-            ContextPreparation::Unchanged
+    impl ModelSession for FifoModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            self.requests.lock().unwrap().push(request.context.clone());
+            let first = std::mem::take(&mut self.first);
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            Ok(PreparedModelCall::new(async move {
+                if first {
+                    // This test protects FIFO across committed steps. Preparation refresh has its
+                    // own coverage; nonempty output makes this candidate non-replayable.
+                    request.stream.as_ref().unwrap().publish(ModelProgress::new(
+                        1,
+                        vec![provider_output_text("fifo-started", "answer started")],
+                    ));
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                Ok(response(&request, Vec::new()))
+            }))
+        }
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
         }
     }
 
-    let (model, requests) = support::ScriptedModel::new(&[]);
-    let thread = crate::support::start("fifo-multi".into(), DynModelSession::new(model))
-        .await
-        .unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    thread
-        .set_context_preparation(Some(ContextPreparer::new(GatePrep {
+    let thread = crate::support::start(
+        "fifo-multi".into(),
+        DynModelSession::new(FifoModel {
+            requests: requests.clone(),
             entered: entered.clone(),
             release: release.clone(),
-            used: AtomicBool::new(false),
-        })))
-        .await
-        .unwrap();
+            first: true,
+        }),
+    )
+    .await
+    .unwrap();
 
     thread
         .submit_input(msg("m1", "first"), Some(driver()))
@@ -648,6 +663,635 @@ async fn explicit_stop_sets_interrupted_and_resume_continues() {
         .unwrap();
     assert_eq!(completed.state, TurnState::Finished(TurnOutcome::Completed));
     thread.close().await.unwrap();
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FirstPacketEnding {
+    Cancelled,
+    SuccessWithTool,
+    IgnoresCancellation,
+    Failure,
+    ReturnControl,
+}
+
+/// A provider with no output at all before its explicit gate. The cancellation observation and
+/// provider completion are separate barriers, so input withdrawal and real stop can be placed
+/// between them without racing the owner or depending on the scheduler.
+struct FirstPacketModel {
+    ending: FirstPacketEnding,
+    prepared: usize,
+    executed: Arc<Mutex<Vec<(String, String, ContextSnapshot)>>>,
+    entered: tokio::sync::mpsc::UnboundedSender<usize>,
+    cancellation_seen: Arc<Notify>,
+    gates: Arc<[Notify; 8]>,
+    tokens: Arc<Mutex<Vec<tokio_util::sync::CancellationToken>>>,
+    concurrent: Arc<std::sync::atomic::AtomicUsize>,
+    maximum: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct ActiveRequest(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for ActiveRequest {
+    fn drop(&mut self) {
+        assert_eq!(self.0.fetch_sub(1, Ordering::SeqCst), 1);
+    }
+}
+
+impl ModelSession for FirstPacketModel {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        let index = self.prepared;
+        self.prepared += 1;
+        let ending = self.ending;
+        let executed = self.executed.clone();
+        let entered = self.entered.clone();
+        let cancellation_seen = self.cancellation_seen.clone();
+        let gates = self.gates.clone();
+        let concurrent = self.concurrent.clone();
+        let maximum = self.maximum.clone();
+        self.tokens
+            .lock()
+            .unwrap()
+            .push(request.cancellation.clone());
+        Ok(PreparedModelCall::new(async move {
+            let active = concurrent.fetch_add(1, Ordering::SeqCst) + 1;
+            maximum.fetch_max(active, Ordering::SeqCst);
+            let _active = ActiveRequest(concurrent);
+            executed.lock().unwrap().push((
+                request.turn_id.clone(),
+                request.attempt_id.clone(),
+                request.context.clone(),
+            ));
+            if index == 0 && matches!(ending, FirstPacketEnding::ReturnControl) {
+                request.stream.as_ref().unwrap().publish(ModelProgress::new(
+                    1,
+                    vec![provider_output_text("ending", "returning control")],
+                ));
+            }
+            entered.send(index).unwrap();
+            if index == 0
+                && matches!(
+                    ending,
+                    FirstPacketEnding::Cancelled
+                        | FirstPacketEnding::SuccessWithTool
+                        | FirstPacketEnding::Failure
+                )
+            {
+                request.cancellation.cancelled().await;
+                cancellation_seen.notify_one();
+            }
+            gates[index].notified().await;
+            if index == 0 {
+                let kind = match ending {
+                    FirstPacketEnding::Cancelled => Some(ModelFailureKind::Cancelled),
+                    FirstPacketEnding::Failure => Some(ModelFailureKind::Unavailable),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    return Err(ModelError {
+                        context_recovery: None,
+                        kind,
+                        details: None,
+                        usage: Default::default(),
+                        source: None,
+                    });
+                }
+            }
+            let calls = if index == 0 && matches!(ending, FirstPacketEnding::ReturnControl) {
+                vec![any_agent::model::ModelToolCall {
+                    call_id: "return-control".into(),
+                    tool_id: "return_control_now".into(),
+                    arguments: OpaquePayload::new("application/json", 1, "{}").unwrap(),
+                    rejection: None,
+                    presentation_contract: None,
+                }]
+            } else if index == 0 && matches!(ending, FirstPacketEnding::SuccessWithTool) {
+                vec![support::program_call(any_agent::model::ModelToolCall {
+                    call_id: "successful-after-cancel".into(),
+                    tool_id: "record".into(),
+                    arguments: OpaquePayload::text("run once"),
+                    rejection: None,
+                    presentation_contract: None,
+                })]
+            } else {
+                Vec::new()
+            };
+            Ok(response(&request, calls))
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+struct FirstPacketFixture {
+    thread: AgentHost,
+    entered: tokio::sync::mpsc::UnboundedReceiver<usize>,
+    cancellation_seen: Arc<Notify>,
+    gates: Arc<[Notify; 8]>,
+    executed: Arc<Mutex<Vec<(String, String, ContextSnapshot)>>>,
+    tokens: Arc<Mutex<Vec<tokio_util::sync::CancellationToken>>>,
+    maximum: Arc<std::sync::atomic::AtomicUsize>,
+    tool_calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl FirstPacketFixture {
+    async fn start(ending: FirstPacketEnding, limit: u32) -> Self {
+        let executed = Arc::new(Mutex::new(Vec::new()));
+        let (entered, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let cancellation_seen = Arc::new(Notify::new());
+        let gates = Arc::new(std::array::from_fn(|_| Notify::new()));
+        let tokens = Arc::new(Mutex::new(Vec::new()));
+        let maximum = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let thread = support::start(
+            format!("first-packet-{ending:?}"),
+            DynModelSession::new(FirstPacketModel {
+                ending,
+                prepared: 0,
+                executed: executed.clone(),
+                entered,
+                cancellation_seen: cancellation_seen.clone(),
+                gates: gates.clone(),
+                tokens: tokens.clone(),
+                concurrent: Default::default(),
+                maximum: maximum.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        let tool_calls = Arc::new(Mutex::new(Vec::new()));
+        thread
+            .register_tools(crate::native_program::controls(vec![
+                crate::tool_support::tool("record", &tool_calls),
+            ]))
+            .await
+            .unwrap();
+        thread
+            .submit_input(
+                msg("first", "original requirement"),
+                Some(InputDriverOptions {
+                    max_model_steps: ModelStepLimit::Limited(limit.try_into().unwrap()),
+                }),
+            )
+            .await
+            .unwrap();
+        let mut fixture = Self {
+            thread,
+            entered: receiver,
+            cancellation_seen,
+            gates,
+            executed,
+            tokens,
+            maximum,
+            tool_calls,
+        };
+        fixture.next(0).await;
+        fixture
+    }
+
+    async fn next(&mut self, index: usize) {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), self.entered.recv())
+                .await
+                .expect("the next provider execute must enter"),
+            Some(index)
+        );
+    }
+
+    async fn insert(&self, id: &str) {
+        let receipt = self
+            .thread
+            .submit_input(msg(id, id), Some(driver()))
+            .await
+            .unwrap();
+        assert_eq!(receipt.state, InputState::Pending);
+    }
+
+    async fn cancelled(&self) {
+        tokio::time::timeout(Duration::from_secs(5), self.cancellation_seen.notified())
+            .await
+            .expect("the original provider must observe request-level cancellation");
+        assert_eq!(self.executed.lock().unwrap().len(), 1);
+    }
+
+    async fn finish(&self, expected: &[&str], attempts: usize) {
+        wait_for(&self.thread, |s| {
+            s.execution.is_none() && s.inputs.is_empty()
+        })
+        .await;
+        assert_eq!(self.maximum.load(Ordering::SeqCst), 1);
+        let effects = self.thread.effects().await.unwrap();
+        let terminals: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| effect.attempt.as_ref())
+            .filter(|attempt| {
+                !matches!(attempt.outcome, any_agent::thread::AttemptOutcome::Running)
+            })
+            .collect();
+        assert_eq!(terminals.len(), attempts);
+        assert!(
+            terminals.iter().all(|attempt| attempt.retry_of.is_none()),
+            "steering continues the turn without manufacturing a retry"
+        );
+        let ids: std::collections::BTreeSet<_> = terminals
+            .iter()
+            .map(|attempt| &attempt.attempt_id)
+            .collect();
+        assert_eq!(
+            ids.len(),
+            attempts,
+            "each admitted attempt settles only once"
+        );
+        let turns: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| effect.turn.as_ref())
+            .collect();
+        assert!(turns.iter().all(|turn| turn.turn_id == turns[0].turn_id));
+        assert_eq!(
+            turns
+                .iter()
+                .filter(|turn| turn.state != TurnState::Running)
+                .count(),
+            1
+        );
+        assert_eq!(
+            turns.last().unwrap().state,
+            TurnState::Finished(TurnOutcome::Completed)
+        );
+        assert_ne!(
+            self.thread
+                .snapshot()
+                .continuation
+                .and_then(|point| point.reason),
+            Some(ContinuationReason::UserStop)
+        );
+        let executed = self.executed.lock().unwrap();
+        assert_eq!(executed.len(), attempts);
+        for (_, _, context) in executed.iter() {
+            let mut ids = std::collections::BTreeSet::new();
+            for record in context
+                .records
+                .iter()
+                .filter(|record| record.source == ContextSource::User)
+            {
+                assert!(ids.insert(&record.id), "duplicate user input {}", record.id);
+            }
+        }
+        let last = &executed.last().unwrap().2;
+        let ids: Vec<_> = last
+            .records
+            .iter()
+            .filter(|record| record.source == ContextSource::User)
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn input_before_first_packet_cancels_sampling_and_replaces_it_in_the_same_turn() {
+    let mut fixture = FirstPacketFixture::start(FirstPacketEnding::Cancelled, 8).await;
+    fixture.insert("second").await;
+    fixture.cancelled().await;
+    fixture.gates[0].notify_one();
+    fixture.next(1).await;
+    fixture.gates[1].notify_one();
+    fixture.finish(&["input:first", "input:second"], 2).await;
+    let effects = fixture.thread.effects().await.unwrap();
+    let terminal = effects
+        .iter()
+        .filter_map(|effect| effect.attempt.as_ref())
+        .find(|attempt| !matches!(attempt.outcome, any_agent::thread::AttemptOutcome::Running))
+        .unwrap();
+    assert!(matches!(
+        terminal.outcome,
+        any_agent::thread::AttemptOutcome::Cancelled { .. }
+    ));
+    fixture.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn successful_result_after_sampling_cancel_dispatches_its_tool_exactly_once() {
+    let mut fixture = FirstPacketFixture::start(FirstPacketEnding::SuccessWithTool, 8).await;
+    fixture.insert("second").await;
+    fixture.cancelled().await;
+    fixture.gates[0].notify_one();
+    // Program acknowledgement and completion can legitimately reach different step boundaries.
+    // Service both without requiring the owner to wait for all background work before advancing.
+    let mut updates = fixture.thread.subscribe();
+    let mut admitted = 1;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tokio::select! {
+                index = fixture.entered.recv() => {
+                    let index = index.expect("the model stays open");
+                    assert_eq!(index, admitted);
+                    admitted += 1;
+                    fixture.gates[index].notify_one();
+                }
+                snapshot = updates.next() => {
+                    let snapshot = snapshot.expect("owner stays open");
+                    if snapshot.execution.is_none() && snapshot.inputs.is_empty() {
+                        return;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    fixture
+        .finish(&["input:first", "input:second"], admitted)
+        .await;
+    assert_eq!(fixture.tool_calls.lock().unwrap().len(), 1);
+    assert!(
+        fixture
+            .thread
+            .effects()
+            .await
+            .unwrap()
+            .iter()
+            .filter_map(|effect| effect.attempt.as_ref())
+            .filter(|attempt| !matches!(
+                attempt.outcome,
+                any_agent::thread::AttemptOutcome::Running
+            ))
+            .all(|attempt| matches!(
+                attempt.outcome,
+                any_agent::thread::AttemptOutcome::Committed(_)
+            ))
+    );
+    fixture.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_ignoring_sampling_cancel_is_not_dropped_or_run_concurrently() {
+    let mut fixture = FirstPacketFixture::start(FirstPacketEnding::IgnoresCancellation, 8).await;
+    fixture.insert("second").await;
+    let token = fixture.tokens.lock().unwrap()[0].clone();
+    tokio::time::timeout(Duration::from_secs(5), token.cancelled())
+        .await
+        .unwrap();
+    assert_eq!(fixture.executed.lock().unwrap().len(), 1);
+    fixture.gates[0].notify_one();
+    fixture.next(1).await;
+    fixture.gates[1].notify_one();
+    fixture.finish(&["input:first", "input:second"], 2).await;
+    fixture.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn non_cancel_failure_after_steer_is_not_reclassified_as_a_continuation() {
+    let fixture = FirstPacketFixture::start(FirstPacketEnding::Failure, 8).await;
+    fixture.insert("second").await;
+    fixture.cancelled().await;
+    fixture.gates[0].notify_one();
+    wait_for(&fixture.thread, |snapshot| snapshot.execution.is_none()).await;
+    assert_eq!(fixture.executed.lock().unwrap().len(), 1);
+    assert_eq!(fixture.maximum.load(Ordering::SeqCst), 1);
+    assert!(
+        fixture
+            .thread
+            .snapshot()
+            .inputs
+            .iter()
+            .any(|record| record.input.id == "second" && record.state == InputState::Pending)
+    );
+    let effects = fixture.thread.effects().await.unwrap();
+    let terminals: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| effect.attempt.as_ref())
+        .filter(|attempt| !matches!(attempt.outcome, any_agent::thread::AttemptOutcome::Running))
+        .collect();
+    assert_eq!(terminals.len(), 1);
+    assert!(
+        matches!(&terminals[0].outcome, any_agent::thread::AttemptOutcome::Failed(error)
+        if error.kind == ModelFailureKind::Unavailable)
+    );
+    assert_eq!(
+        fixture
+            .thread
+            .snapshot()
+            .continuation
+            .and_then(|point| point.reason),
+        Some(ContinuationReason::ExecutionFailed)
+    );
+    fixture.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn real_stop_wins_while_sampling_cancellation_is_settling() {
+    let fixture = FirstPacketFixture::start(FirstPacketEnding::Cancelled, 8).await;
+    fixture.insert("second").await;
+    fixture.cancelled().await;
+    let execution_id = fixture
+        .thread
+        .snapshot()
+        .execution
+        .expect("the first request owns an active execution")
+        .id;
+    assert!(
+        fixture
+            .thread
+            .interrupt_execution(execution_id)
+            .await
+            .unwrap()
+    );
+    fixture.gates[0].notify_one();
+    wait_for(&fixture.thread, |snapshot| snapshot.execution.is_none()).await;
+    assert_eq!(fixture.executed.lock().unwrap().len(), 1);
+    assert_eq!(fixture.maximum.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fixture
+            .thread
+            .snapshot()
+            .continuation
+            .and_then(|point| point.reason),
+        Some(ContinuationReason::UserStop)
+    );
+    assert!(
+        fixture
+            .thread
+            .snapshot()
+            .inputs
+            .iter()
+            .any(|record| record.input.id == "second" && record.state == InputState::Pending)
+    );
+    let effects = fixture.thread.effects().await.unwrap();
+    assert_eq!(
+        effects
+            .iter()
+            .filter_map(|effect| effect.attempt.as_ref())
+            .filter(|attempt| !matches!(
+                attempt.outcome,
+                any_agent::thread::AttemptOutcome::Running
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(
+        effects
+            .iter()
+            .filter_map(|effect| effect.turn.as_ref())
+            .filter(|turn| turn.state != TurnState::Running)
+            .count(),
+        1
+    );
+    fixture.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_insert_withdrawn_before_preemption_does_not_cancel_the_original_request() {
+    let fixture = FirstPacketFixture::start(FirstPacketEnding::IgnoresCancellation, 8).await;
+    // Both futures synchronously enqueue before this current-thread runtime yields to the owner.
+    // The first command may be the Wait item, but the next prefix includes its withdrawal before
+    // the owner reaches maybe_preempt_sampling.
+    let (accepted, discarded) = futures::join!(
+        fixture
+            .thread
+            .submit_input(msg("withdrawn", "not needed"), None),
+        fixture.thread.discard_input("withdrawn".into()),
+    );
+    assert_eq!(accepted.unwrap().state, InputState::Pending);
+    assert_eq!(discarded.unwrap().state, InputState::Discarded);
+    fixture
+        .thread
+        .capture_current(Default::default())
+        .await
+        .unwrap();
+    assert!(!fixture.tokens.lock().unwrap()[0].is_cancelled());
+    assert_eq!(fixture.executed.lock().unwrap().len(), 1);
+    fixture.gates[0].notify_one();
+    fixture.finish(&["input:first"], 1).await;
+    fixture.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_inserts_and_withdrawal_do_not_cancel_the_protected_replacement() {
+    let mut fixture = FirstPacketFixture::start(FirstPacketEnding::Cancelled, 8).await;
+    fixture.insert("withdrawn").await;
+    fixture.cancelled().await;
+    fixture
+        .thread
+        .discard_input("withdrawn".into())
+        .await
+        .unwrap();
+    fixture.insert("second").await;
+    fixture.gates[0].notify_one();
+    fixture.next(1).await;
+    fixture.insert("third").await;
+    fixture.insert("fourth").await;
+    // Capture is an owner round trip, not a guessed scheduling delay.
+    fixture
+        .thread
+        .capture_current(Default::default())
+        .await
+        .unwrap();
+    assert!(!fixture.tokens.lock().unwrap()[1].is_cancelled());
+    assert_eq!(fixture.executed.lock().unwrap().len(), 2);
+    fixture.gates[1].notify_one();
+    fixture.next(2).await;
+    fixture.gates[2].notify_one();
+    fixture
+        .finish(
+            &["input:first", "input:second", "input:third", "input:fourth"],
+            3,
+        )
+        .await;
+    assert!(
+        fixture
+            .executed
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, _, context)| context
+                .records
+                .iter()
+                .all(|record| record.id != "input:withdrawn"))
+    );
+    fixture.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_budgeted_request_is_not_cancelled_by_an_insert() {
+    let fixture = FirstPacketFixture::start(FirstPacketEnding::IgnoresCancellation, 1).await;
+    fixture.insert("second").await;
+    fixture
+        .thread
+        .capture_current(Default::default())
+        .await
+        .unwrap();
+    assert!(!fixture.tokens.lock().unwrap()[0].is_cancelled());
+    fixture.gates[0].notify_one();
+    wait_for(&fixture.thread, |snapshot| snapshot.execution.is_none()).await;
+    assert_eq!(fixture.executed.lock().unwrap().len(), 1);
+    assert_eq!(fixture.maximum.load(Ordering::SeqCst), 1);
+    let snapshot = fixture.thread.snapshot();
+    assert!(
+        snapshot
+            .inputs
+            .iter()
+            .any(|record| record.input.id == "second" && record.state == InputState::Pending)
+    );
+    assert_eq!(
+        snapshot.continuation.and_then(|point| point.reason),
+        Some(ContinuationReason::StepLimit)
+    );
+    fixture.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn accepted_user_input_wins_over_return_control_now_without_a_second_turn() {
+    let mut fixture = FirstPacketFixture::start(FirstPacketEnding::ReturnControl, 8).await;
+    fixture.insert("second").await;
+    fixture
+        .thread
+        .capture_current(Default::default())
+        .await
+        .unwrap();
+    assert!(!fixture.tokens.lock().unwrap()[0].is_cancelled());
+    fixture.gates[0].notify_one();
+    fixture.next(1).await;
+    fixture.gates[1].notify_one();
+    fixture.finish(&["input:first", "input:second"], 2).await;
+    let effects = fixture.thread.effects().await.unwrap();
+    assert_eq!(
+        effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .filter(|delivery| delivery.call_id == "return-control")
+            .count(),
+        1
+    );
+    fixture.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn passive_mailbox_does_not_override_return_control_now() {
+    let fixture = FirstPacketFixture::start(FirstPacketEnding::ReturnControl, 8).await;
+    let sequence = fixture
+        .thread
+        .send_message(any_agent::thread::inbox::ThreadMessage {
+            id: "passive-at-end".into(),
+            source_id: "child".into(),
+            kind: any_agent::context::AgentMessageKind::Report,
+            payload: OpaquePayload::text("store only"),
+            context: vec![text("passive-at-end")],
+        })
+        .await
+        .unwrap();
+    fixture.gates[0].notify_one();
+    fixture.finish(&["input:first"], 1).await;
+    assert_eq!(fixture.thread.snapshot().consumed_messages, 0);
+    assert!(
+        fixture
+            .thread
+            .snapshot()
+            .inbox
+            .iter()
+            .any(|record| record.sequence == sequence)
+    );
+    fixture.thread.close().await.unwrap();
 }
 
 #[tokio::test]

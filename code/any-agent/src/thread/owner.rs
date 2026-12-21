@@ -28,15 +28,14 @@ pub(super) struct NestedScope {
 }
 
 pub(super) struct OwnerIo {
-    user_rx: mpsc::Receiver<UserCommand>,
-    event_rx: mpsc::Receiver<LoopEvent>,
+    commands: command_queue::CommandInbox,
+    handles_gone: CancellationToken,
     wake_sleep: std::pin::Pin<Box<tokio::time::Sleep>>,
     wake_sleep_deadline: Option<tokio::time::Instant>,
     pub(super) signal_updates: Option<watch::Receiver<history_sink::StorageSignal>>,
     pub(super) wake_updates: watch::Receiver<u64>,
     signal_subscribed: bool,
-    user_open: bool,
-    event_open: bool,
+    handles_alive: bool,
     wake_open: bool,
     stop_seen: bool,
 }
@@ -50,13 +49,14 @@ enum AdvanceOutcome {
 
 enum OwnerEvent {
     TurnCancelled,
-    User(Option<Box<UserCommand>>),
+    /// The shared business buffer holds at least one command; the loop swaps it at the top.
+    CommandsReady,
+    HandlesGone,
     PrimaryCompleted(Box<super::execution::PrimaryCompletion>),
     ModelMember(crate::model::ModelMemberAdmission),
     CompactionReply(context_preparation::CompactionAdmission),
     TurnAdmissionReleased,
     AuxiliarySettlementReady,
-    Loop(Option<Box<LoopEvent>>),
     BackgroundCompleted(Box<super::tool_execution::ToolExecutionCompletion>),
     MaintenanceCompleted(super::execution::MaintenanceCompletion),
     AuxiliaryMaintenanceCompleted(String),
@@ -123,7 +123,7 @@ pub(super) struct Owner {
     /// 第一个原因生效时，旧执行可读取的 inbox 上界。
     pub(super) turn_admission_inbox_through: u64,
     pub(super) driver: input::ExecutionDriver,
-    pub(super) task_commands: mpsc::WeakSender<handle::LoopEvent>,
+    pub(super) task_commands: command_queue::WeakCommandSender,
     pub(super) event_bus: events::EventBatch,
     pub(super) api_stats: Arc<super::api_stats::ApiTelemetryBus>,
     pub(super) domain_events: Arc<super::loop_events::LoopEventBus>,
@@ -442,12 +442,13 @@ impl Owner {
 
     pub(super) async fn run(
         mut self,
-        user_rx: mpsc::Receiver<UserCommand>,
-        event_rx: mpsc::Receiver<LoopEvent>,
+        commands: command_queue::CommandInbox,
+        handles_gone: CancellationToken,
     ) {
+        use futures::FutureExt;
         let mut io = OwnerIo {
-            user_rx,
-            event_rx,
+            commands,
+            handles_gone,
             wake_sleep: Box::pin(tokio::time::sleep_until(tokio::time::Instant::now())),
             wake_sleep_deadline: None,
             signal_updates: self
@@ -456,24 +457,65 @@ impl Owner {
                 .map(history_sink::ThreadPersistenceLink::subscribe_signal),
             wake_updates: self.wake_registry.subscribe(),
             signal_subscribed: self.cold.is_some(),
-            user_open: true,
-            event_open: true,
+            handles_alive: true,
             wake_open: true,
             stop_seen: false,
         };
+        // Reused across rounds so a busy queue keeps both buffers' capacity.
+        let mut batch: Vec<OwnerCommand> = Vec::new();
         loop {
-            self.drain_ready_events(&mut io);
+            self.settle_ready_primary(&mut io);
+            // One swap per round: everything written before it belongs to this round, and
+            // anything written while the batch is processed waits for the next round.
+            let traced = tracing::enabled!(tracing::Level::TRACE).then(std::time::Instant::now);
+            let initial = if traced.is_some() {
+                io.commands.pending_len()
+            } else {
+                0
+            };
+            io.commands.take_all(&mut batch);
+            let actual = batch.len();
+            if traced.is_some() {
+                tracing::trace!(
+                    initial,
+                    actual,
+                    elapsed_us = 0_u64,
+                    reason = "begin",
+                    "command_batch_started"
+                );
+            }
+            for command in batch.drain(..) {
+                self.apply_command(&mut io, command);
+                tokio::task::consume_budget().await;
+            }
+            if let Some(started) = traced {
+                tracing::trace!(
+                    initial,
+                    actual,
+                    elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                    reason = if actual == 0 { "empty" } else { "exhausted" },
+                    "command_batch_finished"
+                );
+            }
+            if let Some(event) = self.next_event(&mut io, false).now_or_never() {
+                self.apply_event(&mut io, event);
+            }
+            self.observe_handle_release(&mut io);
             self.reconcile_post_events(&mut io);
+            self.maybe_preempt_sampling();
             match self.advance(&io) {
                 AdvanceOutcome::Continue => continue,
                 AdvanceOutcome::Yield => {
                     tokio::task::yield_now().await;
                 }
                 AdvanceOutcome::Wait => {
-                    let event = self.next_event(&mut io).await;
+                    let event = self.next_event(&mut io, true).await;
                     self.apply_event(&mut io, event);
                 }
                 AdvanceOutcome::OwnerClosed => {
+                    // Only the Owner closes, and it rejects whatever the shared buffer still
+                    // holds. Later sends return their command to the sender for its own cleanup.
+                    io.commands.close_and_reject();
                     self.handoff_final_current();
                     self.domain_events.close();
                     self.api_stats.close();
@@ -523,13 +565,13 @@ impl Owner {
                     return AdvanceOutcome::Wait;
                 }
                 let should_exit = match &self.lifecycle {
-                    super::execution::LifecycleControl::Open => !io.user_open,
+                    super::execution::LifecycleControl::Open => !io.handles_alive,
                     super::execution::LifecycleControl::Closing(machine) => {
-                        !io.user_open && machine.paused_on_error
+                        !io.handles_alive && machine.paused_on_error
                     }
                     super::execution::LifecycleControl::Closed => true,
                 };
-                if should_exit && (!io.user_open || self.final_current.borrow().is_some()) {
+                if should_exit && (!io.handles_alive || self.final_current.borrow().is_some()) {
                     AdvanceOutcome::OwnerClosed
                 } else {
                     AdvanceOutcome::Wait
@@ -561,19 +603,26 @@ impl Owner {
         }
     }
 
-    fn drain_ready_events(&mut self, io: &mut OwnerIo) {
-        use futures::FutureExt;
-        const MAX_READY_BATCH: usize = 32;
+    /// Settles one already-taken command with its original validation, publication, cleanup and
+    /// receipt timing. The transport only decides which round delivers it.
+    fn apply_command(&mut self, io: &mut OwnerIo, command: OwnerCommand) {
+        match command {
+            OwnerCommand::User(command) => {
+                // Business-state boundary: settle an already-completed primary operation before a
+                // concurrently-delivered user command mutates state.
+                self.settle_ready_primary(io);
+                self.handle_user_command(*command);
+            }
+            OwnerCommand::Runtime(event) => self.handle_loop_event(*event),
+        }
+    }
 
-        // Business-state boundary: if the active primary operation (model prepare/call or close
-        // step) has already completed, settle it first so subsequent queued commands observe the
-        // settled state boundary before mutating state.
-        self.settle_ready_primary(io);
-        for _ in 0..MAX_READY_BATCH {
-            let Some(event) = self.next_event(io).now_or_never() else {
-                break;
-            };
-            self.apply_event(io, event);
+    fn observe_handle_release(&mut self, io: &mut OwnerIo) {
+        // Only the explicit handle-release token means every host clone is gone; the business
+        // queue has no EOF of its own because background senders may outlive the hosts.
+        if io.handles_alive && io.handles_gone.is_cancelled() {
+            io.handles_alive = false;
+            self.begin_closing(ClosePurpose::Preserve, None);
         }
     }
 
@@ -618,7 +667,7 @@ impl Owner {
         }
     }
 
-    async fn next_event(&mut self, io: &mut OwnerIo) -> OwnerEvent {
+    async fn next_event(&mut self, io: &mut OwnerIo, include_commands: bool) -> OwnerEvent {
         use futures::StreamExt;
         let settlements = Arc::clone(&self.auxiliary_settlements);
         let cancelled = self.interrupt.active_token().filter(|_| !io.stop_seen);
@@ -646,7 +695,8 @@ impl Owner {
                     None => std::future::pending().await,
                 }
             }, if cancelled.is_some() => OwnerEvent::TurnCancelled,
-            command = io.user_rx.recv(), if io.user_open => OwnerEvent::User(command.map(Box::new)),
+            () = io.commands.wait_ready(), if include_commands => OwnerEvent::CommandsReady,
+            () = io.handles_gone.cancelled(), if io.handles_alive => OwnerEvent::HandlesGone,
             completion = async {
                 match self.primary.as_mut() {
                     Some(work) => (&mut work.future).await,
@@ -667,7 +717,6 @@ impl Owner {
             }, if has_compaction_call => OwnerEvent::CompactionReply(reply),
             () = self.turn_admission.released.notified() => OwnerEvent::TurnAdmissionReleased,
             () = settlements.ready.notified() => OwnerEvent::AuxiliarySettlementReady,
-            event = io.event_rx.recv(), if io.event_open => OwnerEvent::Loop(event.map(Box::new)),
             Some(completion) = self.background.next(), if !self.background.is_empty() => {
                 OwnerEvent::BackgroundCompleted(Box::new(completion))
             }
@@ -700,26 +749,20 @@ impl Owner {
                     None => std::future::pending::<bool>().await,
                 }
             }, if io.signal_updates.is_some() => OwnerEvent::StorageSignalChanged(changed),
+            event = std::future::pending::<OwnerEvent>() => event,
         }
     }
 
-    /// Settles one event received from `next_event`.
+    /// Settles one event without moving validation or receipt boundaries into the transport.
     fn apply_event(&mut self, io: &mut OwnerIo, event: OwnerEvent) {
         match event {
             OwnerEvent::TurnCancelled => {
                 io.stop_seen = true;
                 self.publish_snapshot();
             }
-            OwnerEvent::User(Some(command)) => {
-                // Business-state boundary: settle an already-completed primary operation before a
-                // concurrently-delivered user command mutates state.
-                self.settle_ready_primary(io);
-                self.handle_user_command(*command);
-            }
-            OwnerEvent::User(None) => {
-                io.user_open = false;
-                self.begin_closing(ClosePurpose::Preserve, None);
-            }
+            // Nothing is moved out here; the loop top swaps the whole batch.
+            OwnerEvent::CommandsReady => {}
+            OwnerEvent::HandlesGone => self.observe_handle_release(io),
             OwnerEvent::PrimaryCompleted(completion) => {
                 self.primary = None;
                 if self.active.is_some() {
@@ -728,17 +771,16 @@ impl Owner {
                     self.fail_owner_work(error);
                 }
             }
-            OwnerEvent::ModelMember(admission) => self.admit_model_member(admission),
+            OwnerEvent::ModelMember(admission) => {
+                self.admit_model_member(admission);
+                self.observe_sampling_content();
+            }
             OwnerEvent::CompactionReply(reply) => self.admit_context_compaction(reply),
             OwnerEvent::TurnAdmissionReleased | OwnerEvent::InteractionWake => {}
             OwnerEvent::AuxiliarySettlementReady => {
                 if let Err(error) = self.publish() {
                     self.fail_owner_work(error);
                 }
-            }
-            OwnerEvent::Loop(Some(event)) => self.handle_loop_event(*event),
-            OwnerEvent::Loop(None) => {
-                io.event_open = false;
             }
             OwnerEvent::BackgroundCompleted(completion) => self.finish_background(*completion),
             OwnerEvent::MaintenanceCompleted(completion) => self.finish_maintenance(completion),
@@ -769,6 +811,7 @@ impl Owner {
                 }
             }
             OwnerEvent::ModelProgressChanged(ok) => {
+                self.observe_sampling_content();
                 if ok {
                     if let Some((attempt_id, receiver)) = &self.model_progress {
                         let progress = receiver.borrow().clone();
@@ -2535,5 +2578,491 @@ mod close_tests {
         })
         .await
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod command_loop_tests {
+    use super::*;
+    use crate::{
+        model::{ModelSession, PreparedModelCall},
+        thread::input::{InputPurpose, ThreadInput},
+        tool::{
+            ToolOutput,
+            opaque::{CallContext, Registration, ToolError},
+        },
+    };
+    use futures::FutureExt;
+    use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        sync::{
+            Arc, LazyLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    type ExtensionReply =
+        oneshot::Sender<Result<BTreeMap<String, extensions::ExtensionRecord>, ThreadError>>;
+
+    /// A business command whose reply shows exactly which earlier commands the Owner had already
+    /// applied, so one receipt proves FIFO order, no skipping and no early take.
+    fn probe_put(id: &str, reply: ExtensionReply) -> OwnerCommand {
+        LoopEvent::MutateExtensions(
+            vec![extensions::ExtensionMutation::Put {
+                id: id.to_owned(),
+                expected_revision: None,
+                payload: OpaquePayload::text("probe"),
+            }],
+            reply,
+        )
+        .into()
+    }
+
+    fn applied_keys(records: &BTreeMap<String, extensions::ExtensionRecord>) -> BTreeSet<String> {
+        records.keys().cloned().collect()
+    }
+
+    struct BlockingModel {
+        started: CancellationToken,
+    }
+
+    impl ModelSession for BlockingModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let started = self.started.clone();
+            Ok(PreparedModelCall::new(async move {
+                started.cancel();
+                request.cancellation.cancelled().await;
+                Err(ModelError {
+                    context_recovery: None,
+                    kind: crate::model::ModelFailureKind::Cancelled,
+                    details: None,
+                    usage: Box::default(),
+                    source: None,
+                })
+            }))
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    struct BlockingCloseModel {
+        entered: CancellationToken,
+        release: CancellationToken,
+    }
+
+    impl ModelSession for BlockingCloseModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            Ok(PreparedModelCall::new(async move {
+                Ok(ModelStepOutput {
+                    turn_action: Default::default(),
+                    attempt_id: request.attempt_id,
+                    base_context_revision: request.context.revision,
+                    content: vec![],
+                    tool_calls: vec![],
+                    private_context: None,
+                    usage: Default::default(),
+                })
+            }))
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            self.entered.cancel();
+            self.release.cancelled().await;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn commands_appended_while_a_batch_is_processed_wait_for_the_next_round() {
+        const GROUP_A: usize = 24;
+        let thread = AgentHost::start_current("batch-boundary".into(), None).unwrap();
+        let mut receipts = Vec::with_capacity(GROUP_A);
+        for index in 0..GROUP_A {
+            let (reply, receipt) = oneshot::channel();
+            thread
+                .commands
+                .send(probe_put(&format!("a-{index}"), reply))
+                .unwrap();
+            receipts.push(receipt);
+        }
+
+        // The first receipt proves the Owner already swapped this batch and started applying it.
+        let first = (&mut receipts[0]).await.unwrap().unwrap();
+        let expected: BTreeSet<String> = std::iter::once("a-0".to_owned()).collect();
+        assert_eq!(applied_keys(&first), expected);
+
+        // Append the second group while the Owner is still inside the batch it swapped.
+        let (reply, second) = oneshot::channel();
+        thread.commands.send(probe_put("b", reply)).unwrap();
+
+        for (index, receipt) in receipts.iter_mut().enumerate().skip(1) {
+            let records = receipt.await.unwrap().unwrap();
+            let expected = (0..=index)
+                .map(|applied| format!("a-{applied}"))
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                applied_keys(&records),
+                expected,
+                "reply {index} must see exactly the commands applied before it"
+            );
+        }
+
+        let records = second.await.unwrap().unwrap();
+        let mut expected = (0..GROUP_A)
+            .map(|applied| format!("a-{applied}"))
+            .collect::<BTreeSet<_>>();
+        expected.insert("b".to_owned());
+        assert_eq!(
+            applied_keys(&records),
+            expected,
+            "the appended group must only be applied after the batch it did not belong to"
+        );
+
+        thread.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_parked_owner_wakes_on_the_first_command_and_drains_the_whole_burst() {
+        const BURST: usize = 32;
+        let thread = AgentHost::start_current("wait-wake".into(), None).unwrap();
+        // One round trip proves the Owner is running and parked again on its native wait.
+        let (reply, receipt) = oneshot::channel();
+        thread
+            .commands
+            .send(LoopEvent::RetryToolCleanup(reply).into())
+            .unwrap();
+        receipt.await.unwrap().unwrap();
+
+        let mut receipts = Vec::with_capacity(BURST);
+        for index in 0..BURST {
+            let (reply, receipt) = oneshot::channel();
+            thread
+                .commands
+                .send(probe_put(&format!("burst-{index}"), reply))
+                .unwrap();
+            receipts.push(receipt);
+        }
+
+        for (index, receipt) in receipts.iter_mut().enumerate() {
+            let records = receipt.await.unwrap().unwrap();
+            let expected = (0..=index)
+                .map(|applied| format!("burst-{applied}"))
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                applied_keys(&records),
+                expected,
+                "a woken Owner must drain the burst in order without skipping or repeating"
+            );
+        }
+
+        thread.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn releasing_a_partial_handle_set_keeps_the_owner_open_and_the_last_handle_closes_it() {
+        let thread = AgentHost::start_current("handle-release".into(), None).unwrap();
+        let commands = thread.commands.clone();
+        let final_current = thread.final_current.clone();
+        let second = thread.clone();
+        let third = thread.clone();
+
+        drop(second);
+        // A partial release is not the host leaving: the Owner must still serve commands.
+        let (reply, receipt) = oneshot::channel();
+        commands
+            .send(LoopEvent::RetryToolCleanup(reply).into())
+            .unwrap();
+        receipt.await.unwrap().unwrap();
+        assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Open);
+
+        drop(third);
+        drop(thread);
+        tokio::time::timeout(Duration::from_secs(10), commands.exited().cancelled())
+            .await
+            .expect("the last handle release must end the Owner");
+        assert!(
+            final_current.borrow().is_some(),
+            "the Owner must hand off a final Current when the last handle is released"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retained_background_sender_does_not_keep_an_idle_owner_alive() {
+        let thread = AgentHost::start_current("retained-idle".into(), None).unwrap();
+        let commands = thread.commands.clone();
+        let final_current = thread.final_current.clone();
+        drop(thread);
+
+        tokio::time::timeout(Duration::from_secs(10), commands.exited().cancelled())
+            .await
+            .expect("a retained background sender must not keep the Owner alive");
+        assert!(final_current.borrow().is_some());
+
+        // The queue itself is closed, so a later send comes back to its own sender.
+        let (reply, _receipt) = oneshot::channel();
+        assert!(
+            commands
+                .send(LoopEvent::RetryToolCleanup(reply).into())
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retained_background_sender_does_not_keep_a_backlogged_owner_alive() {
+        const BACKLOG: usize = 512;
+        let thread = AgentHost::start_current("retained-backlog".into(), None).unwrap();
+        let commands = thread.commands.clone();
+        let final_current = thread.final_current.clone();
+        let mut receipts = Vec::with_capacity(BACKLOG);
+        for _ in 0..BACKLOG {
+            let (reply, receipt) = oneshot::channel();
+            commands
+                .send(LoopEvent::RetryToolCleanup(reply).into())
+                .unwrap();
+            receipts.push(receipt);
+        }
+        drop(thread);
+
+        tokio::time::timeout(Duration::from_secs(10), commands.exited().cancelled())
+            .await
+            .expect("a backlog must not keep the Owner alive");
+        assert!(final_current.borrow().is_some());
+
+        // Every receipt has a result or an explicit close; none may be left disconnected.
+        for receipt in receipts {
+            let outcome = tokio::time::timeout(Duration::from_secs(10), receipt)
+                .await
+                .expect("every receipt must settle")
+                .expect("no receipt may be left disconnected");
+            assert!(matches!(outcome, Ok(()) | Err(ThreadError::Closed)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retained_background_sender_does_not_keep_a_running_owner_alive() {
+        let started = CancellationToken::new();
+        let thread = AgentHost::start(
+            "retained-running".into(),
+            DynModelSession::new(BlockingModel {
+                started: started.clone(),
+            }),
+        )
+        .unwrap();
+        let commands = thread.commands.clone();
+        let final_current = thread.final_current.clone();
+        let running = tokio::spawn({
+            let thread = thread.clone();
+            async move {
+                thread
+                    .run_turn(TurnInput {
+                        turn_id: "running".into(),
+                        attempt_prefix: "attempt".into(),
+                        content: vec![ContextContent::Text { text: "go".into() }],
+                        max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
+                        cancellation: CancellationToken::new(),
+                    })
+                    .await
+            }
+        });
+        started.cancelled().await;
+        drop(thread);
+
+        tokio::time::timeout(Duration::from_secs(10), commands.exited().cancelled())
+            .await
+            .expect("a running Turn must not keep the Owner alive");
+        assert!(final_current.borrow().is_some());
+
+        let result = tokio::time::timeout(Duration::from_secs(10), running)
+            .await
+            .expect("the Turn must settle")
+            .unwrap();
+        assert!(matches!(result, Err(ThreadError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn internal_settlement_still_runs_while_the_owner_is_closing() {
+        let entered = CancellationToken::new();
+        let release = CancellationToken::new();
+        let thread = AgentHost::start(
+            "closing-settlement".into(),
+            DynModelSession::new(BlockingCloseModel {
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+        )
+        .unwrap();
+        let closing = tokio::spawn({
+            let thread = thread.clone();
+            async move { thread.close().await }
+        });
+        entered.cancelled().await;
+        assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closing);
+
+        // An internal settlement command must still be answered while the close machine runs.
+        let (reply, receipt) = oneshot::channel();
+        thread
+            .commands
+            .send(LoopEvent::RetryToolCleanup(reply).into())
+            .unwrap();
+        assert!(receipt.await.unwrap().is_ok());
+
+        release.cancel();
+        closing.await.unwrap().unwrap();
+        assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closed);
+    }
+
+    #[tokio::test]
+    async fn concurrent_close_waiters_all_settle_once_and_a_delete_upgrade_joins_them() {
+        let entered = CancellationToken::new();
+        let release = CancellationToken::new();
+        let thread = AgentHost::start(
+            "close-waiters".into(),
+            DynModelSession::new(BlockingCloseModel {
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+        )
+        .unwrap();
+        let first = tokio::spawn({
+            let thread = thread.clone();
+            async move { thread.close().await }
+        });
+        entered.cancelled().await;
+
+        // Both extra waiters are enqueued while the close machine is still parked, so they join
+        // the same machine instead of racing its exit.
+        let (second_reply, second) = oneshot::channel();
+        thread
+            .commands
+            .send(UserCommand::Close(ClosePurpose::Preserve, second_reply).into())
+            .unwrap();
+        let (third_reply, third) = oneshot::channel();
+        thread
+            .commands
+            .send(UserCommand::Close(ClosePurpose::Delete, third_reply).into())
+            .unwrap();
+
+        release.cancel();
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+        third.await.unwrap().unwrap();
+        assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closed);
+    }
+
+    #[tokio::test]
+    async fn close_if_idle_and_a_concurrent_submit_cannot_both_win() {
+        let thread = AgentHost::start_current("idle-close-race".into(), None).unwrap();
+        let idle = tokio::spawn({
+            let thread = thread.clone();
+            async move { thread.close_if_idle().await }
+        });
+        let submitted = tokio::spawn({
+            let thread = thread.clone();
+            async move {
+                thread
+                    .submit_input(
+                        ThreadInput {
+                            id: "race-input".into(),
+                            purpose: InputPurpose::Message,
+                            payload: OpaquePayload::text("race"),
+                            context: vec![ContextContent::Text {
+                                text: "race".into(),
+                            }],
+                        },
+                        None,
+                    )
+                    .await
+            }
+        });
+        let idle = idle.await.unwrap();
+        let submitted = submitted.await.unwrap();
+
+        assert!(
+            !(matches!(idle, Ok(true)) && submitted.is_ok()),
+            "an admitted idle close and an accepted input must not both win"
+        );
+        if thread.snapshot().lifecycle != ThreadLifecycle::Closed {
+            thread.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_owner_exits_instead_of_spinning_and_returns_later_commands() {
+        let thread = AgentHost::start_current("no-spin".into(), None).unwrap();
+        let commands = thread.commands.clone();
+        thread.close().await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(10), commands.exited().cancelled())
+            .await
+            .expect("a closed Owner must return instead of spinning");
+
+        // The queue is closed, so later commands come back to their sender untouched.
+        let (reply, mut receipt) = oneshot::channel();
+        let returned = commands
+            .send(LoopEvent::RetryToolCleanup(reply).into())
+            .unwrap_err();
+        assert!(matches!(returned, OwnerCommand::Runtime(_)));
+        assert!((&mut receipt).now_or_never().is_none());
+    }
+
+    #[derive(Debug, Default)]
+    struct CountingTool {
+        closes: Arc<AtomicUsize>,
+    }
+
+    struct CountingToolInstance(Arc<CountingTool>);
+
+    impl Tool for CountingToolInstance {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+                ToolDefinition::text("counting", "Counts its own resource release")
+                    .expect("valid definition")
+            });
+            &DEFINITION
+        }
+
+        async fn execute(&self, _: OpaquePayload, _: CallContext) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::text("ok".into()))
+        }
+
+        async fn close(&self) -> Result<(), ToolError> {
+            self.0.closes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn registered_tool_resources_are_released_exactly_once() {
+        let probe = Arc::new(CountingTool::default());
+        let instance = CountingToolInstance(Arc::clone(&probe));
+        let registration =
+            Registration::prepare("counting".into(), instance.definition().clone(), false).unwrap();
+        let thread = AgentHost::start_current("release-once".into(), None).unwrap();
+        thread
+            .register_tools(vec![registration.attach(ToolHandle::new(instance))])
+            .await
+            .unwrap();
+
+        thread.close().await.unwrap();
+        assert_eq!(probe.closes.load(Ordering::SeqCst), 1);
+
+        // A repeated close reports the closed queue and never releases the resources again.
+        let _ = thread.close().await;
+        assert_eq!(probe.closes.load(Ordering::SeqCst), 1);
     }
 }

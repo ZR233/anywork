@@ -18,6 +18,378 @@ use any_agent::thread::{AgentHost, ModelStepLimit, ThreadError, ThreadSnapshot, 
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+/// A cancellation with an original billing envelope, rather than synthetic counters in Current.
+/// This follows the existing model failure/settlement wire format and exercises the real decoder.
+fn billed_steer_cancellation(request: &ModelRequest) -> ModelError {
+    use pl_model::model::{
+        CostAssessment, CostEvidence, CostValue, InferenceAccounting, Money, UsageCosts,
+        UsageReport, usage::model_usage,
+    };
+    let money: Money = serde_json::from_value(serde_json::json!({
+        "currency": "USD", "amount": "0.125",
+    }))
+    .unwrap();
+    let accounting = InferenceAccounting {
+        usage: UsageReport {
+            input_tokens: Some(4),
+            output_tokens: Some(2),
+            total_tokens: Some(6),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: Some(0),
+            ..Default::default()
+        },
+        costs: UsageCosts {
+            standard: Default::default(),
+            actual: CostAssessment {
+                value: CostValue::Known {
+                    amount: money,
+                    evidence: CostEvidence::ProviderConfirmed,
+                },
+                tariff_snapshot: None,
+                breakdown: None,
+            },
+        },
+        ..Default::default()
+    };
+    let logical = format!("logical:{}", request.attempt_id);
+    let settlement = any_agent::context::OpaquePayload::new(
+        "pl.model.sub-attempt-settlement",
+        3,
+        serde_json::json!({
+            "turnId": request.turn_id,
+            "attemptId": request.attempt_id,
+            "logicalRequestId": logical,
+            "generation": 0,
+            "retry": 0,
+            "billing": {
+                "inferenceId": pl_model::runtime::model_sub_attempt_id(&request.attempt_id, 0),
+                "attempt": {
+                    "logicalRequestId": logical,
+                    "coreAttemptId": request.attempt_id,
+                    "generation": 0,
+                    "stage": "stream",
+                    "outcome": "cancelled",
+                    "usageIsTerminal": false,
+                },
+                "accountId": "fixture",
+                "accounting": accounting,
+                "recordedAt": 1,
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    ModelError {
+        context_recovery: None,
+        details: Some(Box::new(
+            any_agent::context::OpaquePayload::new(
+                "pl.model.failure",
+                8,
+                serde_json::json!({
+                    "binding": {
+                        "accountId": "fixture",
+                        "modelId": "model",
+                        "protocol": "open_ai",
+                        "wireApi": "responses",
+                        "isolation": "fixture",
+                        "purpose": "turn",
+                    },
+                    "accounting": accounting,
+                    "settlements": [settlement],
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        )),
+        kind: ModelFailureKind::Cancelled,
+        usage: Box::new(model_usage(&accounting.usage)),
+        source: None,
+    }
+}
+
+struct SteeredCurrentSession {
+    started: Option<tokio::sync::oneshot::Sender<()>>,
+    next_prepare: Option<tokio::sync::oneshot::Sender<()>>,
+    next_release: Option<tokio::sync::oneshot::Receiver<()>>,
+    executes: Arc<std::sync::Mutex<Vec<any_agent::context::ContextSnapshot>>>,
+}
+
+impl ModelSession for SteeredCurrentSession {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        let first = self.started.take();
+        if first.is_none() {
+            self.next_prepare
+                .take()
+                .expect("only one replacement preparation")
+                .send(())
+                .unwrap();
+            self.next_release.take().unwrap().await.unwrap();
+        }
+        let executes = self.executes.clone();
+        Ok(PreparedModelCall::new(async move {
+            executes.lock().unwrap().push(request.context.clone());
+            if let Some(started) = first {
+                let stream = request.stream.as_ref().unwrap();
+                // Counters without output parts do not cross the first-content boundary.
+                stream.observe_usage(Some(2), Some(120));
+                stream.observe_response_millis(1_500);
+                started.send(()).unwrap();
+                request.cancellation.cancelled().await;
+                return Err(billed_steer_cancellation(&request));
+            }
+            Ok(crate::support::response(&request, Vec::new()))
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+pub(super) async fn capture_between_steered_attempts() -> any_agent::thread::current::ThreadCurrent
+{
+    use crate::context_preparation::{batch_idle, batch_input, user_ids};
+    use any_agent::thread::{
+        AttemptOutcome, ContinuationReason, TurnState,
+        current::SavedModelPhase,
+        input::{InputDriverOptions, InputState},
+    };
+    let (started, start_wait) = tokio::sync::oneshot::channel();
+    let (next_prepare, next_wait) = tokio::sync::oneshot::channel();
+    let (release, next_release) = tokio::sync::oneshot::channel();
+    let executes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let thread = crate::support::start_current(
+        "steered-current".into(),
+        Some(DynModelSession::new(SteeredCurrentSession {
+            started: Some(started),
+            next_prepare: Some(next_prepare),
+            next_release: Some(next_release),
+            executes: executes.clone(),
+        })),
+    )
+    .await
+    .unwrap();
+    thread
+        .submit_input(
+            batch_input("original"),
+            Some(InputDriverOptions {
+                max_model_steps: ModelStepLimit::Limited(8.try_into().unwrap()),
+            }),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), start_wait)
+        .await
+        .unwrap()
+        .unwrap();
+    thread
+        .submit_input(batch_input("inserted"), None)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), next_wait)
+        .await
+        .unwrap()
+        .unwrap();
+    let saved = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(
+        saved.model_call.as_ref().unwrap().phase,
+        SavedModelPhase::Preparing { .. }
+    ));
+    assert_eq!(user_ids(&saved.state.context), ["input:original"]);
+    assert!(
+        saved
+            .state
+            .inputs
+            .iter()
+            .any(|record| record.input.id == "inserted" && record.state == InputState::Pending)
+    );
+    assert_ne!(
+        saved
+            .state
+            .continuation
+            .as_ref()
+            .and_then(|point| point.reason),
+        Some(ContinuationReason::UserStop)
+    );
+    assert_eq!(saved.state.usage_summary.totals.inference_count, 1);
+    assert_eq!(saved.state.usage_summary.totals.prompt_tokens, 4);
+    assert_eq!(saved.state.usage_summary.totals.completion_tokens, 2);
+    assert_eq!(saved.state.usage_summary.throughput.completion_tokens, 0);
+    assert_eq!(saved.state.usage_summary.throughput.response_millis, 0);
+    assert_eq!(saved.state.usage_summary.pricing.actual.known_calls, 1);
+    assert_eq!(
+        serde_json::to_value(&saved.state.usage_summary.pricing.actual.confirmed_costs).unwrap(),
+        serde_json::json!([{"currency": "USD", "amount": "0.125"}])
+    );
+    assert_eq!(
+        executes.lock().unwrap().len(),
+        1,
+        "new request is not admitted yet"
+    );
+    let effects = thread.effects().await.unwrap();
+    assert_eq!(
+        effects
+            .iter()
+            .filter_map(|effect| effect.attempt.as_ref())
+            .filter(|attempt| matches!(attempt.outcome, AttemptOutcome::Cancelled { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        effects
+            .iter()
+            .filter_map(|effect| effect.turn.as_ref())
+            .all(|turn| turn.state == TurnState::Running)
+    );
+    release.send(()).unwrap();
+    batch_idle(&thread).await;
+    assert_eq!(executes.lock().unwrap().len(), 2);
+    assert_eq!(
+        user_ids(&executes.lock().unwrap()[1]),
+        ["input:original", "input:inserted"]
+    );
+    assert_eq!(
+        thread.snapshot().usage_summary.pricing.actual.known_calls,
+        1
+    );
+    assert_eq!(thread.snapshot().usage_summary.totals.inference_count, 2);
+    thread.close().await.unwrap();
+    saved
+}
+
+#[tokio::test(start_paused = true)]
+async fn steered_cancellation_preserves_known_cost_once_without_a_success_speed_or_user_stop() {
+    capture_between_steered_attempts().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn member_rejection_while_steering_does_not_start_a_replacement() {
+    struct RejectedMember {
+        started: Option<tokio::sync::oneshot::Sender<()>>,
+        executions: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl ModelSession for RejectedMember {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let started = self
+                .started
+                .take()
+                .expect("member rejection must not continue");
+            let executions = self.executions.clone();
+            Ok(PreparedModelCall::new(async move {
+                executions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                started.send(()).unwrap();
+                request.cancellation.cancelled().await;
+                let error = request
+                    .stream
+                    .as_ref()
+                    .unwrap()
+                    .submit(
+                        1,
+                        "wrong-generation".into(),
+                        any_agent::context::OpaquePayload::text("invalid"),
+                        None,
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(matches!(
+                    error,
+                    any_agent::model::ModelMemberError::Rejected(_)
+                ));
+                Err(ModelError {
+                    context_recovery: None,
+                    kind: ModelFailureKind::Cancelled,
+                    usage: Default::default(),
+                    details: None,
+                    source: None,
+                })
+            }))
+        }
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+    use crate::context_preparation::batch_input;
+    let (started, wait) = tokio::sync::oneshot::channel();
+    let executions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let thread = crate::support::start_current(
+        "reject-during-steer".into(),
+        Some(DynModelSession::new(RejectedMember {
+            started: Some(started),
+            executions: executions.clone(),
+        })),
+    )
+    .await
+    .unwrap();
+    thread
+        .submit_input(
+            batch_input("original"),
+            Some(any_agent::thread::input::InputDriverOptions {
+                max_model_steps: ModelStepLimit::Limited(8.try_into().unwrap()),
+            }),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .unwrap()
+        .unwrap();
+    thread
+        .submit_input(batch_input("inserted"), None)
+        .await
+        .unwrap();
+    let mut updates = thread.subscribe();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(snapshot) = updates.next().await {
+            if snapshot.execution.is_none() {
+                return;
+            }
+        }
+        panic!("member rejection must settle the active execution");
+    })
+    .await
+    .unwrap();
+    assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let snapshot = thread.snapshot();
+    assert!(
+        snapshot
+            .inputs
+            .iter()
+            .any(|record| record.input.id == "inserted"
+                && record.state == any_agent::thread::input::InputState::Pending)
+    );
+    assert_ne!(
+        snapshot.continuation.and_then(|point| point.reason),
+        Some(any_agent::thread::ContinuationReason::UserStop)
+    );
+    let effects = thread.effects().await.unwrap();
+    assert_eq!(
+        effects
+            .iter()
+            .filter_map(|effect| effect.attempt.as_ref())
+            .filter(|attempt| !matches!(
+                attempt.outcome,
+                any_agent::thread::AttemptOutcome::Running
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(
+        effects
+            .iter()
+            .filter_map(|effect| effect.turn.as_ref())
+            .filter(|turn| turn.state != any_agent::thread::TurnState::Running)
+            .count(),
+        1
+    );
+    thread.close().await.unwrap();
+}
+
 fn turn(cancellation: CancellationToken) -> TurnInput {
     TurnInput {
         turn_id: "live-turn".into(),

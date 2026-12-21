@@ -1134,6 +1134,162 @@ async fn cancellation_during_read_or_backoff_keeps_receipt_and_next_turn_uses_fr
 }
 
 #[tokio::test]
+async fn request_token_cancels_websocket_first_content_and_backoff_and_isolates_late_frames() {
+    use super::http_lifecycle::cancellable_request;
+    use any_agent::model::{ModelFailureKind, ModelStreamSender};
+    use std::{future::Future, task::Poll};
+
+    for backoff in [false, true] {
+        let reached = CancellationToken::new();
+        let release = CancellationToken::new();
+        let next_reached = CancellationToken::new();
+        let next_release = CancellationToken::new();
+        let mut old_events = responses_text("obsolete WS answer", "obsolete-ws", "recovery-model");
+        let mut actions = vec![WebSocketAction::Event(old_events.remove(0))];
+        if backoff {
+            actions.push(WebSocketAction::Event(json!({
+                "type":"error",
+                "error":{"code":"server_error","message":"wait before retry","retry_after_ms":30000}
+            })));
+        } else {
+            actions.push(WebSocketAction::Barrier {
+                reached: reached.clone(),
+                release: release.clone(),
+            });
+            // The old server response is withheld until the next request is on the wire.
+            // Closing the cancelled connection is valid isolation; reusing it must never
+            // let these delayed frames or their response ID become the next response.
+            actions.extend(old_events.into_iter().map(WebSocketAction::Event));
+        }
+        let mut next_actions = vec![WebSocketAction::Barrier {
+            reached: next_reached.clone(),
+            release: next_release.clone(),
+        }];
+        next_actions.extend(
+            responses_text("fresh WS answer", "fresh-ws", "recovery-model")
+                .into_iter()
+                .map(WebSocketAction::Event),
+        );
+        let fixture = FixtureServer::start(vec![
+            Step::prompt(
+                Protocol::ResponsesWebSocket,
+                "original request",
+                0,
+                Reply::WebSocketScript(actions),
+            ),
+            Step::prompt(
+                Protocol::ResponsesWebSocket,
+                "replacement request",
+                1,
+                Reply::WebSocketScript(next_actions),
+            ),
+        ])
+        .await
+        .unwrap();
+        let mut session =
+            ModelFactory::new(pl_model::runtime::ThreadModel::new(runtime(&fixture), None))
+                .open_session()
+                .await
+                .unwrap();
+        let token = CancellationToken::new();
+        let stream = ModelStreamSender::detached(1024 * 1024);
+        let mut request = cancellable_request(&["original request"], "old-ws", token.clone());
+        request.stream = Some(stream.clone());
+        let call = session.prepare(request).await.unwrap();
+        let invocation = call.execute();
+        tokio::pin!(invocation);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            if backoff {
+                futures::future::poll_fn(|cx| {
+                    if let Poll::Ready(result) = invocation.as_mut().poll(cx) {
+                        panic!("WS call ended before backoff: {result:?}");
+                    }
+                    if stream.latest().observation().recovery.as_ref().is_some_and(
+                        |recovery| recovery.phase == ModelRecoveryPhase::Waiting,
+                    ) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
+            } else {
+                tokio::select! {
+                    result = &mut invocation => panic!("WS call ended before first content: {result:?}"),
+                    () = reached.cancelled() => {},
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(stream.latest().parts().is_empty());
+        tokio::time::pause();
+        token.cancel();
+        let error = tokio::time::timeout(Duration::from_secs(1), &mut invocation)
+            .await
+            .expect("request cancellation must not wait for retry/first content")
+            .unwrap_err();
+        assert_eq!(error.kind, ModelFailureKind::Cancelled);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::time::resume();
+        assert_eq!(fixture.recorded().len(), 1, "old request must not retry");
+
+        let next_stream = ModelStreamSender::detached(1024 * 1024);
+        let mut request = cancellable_request(
+            &["original request", "replacement request"],
+            "next-ws",
+            CancellationToken::new(),
+        );
+        request.stream = Some(next_stream.clone());
+        let next = session.prepare(request).await.unwrap().execute();
+        tokio::pin!(next);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = &mut next => panic!("next WS call ended before its gate: {result:?}"),
+                () = next_reached.cancelled() => {},
+            }
+        })
+        .await
+        .unwrap();
+        release.cancel();
+        next_release.cancel();
+        let output = tokio::time::timeout(Duration::from_secs(5), &mut next)
+            .await
+            .unwrap()
+            .unwrap();
+        let receipt = pl_model::runtime::model_response_receipt(&output)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.response.content.as_deref(), Some("fresh WS answer"));
+        assert_eq!(receipt.response.orchestration.transport_attempts, 1);
+        assert!(receipt.response.observation.failed.is_empty());
+        assert!(!serde_json::to_string(&output).unwrap().contains("obsolete"));
+        assert!(
+            next_stream
+                .latest()
+                .parts()
+                .iter()
+                .all(|part| !part.text().contains("obsolete"))
+        );
+        session.close().await.unwrap();
+        let records = fixture.finish().await.unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|record| record.accepted));
+        assert_eq!(records[1].body["type"], "response.create");
+        assert_eq!(records[1].body["model"], "recovery-model");
+        assert!(records[1].body.get("previous_response_id").is_none());
+        assert_eq!(
+            records[1].body["input"],
+            json!([
+                {"type":"message","role":"developer","content":[{"type":"input_text","text":"Call at most one tool in each model response. Wait for its result before making another tool call."}]},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"original request"}]},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"replacement request"}]},
+            ])
+        );
+    }
+}
+
+#[tokio::test]
 async fn controlled_http_idle_remains_180_seconds() {
     let fixture = FixtureServer::start(vec![
         Step::prompt(

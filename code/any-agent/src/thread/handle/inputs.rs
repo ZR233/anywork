@@ -30,9 +30,8 @@ impl AgentHost {
         saved_epoch: Option<current::RuntimeEpoch>,
     ) -> Result<ContinuationOperation, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::Resume(request, options, saved_epoch, reply))
-            .await
+        self.commands
+            .send((UserCommand::Resume(request, options, saved_epoch, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -42,9 +41,8 @@ impl AgentHost {
         request: ResumeRequest,
     ) -> Result<ContinuationRead, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::ReadResume(request, reply))
-            .await
+        self.commands
+            .send((LoopEvent::ReadResume(request, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -58,9 +56,8 @@ impl AgentHost {
         options: input::InputDriverOptions,
     ) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::DrivePending(options, reply))
-            .await
+        self.commands
+            .send((UserCommand::DrivePending(options, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -71,9 +68,8 @@ impl AgentHost {
     /// Returns an error if the owner is no longer reachable.
     pub async fn pause_execution(&self) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::PauseExecution(reply))
-            .await
+        self.commands
+            .send((UserCommand::PauseExecution(reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)
     }
@@ -90,9 +86,8 @@ impl AgentHost {
         drive: Option<input::InputDriverOptions>,
     ) -> Result<input::InputRecord, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::SubmitInput(input, drive, reply))
-            .await
+        self.commands
+            .send((UserCommand::SubmitInput(input, drive, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -103,9 +98,8 @@ impl AgentHost {
     /// Rejects missing, consumed or currently preparing input identities.
     pub async fn discard_input(&self, id: String) -> Result<input::InputRecord, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::DiscardInput(id, reply))
-            .await
+        self.commands
+            .send((UserCommand::DiscardInput(id, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }

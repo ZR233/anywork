@@ -1,11 +1,12 @@
 //! Frozen model operations and the single synchronous result reducer.
-use super::execution::{PrimaryCompletion, PrimaryWork, RunReply};
+use super::execution::{PrimaryCompletion, PrimaryWork, RunReply, SamplingSteer};
 use super::*;
 
 pub(super) struct StepSeed {
     pub(super) content: Vec<ContextContent>,
     pub(super) retry_of: Option<String>,
     pub(super) recovery_error: Option<Arc<ModelError>>,
+    pub(super) protect_from_steer: bool,
 }
 
 impl StepSeed {
@@ -14,6 +15,7 @@ impl StepSeed {
             content,
             retry_of,
             recovery_error: None,
+            protect_from_steer: false,
         }
     }
 
@@ -22,13 +24,22 @@ impl StepSeed {
     }
 }
 
+pub(super) struct StepInputs {
+    pub(super) records: Vec<ContextRecord>,
+    pub(super) input_ids: Vec<String>,
+    pub(super) inbox_through: u64,
+}
+
+pub(super) enum ReducedModel {
+    Output(ModelStepOutput),
+    Steered,
+}
+
 pub(super) struct StepWork {
     pub(super) input: StepInput,
     pub(super) plan: crate::tool::opaque::ToolPlan,
     pub(super) retry_of: Option<String>,
-    pub(super) frozen_input: Vec<ContextRecord>,
-    pub(super) consumed_messages: u64,
-    pub(super) pending_input_ids: Vec<String>,
+    pub(super) inputs: StepInputs,
     pub(super) context: ContextSnapshot,
     pub(super) base_context_revision: u64,
     pub(super) tool_projection: Option<OpaquePayload>,
@@ -141,6 +152,7 @@ impl Owner {
 
     fn model_gate_open(&self) -> bool {
         !self.has_pending_interaction()
+            && !self.has_pending_permission()
             && (self.recovering_request() || !self.has_pending_model_switch())
     }
 
@@ -265,7 +277,7 @@ impl Owner {
         let work = self.start_context_preparation(
             &step.input,
             &mut step.plan,
-            &step.frozen_input,
+            &step.inputs.records,
             forced,
             step.compaction_applied && !forced,
             if forced {
@@ -348,7 +360,19 @@ impl Owner {
         self.validate_step_identity(input)?;
         self.check_model_admission()?;
         self.begin_current_step(input, &plan);
-        let mut step = StepWork {
+        let inputs = self.collect_step_inputs(input, retry_of.as_deref());
+        if let Some(run) = self.active.as_mut() {
+            run.current_step_inputs = inputs.input_ids.clone();
+        }
+        tracing::trace!(
+            turn_id = %input.turn_id,
+            attempt_id = %input.attempt_id,
+            input_count = inputs.input_ids.len(),
+            record_count = inputs.records.len(),
+            inbox_through = inputs.inbox_through,
+            "step_inputs_collected"
+        );
+        let step = StepWork {
             input: StepInput {
                 turn_id: input.turn_id.clone(),
                 attempt_id: input.attempt_id.clone(),
@@ -357,9 +381,7 @@ impl Owner {
             },
             plan,
             retry_of,
-            frozen_input: Vec::new(),
-            consumed_messages: self.state.consumed_messages,
-            pending_input_ids: Vec::new(),
+            inputs,
             context: self.state.context.clone(),
             base_context_revision: self.state.context.revision,
             tool_projection: None,
@@ -368,29 +390,31 @@ impl Owner {
             recovery_error: None,
             compaction_applied: false,
         };
-        self.refresh_step_inputs(&mut step);
         Ok(step)
     }
 
-    pub(super) fn refresh_step_inputs(&mut self, step: &mut StepWork) {
-        let input = &step.input;
-        let correcting = step.retry_of.as_ref().is_some_and(|source| {
+    pub(super) fn collect_step_inputs(
+        &self,
+        input: &StepInput,
+        retry_of: Option<&str>,
+    ) -> StepInputs {
+        let correcting = retry_of.is_some_and(|source| {
             self.state.attempts.last().is_some_and(|previous| {
-                previous.attempt_id == *source
+                previous.attempt_id == source
                     && matches!(
                         &previous.status,
                         AttemptStatus::Rejected { reason } if reason.is_correctable()
                     )
             })
         });
-        // Freeze consumption before any awaited preparation. Input arriving while the
-        // hook runs belongs to the next step and must not change this preview or its watermark.
-        let (messages, consumed_messages) = if step.retry_of.is_none() || correcting {
+        // One immutable batch feeds the hook, prepare, hash and admission. A later refresh
+        // discards the entire unexecuted candidate rather than editing this batch in place.
+        let (messages, consumed_messages) = if retry_of.is_none() || correcting {
             self.message_context(&input.turn_id)
         } else {
             (Vec::new(), self.state.consumed_messages)
         };
-        let collect_pending = (step.retry_of.is_none() || correcting)
+        let collect_pending = (retry_of.is_none() || correcting)
             && !matches!(
                 self.active.as_ref().map(|r| &r.reply),
                 Some(RunReply::Step(_) | RunReply::Compact(_))
@@ -400,9 +424,6 @@ impl Owner {
         } else {
             (Vec::new(), Vec::new())
         };
-        if let Some(run) = self.active.as_mut() {
-            run.current_step_inputs = pending_input_ids.clone();
-        }
         let mut frozen_input = messages;
         if collect_pending
             && let Some(record) = self
@@ -436,9 +457,52 @@ impl Owner {
         }
         frozen_input.extend(pending_records);
 
-        step.frozen_input = frozen_input;
-        step.consumed_messages = consumed_messages;
-        step.pending_input_ids = pending_input_ids;
+        StepInputs {
+            records: frozen_input,
+            input_ids: pending_input_ids,
+            inbox_through: consumed_messages,
+        }
+    }
+
+    pub(super) fn has_new_deliverable_input(&self, batch: &StepInputs) -> bool {
+        if self.has_fresh_steer() {
+            return true;
+        }
+        let through = self.state.wake_messages_through;
+        !self.turn_admission_held()
+            && self.has_eligible_inbox_wake()
+            && through > batch.inbox_through
+            && self.state.inbox.iter().any(|record| {
+                record.sequence > batch.inbox_through
+                    && record.sequence <= through
+                    && (record.is_task_completion()
+                        || (record.sequence == through
+                            && !record.is_program_tick()
+                            && record.message.payload.format() != "pl.core.wake-timer"))
+            })
+    }
+
+    pub(super) fn commit_step_inputs(
+        &mut self,
+        inputs: &StepInputs,
+        turn_id: &str,
+        attempt_id: &str,
+    ) -> Result<(), ThreadError> {
+        self.validate_pending_inputs(&inputs.input_ids)?;
+        let ran_queued_work = inputs.inbox_through > self.state.consumed_messages
+            || inputs.input_ids.iter().any(|id| {
+                self.state
+                    .inputs
+                    .iter()
+                    .any(|record| record.input.id == *id && record.input.purpose.is_message())
+            });
+        self.consume_pending_inputs(&inputs.input_ids, turn_id, attempt_id)?;
+        // Commit only the frozen prefix, including ticks suppressed by a same-source terminal.
+        inbox::consume_through(&mut self.state, inputs.inbox_through)?;
+        if ran_queued_work {
+            self.state.continuation = None;
+        }
+        Ok(())
     }
 
     pub(super) fn freeze_request_context(
@@ -470,11 +534,11 @@ impl Owner {
         let StepWork {
             ref input,
             ref plan,
-            ref frozen_input,
+            ref inputs,
             ..
         } = step;
         self.enter_model_execution(ModelExecutionPhase::BuildingRequest);
-        let context = self.freeze_request_context(frozen_input)?;
+        let context = self.freeze_request_context(&inputs.records)?;
         // The preparation and its stream share the reliable output reservation.
         let output_budget = self
             .operation_budgets
@@ -506,11 +570,8 @@ impl Owner {
         if tools.len() != 5 {
             return Err(ThreadError::MissingNativeControls);
         }
-        let mut member_call =
+        let member_call =
             super::model_members::MemberCall::new(member_receiver, input, member_registry);
-        // Member rejection stops this provider call, while Turn cancellation still propagates down.
-        // Cancelling the call must never turn an internal failure into a user cancellation.
-        member_call.cancellation = input.cancellation.child_token();
         let request = ModelRequest {
             tool_call_mode: plan.call_mode(),
             solo_tool_ids: plan.solo_tool_ids(),
@@ -523,7 +584,7 @@ impl Owner {
             tools,
             committed_private_context: self.state.private_context.clone(),
             resources: self.resources.clone(),
-            cancellation: member_call.cancellation.clone(),
+            cancellation: member_call.sampling_cancel.clone(),
         };
         if let Some(call) = &mut self.current_call {
             call.tools = request.tools.clone();
@@ -555,9 +616,8 @@ impl Owner {
         let StepWork {
             ref input,
             ref plan,
-            ref pending_input_ids,
+            ref inputs,
             ref context,
-            consumed_messages,
             ..
         } = step;
         let input_revision = context.revision;
@@ -612,7 +672,6 @@ impl Owner {
             }),
         });
         step.admitted_attempt = attempts.last().cloned();
-        self.validate_pending_inputs(pending_input_ids)?;
         // Consumption can retire the task/permission that still owns an undelivered result.
         // Keep the entire synchronous admission atomic, including the owner fields outside state:
         // no snapshot may expose it until publish has reserved both resource cuts.
@@ -620,7 +679,7 @@ impl Owner {
         let previous_current = self.current_call.clone();
         let previous_retry_plan = self.retry_plan.clone();
         let admission = (|| {
-            self.consume_pending_inputs(pending_input_ids, &input.turn_id, &input.attempt_id)?;
+            self.commit_step_inputs(inputs, &input.turn_id, &input.attempt_id)?;
             self.retry_plan = Some((input.attempt_id.clone(), plan.clone()));
             self.state.context = context.clone();
             // Direct input enters confirmed context and loses its temporary ownership in this
@@ -631,21 +690,6 @@ impl Owner {
                 };
             }
             self.current_model_running = true;
-            // Whether this admission really serves queued/pending user work — a Message input or
-            // delivered inbox message — which supersedes any un-claimed continuation point.
-            let ran_queued_work = consumed_messages > self.state.consumed_messages
-                || pending_input_ids.iter().any(|id| {
-                    self.state
-                        .inputs
-                        .iter()
-                        .any(|record| record.input.id == *id && record.input.purpose.is_message())
-                });
-            inbox::consume_through(&mut self.state, consumed_messages)?;
-            // Actual submitted content supersedes owed work when its frozen batch is admitted.
-            // Resume already consumed its one-shot token when reserving this execution.
-            if ran_queued_work {
-                self.state.continuation = None;
-            }
             self.mark_resume_effective();
             self.state.attempts = attempts.into();
             self.state
@@ -666,10 +710,12 @@ impl Owner {
         }
         drop((previous, previous_retry_plan));
         if let Some(run) = self.active.as_mut()
-            && run
-                .recovery_context
-                .as_ref()
-                .is_some_and(|note| step.frozen_input.iter().any(|record| record.id == note.id))
+            && run.recovery_context.as_ref().is_some_and(|note| {
+                step.inputs
+                    .records
+                    .iter()
+                    .any(|record| record.id == note.id)
+            })
         {
             run.recovery_context = None;
         }
@@ -687,7 +733,8 @@ impl Owner {
         &mut self,
         step: &StepWork,
         exit: crate::model::ModelCallExit,
-    ) -> Result<ModelStepOutput, ThreadError> {
+        steer: SamplingSteer,
+    ) -> Result<ReducedModel, ThreadError> {
         let input = &step.input;
         let plan = &step.plan;
         let input_revision = step.context.revision;
@@ -722,6 +769,28 @@ impl Owner {
             .is_some_and(|call| call.cancellation.is_cancelled());
         let cancelled =
             input.cancellation.is_cancelled() || (call_cancelled && member_error.is_none());
+        let steered = steer == SamplingSteer::Requested
+            && !cancelled
+            && member_error.is_none()
+            && self.state.lifecycle == ThreadLifecycle::Open
+            && !self.lifecycle.is_closing()
+            && self.stopping_turn.is_none()
+            && self.active.as_ref().is_some_and(|run| {
+                run.fault.is_none() && !run.is_turn_cancelled(self.interrupt.is_closing())
+            })
+            && self
+                .model_members
+                .as_ref()
+                .is_some_and(|call| call.sampling_cancel.is_cancelled())
+            && exit
+                .result
+                .as_ref()
+                .is_err_and(|error| error.kind == crate::model::ModelFailureKind::Cancelled);
+        let steer_elapsed = self
+            .model_members
+            .as_ref()
+            .and_then(|call| call.steer_requested_at)
+            .map(|started| started.elapsed());
         // A failed member cannot authorize body/tool submission, even if a producer ignores its
         // rejection and returns success. Preserve an existing provider error's receipt and usage.
         let result = match (exit.result, member_error) {
@@ -743,6 +812,13 @@ impl Owner {
             (
                 AttemptOutcome::Cancelled { result },
                 Err(ThreadError::Cancelled),
+            )
+        } else if steered {
+            // Keep the original cancellation receipt and usage, but never submit its partial
+            // body, tool arguments or private context as a successful answer.
+            (
+                AttemptOutcome::Cancelled { result },
+                Ok(ReducedModel::Steered),
             )
         } else {
             let violation = result.as_ref().ok().and_then(|output| {
@@ -801,9 +877,19 @@ impl Owner {
                             .entry(call_id)
                             .or_insert_with(|| input.turn_id.clone());
                     }
-                    (AttemptOutcome::Committed(output.clone()), Ok(output))
+                    (
+                        AttemptOutcome::Committed(output.clone()),
+                        Ok(ReducedModel::Output(output)),
+                    )
                 }
             }
+        };
+        let result_category = match &outcome {
+            AttemptOutcome::Cancelled { .. } if steered => "steered",
+            AttemptOutcome::Cancelled { .. } => "cancelled",
+            AttemptOutcome::Committed(_) => "completed",
+            AttemptOutcome::Rejected { .. } => "rejected",
+            _ => "failed",
         };
         if let Some(attempt) = attempts.last_mut() {
             attempt.status = AttemptStatus::from_outcome(&outcome);
@@ -839,6 +925,15 @@ impl Owner {
         self.model_progress = None;
         let published = self.publish();
         published?;
+        if steer == SamplingSteer::Requested {
+            tracing::debug!(
+                turn_id = %input.turn_id,
+                attempt_id = %input.attempt_id,
+                result = result_category,
+                elapsed_ms = steer_elapsed.map_or(0, |elapsed| elapsed.as_millis() as u64),
+                "steer_settled"
+            );
+        }
         // Keep bounded member validation through the final output checks and terminal handoff.
         // Closing ingress above is not permission to release its identity/metadata obligation early.
         self.model_members = None;

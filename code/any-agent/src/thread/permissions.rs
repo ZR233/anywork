@@ -46,6 +46,13 @@ pub struct PermissionResolution {
 }
 
 impl Owner {
+    pub(super) fn has_pending_permission(&self) -> bool {
+        self.state
+            .permissions
+            .values()
+            .any(|record| record.state == PermissionState::Pending)
+    }
+
     pub(super) fn request_execution_permission(
         &mut self,
         caller: String,

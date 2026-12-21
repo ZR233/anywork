@@ -27,6 +27,74 @@ fn text(value: &str) -> ContextContent {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn current_between_steered_attempts_restores_original_context_and_consumes_new_input_once() {
+    use crate::context_preparation::user_ids;
+    let saved = crate::cancelled_live_usage::capture_between_steered_attempts().await;
+    // Exercise the persisted bytes, not only a live clone of the preparing owner.
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    let saved = ThreadCurrent::from_json(&bytes, &saved.thread_id).unwrap();
+    let previous_pricing = saved.state.usage_summary.pricing.actual.clone();
+    let (model, requests) = crate::support::ScriptedModel::new(&[]);
+    let restored = crate::support::restore_current(saved, Some(DynModelSession::new(model)))
+        .await
+        .unwrap();
+    assert_eq!(user_ids(&restored.snapshot().context), ["input:original"]);
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "capture/restore cannot admit pending work"
+    );
+    restored
+        .resume_current(
+            "restored-steer".into(),
+            ModelStepLimit::Limited(3.try_into().unwrap()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        user_ids(&requests.lock().unwrap()[0]),
+        ["input:original", "input:inserted"]
+    );
+    assert_eq!(
+        user_ids(&restored.snapshot().context),
+        ["input:original", "input:inserted"]
+    );
+    let effects = restored.effects().await.unwrap();
+    let consumed: Vec<_> = effects
+        .iter()
+        .flat_map(|effect| effect.inputs.iter())
+        .filter_map(|change| match change {
+            input::InputChange::Transition {
+                id,
+                state: input::InputState::Consumed { .. },
+                ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        consumed,
+        ["inserted"],
+        "an already-admitted original is not a new consumption"
+    );
+    let snapshot = restored.snapshot();
+    assert!(snapshot.inputs.is_empty());
+    assert_eq!(snapshot.usage_summary.totals.inference_count, 2);
+    assert_eq!(snapshot.usage_summary.totals.prompt_tokens, 4);
+    assert_eq!(snapshot.usage_summary.totals.completion_tokens, 2);
+    assert_eq!(snapshot.usage_summary.pricing.actual.known_calls, 1);
+    assert_eq!(
+        snapshot.usage_summary.pricing.actual.confirmed_costs,
+        previous_pricing.confirmed_costs
+    );
+    assert_eq!(snapshot.usage_summary.throughput.completion_tokens, 0);
+    assert_eq!(snapshot.usage_summary.throughput.response_millis, 0);
+    assert!(snapshot.continuation.is_none());
+    restored.close().await.unwrap();
+}
+
 fn call(id: &str) -> ModelToolCall {
     ModelToolCall {
         call_id: id.into(),

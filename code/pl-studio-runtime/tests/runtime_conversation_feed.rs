@@ -71,6 +71,245 @@ async fn closing_a_thread_waiting_for_input_drains_history_and_saves_current() -
     env.finish(result).await
 }
 
+#[tokio::test]
+async fn two_submit_prompts_before_first_output_keep_input_identity_turn_and_history_order()
+-> Result<()> {
+    use pl_studio_runtime::{StudioPromptInput, SubmitPromptRequest, history::HistoryEventKind};
+
+    let old_response = ReplyStage::new();
+    let replacement_response = ReplyStage::new();
+    let env = Environment::new(
+        vec![
+            prompt_step(
+                "initialize conversation",
+                0,
+                support::text_reply("ready", "initialized"),
+            ),
+            prompt_step(
+                "original studio request",
+                1,
+                old_response.gated(
+                    vec![],
+                    pl_provider_fixture::responses_text(
+                        "obsolete studio answer",
+                        "obsolete-studio",
+                        support::MODEL,
+                    ),
+                ),
+            ),
+            prompt_step(
+                "replacement studio request",
+                2,
+                replacement_response.gated(
+                    vec![],
+                    pl_provider_fixture::responses_text(
+                        "answer includes the replacement",
+                        "replacement-studio",
+                        support::MODEL,
+                    ),
+                ),
+            ),
+        ],
+        vec![],
+    )
+    .await?;
+    let result = tokio::time::timeout(support::integration_test_deadline()?, async {
+        // Bootstrap an idle conversation, then exercise submitPrompt twice (not createThread
+        // followed by one submit). Only the two explicit submissions below form the tested Turn.
+        let started = env
+            .start(ThreadWorkspaceMode::Local, "initialize conversation")
+            .await?;
+        let id = &started.thread.id;
+        support::completed(&env, id, "initialize conversation").await?;
+        let feed = env.runtime.open_conversation_feed(id, 64).await?;
+        let revision = env
+            .runtime
+            .thread_snapshot(id)
+            .await?
+            .model_route
+            .context("frozen model route")?
+            .revision;
+        let first = env
+            .runtime
+            .sessions()
+            .submit_prompt_command(
+                id.clone(),
+                SubmitPromptRequest {
+                    input: StudioPromptInput {
+                        input_id: "input-original-studio".into(),
+                        text: "original studio request".into(),
+                        attachments: Vec::new(),
+                    },
+                    expected_model_route_revision: revision,
+                },
+            )
+            .await?;
+        ensure!(first.thread_id == *id && first.input_id == "input-original-studio");
+        old_response.wait_reached().await;
+        let turn_id = loop {
+            if let Some(turn) = feed.session_meta_snapshot().active_turn
+                && turn.input_id.as_deref() == Some(first.input_id.as_str())
+                && matches!(turn.state, TurnState::Running(_))
+            {
+                break turn.id;
+            }
+            ensure!(
+                feed.next_event().await.is_some(),
+                "ConversationFeed ended before the first submitted prompt became active"
+            );
+        };
+        let second = env
+            .runtime
+            .sessions()
+            .submit_prompt_command(
+                id.clone(),
+                SubmitPromptRequest {
+                    input: StudioPromptInput {
+                        input_id: "input-replacement-studio".into(),
+                        text: "replacement studio request".into(),
+                        attachments: Vec::new(),
+                    },
+                    expected_model_route_revision: revision,
+                },
+            )
+            .await?;
+        ensure!(
+            second.thread_id == *id
+                && second.input_id == "input-replacement-studio"
+                && second.cursor > first.cursor,
+            "submitPrompt must acknowledge the second input, not reuse the first receipt: {second:?}"
+        );
+        // This gate must be reached while the old response is still blocked. A quick receipt
+        // alone does not prove that the replacement request actually started.
+        replacement_response.wait_reached().await;
+        ensure!(!old_response.is_released());
+        let active = feed
+            .session_meta_snapshot()
+            .active_turn
+            .context("replacement request lost its active Turn")?;
+        ensure!(
+            active.id == turn_id
+                && active.input_id.as_deref() == Some(first.input_id.as_str())
+                && matches!(active.state, TurnState::Running(_)),
+            "second input must join the original Turn without replacing its primary input: {active:?}"
+        );
+        old_response.release();
+        replacement_response.release();
+        let terminal = support::terminal(&env.runtime, id, Some(&first.input_id)).await?;
+        ensure!(terminal.id == turn_id && matches!(terminal.state, TurnState::Completed(_)));
+
+        let history = env
+            .runtime
+            .sessions()
+            .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
+            .await?;
+        let cut = history.capture().await?;
+        let demand = HistoryDemand {
+            max_rows: 128,
+            max_bytes: 1024 * 1024,
+        };
+        let mut cursor = None;
+        let mut consumed = Vec::new();
+        loop {
+            let page = history
+                .events_page(
+                    HistoryEventsQuery::AllEvents,
+                    Some(cut.clone()),
+                    cursor.take(),
+                    demand,
+                )
+                .await?;
+            for event in page.entries {
+                if event.kind == HistoryEventKind::InputConsumed
+                    && event.entity_id.as_deref().is_some_and(|input| {
+                        input == first.input_id || input == second.input_id
+                    })
+                {
+                    let payload: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+                    ensure!(payload["inputId"].as_str() == event.entity_id.as_deref());
+                    ensure!(payload["turnId"].as_str() == Some(turn_id.as_str()));
+                    consumed.push((event.seq, event.entity_id, event.turn_id));
+                }
+            }
+            cursor = page.next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        consumed.sort_by_key(|event| event.0);
+        ensure!(
+            consumed.len() == 2
+                && consumed[0].1.as_deref() == Some(first.input_id.as_str())
+                && consumed[1].1.as_deref() == Some(second.input_id.as_str())
+                && consumed.iter().all(|event| event.2.as_deref() == Some(turn_id.as_str())),
+            "each input must be consumed once, in order, in the same Turn: {consumed:?}"
+        );
+        let mut originals = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = history
+                .events_page(
+                    HistoryEventsQuery::Originals {
+                        scope: ChatScope::conversation(None),
+                    },
+                    Some(cut.clone()),
+                    cursor.take(),
+                    demand,
+                )
+                .await?;
+            for event in page.entries {
+                let envelope = decode_event_envelope(&event)?;
+                let expected = if event.entity_id.as_deref() == Some(first.input_id.as_str()) {
+                    Some("original studio request")
+                } else if event.entity_id.as_deref() == Some(second.input_id.as_str()) {
+                    Some("replacement studio request")
+                } else if event.turn_id.as_deref() == Some(turn_id.as_str())
+                    && envelope.item_type == "text"
+                    && envelope.data["channel"] == "final"
+                {
+                    Some("answer includes the replacement")
+                } else {
+                    None
+                };
+                if let Some(expected) = expected {
+                    let bodies = original_bodies(&env.runtime, id, &envelope).await?;
+                    ensure!(
+                        !bodies.is_empty()
+                            && bodies.iter().all(|(_, bytes)| bytes == expected.as_bytes()),
+                        "History original differs from the submitted input/final answer: {bodies:?}"
+                    );
+                    originals.push((event.seq, expected));
+                }
+            }
+            cursor = page.next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        originals.sort_by_key(|event| event.0);
+        ensure!(
+            originals.iter().map(|event| event.1).collect::<Vec<_>>()
+                == [
+                    "original studio request",
+                    "replacement studio request",
+                    "answer includes the replacement",
+                ],
+            "History must contain the ordered inputs and one real final answer, no cancelled answer: {originals:?}"
+        );
+        history.close().await;
+        feed.close().await;
+        let requests = env.root_provider.recorded();
+        ensure!(requests.len() == 3 && requests.iter().all(|request| request.accepted));
+        Ok(())
+    })
+    .await
+    .context("two submitPrompt requests did not settle before the integration watchdog")
+    .and_then(|result| result);
+    old_response.release();
+    replacement_response.release();
+    env.finish(result).await
+}
+
 async fn original_bodies(
     runtime: &pl_studio_runtime::StudioRuntime,
     thread: &str,
