@@ -281,7 +281,17 @@ void main() {
           }
           fail('Timed out: $reason; Current: ${jsonEncode(currentDiagnostic)}');
         }
-        await tester.pump(const Duration(milliseconds: 50));
+        // A pump waits for a real engine frame; a missing frame must speak
+        // instead of stalling the whole case until the harness deadline.
+        await tester
+            .pump(const Duration(milliseconds: 50))
+            .timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => fail(
+                'No frame while waiting for $reason '
+                '(hasScheduledFrame=${tester.binding.hasScheduledFrame})',
+              ),
+            );
         expect(tester.takeException(), isNull);
       }
     }
@@ -356,16 +366,17 @@ void main() {
     expect(firstTurn!.state.status, StudioTurnStatus.running);
     record('first-model-gate-reached', {'turnId': firstTurn!.turnId});
     // The gate wrote `response.created`, `output_item.added` and a non-empty
-    // `output_text.delta` before it held the response. Waiting for that real
-    // streaming preview proves this product observed visible content, which is
-    // the protected case: the next input must continue the Turn on its next
-    // Step instead of preempting the running sampling.
+    // `output_text.delta` before it held the response. Waiting for the real
+    // response stream to surface proves this product observed visible content,
+    // which is the protected case: the next input must continue the Turn on its
+    // next Step instead of preempting the running sampling.
     await until(() {
-      final live = graph.timeline.liveStatus.value;
-      if (live == null || live.threadId != threadId) return false;
-      final phase = live.snapshot.phase;
-      return phase is LiveStatusStreamingText &&
-          phase.text.contains(_firstReply);
+      final activity = graph.client.conversations
+          .session(threadId)
+          .state
+          .activity;
+      return activity?.kind == ThreadActivityKind.responding &&
+          activity!.summary.contains(_firstReply);
     }, 'first response content observed before the second input');
 
     StudioTurnView? activeTurn() {
@@ -599,6 +610,10 @@ void main() {
     // and the preempted attempt published no candidate body.
     expect(activeTurn()?.turnId, steerTurnId);
     expect(activeTurn()?.state.status, StudioTurnStatus.running);
+    expect(
+      graph.client.conversations.session(threadId).state.activity?.kind,
+      isNot(ThreadActivityKind.responding),
+    );
     expect(
       observed.main.whereType<TimelineAssistantText>().where(
         (item) => item.turnId == steerTurnId,
