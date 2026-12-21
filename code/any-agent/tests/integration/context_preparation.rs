@@ -2,7 +2,7 @@ use crate::support;
 use crate::tool_support;
 
 use any_agent::{
-    context::{ContextContent, ContextSource},
+    context::{ContextContent, ContextSnapshot, ContextSource},
     model::DynModelSession,
     thread::{
         AgentHost, RuntimeFact,
@@ -12,7 +12,11 @@ use any_agent::{
         input::InputPurpose,
     },
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::time::Instant;
 use support::{ScriptedModel, text, turn};
 use tokio_util::sync::CancellationToken;
 
@@ -2665,4 +2669,686 @@ async fn unrelated_billing_during_preparation_preserves_the_model_request() {
         1
     );
     thread.close().await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Ignored step batch report
+//
+// Real-clock measurements of the single Owner batch boundary: how often the frozen request has
+// to be prepared again, how many requests really execute, how many attempts and logical Turns
+// that costs, and how long the last identity of a batch waits before it enters a request. Run
+// with `-- --ignored --nocapture --test-threads=1`.
+// ---------------------------------------------------------------------------
+
+const BATCH_WARMUP: usize = 10;
+const BATCH_REPEATS: usize = 100;
+const BATCH_BURST_SIZES: [usize; 5] = [1, 8, 50, 150, 512];
+const BATCH_OVERLOAD_EVENTS: usize = 512;
+const BATCH_PASSIVE_REPORTS: usize = 8;
+const BATCH_PROGRESS_UPDATES: u64 = 10;
+const BATCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+type BatchGate = FrozenGate;
+
+#[derive(Debug, Default)]
+struct BatchMarks {
+    /// When a target identity first entered a frozen request.
+    target_entered: Option<Instant>,
+}
+
+#[derive(Debug)]
+struct BatchProbe {
+    targets: Mutex<Vec<String>>,
+    marks: Mutex<BatchMarks>,
+    prepares: AtomicUsize,
+    executes: AtomicUsize,
+    active: AtomicUsize,
+    maximum: AtomicUsize,
+    contexts: Mutex<Vec<Vec<String>>>,
+}
+
+impl BatchProbe {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            targets: Mutex::new(Vec::new()),
+            marks: Mutex::new(BatchMarks::default()),
+            prepares: AtomicUsize::new(0),
+            executes: AtomicUsize::new(0),
+            active: AtomicUsize::new(0),
+            maximum: AtomicUsize::new(0),
+            contexts: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn set_targets(&self, targets: Vec<String>) {
+        *self.targets.lock().unwrap() = targets;
+    }
+
+    /// Records one executed request and, once per iteration, the instant a target identity first
+    /// entered a frozen request. Later requests reusing committed history never count again.
+    fn record_execute(&self, context: &ContextSnapshot) {
+        let ids: Vec<String> = context
+            .records
+            .iter()
+            .map(|record| record.id.clone())
+            .collect();
+        let enters_target = {
+            let targets = self.targets.lock().unwrap();
+            !targets.is_empty() && ids.iter().any(|id| targets.contains(id))
+        };
+        if enters_target {
+            let mut marks = self.marks.lock().unwrap();
+            if marks.target_entered.is_none() {
+                marks.target_entered = Some(Instant::now());
+            }
+        }
+        self.contexts.lock().unwrap().push(ids);
+    }
+
+    fn target_entered(&self) -> Option<Instant> {
+        self.marks.lock().unwrap().target_entered
+    }
+
+    fn executed_contexts(&self) -> Vec<Vec<String>> {
+        self.contexts.lock().unwrap().clone()
+    }
+}
+
+struct BatchActive(Arc<BatchProbe>);
+
+impl Drop for BatchActive {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A provider that gates its first request and can publish progress updates while it runs.
+struct StepBatchModel {
+    probe: Arc<BatchProbe>,
+    first_execute_gate: Option<tokio::sync::mpsc::UnboundedSender<BatchGate>>,
+    progress_updates: u64,
+}
+
+impl any_agent::model::ModelSession for StepBatchModel {
+    async fn prepare(
+        &mut self,
+        request: any_agent::model::ModelRequest,
+    ) -> Result<any_agent::model::PreparedModelCall, any_agent::model::ModelError> {
+        self.probe.prepares.fetch_add(1, Ordering::SeqCst);
+        let probe = Arc::clone(&self.probe);
+        let gate = self.first_execute_gate.clone();
+        let progress = self.progress_updates;
+        Ok(any_agent::model::PreparedModelCall::new(async move {
+            let active = probe.active.fetch_add(1, Ordering::SeqCst) + 1;
+            probe.maximum.fetch_max(active, Ordering::SeqCst);
+            let _active = BatchActive(Arc::clone(&probe));
+            let index = probe.executes.fetch_add(1, Ordering::SeqCst);
+            probe.record_execute(&request.context);
+            for version in 1..=progress {
+                if let Some(stream) = &request.stream {
+                    stream.publish(any_agent::model::ModelProgress::new(
+                        version,
+                        vec![crate::immediate_messaging::provider_output_text(
+                            "step-batch-progress",
+                            "progress",
+                        )],
+                    ));
+                }
+            }
+            if index == 0
+                && let Some(gates) = gate
+            {
+                let (release, wait) = tokio::sync::oneshot::channel();
+                gates
+                    .send((request.context.clone(), release))
+                    .expect("the report observes the gated execute");
+                wait.await.expect("the report releases the gated execute");
+            }
+            Ok(support::response(&request, Vec::new()))
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), any_agent::model::ModelError> {
+        Ok(())
+    }
+}
+
+fn unlimited_batch_driver() -> any_agent::thread::input::InputDriverOptions {
+    any_agent::thread::input::InputDriverOptions {
+        max_model_steps: any_agent::thread::ModelStepLimit::Unlimited,
+    }
+}
+
+async fn start_batch_report_thread(
+    id: String,
+    probe: Arc<BatchProbe>,
+    first_execute_gate: Option<tokio::sync::mpsc::UnboundedSender<BatchGate>>,
+    progress_updates: u64,
+) -> AgentHost {
+    support::start(
+        id,
+        DynModelSession::new(StepBatchModel {
+            probe,
+            first_execute_gate,
+            progress_updates,
+        }),
+    )
+    .await
+    .expect("the report thread starts")
+}
+
+async fn wait_batch_executes(probe: &Arc<BatchProbe>, target: usize, what: &str) {
+    let deadline = Instant::now() + BATCH_TIMEOUT;
+    while probe.executes.load(Ordering::SeqCst) < target {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+#[derive(Debug, Default)]
+struct BatchOutcome {
+    prepares: usize,
+    executes: usize,
+    attempts: usize,
+    turns: usize,
+    accept_to_enter: Option<std::time::Duration>,
+    release_to_execute: Option<std::time::Duration>,
+    lost: usize,
+    duplicate: usize,
+    rejected: usize,
+}
+
+/// Counts the admitted attempts and logical Turns the owner recorded for one iteration.
+async fn batch_counts(host: &AgentHost, probe: &Arc<BatchProbe>) -> BatchOutcome {
+    let effects = host.effects().await.expect("the effects are readable");
+    let mut attempts = std::collections::BTreeSet::new();
+    let mut turns = std::collections::BTreeSet::new();
+    for effect in &effects {
+        if let Some(attempt) = effect.attempt.as_ref() {
+            attempts.insert(attempt.attempt_id.clone());
+        }
+        if let Some(turn) = effect.turn.as_ref() {
+            turns.insert(turn.turn_id.clone());
+        }
+    }
+    BatchOutcome {
+        prepares: probe.prepares.load(Ordering::SeqCst),
+        executes: probe.executes.load(Ordering::SeqCst),
+        attempts: attempts.len(),
+        turns: turns.len(),
+        ..BatchOutcome::default()
+    }
+}
+
+/// Every consumed identity must appear exactly once across the executed request contexts.
+fn check_batch_consumption(
+    probe: &Arc<BatchProbe>,
+    expected: &[String],
+    outcome: &mut BatchOutcome,
+) {
+    let contexts = probe.executed_contexts();
+    for id in expected {
+        let count = contexts
+            .iter()
+            .flatten()
+            .filter(|candidate| *candidate == id)
+            .count();
+        if count == 0 {
+            outcome.lost += 1;
+        }
+        if count > 1 {
+            outcome.duplicate += 1;
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ScenarioSamples {
+    accept_to_enter: Vec<std::time::Duration>,
+    release_to_execute: Vec<std::time::Duration>,
+    prepares: usize,
+    executes: usize,
+    attempts: usize,
+    turns: usize,
+    repeats: usize,
+    lost: usize,
+    duplicate: usize,
+    rejected: usize,
+}
+
+impl ScenarioSamples {
+    fn record(&mut self, measured: bool, outcome: BatchOutcome) {
+        if measured {
+            if let Some(value) = outcome.accept_to_enter {
+                self.accept_to_enter.push(value);
+            }
+            if let Some(value) = outcome.release_to_execute {
+                self.release_to_execute.push(value);
+            }
+            self.prepares += outcome.prepares;
+            self.executes += outcome.executes;
+            self.attempts += outcome.attempts;
+            self.turns += outcome.turns;
+            self.repeats += 1;
+            self.lost += outcome.lost;
+            self.duplicate += outcome.duplicate;
+            self.rejected += outcome.rejected;
+        }
+    }
+
+    fn print(&mut self, label: &str) {
+        crate::immediate_messaging::report_row(
+            label,
+            "accept_to_first_request",
+            &mut self.accept_to_enter,
+            "",
+        );
+        crate::immediate_messaging::report_row(
+            label,
+            "release_to_execute",
+            &mut self.release_to_execute,
+            "",
+        );
+        let repeats = self.repeats.max(1) as f64;
+        let rounds = self.repeats;
+        let prepares = self.prepares;
+        let executes = self.executes;
+        let attempts = self.attempts;
+        let turns = self.turns;
+        let prepares_per_repeat = prepares as f64 / repeats;
+        let executes_per_repeat = executes as f64 / repeats;
+        let attempts_per_repeat = attempts as f64 / repeats;
+        let turns_per_repeat = turns as f64 / repeats;
+        let lost = self.lost;
+        let duplicate = self.duplicate;
+        let rejected = self.rejected;
+        println!(
+            "group={label} summary repeats={rounds} prepares={prepares} executes={executes} attempts={attempts} turns={turns} prepares_per_repeat={prepares_per_repeat:.2} executes_per_repeat={executes_per_repeat:.2} attempts_per_repeat={attempts_per_repeat:.2} turns_per_repeat={turns_per_repeat:.2} lost={lost} duplicate={duplicate} rejected={rejected}"
+        );
+        assert_eq!(self.lost, 0, "{label} lost a target identity");
+        assert_eq!(self.duplicate, 0, "{label} consumed a target twice");
+    }
+}
+
+/// 空载对照：单条输入，模型立即成功，一次执行且零刷新。
+async fn batch_idle_control(iteration: usize) -> BatchOutcome {
+    let probe = BatchProbe::new();
+    let host = start_batch_report_thread(
+        format!("step-batch-idle-{iteration}"),
+        Arc::clone(&probe),
+        None,
+        0,
+    )
+    .await;
+    let id = format!("idle-{iteration}");
+    probe.set_targets(vec![format!("input:{id}")]);
+    host.submit_input(batch_input(&id), Some(unlimited_batch_driver()))
+        .await
+        .expect("the control input is accepted");
+    let accepted = Instant::now();
+    batch_idle(&host).await;
+    let mut outcome = batch_counts(&host, &probe).await;
+    outcome.accept_to_enter = probe
+        .target_entered()
+        .map(|at| at.saturating_duration_since(accepted));
+    check_batch_consumption(&probe, &[format!("input:{id}")], &mut outcome);
+    assert_eq!(outcome.prepares, 1, "the control request freezes once");
+    assert_eq!(outcome.executes, 1, "the control request executes once");
+    assert_eq!(outcome.attempts, 1, "the control Turn admits one attempt");
+    assert_eq!(outcome.turns, 1, "the control input keeps one logical Turn");
+    host.close().await.expect("the report thread closes");
+    outcome
+}
+
+/// 冻结前突发：首次请求运行中接收 1/8/50/150/512 条小消息后释放首个请求；每组只增加一个执行
+/// 请求并完整覆盖合格批次。
+async fn batch_burst_before_freeze(size: usize, iteration: usize) -> BatchOutcome {
+    let probe = BatchProbe::new();
+    let (gates, mut executes) = tokio::sync::mpsc::unbounded_channel();
+    let host = start_batch_report_thread(
+        format!("step-batch-burst-{size}-{iteration}"),
+        Arc::clone(&probe),
+        Some(gates),
+        0,
+    )
+    .await;
+    host.submit_input(
+        batch_input(&format!("burst-{size}-{iteration}-first")),
+        Some(unlimited_batch_driver()),
+    )
+    .await
+    .expect("the first input is accepted");
+    let (_, release) = receive_frozen(&mut executes).await;
+    let mut targets = Vec::with_capacity(size);
+    let mut accepted = Instant::now();
+    for index in 0..size {
+        let sequence = host
+            .send_message_wake_if_active(batch_report(&format!(
+                "burst-{size}-{iteration}-wake-{index}"
+            )))
+            .await
+            .expect("an eligible wake report is accepted");
+        targets.push(format!("inbox:{sequence}"));
+        accepted = Instant::now();
+    }
+    probe.set_targets(targets.clone());
+    release
+        .send(())
+        .expect("the report releases the first request");
+    batch_idle(&host).await;
+    let mut outcome = batch_counts(&host, &probe).await;
+    outcome.accept_to_enter = probe
+        .target_entered()
+        .map(|at| at.saturating_duration_since(accepted));
+    check_batch_consumption(&probe, &targets, &mut outcome);
+    assert_eq!(
+        outcome.executes, 2,
+        "the burst adds exactly one executed request"
+    );
+    assert_eq!(outcome.prepares, 2, "the burst adds exactly one prepare");
+    assert_eq!(outcome.attempts, 2, "the burst adds exactly one attempt");
+    assert_eq!(outcome.turns, 1, "the burst stays inside one logical Turn");
+    host.close().await.expect("the report thread closes");
+    outcome
+}
+
+/// 准备期突发：首次冻结后卡住 prepare，混合来源到达后再释放；以首次冻结为起点最多两次
+/// prepare、一次 execute、一次 execute 携带全部目标。
+async fn batch_burst_in_preparation(iteration: usize) -> BatchOutcome {
+    let mut fixture = InputBatchFixture::start(true).await;
+    let (_, release) = receive_frozen(&mut fixture.gates).await;
+    let mut targets = vec!["input:initial".to_owned()];
+    for source in ["task:a", "task:b"] {
+        let sequence = fixture
+            .thread
+            .send_message_wake_if_active(batch_terminal(source))
+            .await
+            .expect("an eligible Task terminal is accepted");
+        targets.push(format!("inbox:{sequence}"));
+    }
+    let sequence = fixture
+        .thread
+        .send_message(batch_report(&format!("passive-{iteration}")))
+        .await
+        .expect("a passive report is accepted");
+    targets.push(format!("inbox:{sequence}"));
+    let sequence = fixture
+        .thread
+        .send_message_wake_if_active(batch_report(&format!("waking-{iteration}")))
+        .await
+        .expect("an eligible wake report is accepted");
+    targets.push(format!("inbox:{sequence}"));
+    fixture.insert(&format!("second-{iteration}")).await;
+    targets.push(format!("input:second-{iteration}"));
+    let accepted = Instant::now();
+    release
+        .send(())
+        .expect("the report releases the frozen prepare");
+    let (rebuilt, release) = receive_frozen(&mut fixture.gates).await;
+    assert!(
+        user_ids(&rebuilt).contains(&format!("input:second-{iteration}").as_str()),
+        "the rebuilt candidate carries the accepted input"
+    );
+    let entered = Instant::now();
+    release
+        .send(())
+        .expect("the report releases the rebuilt prepare");
+    let release_at = Instant::now();
+    let (executed, release) = receive_frozen(&mut fixture.executes).await;
+    let release_to_execute = release_at.elapsed();
+    let executed_ids: Vec<String> = executed
+        .records
+        .iter()
+        .map(|record| record.id.clone())
+        .collect();
+    release.send(()).expect("the report releases the execute");
+    batch_idle(&fixture.thread).await;
+    assert!(
+        fixture.executes.try_recv().is_err(),
+        "the burst executes exactly one request"
+    );
+    let prepares = fixture.prepared.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(prepares <= 2, "at most two prepares from the first freeze");
+    let effects = fixture.thread.effects().await.unwrap();
+    let attempts: std::collections::BTreeSet<_> = effects
+        .iter()
+        .filter_map(|effect| effect.attempt.as_ref())
+        .map(|attempt| attempt.attempt_id.clone())
+        .collect();
+    let turns: std::collections::BTreeSet<_> = effects
+        .iter()
+        .filter_map(|effect| effect.turn.as_ref())
+        .map(|turn| turn.turn_id.clone())
+        .collect();
+    for id in &targets {
+        let count = executed_ids
+            .iter()
+            .filter(|candidate| *candidate == id)
+            .count();
+        assert_eq!(count, 1, "the single execute carries {id} exactly once");
+    }
+    let outcome = BatchOutcome {
+        prepares,
+        executes: 1,
+        attempts: attempts.len(),
+        turns: turns.len(),
+        accept_to_enter: Some(entered.saturating_duration_since(accepted)),
+        release_to_execute: Some(release_to_execute),
+        lost: 0,
+        duplicate: 0,
+        rejected: 0,
+    };
+    fixture.thread.close().await.unwrap();
+    outcome
+}
+
+/// 持续过载：并发 512 个小事件、后台进度与用户消息；重复带 stop 变体，允许跨批，有限输入
+/// 全部确认或明确拒绝，无饥饿无重复消费。
+async fn batch_sustained_overload(stop: bool, iteration: usize) -> BatchOutcome {
+    let probe = BatchProbe::new();
+    let host = start_batch_report_thread(
+        format!("step-batch-overload-{stop}-{iteration}"),
+        Arc::clone(&probe),
+        None,
+        BATCH_PROGRESS_UPDATES,
+    )
+    .await;
+    let mut submitters = Vec::with_capacity(BATCH_OVERLOAD_EVENTS);
+    for index in 0..BATCH_OVERLOAD_EVENTS {
+        let host = host.clone();
+        submitters.push(tokio::spawn(async move {
+            let id = format!("overload-{iteration}-{index}");
+            match index % 3 {
+                0 => host
+                    .send_message_wake_if_active(batch_report(&id))
+                    .await
+                    .ok()
+                    .map(|sequence| format!("inbox:{sequence}")),
+                1 => host
+                    .send_message(batch_report(&id))
+                    .await
+                    .ok()
+                    .map(|sequence| format!("inbox:{sequence}")),
+                _ => host
+                    .submit_input(batch_input(&id), Some(unlimited_batch_driver()))
+                    .await
+                    .ok()
+                    .map(|_| format!("input:{id}")),
+            }
+        }));
+    }
+    if stop {
+        let mut updates = host.subscribe();
+        while host.snapshot().execution.is_none() {
+            assert!(
+                updates.next().await.is_some(),
+                "the owner stays open during the overload"
+            );
+        }
+        host.interrupt_turn(None)
+            .await
+            .expect("the explicit stop is accepted");
+    }
+    let mut confirmed = Vec::new();
+    let mut rejected = 0;
+    for submitter in submitters {
+        match submitter.await.expect("the submitter finished") {
+            Some(identity) => confirmed.push(identity),
+            None => rejected += 1,
+        }
+    }
+    probe.set_targets(confirmed.clone());
+    host.drive_pending(unlimited_batch_driver())
+        .await
+        .expect("pending inputs are driven after the burst");
+    batch_idle(&host).await;
+    let mut outcome = batch_counts(&host, &probe).await;
+    outcome.rejected = rejected;
+    check_batch_consumption(&probe, &confirmed, &mut outcome);
+    assert_eq!(
+        probe.contexts.lock().unwrap().len(),
+        outcome.executes,
+        "every executed request is counted once"
+    );
+    host.close().await.expect("the report thread closes");
+    outcome
+}
+
+/// 被动事件：只发进度和 StoreOnly，并保持独立 lease；随后一条合格用户输入。此前零新增执行，
+/// 之后一次执行带齐全部被动报告。
+async fn batch_passive_events(iteration: usize) -> BatchOutcome {
+    let probe = BatchProbe::new();
+    let (gates, mut executes) = tokio::sync::mpsc::unbounded_channel();
+    let host = start_batch_report_thread(
+        format!("step-batch-passive-{iteration}"),
+        Arc::clone(&probe),
+        Some(gates),
+        BATCH_PROGRESS_UPDATES,
+    )
+    .await;
+    let first = format!("passive-{iteration}-first");
+    host.submit_input(batch_input(&first), Some(unlimited_batch_driver()))
+        .await
+        .expect("the first input is accepted");
+    let (_, release) = receive_frozen(&mut executes).await;
+    // 独立 lease：被动事件期间保持，释放前不产生任何新的执行。
+    let lease = host
+        .acquire_wake_lease("step-batch-report")
+        .expect("the report holds an independent wake lease");
+    let mut targets = vec![format!("input:{first}")];
+    for index in 0..BATCH_PASSIVE_REPORTS {
+        let sequence = host
+            .send_message(batch_report(&format!("passive-{iteration}-report-{index}")))
+            .await
+            .expect("a passive report is accepted");
+        targets.push(format!("inbox:{sequence}"));
+    }
+    tokio::task::yield_now().await;
+    assert_eq!(
+        probe.executes.load(Ordering::SeqCst),
+        1,
+        "passive events start no new execution"
+    );
+    assert_eq!(
+        probe.prepares.load(Ordering::SeqCst),
+        1,
+        "passive events freeze no new request"
+    );
+    // An active lease keeps a Turn parked by design, so the report releases it before the
+    // qualifying input; the passive reports stay in the Inbox.
+    lease.release();
+    let second = format!("passive-{iteration}-second");
+    host.submit_input(batch_input(&second), Some(unlimited_batch_driver()))
+        .await
+        .expect("the qualifying input is accepted");
+    targets.push(format!("input:{second}"));
+    probe.set_targets(targets.clone());
+    let release_at = Instant::now();
+    release
+        .send(())
+        .expect("the report releases the first request");
+    wait_batch_executes(&probe, 2, "the request carrying the passive reports").await;
+    batch_idle(&host).await;
+    let mut outcome = batch_counts(&host, &probe).await;
+    outcome.release_to_execute = Some(release_at.elapsed());
+    check_batch_consumption(&probe, &targets, &mut outcome);
+    assert_eq!(
+        outcome.executes, 2,
+        "one qualifying input adds exactly one execution"
+    );
+    host.close().await.expect("the report thread closes");
+    outcome
+}
+
+#[test]
+#[ignore = "real-clock step batch report; run with -- --ignored --nocapture --test-threads=1"]
+fn step_batch_report() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a two worker runtime");
+    runtime.block_on(async {
+        println!(
+            "report=step_batch workers=2 warmup={BATCH_WARMUP} repeats={BATCH_REPEATS} burst_sizes={BATCH_BURST_SIZES:?} overload_events={BATCH_OVERLOAD_EVENTS} passive_reports={BATCH_PASSIVE_REPORTS} progress_updates={BATCH_PROGRESS_UPDATES} real_clock=true"
+        );
+        let mut idle = ScenarioSamples::default();
+        for iteration in 0..(BATCH_WARMUP + BATCH_REPEATS) {
+            let outcome = batch_idle_control(iteration).await;
+            idle.record(iteration >= BATCH_WARMUP, outcome);
+        }
+        idle.print("idle_control");
+        assert_eq!(idle.prepares, idle.repeats, "an idle control refreshes never");
+        assert_eq!(idle.executes, idle.repeats, "an idle control executes once");
+
+        for size in BATCH_BURST_SIZES {
+            let mut samples = ScenarioSamples::default();
+            for iteration in 0..(BATCH_WARMUP + BATCH_REPEATS) {
+                let outcome = batch_burst_before_freeze(size, iteration).await;
+                samples.record(iteration >= BATCH_WARMUP, outcome);
+            }
+            samples.print(&format!("burst_before_freeze_{size}"));
+            assert_eq!(
+                samples.executes,
+                samples.repeats * 2,
+                "a {size} message burst adds one executed request"
+            );
+        }
+
+        let mut preparation = ScenarioSamples::default();
+        for iteration in 0..(BATCH_WARMUP + BATCH_REPEATS) {
+            let outcome = batch_burst_in_preparation(iteration).await;
+            preparation.record(iteration >= BATCH_WARMUP, outcome);
+        }
+        preparation.print("burst_during_preparation");
+        assert!(
+            preparation.prepares <= preparation.repeats * 2,
+            "a preparation burst refreshes at most once"
+        );
+        assert_eq!(
+            preparation.executes, preparation.repeats,
+            "a preparation burst executes one request"
+        );
+
+        for stop in [false, true] {
+            let mut samples = ScenarioSamples::default();
+            for iteration in 0..(BATCH_WARMUP + BATCH_REPEATS) {
+                let outcome = batch_sustained_overload(stop, iteration).await;
+                samples.record(iteration >= BATCH_WARMUP, outcome);
+            }
+            samples.print(&format!("sustained_overload_stop_{stop}"));
+        }
+
+        let mut passive = ScenarioSamples::default();
+        for iteration in 0..(BATCH_WARMUP + BATCH_REPEATS) {
+            let outcome = batch_passive_events(iteration).await;
+            passive.record(iteration >= BATCH_WARMUP, outcome);
+        }
+        passive.print("passive_events");
+        assert_eq!(
+            passive.executes,
+            passive.repeats * 2,
+            "passive events add one execution after the qualifying input"
+        );
+    });
 }

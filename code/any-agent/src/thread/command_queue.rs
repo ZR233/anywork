@@ -181,16 +181,20 @@ mod tests {
         ///
         /// A disconnected oneshot is what a host maps to `Closed`, so it reads as `Closed` here.
         fn settled(&mut self) -> Option<ThreadError> {
+            // `try_recv` instead of polling: every poll of a `oneshot` spends the task's coop
+            // budget, so reading a thousand receipts would look pending past the first 128.
             match self {
-                Self::User(receipt) => match (&mut *receipt).now_or_never()? {
+                Self::User(receipt) => match receipt.try_recv() {
+                    Err(oneshot::error::TryRecvError::Empty) => None,
                     Ok(Ok(_)) => panic!("a rejected command must not be accepted"),
                     Ok(Err(error)) => Some(error),
-                    Err(_disconnected) => Some(ThreadError::Closed),
+                    Err(oneshot::error::TryRecvError::Closed) => Some(ThreadError::Closed),
                 },
-                Self::Runtime(receipt) => match (&mut *receipt).now_or_never()? {
+                Self::Runtime(receipt) => match receipt.try_recv() {
+                    Err(oneshot::error::TryRecvError::Empty) => None,
                     Ok(Ok(())) => panic!("a rejected command must not be accepted"),
                     Ok(Err(error)) => Some(error),
-                    Err(_disconnected) => Some(ThreadError::Closed),
+                    Err(oneshot::error::TryRecvError::Closed) => Some(ThreadError::Closed),
                 },
             }
         }
@@ -765,8 +769,13 @@ mod tests {
         assert!(matches!(receipt.settled(), Some(ThreadError::Closed)));
 
         let (later, mut later_receipt) = user(2);
-        assert_eq!(marker(&sender.send(later).unwrap_err()), (Source::User, 2));
+        // The caller keeps the returned command, so its receipt stays unanswered until the
+        // caller settles its own copy instead of the queue doing it behind its back.
+        let returned = sender.send(later).unwrap_err();
+        assert_eq!(marker(&returned), (Source::User, 2));
         assert!(later_receipt.is_pending());
+        drop(returned);
+        assert!(matches!(later_receipt.settled(), Some(ThreadError::Closed)));
     }
 
     #[test]
@@ -828,5 +837,980 @@ mod tests {
                 ThreadError::Closed
             ))))
         ));
+    }
+
+    // -----------------------------------------------------------------------
+    // Ignored performance report: the production shared double buffer against
+    // tokio's unbounded mpsc, under the same producers, the same commands and
+    // the same processing function.
+    //
+    // Run with:
+    // cargo test --locked --release -p any-agent --lib queue_compare_report -- --ignored --nocapture --test-threads=1
+    // -----------------------------------------------------------------------
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    use tokio::sync::mpsc;
+
+    const REPORT_PRODUCERS: [usize; 3] = [1, 8, 64];
+    const REPORT_TOTALS: [usize; 4] = [1, 50, 1000, 10_000];
+    const REPORT_WARMUP: usize = 10;
+    const REPORT_REPEATS: usize = 100;
+    const REPORT_WORKERS: usize = 2;
+    /// Only a backlog this small may be queued completely before the consumer starts.
+    const REPORT_PREFILL_LIMIT: usize = 50;
+    /// Bounds the diagnostic lock probe so one round cannot grow without limit.
+    const REPORT_PROBE_LIMIT: usize = 200_000;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ReportGroup {
+        Control,
+        Experiment,
+    }
+
+    impl ReportGroup {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Control => "control_mpsc",
+                Self::Experiment => "experiment_queue",
+            }
+        }
+
+        fn slot(self) -> usize {
+            match self {
+                Self::Control => 0,
+                Self::Experiment => 1,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ReportMode {
+        Prefill,
+        Parallel,
+        IdleWake,
+    }
+
+    impl ReportMode {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Prefill => "prefill",
+                Self::Parallel => "parallel",
+                Self::IdleWake => "idle_wake",
+            }
+        }
+
+        /// The large totals must start from an empty queue with concurrent producers and
+        /// consumer, so only the small totals may be prefilled.
+        fn runs(self, total: usize) -> bool {
+            match self {
+                Self::Prefill => total <= REPORT_PREFILL_LIMIT,
+                _ => true,
+            }
+        }
+    }
+
+    type ReportReceipt = oneshot::Receiver<Result<(), ThreadError>>;
+    type ProducerOutput = (Vec<Duration>, Vec<ReportReceipt>);
+
+    /// One lightweight command of the report. Both inner protocols carry one `()` answer, so a
+    /// command costs one boxed payload and one oneshot, exactly like a real host command.
+    fn report_command(sequence: u64) -> (OwnerCommand, ReportReceipt) {
+        let (reply, receipt) = oneshot::channel();
+        let command: OwnerCommand = if sequence % 2 == 0 {
+            LoopEvent::ResumeStorage {
+                generation: sequence,
+                reply,
+            }
+            .into()
+        } else {
+            UserCommand::BindWakeKey(format!("q-{sequence}"), reply).into()
+        };
+        (command, receipt)
+    }
+
+    /// The single processing function both groups run for every command they take. It answers the
+    /// receipt and reports the sequence the command carries.
+    fn report_process(command: OwnerCommand) -> u64 {
+        match command {
+            OwnerCommand::User(command) => match *command {
+                UserCommand::BindWakeKey(key, reply) => {
+                    let _ = reply.send(Ok(()));
+                    key.strip_prefix("q-")
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .expect("a report key carries its own sequence")
+                }
+                other => panic!("unexpected user command: {other:?}"),
+            },
+            OwnerCommand::Runtime(event) => match *event {
+                LoopEvent::ResumeStorage { generation, reply } => {
+                    let _ = reply.send(Ok(()));
+                    generation
+                }
+                other => panic!("unexpected runtime event: {other:?}"),
+            },
+        }
+    }
+
+    #[derive(Clone)]
+    enum ReportSender {
+        Queue(CommandSender),
+        Mpsc(mpsc::UnboundedSender<OwnerCommand>),
+    }
+
+    impl ReportSender {
+        fn send(&self, command: OwnerCommand) -> Result<(), OwnerCommand> {
+            match self {
+                Self::Queue(sender) => sender.send(command),
+                Self::Mpsc(sender) => sender.send(command).map_err(|error| error.0),
+            }
+        }
+    }
+
+    /// Starts the producers that own every sequence `producer`, `producer + producers`, ... and
+    /// returns their handles without waiting for them.
+    fn spawn_producers(
+        sender: &ReportSender,
+        producers: usize,
+        total: usize,
+    ) -> Vec<std::thread::JoinHandle<ProducerOutput>> {
+        (0..producers)
+            .map(|producer| {
+                let sender = sender.clone();
+                std::thread::spawn(move || {
+                    let mut sends = Vec::new();
+                    let mut receipts = Vec::new();
+                    let mut sequence = producer;
+                    while sequence < total {
+                        let (command, receipt) = report_command(sequence as u64);
+                        let at = Instant::now();
+                        let outcome = sender.send(command);
+                        sends.push(at.elapsed());
+                        outcome.expect("the report queue stays open for the whole round");
+                        receipts.push(receipt);
+                        sequence += producers;
+                    }
+                    (sends, receipts)
+                })
+            })
+            .collect()
+    }
+
+    fn join_producers(
+        joined: Vec<std::thread::JoinHandle<ProducerOutput>>,
+    ) -> (Vec<Duration>, Vec<ReportReceipt>) {
+        let mut sends = Vec::new();
+        let mut receipts = Vec::new();
+        for handle in joined {
+            let (mut producer_sends, mut producer_receipts) =
+                handle.join().expect("a report producer never panics");
+            sends.append(&mut producer_sends);
+            receipts.append(&mut producer_receipts);
+        }
+        (sends, receipts)
+    }
+
+    fn settle_receipts(receipts: &mut [ReportReceipt]) {
+        for receipt in receipts.iter_mut() {
+            // `try_recv` for the same reason as `Receipt::settled`: polling spends coop budget.
+            match receipt.try_recv() {
+                Ok(Ok(())) => {}
+                other => panic!("every processed command must be answered once: {other:?}"),
+            }
+        }
+    }
+
+    struct ReportState {
+        start: Instant,
+        seen: Vec<bool>,
+        processed: usize,
+        rounds: usize,
+        batches: usize,
+        first_ready: Option<Duration>,
+        done: Option<Duration>,
+    }
+
+    impl ReportState {
+        fn new(total: usize) -> Self {
+            Self {
+                start: Instant::now(),
+                seen: vec![false; total],
+                processed: 0,
+                rounds: 0,
+                batches: 0,
+                first_ready: None,
+                done: None,
+            }
+        }
+
+        fn record(&mut self, id: u64) {
+            let index = usize::try_from(id).expect("a report id fits a usize");
+            assert!(index < self.seen.len(), "command {id} was never queued");
+            assert!(!self.seen[index], "command {id} was processed twice");
+            self.seen[index] = true;
+            self.processed += 1;
+            if self.first_ready.is_none() {
+                self.first_ready = Some(self.start.elapsed());
+            }
+        }
+    }
+
+    enum ReportConsumer {
+        Queue {
+            inbox: CommandInbox,
+            batch: Vec<OwnerCommand>,
+        },
+        Mpsc {
+            receiver: mpsc::UnboundedReceiver<OwnerCommand>,
+        },
+    }
+
+    impl ReportConsumer {
+        /// Drains one round and processes everything it obtains.
+        ///
+        /// With `wait` the round first parks until at least one command exists; without it only
+        /// what is already queued is taken. The control group waits for the first item, counts
+        /// it, reads `len` once and `try_recv`s exactly that many items, so it never pays for an
+        /// extra `Vec` copy. The experiment group uses the production `wait_ready` and
+        /// `take_all`.
+        async fn drain_round(&mut self, wait: bool, state: &mut ReportState) -> usize {
+            let before = state.processed;
+            match self {
+                Self::Queue { inbox, batch } => {
+                    if wait {
+                        inbox.wait_ready().await;
+                    }
+                    batch.clear();
+                    inbox.take_all(batch);
+                    if !batch.is_empty() {
+                        state.batches += 1;
+                    }
+                    for command in batch.drain(..) {
+                        let id = report_process(command);
+                        state.record(id);
+                    }
+                }
+                Self::Mpsc { receiver } => {
+                    if wait {
+                        let first = receiver
+                            .recv()
+                            .await
+                            .expect("the control channel stays open");
+                        let id = report_process(first);
+                        state.record(id);
+                    }
+                    let queued = receiver.len();
+                    for _ in 0..queued {
+                        match receiver.try_recv() {
+                            Ok(command) => {
+                                let id = report_process(command);
+                                state.record(id);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if state.processed > before {
+                        state.batches += 1;
+                    }
+                }
+            }
+            state.rounds += 1;
+            state.done = Some(state.start.elapsed());
+            state.processed - before
+        }
+    }
+
+    async fn drive_waiting(consumer: &mut ReportConsumer, total: usize, state: &mut ReportState) {
+        while state.processed < total {
+            let taken = consumer.drain_round(true, state).await;
+            assert!(
+                taken > 0,
+                "a waiting round always takes at least one command"
+            );
+        }
+    }
+
+    async fn drive_without_waiting(
+        consumer: &mut ReportConsumer,
+        total: usize,
+        state: &mut ReportState,
+    ) {
+        while state.processed < total {
+            if consumer.drain_round(false, state).await == 0 {
+                break;
+            }
+        }
+    }
+
+    struct ReportRound {
+        sends: Vec<Duration>,
+        first_ready: Duration,
+        batch_done: Duration,
+        rounds: usize,
+        batches: usize,
+    }
+
+    /// One measured round of one group.
+    ///
+    /// `Prefill` queues everything before the consumer starts, so its `T0` is the moment the
+    /// consumer starts. `Parallel` starts the producers and the consumer together from an empty
+    /// queue. `IdleWake` registers the waiter on an empty queue first and only then starts the
+    /// producers, so the first command really wakes a parked consumer.
+    async fn run_round(
+        group: ReportGroup,
+        mode: ReportMode,
+        producers: usize,
+        total: usize,
+    ) -> ReportRound {
+        let mut state = ReportState::new(total);
+        let (sends, mut receipts) = match (group, mode) {
+            (ReportGroup::Experiment, ReportMode::Prefill) => {
+                let (sender, inbox) = new();
+                let handle = ReportSender::Queue(sender);
+                let (sends, receipts) = join_producers(spawn_producers(&handle, producers, total));
+                state.start = Instant::now();
+                let mut consumer = ReportConsumer::Queue {
+                    inbox,
+                    batch: Vec::new(),
+                };
+                drive_without_waiting(&mut consumer, total, &mut state).await;
+                (sends, receipts)
+            }
+            (ReportGroup::Experiment, ReportMode::Parallel) => {
+                let (sender, inbox) = new();
+                let handle = ReportSender::Queue(sender);
+                state.start = Instant::now();
+                let joined = spawn_producers(&handle, producers, total);
+                let mut consumer = ReportConsumer::Queue {
+                    inbox,
+                    batch: Vec::new(),
+                };
+                drive_waiting(&mut consumer, total, &mut state).await;
+                join_producers(joined)
+            }
+            (ReportGroup::Experiment, ReportMode::IdleWake) => {
+                let (sender, inbox) = new();
+                let handle = ReportSender::Queue(sender);
+                let mut parked = Box::pin(async move {
+                    inbox.wait_ready().await;
+                    inbox
+                });
+                assert!(
+                    futures::poll!(&mut parked).is_pending(),
+                    "the consumer must already be parked before the first send"
+                );
+                state.start = Instant::now();
+                let joined = spawn_producers(&handle, producers, total);
+                let inbox = parked.await;
+                state.first_ready = Some(state.start.elapsed());
+                let mut consumer = ReportConsumer::Queue {
+                    inbox,
+                    batch: Vec::new(),
+                };
+                consumer.drain_round(false, &mut state).await;
+                drive_waiting(&mut consumer, total, &mut state).await;
+                join_producers(joined)
+            }
+            (ReportGroup::Control, ReportMode::Prefill) => {
+                let (sender, receiver) = mpsc::unbounded_channel::<OwnerCommand>();
+                let handle = ReportSender::Mpsc(sender);
+                let (sends, receipts) = join_producers(spawn_producers(&handle, producers, total));
+                state.start = Instant::now();
+                let mut consumer = ReportConsumer::Mpsc { receiver };
+                drive_without_waiting(&mut consumer, total, &mut state).await;
+                (sends, receipts)
+            }
+            (ReportGroup::Control, ReportMode::Parallel) => {
+                let (sender, receiver) = mpsc::unbounded_channel::<OwnerCommand>();
+                let handle = ReportSender::Mpsc(sender);
+                state.start = Instant::now();
+                let joined = spawn_producers(&handle, producers, total);
+                let mut consumer = ReportConsumer::Mpsc { receiver };
+                drive_waiting(&mut consumer, total, &mut state).await;
+                join_producers(joined)
+            }
+            (ReportGroup::Control, ReportMode::IdleWake) => {
+                let (sender, mut receiver) = mpsc::unbounded_channel::<OwnerCommand>();
+                let handle = ReportSender::Mpsc(sender);
+                let mut parked = Box::pin(async move {
+                    let first = receiver
+                        .recv()
+                        .await
+                        .expect("the control channel stays open");
+                    (receiver, first)
+                });
+                assert!(
+                    futures::poll!(&mut parked).is_pending(),
+                    "the consumer must already be parked before the first send"
+                );
+                state.start = Instant::now();
+                let joined = spawn_producers(&handle, producers, total);
+                let (receiver, first) = parked.await;
+                state.first_ready = Some(state.start.elapsed());
+                let id = report_process(first);
+                state.record(id);
+                let mut consumer = ReportConsumer::Mpsc { receiver };
+                consumer.drain_round(false, &mut state).await;
+                drive_waiting(&mut consumer, total, &mut state).await;
+                join_producers(joined)
+            }
+        };
+
+        assert_eq!(
+            state.processed, total,
+            "every queued command must be processed"
+        );
+        assert!(
+            state.seen.iter().all(|seen| *seen),
+            "no command may be lost or duplicated"
+        );
+        settle_receipts(&mut receipts);
+        ReportRound {
+            sends,
+            first_ready: state
+                .first_ready
+                .expect("a round processes at least one command"),
+            batch_done: state.done.expect("a round finishes at least one drain"),
+            rounds: state.rounds,
+            batches: state.batches,
+        }
+    }
+
+    /// `getrusage(RUSAGE_SELF)` user plus system time. The struct is deliberately larger than the
+    /// platform's `struct rusage`, which only ever writes its own size.
+    #[cfg(unix)]
+    fn process_cpu() -> Option<Duration> {
+        #[repr(C)]
+        struct TimeValue {
+            seconds: i64,
+            microseconds: i64,
+        }
+        #[repr(C)]
+        #[allow(dead_code)]
+        struct ResourceUsage {
+            user: TimeValue,
+            system: TimeValue,
+            rest: [i64; 16],
+        }
+        unsafe extern "C" {
+            fn getrusage(who: i32, usage: *mut ResourceUsage) -> i32;
+        }
+        let mut usage = ResourceUsage {
+            user: TimeValue {
+                seconds: 0,
+                microseconds: 0,
+            },
+            system: TimeValue {
+                seconds: 0,
+                microseconds: 0,
+            },
+            rest: [0; 16],
+        };
+        // SAFETY: `usage` is a plain `repr(C)` value at least as large as the platform's
+        // `struct rusage`, and `RUSAGE_SELF` (0) is valid on every unix target.
+        let code = unsafe { getrusage(0, &mut usage as *mut ResourceUsage) };
+        if code != 0 {
+            return None;
+        }
+        let to_duration = |value: &TimeValue| {
+            Duration::from_micros(
+                (value.seconds.max(0) as u64) * 1_000_000 + (value.microseconds.max(0) as u64),
+            )
+        };
+        Some(to_duration(&usage.user) + to_duration(&usage.system))
+    }
+
+    #[cfg(not(unix))]
+    fn process_cpu() -> Option<Duration> {
+        None
+    }
+
+    /// `VmRSS` and `VmHWM` of this process in bytes.
+    #[cfg(target_os = "linux")]
+    fn process_memory_bytes() -> Option<(u64, u64)> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let mut rss = None;
+        let mut hwm = None;
+        for line in status.lines() {
+            if let Some(value) = line.strip_prefix("VmRSS:") {
+                rss = value
+                    .split_whitespace()
+                    .next()
+                    .and_then(|kib| kib.parse::<u64>().ok())
+                    .map(|kib| kib * 1024);
+            } else if let Some(value) = line.strip_prefix("VmHWM:") {
+                hwm = value
+                    .split_whitespace()
+                    .next()
+                    .and_then(|kib| kib.parse::<u64>().ok())
+                    .map(|kib| kib * 1024);
+            }
+        }
+        Some((rss?, hwm?))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn process_memory_bytes() -> Option<(u64, u64)> {
+        None
+    }
+
+    fn cpu_source() -> &'static str {
+        if cfg!(unix) {
+            "getrusage(RUSAGE_SELF)"
+        } else {
+            "N/A"
+        }
+    }
+
+    fn memory_source() -> &'static str {
+        if cfg!(target_os = "linux") {
+            "/proc/self/status(VmRSS,VmHWM)"
+        } else {
+            "N/A"
+        }
+    }
+
+    fn mib(bytes: u64) -> f64 {
+        bytes as f64 / (1024.0 * 1024.0)
+    }
+
+    /// Nearest-rank percentiles of one sample set, in milliseconds.
+    fn summarize(samples: &mut [Duration]) -> (usize, f64, f64, f64, f64) {
+        if samples.is_empty() {
+            return (0, f64::NAN, f64::NAN, f64::NAN, f64::NAN);
+        }
+        samples.sort_unstable();
+        let last = samples.len() - 1;
+        let pick = |percent: f64| {
+            let rank = (last as f64 * percent).round() as usize;
+            samples[rank.min(last)].as_secs_f64() * 1000.0
+        };
+        (
+            samples.len(),
+            pick(0.50),
+            pick(0.95),
+            pick(0.99),
+            samples[last].as_secs_f64() * 1000.0,
+        )
+    }
+
+    fn print_duration_row(
+        group: ReportGroup,
+        mode: ReportMode,
+        producers: usize,
+        total: usize,
+        metric: &str,
+        samples: &mut [Duration],
+    ) {
+        let (count, p50, p95, p99, max) = summarize(samples);
+        println!(
+            "group={} mode={} producers={producers} total={total} metric={metric} count={count} p50_ms={p50:.3} p95_ms={p95:.3} p99_ms={p99:.3} max_ms={max:.3}",
+            group.name(),
+            mode.name()
+        );
+    }
+
+    fn print_note(
+        group: ReportGroup,
+        mode: ReportMode,
+        producers: usize,
+        total: usize,
+        metric: &str,
+        extra: &str,
+    ) {
+        println!(
+            "group={} mode={} producers={producers} total={total} metric={metric} {extra}",
+            group.name(),
+            mode.name()
+        );
+    }
+
+    #[derive(Default)]
+    struct ReportAggregate {
+        sends: Vec<Duration>,
+        first_ready: Vec<Duration>,
+        batch_done: Vec<Duration>,
+        commands: usize,
+        rounds: usize,
+        batches: usize,
+        wall: Duration,
+        cpu: Option<Duration>,
+        rss_start: Option<u64>,
+        rss_peak: Option<u64>,
+        hwm: Option<u64>,
+    }
+
+    fn print_combination(
+        group: ReportGroup,
+        mode: ReportMode,
+        producers: usize,
+        total: usize,
+        aggregate: &mut ReportAggregate,
+    ) {
+        print_duration_row(group, mode, producers, total, "send", &mut aggregate.sends);
+        print_duration_row(
+            group,
+            mode,
+            producers,
+            total,
+            "first_ready",
+            &mut aggregate.first_ready,
+        );
+        print_duration_row(
+            group,
+            mode,
+            producers,
+            total,
+            "batch_done",
+            &mut aggregate.batch_done,
+        );
+
+        let throughput = if aggregate.wall.is_zero() {
+            f64::NAN
+        } else {
+            aggregate.commands as f64 / aggregate.wall.as_secs_f64()
+        };
+        print_note(
+            group,
+            mode,
+            producers,
+            total,
+            "throughput",
+            &format!(
+                "commands={} wall_ms={:.3} cmds_per_s={throughput:.0}",
+                aggregate.commands,
+                aggregate.wall.as_secs_f64() * 1000.0
+            ),
+        );
+
+        let cpu_note = match aggregate.cpu {
+            Some(cpu) => format!(
+                "source={} cpu_ms_total={:.3} cpu_ms_per_round={:.3} cpu_to_wall={:.3}",
+                cpu_source(),
+                cpu.as_secs_f64() * 1000.0,
+                cpu.as_secs_f64() * 1000.0 / REPORT_REPEATS as f64,
+                if aggregate.wall.is_zero() {
+                    f64::NAN
+                } else {
+                    cpu.as_secs_f64() / aggregate.wall.as_secs_f64()
+                }
+            ),
+            None => format!("source={} cpu=N/A", cpu_source()),
+        };
+        print_note(group, mode, producers, total, "cpu", &cpu_note);
+
+        let memory_note = match (aggregate.rss_start, aggregate.rss_peak, aggregate.hwm) {
+            (Some(start), Some(peak), Some(hwm)) => format!(
+                "source={} rss_start_mib={:.2} rss_peak_mib={:.2} hwm_mib={:.2}",
+                memory_source(),
+                mib(start),
+                mib(peak),
+                mib(hwm)
+            ),
+            _ => format!("source={} rss=N/A hwm=N/A", memory_source()),
+        };
+        print_note(group, mode, producers, total, "memory", &memory_note);
+
+        print_note(
+            group,
+            mode,
+            producers,
+            total,
+            "allocs",
+            "allocs=N/A reason=no_counting_global_allocator_in_this_test_binary",
+        );
+        print_note(
+            group,
+            mode,
+            producers,
+            total,
+            "consumer_rounds",
+            &format!(
+                "drain_rounds_per_run={:.2} non_empty_batches_per_run={:.2}",
+                aggregate.rounds as f64 / REPORT_REPEATS as f64,
+                aggregate.batches as f64 / REPORT_REPEATS as f64
+            ),
+        );
+    }
+
+    struct ReportDiagnostic {
+        probe_waits: Option<Vec<Duration>>,
+        take_costs: Option<Vec<Duration>>,
+        capacity_growth: Option<usize>,
+        final_capacity: Option<usize>,
+        waits: usize,
+        batches: usize,
+    }
+
+    /// One diagnostic round that is never part of the formal statistics. It adds an external
+    /// lock observer, times every swap and samples the shared buffer capacity.
+    async fn diagnostic_round(
+        group: ReportGroup,
+        producers: usize,
+        total: usize,
+    ) -> ReportDiagnostic {
+        match group {
+            ReportGroup::Experiment => {
+                let (sender, mut inbox) = new();
+                let shared = Arc::clone(&inbox.0);
+                let stop = Arc::new(AtomicBool::new(false));
+                let probe = {
+                    let shared = Arc::clone(&shared);
+                    let stop = Arc::clone(&stop);
+                    std::thread::spawn(move || {
+                        let mut waits = Vec::new();
+                        while !stop.load(Ordering::Relaxed) && waits.len() < REPORT_PROBE_LIMIT {
+                            let at = Instant::now();
+                            let guard = shared.lock();
+                            let waited = at.elapsed();
+                            drop(guard);
+                            waits.push(waited);
+                            std::thread::yield_now();
+                        }
+                        waits
+                    })
+                };
+                let handle = ReportSender::Queue(sender);
+                let joined = spawn_producers(&handle, producers, total);
+
+                let mut seen = vec![false; total];
+                let mut processed = 0_usize;
+                let mut batch: Vec<OwnerCommand> = Vec::new();
+                let mut take_costs = Vec::new();
+                let mut capacities = Vec::new();
+                let mut waits = 0_usize;
+                let mut batches = 0_usize;
+                while processed < total {
+                    inbox.wait_ready().await;
+                    waits += 1;
+                    capacities.push(shared.lock().pending.capacity());
+                    let at = Instant::now();
+                    batch.clear();
+                    inbox.take_all(&mut batch);
+                    take_costs.push(at.elapsed());
+                    if !batch.is_empty() {
+                        batches += 1;
+                    }
+                    for command in batch.drain(..) {
+                        let id = report_process(command);
+                        let index = usize::try_from(id).expect("a report id fits a usize");
+                        assert!(!seen[index], "command {id} was processed twice");
+                        seen[index] = true;
+                        processed += 1;
+                    }
+                }
+                let (sends, mut receipts) = join_producers(joined);
+                drop(sends);
+                stop.store(true, Ordering::Relaxed);
+                let probe_waits = probe.join().expect("the lock probe never panics");
+                assert!(seen.iter().all(|seen| *seen), "no command may be lost");
+                settle_receipts(&mut receipts);
+
+                let mut growth = 0_usize;
+                for pair in capacities.windows(2) {
+                    if pair[1] > pair[0] {
+                        growth += 1;
+                    }
+                }
+                ReportDiagnostic {
+                    probe_waits: Some(probe_waits),
+                    take_costs: Some(take_costs),
+                    capacity_growth: Some(growth),
+                    final_capacity: capacities.last().copied(),
+                    waits,
+                    batches,
+                }
+            }
+            ReportGroup::Control => {
+                let (sender, mut receiver) = mpsc::unbounded_channel::<OwnerCommand>();
+                let handle = ReportSender::Mpsc(sender);
+                let joined = spawn_producers(&handle, producers, total);
+                let mut seen = vec![false; total];
+                let mut processed = 0_usize;
+                let mut waits = 0_usize;
+                let mut batches = 0_usize;
+                while processed < total {
+                    let first = receiver
+                        .recv()
+                        .await
+                        .expect("the control channel stays open");
+                    waits += 1;
+                    batches += 1;
+                    let id = report_process(first);
+                    let index = usize::try_from(id).expect("a report id fits a usize");
+                    assert!(!seen[index], "command {id} was processed twice");
+                    seen[index] = true;
+                    processed += 1;
+                    let queued = receiver.len();
+                    for _ in 0..queued {
+                        match receiver.try_recv() {
+                            Ok(command) => {
+                                let id = report_process(command);
+                                let index = usize::try_from(id).expect("a report id fits a usize");
+                                assert!(!seen[index], "command {id} was processed twice");
+                                seen[index] = true;
+                                processed += 1;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+                let (sends, mut receipts) = join_producers(joined);
+                drop(sends);
+                assert!(seen.iter().all(|seen| *seen), "no command may be lost");
+                settle_receipts(&mut receipts);
+                ReportDiagnostic {
+                    probe_waits: None,
+                    take_costs: None,
+                    capacity_growth: None,
+                    final_capacity: None,
+                    waits,
+                    batches,
+                }
+            }
+        }
+    }
+
+    fn print_diagnostic(
+        group: ReportGroup,
+        producers: usize,
+        total: usize,
+        diagnostic: ReportDiagnostic,
+    ) {
+        match diagnostic.probe_waits {
+            Some(mut waits) => {
+                let (count, p50, p95, p99, max) = summarize(&mut waits);
+                println!(
+                    "report=queue_compare_diagnostic group={} producers={producers} total={total} metric=lock_wait source=external_observer_on_the_queue_mutex count={count} p50_ms={p50:.3} p95_ms={p95:.3} p99_ms={p99:.3} max_ms={max:.3}",
+                    group.name()
+                );
+            }
+            None => println!(
+                "report=queue_compare_diagnostic group={} producers={producers} total={total} metric=lock_wait source=N/A p50_ms=N/A p95_ms=N/A p99_ms=N/A max_ms=N/A reason=mpsc_has_no_observable_mutex",
+                group.name()
+            ),
+        }
+        match diagnostic.take_costs {
+            Some(mut costs) => {
+                let (count, p50, p95, p99, max) = summarize(&mut costs);
+                println!(
+                    "report=queue_compare_diagnostic group={} producers={producers} total={total} metric=swap_cost source=take_all(counts_lock_and_swap) count={count} p50_ms={p50:.3} p95_ms={p95:.3} p99_ms={p99:.3} max_ms={max:.3}",
+                    group.name()
+                );
+            }
+            None => println!(
+                "report=queue_compare_diagnostic group={} producers={producers} total={total} metric=swap_cost source=N/A p50_ms=N/A p95_ms=N/A p99_ms=N/A max_ms=N/A reason=control_has_no_swap",
+                group.name()
+            ),
+        }
+        match (diagnostic.capacity_growth, diagnostic.final_capacity) {
+            (Some(growth), Some(final_capacity)) => println!(
+                "report=queue_compare_diagnostic group={} producers={producers} total={total} metric=vec_growth shared_capacity_increases={growth} final_shared_capacity={final_capacity}",
+                group.name()
+            ),
+            _ => println!(
+                "report=queue_compare_diagnostic group={} producers={producers} total={total} metric=vec_growth shared_capacity_increases=N/A final_shared_capacity=N/A reason=mpsc_block_list_is_not_observable",
+                group.name()
+            ),
+        }
+        println!(
+            "report=queue_compare_diagnostic group={} producers={producers} total={total} metric=signals wait_ready_or_recv_calls={} non_empty_batches={} notify_calls=N/A reason=notify_one_is_internal_and_only_fires_on_empty_to_non_empty",
+            group.name(),
+            diagnostic.waits,
+            diagnostic.batches
+        );
+    }
+
+    async fn queue_compare_report_async() {
+        println!(
+            "report=queue_compare workers={REPORT_WORKERS} warmup={REPORT_WARMUP} repeats={REPORT_REPEATS} producers={REPORT_PRODUCERS:?} totals={REPORT_TOTALS:?} modes=prefill(<= {REPORT_PREFILL_LIMIT}),parallel,idle_wake order=alternating cpu={} memory={} allocs=N/A",
+            cpu_source(),
+            memory_source()
+        );
+        for producers in REPORT_PRODUCERS {
+            for total in REPORT_TOTALS {
+                for mode in [
+                    ReportMode::Prefill,
+                    ReportMode::Parallel,
+                    ReportMode::IdleWake,
+                ] {
+                    if !mode.runs(total) {
+                        continue;
+                    }
+                    let mut aggregates = [ReportAggregate::default(), ReportAggregate::default()];
+                    for round in 0..(REPORT_WARMUP + REPORT_REPEATS) {
+                        // The two groups alternate their order so neither always runs first.
+                        let order = if round % 2 == 0 {
+                            [ReportGroup::Control, ReportGroup::Experiment]
+                        } else {
+                            [ReportGroup::Experiment, ReportGroup::Control]
+                        };
+                        for group in order {
+                            let cpu_before = process_cpu();
+                            let memory_before = process_memory_bytes();
+                            let outcome = run_round(group, mode, producers, total).await;
+                            let cpu_after = process_cpu();
+                            let memory_after = process_memory_bytes();
+                            if round < REPORT_WARMUP {
+                                continue;
+                            }
+                            let aggregate = &mut aggregates[group.slot()];
+                            aggregate.sends.extend(outcome.sends);
+                            aggregate.first_ready.push(outcome.first_ready);
+                            aggregate.batch_done.push(outcome.batch_done);
+                            aggregate.commands += total;
+                            aggregate.rounds += outcome.rounds;
+                            aggregate.batches += outcome.batches;
+                            aggregate.wall += outcome.batch_done;
+                            if let (Some(before), Some(after)) = (cpu_before, cpu_after) {
+                                aggregate.cpu = Some(
+                                    aggregate.cpu.unwrap_or_default()
+                                        + after.saturating_sub(before),
+                                );
+                            }
+                            if let (Some((before_rss, _)), Some((after_rss, after_hwm))) =
+                                (memory_before, memory_after)
+                            {
+                                if aggregate.rss_start.is_none() {
+                                    aggregate.rss_start = Some(before_rss);
+                                }
+                                aggregate.rss_peak = Some(
+                                    aggregate
+                                        .rss_peak
+                                        .unwrap_or(0)
+                                        .max(before_rss)
+                                        .max(after_rss),
+                                );
+                                aggregate.hwm = Some(after_hwm);
+                            }
+                        }
+                    }
+                    for group in [ReportGroup::Control, ReportGroup::Experiment] {
+                        print_combination(
+                            group,
+                            mode,
+                            producers,
+                            total,
+                            &mut aggregates[group.slot()],
+                        );
+                    }
+                    for group in [ReportGroup::Control, ReportGroup::Experiment] {
+                        let diagnostic = diagnostic_round(group, producers, total).await;
+                        print_diagnostic(group, producers, total, diagnostic);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "performance report: run with --ignored --nocapture --test-threads=1"]
+    fn queue_compare_report() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(REPORT_WORKERS)
+            .enable_all()
+            .build()
+            .expect("a multi-thread runtime for the queue report");
+        runtime.block_on(queue_compare_report_async());
     }
 }

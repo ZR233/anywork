@@ -1068,9 +1068,19 @@ mod tests {
         try_next_command(inbox)
     }
 
+    /// Takes the pending batch and returns its command in FIFO order.
+    ///
+    /// The fixture owner only ever has one command in flight, so a batch that holds more than one
+    /// command fails the test instead of silently dropping the rest: a dropped command would hide
+    /// exactly the receipts and resource cleanups these tests exist to observe.
     fn try_next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
         let mut taken = Vec::new();
         inbox.take_all(&mut taken);
+        assert!(
+            taken.len() <= 1,
+            "the fixture owner must see one command at a time, but {} are pending",
+            taken.len()
+        );
         taken.pop()
     }
 

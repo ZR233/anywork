@@ -69,6 +69,51 @@ enum OwnerEvent {
     StorageSignalChanged(bool),
 }
 
+/// Owns one swapped batch for as long as the Owner may still be cancelled.
+///
+/// A command leaves the guard only when it is handed to `apply_command`, so an aborted, panicking
+/// or early-returning Owner future settles every command it never applied instead of dropping it.
+/// The rejects run from `Drop`: no queue lock is held, and nothing awaits, locks or spawns.
+struct CommandBatchGuard {
+    /// Reversed on construction, so the FIFO head is the last element and a hand-over is one pop
+    /// instead of a per-command shift.
+    commands: Vec<OwnerCommand>,
+}
+
+impl CommandBatchGuard {
+    fn new(mut commands: Vec<OwnerCommand>) -> Self {
+        commands.reverse();
+        Self { commands }
+    }
+
+    /// Removes the next unapplied command in FIFO order. A returned command is no longer the
+    /// guard's duty, so it can never be settled twice.
+    fn take_next(&mut self) -> Option<OwnerCommand> {
+        self.commands.pop()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.commands.is_empty()
+    }
+
+    /// Hands the drained buffer back to the loop so the next round reuses its capacity.
+    fn into_buffer(mut self) -> Vec<OwnerCommand> {
+        debug_assert!(
+            self.is_empty(),
+            "only a fully applied batch may be recycled"
+        );
+        std::mem::take(&mut self.commands)
+    }
+}
+
+impl Drop for CommandBatchGuard {
+    fn drop(&mut self) {
+        while let Some(command) = self.commands.pop() {
+            command.reject_with(ThreadError::Closed);
+        }
+    }
+}
+
 pub(super) struct Owner {
     pub(super) driver_mode: external::DriverMode,
     pub(super) active: Option<super::execution::ActiveRun>,
@@ -484,10 +529,14 @@ impl Owner {
                     "command_batch_started"
                 );
             }
-            for command in batch.drain(..) {
+            // The guard owns the batch until every command reached `apply_command`: an abort at
+            // `consume_budget` must reject the rest with `Closed` instead of dropping them.
+            let mut guard = CommandBatchGuard::new(std::mem::take(&mut batch));
+            while let Some(command) = guard.take_next() {
                 self.apply_command(&mut io, command);
                 tokio::task::consume_budget().await;
             }
+            batch = guard.into_buffer();
             if let Some(started) = traced {
                 tracing::trace!(
                     initial,
@@ -2584,6 +2633,7 @@ mod close_tests {
 #[cfg(test)]
 mod command_loop_tests {
     use super::*;
+    use crate::thread::native_tests::install_idle_controls;
     use crate::{
         model::{ModelSession, PreparedModelCall},
         thread::input::{InputPurpose, ThreadInput},
@@ -2848,6 +2898,8 @@ mod command_loop_tests {
         }
     }
 
+    /// A background task may keep its own command sender after every host handle is gone; that
+    /// sender must not keep a running Owner alive, not even with a model step in flight.
     #[tokio::test]
     async fn a_retained_background_sender_does_not_keep_a_running_owner_alive() {
         let started = CancellationToken::new();
@@ -2858,23 +2910,31 @@ mod command_loop_tests {
             }),
         )
         .unwrap();
+        install_idle_controls(&thread).await;
+        // The retained background sender, plus a turn taken straight from the queue: awaiting a
+        // host handle would keep that handle, and its lifetime token, alive for the whole turn.
         let commands = thread.commands.clone();
         let final_current = thread.final_current.clone();
-        let running = tokio::spawn({
-            let thread = thread.clone();
-            async move {
-                thread
-                    .run_turn(TurnInput {
+        let (reply, receipt) = oneshot::channel();
+        thread
+            .commands
+            .send(
+                UserCommand::Turn(
+                    TurnInput {
                         turn_id: "running".into(),
                         attempt_prefix: "attempt".into(),
                         content: vec![ContextContent::Text { text: "go".into() }],
                         max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
                         cancellation: CancellationToken::new(),
-                    })
-                    .await
-            }
-        });
-        started.cancelled().await;
+                    },
+                    reply,
+                )
+                .into(),
+            )
+            .expect("the fixture queue stays open");
+        tokio::time::timeout(Duration::from_secs(10), started.cancelled())
+            .await
+            .expect("the submitted turn must reach the model");
         drop(thread);
 
         tokio::time::timeout(Duration::from_secs(10), commands.exited().cancelled())
@@ -2882,10 +2942,10 @@ mod command_loop_tests {
             .expect("a running Turn must not keep the Owner alive");
         assert!(final_current.borrow().is_some());
 
-        let result = tokio::time::timeout(Duration::from_secs(10), running)
+        let result = tokio::time::timeout(Duration::from_secs(10), receipt)
             .await
-            .expect("the Turn must settle")
-            .unwrap();
+            .expect("the accepted turn must settle")
+            .expect("the Owner answers the turn it took");
         assert!(matches!(result, Err(ThreadError::Cancelled)));
     }
 
@@ -3064,5 +3124,892 @@ mod command_loop_tests {
         // A repeated close reports the closed queue and never releases the resources again.
         let _ = thread.close().await;
         assert_eq!(probe.closes.load(Ordering::SeqCst), 1);
+    }
+
+    /// What one queued command's receipt shows once its batch is gone.
+    #[derive(Debug)]
+    enum Settled {
+        Applied,
+        Rejected(ThreadError),
+        /// The sender was dropped without an answer: exactly the leak the batch guard prevents.
+        Disconnected,
+        Pending,
+    }
+
+    /// Watches one receipt. Each observer is called once, so a second settlement cannot hide.
+    type Observer = Box<dyn FnMut() -> Settled>;
+
+    fn observer<T: 'static>(mut receipt: oneshot::Receiver<Result<T, ThreadError>>) -> Observer {
+        // `try_recv` instead of polling: every poll of a `oneshot` spends the task's coop budget,
+        // so a loop over a thousand receipts read `Pending` past the first 128.
+        Box::new(move || match receipt.try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => Settled::Pending,
+            Ok(Ok(_)) => Settled::Applied,
+            Ok(Err(error)) => Settled::Rejected(error),
+            Err(oneshot::error::TryRecvError::Closed) => Settled::Disconnected,
+        })
+    }
+
+    /// A command that carries its own position, so one receipt proves the FIFO order.
+    fn plain(index: usize) -> (OwnerCommand, Observer) {
+        let (reply, receipt) = oneshot::channel();
+        let command: OwnerCommand = if index % 2 == 0 {
+            LoopEvent::ResumeStorage {
+                generation: index as u64,
+                reply,
+            }
+            .into()
+        } else {
+            UserCommand::BindWakeKey(format!("probe-{index}"), reply).into()
+        };
+        (command, observer(receipt))
+    }
+
+    /// The resource-bearing commands a host hands over with a transfer lease.
+    enum TransferKind {
+        Register,
+        Retire,
+        Bundle,
+    }
+
+    /// The sender-side lease production keeps until its receipt lands.
+    struct Transfer {
+        index: usize,
+        batch: crate::tool::opaque::RegistrationBatch,
+        probe: Arc<CountingTool>,
+    }
+
+    fn counting_registration() -> (Registration, Arc<CountingTool>) {
+        let probe = Arc::new(CountingTool::default());
+        let instance = CountingToolInstance(Arc::clone(&probe));
+        let registration =
+            Registration::prepare("counting".into(), instance.definition().clone(), false).unwrap();
+        (registration.attach(ToolHandle::new(instance)), probe)
+    }
+
+    fn transfer_command(
+        index: usize,
+        kind: TransferKind,
+        host: &AgentHost,
+    ) -> (OwnerCommand, Observer, Transfer) {
+        let (registration, probe) = counting_registration();
+        let batch = crate::tool::opaque::RegistrationBatch::new(vec![registration]);
+        let (command, watch): (OwnerCommand, Observer) = match kind {
+            TransferKind::Register => {
+                let (reply, receipt) = oneshot::channel();
+                (
+                    LoopEvent::RegisterTools(batch.clone(), reply).into(),
+                    observer(receipt),
+                )
+            }
+            TransferKind::Retire => {
+                let (reply, receipt) = oneshot::channel();
+                (
+                    LoopEvent::RetireTools(batch.clone(), reply).into(),
+                    observer(receipt),
+                )
+            }
+            TransferKind::Bundle => {
+                let (reply, receipt) = oneshot::channel();
+                let bundle = RuntimeBundle {
+                    base: host.runtime_bundle_base(&host.snapshot()),
+                    desired: Arc::from("guard"),
+                    model: None,
+                    require_idle: false,
+                    wait_for_model_before_input: false,
+                    model_context_revision: None,
+                    tools: None,
+                    application: None,
+                    is_current: Arc::new(|| true),
+                };
+                (
+                    LoopEvent::InstallRuntimeBundle(Box::new(bundle), batch.clone(), reply).into(),
+                    observer(receipt),
+                )
+            }
+        };
+        (
+            command,
+            watch,
+            Transfer {
+                index,
+                batch,
+                probe,
+            },
+        )
+    }
+
+    /// Stands in for the synchronous `apply_command`: it answers the command it was handed and
+    /// takes what an applied transfer owns, exactly like an open owner.
+    fn apply_queued(index: usize, command: OwnerCommand, installed: &mut Vec<Vec<Registration>>) {
+        match command {
+            OwnerCommand::Runtime(event) => match *event {
+                LoopEvent::ResumeStorage { generation, reply } => {
+                    assert_eq!(
+                        generation, index as u64,
+                        "the guard must hand commands out in FIFO order"
+                    );
+                    let _ = reply.send(Ok(()));
+                }
+                LoopEvent::RegisterTools(batch, reply) | LoopEvent::RetireTools(batch, reply) => {
+                    installed.push(batch.take().expect("an applied transfer takes its tools"));
+                    let _ = reply.send(Ok(()));
+                }
+                other => panic!("unexpected runtime command at {index}: {other:?}"),
+            },
+            OwnerCommand::User(command) => match *command {
+                UserCommand::BindWakeKey(key, reply) => {
+                    assert_eq!(
+                        key,
+                        format!("probe-{index}"),
+                        "the guard must hand commands out in FIFO order"
+                    );
+                    let _ = reply.send(Ok(()));
+                }
+                other => panic!("unexpected host command at {index}: {other:?}"),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn an_aborted_batch_rejects_every_command_it_never_applied() {
+        const COMMANDS: usize = 1000;
+        const REGISTER: usize = 10;
+        const RETIRE: usize = 400;
+        const BUNDLE: usize = 900;
+
+        for applied in [1_usize, COMMANDS / 2] {
+            let host = AgentHost::start_current("batch-guard-abort".into(), None).unwrap();
+            let (sender, mut inbox) = command_queue::new();
+            let mut observers: Vec<Observer> = Vec::with_capacity(COMMANDS);
+            let mut transfers: Vec<Transfer> = Vec::new();
+            for index in 0..COMMANDS {
+                let mut transfer = None;
+                let (command, watch) = match index {
+                    REGISTER => {
+                        let (command, watch, owned) =
+                            transfer_command(index, TransferKind::Register, &host);
+                        transfer = Some(owned);
+                        (command, watch)
+                    }
+                    RETIRE => {
+                        let (command, watch, owned) =
+                            transfer_command(index, TransferKind::Retire, &host);
+                        transfer = Some(owned);
+                        (command, watch)
+                    }
+                    BUNDLE => {
+                        let (command, watch, owned) =
+                            transfer_command(index, TransferKind::Bundle, &host);
+                        transfer = Some(owned);
+                        (command, watch)
+                    }
+                    _ => plain(index),
+                };
+                sender.send(command).expect("the fixture queue stays open");
+                observers.push(watch);
+                if let Some(owned) = transfer {
+                    transfers.push(owned);
+                }
+            }
+
+            let mut batch: Vec<OwnerCommand> = Vec::with_capacity(COMMANDS);
+            inbox.take_all(&mut batch);
+            assert_eq!(batch.len(), COMMANDS);
+
+            let mut guard = CommandBatchGuard::new(std::mem::take(&mut batch));
+            let mut installed: Vec<Vec<Registration>> = Vec::new();
+            for index in 0..applied {
+                let command = guard
+                    .take_next()
+                    .expect("the guard still holds the queued commands");
+                apply_queued(index, command, &mut installed);
+                // `run` awaits `consume_budget` right here, so an abort at this point leaves
+                // every later command to the guard's Drop.
+            }
+            assert!(!guard.is_empty(), "an aborted Owner still owes commands");
+            drop(guard);
+
+            // The guard settles receipts only: it takes no transfer lease and releases no tool.
+            for transfer in &transfers {
+                assert_eq!(
+                    transfer.probe.closes.load(Ordering::SeqCst),
+                    0,
+                    "the guard must not release the tools of command {}",
+                    transfer.index
+                );
+            }
+
+            // Nothing is lost and nothing is settled twice: an applied command keeps its own
+            // answer, and every unapplied one is refused with `Closed` instead of a disconnect.
+            for (index, watch) in observers.iter_mut().enumerate() {
+                let settled = (*watch)();
+                if index < applied {
+                    assert!(
+                        matches!(settled, Settled::Applied),
+                        "applied command {index} shows {settled:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(settled, Settled::Rejected(ThreadError::Closed)),
+                        "unapplied command {index} must be refused with Closed, not {settled:?}"
+                    );
+                }
+            }
+
+            // The cleanup a refused transfer still owns on its own side.
+            for transfer in &transfers {
+                if transfer.index < applied {
+                    assert!(
+                        transfer.batch.take().is_none(),
+                        "an applied transfer already handed its tools over"
+                    );
+                    continue;
+                }
+                let tools = transfer
+                    .batch
+                    .take()
+                    .expect("a refused transfer keeps its tools for its own cleanup");
+                assert!(
+                    transfer.batch.take().is_none(),
+                    "a RegistrationBatch hands its tools over exactly once"
+                );
+                crate::tool::opaque::close_rejected(tools)
+                    .await
+                    .expect("the refused candidate closes cleanly");
+            }
+
+            // The registry releases what an applied transfer installed, exactly once.
+            for tools in installed {
+                crate::tool::opaque::close_rejected(tools)
+                    .await
+                    .expect("the installed tools close cleanly");
+            }
+            for transfer in &transfers {
+                assert_eq!(
+                    transfer.probe.closes.load(Ordering::SeqCst),
+                    1,
+                    "command {} must release its tools exactly once",
+                    transfer.index
+                );
+            }
+
+            host.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fully_applied_batch_is_recycled_without_rejecting_anything() {
+        const COMMANDS: usize = 1000;
+        let (sender, mut inbox) = command_queue::new();
+        let mut observers: Vec<Observer> = Vec::with_capacity(COMMANDS);
+        for index in 0..COMMANDS {
+            let (command, watch) = plain(index);
+            sender.send(command).expect("the fixture queue stays open");
+            observers.push(watch);
+        }
+
+        let mut batch: Vec<OwnerCommand> = Vec::with_capacity(4096);
+        inbox.take_all(&mut batch);
+        let swapped_capacity = batch.capacity();
+        let mut guard = CommandBatchGuard::new(std::mem::take(&mut batch));
+        let mut installed: Vec<Vec<Registration>> = Vec::new();
+        for index in 0..COMMANDS {
+            let command = guard
+                .take_next()
+                .expect("the guard holds every queued command");
+            apply_queued(index, command, &mut installed);
+        }
+        assert!(guard.is_empty(), "a fully applied batch owes nothing");
+        let recycled = guard.into_buffer();
+        assert!(recycled.is_empty(), "the recycled buffer holds no command");
+        assert_eq!(
+            recycled.capacity(),
+            swapped_capacity,
+            "the loop must keep reusing the swapped buffer instead of reallocating"
+        );
+        assert!(installed.is_empty(), "a plain command owns no resource");
+
+        for (index, watch) in observers.iter_mut().enumerate() {
+            let settled = (*watch)();
+            assert!(
+                matches!(settled, Settled::Applied),
+                "command {index} must stay applied, not {settled:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_report_tests {
+    use super::*;
+    use std::{
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+
+    const SNAPSHOT_WARMUP: usize = 10;
+    const SNAPSHOT_REPEATS: usize = 100;
+    const SNAPSHOT_WORKERS: usize = 2;
+    /// Diagnostic rounds run with the production depth probe switched on.
+    const SNAPSHOT_DIAGNOSTIC_ROUNDS: usize = 5;
+    const SNAPSHOT_PREFILL_TOTALS: [usize; 5] = [0, 1, 50, 1000, 10_000];
+    const SNAPSHOT_BARRIER_PAIRS: [(usize, usize); 4] = [(1, 1), (1, 50), (50, 1), (50, 50)];
+    const SNAPSHOT_SUSTAINED_PRODUCERS: usize = 2;
+    const SNAPSHOT_SUSTAINED_TOTAL: usize = 4_000;
+    /// The marked command whose enqueue-to-receipt time the sustained group reports.
+    const SNAPSHOT_MARKED_SEQUENCE: usize = SNAPSHOT_SUSTAINED_TOTAL / 2;
+
+    type SnapshotReceipt = oneshot::Receiver<Result<(), ThreadError>>;
+
+    /// One lightweight business command: both inner protocols, one `()` answer each.
+    fn snapshot_command(sequence: usize, force_user: bool) -> (OwnerCommand, SnapshotReceipt) {
+        let (reply, receipt) = oneshot::channel();
+        let command: OwnerCommand = if sequence % 2 == 0 && !force_user {
+            LoopEvent::ResumeStorage {
+                generation: sequence as u64,
+                reply,
+            }
+            .into()
+        } else {
+            UserCommand::BindWakeKey(format!("s-{sequence}"), reply).into()
+        };
+        (command, receipt)
+    }
+
+    /// Stands in for the synchronous `Owner::apply_command`: it answers the command it was handed
+    /// and reports the sequence that command carries.
+    fn snapshot_apply(command: OwnerCommand) -> u64 {
+        match command {
+            OwnerCommand::User(command) => match *command {
+                UserCommand::BindWakeKey(key, reply) => {
+                    let _ = reply.send(Ok(()));
+                    key.strip_prefix("s-")
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .expect("a snapshot key carries its own sequence")
+                }
+                other => panic!("unexpected user command: {other:?}"),
+            },
+            OwnerCommand::Runtime(event) => match *event {
+                LoopEvent::ResumeStorage { generation, reply } => {
+                    let _ = reply.send(Ok(()));
+                    generation
+                }
+                other => panic!("unexpected runtime event: {other:?}"),
+            },
+        }
+    }
+
+    fn settle_snapshot_receipts(receipts: &mut [SnapshotReceipt]) {
+        for receipt in receipts.iter_mut() {
+            // `try_recv` instead of polling: every poll of a `oneshot` spends the task's coop
+            // budget, so a long report round would read unsent answers as still pending.
+            match receipt.try_recv() {
+                Ok(Ok(())) => {}
+                other => panic!("every command must be answered exactly once: {other:?}"),
+            }
+        }
+    }
+
+    struct SnapshotState {
+        seen: Vec<bool>,
+        processed: usize,
+        rounds: usize,
+        marked: Option<u64>,
+        answered_at: Option<Instant>,
+    }
+
+    impl SnapshotState {
+        fn new(total: usize, marked: Option<u64>) -> Self {
+            Self {
+                seen: vec![false; total],
+                processed: 0,
+                rounds: 0,
+                marked,
+                answered_at: None,
+            }
+        }
+
+        fn record(&mut self, id: u64) {
+            let index = usize::try_from(id).expect("a snapshot id fits a usize");
+            assert!(index < self.seen.len(), "command {id} was never queued");
+            assert!(!self.seen[index], "command {id} was processed twice");
+            self.seen[index] = true;
+            self.processed += 1;
+            if self.marked == Some(id) {
+                self.answered_at = Some(Instant::now());
+            }
+        }
+    }
+
+    /// One Owner round: swap the whole shared buffer, apply every command of the batch through the
+    /// production batch guard and hand the buffer back for the next round.
+    fn owner_round(
+        inbox: &mut command_queue::CommandInbox,
+        batch: &mut Vec<OwnerCommand>,
+        state: &mut SnapshotState,
+    ) -> (Duration, usize) {
+        let started = Instant::now();
+        inbox.take_all(batch);
+        let taken = batch.len();
+        let mut guard = CommandBatchGuard::new(std::mem::take(batch));
+        while let Some(command) = guard.take_next() {
+            let id = snapshot_apply(command);
+            state.record(id);
+        }
+        *batch = guard.into_buffer();
+        state.rounds += 1;
+        (started.elapsed(), taken)
+    }
+
+    struct PrefillOutcome {
+        batch: Duration,
+        taken: usize,
+        rounds: usize,
+        capacity: usize,
+    }
+
+    /// Queues the whole backlog while the Owner is not running, then times one Owner round from
+    /// entering `take_all` until every command of the batch is processed.
+    fn prefill_round(total: usize) -> PrefillOutcome {
+        let (sender, mut inbox) = command_queue::new();
+        let mut receipts = Vec::with_capacity(total);
+        for sequence in 0..total {
+            let (command, receipt) = snapshot_command(sequence, false);
+            sender.send(command).expect("the report queue stays open");
+            receipts.push(receipt);
+        }
+        assert_eq!(
+            inbox.pending_len(),
+            total,
+            "a prefilled backlog is still unprocessed work"
+        );
+
+        let mut state = SnapshotState::new(total, None);
+        let mut batch: Vec<OwnerCommand> = Vec::new();
+        let (duration, taken) = owner_round(&mut inbox, &mut batch, &mut state);
+        assert_eq!(taken, total, "the first batch must cover the whole backlog");
+        assert_eq!(
+            state.processed, total,
+            "every prefilled command is processed"
+        );
+        assert_eq!(
+            state.rounds, 1,
+            "the original prefix drains in one Owner round"
+        );
+        assert_eq!(
+            inbox.pending_len(),
+            0,
+            "the first batch leaves nothing behind"
+        );
+        assert!(
+            state.seen.iter().all(|seen| *seen),
+            "no command may be lost"
+        );
+        settle_snapshot_receipts(&mut receipts);
+        PrefillOutcome {
+            batch: duration,
+            taken,
+            rounds: state.rounds,
+            capacity: batch.capacity(),
+        }
+    }
+
+    struct BarrierOutcome {
+        first_batch: Duration,
+        b_in_first_batch: usize,
+        second_batch: Duration,
+        rounds: usize,
+    }
+
+    /// Group A is queued before the swap; an explicit barrier releases group B only after the
+    /// consumer swapped, so the first batch may only hold group A.
+    fn barrier_round(a: usize, b: usize) -> BarrierOutcome {
+        let (sender, mut inbox) = command_queue::new();
+        let mut receipts = Vec::with_capacity(a + b);
+        for sequence in 0..a {
+            let (command, receipt) = snapshot_command(sequence, false);
+            sender.send(command).expect("the report queue stays open");
+            receipts.push(receipt);
+        }
+
+        let (release, release_receipt) = std::sync::mpsc::channel::<()>();
+        let (appended, appended_receipt) = std::sync::mpsc::channel::<Vec<SnapshotReceipt>>();
+        let producer = {
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                release_receipt
+                    .recv()
+                    .expect("the barrier releases group B");
+                let mut group_b = Vec::with_capacity(b);
+                for offset in 0..b {
+                    let (command, receipt) = snapshot_command(a + offset, false);
+                    sender.send(command).expect("the report queue stays open");
+                    group_b.push(receipt);
+                }
+                appended
+                    .send(group_b)
+                    .expect("the barrier reports the append");
+            })
+        };
+
+        let mut state = SnapshotState::new(a + b, None);
+        let mut batch: Vec<OwnerCommand> = Vec::new();
+        let started = Instant::now();
+        inbox.take_all(&mut batch);
+        let swapped = batch.len();
+        release
+            .send(())
+            .expect("the barrier is released after the swap");
+        let group_b = appended_receipt
+            .recv()
+            .expect("group B is queued after the swap");
+        receipts.extend(group_b);
+
+        let mut guard = CommandBatchGuard::new(std::mem::take(&mut batch));
+        let mut b_in_first_batch = 0_usize;
+        while let Some(command) = guard.take_next() {
+            let id = snapshot_apply(command);
+            if usize::try_from(id).expect("a snapshot id fits a usize") >= a {
+                b_in_first_batch += 1;
+            }
+            state.record(id);
+        }
+        batch = guard.into_buffer();
+        state.rounds += 1;
+        let first_batch = started.elapsed();
+
+        assert_eq!(swapped, a, "the swapped batch holds group A only");
+        assert_eq!(
+            b_in_first_batch, 0,
+            "group B must not join the batch that was already swapped"
+        );
+        assert_eq!(
+            state.processed, a,
+            "only group A is applied in the first round"
+        );
+
+        // Only an advance may take group B.
+        let (second_batch, second_taken) = owner_round(&mut inbox, &mut batch, &mut state);
+        assert_eq!(second_taken, b, "the advance takes group B");
+        assert_eq!(
+            state.processed,
+            a + b,
+            "both groups are processed exactly once"
+        );
+        assert_eq!(
+            state.rounds, 2,
+            "the original prefix needs two Owner rounds"
+        );
+        assert_eq!(inbox.pending_len(), 0, "the advance leaves nothing behind");
+        assert!(
+            state.seen.iter().all(|seen| *seen),
+            "no command may be lost"
+        );
+        producer.join().expect("the barrier producer never panics");
+        settle_snapshot_receipts(&mut receipts);
+        BarrierOutcome {
+            first_batch,
+            b_in_first_batch,
+            second_batch,
+            rounds: state.rounds,
+        }
+    }
+
+    struct SustainedOutcome {
+        batches: Vec<Duration>,
+        intervals: Vec<Duration>,
+        marked: Option<Duration>,
+        sent: usize,
+        processed: usize,
+        drained: bool,
+        rounds: usize,
+        wall: Duration,
+        peak_depth: Option<usize>,
+        peak_capacity: usize,
+    }
+
+    /// Independent producers keep topping the queue up while the Owner drains it on the real
+    /// clock. One marked user command carries a receipt, so its enqueue-to-answer time shows how
+    /// long a command waits behind the backlog.
+    async fn sustained_round(diagnostic: bool) -> SustainedOutcome {
+        let (sender, mut inbox) = command_queue::new();
+        let enqueued_at = Arc::new(Mutex::new(None::<Instant>));
+        let handles = (0..SNAPSHOT_SUSTAINED_PRODUCERS)
+            .map(|producer| {
+                let sender = sender.clone();
+                let enqueued_at = Arc::clone(&enqueued_at);
+                std::thread::spawn(move || {
+                    let mut receipts = Vec::new();
+                    let mut sequence = producer;
+                    while sequence < SNAPSHOT_SUSTAINED_TOTAL {
+                        let marked = sequence == SNAPSHOT_MARKED_SEQUENCE;
+                        let (command, receipt) = snapshot_command(sequence, marked);
+                        if marked {
+                            *enqueued_at
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                Some(Instant::now());
+                        }
+                        sender.send(command).expect("the report queue stays open");
+                        receipts.push(receipt);
+                        sequence += SNAPSHOT_SUSTAINED_PRODUCERS;
+                    }
+                    receipts
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let mut state = SnapshotState::new(
+            SNAPSHOT_SUSTAINED_TOTAL,
+            Some(SNAPSHOT_MARKED_SEQUENCE as u64),
+        );
+        let mut batch: Vec<OwnerCommand> = Vec::new();
+        let mut batches = Vec::new();
+        let mut intervals = Vec::new();
+        let mut peak_depth = 0_usize;
+        let mut peak_capacity = 0_usize;
+        let mut last_advance: Option<Instant> = None;
+        let started = Instant::now();
+        while state.processed < SNAPSHOT_SUSTAINED_TOTAL {
+            inbox.wait_ready().await;
+            let now = Instant::now();
+            if let Some(previous) = last_advance {
+                intervals.push(now.saturating_duration_since(previous));
+            }
+            last_advance = Some(now);
+            if diagnostic {
+                // The production depth probe is trace-gated; only a diagnostic round pays for it.
+                peak_depth = peak_depth.max(inbox.pending_len());
+            }
+            let (duration, taken) = owner_round(&mut inbox, &mut batch, &mut state);
+            assert!(
+                taken > 0,
+                "a waiting round always takes at least one command"
+            );
+            batches.push(duration);
+            peak_capacity = peak_capacity.max(batch.capacity());
+        }
+        let wall = started.elapsed();
+
+        let mut sent = 0_usize;
+        let mut receipts = Vec::with_capacity(SNAPSHOT_SUSTAINED_TOTAL);
+        for handle in handles {
+            let mut producer_receipts = handle.join().expect("a producer never panics");
+            sent += producer_receipts.len();
+            receipts.append(&mut producer_receipts);
+        }
+        assert_eq!(
+            sent, SNAPSHOT_SUSTAINED_TOTAL,
+            "every producer sent its share"
+        );
+        assert_eq!(
+            state.processed, SNAPSHOT_SUSTAINED_TOTAL,
+            "every sent command was processed"
+        );
+        let drained = inbox.pending_len() == 0;
+        assert!(drained, "the sustained round must drain the queue");
+        assert!(
+            state.seen.iter().all(|seen| *seen),
+            "no command may be lost"
+        );
+        settle_snapshot_receipts(&mut receipts);
+
+        let enqueued = enqueued_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let marked = match (enqueued, state.answered_at) {
+            (Some(enqueued), Some(answered)) => Some(answered.saturating_duration_since(enqueued)),
+            _ => None,
+        };
+        SustainedOutcome {
+            batches,
+            intervals,
+            marked,
+            sent,
+            processed: state.processed,
+            drained,
+            rounds: state.rounds,
+            wall,
+            peak_depth: diagnostic.then_some(peak_depth),
+            peak_capacity,
+        }
+    }
+
+    /// Nearest-rank percentiles of one sample set, in milliseconds.
+    fn snapshot_summarize(samples: &mut [Duration]) -> (usize, f64, f64, f64, f64) {
+        if samples.is_empty() {
+            return (0, f64::NAN, f64::NAN, f64::NAN, f64::NAN);
+        }
+        samples.sort_unstable();
+        let last = samples.len() - 1;
+        let pick = |percent: f64| {
+            let rank = (last as f64 * percent).round() as usize;
+            samples[rank.min(last)].as_secs_f64() * 1000.0
+        };
+        (
+            samples.len(),
+            pick(0.50),
+            pick(0.95),
+            pick(0.99),
+            samples[last].as_secs_f64() * 1000.0,
+        )
+    }
+
+    fn print_snapshot_row(group: &str, metric: &str, samples: &mut [Duration], extra: &str) {
+        let (count, p50, p95, p99, max) = snapshot_summarize(samples);
+        println!(
+            "group={group} metric={metric} count={count} p50_ms={p50:.3} p95_ms={p95:.3} p99_ms={p99:.3} max_ms={max:.3}{extra}"
+        );
+    }
+
+    async fn owner_snapshot_report_async() {
+        println!(
+            "report=owner_snapshot warmup={SNAPSHOT_WARMUP} repeats={SNAPSHOT_REPEATS} workers={SNAPSHOT_WORKERS} prefill_totals={SNAPSHOT_PREFILL_TOTALS:?} barrier_pairs={SNAPSHOT_BARRIER_PAIRS:?} sustained_producers={SNAPSHOT_SUSTAINED_PRODUCERS} sustained_total={SNAPSHOT_SUSTAINED_TOTAL} marked_sequence={SNAPSHOT_MARKED_SEQUENCE} trace=off_in_timing_rounds depth_probe=diagnostic_rounds_only"
+        );
+
+        // 1. Static backlog: how much of it one Owner round covers, and what that round costs.
+        for total in SNAPSHOT_PREFILL_TOTALS {
+            let mut samples = Vec::with_capacity(SNAPSHOT_REPEATS);
+            let mut last = None;
+            for round in 0..(SNAPSHOT_WARMUP + SNAPSHOT_REPEATS) {
+                let outcome = prefill_round(total);
+                if round < SNAPSHOT_WARMUP {
+                    continue;
+                }
+                samples.push(outcome.batch);
+                last = Some(outcome);
+            }
+            let outcome = last.expect("the formal rounds ran");
+            let ratio = if total == 0 {
+                "N/A".to_owned()
+            } else {
+                format!("{:.3}", outcome.taken as f64 / total as f64)
+            };
+            let throughput = if outcome.batch.is_zero() {
+                f64::NAN
+            } else {
+                total as f64 / outcome.batch.as_secs_f64()
+            };
+            print_snapshot_row(
+                &format!("prefill total={total}"),
+                "batch",
+                &mut samples,
+                &format!(
+                    " first_batch_ratio={ratio} taken={} owner_rounds={} swapped_batch_capacity={} cmds_per_s={throughput:.0}",
+                    outcome.taken, outcome.rounds, outcome.capacity
+                ),
+            );
+        }
+
+        // 2. Explicit barrier: group B only exists after the swap, so it belongs to the advance.
+        for (a, b) in SNAPSHOT_BARRIER_PAIRS {
+            let mut first = Vec::with_capacity(SNAPSHOT_REPEATS);
+            let mut second = Vec::with_capacity(SNAPSHOT_REPEATS);
+            let mut last = None;
+            for round in 0..(SNAPSHOT_WARMUP + SNAPSHOT_REPEATS) {
+                let outcome = barrier_round(a, b);
+                if round < SNAPSHOT_WARMUP {
+                    continue;
+                }
+                first.push(outcome.first_batch);
+                second.push(outcome.second_batch);
+                last = Some(outcome);
+            }
+            let outcome = last.expect("the formal rounds ran");
+            print_snapshot_row(
+                &format!("barrier a={a} b={b}"),
+                "first_batch",
+                &mut first,
+                &format!(
+                    " b_in_first_batch={} owner_rounds={}",
+                    outcome.b_in_first_batch, outcome.rounds
+                ),
+            );
+            print_snapshot_row(
+                &format!("barrier a={a} b={b}"),
+                "second_batch",
+                &mut second,
+                "",
+            );
+        }
+
+        // 3. Sustained load: independent producers top the queue up while the Owner drains it.
+        let mut batch_samples = Vec::new();
+        let mut interval_samples = Vec::new();
+        let mut marked_samples = Vec::new();
+        let mut wall = Duration::ZERO;
+        let mut commands = 0_usize;
+        let mut rounds = 0_usize;
+        let mut sent = 0_usize;
+        let mut processed = 0_usize;
+        let mut drained = true;
+        let mut peak_capacity = 0_usize;
+        for round in 0..(SNAPSHOT_WARMUP + SNAPSHOT_REPEATS) {
+            let outcome = sustained_round(false).await;
+            if round < SNAPSHOT_WARMUP {
+                continue;
+            }
+            batch_samples.extend(outcome.batches);
+            interval_samples.extend(outcome.intervals);
+            if let Some(marked) = outcome.marked {
+                marked_samples.push(marked);
+            }
+            wall += outcome.wall;
+            commands += outcome.processed;
+            rounds += outcome.rounds;
+            sent += outcome.sent;
+            processed += outcome.processed;
+            drained = drained && outcome.drained;
+            peak_capacity = peak_capacity.max(outcome.peak_capacity);
+        }
+        let throughput = if wall.is_zero() {
+            f64::NAN
+        } else {
+            commands as f64 / wall.as_secs_f64()
+        };
+        print_snapshot_row(
+            "sustained",
+            "batch_duration",
+            &mut batch_samples,
+            &format!(" cmds_per_s={throughput:.0}"),
+        );
+        print_snapshot_row("sustained", "advance_interval", &mut interval_samples, "");
+        print_snapshot_row(
+            "sustained",
+            "enqueue_to_receipt",
+            &mut marked_samples,
+            " marked=user_command_with_receipt",
+        );
+        println!(
+            "group=sustained metric=accounting runs={SNAPSHOT_REPEATS} sent={sent} processed={processed} drained={drained} owner_rounds_per_run={:.2} peak_swapped_batch_capacity={peak_capacity} shared_buffer_capacity=N/A reason=private_to_command_queue",
+            rounds as f64 / SNAPSHOT_REPEATS as f64
+        );
+
+        // 4. Diagnostic rounds: the trace-gated depth probe is switched on.
+        for round in 0..SNAPSHOT_DIAGNOSTIC_ROUNDS {
+            let outcome = sustained_round(true).await;
+            println!(
+                "group=sustained_diagnostic round={round} metric=depth peak_pending_depth={} peak_swapped_batch_capacity={} owner_rounds={} sent={} processed={} drained={}",
+                outcome.peak_depth.unwrap_or(0),
+                outcome.peak_capacity,
+                outcome.rounds,
+                outcome.sent,
+                outcome.processed,
+                outcome.drained
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "performance report: run with --ignored --nocapture --test-threads=1"]
+    fn owner_snapshot_report() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(SNAPSHOT_WORKERS)
+            .enable_all()
+            .build()
+            .expect("a multi-thread runtime for the snapshot report");
+        runtime.block_on(owner_snapshot_report_async());
     }
 }

@@ -1495,6 +1495,10 @@ mod tool_transfer_tests {
 
     /// Takes the whole batch the fake owner would swap out, or `None` when the shared buffer is
     /// empty. Every call is the test barrier for a send that already happened.
+    ///
+    /// The fake owner only ever has one command in flight, so a batch that holds more than one
+    /// command fails the test instead of silently dropping the rest: a dropped command would skip
+    /// exactly the receipts and candidate cleanups these tests exist to observe.
     async fn next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
         inbox.wait_ready().await;
         try_next_command(inbox)
@@ -1503,6 +1507,11 @@ mod tool_transfer_tests {
     fn try_next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
         let mut taken = Vec::new();
         inbox.take_all(&mut taken);
+        assert!(
+            taken.len() <= 1,
+            "the fake owner must see one command at a time, but {} are pending",
+            taken.len()
+        );
         taken.pop()
     }
 

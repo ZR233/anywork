@@ -737,17 +737,26 @@ mod tests {
     }
 
     /// Takes the next command the owner would see, or `None` when the shared buffer is empty.
+    ///
+    /// The fixture owner only ever has one command in flight, so a batch that holds more than one
+    /// command fails the test instead of silently dropping the rest.
     async fn next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
         inbox.wait_ready().await;
-        let mut taken = Vec::new();
-        inbox.take_all(&mut taken);
-        taken.pop()
+        try_next_command(inbox)
     }
 
     /// Reads the shared buffer without waiting, keeping the assertions non-blocking.
+    ///
+    /// A dropped command would hide exactly the receipts and cleanups these tests observe, so the
+    /// batch length is asserted before its single command is returned in FIFO order.
     fn try_next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
         let mut taken = Vec::new();
         inbox.take_all(&mut taken);
+        assert!(
+            taken.len() <= 1,
+            "the fixture owner must see one command at a time, but {} are pending",
+            taken.len()
+        );
         taken.pop()
     }
 
