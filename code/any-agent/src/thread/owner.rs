@@ -489,7 +489,6 @@ impl Owner {
             #[cfg(test)]
             if actual > 0 {
                 io.commands.test_record_swap(actual, batch.capacity());
-                io.commands.test_after_swap().await;
             }
             if traced.is_some() {
                 tracing::trace!(
@@ -500,12 +499,17 @@ impl Owner {
                     "command_batch_started"
                 );
             }
-            // The guard owns the batch until every command reached `apply_command`: an abort at
-            // `consume_budget` must reject the rest with `Closed` instead of dropping them. The
-            // guard lives in its own scope, so it is dropped before the batch the next round
-            // reuses, and a normally exhausted batch stays empty with its capacity intact.
+            // The guard owns the batch from the swap on: an abort at `test_after_swap` (no command
+            // applied yet) or at `consume_budget` must reject the rest with `Closed` instead of
+            // dropping them. The guard lives in its own scope, so it is dropped before the batch
+            // the next round reuses, and a normally exhausted batch stays empty with its capacity
+            // intact.
             {
                 let mut guard = command_queue::CommandBatchGuard::new(&mut batch);
+                #[cfg(test)]
+                if actual > 0 {
+                    io.commands.test_after_swap().await;
+                }
                 while let Some(command) = guard.take_next() {
                     #[cfg(test)]
                     io.commands.test_before_apply(&command);
@@ -689,9 +693,9 @@ impl Owner {
             self.fail_owner_work(error);
         }
         self.sync_wake_updates(io);
-        if self.driver_mode.is_external()
-            && let Err(error) = self.prepare_inbox_delivery()
-        {
+        // A due Program tick is an Inbox fact for both drivers: a native request frozen later
+        // must see the tick as an accepted message, and an external driver must be offered it.
+        if let Err(error) = self.prepare_inbox_delivery() {
             self.fail_owner_work(error);
         }
         if let Err(error) = self.settle_nested_interactions() {
@@ -3152,7 +3156,7 @@ mod command_loop_tests {
     /// A command that carries its own position, so one receipt proves the FIFO order.
     fn plain(index: usize) -> (OwnerCommand, Observer) {
         let (reply, receipt) = oneshot::channel();
-        let command: OwnerCommand = if index % 2 == 0 {
+        let command: OwnerCommand = if index.is_multiple_of(2) {
             LoopEvent::ResumeStorage {
                 generation: index as u64,
                 reply,
@@ -3728,6 +3732,203 @@ mod command_loop_tests {
             .expect("the interrupted Owner settles everything it owed");
     }
 
+    /// Interrupts the real Owner at the after-swap gate, before it applied a single command.
+    ///
+    /// The batch guard owns the whole swapped batch from the swap on, so an abort here must reject
+    /// every command of that batch with an explicit `Closed` and release every transfer's tools
+    /// exactly once, instead of leaving the receipts disconnected. The same gate without an abort
+    /// must leave the loop healthy for the next round.
+    async fn abort_the_owner_at_the_after_swap_gate() {
+        let host = AgentHost::start_current("owner-abort-before-apply".into(), None).unwrap();
+        // Nothing yielded yet on this current-thread runtime, so both gates are installed before
+        // the Owner task's first poll.
+        host.commands.control().park_before_take();
+        host.commands.control().park_after_swap();
+
+        // One swapped batch that mixes light commands with all three resource-bearing protocols.
+        // No command here is ever applied, so none of them owns a resource when the abort lands.
+        let mut batch: Vec<(usize, Observer)> = Vec::with_capacity(ABORT_PENDING);
+        let mut transfers: Vec<HostTransfer> = Vec::with_capacity(3);
+        for index in 0..ABORT_PENDING {
+            match index {
+                1 => transfers.push(spawn_transfer(&host, TransferKind::Register)),
+                2 => transfers.push(spawn_transfer(&host, TransferKind::Retire)),
+                3 => transfers.push(spawn_transfer(&host, TransferKind::Bundle)),
+                _ => {
+                    let (command, watch) = light(index);
+                    host.commands
+                        .send(command)
+                        .expect("the fixture queue stays open");
+                    batch.push((index, watch));
+                }
+            }
+        }
+
+        wait_for_pending(&host.commands, ABORT_PENDING).await;
+        assert_eq!(
+            host.commands.pending_len(),
+            ABORT_PENDING,
+            "the parked Owner has not taken a single command yet"
+        );
+
+        host.commands.control().release_before_take();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            host.commands.control().wait_after_swap_parked(),
+        )
+        .await
+        .expect("the Owner parks right after swapping the whole batch");
+        assert_eq!(
+            host.commands.pending_len(),
+            0,
+            "the Owner really swapped the whole backlog out of the shared buffer"
+        );
+        let swapped = host.commands.control().loop_stats();
+        assert_eq!(swapped.swaps, 1, "the backlog took exactly one swap");
+        assert_eq!(swapped.last_swap_len, ABORT_PENDING);
+        assert_eq!(
+            swapped.applied, 0,
+            "the after-swap gate parks the Owner before its first applied command"
+        );
+        let (first_index, first_watch) = batch
+            .first_mut()
+            .expect("the swapped batch still holds the light commands");
+        assert!(
+            matches!((*first_watch)(), Settled::Pending),
+            "the guard still owes the swapped batch, starting with command {first_index}"
+        );
+
+        // A small group that only arrives after the swap: the closed inbox, not the local guard,
+        // must refuse it.
+        let mut late: Vec<Observer> = Vec::with_capacity(ABORT_LATE);
+        for offset in 0..ABORT_LATE {
+            let (command, watch) = light(ABORT_PENDING + offset);
+            host.commands
+                .send(command)
+                .expect("the queue stays open while the Owner is parked");
+            late.push(watch);
+        }
+        assert_eq!(
+            host.commands.pending_len(),
+            ABORT_LATE,
+            "a command sent after the swap waits in the shared buffer"
+        );
+
+        host.commands.control().abort_owner();
+        tokio::time::timeout(Duration::from_secs(10), host.commands.exited().cancelled())
+            .await
+            .expect("the interrupted Owner closes its inbox");
+
+        // Production cleans up every refused transfer; the test never releases a tool itself.
+        for transfer in &mut transfers {
+            let result = tokio::time::timeout(Duration::from_secs(10), &mut transfer.task)
+                .await
+                .expect("every cleanup task finishes")
+                .expect("no cleanup task panics");
+            assert!(
+                matches!(result, Err(ThreadError::Closed)),
+                "a refused transfer reports the closed owner: {result:?}"
+            );
+        }
+        settle_cleanup_tasks().await;
+
+        // Nothing is applied, nothing is lost and nothing is settled twice: the abort leaves the
+        // whole swapped batch to the guard, which refuses every command with `Closed`.
+        assert_eq!(
+            host.commands.control().loop_stats().applied,
+            0,
+            "an abort before the first apply never applies a command"
+        );
+        for (index, watch) in batch.iter_mut() {
+            let settled = (*watch)();
+            assert!(
+                matches!(settled, Settled::Rejected(ThreadError::Closed)),
+                "swapped command {index} must be refused with Closed, not {settled:?}"
+            );
+        }
+        for (offset, watch) in late.iter_mut().enumerate() {
+            let settled = (*watch)();
+            assert!(
+                matches!(settled, Settled::Rejected(ThreadError::Closed)),
+                "late command {offset} must be refused by the closed inbox, not {settled:?}"
+            );
+        }
+        for transfer in &transfers {
+            assert_eq!(
+                transfer.probe.closes.load(Ordering::SeqCst),
+                1,
+                "a refused transfer releases its tools exactly once"
+            );
+        }
+
+        // The queue is closed, so a later send comes back to its own sender untouched.
+        let (reply, mut receipt) = oneshot::channel();
+        let returned = host
+            .commands
+            .send(UserCommand::BindWakeKey("after-close".into(), reply).into())
+            .expect_err("a closed queue refuses a new command");
+        assert!(matches!(returned, OwnerCommand::User(_)));
+        assert!((&mut receipt).now_or_never().is_none());
+
+        // The same gate without an abort keeps the loop healthy: releasing it applies its batch,
+        // and the following round still swaps and answers a fresh command.
+        let control = AgentHost::start_current("owner-after-swap-release".into(), None).unwrap();
+        control.commands.control().park_after_swap();
+        let mut released = Vec::with_capacity(4);
+        for index in 0..4 {
+            let (reply, receipt) = oneshot::channel();
+            control
+                .commands
+                .send(UserCommand::BindWakeKey(format!("released-{index}"), reply).into())
+                .expect("the control queue stays open");
+            released.push(receipt);
+        }
+        wait_for_pending(&control.commands, 4).await;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            control.commands.control().wait_after_swap_parked(),
+        )
+        .await
+        .expect("the control Owner parks right after its swap");
+        control.commands.control().release_after_swap();
+        for (index, receipt) in released.into_iter().enumerate() {
+            let answer = tokio::time::timeout(Duration::from_secs(10), receipt)
+                .await
+                .expect("a released batch command is answered");
+            assert!(
+                matches!(answer, Ok(Ok(()))),
+                "released command {index} must be applied exactly once: {answer:?}"
+            );
+        }
+        let (reply, receipt) = oneshot::channel();
+        control
+            .commands
+            .send(UserCommand::BindWakeKey("next-round".into(), reply).into())
+            .expect("the control queue stays open for the next round");
+        let answer = tokio::time::timeout(Duration::from_secs(10), receipt)
+            .await
+            .expect("the next round answers its own command");
+        assert!(
+            matches!(answer, Ok(Ok(()))),
+            "the next round must apply its command: {answer:?}"
+        );
+        assert_eq!(
+            control.commands.control().loop_stats().swaps,
+            2,
+            "the next round took its own swap"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_interrupted_owner_rejects_the_swapped_batch_before_any_command_is_applied() {
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            abort_the_owner_at_the_after_swap_gate(),
+        )
+        .await
+        .expect("the interrupted Owner settles everything it owed");
+    }
+
     /// One mixed lightweight command of the backlog diagnostics with its own receipt.
     ///
     /// `ResumeStorage` is a no-op while no storage recovery is pending; `BindWakeKey` cycles over
@@ -3736,7 +3937,7 @@ mod command_loop_tests {
         index: usize,
     ) -> (OwnerCommand, oneshot::Receiver<Result<(), ThreadError>>) {
         let (reply, receipt) = oneshot::channel();
-        let command: OwnerCommand = if index % 2 == 0 {
+        let command: OwnerCommand = if index.is_multiple_of(2) {
             LoopEvent::ResumeStorage {
                 generation: index as u64,
                 reply,
@@ -4439,7 +4640,7 @@ mod snapshot_report_tests {
     /// One lightweight business command: both inner protocols, one `()` answer each.
     fn snapshot_command(sequence: usize, force_user: bool) -> (OwnerCommand, SnapshotReceipt) {
         let (reply, receipt) = oneshot::channel();
-        let command: OwnerCommand = if sequence % 2 == 0 && !force_user {
+        let command: OwnerCommand = if sequence.is_multiple_of(2) && !force_user {
             LoopEvent::ResumeStorage {
                 generation: sequence as u64,
                 reply,

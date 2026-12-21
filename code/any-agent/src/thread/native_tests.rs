@@ -4491,7 +4491,13 @@ async fn send_message_wake_if_active_does_not_start_idle_thread() {
     assert_eq!(snap.execution, None);
     assert_eq!(snap.consumed_messages, 0);
     assert_eq!(snap.inbox.len(), 1);
-    assert_eq!(snap.inbox[0].sequence, seq);
+    assert_eq!(
+        snap.inbox
+            .first()
+            .expect("the resident inbox keeps its record")
+            .sequence,
+        seq
+    );
     thread.close().await.unwrap();
 }
 

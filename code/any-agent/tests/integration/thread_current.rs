@@ -656,17 +656,56 @@ fn background_ack_keeps_original_message_identity_and_never_gets_second_tool_res
     result.delivered_context.clear();
     current.state.deliveries = vec![result.clone()].into();
     current.apply_saved_local_deliveries_once().unwrap();
-    let sequence = current.state.inbox[0].sequence;
+    let sequence = current
+        .state
+        .inbox
+        .first()
+        .expect("the resident inbox keeps its record")
+        .sequence;
     current.state.deliveries = vec![result].into();
     current.apply_saved_local_deliveries_once().unwrap();
     current.normalize_unpaired_old_calls_as_unknown().unwrap();
     assert_eq!(current.state.inbox.len(), 1);
-    assert_eq!(current.state.inbox[0].message.id, "original-result-message");
-    assert!(current.state.inbox[0].message.context.is_empty());
-    assert_eq!(current.state.inbox[0].sequence, sequence);
+    assert_eq!(
+        current
+            .state
+            .inbox
+            .first()
+            .expect("the resident inbox keeps its record")
+            .message
+            .id,
+        "original-result-message"
+    );
+    assert!(
+        current
+            .state
+            .inbox
+            .first()
+            .expect("the resident inbox keeps its record")
+            .message
+            .context
+            .is_empty()
+    );
+    assert_eq!(
+        current
+            .state
+            .inbox
+            .first()
+            .expect("the resident inbox keeps its record")
+            .sequence,
+        sequence
+    );
     assert_eq!(current.state.context.records.len(), 2);
     current.state.context.validate_complete().unwrap();
-    assert_eq!(current.state.inbox[0].sequence, sequence);
+    assert_eq!(
+        current
+            .state
+            .inbox
+            .first()
+            .expect("the resident inbox keeps its record")
+            .sequence,
+        sequence
+    );
 }
 
 #[derive(Debug, Clone)]
@@ -2322,7 +2361,8 @@ async fn recovery_contents_cover_all_locations_and_core_validates_only_direct_re
             state: input::InputState::Pending,
         }]
         .into();
-        current.state.inbox = vec![any_agent::thread::inbox::InboxRecord {
+        let mut inbox = any_agent::thread::inbox::InboxRecords::default();
+        assert!(inbox.insert(any_agent::thread::inbox::InboxRecord {
             sequence: 1,
             message: any_agent::thread::inbox::ThreadMessage {
                 id: "inbox".into(),
@@ -2331,8 +2371,8 @@ async fn recovery_contents_cover_all_locations_and_core_validates_only_direct_re
                 payload: OpaquePayload::text("inbox"),
                 context: contents("inbox"),
             },
-        }]
-        .into();
+        }));
+        current.state.inbox = inbox;
         let mut result = delivery("delivery", ToolDeliveryTarget::CallResult);
         result.output = any_agent::tool::ToolOutput::from_data(
             serde_json::Value::String("result".into()),

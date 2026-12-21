@@ -285,13 +285,13 @@ impl Owner {
             return Err(ThreadError::InvalidEventReference);
         }
         let batches = self.effect_window.retained();
-        if let Some(record) = self
-            .state
-            .inbox
-            .iter()
-            .chain(batches.iter().flat_map(|batch| batch.inbox.iter()))
-            .find(|record| record.sequence == sequence)
-        {
+        let record = self.state.inbox.get_by_sequence(sequence).or_else(|| {
+            batches
+                .iter()
+                .flat_map(|batch| batch.inbox.iter())
+                .find(|record| record.sequence == sequence)
+        });
+        if let Some(record) = record {
             if record.is_task_completion() || record.is_program_tick() {
                 return Err(ThreadError::InvalidEventReference);
             }
@@ -602,12 +602,8 @@ impl Owner {
         let offered = driver.offered.as_ref()?;
         let mut events = Vec::with_capacity(offered.sequences.len());
         for sequence in &offered.sequences {
-            let index = self
-                .state
-                .inbox
-                .binary_search_by_key(sequence, |record| record.sequence)
-                .ok()?;
-            events.push(project_event(self.runtime_epoch, &self.state.inbox[index]));
+            let record = self.state.inbox.get_by_sequence(*sequence)?;
+            events.push(project_event(self.runtime_epoch, record));
         }
         Some(EventBatch {
             events,

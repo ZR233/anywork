@@ -1270,12 +1270,12 @@ impl Owner {
                         if output.tool_calls.is_empty() {
                             match self.step_boundary_completion(&output) {
                                 Ok(Some(outcome)) => {
-                                    let completion = self.turn_completion(output, outcome);
+                                    let completion = self.turn_completion(*output, outcome);
                                     self.begin_run_settlement(Ok(completion));
                                 }
                                 Ok(None) => {
                                     self.active.as_mut().unwrap().phase = RunPhase::JoinNext {
-                                        output: Box::new(output),
+                                        output,
                                         dispatch: DispatchSummary::default(),
                                     };
                                 }
@@ -1284,7 +1284,7 @@ impl Owner {
                         } else {
                             let receipt_operation = format!("batch-receipts:{}", output.attempt_id);
                             self.active.as_mut().unwrap().phase = RunPhase::DispatchTools {
-                                output: Box::new(output),
+                                output,
                                 receipt_operation,
                                 next_index: 0,
                                 summary: DispatchSummary::default(),

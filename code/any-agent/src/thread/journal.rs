@@ -317,10 +317,11 @@ impl ThreadEffectBatch {
             .inbox_sequence
             .max(previous.inbox.last().map_or(0, |record| record.sequence))
             .max(previous.consumed_messages);
+        // The queue is already ordered by that sequence, so one range past the lower bound is the
+        // delta this commit admitted; a queue with nothing newer exports an empty delta.
         let inbox: Arc<[inbox::InboxRecord]> = current
             .inbox
-            .iter()
-            .filter(|record| record.sequence > admitted_through)
+            .iter_after(admitted_through)
             .cloned()
             .collect::<Vec<_>>()
             .into();

@@ -31,7 +31,7 @@ pub(super) struct StepInputs {
 }
 
 pub(super) enum ReducedModel {
-    Output(ModelStepOutput),
+    Output(Box<ModelStepOutput>),
     Steered,
 }
 
@@ -472,14 +472,17 @@ impl Owner {
         !self.turn_admission_held()
             && self.has_eligible_inbox_wake()
             && through > batch.inbox_through
-            && self.state.inbox.iter().any(|record| {
-                record.sequence > batch.inbox_through
-                    && record.sequence <= through
-                    && (record.is_task_completion()
-                        || (record.sequence == through
-                            && !record.is_program_tick()
-                            && record.message.payload.format() != "pl.core.wake-timer"))
-            })
+            && self
+                .state
+                .inbox
+                .iter_after(batch.inbox_through)
+                .any(|record| {
+                    record.sequence <= through
+                        && (record.is_task_completion()
+                            || (record.sequence == through
+                                && !record.is_program_tick()
+                                && record.message.payload.format() != "pl.core.wake-timer"))
+                })
     }
 
     pub(super) fn commit_step_inputs(
@@ -879,7 +882,7 @@ impl Owner {
                     }
                     (
                         AttemptOutcome::Committed(output.clone()),
-                        Ok(ReducedModel::Output(output)),
+                        Ok(ReducedModel::Output(Box::new(output))),
                     )
                 }
             }

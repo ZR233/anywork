@@ -305,6 +305,9 @@ impl Owner {
     }
 
     fn materialize_program_ticks(&mut self) -> Result<(), ThreadError> {
+        if !self.program_clocks.values().any(|clock| clock.tick_pending) {
+            return Ok(());
+        }
         let now = tokio::time::Instant::now();
         let mut staged = self.state.clone();
         let queued_ticks = self

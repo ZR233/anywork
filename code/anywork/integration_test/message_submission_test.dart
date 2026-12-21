@@ -36,6 +36,13 @@ const _firstReply = '第一轮处理完成。';
 const _second = '这是运行中的第二条消息，请确认收到。';
 const _secondReply = '第二条消息已处理。';
 const _stage = 'submission-first-running';
+// Second story of the same strict provider script: the first request stops
+// after `response.created`, so a new input preempts it inside the same Turn.
+const _steerFirst = '请保持这一轮停在首段内容之前，我将立即追加一条消息。';
+const _steerSecond = '这是首段内容到达前的第二条消息，请在同一次运行内确认。';
+const _steerHeldReply = '被抢占的旧采样正文不应出现在时间线中。';
+const _steerReply = '第二条消息已并入同一轮并完成处理。';
+const _steerStage = 'submission-steer-before-content';
 const _lifecycle = '请保持这次执行，等待我停止后再显式继续。';
 const _nextDraft = '这是下一条尚未发送的草稿，不应被上一条回执清除。';
 
@@ -279,7 +286,7 @@ void main() {
       }
     }
 
-    Future<void> submit(String text) async {
+    Future<void> submit(String text, {String? event}) async {
       final input = find.byKey(const ValueKey('composer-input'));
       await until(() {
         final selection = graph.client.selection.state;
@@ -312,7 +319,9 @@ void main() {
       if (text == _first) {
         await capturePresentation(tester, 'submission-editing.png');
       }
-      record(text == _second ? 'second-ui-submit' : 'first-ui-submit');
+      final submitEvent =
+          event ?? (text == _second ? 'second-ui-submit' : 'first-ui-submit');
+      record(submitEvent);
       await tester.tap(find.byKey(const ValueKey('composer-submit')));
       await tester.pump();
     }
@@ -346,6 +355,18 @@ void main() {
     expect(firstTurn!.inputId, isNotNull);
     expect(firstTurn!.state.status, StudioTurnStatus.running);
     record('first-model-gate-reached', {'turnId': firstTurn!.turnId});
+    // The gate wrote `response.created`, `output_item.added` and a non-empty
+    // `output_text.delta` before it held the response. Waiting for that real
+    // streaming preview proves this product observed visible content, which is
+    // the protected case: the next input must continue the Turn on its next
+    // Step instead of preempting the running sampling.
+    await until(() {
+      final live = graph.timeline.liveStatus.value;
+      if (live == null || live.threadId != threadId) return false;
+      final phase = live.snapshot.phase;
+      return phase is LiveStatusStreamingText &&
+          phase.text.contains(_firstReply);
+    }, 'first response content observed before the second input');
 
     StudioTurnView? activeTurn() {
       final state = graph.client.conversations.session(threadId).state;
@@ -478,7 +499,9 @@ void main() {
     });
     await capturePresentation(tester, 'submission-canonical.png');
     // The second input has reached canonical History while the first model
-    // response is still held. Native consumes it on the next Step of this Turn.
+    // response is still held after visible content started. Once content was
+    // observed the running sampling is not preempted: Native consumes the input
+    // on the next Step of this Turn.
     expect(activeTurn()?.turnId, firstTurn!.turnId);
     expect(activeTurn()?.state.status, StudioTurnStatus.running);
     await fixtureGate(tester, provider, _stage, release: true);
@@ -546,6 +569,176 @@ void main() {
           storage!.durableSequence! >= storage.acceptedSequence!;
     }, 'original journey has no execution and its accepted history is durable');
     expect(tester.widget<TextField>(input).controller!.text, _nextDraft);
+
+    // Case: an input submitted before the first content packet preempts the
+    // running sampling inside the same Turn. The gate holds the first response
+    // after `response.created` only and is never released, so the product
+    // observed no visible content and the old request can never complete on its
+    // own: only the replacement request carrying both original inputs finishes
+    // this Turn.
+    await submit(_steerFirst, event: 'preempt-first-ui-submit');
+    StudioTurnView? steerTurn;
+    await until(() {
+      final turn = activeTurn();
+      if (turn == null ||
+          turn.state.status != StudioTurnStatus.running ||
+          turn.inputId == null) {
+        return false;
+      }
+      steerTurn = turn;
+      return true;
+    }, 'running Turn whose first request stopped before any visible content');
+    final steerTurnId = steerTurn!.turnId;
+    final steerFirstInputId = steerTurn!.inputId!;
+    await fixtureGate(tester, provider, _steerStage);
+    record('preempt-gate-reached-before-content', {
+      'turnId': steerTurnId,
+      'stage': _steerStage,
+    });
+    // Only `response.created` reached the product: the Turn is still running
+    // and the preempted attempt published no candidate body.
+    expect(activeTurn()?.turnId, steerTurnId);
+    expect(activeTurn()?.state.status, StudioTurnStatus.running);
+    expect(
+      observed.main
+          .whereType<TimelineAssistantText>()
+          .where((item) => item.turnId == steerTurnId),
+      isEmpty,
+    );
+    await capturePresentation(tester, 'submission-preempt-awaiting.png');
+
+    await submit(_steerSecond, event: 'preempt-second-ui-submit');
+    // Both original inputs stay canonical: one History row each, and one live
+    // row each once the local echo was replaced.
+    final steerHistory = await waitForHistoryRows(
+      feeds: transport,
+      threadId: threadId,
+      matches: (rows) {
+        final texts = rows
+            .whereType<TimelineUserMessage>()
+            .map((entry) => entry.text);
+        return texts.contains(_steerFirst) && texts.contains(_steerSecond);
+      },
+      description: 'canonical History rows for both original inputs',
+    );
+    expect(
+      steerHistory
+          .whereType<TimelineUserMessage>()
+          .where((entry) => entry.text == _steerFirst),
+      hasLength(1),
+    );
+    expect(
+      steerHistory
+          .whereType<TimelineUserMessage>()
+          .where((entry) => entry.text == _steerSecond),
+      hasLength(1),
+    );
+
+    // The Turn can only complete through the replacement request: its gate is
+    // still held and was never released, so the preempted sampling could not
+    // have completed naturally.
+    final steerCompleted = await waitForCompletedTurn(
+      feeds: transport,
+      threadId: threadId,
+      matches: (head) => head.turnId == steerTurnId,
+      description: 'same Turn completed by the replacement request after the preempted sampling',
+      timeout: const Duration(minutes: 2),
+    );
+    expect(steerCompleted.turnId, steerTurnId);
+    expect(steerCompleted.inputId, steerFirstInputId);
+    record('preempt-replacement-completed-same-turn', {
+      'turnId': steerCompleted.turnId,
+      'inputId': steerCompleted.inputId,
+      'stage': _steerStage,
+      'preemptedResponseReleased': false,
+    });
+    await until(
+      () => observed.main.whereType<TimelineAssistantText>().any(
+        (item) =>
+            item.turnId == steerTurnId &&
+            item.text.contains(_steerReply) &&
+            item.isFinalTurnDelivery,
+      ),
+      'replacement reply delivered as the final answer of the same Turn',
+      failureFacts: () => {
+        'expectedTurnId': steerTurnId,
+        'mainAssistantRows': [
+          for (final item in observed.main.whereType<TimelineAssistantText>())
+            {
+              'id': item.id,
+              'seq': item.seq,
+              'turnId': item.turnId,
+              'attemptId': item.attemptId,
+              'outcome': item.outcome,
+              'finalTurnDelivery': item.isFinalTurnDelivery,
+              'textLength': item.text.length,
+              'containsHeldReply': item.text.contains(_steerHeldReply),
+              'containsReplacementReply': item.text.contains(_steerReply),
+            },
+        ],
+      },
+    );
+    final steerReplies = observed.main
+        .whereType<TimelineAssistantText>()
+        .where((item) => item.turnId == steerTurnId)
+        .toList();
+    expect(steerReplies, hasLength(1));
+    expect(steerReplies.single.text.contains(_steerReply), isTrue);
+    expect(steerReplies.single.isFinalTurnDelivery, isTrue);
+    expect(
+      observed.main.whereType<TimelineAssistantText>().where(
+        (item) => item.text.contains(_steerHeldReply),
+      ),
+      isEmpty,
+      reason: 'the preempted sampling contributed no candidate body',
+    );
+    expect(
+      observed.main
+          .whereType<TimelineTurnOutcome>()
+          .where((outcome) => outcome.turnId == steerTurnId),
+      isEmpty,
+      reason: 'a preempted sampling publishes no terminal state for its Turn',
+    );
+    final steerMainFirst = observed.main
+        .whereType<TimelineUserMessage>()
+        .where((block) => block.text == _steerFirst)
+        .toList();
+    final steerMainSecond = observed.main
+        .whereType<TimelineUserMessage>()
+        .where((block) => block.text == _steerSecond)
+        .toList();
+    expect(steerMainFirst, hasLength(1));
+    expect(steerMainSecond, hasLength(1));
+    expect(steerMainFirst.single.inputId, steerFirstInputId);
+    expect(steerMainFirst.single.seq, lessThan(steerMainSecond.single.seq));
+    final steerHistoryFirst = steerHistory
+        .whereType<TimelineUserMessage>()
+        .singleWhere((entry) => entry.text == _steerFirst);
+    final steerHistorySecond = steerHistory
+        .whereType<TimelineUserMessage>()
+        .singleWhere((entry) => entry.text == _steerSecond);
+    expect(steerMainFirst.single.id, steerHistoryFirst.id);
+    expect(steerMainFirst.single.seq, steerHistoryFirst.seq);
+    expect(steerMainSecond.single.id, steerHistorySecond.id);
+    expect(steerMainSecond.single.seq, steerHistorySecond.seq);
+    expect(steerMainSecond.single.inputId, isNotNull);
+    await until(() {
+      final state = graph.client.conversations.session(threadId).state;
+      final storage = state.storage;
+      return state.runtime?.execution == null &&
+          storage?.acceptedSequence != null &&
+          storage?.durableSequence != null &&
+          storage!.durableSequence! >= storage.acceptedSequence!;
+    }, 'preempted Turn has no execution and its accepted history is durable');
+    await capturePresentation(tester, 'submission-preempt-completed.png');
+    report['preemptBeforeFirstPacket'] = {
+      'stage': _steerStage,
+      'turnId': steerTurnId,
+      'firstInputId': steerFirstInputId,
+      'secondInputId': steerMainSecond.single.inputId,
+      'completedByReplacementRequest': true,
+      'preemptedResponseReleased': false,
+    };
 
     // Keep the same real bridge, Thread and persisted history. The coordinator
     // replaces only the now-complete strict provider script on the same address.
@@ -743,6 +936,8 @@ void main() {
         'submission-canonical.png',
         'submission-editing.png',
         'submission-next-draft.png',
+        'submission-preempt-awaiting.png',
+        'submission-preempt-completed.png',
         'submission-stopping.png',
         'submission-stopped.png',
         'submission-resumed.png',

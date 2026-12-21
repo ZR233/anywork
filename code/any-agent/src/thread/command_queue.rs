@@ -198,18 +198,12 @@ impl CommandInbox {
     /// Swaps the whole shared buffer into `batch`, keeping both capacities for later rounds.
     pub(super) fn take_all(&mut self, batch: &mut Vec<OwnerCommand>) {
         debug_assert!(batch.is_empty());
-        let swapped = {
-            let mut state = self.0.lock();
-            if state.pending.is_empty() {
-                false
-            } else {
-                std::mem::swap(&mut state.pending, batch);
-                true
-            }
-        };
-        if !swapped {
+        let mut state = self.0.lock();
+        if state.pending.is_empty() {
             return;
         }
+        std::mem::swap(&mut state.pending, batch);
+        drop(state);
         #[cfg(test)]
         if self
             .0
@@ -461,7 +455,7 @@ impl LatencyHistogram {
             return None;
         }
         let pick = |percent: u64| -> u64 {
-            let rank = ((u128::from(self.total) * u128::from(percent) + 99) / 100) as u64;
+            let rank = (u128::from(self.total) * u128::from(percent)).div_ceil(100) as u64;
             let rank = rank.clamp(1, self.total);
             let mut seen = 0_u64;
             for (index, count) in self.counts.iter().enumerate() {
@@ -1020,7 +1014,7 @@ mod tests {
             for index in 0..count {
                 let id = index as u64;
                 // Runtime → User → Runtime keeps both inner protocols in one FIFO.
-                let (command, receipt) = if index % 2 == 0 {
+                let (command, receipt) = if index.is_multiple_of(2) {
                     runtime(id)
                 } else {
                     user(id)
@@ -1204,7 +1198,7 @@ mod tests {
                 scope.spawn(move || {
                     for sequence in 0..PER_PRODUCER {
                         let id = producer * PER_PRODUCER + sequence;
-                        let (command, _receipt) = if producer % 2 == 0 {
+                        let (command, _receipt) = if producer.is_multiple_of(2) {
                             runtime(id)
                         } else {
                             user(id)
@@ -1225,7 +1219,7 @@ mod tests {
             assert!(seen.insert(*id), "command {id} was queued twice");
             assert_eq!(
                 *source,
-                if id / PER_PRODUCER % 2 == 0 {
+                if (id / PER_PRODUCER).is_multiple_of(2) {
                     Source::Runtime
                 } else {
                     Source::User
@@ -1392,7 +1386,11 @@ mod tests {
 
         let mut receipts = Vec::with_capacity(BURST as usize);
         for id in 0..BURST {
-            let (command, receipt) = if id % 2 == 0 { runtime(id) } else { user(id) };
+            let (command, receipt) = if id.is_multiple_of(2) {
+                runtime(id)
+            } else {
+                user(id)
+            };
             sender.send(command).unwrap();
             receipts.push(receipt);
         }
@@ -1445,13 +1443,15 @@ mod tests {
         assert!(matches!(after_receipt.settled(), Some(ThreadError::Closed)));
     }
 
+    type SettlementRecord = (Option<OwnerCommand>, Receipt);
+    type SettlementRecords = Arc<Mutex<Vec<SettlementRecord>>>;
+
     #[test]
     fn concurrent_sends_and_a_close_account_for_every_command_exactly_once() {
         const PRODUCERS: usize = 4;
         const PER_PRODUCER: usize = 500;
         let (sender, mut inbox) = new();
-        let records: Arc<Mutex<Vec<(Option<OwnerCommand>, Receipt)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        let records: SettlementRecords = Arc::new(Mutex::new(Vec::new()));
         std::thread::scope(|scope| {
             for producer in 0..PRODUCERS {
                 let sender = sender.clone();
@@ -1459,7 +1459,7 @@ mod tests {
                 scope.spawn(move || {
                     for sequence in 0..PER_PRODUCER {
                         let id = (producer * PER_PRODUCER + sequence) as u64;
-                        let (command, receipt) = if producer % 2 == 0 {
+                        let (command, receipt) = if producer.is_multiple_of(2) {
                             runtime(id)
                         } else {
                             user(id)
@@ -1621,8 +1621,11 @@ mod tests {
     // Run with:
     // cargo test --locked --release -p any-agent --lib queue_compare_report -- --ignored --nocapture --test-threads=1
     //
-    // Separate processes for RSS/VmHWM comparison:
+    // Both groups in one process, which is the only mode that can emit the per-combination
+    // `queue_compare_verdict` PASS/FAIL line. Separate processes stay the right carrier for
+    // RSS/VmHWM comparison:
     // QUEUE_COMPARE_GROUPS=control_mpsc|experiment_queue
+    // QUEUE_COMPARE_PHASES=cold_start|repeated_steady
     // QUEUE_COMPARE_MODES=prefill|parallel|idle_wake
     // QUEUE_COMPARE_SCOPES=queue_only|execute
     // QUEUE_COMPARE_PRODUCERS=1,8,64
@@ -1728,6 +1731,36 @@ mod tests {
         }
     }
 
+    /// Which queue state a measured round starts from. Both groups are measured in both phases:
+    /// `cold_start` opens a brand new empty queue (and a brand new mpsc channel) for every round,
+    /// while `repeated_steady` keeps one queue instance alive across the warmup and measured
+    /// rounds, so the two `Vec` capacities of the shared double buffer and the mpsc block list
+    /// reach their long-running shape before the timed repeats begin.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ReportPhase {
+        ColdStart,
+        RepeatedSteady,
+    }
+
+    impl ReportPhase {
+        const ALL: [Self; 2] = [Self::ColdStart, Self::RepeatedSteady];
+
+        fn name(self) -> &'static str {
+            match self {
+                Self::ColdStart => "cold_start",
+                Self::RepeatedSteady => "repeated_steady",
+            }
+        }
+
+        fn parse(value: &str) -> Option<Self> {
+            match value {
+                "cold_start" => Some(Self::ColdStart),
+                "repeated_steady" => Some(Self::RepeatedSteady),
+                _ => None,
+            }
+        }
+    }
+
     fn env_csv(name: &str) -> Option<Vec<String>> {
         let raw = std::env::var(name).ok()?;
         let values = raw
@@ -1787,7 +1820,7 @@ mod tests {
     /// command costs one boxed payload and one oneshot, exactly like a real host command.
     fn report_command(sequence: u64) -> (OwnerCommand, ReportReceipt) {
         let (reply, receipt) = oneshot::channel();
-        let command: OwnerCommand = if sequence % 2 == 0 {
+        let command: OwnerCommand = if sequence.is_multiple_of(2) {
             UserCommand::BindWakeKey(format!("q-{sequence}"), reply).into()
         } else {
             LoopEvent::ResumeStorage {
@@ -2036,24 +2069,25 @@ mod tests {
         }
 
         fn begin_marked_apply(&mut self, id: u64, at: Instant) {
-            if let Some(marked) = &mut self.marked {
-                if marked.id == id {
-                    marked.ta.get_or_insert(at);
-                }
+            if let Some(marked) = &mut self.marked
+                && marked.id == id
+            {
+                marked.ta.get_or_insert(at);
             }
         }
 
         fn finish_marked(&mut self, id: u64, at: Instant) {
-            if let Some(marked) = &mut self.marked {
-                if marked.id == id && !marked.settled {
-                    match marked.receipt.try_recv() {
-                        Ok(Ok(())) => {
-                            marked.t1 = Some(at);
-                            marked.settled = true;
-                        }
-                        other => panic!(
-                            "the marked user command must be answered exactly once: {other:?}"
-                        ),
+            if let Some(marked) = &mut self.marked
+                && marked.id == id
+                && !marked.settled
+            {
+                match marked.receipt.try_recv() {
+                    Ok(Ok(())) => {
+                        marked.t1 = Some(at);
+                        marked.settled = true;
+                    }
+                    other => {
+                        panic!("the marked user command must be answered exactly once: {other:?}")
                     }
                 }
             }
@@ -2130,17 +2164,56 @@ mod tests {
         taken: usize,
     }
 
-    enum ReportConsumer {
+    /// One queue instance of one group, reusable across rounds.
+    ///
+    /// `cold_start` opens one per round and drops it once the round ended, so the round starts
+    /// from zero capacity. `repeated_steady` opens one per combination and keeps handing the same
+    /// instance to every warmup and measured round: the shared `Vec` double buffer, the local
+    /// batch `Vec` and the mpsc channel keep every allocation the previous round left behind.
+    enum ReportChannel {
         Queue {
+            sender: CommandSender,
             inbox: CommandInbox,
             batch: Vec<OwnerCommand>,
         },
         Mpsc {
+            sender: mpsc::UnboundedSender<OwnerCommand>,
             receiver: mpsc::UnboundedReceiver<OwnerCommand>,
         },
     }
 
-    impl ReportConsumer {
+    impl ReportChannel {
+        fn open(group: ReportGroup) -> Self {
+            match group {
+                ReportGroup::Experiment => {
+                    let (sender, inbox) = new();
+                    Self::Queue {
+                        sender,
+                        inbox,
+                        batch: Vec::new(),
+                    }
+                }
+                ReportGroup::Control => {
+                    let (sender, receiver) = mpsc::unbounded_channel::<OwnerCommand>();
+                    Self::Mpsc { sender, receiver }
+                }
+            }
+        }
+    }
+
+    /// The consumer of one round. It borrows the channel it drains, so a round leaves both the
+    /// queue and its local batch alive for the next round of the same instance.
+    enum ReportConsumer<'a> {
+        Queue {
+            inbox: &'a mut CommandInbox,
+            batch: &'a mut Vec<OwnerCommand>,
+        },
+        Mpsc {
+            receiver: &'a mut mpsc::UnboundedReceiver<OwnerCommand>,
+        },
+    }
+
+    impl ReportConsumer<'_> {
         /// Drains one round and consumes what it obtains.
         ///
         /// The control group waits for the first item with `recv`, reads `len` once and
@@ -2165,6 +2238,8 @@ mod tests {
             let mut taken_this = 0_usize;
             match self {
                 Self::Queue { inbox, batch } => {
+                    let inbox = &mut **inbox;
+                    let batch = &mut **batch;
                     if wait {
                         let at = Instant::now();
                         inbox.wait_ready().await;
@@ -2184,7 +2259,7 @@ mod tests {
                         }
                     }
                     if scope == ReportScope::Execute {
-                        let mut guard = CommandBatchGuard::new(batch);
+                        let mut guard = CommandBatchGuard::new(&mut *batch);
                         while let Some(command) = guard.take_next() {
                             consume_one(command, scope, state).await;
                         }
@@ -2194,6 +2269,7 @@ mod tests {
                     }
                 }
                 Self::Mpsc { receiver } => {
+                    let receiver = &mut **receiver;
                     if wait {
                         let at = Instant::now();
                         let first = receiver
@@ -2241,7 +2317,7 @@ mod tests {
     }
 
     async fn drive_waiting(
-        consumer: &mut ReportConsumer,
+        consumer: &mut ReportConsumer<'_>,
         scope: ReportScope,
         expected: usize,
         state: &mut ReportState,
@@ -2256,7 +2332,7 @@ mod tests {
     }
 
     async fn drive_without_waiting(
-        consumer: &mut ReportConsumer,
+        consumer: &mut ReportConsumer<'_>,
         scope: ReportScope,
         expected: usize,
         state: &mut ReportState,
@@ -2292,15 +2368,18 @@ mod tests {
             .map(|(before, after)| after.saturating_sub(before))
     }
 
-    /// One measured round of one group.
+    /// One measured round of one group on one queue instance.
     ///
     /// `Prefill` queues everything before the consumer starts and times the send phase and the
     /// drain phase separately. `Parallel` starts producers and consumer together from an empty
     /// queue. `IdleWake` parks the consumer first and only then releases the producers, so the
     /// first command really wakes a parked consumer. Every mode releases all producers from one
     /// barrier after they reached it, keeping OS thread startup out of T0.
+    ///
+    /// The channel is borrowed instead of opened here, so `repeated_steady` hands the very same
+    /// queue, local batch and mpsc channel to the next round.
     async fn run_round(
-        group: ReportGroup,
+        channel: &mut ReportChannel,
         mode: ReportMode,
         scope: ReportScope,
         producers: usize,
@@ -2312,10 +2391,16 @@ mod tests {
             ReportScope::Execute => total + 1,
         };
         let (start, sends, mut receipts, mut state, wall, cpu, prefill_send, prefill_drain) =
-            match (group, mode) {
-                (ReportGroup::Experiment, ReportMode::Prefill) => {
-                    let (sender, inbox) = new();
-                    let handle = ReportSender::Queue(sender);
+            match (channel, mode) {
+                (
+                    ReportChannel::Queue {
+                        sender,
+                        inbox,
+                        batch,
+                    },
+                    ReportMode::Prefill,
+                ) => {
+                    let handle = ReportSender::Queue(sender.clone());
                     let rig = spawn_producer_rig(&handle, producers, total, keep_receipts);
                     rig.ready.wait();
                     let start = Instant::now();
@@ -2327,8 +2412,8 @@ mod tests {
                     let send_done = Instant::now();
                     let cpu_after_send = process_cpu();
                     let mut consumer = ReportConsumer::Queue {
-                        inbox,
-                        batch: Vec::new(),
+                        inbox: &mut *inbox,
+                        batch: &mut *batch,
                     };
                     drive_without_waiting(&mut consumer, scope, expected, &mut state).await;
                     let done = Instant::now();
@@ -2354,9 +2439,15 @@ mod tests {
                         Some(drain_phase),
                     )
                 }
-                (ReportGroup::Experiment, ReportMode::Parallel) => {
-                    let (sender, inbox) = new();
-                    let handle = ReportSender::Queue(sender);
+                (
+                    ReportChannel::Queue {
+                        sender,
+                        inbox,
+                        batch,
+                    },
+                    ReportMode::Parallel,
+                ) => {
+                    let handle = ReportSender::Queue(sender.clone());
                     let rig = spawn_producer_rig(&handle, producers, total, keep_receipts);
                     rig.ready.wait();
                     let start = Instant::now();
@@ -2365,8 +2456,8 @@ mod tests {
                     let mut state = ReportState::new(total, start);
                     send_marked(&handle, scope, total, &mut state);
                     let mut consumer = ReportConsumer::Queue {
-                        inbox,
-                        batch: Vec::new(),
+                        inbox: &mut *inbox,
+                        batch: &mut *batch,
                     };
                     drive_waiting(&mut consumer, scope, expected, &mut state).await;
                     let (sends, receipts) = join_producer_rig(rig);
@@ -2383,13 +2474,16 @@ mod tests {
                         None,
                     )
                 }
-                (ReportGroup::Experiment, ReportMode::IdleWake) => {
-                    let (sender, inbox) = new();
-                    let handle = ReportSender::Queue(sender);
-                    let mut parked = Box::pin(async move {
-                        inbox.wait_ready().await;
-                        inbox
-                    });
+                (
+                    ReportChannel::Queue {
+                        sender,
+                        inbox,
+                        batch,
+                    },
+                    ReportMode::IdleWake,
+                ) => {
+                    let handle = ReportSender::Queue(sender.clone());
+                    let mut parked = Box::pin(inbox.wait_ready());
                     assert!(
                         futures::poll!(&mut parked).is_pending(),
                         "the consumer must already be parked before the first send"
@@ -2401,11 +2495,11 @@ mod tests {
                     rig.start.wait();
                     let mut state = ReportState::new(total, start);
                     send_marked(&handle, scope, total, &mut state);
-                    let inbox = parked.await;
+                    parked.await;
                     state.first_ready = Some(start.elapsed());
                     let mut consumer = ReportConsumer::Queue {
-                        inbox,
-                        batch: Vec::new(),
+                        inbox: &mut *inbox,
+                        batch: &mut *batch,
                     };
                     consumer.drain_round(scope, false, &mut state).await;
                     drive_waiting(&mut consumer, scope, expected, &mut state).await;
@@ -2423,9 +2517,8 @@ mod tests {
                         None,
                     )
                 }
-                (ReportGroup::Control, ReportMode::Prefill) => {
-                    let (sender, receiver) = mpsc::unbounded_channel::<OwnerCommand>();
-                    let handle = ReportSender::Mpsc(sender);
+                (ReportChannel::Mpsc { sender, receiver }, ReportMode::Prefill) => {
+                    let handle = ReportSender::Mpsc(sender.clone());
                     let rig = spawn_producer_rig(&handle, producers, total, keep_receipts);
                     rig.ready.wait();
                     let start = Instant::now();
@@ -2436,7 +2529,9 @@ mod tests {
                     let (sends, receipts) = join_producer_rig(rig);
                     let send_done = Instant::now();
                     let cpu_after_send = process_cpu();
-                    let mut consumer = ReportConsumer::Mpsc { receiver };
+                    let mut consumer = ReportConsumer::Mpsc {
+                        receiver: &mut *receiver,
+                    };
                     drive_without_waiting(&mut consumer, scope, expected, &mut state).await;
                     let done = Instant::now();
                     let cpu_after = process_cpu();
@@ -2461,9 +2556,8 @@ mod tests {
                         Some(drain_phase),
                     )
                 }
-                (ReportGroup::Control, ReportMode::Parallel) => {
-                    let (sender, receiver) = mpsc::unbounded_channel::<OwnerCommand>();
-                    let handle = ReportSender::Mpsc(sender);
+                (ReportChannel::Mpsc { sender, receiver }, ReportMode::Parallel) => {
+                    let handle = ReportSender::Mpsc(sender.clone());
                     let rig = spawn_producer_rig(&handle, producers, total, keep_receipts);
                     rig.ready.wait();
                     let start = Instant::now();
@@ -2471,7 +2565,9 @@ mod tests {
                     rig.start.wait();
                     let mut state = ReportState::new(total, start);
                     send_marked(&handle, scope, total, &mut state);
-                    let mut consumer = ReportConsumer::Mpsc { receiver };
+                    let mut consumer = ReportConsumer::Mpsc {
+                        receiver: &mut *receiver,
+                    };
                     drive_waiting(&mut consumer, scope, expected, &mut state).await;
                     let (sends, receipts) = join_producer_rig(rig);
                     let done = Instant::now();
@@ -2487,16 +2583,9 @@ mod tests {
                         None,
                     )
                 }
-                (ReportGroup::Control, ReportMode::IdleWake) => {
-                    let (sender, mut receiver) = mpsc::unbounded_channel::<OwnerCommand>();
-                    let handle = ReportSender::Mpsc(sender);
-                    let mut parked = Box::pin(async move {
-                        let first = receiver
-                            .recv()
-                            .await
-                            .expect("the control channel stays open");
-                        (receiver, first)
-                    });
+                (ReportChannel::Mpsc { sender, receiver }, ReportMode::IdleWake) => {
+                    let handle = ReportSender::Mpsc(sender.clone());
+                    let mut parked = Box::pin(receiver.recv());
                     assert!(
                         futures::poll!(&mut parked).is_pending(),
                         "the consumer must already be parked before the first send"
@@ -2508,10 +2597,12 @@ mod tests {
                     rig.start.wait();
                     let mut state = ReportState::new(total, start);
                     send_marked(&handle, scope, total, &mut state);
-                    let (receiver, first) = parked.await;
+                    let first = parked.await.expect("the control channel stays open");
                     state.first_ready = Some(start.elapsed());
                     consume_one(first, scope, &mut state).await;
-                    let mut consumer = ReportConsumer::Mpsc { receiver };
+                    let mut consumer = ReportConsumer::Mpsc {
+                        receiver: &mut *receiver,
+                    };
                     consumer.drain_round(scope, false, &mut state).await;
                     drive_waiting(&mut consumer, scope, expected, &mut state).await;
                     let (sends, receipts) = join_producer_rig(rig);
@@ -2770,6 +2861,7 @@ mod tests {
     }
 
     fn print_hist_row(
+        phase: ReportPhase,
         group: ReportGroup,
         mode: ReportMode,
         scope: ReportScope,
@@ -2780,7 +2872,8 @@ mod tests {
     ) {
         match hist.summary() {
             Some(summary) => println!(
-                "report=queue_compare group={} mode={} scope={} producers={producers} total={total} metric={metric} count={} p50_us={:.3} p95_us={:.3} p99_us={:.3} max_us={:.3} mean_us={:.3}",
+                "report=queue_compare phase={} group={} mode={} scope={} producers={producers} total={total} metric={metric} count={} p50_us={:.3} p95_us={:.3} p99_us={:.3} max_us={:.3} mean_us={:.3}",
+                phase.name(),
                 group.name(),
                 mode.name(),
                 scope.name(),
@@ -2792,7 +2885,8 @@ mod tests {
                 ns_to_us(summary.mean_ns),
             ),
             None => println!(
-                "report=queue_compare group={} mode={} scope={} producers={producers} total={total} metric={metric} count=0 p50_us=N/A p95_us=N/A p99_us=N/A max_us=N/A mean_us=N/A",
+                "report=queue_compare phase={} group={} mode={} scope={} producers={producers} total={total} metric={metric} count=0 p50_us=N/A p95_us=N/A p99_us=N/A max_us=N/A mean_us=N/A",
+                phase.name(),
                 group.name(),
                 mode.name(),
                 scope.name(),
@@ -2801,6 +2895,7 @@ mod tests {
     }
 
     fn print_note(
+        phase: ReportPhase,
         group: ReportGroup,
         mode: ReportMode,
         scope: ReportScope,
@@ -2810,7 +2905,8 @@ mod tests {
         extra: &str,
     ) {
         println!(
-            "report=queue_compare group={} mode={} scope={} producers={producers} total={total} metric={metric} {extra}",
+            "report=queue_compare phase={} group={} mode={} scope={} producers={producers} total={total} metric={metric} {extra}",
+            phase.name(),
             group.name(),
             mode.name(),
             scope.name(),
@@ -2818,6 +2914,7 @@ mod tests {
     }
 
     fn print_combination(
+        phase: ReportPhase,
         group: ReportGroup,
         mode: ReportMode,
         scope: ReportScope,
@@ -2826,6 +2923,7 @@ mod tests {
         aggregate: &ReportAggregate,
     ) {
         print_hist_row(
+            phase,
             group,
             mode,
             scope,
@@ -2835,6 +2933,7 @@ mod tests {
             &aggregate.sends,
         );
         print_hist_row(
+            phase,
             group,
             mode,
             scope,
@@ -2844,6 +2943,7 @@ mod tests {
             &aggregate.first_ready,
         );
         print_hist_row(
+            phase,
             group,
             mode,
             scope,
@@ -2853,6 +2953,7 @@ mod tests {
             &aggregate.batch_done,
         );
         print_hist_row(
+            phase,
             group,
             mode,
             scope,
@@ -2862,6 +2963,7 @@ mod tests {
             &aggregate.wait_hist,
         );
         print_hist_row(
+            phase,
             group,
             mode,
             scope,
@@ -2873,6 +2975,7 @@ mod tests {
 
         if scope == ReportScope::Execute {
             print_hist_row(
+                phase,
                 group,
                 mode,
                 scope,
@@ -2882,6 +2985,7 @@ mod tests {
                 &aggregate.marker_send,
             );
             print_hist_row(
+                phase,
                 group,
                 mode,
                 scope,
@@ -2891,6 +2995,7 @@ mod tests {
                 &aggregate.marker_enqueue_to_apply,
             );
             print_hist_row(
+                phase,
                 group,
                 mode,
                 scope,
@@ -2900,6 +3005,7 @@ mod tests {
                 &aggregate.marker_apply_to_reply,
             );
             print_hist_row(
+                phase,
                 group,
                 mode,
                 scope,
@@ -2909,6 +3015,7 @@ mod tests {
                 &aggregate.marker_tq_to_reply,
             );
             print_note(
+                phase,
                 group,
                 mode,
                 scope,
@@ -2922,6 +3029,7 @@ mod tests {
             );
         } else {
             print_note(
+                phase,
                 group,
                 mode,
                 scope,
@@ -2938,6 +3046,7 @@ mod tests {
             aggregate.commands as f64 / aggregate.wall.as_secs_f64()
         };
         print_note(
+            phase,
             group,
             mode,
             scope,
@@ -2967,6 +3076,7 @@ mod tests {
                 None => format!("source={} cpu=N/A", cpu_source()),
             };
             print_note(
+                phase,
                 group,
                 mode,
                 scope,
@@ -2994,6 +3104,7 @@ mod tests {
                 None => format!("source={} cpu=N/A", cpu_source()),
             };
             print_note(
+                phase,
                 group,
                 mode,
                 scope,
@@ -3022,7 +3133,9 @@ mod tests {
             ),
             None => format!("source={} cpu=N/A", cpu_source()),
         };
-        print_note(group, mode, scope, producers, total, "cpu", &cpu_note);
+        print_note(
+            phase, group, mode, scope, producers, total, "cpu", &cpu_note,
+        );
 
         let memory_note = match (aggregate.rss_start, aggregate.rss_peak, aggregate.hwm) {
             (Some(start), Some(peak), Some(hwm)) => format!(
@@ -3037,8 +3150,18 @@ mod tests {
                 memory_source()
             ),
         };
-        print_note(group, mode, scope, producers, total, "memory", &memory_note);
         print_note(
+            phase,
+            group,
+            mode,
+            scope,
+            producers,
+            total,
+            "memory",
+            &memory_note,
+        );
+        print_note(
+            phase,
             group,
             mode,
             scope,
@@ -3048,6 +3171,7 @@ mod tests {
             "allocs=N/A reason=no_counting_global_allocator_in_this_test_binary_use_separate_profiler_round",
         );
         print_note(
+            phase,
             group,
             mode,
             scope,
@@ -3062,6 +3186,111 @@ mod tests {
                 aggregate.max_advance_interval.as_secs_f64() * 1_000_000.0
             ),
         );
+    }
+
+    /// The issue verdict threshold for throughput: losing more than 10 % of the control
+    /// throughput fails.
+    const VERDICT_THROUGHPUT_DROP_PCT: f64 = 10.0;
+    /// The issue verdict thresholds for receipt latency: more than 10 % growth fails once that
+    /// growth is also larger than one millisecond.
+    const VERDICT_P99_GROWTH_PCT: f64 = 10.0;
+    const VERDICT_P99_GROWTH_US: f64 = 1_000.0;
+
+    fn fmt_number(value: Option<f64>, precision: usize) -> String {
+        match value {
+            Some(value) if value.is_finite() => format!("{:.*}", precision, value),
+            Some(value) => value.to_string(),
+            None => "N/A".to_owned(),
+        }
+    }
+
+    fn aggregate_throughput(aggregate: &ReportAggregate) -> Option<f64> {
+        if aggregate.commands == 0 || aggregate.wall.is_zero() {
+            None
+        } else {
+            Some(aggregate.commands as f64 / aggregate.wall.as_secs_f64())
+        }
+    }
+
+    /// The receipt latency of one side: the worse of the send p99 and the whole-batch p99.
+    ///
+    /// Both groups record one send latency per command and one batch completion per drain, so
+    /// these two p99 values are what a host waits for one send and for a whole batch. The verdict
+    /// takes the worse of the two, never the friendlier one.
+    fn aggregate_receipt_p99_us(aggregate: &ReportAggregate) -> Option<f64> {
+        let send = aggregate
+            .sends
+            .summary()
+            .map(|summary| ns_to_us(summary.p99_ns));
+        let batch = aggregate
+            .batch_done
+            .summary()
+            .map(|summary| ns_to_us(summary.p99_ns));
+        match (send, batch) {
+            (Some(send), Some(batch)) => Some(send.max(batch)),
+            (Some(send), None) => Some(send),
+            (None, Some(batch)) => Some(batch),
+            (None, None) => None,
+        }
+    }
+
+    /// Prints the verdict of one (phase, mode, scope, producers, total) combination and returns
+    /// whether it failed. A missing measurement is a failure, never a pass.
+    fn print_verdict(
+        phase: ReportPhase,
+        mode: ReportMode,
+        scope: ReportScope,
+        producers: usize,
+        total: usize,
+        control: &ReportAggregate,
+        experiment: &ReportAggregate,
+    ) -> bool {
+        let control_throughput = aggregate_throughput(control);
+        let experiment_throughput = aggregate_throughput(experiment);
+        let control_p99_us = aggregate_receipt_p99_us(control);
+        let experiment_p99_us = aggregate_receipt_p99_us(experiment);
+        let throughput_delta_pct = match (control_throughput, experiment_throughput) {
+            (Some(control), Some(experiment)) if control > 0.0 => {
+                Some((experiment - control) / control * 100.0)
+            }
+            _ => None,
+        };
+        let p99_delta_us = match (control_p99_us, experiment_p99_us) {
+            (Some(control), Some(experiment)) => Some(experiment - control),
+            _ => None,
+        };
+        let p99_delta_pct = match (control_p99_us, p99_delta_us) {
+            (Some(control), Some(delta)) if control > 0.0 => Some(delta / control * 100.0),
+            (Some(_), Some(delta)) if delta > 0.0 => Some(f64::INFINITY),
+            (Some(_), Some(_)) => Some(0.0),
+            _ => None,
+        };
+        let throughput_failed = match throughput_delta_pct {
+            Some(delta) => -delta > VERDICT_THROUGHPUT_DROP_PCT,
+            None => true,
+        };
+        let p99_failed = match (p99_delta_pct, p99_delta_us) {
+            (Some(delta_pct), Some(delta_us)) => {
+                delta_pct > VERDICT_P99_GROWTH_PCT && delta_us > VERDICT_P99_GROWTH_US
+            }
+            _ => true,
+        };
+        let failed = throughput_failed || p99_failed;
+        println!(
+            "report=queue_compare_verdict phase={} mode={} scope={} producers={producers} total={total} control_throughput={} experiment_throughput={} throughput_delta_pct={} control_p99_us={} experiment_p99_us={} p99_delta_pct={} p99_delta_us={} verdict={}",
+            phase.name(),
+            mode.name(),
+            scope.name(),
+            fmt_number(control_throughput, 0),
+            fmt_number(experiment_throughput, 0),
+            fmt_number(throughput_delta_pct, 3),
+            fmt_number(control_p99_us, 3),
+            fmt_number(experiment_p99_us, 3),
+            fmt_number(p99_delta_pct, 3),
+            fmt_number(p99_delta_us, 3),
+            if failed { "FAIL" } else { "PASS" },
+        );
+        failed
     }
 
     struct DiagnosticOutcome {
@@ -3332,68 +3561,119 @@ mod tests {
 
     async fn queue_compare_report_async(
         groups: Vec<ReportGroup>,
+        phases: Vec<ReportPhase>,
         modes: Vec<ReportMode>,
         scopes: Vec<ReportScope>,
         producers_list: Vec<usize>,
         totals: Vec<usize>,
     ) {
+        // A verdict always compares both groups of the same combination, so a single-group
+        // process (the RSS/VmHWM carrier) reports its rows without a verdict.
+        let verdict_enabled = ReportGroup::ALL.iter().all(|group| groups.contains(group));
         println!(
-            "report=queue_compare groups={groups:?} modes={modes:?} scopes={scopes:?} producers={producers_list:?} totals={totals:?} workers={REPORT_WORKERS} warmup={REPORT_WARMUP} repeats={REPORT_REPEATS} order=alternating_within_selected_groups coop_yield=consume_budget_after_each_command_in_execute_scope env=QUEUE_COMPARE_GROUPS,QUEUE_COMPARE_MODES,QUEUE_COMPARE_SCOPES,QUEUE_COMPARE_PRODUCERS,QUEUE_COMPARE_TOTALS cpu={} memory={} allocs=N/A reason=no_counting_global_allocator_in_this_test_binary",
+            "report=queue_compare groups={groups:?} phases={phases:?} modes={modes:?} scopes={scopes:?} producers={producers_list:?} totals={totals:?} workers={REPORT_WORKERS} warmup={REPORT_WARMUP} repeats={REPORT_REPEATS} order=alternating_within_selected_groups phase_semantics=cold_start_new_channel_per_round|repeated_steady_same_channel_across_warmup_and_repeats coop_yield=consume_budget_after_each_command_in_execute_scope env=QUEUE_COMPARE_GROUPS,QUEUE_COMPARE_PHASES,QUEUE_COMPARE_MODES,QUEUE_COMPARE_SCOPES,QUEUE_COMPARE_PRODUCERS,QUEUE_COMPARE_TOTALS cpu={} memory={} allocs=N/A reason=no_counting_global_allocator_in_this_test_binary",
             cpu_source(),
             memory_source()
         );
+        if !verdict_enabled {
+            println!(
+                "report=queue_compare_verdict_skipped reason=needs_both_control_mpsc_and_experiment_queue_in_one_process groups={groups:?}"
+            );
+        }
+        let mut verdicts_total = 0_usize;
+        let mut verdicts_failed = 0_usize;
         for &producers in producers_list.as_slice() {
             for &total in totals.as_slice() {
                 for &scope in scopes.as_slice() {
                     for &mode in modes.as_slice() {
-                        let mut aggregates =
-                            [ReportAggregate::default(), ReportAggregate::default()];
-                        for round in 0..(REPORT_WARMUP + REPORT_REPEATS) {
-                            // The selected groups alternate their order so neither always runs first.
-                            let order = if round % 2 == 0 {
-                                [ReportGroup::Control, ReportGroup::Experiment]
-                            } else {
-                                [ReportGroup::Experiment, ReportGroup::Control]
-                            };
-                            for group in order {
-                                if !groups.contains(&group) {
-                                    continue;
-                                }
-                                let memory_before = process_memory_bytes();
-                                let outcome = run_round(group, mode, scope, producers, total).await;
-                                let memory_after = process_memory_bytes();
-                                if round < REPORT_WARMUP {
-                                    continue;
-                                }
-                                let aggregate = &mut aggregates[group.slot()];
-                                record_outcome(aggregate, scope, total, outcome);
-                                if let (Some((before_rss, _)), Some((after_rss, after_hwm))) =
-                                    (memory_before, memory_after)
-                                {
-                                    if aggregate.rss_start.is_none() {
-                                        aggregate.rss_start = Some(before_rss);
+                        for &phase in phases.as_slice() {
+                            // `repeated_steady` opens one channel per selected group here, so every
+                            // warmup and every measured round of this combination drains the very same
+                            // instance and inherits the capacities the previous round left behind.
+                            let mut channels: [Option<ReportChannel>; 2] = [None, None];
+                            if phase == ReportPhase::RepeatedSteady {
+                                for group in ReportGroup::ALL {
+                                    if groups.contains(&group) {
+                                        channels[group.slot()] = Some(ReportChannel::open(group));
                                     }
-                                    aggregate.rss_peak = Some(
-                                        aggregate
-                                            .rss_peak
-                                            .unwrap_or(0)
-                                            .max(before_rss)
-                                            .max(after_rss),
-                                    );
-                                    aggregate.hwm = Some(after_hwm);
                                 }
                             }
-                        }
-                        for group in ReportGroup::ALL {
-                            if groups.contains(&group) {
-                                print_combination(
-                                    group,
+                            let mut aggregates =
+                                [ReportAggregate::default(), ReportAggregate::default()];
+                            for round in 0..(REPORT_WARMUP + REPORT_REPEATS) {
+                                // The selected groups alternate their order so neither always runs first.
+                                let order = if round.is_multiple_of(2) {
+                                    [ReportGroup::Control, ReportGroup::Experiment]
+                                } else {
+                                    [ReportGroup::Experiment, ReportGroup::Control]
+                                };
+                                for group in order {
+                                    if !groups.contains(&group) {
+                                        continue;
+                                    }
+                                    let memory_before = process_memory_bytes();
+                                    // `cold_start` opens a brand new channel for this round only and
+                                    // drops it right after, so the next round starts from zero
+                                    // capacity in both groups.
+                                    let mut fresh: Option<ReportChannel> = None;
+                                    let outcome = {
+                                        let channel = match &mut channels[group.slot()] {
+                                            Some(channel) => &mut *channel,
+                                            None => fresh.insert(ReportChannel::open(group)),
+                                        };
+                                        run_round(channel, mode, scope, producers, total).await
+                                    };
+                                    drop(fresh);
+                                    let memory_after = process_memory_bytes();
+                                    if round < REPORT_WARMUP {
+                                        continue;
+                                    }
+                                    let aggregate = &mut aggregates[group.slot()];
+                                    record_outcome(aggregate, scope, total, outcome);
+                                    if let (Some((before_rss, _)), Some((after_rss, after_hwm))) =
+                                        (memory_before, memory_after)
+                                    {
+                                        if aggregate.rss_start.is_none() {
+                                            aggregate.rss_start = Some(before_rss);
+                                        }
+                                        aggregate.rss_peak = Some(
+                                            aggregate
+                                                .rss_peak
+                                                .unwrap_or(0)
+                                                .max(before_rss)
+                                                .max(after_rss),
+                                        );
+                                        aggregate.hwm = Some(after_hwm);
+                                    }
+                                }
+                            }
+                            for group in ReportGroup::ALL {
+                                if groups.contains(&group) {
+                                    print_combination(
+                                        phase,
+                                        group,
+                                        mode,
+                                        scope,
+                                        producers,
+                                        total,
+                                        &aggregates[group.slot()],
+                                    );
+                                }
+                            }
+                            if verdict_enabled {
+                                verdicts_total += 1;
+                                let failed = print_verdict(
+                                    phase,
                                     mode,
                                     scope,
                                     producers,
                                     total,
-                                    &aggregates[group.slot()],
+                                    &aggregates[ReportGroup::Control.slot()],
+                                    &aggregates[ReportGroup::Experiment.slot()],
                                 );
+                                if failed {
+                                    verdicts_failed += 1;
+                                }
                             }
                         }
                     }
@@ -3406,6 +3686,7 @@ mod tests {
                 }
             }
         }
+        println!("report=queue_compare_verdicts total={verdicts_total} failed={verdicts_failed}");
     }
 
     #[test]
@@ -3416,6 +3697,12 @@ mod tests {
             &ReportGroup::ALL,
             ReportGroup::name,
             ReportGroup::parse,
+        );
+        let phases = select_enum_list(
+            "QUEUE_COMPARE_PHASES",
+            &ReportPhase::ALL,
+            ReportPhase::name,
+            ReportPhase::parse,
         );
         let modes = select_enum_list(
             "QUEUE_COMPARE_MODES",
@@ -3447,7 +3734,7 @@ mod tests {
             .build()
             .expect("a multi-thread runtime for the queue report");
         runtime.block_on(queue_compare_report_async(
-            groups, modes, scopes, producers, totals,
+            groups, phases, modes, scopes, producers, totals,
         ));
     }
 }

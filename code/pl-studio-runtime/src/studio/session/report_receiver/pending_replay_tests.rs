@@ -359,7 +359,10 @@ async fn accepted_pending_replay_rejects_conflicting_resident_body_without_wakin
             .await?
             .context("recovered parent Current")?;
         assert_eq!(saved.state.inbox.len(), 1);
-        assert_eq!(saved.state.inbox[0].message, original);
+        assert_eq!(
+            saved.state.inbox.first().map(|record| &record.message),
+            Some(&original)
+        );
         assert_eq!(saved.state.inbox_sequence, 1);
         assert!(
             saved.state.extensions.contains_key(&pending.extension_id()),
@@ -410,7 +413,10 @@ async fn accepted_pending_replay_cleans_up_without_readmitting_even_after_identi
             assert!(saved.state.consumed_message_identities.is_empty());
         } else {
             assert_eq!(saved.state.inbox.len(), 1);
-            assert_eq!(saved.state.inbox[0].message, original);
+            assert_eq!(
+                saved.state.inbox.first().map(|record| &record.message),
+                Some(&original)
+            );
         }
         assert!(fixture.owner.close_session().await.is_empty());
         fixture.stop_writers().await?;
@@ -493,7 +499,10 @@ async fn durable_terminal_recovers_before_first_recipient_pending_flush() -> Res
         .load_current()
         .await?
         .context("parent Current")?;
-    assert_eq!(current.state.inbox[0].message, original);
+    assert_eq!(
+        current.state.inbox.first().map(|record| &record.message),
+        Some(&original)
+    );
     assert!(
         fixture
             .owner

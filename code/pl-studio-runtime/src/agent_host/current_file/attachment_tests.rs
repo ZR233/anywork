@@ -11,7 +11,7 @@ use any_agent::{
         current::{
             CurrentModelCall, PendingStepInput, RuntimeEpoch, SavedModelPhase, ThreadCurrent,
         },
-        inbox::{InboxRecord, ThreadMessage},
+        inbox::{InboxRecord, InboxRecords, ThreadMessage},
         input::{InputRecord, InputState, ThreadInput},
     },
     tool::ToolOutput,
@@ -297,14 +297,22 @@ async fn tool_result_current_upgrade_preserves_pending_inbox_body_and_resources(
         anyhow::bail!("old attachment was not preserved")
     };
     assert_eq!(decode_attachment(payload)?.unwrap().reference, resource);
-    let notice = &saved.state.inbox[0].message;
+    let notice = &saved
+        .state
+        .inbox
+        .first()
+        .expect("fixture inbox holds one record")
+        .message;
     assert_eq!(notice.payload.format(), "pl.core.tool-result-reference");
     assert_eq!(notice.payload.content(), "source-call");
     assert_eq!(notice.context, delivery.delivered_context);
     let original_notice = notice.clone();
     saved.reconcile_saved_local_state()?;
     assert_eq!(saved.state.inbox.len(), 1);
-    assert_eq!(saved.state.inbox[0].message, original_notice);
+    assert_eq!(
+        saved.state.inbox.first().map(|record| &record.message),
+        Some(&original_notice)
+    );
     coordinator
         .upgrade_current_for_recovery(THREAD, root.to_owned())
         .await?;
@@ -352,17 +360,21 @@ fn current_in(slot: Slot, content: ContextContent, epoch: RuntimeEpoch) -> Threa
             .into()
         }
         Slot::Inbox => {
-            current.state.inbox = vec![InboxRecord {
-                sequence: 1,
-                message: ThreadMessage {
-                    id: "pending-message".into(),
-                    source_id: "sender".into(),
-                    kind: Default::default(),
-                    payload: OpaquePayload::text("message body"),
-                    context: vec![content],
-                },
-            }]
-            .into()
+            let mut inbox = InboxRecords::default();
+            assert!(
+                inbox.insert(InboxRecord {
+                    sequence: 1,
+                    message: ThreadMessage {
+                        id: "pending-message".into(),
+                        source_id: "sender".into(),
+                        kind: Default::default(),
+                        payload: OpaquePayload::text("message body"),
+                        context: vec![content],
+                    },
+                }),
+                "fixture inbox record must be admissible"
+            );
+            current.state.inbox = inbox;
         }
         Slot::RuntimeFact => {
             current.state.runtime_facts = vec![RuntimeFact {

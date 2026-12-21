@@ -4,31 +4,33 @@ use crate::tool_support::prepare_text;
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use any_agent::{
     context::{ContextSnapshot, ContextSource, OpaquePayload},
+    control::{ProgramTiming, ProgramWake, register_run_code},
     model::{
         DynModelSession, ModelError, ModelFailureKind, ModelProgress, ModelRequest, ModelSession,
         ModelStepOutput, ModelTextChannel, ObservedItemKind, ObservedPart, ObservedPartIdentity,
-        ObservedPartKind, PreparedModelCall, ProviderPartIdentity,
+        ObservedPartKind, PreparedModelCall, ProviderPartIdentity, ToolProgressUpdate,
     },
     thread::{
         AgentHost, ContinuationReason, CoreEvent, CoreLiveEvent, ExecutionPhase, ModelStepLimit,
-        ResumeRequest, ThreadError, TurnOutcome, TurnState,
+        ResumeRequest, TaskAccess, ThreadError, TurnOutcome, TurnState,
         current::{RuntimeEpoch, ThreadCurrent},
         input::{InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput},
+        task::TaskStatus,
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, ToolError},
+        opaque::{CallContext, Registration, RuntimeTool, ToolError},
     },
 };
 use pl_agent_tool::Tool;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use support::{response, text};
 
@@ -1483,6 +1485,16 @@ impl LatencyHistogram {
         }
         u64::try_from(self.sum_ns / u128::from(self.count)).unwrap_or(u64::MAX)
     }
+
+    /// Adds every bucket and counter of another fixed-size histogram into this one.
+    fn absorb(&mut self, other: &Self) {
+        for (slot, count) in self.buckets.iter_mut().zip(other.buckets.iter()) {
+            *slot += *count;
+        }
+        self.count += other.count;
+        self.max_ns = self.max_ns.max(other.max_ns);
+        self.sum_ns += other.sum_ns;
+    }
 }
 
 /// Prints one `group=... metric=...` row in nanoseconds, microseconds and milliseconds.
@@ -2605,7 +2617,11 @@ const PRESSURE_MANY_LOOP_UPDATES: usize = 1000;
 const PRESSURE_STORE_ONLY_LOOPS: usize = 100;
 const PRESSURE_STORE_ONLY_UPDATES: usize = 100;
 const PRESSURE_AUTHORIZATION_NOTIFICATIONS: usize = 100_000;
-const PRESSURE_WATCH_REPORTS: usize = 1000;
+/// Reliable 1 KiB reports one burst publishes under unique identities. They are immutable Inbox
+/// facts, not live previews.
+const PRESSURE_RELIABLE_REPORT_BURST: usize = 1000;
+/// Bounded preview updates one real watch source reports under one fixed part identity.
+const PRESSURE_WATCH_PREVIEW_UPDATES: usize = 1000;
 const PRESSURE_CALLERS: usize = 16;
 const PRESSURE_PER_CALLER: usize = 16;
 const PRESSURE_COMMAND_BURST: usize = 10_000;
@@ -3524,7 +3540,7 @@ async fn owner_pressure_report_async() {
     let owner_gate_ms = PRESSURE_OWNER_GATE.as_millis();
     let filter = scenario_filter().map_or_else(|| "all".to_owned(), |names| names.join("+"));
     println!(
-        "report=owner_pressure runtime=multi_thread workers=2 payload_bytes={PRESSURE_PAYLOAD_BYTES} single_loop_updates={PRESSURE_SINGLE_LOOP_UPDATES} many_loops={PRESSURE_MANY_LOOPS} many_loop_updates={PRESSURE_MANY_LOOP_UPDATES} store_only_loops={PRESSURE_STORE_ONLY_LOOPS} store_only_updates={PRESSURE_STORE_ONLY_UPDATES} authorization_notifications={PRESSURE_AUTHORIZATION_NOTIFICATIONS} watch_reports={PRESSURE_WATCH_REPORTS} command_burst={PRESSURE_COMMAND_BURST} command_burst_messages={PRESSURE_COMMAND_BURST_MESSAGES} callers={PRESSURE_CALLERS} paused_messages={PRESSURE_PAUSED_MESSAGES} paused_inputs={PRESSURE_PAUSED_INPUTS} serial_messages={PRESSURE_SERIAL_MESSAGES} serial_inputs={PRESSURE_SERIAL_INPUTS} sustained_messages={PRESSURE_SUSTAINED_MESSAGES} model_gate_ms={model_gate_ms} owner_gate_ms={owner_gate_ms} scenario_filter={filter}"
+        "report=owner_pressure runtime=multi_thread workers=2 payload_bytes={PRESSURE_PAYLOAD_BYTES} single_loop_updates={PRESSURE_SINGLE_LOOP_UPDATES} many_loops={PRESSURE_MANY_LOOPS} many_loop_updates={PRESSURE_MANY_LOOP_UPDATES} store_only_loops={PRESSURE_STORE_ONLY_LOOPS} store_only_updates={PRESSURE_STORE_ONLY_UPDATES} authorization_notifications={PRESSURE_AUTHORIZATION_NOTIFICATIONS} reliable_report_burst={PRESSURE_RELIABLE_REPORT_BURST} watch_preview_updates={PRESSURE_WATCH_PREVIEW_UPDATES} command_burst={PRESSURE_COMMAND_BURST} command_burst_messages={PRESSURE_COMMAND_BURST_MESSAGES} callers={PRESSURE_CALLERS} paused_messages={PRESSURE_PAUSED_MESSAGES} paused_inputs={PRESSURE_PAUSED_INPUTS} serial_messages={PRESSURE_SERIAL_MESSAGES} serial_inputs={PRESSURE_SERIAL_INPUTS} sustained_messages={PRESSURE_SUSTAINED_MESSAGES} model_gate_ms={model_gate_ms} owner_gate_ms={owner_gate_ms} scenario_filter={filter}"
     );
     for (label, loops, updates, store_only) in [
         ("loops_1", 1, PRESSURE_SINGLE_LOOP_UPDATES, false),
@@ -3585,40 +3601,62 @@ async fn owner_pressure_report_async() {
             tokio::time::sleep_until(tokio::time::Instant::from_std(gate_deadline)).await;
         }
         probe.gate.release();
-        let mut durations = LatencyHistogram::new();
-        for index in 0..PRESSURE_WATCH_REPORTS {
-            let id = format!("watch-{index}");
-            let message = pressure_message(&id, "tool:watch".into(), pressure_payload(&id));
-            let started = Instant::now();
-            host.publish_external_report(message, Vec::new(), false)
-                .await
-                .expect("the watch report is accepted");
-            durations.record(started.elapsed());
-        }
-        histogram_row("watch_updates", "report_to_receipt", &durations, "");
         let binding = apply_final_authorization(&host).await;
         assert_eq!(
             binding,
             Some("final-authorization"),
             "the scan ends on the newest authorization"
         );
-        let snapshot = host.snapshot();
-        assert!(
-            snapshot.inbox_sequence >= PRESSURE_WATCH_REPORTS as u64,
-            "the owner drained every watch report after the authorization burst"
-        );
         let burst_ms = authorization.as_secs_f64() * 1000.0;
-        let newest = snapshot
-            .inbox
-            .last()
-            .map_or_else(|| "N/A".to_owned(), |record| record.message.id.clone());
         println!(
-            "group=authorization summary notifications={PRESSURE_AUTHORIZATION_NOTIFICATIONS} burst_ms={burst_ms:.3} watch_reports={PRESSURE_WATCH_REPORTS} newest_identity={newest} final_binding={} owner_responsive=true",
+            "group=authorization summary notifications={PRESSURE_AUTHORIZATION_NOTIFICATIONS} burst_ms={burst_ms:.3} final_binding={} owner_responsive=true note=authorization_dirty_coalescing_only",
             binding.unwrap_or("N/A")
         );
         host.close().await.expect("the report thread closes");
     } else {
         println!("group=authorization skipped=scenario_filter");
+    }
+    if scenario_enabled("reliable_report_burst") {
+        let (host, probe) = gated_owner_thread("reliable_report_burst").await;
+        probe.gate.release();
+        let mut durations = LatencyHistogram::new();
+        let mut newest = String::new();
+        for index in 0..PRESSURE_RELIABLE_REPORT_BURST {
+            let id = format!("reliable-report-{index}");
+            let message = pressure_message(&id, "tool:report".into(), pressure_payload(&id));
+            let started = Instant::now();
+            host.publish_external_report(message, Vec::new(), false)
+                .await
+                .expect("the reliable report is accepted");
+            durations.record(started.elapsed());
+            newest = id;
+        }
+        histogram_row("reliable_report_burst", "report_to_receipt", &durations, "");
+        let snapshot = host.snapshot();
+        assert!(
+            snapshot.inbox_sequence >= PRESSURE_RELIABLE_REPORT_BURST as u64,
+            "every reliable report reached the admission watermark"
+        );
+        let newest_identity = snapshot
+            .inbox
+            .last()
+            .map_or_else(|| "N/A".to_owned(), |record| record.message.id.clone());
+        assert_eq!(
+            newest_identity, newest,
+            "the newest reliable report is the one the Inbox holds last"
+        );
+        println!(
+            "group=reliable_report_burst summary reports={PRESSURE_RELIABLE_REPORT_BURST} payload_bytes={PRESSURE_PAYLOAD_BYTES} inbox_sequence={} newest_identity={newest_identity} note=every_report_is_a_reliable_immutable_inbox_fact",
+            snapshot.inbox_sequence
+        );
+        host.close().await.expect("the report thread closes");
+    } else {
+        println!("group=reliable_report_burst skipped=scenario_filter");
+    }
+    if scenario_enabled("watch_updates") {
+        preview_watch_updates().await;
+    } else {
+        println!("group=watch_updates skipped=scenario_filter");
     }
     if scenario_enabled("command_burst") {
         let (host, probe) = gated_owner_thread("command_burst").await;
@@ -4028,15 +4066,15 @@ fn owner_memory_report() {
 // Sustained stress report
 // ---------------------------------------------------------------------------
 
-/// Independent report sources that keep publishing progress during the sustained run.
+/// Independent preview sources that keep reporting live output during the sustained run.
 const SUSTAINED_SOURCES: usize = 100;
-/// Total source updates per second across every source.
+/// Total preview versions generated per second across every source.
 const SUSTAINED_UPDATES_PER_SECOND: usize = 1000;
-/// Wall-clock length of the sustained window unless `ANYWORK_SUSTAINED_SECONDS` overrides it.
+/// Wall-clock length of the preview window unless `ANYWORK_SUSTAINED_SECONDS` overrides it.
 const SUSTAINED_SECONDS: u64 = 30 * 60;
-/// Trials of each insertion variant: JoinNext, interrupt_turn and direct interrupt().
+/// Trials of each insertion or stop variant unless `ANYWORK_SUSTAINED_VARIANT_TRIALS` overrides it.
 const SUSTAINED_VARIANT_TRIALS: usize = 100;
-/// How often the sustained run prints depth, rates, RSS and its counters.
+/// How often the preview window prints depth, rates, RSS and its counters.
 const SUSTAINED_PROGRESS_INTERVAL: Duration = Duration::from_secs(60);
 /// How long the old request waits for its first packet before it settles on its own. A round that
 /// never steers therefore appears as a missed round instead of a silent timeout.
@@ -4044,6 +4082,334 @@ const SUSTAINED_FIRST_PACKET_WAIT: Duration = Duration::from_secs(30);
 /// Upper bound on every wait one round performs.
 const SUSTAINED_ROUND_TIMEOUT: Duration = Duration::from_secs(60);
 const SUSTAINED_NS_PER_SECOND: u64 = 1_000_000_000;
+/// Fixed producer-chosen output identity every preview source reports under.
+const SUSTAINED_PREVIEW_PART: &str = "live-preview";
+/// Bounded preview body: every accepted replace keeps the live window at exactly this size
+/// instead of growing a reliable history record.
+const SUSTAINED_PREVIEW_BYTES: usize = 256;
+/// Upper bound on confirming the last preview, releasing every source and waiting for their
+/// terminal states, the Inbox consumption and the natural end of the Turn.
+const SUSTAINED_SETTLE_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// One generated preview version and its bounded body.
+#[derive(Debug)]
+struct PreviewVersion {
+    version: u64,
+    text: Arc<str>,
+}
+
+/// Builds the bounded preview body of one source version.
+fn preview_text(source: usize, version: u64) -> Arc<str> {
+    let mut body = format!("source={source} version={version} ");
+    while body.len() < SUSTAINED_PREVIEW_BYTES {
+        body.push('x');
+    }
+    assert_eq!(
+        body.len(),
+        SUSTAINED_PREVIEW_BYTES,
+        "the preview body keeps its bounded size"
+    );
+    Arc::from(body)
+}
+
+/// Fixed-size counters of one preview source. Nothing here grows with the number of reports.
+#[derive(Debug, Default)]
+struct PreviewCounters {
+    generated: AtomicU64,
+    attempted: AtomicU64,
+    enqueued: AtomicU64,
+    acked: AtomicU64,
+    refused: AtomicU64,
+    coalesced: AtomicU64,
+    missed_ticks: AtomicU64,
+    last_generated_version: AtomicU64,
+    last_accepted_version: AtomicU64,
+}
+
+/// Fixed-size totals over every preview source of one pressure fixture.
+#[derive(Debug, Default, Clone, Copy)]
+struct PreviewTotals {
+    generated: u64,
+    attempted: u64,
+    enqueued: u64,
+    acked: u64,
+    refused: u64,
+    coalesced: u64,
+    missed_ticks: u64,
+    last_generated_version: u64,
+    last_accepted_version: u64,
+}
+
+/// One live preview source: a real `run_code` Program task owns the call identity and its report
+/// pump replaces one fixed part with the newest generated version.
+struct PreviewSource {
+    index: usize,
+    part: Arc<str>,
+    counters: PreviewCounters,
+    latency: Mutex<LatencyHistogram>,
+    watch_tx: watch::Sender<PreviewVersion>,
+    access: Mutex<Option<TaskAccess>>,
+    task_id: Mutex<Option<String>>,
+    release: tokio_util::sync::CancellationToken,
+}
+
+impl PreviewSource {
+    fn new(index: usize) -> Self {
+        let (watch_tx, _) = watch::channel(PreviewVersion {
+            version: 0,
+            text: preview_text(index, 0),
+        });
+        Self {
+            index,
+            part: Arc::from(SUSTAINED_PREVIEW_PART),
+            counters: PreviewCounters::default(),
+            latency: Mutex::new(LatencyHistogram::new()),
+            watch_tx,
+            access: Mutex::new(None),
+            task_id: Mutex::new(None),
+            release: tokio_util::sync::CancellationToken::new(),
+        }
+    }
+
+    fn access(&self) -> TaskAccess {
+        self.access
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the preview Program task access exists after the preparation barrier")
+    }
+
+    fn task_id(&self) -> String {
+        self.task_id
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the preview Program task identity exists after the preparation barrier")
+    }
+}
+
+/// The whole preview source set shared by the Program tool, the parent model and the report.
+struct PreviewFixture {
+    sources: Vec<Arc<PreviewSource>>,
+    started: AtomicUsize,
+}
+
+impl PreviewFixture {
+    fn new(sources: usize) -> Arc<Self> {
+        Arc::new(Self {
+            sources: (0..sources)
+                .map(|index| Arc::new(PreviewSource::new(index)))
+                .collect(),
+            started: AtomicUsize::new(0),
+        })
+    }
+
+    fn totals(&self) -> PreviewTotals {
+        let mut totals = PreviewTotals::default();
+        for source in &self.sources {
+            let counters = &source.counters;
+            totals.generated += counters.generated.load(Ordering::Relaxed);
+            totals.attempted += counters.attempted.load(Ordering::Relaxed);
+            totals.enqueued += counters.enqueued.load(Ordering::Relaxed);
+            totals.acked += counters.acked.load(Ordering::Relaxed);
+            totals.refused += counters.refused.load(Ordering::Relaxed);
+            totals.coalesced += counters.coalesced.load(Ordering::Relaxed);
+            totals.missed_ticks += counters.missed_ticks.load(Ordering::Relaxed);
+            totals.last_generated_version = totals
+                .last_generated_version
+                .max(counters.last_generated_version.load(Ordering::Relaxed));
+            totals.last_accepted_version = totals
+                .last_accepted_version
+                .max(counters.last_accepted_version.load(Ordering::Relaxed));
+        }
+        totals
+    }
+}
+
+/// Merges every source's fixed-size report histogram into one report row.
+fn merged_preview_latency(fixture: &PreviewFixture) -> LatencyHistogram {
+    let mut merged = LatencyHistogram::new();
+    for source in &fixture.sources {
+        merged.absorb(&source.latency.lock().unwrap());
+    }
+    merged
+}
+
+/// The real `run_code` Program of one preview source: it publishes its task access, holds the same
+/// Turn while the window runs and returns when the report releases every source.
+struct PreviewSourceTool {
+    fixture: Arc<PreviewFixture>,
+}
+
+impl Tool for PreviewSourceTool {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &pl_agent_tool::ToolDefinition {
+        crate::native_program::definition()
+    }
+
+    async fn execute(
+        &self,
+        input: OpaquePayload,
+        context: CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let arguments: serde_json::Value =
+            serde_json::from_str(input.content()).map_err(ToolError::new)?;
+        let index = arguments["arguments"]["source"]
+            .as_u64()
+            .ok_or_else(|| ToolError::new(std::io::Error::other("expected preview source index")))?
+            as usize;
+        let source = self
+            .fixture
+            .sources
+            .get(index)
+            .ok_or_else(|| ToolError::new(std::io::Error::other("unknown preview source")))?;
+        let access = context.tasks.clone().expect("Program task access");
+        *source.task_id.lock().unwrap() = Some(access.current_task_id().to_owned());
+        *source.access.lock().unwrap() = Some(access);
+        self.fixture.started.fetch_add(1, Ordering::SeqCst);
+        tokio::select! {
+            () = source.release.cancelled() => Ok(ToolOutput::json(
+                serde_json::json!({"source": index, "released": true})
+            )),
+            () = context.cancellation.cancelled() => Err(ToolError::new(ThreadError::TaskInterrupted)),
+        }
+    }
+}
+
+/// Registers the preview source `run_code` Program with explicit no-timer timing: the Program is
+/// a real long-running background call, so it never needs an artificial wake clock or timeout.
+fn preview_source_program(fixture: Arc<PreviewFixture>) -> Registration {
+    let prepared = Registration::prepare(
+        "run_code".into(),
+        crate::native_program::definition().clone(),
+        false,
+    )
+    .expect("the preview source program definition is valid");
+    register_run_code(
+        prepared.attach(RuntimeTool::new(PreviewSourceTool { fixture })),
+        |_| {
+            Ok(ProgramTiming {
+                wake: ProgramWake::Disabled,
+                timeout: None,
+            })
+        },
+    )
+    .expect("the preview source program timing is accepted")
+}
+
+/// Real watch latest-value coverage: one running Program task reports a bounded preview under one
+/// fixed part identity and the consumer only ever reads the newest accepted value from the
+/// snapshot, never a replayed delta queue.
+async fn preview_watch_updates() {
+    let fixture = PreviewFixture::new(1);
+    let probe = SustainedProbe::new(Some(Arc::clone(&fixture)));
+    let host = support::start(
+        "pressure-watch-updates".into(),
+        DynModelSession::new(SustainedProvider {
+            probe: Arc::clone(&probe),
+        }),
+    )
+    .await
+    .expect("the watch updates thread starts");
+    host.register_tools(crate::native_program::controls(vec![
+        preview_source_program(Arc::clone(&fixture)),
+    ]))
+    .await
+    .expect("the watch source Program registers");
+    probe.begin_startup();
+    host.submit_input(
+        msg("watch-start", "start the watch source"),
+        Some(unlimited_driver()),
+    )
+    .await
+    .expect("the watch startup input is accepted");
+    wait_counter(
+        &fixture.started,
+        1,
+        SUSTAINED_ROUND_TIMEOUT,
+        "the watch source Program task access",
+    )
+    .await;
+    let source = Arc::clone(&fixture.sources[0]);
+    let access = source.access();
+    let updates = PRESSURE_WATCH_PREVIEW_UPDATES as u64;
+    let mut durations = LatencyHistogram::new();
+    for version in 1..=updates {
+        let started = Instant::now();
+        access
+            .report_output(ToolProgressUpdate::replace(
+                Arc::clone(&source.part),
+                preview_text(source.index, version),
+            ))
+            .await
+            .expect("every watch preview update is accepted");
+        durations.record(started.elapsed());
+    }
+    let snapshot = host.snapshot();
+    let task_id = source.task_id();
+    let progress = snapshot
+        .tool_progress
+        .get(&task_id)
+        .expect("the running watch source keeps its bounded live window");
+    let part = progress
+        .part(&source.part)
+        .expect("the fixed watch part identity exists");
+    assert_eq!(
+        progress.version(),
+        updates,
+        "every accepted replace advanced the shared live window once"
+    );
+    assert_eq!(
+        part.version(),
+        updates,
+        "the fixed part version is the newest accepted update"
+    );
+    assert_eq!(
+        progress.parts().len(),
+        1,
+        "one fixed identity owns exactly one live part"
+    );
+    assert_eq!(
+        part.len(),
+        SUSTAINED_PREVIEW_BYTES,
+        "the live window keeps its bounded body"
+    );
+    assert_eq!(
+        part.text(),
+        preview_text(source.index, updates).to_string(),
+        "the consumer reads the newest preview value"
+    );
+    histogram_row("watch_updates", "report_to_receipt", &durations, "");
+    println!(
+        "group=watch_updates summary updates={updates} parts=1 part={} latest_part_version={} bounded_bytes={} latest_value_source=snapshot_latest_progress note=same_source_same_identity_reads_the_newest_preview_only",
+        source.part,
+        part.version(),
+        part.len(),
+    );
+    source.release.cancel();
+    settle_report_thread(&host, SUSTAINED_ROUND_TIMEOUT).await;
+    host.close().await.expect("the watch updates thread closes");
+}
+
+/// One running source: the stop tokens of its generator and its report pump.
+struct PreviewRuntime {
+    generation_stop: tokio_util::sync::CancellationToken,
+    pump_stop: tokio_util::sync::CancellationToken,
+}
+
+/// What finishing one pressure fixture measured, beside its fixed-size totals.
+struct PreviewDrain {
+    confirm_last: Duration,
+    drain: Duration,
+    totals: PreviewTotals,
+    report_latency: LatencyHistogram,
+    pending_inbox_records: usize,
+    retained_context_records: usize,
+}
 
 /// Which shape the old request of a round takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -4051,16 +4417,19 @@ enum SustainedOldShape {
     /// The old request waits for its first packet and stops when the runtime withdraws it.
     #[default]
     FirstPacket,
-    /// The old request parks on a wait tool call, the JoinNext-like wake an insertion reaches.
+    /// The old request parks on an explicit wait tool call, the JoinNext-like wake an insertion
+    /// reaches.
     WaitTool,
 }
 
 /// Which side of one round a request belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SustainedRole {
+    /// The step that starts every preview source Program.
+    Startup,
     /// The request that was already in flight when the measured insertion arrived.
     Old,
-    /// The first request admitted afterwards, which carries the measured input.
+    /// Any later request, including the first one that carries the measured input.
     Landing,
 }
 
@@ -4074,6 +4443,9 @@ struct SustainedMarks {
     target_execute: Option<Instant>,
     /// First output of that same request; stays unset when it published nothing.
     target_output: Option<Instant>,
+    /// Attempt identity of that first target-carrying request, so the report can prove its step
+    /// result really committed instead of guessing from a scheduling delay.
+    target_attempt: Option<String>,
     /// How many times the measured input record appears in the newest executed context. A count
     /// instead of a copied identity list keeps the probe independent of the retained history
     /// size, which a 30 minute run must not duplicate into the report itself.
@@ -4085,6 +4457,9 @@ struct SustainedMarks {
 struct SustainedProbe {
     marks: Mutex<SustainedMarks>,
     target: Mutex<String>,
+    fixture: Option<Arc<PreviewFixture>>,
+    startup: AtomicBool,
+    empty_steps: AtomicUsize,
     prepared: AtomicUsize,
     executed: AtomicUsize,
     cancels: AtomicUsize,
@@ -4093,16 +4468,24 @@ struct SustainedProbe {
 }
 
 impl SustainedProbe {
-    fn new() -> Arc<Self> {
+    fn new(fixture: Option<Arc<PreviewFixture>>) -> Arc<Self> {
         Arc::new(Self {
             marks: Mutex::new(SustainedMarks::default()),
             target: Mutex::new(String::new()),
+            fixture,
+            startup: AtomicBool::new(false),
+            empty_steps: AtomicUsize::new(0),
             prepared: AtomicUsize::new(0),
             executed: AtomicUsize::new(0),
             cancels: AtomicUsize::new(0),
             active: AtomicUsize::new(0),
             maximum: AtomicUsize::new(0),
         })
+    }
+
+    /// The next model step starts every preview source Program.
+    fn begin_startup(&self) {
+        self.startup.store(true, Ordering::SeqCst);
     }
 
     /// Starts one round: the next request claim belongs to an old request of this shape.
@@ -4116,6 +4499,9 @@ impl SustainedProbe {
     }
 
     fn claim(&self) -> (SustainedRole, SustainedOldShape) {
+        if self.startup.swap(false, Ordering::SeqCst) {
+            return (SustainedRole::Startup, SustainedOldShape::FirstPacket);
+        }
         let mut marks = self.marks.lock().unwrap();
         let shape = marks.shape;
         if marks.old_pending {
@@ -4151,6 +4537,29 @@ impl Drop for SustainedActive {
     }
 }
 
+/// The real `run_code` calls one startup step emits: one Program per preview source.
+fn preview_source_calls(sources: usize) -> Vec<any_agent::model::ModelToolCall> {
+    (0..sources)
+        .map(|index| any_agent::model::ModelToolCall {
+            call_id: format!("preview-source-{index}"),
+            tool_id: "run_code".into(),
+            arguments: OpaquePayload::new(
+                "application/json",
+                1,
+                serde_json::json!({
+                    "tool": "preview_source",
+                    "arguments": {"source": index},
+                    "spawn": false,
+                })
+                .to_string(),
+            )
+            .expect("valid preview source program arguments"),
+            presentation_contract: None,
+            rejection: None,
+        })
+        .collect()
+}
+
 struct SustainedProvider {
     probe: Arc<SustainedProbe>,
 }
@@ -4165,6 +4574,15 @@ impl ModelSession for SustainedProvider {
             probe.maximum.fetch_max(active, Ordering::SeqCst);
             let _active = SustainedActive(Arc::clone(&probe));
             probe.executed.fetch_add(1, Ordering::SeqCst);
+            if role == SustainedRole::Startup {
+                let sources = probe
+                    .fixture
+                    .as_ref()
+                    .expect("the startup step belongs to a preview pressure thread")
+                    .sources
+                    .len();
+                return Ok(response(&request, preview_source_calls(sources)));
+            }
             let occurrences = probe.target_occurrences(&request.context);
             let is_target = occurrences > 0;
             {
@@ -4172,19 +4590,10 @@ impl ModelSession for SustainedProvider {
                 marks.target_occurrences = occurrences;
                 if is_target && marks.target_execute.is_none() {
                     marks.target_execute = Some(Instant::now());
+                    marks.target_attempt = Some(request.attempt_id.clone());
                 }
             }
             match role {
-                SustainedRole::Landing => {
-                    publish_steer_output(&request, 1);
-                    if is_target {
-                        let mut marks = probe.marks.lock().unwrap();
-                        if marks.target_output.is_none() {
-                            marks.target_output = Some(Instant::now());
-                        }
-                    }
-                    Ok(response(&request, Vec::new()))
-                }
                 SustainedRole::Old => match shape {
                     SustainedOldShape::WaitTool => Ok(response(
                         &request,
@@ -4220,12 +4629,454 @@ impl ModelSession for SustainedProvider {
                         }
                     },
                 },
+                SustainedRole::Landing | SustainedRole::Startup => {
+                    probe.empty_steps.fetch_add(1, Ordering::SeqCst);
+                    publish_steer_output(&request, 1);
+                    if is_target {
+                        let mut marks = probe.marks.lock().unwrap();
+                        if marks.target_output.is_none() {
+                            marks.target_output = Some(Instant::now());
+                        }
+                    }
+                    Ok(response(&request, Vec::new()))
+                }
             }
         }))
     }
 
     async fn close(&mut self) -> Result<(), ModelError> {
         Ok(())
+    }
+}
+
+/// Waits until the Owner publishes a snapshot that satisfies `pred`, within `timeout`.
+async fn wait_snapshot(
+    host: &AgentHost,
+    timeout: Duration,
+    what: &str,
+    pred: impl Fn(&any_agent::thread::ThreadSnapshot) -> bool,
+) {
+    let mut updates = host.subscribe();
+    if pred(&host.snapshot()) {
+        return;
+    }
+    tokio::time::timeout(timeout, async {
+        while let Some(snapshot) = updates.next().await {
+            if pred(&snapshot) {
+                return;
+            }
+        }
+        panic!("the owner closed before {what}");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+/// Waits for one measured insertion to settle inside preview pressure.
+///
+/// The window keeps its Program tasks running, so `execution` never becomes `None` and the old
+/// "owner has no execution" settle helper can never return inside the pressure window. The settled
+/// state is: the request carrying the measured input finished its execute and first output, its
+/// step result is committed, and the Owner is back in the inter-step `Waiting` phase with no
+/// foreground input left.
+async fn settle_preview_trial(
+    host: &AgentHost,
+    probe: &Arc<SustainedProbe>,
+    timeout: Duration,
+    what: &str,
+) {
+    wait_snapshot(host, timeout, what, |snapshot| {
+        let marks = probe.marks.lock().unwrap();
+        let committed = marks.target_attempt.as_ref().is_some_and(|attempt| {
+            snapshot
+                .context
+                .records
+                .contains_id(&format!("{attempt}:output"))
+        });
+        marks.target_execute.is_some()
+            && marks.target_output.is_some()
+            && committed
+            && snapshot.inputs.is_empty()
+            && snapshot
+                .execution
+                .as_ref()
+                .is_some_and(|execution| execution.phase == ExecutionPhase::Waiting)
+    })
+    .await;
+}
+
+/// A live preview pressure fixture: one Thread whose Turn holds every preview source Program.
+struct PreviewPressure {
+    host: AgentHost,
+    probe: Arc<SustainedProbe>,
+    fixture: Arc<PreviewFixture>,
+    runtimes: Vec<PreviewRuntime>,
+    generators: Vec<tokio::task::JoinHandle<()>>,
+    pumps: Vec<tokio::task::JoinHandle<()>>,
+    started: Instant,
+}
+
+impl PreviewPressure {
+    /// Starts `sources` real preview Program tasks on a fresh Thread and waits for the preparation
+    /// barrier: every source owns its `TaskAccess`, the parent model returned its empty tool calls
+    /// and the Owner is back in the inter-step `Waiting` phase. Only then does the clock start.
+    async fn start(label: &str, sources: usize, updates_per_second: usize) -> Self {
+        let per_source = updates_per_second / sources;
+        assert!(
+            per_source > 0,
+            "every preview source generates at least one version per second"
+        );
+        let fixture = PreviewFixture::new(sources);
+        let probe = SustainedProbe::new(Some(Arc::clone(&fixture)));
+        let host = support::start(
+            format!("preview-{label}"),
+            DynModelSession::new(SustainedProvider {
+                probe: Arc::clone(&probe),
+            }),
+        )
+        .await
+        .expect("the preview report thread starts");
+        host.register_tools(crate::native_program::controls(vec![
+            preview_source_program(Arc::clone(&fixture)),
+        ]))
+        .await
+        .expect("the preview source Program registers");
+        // Preparation barrier: one startup model step starts every real source Program.
+        probe.begin_startup();
+        host.submit_input(
+            msg("preview-start", "start every preview source"),
+            Some(unlimited_driver()),
+        )
+        .await
+        .expect("the preview startup input is accepted");
+        wait_counter(
+            &fixture.started,
+            sources,
+            SUSTAINED_ROUND_TIMEOUT,
+            "every preview source Program task access",
+        )
+        .await;
+        // The parent model then returns its empty tool calls and the Owner parks between steps
+        // while the Programs keep the same Turn open.
+        host.submit_input(
+            msg("preview-ready", "the preview sources are ready"),
+            Some(unlimited_driver()),
+        )
+        .await
+        .expect("the preview ready input is accepted");
+        wait_snapshot(
+            &host,
+            SUSTAINED_ROUND_TIMEOUT,
+            "the parent model to return its empty tool calls and park between steps",
+            |snapshot| {
+                probe.empty_steps.load(Ordering::SeqCst) > 0
+                    && snapshot.inputs.is_empty()
+                    && snapshot
+                        .execution
+                        .as_ref()
+                        .is_some_and(|execution| execution.phase == ExecutionPhase::Waiting)
+            },
+        )
+        .await;
+        let started = Instant::now();
+        let interval_ns = SUSTAINED_NS_PER_SECOND / per_source as u64;
+        let mut runtimes = Vec::with_capacity(sources);
+        let mut generators = Vec::with_capacity(sources);
+        let mut pumps = Vec::with_capacity(sources);
+        for source in &fixture.sources {
+            let source = Arc::clone(source);
+            let access = source.access();
+            let generation_stop = tokio_util::sync::CancellationToken::new();
+            let pump_stop = tokio_util::sync::CancellationToken::new();
+            generators.push({
+                let source = Arc::clone(&source);
+                let stop = generation_stop.clone();
+                tokio::spawn(async move {
+                    // Absolute deadlines on a monotonic clock: a relative sleep after each
+                    // generation would drift with its cost and never reach the target rate.
+                    let mut tick = 0_u64;
+                    let mut missed = 0_u64;
+                    loop {
+                        tick += 1;
+                        let deadline = started + Duration::from_nanos(interval_ns * tick);
+                        if Instant::now() < deadline {
+                            tokio::select! {
+                                () = stop.cancelled() => break,
+                                () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {}
+                            }
+                        } else {
+                            // The generator reached this deadline after it had already passed, so
+                            // this tick really missed its absolute schedule.
+                            missed += 1;
+                        }
+                        source.counters.generated.fetch_add(1, Ordering::Relaxed);
+                        source
+                            .counters
+                            .last_generated_version
+                            .store(tick, Ordering::Relaxed);
+                        source.watch_tx.send_replace(PreviewVersion {
+                            version: tick,
+                            text: preview_text(source.index, tick),
+                        });
+                    }
+                    source.counters.missed_ticks.store(missed, Ordering::Relaxed);
+                })
+            });
+            pumps.push({
+                let source = Arc::clone(&source);
+                let stop = pump_stop.clone();
+                tokio::spawn(async move {
+                    let mut receiver = source.watch_tx.subscribe();
+                    let mut last_reported = 0_u64;
+                    loop {
+                        tokio::select! {
+                            () = stop.cancelled() => break,
+                            changed = receiver.changed() => {
+                                if changed.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        // Only the newest value is read; the pump awaits its own receipt before it
+                        // reports again, so one source never has two commands in flight and never
+                        // spawns per tick.
+                        let (version, text) = {
+                            let latest = receiver.borrow_and_update();
+                            (latest.version, Arc::clone(&latest.text))
+                        };
+                        if version <= last_reported {
+                            continue;
+                        }
+                        let skipped = version.saturating_sub(last_reported).saturating_sub(1);
+                        source
+                            .counters
+                            .coalesced
+                            .fetch_add(skipped, Ordering::Relaxed);
+                        last_reported = version;
+                        source.counters.attempted.fetch_add(1, Ordering::Relaxed);
+                        source.counters.enqueued.fetch_add(1, Ordering::Relaxed);
+                        let report_started = Instant::now();
+                        match access
+                            .report_output(ToolProgressUpdate::replace(
+                                Arc::clone(&source.part),
+                                Arc::clone(&text),
+                            ))
+                            .await
+                        {
+                            Ok(()) => {
+                                source
+                                    .latency
+                                    .lock()
+                                    .unwrap()
+                                    .record(report_started.elapsed());
+                                source.counters.acked.fetch_add(1, Ordering::Relaxed);
+                                source
+                                    .counters
+                                    .last_accepted_version
+                                    .store(version, Ordering::Relaxed);
+                            }
+                            Err(_) => {
+                                source.counters.refused.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                })
+            });
+            runtimes.push(PreviewRuntime {
+                generation_stop,
+                pump_stop,
+            });
+        }
+        Self {
+            host,
+            probe,
+            fixture,
+            runtimes,
+            generators,
+            pumps,
+            started,
+        }
+    }
+
+    fn totals(&self) -> PreviewTotals {
+        self.fixture.totals()
+    }
+
+    /// Stops generation first, confirms every last preview through its own receipt, then releases
+    /// every source and waits for their terminal states, the Inbox consumption and the natural end
+    /// of the Turn. Confirming and draining are timed separately.
+    async fn finish(self) -> PreviewDrain {
+        let PreviewPressure {
+            host,
+            fixture,
+            runtimes,
+            generators,
+            pumps,
+            ..
+        } = self;
+        let confirm_started = Instant::now();
+        for runtime in &runtimes {
+            runtime.generation_stop.cancel();
+        }
+        for generator in generators {
+            generator
+                .await
+                .expect("a preview source generator task joins");
+        }
+        // Every source confirms its last generated version through its own report receipt.
+        let confirm_deadline = Instant::now() + SUSTAINED_SETTLE_TIMEOUT;
+        loop {
+            let pending = fixture.sources.iter().any(|source| {
+                source
+                    .counters
+                    .last_accepted_version
+                    .load(Ordering::Relaxed)
+                    < source
+                        .counters
+                        .last_generated_version
+                        .load(Ordering::Relaxed)
+            });
+            if !pending {
+                break;
+            }
+            assert!(
+                Instant::now() < confirm_deadline,
+                "every preview source confirms its last generated version"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let confirm_last = confirm_started.elapsed();
+        // The newest accepted value is the single bounded live window of its own running call.
+        let snapshot = host.snapshot();
+        for source in &fixture.sources {
+            let last_generated = source
+                .counters
+                .last_generated_version
+                .load(Ordering::Relaxed);
+            if last_generated == 0 {
+                continue;
+            }
+            let task_id = source.task_id();
+            let progress = snapshot
+                .tool_progress
+                .get(&task_id)
+                .expect("a running preview source keeps its bounded live window");
+            let part = progress
+                .part(&source.part)
+                .expect("the fixed preview part identity exists");
+            assert_eq!(
+                part.len(),
+                SUSTAINED_PREVIEW_BYTES,
+                "the preview body stays bounded"
+            );
+            assert_eq!(
+                part.version(),
+                source.counters.acked.load(Ordering::Relaxed),
+                "every acknowledged replace advanced the part once"
+            );
+            assert_eq!(
+                part.text(),
+                preview_text(source.index, last_generated).to_string(),
+                "the newest preview is the last generated version"
+            );
+        }
+        let drain_started = Instant::now();
+        for runtime in &runtimes {
+            runtime.pump_stop.cancel();
+        }
+        for pump in pumps {
+            pump.await.expect("a preview source report pump joins");
+        }
+        for source in &fixture.sources {
+            source.release.cancel();
+        }
+        let task_ids: Vec<String> = fixture
+            .sources
+            .iter()
+            .map(|source| source.task_id())
+            .collect();
+        wait_snapshot(
+            &host,
+            SUSTAINED_SETTLE_TIMEOUT,
+            "every preview source task to reach its terminal state, the Inbox to drain and the Turn to end",
+            |snapshot| {
+                task_ids.iter().all(|task_id| {
+                    snapshot
+                        .tasks
+                        .get(task_id)
+                        .is_some_and(|task| task.status == TaskStatus::Succeeded)
+                        || snapshot
+                            .terminal_tasks
+                            .iter()
+                            .any(|task| &task.id == task_id && task.status == TaskStatus::Succeeded)
+                }) && snapshot.inbox.is_empty()
+                    && snapshot.inputs.is_empty()
+                    && snapshot.execution.is_none()
+            },
+        )
+        .await;
+        let drain = drain_started.elapsed();
+        let totals = fixture.totals();
+        let report_latency = merged_preview_latency(&fixture);
+        let snapshot = host.snapshot();
+        assert_eq!(
+            totals.refused, 0,
+            "every preview report was accepted while its source task ran"
+        );
+        assert!(
+            snapshot
+                .turns
+                .iter()
+                .all(|turn| !matches!(turn.state, TurnState::Running)),
+            "the preview Turn ends naturally after every source is released"
+        );
+        let pending_inbox_records = snapshot.inbox.len();
+        let retained_context_records = snapshot.context.records.len();
+        host.close()
+            .await
+            .expect("the preview report thread closes");
+        PreviewDrain {
+            confirm_last,
+            drain,
+            totals,
+            report_latency,
+            pending_inbox_records,
+            retained_context_records,
+        }
+    }
+
+    /// Closes an interrupted pressure thread: a stop already withdrew its Turn, so this only
+    /// stops the local generators and pumps, releases the sources and waits for the Thread to
+    /// close.
+    async fn abort(self) -> PreviewTotals {
+        let PreviewPressure {
+            host,
+            fixture,
+            runtimes,
+            generators,
+            pumps,
+            ..
+        } = self;
+        for runtime in &runtimes {
+            runtime.generation_stop.cancel();
+            runtime.pump_stop.cancel();
+        }
+        for source in &fixture.sources {
+            source.release.cancel();
+        }
+        for generator in generators {
+            generator
+                .await
+                .expect("a preview source generator task joins");
+        }
+        for pump in pumps {
+            pump.await.expect("a preview source report pump joins");
+        }
+        let totals = fixture.totals();
+        host.close()
+            .await
+            .expect("the preview pressure thread closes");
+        totals
     }
 }
 
@@ -4287,22 +5138,23 @@ impl SustainedSamples {
     }
 }
 
-/// One cooperative cancellation insertion trial on the sustained thread: the old request waits for
-/// its first packet, the measured input arrives and withdraws it.
+/// One insertion trial: the old request waits for its first packet or parks on the explicit wait
+/// tool, the measured input arrives and the next admitted request carries it.
 async fn sustained_trial(
     host: AgentHost,
     probe: Arc<SustainedProbe>,
     index: u64,
     target: String,
+    shape: SustainedOldShape,
 ) -> SustainedTrial {
-    probe.reset(&target, SustainedOldShape::FirstPacket, true);
+    probe.reset(&target, shape, true);
     let base = format!("sustained-base-{index}");
     let executed_before = probe.executed.load(Ordering::SeqCst);
     host.submit_input(msg(&base, "sustained base"), Some(unlimited_driver()))
         .await
         .expect("the sustained base input is accepted");
-    // T0 is taken only once the old request really waits for its first packet, otherwise the
-    // round would measure the fixture's own start-up instead of the insertion.
+    // T0 is taken only once the old request really reached its execute, otherwise the round would
+    // measure the fixture's own start-up instead of the insertion.
     wait_counter(
         &probe.executed,
         executed_before + 1,
@@ -4317,7 +5169,13 @@ async fn sustained_trial(
         .expect("the sustained target input is accepted");
     assert_eq!(receipt.state, InputState::Pending);
     let t1 = Instant::now();
-    settle_report_thread(&host, SUSTAINED_ROUND_TIMEOUT).await;
+    settle_preview_trial(
+        &host,
+        &probe,
+        SUSTAINED_ROUND_TIMEOUT,
+        "the sustained trial settles between steps",
+    )
+    .await;
 
     let (cancel_observed, target_execute, target_output, occurrences) = {
         let marks = probe.marks.lock().unwrap();
@@ -4342,94 +5200,26 @@ async fn sustained_trial(
     }
 }
 
-/// Runs the sustained window: many progress sources for the whole window plus one cooperative
-/// cancellation insertion trial every second. A tick that arrives while the previous trial is
-/// still unfinished is counted as a missed round instead of overlapping it.
-async fn sustained_window(
+/// Runs the preview window: many real report Programs keep reporting bounded live previews while
+/// one cooperative first-packet insertion trial runs every second. A tick that arrives while the
+/// previous trial is still unfinished is counted as a missed round instead of overlapping it.
+async fn preview_sustained(
     sources: usize,
     seconds: u64,
     updates_per_second: usize,
     ledger: &mut ThresholdLedger,
 ) {
-    let probe = SustainedProbe::new();
-    let host = support::start(
-        "sustained-window".into(),
-        DynModelSession::new(SustainedProvider {
-            probe: Arc::clone(&probe),
-        }),
-    )
-    .await
-    .expect("the sustained report thread starts");
-
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let source_latencies = Arc::new(Mutex::new(LatencyHistogram::new()));
-    let stop = Arc::new(AtomicBool::new(false));
-    let per_source = updates_per_second / sources;
-    assert!(
-        per_source > 0,
-        "every sustained source publishes at least once per second"
-    );
-    let mut producers = Vec::with_capacity(sources);
-    for source in 0..sources {
-        let host = host.clone();
-        let accepted = Arc::clone(&accepted);
-        let source_latencies = Arc::clone(&source_latencies);
-        let stop = Arc::clone(&stop);
-        producers.push(std::thread::spawn(move || {
-            // Absolute deadlines on a monotonic clock: a relative sleep after each publish would
-            // drift with the publish cost and never reach the configured rate.
-            let interval = Duration::from_nanos(SUSTAINED_NS_PER_SECOND / per_source as u64);
-            let started = Instant::now();
-            let mut tick = 0_u32;
-            let mut previous = 0_u64;
-            loop {
-                if stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                tick += 1;
-                let deadline = started + interval * tick;
-                let now = Instant::now();
-                if now < deadline {
-                    std::thread::sleep(deadline - now);
-                }
-                if stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                let id = format!("sustained-source-{source}-{tick}");
-                let message = pressure_message(
-                    &id,
-                    format!("tool:sustained-{source}"),
-                    pressure_payload(&id),
-                );
-                let send_started = Instant::now();
-                let sequence = futures::executor::block_on(host.publish_external_report(
-                    message,
-                    Vec::new(),
-                    false,
-                ))
-                .expect("a sustained source update is accepted");
-                source_latencies
-                    .lock()
-                    .unwrap()
-                    .record(send_started.elapsed());
-                assert!(
-                    sequence > previous,
-                    "one sustained source never receives an admission sequence twice"
-                );
-                previous = sequence;
-                accepted.fetch_add(1, Ordering::SeqCst);
-            }
-        }));
-    }
-
-    let window_started = Instant::now();
+    let pressure = PreviewPressure::start("sustained", sources, updates_per_second).await;
+    let host = pressure.host.clone();
+    let probe = Arc::clone(&pressure.probe);
+    let window_started = pressure.started;
     let window_end = window_started + Duration::from_secs(seconds);
     let mut samples = SustainedSamples::default();
     let mut pending: Option<tokio::task::JoinHandle<SustainedTrial>> = None;
     let mut tick = 0_u64;
     let mut minute = 0_u64;
     let mut next_report = window_started + SUSTAINED_PROGRESS_INTERVAL;
-    let mut reported_accepted = 0_usize;
+    let mut reported_generated = 0_u64;
     loop {
         let scheduled = window_started + Duration::from_secs(tick + 1);
         let wake = scheduled.min(window_end);
@@ -4445,23 +5235,24 @@ async fn sustained_window(
             .is_none_or(tokio::task::JoinHandle::is_finished);
         if previous_finished {
             if let Some(handle) = pending.take() {
-                let trial = handle.await.expect("the sustained trial task finished");
+                let trial = handle.await.expect("the preview trial task finished");
                 samples.absorb(trial);
             }
-            let target = format!("sustained-target-{tick}");
+            let target = format!("preview-target-{tick}");
             pending = Some(tokio::spawn(sustained_trial(
                 host.clone(),
                 Arc::clone(&probe),
                 tick,
                 target,
+                SustainedOldShape::FirstPacket,
             )));
         } else {
             samples.missed_rounds += 1;
         }
         if Instant::now() >= next_report {
-            let accepted_now = accepted.load(Ordering::SeqCst);
-            let delta = accepted_now.saturating_sub(reported_accepted);
-            reported_accepted = accepted_now;
+            let totals = pressure.totals();
+            let delta = totals.generated.saturating_sub(reported_generated);
+            reported_generated = totals.generated;
             let elapsed_s = window_started.elapsed().as_secs_f64();
             let rate = delta as f64 / SUSTAINED_PROGRESS_INTERVAL.as_secs_f64();
             let snapshot = host.snapshot();
@@ -4471,7 +5262,12 @@ async fn sustained_window(
             let rounds = samples.rounds;
             let missed = samples.missed_rounds;
             println!(
-                "group=sustained_window minute={minute} elapsed_s={elapsed_s:.0} sources={sources} source_updates_accepted={accepted_now} source_updates_this_minute={delta} source_updates_per_second={rate:.1} queue_depth={} pending_inputs={} retained_context_records={} rss_mib={:.2} hwm_mib={:.2} requests={requests} cancels={cancels} trials={rounds} missed_rounds={missed}",
+                "group=preview_sustained minute={minute} elapsed_s={elapsed_s:.0} sources={sources} preview_versions_generated={} preview_versions_this_minute={delta} preview_versions_per_second={rate:.1} reports_attempted={} reports_enqueued={} reports_acked={} previews_coalesced={} pending_inbox_records={} pending_inputs={} retained_context_records={} rss_mib={:.2} hwm_mib={:.2} requests={requests} cancels={cancels} trials={rounds} missed_rounds={missed}",
+                totals.generated,
+                totals.attempted,
+                totals.enqueued,
+                totals.acked,
+                totals.coalesced,
                 snapshot.inbox.len(),
                 snapshot.inputs.len(),
                 snapshot.context.records.len(),
@@ -4484,33 +5280,38 @@ async fn sustained_window(
     }
     // The last trial of the window still owes its outcome.
     if let Some(handle) = pending.take() {
-        let trial = handle.await.expect("the sustained trial task finished");
+        let trial = handle.await.expect("the preview trial task finished");
         samples.absorb(trial);
     }
-    stop.store(true, Ordering::SeqCst);
-    for producer in producers {
-        producer.join().expect("a sustained source thread joins");
-    }
-    settle_report_thread(&host, SUSTAINED_ROUND_TIMEOUT).await;
-
-    let accepted_total = accepted.load(Ordering::SeqCst);
-    let snapshot = host.snapshot();
-    let source_histogram = source_latencies.lock().unwrap().clone();
-    let elapsed = window_started.elapsed();
-    let per_second = accepted_total as f64 / elapsed.as_secs_f64().max(f64::EPSILON);
+    let window_elapsed = window_started.elapsed();
+    let drain = pressure.finish().await;
+    let totals = drain.totals;
+    let seconds_elapsed = window_elapsed.as_secs_f64().max(f64::EPSILON);
+    let per_second = totals.generated as f64 / seconds_elapsed;
+    let enqueued_per_second = totals.enqueued as f64 / seconds_elapsed;
+    let acked_per_second = totals.acked as f64 / seconds_elapsed;
     histogram_row(
-        "sustained_sources",
-        "publish_to_receipt",
-        &source_histogram,
+        "preview_sustained",
+        "report_to_ack",
+        &drain.report_latency,
         "",
     );
-    histogram_row("sustained_trials", "T1_minus_T0", &samples.accept, "");
-    histogram_row("sustained_trials", "Tc_minus_T0", &samples.cancel, "");
-    histogram_row("sustained_trials", "T2_minus_T0", &samples.execute, "");
-    histogram_row("sustained_trials", "T3_minus_T0", &samples.output, "");
+    histogram_row("preview_sustained", "T1_minus_T0", &samples.accept, "");
+    histogram_row("preview_sustained", "Tc_minus_T0", &samples.cancel, "");
+    histogram_row("preview_sustained", "T2_minus_T0", &samples.execute, "");
+    histogram_row("preview_sustained", "T3_minus_T0", &samples.output, "");
     println!(
-        "group=sustained_window summary elapsed_s={:.0} sources={sources} updates_per_second_target={updates_per_second} source_updates_accepted={accepted_total} source_updates_per_second={per_second:.1} trials={} missed_rounds={} prepared={} requests={} cancels={} lost={} duplicate={} max_concurrency={} retained_context_records={} inbox_sequence={} note=the_thread_retains_its_real_history",
-        elapsed.as_secs_f64(),
+        "group=preview_sustained summary elapsed_s={:.0} sources={sources} updates_per_second_target={updates_per_second} preview_versions_generated={} preview_versions_per_second={per_second:.1} reports_attempted={} reports_enqueued={} reports_acked={} enqueued_per_second={enqueued_per_second:.1} acked_per_second={acked_per_second:.1} previews_coalesced={} missed_ticks={} report_refused={} last_generated_version={} last_accepted_version={} trials={} missed_rounds={} prepared={} requests={} cancels={} lost={} duplicate={} max_concurrency={} confirm_last_ms={:.3} drain_ms={:.3} pending_inbox_records={} retained_context_records={} note=every_source_is_a_real_background_program_reporting_a_bounded_live_window",
+        window_elapsed.as_secs_f64(),
+        totals.generated,
+        totals.attempted,
+        totals.enqueued,
+        totals.acked,
+        totals.coalesced,
+        totals.missed_ticks,
+        totals.refused,
+        totals.last_generated_version,
+        totals.last_accepted_version,
         samples.rounds,
         samples.missed_rounds,
         samples.prepared,
@@ -4519,81 +5320,88 @@ async fn sustained_window(
         samples.lost,
         samples.duplicate,
         samples.max_concurrency,
-        snapshot.context.records.len(),
-        snapshot.inbox_sequence,
+        drain.confirm_last.as_secs_f64() * 1000.0,
+        drain.drain.as_secs_f64() * 1000.0,
+        drain.pending_inbox_records,
+        drain.retained_context_records,
     );
 
     // A required metric may only be N/A where its event does not exist. In this window every
     // trial has a receipt, an execute and a cancellation of the withdrawn old request.
     assert_eq!(
         samples.accept.count, samples.rounds,
-        "every sustained trial reports its receipt"
+        "every preview trial reports its receipt"
     );
     assert_eq!(
         samples.execute.count, samples.rounds,
-        "every sustained trial reaches an execute that carries the measured input"
+        "every preview trial reaches an execute that carries the measured input"
     );
     assert_eq!(
         samples.cancel.count, samples.rounds,
-        "every sustained trial withdraws its old request"
+        "every preview trial withdraws its old request"
     );
-    assert_eq!(samples.lost, 0, "a sustained trial lost its context record");
+    assert_eq!(samples.lost, 0, "a preview trial lost its context record");
     assert_eq!(
         samples.duplicate, 0,
-        "a sustained trial consumed its context record twice"
+        "a preview trial consumed its context record twice"
     );
     assert_eq!(
         samples.max_concurrency, 1,
-        "the sustained thread ran two provider requests at once"
+        "the preview thread ran two provider requests at once"
+    );
+    assert_eq!(
+        totals.refused, 0,
+        "every preview report was accepted while its source task ran"
     );
     assert!(
-        snapshot.inbox_sequence >= accepted_total as u64,
-        "every accepted source update reached the admission watermark"
+        totals.generated > 0,
+        "the preview window generated at least one version"
     );
     if samples.cancels < samples.rounds {
         println!(
-            "group=sustained_window warning=cancellations_below_trials trials={} cancels={}",
+            "group=preview_sustained warning=cancellations_below_trials trials={} cancels={}",
             samples.rounds, samples.cancels
         );
     }
     ledger.check(
-        "sustained_trials/T1_p95",
+        "preview_sustained/T1_p95",
         Duration::from_millis(30),
         samples.accept.percentile_ns(0.95),
         true,
     );
     ledger.check(
-        "sustained_trials/T1_p99",
+        "preview_sustained/T1_p99",
         Duration::from_millis(100),
         samples.accept.percentile_ns(0.99),
         true,
     );
     ledger.check(
-        "sustained_trials/T2_p95",
+        "preview_sustained/T2_p95",
         Duration::from_millis(100),
         samples.execute.percentile_ns(0.95),
         true,
     );
     ledger.check(
-        "sustained_trials/T2_p99",
+        "preview_sustained/T2_p99",
         Duration::from_millis(250),
         samples.execute.percentile_ns(0.99),
         true,
     );
     ledger.check(
-        "sustained_trials/Tc_p95",
+        "preview_sustained/Tc_p95",
         Duration::from_millis(100),
         samples.cancel.percentile_ns(0.95),
         true,
     );
-    host.close()
-        .await
-        .expect("the sustained report thread closes");
 }
 
-/// JoinNext-like variant: every round parks the old request on a wait tool call and measures how
-/// long an insertion needs to reach the execute that carries it.
-async fn sustained_join_next(iterations: usize, ledger: &mut ThresholdLedger) {
+/// Explicit wait backoff variant: every round parks the old request on the explicit `wait` tool
+/// call and measures how long an insertion needs to reach the execute that carries it.
+///
+/// An explicit timer proves the wall-clock backoff and its own cancellation path only; it never
+/// exercises the automatic suspension the Thread really uses between steps, which `auto_wait_steer`
+/// measures separately.
+async fn explicit_wait_backoff(iterations: usize, ledger: &mut ThresholdLedger) {
     let mut accept = LatencyHistogram::new();
     let mut execute = LatencyHistogram::new();
     let mut output = LatencyHistogram::new();
@@ -4602,29 +5410,29 @@ async fn sustained_join_next(iterations: usize, ledger: &mut ThresholdLedger) {
     let mut duplicate = 0_usize;
     let mut max_concurrency = 0_usize;
     for iteration in 0..iterations {
-        let probe = SustainedProbe::new();
+        let probe = SustainedProbe::new(None);
         let host = support::start(
-            format!("sustained-join-next-{iteration}"),
+            format!("explicit-wait-backoff-{iteration}"),
             DynModelSession::new(SustainedProvider {
                 probe: Arc::clone(&probe),
             }),
         )
         .await
-        .expect("the sustained join-next thread starts");
-        let target = format!("sustained-join-target-{iteration}");
+        .expect("the explicit wait backoff thread starts");
+        let target = format!("explicit-wait-target-{iteration}");
         probe.reset(&target, SustainedOldShape::WaitTool, true);
         host.submit_input(
-            msg(&format!("sustained-join-base-{iteration}"), "join base"),
+            msg(&format!("explicit-wait-base-{iteration}"), "backoff base"),
             Some(unlimited_driver()),
         )
         .await
-        .expect("the join base input is accepted");
+        .expect("the backoff base input is accepted");
         wait_execution_phase(&host, ExecutionPhase::Waiting, Duration::from_secs(10)).await;
         let t0 = Instant::now();
         let receipt = host
-            .submit_input(msg(&target, "join target"), Some(unlimited_driver()))
+            .submit_input(msg(&target, "backoff target"), Some(unlimited_driver()))
             .await
-            .expect("the join target input is accepted");
+            .expect("the backoff target input is accepted");
         assert_eq!(receipt.state, InputState::Pending);
         let t1 = Instant::now();
         settle_report_thread(&host, SUSTAINED_ROUND_TIMEOUT).await;
@@ -4651,13 +5459,290 @@ async fn sustained_join_next(iterations: usize, ledger: &mut ThresholdLedger) {
         }
         requests = requests.max(probe.executed.load(Ordering::SeqCst));
         max_concurrency = max_concurrency.max(probe.maximum.load(Ordering::SeqCst));
-        host.close().await.expect("the join-next thread closes");
+        host.close().await.expect("the backoff thread closes");
     }
+    histogram_row("explicit_wait_backoff", "T1_minus_T0", &accept, "");
+    histogram_row("explicit_wait_backoff", "T2_minus_T0", &execute, "");
+    histogram_row("explicit_wait_backoff", "T3_minus_T0", &output, "");
+    println!(
+        "group=explicit_wait_backoff summary trials={iterations} requests={requests} lost={lost} duplicate={duplicate} max_concurrency={max_concurrency} history=fresh_thread_per_round note=explicit_wait_timer_only_it_cannot_replace_the_automatic_suspension"
+    );
+    assert_eq!(
+        accept.count, iterations as u64,
+        "every backoff round reports its receipt"
+    );
+    assert_eq!(
+        execute.count, iterations as u64,
+        "every backoff round reaches its execute"
+    );
+    assert_eq!(lost, 0, "a backoff round lost its measured input");
+    assert_eq!(
+        duplicate, 0,
+        "a backoff round consumed its measured input twice"
+    );
+    assert_eq!(
+        max_concurrency, 1,
+        "the backoff thread ran two provider requests at once"
+    );
+    ledger.check(
+        "explicit_wait_backoff/T2_p95",
+        Duration::from_millis(30),
+        execute.percentile_ns(0.95),
+        true,
+    );
+}
+
+/// Which real automatic suspension keeps the Turn open without an explicit wait tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoWaitShape {
+    /// A host-owned wake lease keeps the Turn parked between steps.
+    LeaseOnly,
+    /// A real running Program task keeps the same Turn open.
+    ProgramSuspend,
+}
+
+impl AutoWaitShape {
+    fn name(self) -> &'static str {
+        match self {
+            Self::LeaseOnly => "lease_only",
+            Self::ProgramSuspend => "program_suspend",
+        }
+    }
+}
+
+/// Automatic wait insertion variant: the Owner parks in `Waiting` because of a real wake source
+/// instead of an explicit wait tool, and the measured input has to reach the next execute that
+/// carries it. No old provider request exists to withdraw, so `Tc` only prints `N/A` when the round
+/// really observed no cancellation event.
+async fn auto_wait_steer(shape: AutoWaitShape, iterations: usize, ledger: &mut ThresholdLedger) {
+    let label = shape.name();
+    let mut accept = LatencyHistogram::new();
+    let mut cancel = LatencyHistogram::new();
+    let mut execute = LatencyHistogram::new();
+    let mut output = LatencyHistogram::new();
+    let mut cancelled_rounds = 0_usize;
+    let mut lost = 0_usize;
+    let mut duplicate = 0_usize;
+    let mut requests = 0_usize;
+    let mut max_concurrency = 0_usize;
+    for iteration in 0..iterations {
+        let fixture = match shape {
+            AutoWaitShape::LeaseOnly => None,
+            AutoWaitShape::ProgramSuspend => Some(PreviewFixture::new(1)),
+        };
+        let probe = SustainedProbe::new(fixture.clone());
+        let host = support::start(
+            format!("auto-wait-{label}-{iteration}"),
+            DynModelSession::new(SustainedProvider {
+                probe: Arc::clone(&probe),
+            }),
+        )
+        .await
+        .expect("the automatic wait thread starts");
+        if let Some(fixture) = &fixture {
+            host.register_tools(crate::native_program::controls(vec![
+                preview_source_program(Arc::clone(fixture)),
+            ]))
+            .await
+            .expect("the automatic wait Program registers");
+        }
+        let lease = match shape {
+            AutoWaitShape::LeaseOnly => Some(
+                host.acquire_wake_lease("auto-wait")
+                    .expect("the wake lease is issued"),
+            ),
+            AutoWaitShape::ProgramSuspend => {
+                probe.begin_startup();
+                None
+            }
+        };
+        host.submit_input(
+            msg(&format!("auto-wait-base-{iteration}"), "auto wait base"),
+            Some(unlimited_driver()),
+        )
+        .await
+        .expect("the automatic wait base input is accepted");
+        if let Some(fixture) = &fixture {
+            wait_counter(
+                &fixture.started,
+                1,
+                SUSTAINED_ROUND_TIMEOUT,
+                "the automatic wait Program task access",
+            )
+            .await;
+        }
+        wait_snapshot(
+            &host,
+            SUSTAINED_ROUND_TIMEOUT,
+            "the Owner to park in Waiting between steps",
+            |snapshot| {
+                snapshot.inputs.is_empty()
+                    && snapshot
+                        .execution
+                        .as_ref()
+                        .is_some_and(|execution| execution.phase == ExecutionPhase::Waiting)
+            },
+        )
+        .await;
+        let target = format!("auto-wait-target-{iteration}");
+        probe.reset(&target, SustainedOldShape::FirstPacket, false);
+        let t0 = Instant::now();
+        let receipt = host
+            .submit_input(msg(&target, "auto wait target"), Some(unlimited_driver()))
+            .await
+            .expect("the automatic wait target input is accepted");
+        assert_eq!(receipt.state, InputState::Pending);
+        let t1 = Instant::now();
+        settle_preview_trial(
+            &host,
+            &probe,
+            SUSTAINED_ROUND_TIMEOUT,
+            "the automatic wait insertion settles",
+        )
+        .await;
+        let (cancel_observed, target_execute, target_output, occurrences) = {
+            let marks = probe.marks.lock().unwrap();
+            (
+                marks.cancel_observed,
+                marks.target_execute,
+                marks.target_output,
+                marks.target_occurrences,
+            )
+        };
+        accept.record(t1.saturating_duration_since(t0));
+        if let Some(at) = target_execute {
+            execute.record(at.saturating_duration_since(t0));
+        }
+        if let Some(at) = target_output {
+            output.record(at.saturating_duration_since(t0));
+        }
+        if let Some(at) = cancel_observed {
+            cancelled_rounds += 1;
+            cancel.record(at.saturating_duration_since(t0));
+        }
+        if occurrences == 0 {
+            lost += 1;
+        }
+        if occurrences > 1 {
+            duplicate += 1;
+        }
+        requests = requests.max(probe.executed.load(Ordering::SeqCst));
+        max_concurrency = max_concurrency.max(probe.maximum.load(Ordering::SeqCst));
+        assert_eq!(
+            probe.cancels.load(Ordering::SeqCst),
+            0,
+            "an automatic wait insertion withdraws no provider request"
+        );
+        drop(lease);
+        if let Some(fixture) = &fixture {
+            fixture.sources[0].release.cancel();
+        }
+        settle_report_thread(&host, SUSTAINED_ROUND_TIMEOUT).await;
+        host.close()
+            .await
+            .expect("the automatic wait thread closes");
+    }
+    let group = format!("auto_wait_steer_{label}");
+    histogram_row(&group, "T1_minus_T0", &accept, "");
+    histogram_row(
+        &group,
+        "Tc_minus_T0",
+        &cancel,
+        " note=N/A_only_because_no_cancellation_event_exists",
+    );
+    histogram_row(&group, "T2_minus_T0", &execute, "");
+    histogram_row(&group, "T3_minus_T0", &output, "");
+    println!(
+        "group={group} summary trials={iterations} shape={label} requests={requests} cancelled_rounds={cancelled_rounds} lost={lost} duplicate={duplicate} max_concurrency={max_concurrency} history=fresh_thread_per_round note=automatic_suspension_not_an_explicit_wait_tool"
+    );
+    assert_eq!(
+        accept.count, iterations as u64,
+        "{label} automatic wait round reports its receipt"
+    );
+    assert_eq!(
+        execute.count, iterations as u64,
+        "{label} automatic wait round reaches its execute"
+    );
+    assert_eq!(
+        output.count, iterations as u64,
+        "{label} automatic wait round publishes its first output"
+    );
+    assert_eq!(
+        cancelled_rounds, 0,
+        "{label} automatic wait insertion cancels no old request"
+    );
+    assert_eq!(
+        lost, 0,
+        "{label} automatic wait round lost its measured input"
+    );
+    assert_eq!(
+        duplicate, 0,
+        "{label} automatic wait round consumed its measured input twice"
+    );
+    assert_eq!(
+        max_concurrency, 1,
+        "{label} automatic wait thread ran two provider requests at once"
+    );
+    ledger.check(
+        &format!("{group}/T2_p95"),
+        Duration::from_millis(30),
+        execute.percentile_ns(0.95),
+        true,
+    );
+}
+
+/// JoinNext-like insertion variant under actual preview pressure: the real preview Program sources
+/// keep reporting while every round parks the old request on the explicit `wait` tool call and
+/// measures how long an insertion needs to reach the execute that carries it.
+async fn sustained_join_next_pressure(
+    sources: usize,
+    updates_per_second: usize,
+    iterations: usize,
+    ledger: &mut ThresholdLedger,
+) {
+    let pressure = PreviewPressure::start("join-next", sources, updates_per_second).await;
+    let host = pressure.host.clone();
+    let probe = Arc::clone(&pressure.probe);
+    let mut accept = LatencyHistogram::new();
+    let mut execute = LatencyHistogram::new();
+    let mut output = LatencyHistogram::new();
+    let mut lost = 0_usize;
+    let mut duplicate = 0_usize;
+    let mut max_concurrency = 0_usize;
+    let mut requests = 0_usize;
+    for iteration in 0..iterations {
+        let target = format!("join-next-target-{iteration}");
+        let trial = sustained_trial(
+            host.clone(),
+            Arc::clone(&probe),
+            iteration as u64,
+            target,
+            SustainedOldShape::WaitTool,
+        )
+        .await;
+        if let Some(value) = trial.accept {
+            accept.record(value);
+        }
+        if let Some(value) = trial.execute {
+            execute.record(value);
+        }
+        if let Some(value) = trial.output {
+            output.record(value);
+        }
+        lost += trial.lost;
+        duplicate += trial.duplicate;
+        max_concurrency = max_concurrency.max(trial.max_concurrency);
+        requests = requests.max(trial.requests);
+    }
+    let drain = pressure.finish().await;
     histogram_row("join_next", "T1_minus_T0", &accept, "");
     histogram_row("join_next", "T2_minus_T0", &execute, "");
     histogram_row("join_next", "T3_minus_T0", &output, "");
     println!(
-        "group=join_next summary trials={iterations} requests={requests} lost={lost} duplicate={duplicate} max_concurrency={max_concurrency} history=fresh_thread_per_round"
+        "group=join_next summary trials={iterations} sources={sources} requests={requests} lost={lost} duplicate={duplicate} max_concurrency={max_concurrency} preview_reports_acked={} confirm_last_ms={:.3} drain_ms={:.3} history=one_pressure_thread_for_every_round",
+        drain.totals.acked,
+        drain.confirm_last.as_secs_f64() * 1000.0,
+        drain.drain.as_secs_f64() * 1000.0,
     );
     assert_eq!(
         accept.count, iterations as u64,
@@ -4676,6 +5761,10 @@ async fn sustained_join_next(iterations: usize, ledger: &mut ThresholdLedger) {
         max_concurrency, 1,
         "the join thread ran two provider requests at once"
     );
+    assert_eq!(
+        drain.totals.refused, 0,
+        "every pressure preview report was accepted while the join rounds ran"
+    );
     ledger.check(
         "join_next/T2_p95",
         Duration::from_millis(30),
@@ -4693,10 +5782,13 @@ enum SustainedStop {
     Interrupt,
 }
 
-/// Targeted stop variant: the old request waits for its first packet, the report stops it and
-/// measures both the confirmation and the moment the provider observes the withdrawal.
+/// Targeted stop variant under actual preview pressure: real preview Program sources report while
+/// the old request waits for its first packet, then the report stops its Turn and measures both the
+/// confirmation and the moment the provider observes the withdrawal.
 async fn sustained_stop_variant(
     stop: SustainedStop,
+    sources: usize,
+    updates_per_second: usize,
     iterations: usize,
     ledger: &mut ThresholdLedger,
 ) {
@@ -4708,17 +5800,13 @@ async fn sustained_stop_variant(
     let mut provider_stop = LatencyHistogram::new();
     let mut observed_cancels = 0_u64;
     let mut max_concurrency = 0_usize;
+    let mut pressure_reports = 0_u64;
     for iteration in 0..iterations {
-        let probe = SustainedProbe::new();
-        let host = support::start(
-            format!("sustained-{label}-{iteration}"),
-            DynModelSession::new(SustainedProvider {
-                probe: Arc::clone(&probe),
-            }),
-        )
-        .await
-        .expect("the sustained stop thread starts");
+        let pressure = PreviewPressure::start(label, sources, updates_per_second).await;
+        let host = pressure.host.clone();
+        let probe = Arc::clone(&pressure.probe);
         probe.reset("", SustainedOldShape::FirstPacket, true);
+        let executed_before = probe.executed.load(Ordering::SeqCst);
         host.submit_input(
             msg(&format!("sustained-stop-base-{iteration}"), "stop base"),
             Some(unlimited_driver()),
@@ -4727,12 +5815,12 @@ async fn sustained_stop_variant(
         .expect("the stop base input is accepted");
         wait_counter(
             &probe.executed,
-            1,
-            Duration::from_secs(10),
+            executed_before + 1,
+            SUSTAINED_ROUND_TIMEOUT,
             "the stop old request execute",
         )
         .await;
-        let (started, confirm_at) = match stop {
+        let (started_at, confirm_at) = match stop {
             SustainedStop::Turn => {
                 let running = host
                     .snapshot()
@@ -4741,28 +5829,28 @@ async fn sustained_stop_variant(
                     .rev()
                     .find(|turn| turn.state == TurnState::Running)
                     .map(|turn| turn.turn_id.clone());
-                let started = Instant::now();
+                let started_at = Instant::now();
                 let accepted = host
                     .interrupt_turn(running)
                     .await
                     .expect("the targeted turn stop is answered");
                 let confirm_at = Instant::now();
                 assert!(accepted, "the running Turn is stopped by its own identity");
-                (started, confirm_at)
+                (started_at, confirm_at)
             }
             SustainedStop::Interrupt => {
-                let started = Instant::now();
+                let started_at = Instant::now();
                 assert!(
                     host.interrupt(),
                     "the active execution generation is withdrawn"
                 );
-                (started, started)
+                (started_at, started_at)
             }
         };
         if stop == SustainedStop::Turn {
-            confirm.record(confirm_at.saturating_duration_since(started));
+            confirm.record(confirm_at.saturating_duration_since(started_at));
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + SUSTAINED_ROUND_TIMEOUT;
         let observed = loop {
             let observed = probe.marks.lock().unwrap().cancel_observed;
             if let Some(observed) = observed {
@@ -4774,18 +5862,18 @@ async fn sustained_stop_variant(
             );
             tokio::time::sleep(Duration::from_millis(1)).await;
         };
-        provider_stop.record(observed.saturating_duration_since(started));
+        provider_stop.record(observed.saturating_duration_since(started_at));
         observed_cancels += probe.cancels.load(Ordering::SeqCst) as u64;
         max_concurrency = max_concurrency.max(probe.maximum.load(Ordering::SeqCst));
-        settle_report_thread(&host, SUSTAINED_ROUND_TIMEOUT).await;
-        host.close().await.expect("the stop thread closes");
+        let totals = pressure.abort().await;
+        pressure_reports += totals.acked;
     }
     if stop == SustainedStop::Turn {
         histogram_row(label, "start_to_confirm", &confirm, "");
     }
     histogram_row(label, "start_to_provider_stop", &provider_stop, "");
     println!(
-        "group={label} summary trials={iterations} provider_cancels={observed_cancels} max_concurrency={max_concurrency} history=fresh_thread_per_round"
+        "group={label} summary trials={iterations} sources={sources} preview_reports_acked={pressure_reports} provider_cancels={observed_cancels} max_concurrency={max_concurrency} history=fresh_pressure_thread_per_round"
     );
     assert_eq!(
         provider_stop.count, iterations as u64,
@@ -4815,6 +5903,611 @@ async fn sustained_stop_variant(
     );
 }
 
+// ---------------------------------------------------------------------------
+// Reliable Inbox stress
+// ---------------------------------------------------------------------------
+
+/// Independent reliable report sources that keep admitting unique Inbox facts.
+const RELIABLE_INBOX_SOURCES: usize = 100;
+/// Total unique Inbox facts admitted per second across every source.
+const RELIABLE_INBOX_UPDATES_PER_SECOND: usize = 1000;
+/// Wall-clock production limit unless `ANYWORK_RELIABLE_INBOX_SECONDS` overrides it.
+const RELIABLE_INBOX_SECONDS: u64 = 60;
+/// Fixed admitted fact total; `0` selects the wall-clock limit instead.
+const RELIABLE_INBOX_TOTAL: u64 = 10_000;
+/// Facts admitted before one qualified input consumes the whole pending backlog.
+const RELIABLE_INBOX_ROUND: u64 = 10_000;
+/// Pre-declared memory safety cutoff: the producers stop admitting once the pending backlog holds
+/// this many payload bytes, so a wrong parameter can never exhaust the host.
+const RELIABLE_INBOX_BACKLOG_BYTES_LIMIT: u64 = 256 * 1024 * 1024;
+/// Upper bound on one round's consumption.
+const RELIABLE_INBOX_CONSUME_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Fixed-size bit set over Inbox admission sequences.
+#[derive(Debug, Default, Clone)]
+struct SequenceSet {
+    words: Vec<u64>,
+    max: u64,
+    duplicates: usize,
+}
+
+impl SequenceSet {
+    fn insert(&mut self, sequence: u64) -> bool {
+        if sequence == 0 {
+            return false;
+        }
+        let index = (sequence - 1) as usize;
+        let word = index / 64;
+        let bit = 1_u64 << (index % 64);
+        if self.words.len() <= word {
+            self.words.resize(word + 1, 0);
+        }
+        if self.words[word] & bit != 0 {
+            self.duplicates += 1;
+            return false;
+        }
+        self.words[word] |= bit;
+        self.max = self.max.max(sequence);
+        true
+    }
+
+    fn contains(&self, sequence: u64) -> bool {
+        sequence > 0 && {
+            let index = (sequence - 1) as usize;
+            self.words
+                .get(index / 64)
+                .is_some_and(|word| word & (1_u64 << (index % 64)) != 0)
+        }
+    }
+}
+
+/// The Inbox sequence a consumed context record carries, if it is one.
+fn inbox_record_sequence(id: &str) -> Option<u64> {
+    id.strip_prefix("inbox:")?.parse::<u64>().ok()
+}
+
+/// What the consuming model steps observed in their frozen contexts.
+#[derive(Debug, Default)]
+struct InboxObservation {
+    /// How many context records were already scanned for consumed Inbox sequences.
+    scanned: usize,
+    /// Bit per admitted sequence: set once when a consumed context record carries it.
+    consumed: Vec<u64>,
+    duplicate: u64,
+    attempts: u64,
+    last_attempt: Option<String>,
+}
+
+impl InboxObservation {
+    fn mark(&mut self, sequence: u64) -> bool {
+        if sequence == 0 {
+            return false;
+        }
+        let index = (sequence - 1) as usize;
+        let word = index / 64;
+        let bit = 1_u64 << (index % 64);
+        if self.consumed.len() <= word {
+            self.consumed.resize(word + 1, 0);
+        }
+        if self.consumed[word] & bit != 0 {
+            return false;
+        }
+        self.consumed[word] |= bit;
+        true
+    }
+
+    fn is_consumed(&self, sequence: u64) -> bool {
+        sequence > 0 && {
+            let index = (sequence - 1) as usize;
+            self.consumed
+                .get(index / 64)
+                .is_some_and(|word| word & (1_u64 << (index % 64)) != 0)
+        }
+    }
+}
+
+/// A quiet provider that proves every consumed Inbox fact exactly once from its frozen context.
+struct InboxStressModel {
+    observation: Arc<Mutex<InboxObservation>>,
+}
+
+impl ModelSession for InboxStressModel {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        let observation = Arc::clone(&self.observation);
+        Ok(PreparedModelCall::new(async move {
+            {
+                let mut observation = observation.lock().unwrap();
+                for record in request.context.records.iter().skip(observation.scanned) {
+                    if let Some(sequence) = inbox_record_sequence(&record.id) {
+                        if !observation.mark(sequence) {
+                            observation.duplicate += 1;
+                        }
+                    }
+                }
+                observation.scanned = request.context.records.len();
+                observation.attempts += 1;
+                observation.last_attempt = Some(request.attempt_id.clone());
+            }
+            Ok(response(&request, Vec::new()))
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+/// Which budget ends the reliable Inbox production.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReliableInboxBudget {
+    Facts(u64),
+    Seconds(u64),
+}
+
+impl ReliableInboxBudget {
+    fn requested_facts(self) -> u64 {
+        match self {
+            Self::Facts(total) => total,
+            Self::Seconds(seconds) => seconds * RELIABLE_INBOX_UPDATES_PER_SECOND as u64,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Facts(_) => "total",
+            Self::Seconds(_) => "seconds",
+        }
+    }
+}
+
+/// One consumed round: its real consumption watermark, consuming attempt and timings.
+#[derive(Debug, Default, Clone)]
+struct ReliableInboxRound {
+    accepted: u64,
+    consumed: u64,
+    consumed_this_round: u64,
+    pending: u64,
+    pending_inbox_records: usize,
+    consume: Duration,
+    snapshot_lookup: Duration,
+    consuming_attempt: Option<String>,
+    source_attempts: u64,
+}
+
+/// Consumes the whole pending backlog with one qualified input and proves, sequence by sequence,
+/// that every accepted fact is consumed exactly once below the real consumption watermark and still
+/// pending above it. The proof reads the real effect stream of the round: its consumption watermark,
+/// the consuming input's attempt identity and the appended `inbox:{sequence}` context records.
+async fn reliable_inbox_round(
+    host: &AgentHost,
+    observation: &Arc<Mutex<InboxObservation>>,
+    accepted: &Arc<Mutex<SequenceSet>>,
+    input_id: &str,
+    effect_sequence: &mut u64,
+    consumed_through: &mut u64,
+) -> ReliableInboxRound {
+    let lookup_started = Instant::now();
+    let before = host.snapshot();
+    let pending_inbox_records = before.inbox.len();
+    let snapshot_lookup = lookup_started.elapsed();
+    let asked_through = before.inbox_sequence;
+    let consume_started = Instant::now();
+    host.submit_input(
+        msg(input_id, "consume every pending reliable report"),
+        Some(unlimited_driver()),
+    )
+    .await
+    .expect("the qualified consumer input is accepted");
+    wait_snapshot(
+        host,
+        RELIABLE_INBOX_CONSUME_TIMEOUT,
+        "the qualified input consumes the pending reliable backlog and ends its Turn",
+        |snapshot| {
+            snapshot.consumed_messages >= asked_through
+                && snapshot.inputs.is_empty()
+                && snapshot.execution.is_none()
+        },
+    )
+    .await;
+    let consume = consume_started.elapsed();
+    let snapshot = host.snapshot();
+    let consumed_now = snapshot.consumed_messages;
+    // The real effect stream: consumption watermark, consuming attempt and appended context facts.
+    let batches = host.effects().await.expect("the live effect window serves");
+    let mut effect_seen = SequenceSet::default();
+    let mut effect_watermark = *consumed_through;
+    let mut consuming_attempts: Vec<String> = Vec::new();
+    let mut effect_attempts: Vec<String> = Vec::new();
+    for batch in &batches {
+        if batch.sequence <= *effect_sequence {
+            continue;
+        }
+        *effect_sequence = batch.sequence;
+        if let Some(watermark) = batch.consumed_messages {
+            effect_watermark = effect_watermark.max(watermark);
+        }
+        for change in batch.inputs.iter() {
+            match change {
+                any_agent::thread::input::InputChange::Transition {
+                    id,
+                    state: InputState::Consumed { attempt_id, .. },
+                    ..
+                } if id.as_str() == input_id => consuming_attempts.push(attempt_id.clone()),
+                _ => {}
+            }
+        }
+        if let Some(attempt) = &batch.attempt {
+            effect_attempts.push(attempt.attempt_id.clone());
+        }
+        if let Some(any_agent::thread::journal::ContextChange::Append { records, .. }) =
+            &batch.context
+        {
+            for record in records.iter() {
+                if let Some(sequence) = inbox_record_sequence(&record.id) {
+                    assert!(
+                        effect_seen.insert(sequence),
+                        "one consumed Inbox fact enters model context exactly once"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(
+        effect_seen.duplicates, 0,
+        "no consumed Inbox fact is appended to context twice"
+    );
+    assert_eq!(
+        effect_watermark, consumed_now,
+        "the real effect stream reports the same consumption watermark as the snapshot"
+    );
+    let accepted_snapshot = accepted.lock().unwrap().clone();
+    assert_eq!(
+        accepted_snapshot.duplicates, 0,
+        "every admitted fact owns one unique admission sequence"
+    );
+    for sequence in (*consumed_through + 1)..=consumed_now {
+        assert!(
+            effect_seen.contains(sequence),
+            "the real effect stream appends consumed sequence {sequence} to context"
+        );
+    }
+    let (consumed_count, pending, duplicate, source_attempts) = {
+        let observation = observation.lock().unwrap();
+        assert_eq!(
+            observation.duplicate, 0,
+            "no consumed Inbox fact appears twice in model context"
+        );
+        let mut consumed_count = 0_u64;
+        let mut pending = 0_u64;
+        for sequence in 1..=accepted_snapshot.max {
+            assert!(
+                accepted_snapshot.contains(sequence),
+                "admission sequence {sequence} was never handed out"
+            );
+            if observation.is_consumed(sequence) {
+                assert!(
+                    sequence <= consumed_now,
+                    "sequence {sequence} is consumed above the real watermark"
+                );
+                consumed_count += 1;
+            } else {
+                assert!(
+                    sequence > consumed_now,
+                    "sequence {sequence} below the real watermark was never consumed"
+                );
+                pending += 1;
+            }
+        }
+        (
+            consumed_count,
+            pending,
+            observation.duplicate,
+            observation.attempts,
+        )
+    };
+    assert_eq!(
+        consumed_count, consumed_now,
+        "every consumed sequence appears exactly once in model context"
+    );
+    assert_eq!(
+        consumed_count + pending,
+        accepted_snapshot.max,
+        "every admitted sequence is either consumed once or still pending"
+    );
+    assert_eq!(duplicate, 0, "no consumed fact is observed twice");
+    let consuming_attempt = {
+        let observation = observation.lock().unwrap();
+        observation.last_attempt.clone()
+    };
+    assert!(
+        !consuming_attempts.is_empty(),
+        "the real effect stream names the attempt that consumed the qualified input"
+    );
+    assert!(
+        consuming_attempts
+            .iter()
+            .all(|attempt| Some(attempt) == consuming_attempt.as_ref()),
+        "the consumption watermark and the model attempt identity name the same step"
+    );
+    if let Some(attempt) = &consuming_attempt {
+        assert!(
+            effect_attempts.iter().any(|candidate| candidate == attempt),
+            "the effect stream reports the consuming attempt"
+        );
+    }
+    let consumed_this_round = consumed_now.saturating_sub(*consumed_through);
+    *consumed_through = consumed_now;
+    ReliableInboxRound {
+        accepted: accepted_snapshot.max,
+        consumed: consumed_now,
+        consumed_this_round,
+        pending,
+        pending_inbox_records,
+        consume,
+        snapshot_lookup,
+        consuming_attempt,
+        source_attempts,
+    }
+}
+
+/// Merges every producer's fixed-size send histogram into one report row.
+fn merge_source_latencies(histograms: &[Arc<Mutex<LatencyHistogram>>]) -> LatencyHistogram {
+    let mut merged = LatencyHistogram::new();
+    for histogram in histograms {
+        merged.absorb(&histogram.lock().unwrap());
+    }
+    merged
+}
+
+/// Process CPU time in seconds, `None` when the platform does not expose `/proc/self/stat`.
+#[cfg(target_os = "linux")]
+fn process_cpu_seconds() -> Option<f64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let close = stat.rfind(')')?;
+    let fields: Vec<&str> = stat[close + 2..].split_whitespace().collect();
+    // Field 3 is the process state, so utime (field 14) is index 11 and stime (field 15) is 12.
+    let utime: u64 = fields.get(11)?.parse().ok()?;
+    let stime: u64 = fields.get(12)?.parse().ok()?;
+    Some((utime + stime) as f64 / 100.0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn process_cpu_seconds() -> Option<f64> {
+    None
+}
+
+/// Prints one reliable Inbox round row from its measured facts.
+fn print_reliable_inbox_round(
+    round: usize,
+    outcome: &ReliableInboxRound,
+    backlog_cutoff_hit: bool,
+    peak_hwm: u64,
+    final_drain: bool,
+) {
+    let cpu = process_cpu_seconds();
+    let (rss, _) = process_memory_bytes().unwrap_or((0, 0));
+    let backlog_bytes = outcome.pending * PRESSURE_PAYLOAD_BYTES as u64;
+    println!(
+        "group=reliable_inbox_stress round={round} accepted={} consumed={} consumed_this_round={} pending={} pending_inbox_records={} backlog_bytes={backlog_bytes} backlog_bytes_limit={RELIABLE_INBOX_BACKLOG_BYTES_LIMIT} backlog_cutoff_hit={backlog_cutoff_hit} consume_ms={:.3} snapshot_lookup_us={:.3} cpu_s={} rss_mib={:.2} peak_hwm_mib={:.2} consuming_attempt={} source_attempts={} final_drain={final_drain}",
+        outcome.accepted,
+        outcome.consumed,
+        outcome.consumed_this_round,
+        outcome.pending,
+        outcome.pending_inbox_records,
+        outcome.consume.as_secs_f64() * 1000.0,
+        outcome.snapshot_lookup.as_secs_f64() * 1_000_000.0,
+        cpu.map_or_else(|| "N/A".to_owned(), |value| format!("{value:.3}")),
+        mib(rss),
+        mib(peak_hwm),
+        outcome.consuming_attempt.as_deref().unwrap_or("N/A"),
+        outcome.source_attempts,
+    );
+}
+
+/// Reliable Inbox stress kept as its own scenario: unique 1 KiB facts from many sources at a fixed
+/// rate, a continuously growing StoreOnly backlog consumed in rounds, and a per-sequence proof from
+/// the real effect stream instead of counters.
+async fn reliable_inbox_stress() {
+    let total = env_u64("ANYWORK_RELIABLE_INBOX_TOTAL", RELIABLE_INBOX_TOTAL);
+    let seconds = env_u64("ANYWORK_RELIABLE_INBOX_SECONDS", RELIABLE_INBOX_SECONDS).max(1);
+    let budget = if total == 0 {
+        ReliableInboxBudget::Seconds(seconds)
+    } else {
+        ReliableInboxBudget::Facts(total)
+    };
+    let run_facts = budget.requested_facts().max(1);
+    let observation = Arc::new(Mutex::new(InboxObservation::default()));
+    let host = support::start(
+        "reliable-inbox-stress".into(),
+        DynModelSession::new(InboxStressModel {
+            observation: Arc::clone(&observation),
+        }),
+    )
+    .await
+    .expect("the reliable Inbox stress thread starts");
+    println!(
+        "group=reliable_inbox_stress budget={} run_facts={run_facts} sources={RELIABLE_INBOX_SOURCES} updates_per_second={RELIABLE_INBOX_UPDATES_PER_SECOND} payload_bytes={PRESSURE_PAYLOAD_BYTES} round_facts={RELIABLE_INBOX_ROUND} backlog_bytes_limit={RELIABLE_INBOX_BACKLOG_BYTES_LIMIT} note=unique_reliable_inbox_facts_with_store_only_backlog_and_round_consumption",
+        budget.name(),
+    );
+    let accepted = Arc::new(Mutex::new(SequenceSet::default()));
+    let accepted_total = Arc::new(AtomicU64::new(0));
+    let produce_stop = Arc::new(tokio_util::sync::CancellationToken::new());
+    let cutoff = Arc::new(AtomicBool::new(false));
+    let started = Instant::now();
+    let per_source = RELIABLE_INBOX_UPDATES_PER_SECOND / RELIABLE_INBOX_SOURCES;
+    let interval_ns = SUSTAINED_NS_PER_SECOND / per_source as u64;
+    let latencies: Vec<Arc<Mutex<LatencyHistogram>>> = (0..RELIABLE_INBOX_SOURCES)
+        .map(|_| Arc::new(Mutex::new(LatencyHistogram::new())))
+        .collect();
+    let mut producers = Vec::with_capacity(RELIABLE_INBOX_SOURCES);
+    for source in 0..RELIABLE_INBOX_SOURCES {
+        let host = host.clone();
+        let accepted = Arc::clone(&accepted);
+        let accepted_total = Arc::clone(&accepted_total);
+        let produce_stop = Arc::clone(&produce_stop);
+        let cutoff = Arc::clone(&cutoff);
+        let latency = Arc::clone(&latencies[source]);
+        producers.push(tokio::spawn(async move {
+            let mut tick = 0_u64;
+            loop {
+                if produce_stop.is_cancelled()
+                    || cutoff.load(Ordering::SeqCst)
+                    || accepted_total.load(Ordering::SeqCst) >= run_facts
+                {
+                    break;
+                }
+                tick += 1;
+                let deadline = started + Duration::from_nanos(interval_ns * tick);
+                tokio::select! {
+                    () = produce_stop.cancelled() => break,
+                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {}
+                }
+                if produce_stop.is_cancelled()
+                    || cutoff.load(Ordering::SeqCst)
+                    || accepted_total.load(Ordering::SeqCst) >= run_facts
+                {
+                    break;
+                }
+                let id = format!("reliable-report-{source}-{tick}");
+                let message = pressure_message(
+                    &id,
+                    format!("tool:reliable-{source}"),
+                    pressure_payload(&id),
+                );
+                let send_started = Instant::now();
+                let sequence = host
+                    .send_message(message)
+                    .await
+                    .expect("every reliable report is accepted");
+                latency.lock().unwrap().record(send_started.elapsed());
+                {
+                    let mut accepted = accepted.lock().unwrap();
+                    assert!(
+                        accepted.insert(sequence),
+                        "an admission sequence is handed out exactly once"
+                    );
+                }
+                accepted_total.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+    }
+    let mut round = 0_usize;
+    let mut consumed_through = 0_u64;
+    let mut effect_sequence = 0_u64;
+    let mut backlog_cutoff_hit = false;
+    let mut peak_hwm = process_memory_bytes().unwrap_or((0, 0)).1;
+    let mut send_histogram = LatencyHistogram::new();
+    let mut consume_histogram = LatencyHistogram::new();
+    loop {
+        let produced = accepted_total.load(Ordering::SeqCst);
+        if produced >= run_facts {
+            produce_stop.cancel();
+        }
+        let stopped = produce_stop.is_cancelled() || cutoff.load(Ordering::SeqCst);
+        if stopped && consumed_through >= produced {
+            break;
+        }
+        let boundary = if stopped {
+            produced.max(1)
+        } else {
+            (((produced / RELIABLE_INBOX_ROUND) + 1) * RELIABLE_INBOX_ROUND).min(run_facts)
+        };
+        let deadline = Instant::now() + RELIABLE_INBOX_CONSUME_TIMEOUT;
+        while accepted_total.load(Ordering::SeqCst) < boundary && !cutoff.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "the reliable sources keep admitting facts"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        // Pre-declared memory safety cutoff measured on the pending payload bytes before consuming.
+        let pending_now = accepted_total
+            .load(Ordering::SeqCst)
+            .saturating_sub(consumed_through);
+        if pending_now * PRESSURE_PAYLOAD_BYTES as u64 >= RELIABLE_INBOX_BACKLOG_BYTES_LIMIT {
+            cutoff.store(true, Ordering::SeqCst);
+            backlog_cutoff_hit = true;
+            produce_stop.cancel();
+        }
+        round += 1;
+        let input_id = format!("reliable-consume-{round}");
+        let outcome = reliable_inbox_round(
+            &host,
+            &observation,
+            &accepted,
+            &input_id,
+            &mut effect_sequence,
+            &mut consumed_through,
+        )
+        .await;
+        send_histogram = merge_source_latencies(&latencies);
+        consume_histogram.record(outcome.consume);
+        peak_hwm = peak_hwm.max(process_memory_bytes().unwrap_or((0, peak_hwm)).1);
+        print_reliable_inbox_round(round, &outcome, backlog_cutoff_hit, peak_hwm, false);
+    }
+    // The final qualified input drains every fact still pending after production stopped.
+    produce_stop.cancel();
+    for producer in producers {
+        producer.await.expect("a reliable producer task joins");
+    }
+    let mut final_accepted = accepted_total.load(Ordering::SeqCst);
+    if consumed_through < final_accepted {
+        round += 1;
+        let input_id = format!("reliable-consume-{round}");
+        let outcome = reliable_inbox_round(
+            &host,
+            &observation,
+            &accepted,
+            &input_id,
+            &mut effect_sequence,
+            &mut consumed_through,
+        )
+        .await;
+        send_histogram = merge_source_latencies(&latencies);
+        consume_histogram.record(outcome.consume);
+        peak_hwm = peak_hwm.max(process_memory_bytes().unwrap_or((0, peak_hwm)).1);
+        print_reliable_inbox_round(round, &outcome, backlog_cutoff_hit, peak_hwm, true);
+        final_accepted = outcome.accepted;
+    }
+    let snapshot = host.snapshot();
+    assert!(
+        snapshot.inbox.is_empty(),
+        "the final qualified input drains the pending reliable Inbox"
+    );
+    assert_eq!(
+        consumed_through, final_accepted,
+        "every admitted fact is consumed before the report ends"
+    );
+    assert!(
+        final_accepted >= run_facts || backlog_cutoff_hit,
+        "production reaches the requested budget unless the declared memory cutoff stops it"
+    );
+    let cpu = process_cpu_seconds();
+    let elapsed = started.elapsed();
+    histogram_row(
+        "reliable_inbox_stress",
+        "send_to_receipt",
+        &send_histogram,
+        " note=append_publish_and_receipt_are_one_public_receipt",
+    );
+    histogram_row(
+        "reliable_inbox_stress",
+        "round_consume",
+        &consume_histogram,
+        "",
+    );
+    println!(
+        "group=reliable_inbox_stress summary accepted={final_accepted} consumed={consumed_through} pending=0 rounds={round} budget={} run_facts={run_facts} elapsed_s={:.1} backlog_cutoff_hit={backlog_cutoff_hit} cpu_s={} peak_hwm_mib={:.2} note=every_sequence_is_proven_by_the_real_consumption_watermark_each_effect_batch_and_the_consuming_attempt_id",
+        budget.name(),
+        elapsed.as_secs_f64(),
+        cpu.map_or_else(|| "N/A".to_owned(), |value| format!("{value:.3}")),
+        mib(peak_hwm),
+    );
+    host.close()
+        .await
+        .expect("the reliable Inbox stress thread closes");
+}
+
 async fn owner_sustained_stress_report_async() {
     let sources = env_usize("ANYWORK_SUSTAINED_SOURCES", SUSTAINED_SOURCES).max(1);
     let seconds = env_u64("ANYWORK_SUSTAINED_SECONDS", SUSTAINED_SECONDS).max(1);
@@ -4826,30 +6519,62 @@ async fn owner_sustained_stress_report_async() {
     let variant_trials = env_usize("ANYWORK_SUSTAINED_VARIANT_TRIALS", SUSTAINED_VARIANT_TRIALS);
     let filter = scenario_filter().map_or_else(|| "all".to_owned(), |names| names.join("+"));
     println!(
-        "report=owner_sustained_stress runtime=multi_thread workers=2 sources={sources} seconds={seconds} updates_per_second={updates_per_second} variant_trials={variant_trials} trial_period_s=1 report_interval_s={} first_packet_wait_s={} scenario_filter={filter} note=ignored_run_alone_in_release_because_it_drives_the_real_clock",
+        "report=owner_sustained_stress runtime=multi_thread workers=2 sources={sources} seconds={seconds} updates_per_second={updates_per_second} variant_trials={variant_trials} trial_period_s=1 report_interval_s={} first_packet_wait_s={} preview_bytes={SUSTAINED_PREVIEW_BYTES} scenario_filter={filter} note=ignored_run_alone_in_release_because_it_drives_the_real_clock",
         SUSTAINED_PROGRESS_INTERVAL.as_secs(),
         SUSTAINED_FIRST_PACKET_WAIT.as_secs(),
     );
     let mut ledger = ThresholdLedger::default();
-    if scenario_enabled("sustained_window") {
-        sustained_window(sources, seconds, updates_per_second, &mut ledger).await;
+    if scenario_enabled("preview_sustained") {
+        preview_sustained(sources, seconds, updates_per_second, &mut ledger).await;
     } else {
-        println!("group=sustained_window skipped=scenario_filter");
+        println!("group=preview_sustained skipped=scenario_filter");
     }
     if scenario_enabled("join_next") {
-        sustained_join_next(variant_trials, &mut ledger).await;
+        sustained_join_next_pressure(sources, updates_per_second, variant_trials, &mut ledger)
+            .await;
     } else {
         println!("group=join_next skipped=scenario_filter");
     }
     if scenario_enabled("interrupt_turn") {
-        sustained_stop_variant(SustainedStop::Turn, variant_trials, &mut ledger).await;
+        sustained_stop_variant(
+            SustainedStop::Turn,
+            sources,
+            updates_per_second,
+            variant_trials,
+            &mut ledger,
+        )
+        .await;
     } else {
         println!("group=interrupt_turn skipped=scenario_filter");
     }
     if scenario_enabled("direct_interrupt") {
-        sustained_stop_variant(SustainedStop::Interrupt, variant_trials, &mut ledger).await;
+        sustained_stop_variant(
+            SustainedStop::Interrupt,
+            sources,
+            updates_per_second,
+            variant_trials,
+            &mut ledger,
+        )
+        .await;
     } else {
         println!("group=direct_interrupt skipped=scenario_filter");
+    }
+    if scenario_enabled("explicit_wait_backoff") {
+        explicit_wait_backoff(variant_trials, &mut ledger).await;
+    } else {
+        println!("group=explicit_wait_backoff skipped=scenario_filter");
+    }
+    if scenario_enabled("auto_wait_steer") {
+        for shape in [AutoWaitShape::LeaseOnly, AutoWaitShape::ProgramSuspend] {
+            auto_wait_steer(shape, variant_trials, &mut ledger).await;
+        }
+    } else {
+        println!("group=auto_wait_steer skipped=scenario_filter");
+    }
+    if scenario_enabled("reliable_inbox_stress") {
+        reliable_inbox_stress().await;
+    } else {
+        println!("group=reliable_inbox_stress skipped=scenario_filter");
     }
     ledger.finish("owner_sustained_stress");
 }

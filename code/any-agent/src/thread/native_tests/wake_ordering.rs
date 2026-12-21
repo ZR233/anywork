@@ -1165,3 +1165,557 @@ async fn a_stale_targeted_stop_does_not_touch_a_newer_turn() {
     assert_no_step(&mut steps);
     thread.close().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn background_program_keeps_the_same_turn_waiting_twenty_minutes_without_new_requests() {
+    let (thread, mut steps) = model_thread();
+    let started = CancellationToken::new();
+    let finish = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let started = started.clone();
+            let finish = finish.clone();
+            move |_, _| {
+                let started = started.clone();
+                let finish = finish.clone();
+                async move {
+                    started.cancel();
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output": "held", "error": null})))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "hold",
+            "run_code",
+            json!({"code": "hold", "wakeIntervalMs": -1}),
+        )])
+        .unwrap();
+    started.cancelled().await;
+    // No `wait` call, no `task` poll and no Program wake interval: only the running Program itself,
+    // whose body can still acquire a wake lease, holds this Turn open.
+    let parked = answer_until_parked(&thread, &mut steps).await;
+    let execution = parked.execution.clone().expect("the parked execution");
+    assert_eq!(execution.phase, ExecutionPhase::Waiting);
+    assert_eq!(
+        execution.turn_id.as_deref(),
+        Some("turn"),
+        "automatic waiting stays inside the same Turn"
+    );
+    let requests = parked.attempts.len();
+    assert_eq!(parked.wake_messages_through, parked.consumed_messages);
+    assert!(!parked.inbox.iter().any(|record| record.is_program_tick()));
+
+    tokio::time::advance(Duration::from_secs(1_200)).await;
+
+    assert_no_step(&mut steps);
+    let after = thread.snapshot();
+    let execution = after.execution.clone().expect("the parked execution");
+    assert_eq!(execution.phase, ExecutionPhase::Waiting);
+    assert_eq!(execution.turn_id.as_deref(), Some("turn"));
+    assert_eq!(
+        after.attempts.len(),
+        requests,
+        "twenty minutes of virtual time must add no model request"
+    );
+    assert_eq!(after.consumed_messages, parked.consumed_messages);
+    assert_eq!(after.inbox.len(), parked.inbox.len());
+    assert!(
+        !finish.is_cancelled(),
+        "the background Program is still running after twenty minutes"
+    );
+
+    finish.cancel();
+    observe(&thread, |snapshot| task_is_terminal(snapshot, "task:hold")).await;
+    let terminal = next_step(&mut steps).await;
+    let events = reports(&terminal.request.context);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["id"], "task:hold");
+    terminal.respond.send(vec![]).unwrap();
+    let completion = complete(running).await;
+    assert_eq!(completion.model_steps as usize, requests + 1);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pre_take_barrier_lets_two_user_inputs_share_one_step_of_the_parked_turn() {
+    let (thread, mut steps) = model_thread();
+    let started = CancellationToken::new();
+    let finish = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let started = started.clone();
+            let finish = finish.clone();
+            move |_, _| {
+                let started = started.clone();
+                let finish = finish.clone();
+                async move {
+                    started.cancel();
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output": "held", "error": null})))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "hold",
+            "run_code",
+            json!({"code": "hold", "wakeIntervalMs": -1}),
+        )])
+        .unwrap();
+    started.cancelled().await;
+    let parked = answer_until_parked(&thread, &mut steps).await;
+    let requests = parked.attempts.len();
+    assert_eq!(
+        parked.execution.clone().expect("parked").turn_id.as_deref(),
+        Some("turn")
+    );
+
+    // Both inputs are queued while the Owner is parked before its batch swap, so one batch takes
+    // them together and one snapshot holds both of them before any step consumes either.
+    thread.commands.control().park_before_take();
+    thread.commands.control().park_after_apply(2);
+    let (first_reply, first_receipt) = oneshot::channel();
+    thread
+        .commands
+        .send(UserCommand::SubmitInput(steer_input("queued-a"), None, first_reply).into())
+        .unwrap();
+    let (second_reply, second_receipt) = oneshot::channel();
+    thread
+        .commands
+        .send(UserCommand::SubmitInput(steer_input("queued-b"), None, second_reply).into())
+        .unwrap();
+    thread.commands.control().release_before_take();
+    thread.commands.control().wait_after_apply_parked().await;
+    let pending = thread.snapshot();
+    assert_eq!(
+        pending
+            .inputs
+            .iter()
+            .map(|record| record.input.id.as_str())
+            .collect::<Vec<_>>(),
+        ["queued-a", "queued-b"],
+        "the pre-take barrier holds both inputs in one snapshot"
+    );
+    assert!(
+        pending
+            .inputs
+            .iter()
+            .all(|record| record.state == input::InputState::Pending)
+    );
+    let released = tokio::time::Instant::now();
+    thread.commands.control().release_after_apply();
+    let shared = next_step(&mut steps).await;
+    assert_eq!(
+        tokio::time::Instant::now(),
+        released,
+        "the queued inputs need neither a timer nor a poll"
+    );
+    assert_eq!(shared.request.turn_id, "turn");
+    assert_eq!(user_occurrences(&shared.request.context, "queued-a"), 1);
+    assert_eq!(user_occurrences(&shared.request.context, "queued-b"), 1);
+    assert!(reports(&shared.request.context).is_empty());
+    assert!(
+        !finish.is_cancelled(),
+        "a user insert never cancels the background Program"
+    );
+    assert_no_step(&mut steps);
+    let _ = first_receipt.await.unwrap().unwrap();
+    let _ = second_receipt.await.unwrap().unwrap();
+
+    shared.respond.send(vec![]).unwrap();
+    let parked_again = waiting(&thread).await;
+    let execution = parked_again.execution.clone().expect("parked");
+    assert_eq!(execution.phase, ExecutionPhase::Waiting);
+    assert_eq!(execution.turn_id.as_deref(), Some("turn"));
+    assert_eq!(
+        parked_again.attempts.len(),
+        requests + 1,
+        "one request delivered both inputs instead of one request each"
+    );
+
+    finish.cancel();
+    observe(&thread, |snapshot| task_is_terminal(snapshot, "task:hold")).await;
+    let terminal = next_step(&mut steps).await;
+    assert_eq!(
+        reports(&terminal.request.context)
+            .iter()
+            .map(|event| event["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["task:hold"]
+    );
+    terminal.respond.send(vec![]).unwrap();
+    let completion = complete(running).await;
+    assert_eq!(completion.model_steps as usize, requests + 2);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deferred_receipt_report_waits_for_its_exact_lease_and_ends_without_a_spurious_request() {
+    let (thread, mut steps) = model_thread();
+    let unrelated = thread.acquire_wake_lease("other-work").unwrap();
+    let lease = thread.acquire_wake_lease("worker").unwrap();
+    let running = submit_receipt(&thread, &mut steps, lease.ticket()).await;
+    // The real report is already accepted and its wake receipt is complete, yet no request starts
+    // before the exact lease that owns the follow-up is released.
+    assert_eq!(thread.snapshot().wake_messages_through, 1);
+    assert_no_step(&mut steps);
+    tokio::time::advance(Duration::from_secs(1_200)).await;
+    assert_no_step(&mut steps);
+
+    lease.release();
+    let woken = next_step(&mut steps).await;
+    let events = reports(&woken.request.context);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["id"], "task:submit");
+    woken.respond.send(vec![]).unwrap();
+    // The unrelated lease still keeps the Turn parked after that report was delivered.
+    let parked = waiting(&thread).await;
+    assert_eq!(
+        parked.execution.clone().expect("parked").phase,
+        ExecutionPhase::Waiting
+    );
+    assert_no_step(&mut steps);
+
+    unrelated.release();
+    // Nothing else is pending, so the Turn ends naturally instead of asking again.
+    assert_eq!(complete(running).await.model_steps, 2);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_before_the_swap_and_an_insert_after_it_share_one_live_step() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let lease = thread.acquire_wake_lease("worker").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps).await.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+
+    // The Owner parks right after its batch swap: the report below belongs to the swapped batch,
+    // while the user insert arrives after that swap and can only enter the next one.
+    thread.commands.control().park_after_swap();
+    let (report_reply, report_sequence) = oneshot::channel();
+    thread
+        .commands
+        .send(
+            LoopEvent::Message(
+                report_message("before-swap"),
+                inbox::MessageWake::ActiveTurnOnly,
+                report_reply,
+            )
+            .into(),
+        )
+        .unwrap();
+    thread.commands.control().wait_after_swap_parked().await;
+    let (insert_reply, insert_receipt) = oneshot::channel();
+    thread
+        .commands
+        .send(UserCommand::SubmitInput(steer_input("after-swap"), None, insert_reply).into())
+        .unwrap();
+    assert_eq!(
+        thread.commands.pending_len(),
+        1,
+        "the later insert still waits in the shared buffer while the swapped batch is parked"
+    );
+    thread.commands.control().release_after_swap();
+
+    let report_sequence = report_sequence.await.unwrap().unwrap();
+    let _ = insert_receipt.await.unwrap().unwrap();
+    // A request frozen before the insert arrived is replaced by the request that carries it.
+    let mut replaced = 0_usize;
+    let merged = loop {
+        let step = next_step(&mut steps).await;
+        assert_eq!(
+            reports(&step.request.context),
+            [json!({"event": "before-swap"})],
+            "the accepted report reaches every request exactly once"
+        );
+        match user_occurrences(&step.request.context, "after-swap") {
+            1 => break step,
+            0 => {
+                replaced += 1;
+                assert!(
+                    replaced <= 1,
+                    "at most one frozen request predates the insert"
+                );
+            }
+            other => panic!("the insert reached the model {other} times in one request"),
+        }
+    };
+    assert_eq!(merged.request.turn_id, "turn");
+    merged.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+
+    // A later batch carries only its own news: nothing is replayed and nothing is dropped.
+    let later_sequence = thread
+        .send_message_wake_if_active(report_message("after-step"))
+        .await
+        .unwrap();
+    assert!(
+        later_sequence > report_sequence,
+        "acceptance keeps the durable order of the two batches"
+    );
+    let later = next_step(&mut steps).await;
+    assert_eq!(
+        reports(&later.request.context),
+        [json!({"event": "after-step"})]
+    );
+    assert_eq!(user_occurrences(&later.request.context, "after-swap"), 0);
+    later.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+
+    lease.release();
+    let completion = complete(running).await;
+    assert_eq!(completion.model_steps as usize, 3 + replaced);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_passive_report_and_preview_neither_wake_the_parked_turn_nor_preempt_sampling() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let lease = thread.acquire_wake_lease("worker").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps).await.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+
+    let passive = thread
+        .send_message(report_message("passive-report"))
+        .await
+        .unwrap();
+    assert_eq!(passive, 1);
+    assert_eq!(
+        thread.snapshot().wake_messages_through,
+        0,
+        "a passive message requests no wake at all"
+    );
+    assert_eq!(thread.snapshot().inbox.len(), 1);
+    assert_no_step(&mut steps);
+
+    // The next real input carries the pending passive report exactly once.
+    thread
+        .submit_input(steer_input("sampling"), None)
+        .await
+        .unwrap();
+    let sampling = next_step(&mut steps).await;
+    assert_eq!(user_occurrences(&sampling.request.context, "sampling"), 1);
+    assert_eq!(
+        reports(&sampling.request.context),
+        [json!({"event": "passive-report"})]
+    );
+    let stream = sampling.request.stream.as_ref().unwrap().clone();
+    stream.publish(crate::model::ModelProgress::new(1, vec![]));
+    observe(&thread, |snapshot| {
+        snapshot
+            .model_progress
+            .as_ref()
+            .is_some_and(|progress| progress.progress.version() == 1)
+    })
+    .await;
+    thread
+        .send_message(report_message("passive-while-sampling"))
+        .await
+        .unwrap();
+    assert!(
+        !sampling.request.cancellation.is_cancelled(),
+        "a passive preview or report must not preempt sampling"
+    );
+    assert_no_step(&mut steps);
+
+    sampling.respond.send(vec![]).unwrap();
+    let parked = waiting(&thread).await;
+    assert_eq!(parked.inbox.len(), 1, "the passive report stays pending");
+    let consumed = parked.consumed_messages;
+    lease.release();
+    let completion = complete(running).await;
+    assert_eq!(completion.model_steps, 2);
+    let settled = thread.snapshot();
+    assert_eq!(
+        settled.consumed_messages, consumed,
+        "a passive report never becomes a model request of its own"
+    );
+    assert_eq!(settled.inbox.len(), 1);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_a_turn_parked_on_a_lease_settles_without_a_queued_command() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let lease = thread.acquire_wake_lease("worker").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps).await.respond.send(vec![]).unwrap();
+    let parked = waiting(&thread).await;
+    let execution = parked.execution.clone().expect("the parked execution");
+    assert_eq!(execution.phase, ExecutionPhase::Waiting);
+    assert!(thread.interrupt_execution(execution.id).await.unwrap());
+    let outcome = tokio::time::timeout(Duration::from_secs(1), running)
+        .await
+        .expect("a stop settles a Turn that only waits on a lease")
+        .unwrap();
+    assert!(matches!(outcome, Err(ThreadError::Cancelled)));
+    assert_no_step(&mut steps);
+    // Releasing the lease afterwards neither revives the Turn nor asks again.
+    lease.release();
+    assert_no_step(&mut steps);
+    assert_eq!(thread.snapshot().consumed_messages, 0);
+    thread.close().await.unwrap();
+    assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_budgeted_step_leaves_a_pending_report_for_the_next_turn() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let lease = thread.acquire_wake_lease("worker").unwrap();
+    let running = run_with_limit(
+        &thread,
+        "turn",
+        ModelStepLimit::Limited(1.try_into().unwrap()),
+    );
+    let first = next_step(&mut steps).await;
+    let sequence = thread
+        .send_message_wake_if_active(report_message("after-budget"))
+        .await
+        .unwrap();
+    observe(&thread, |snapshot| {
+        snapshot.wake_messages_through >= sequence
+    })
+    .await;
+    assert!(
+        !first.request.cancellation.is_cancelled(),
+        "a report never preempts the running request"
+    );
+    first.respond.send(vec![]).unwrap();
+    let completion = complete(running).await;
+    assert_eq!(completion.model_steps, 1);
+    assert_eq!(completion.outcome, TurnOutcome::StepLimit);
+    assert_no_step(&mut steps);
+    let snapshot = thread.snapshot();
+    assert_eq!(snapshot.consumed_messages, 0, "the report stays unread");
+    assert_eq!(snapshot.inbox.len(), 1);
+    lease.release();
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_released_subtask_lease_ticket_is_not_satisfied_by_a_newer_lease() {
+    let (thread, mut steps) = model_thread();
+    let stale = thread.acquire_wake_lease("child:worker").unwrap();
+    let stale_ticket = stale.ticket();
+    stale.release();
+    let successor = thread.acquire_wake_lease("child:worker").unwrap();
+    assert_ne!(
+        successor.ticket(),
+        stale_ticket,
+        "a successor lease is a different wake source even under the same label"
+    );
+    let running = submit_receipt(&thread, &mut steps, stale_ticket).await;
+    // The stale identity is no longer a live wake source, so its receipt cannot wait on the
+    // successor lease.
+    let woken = next_step(&mut steps).await;
+    let events = reports(&woken.request.context);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["id"], "task:submit");
+    woken.respond.send(vec![]).unwrap();
+    let parked = waiting(&thread).await;
+    assert_eq!(
+        parked.execution.clone().expect("parked").phase,
+        ExecutionPhase::Waiting
+    );
+    assert_no_step(&mut steps);
+    successor.release();
+    assert_eq!(complete(running).await.model_steps, 2);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn return_control_now_ends_the_turn_while_a_real_program_report_arrives_late() {
+    let (thread, mut steps) = model_thread();
+    let started = CancellationToken::new();
+    let finish = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let started = started.clone();
+            let finish = finish.clone();
+            move |_, _| {
+                let started = started.clone();
+                let finish = finish.clone();
+                async move {
+                    started.cancel();
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output": "late", "error": null})))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let lease = thread.acquire_wake_lease("worker").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![
+            call(
+                "hold",
+                "run_code",
+                json!({"code": "hold", "wakeIntervalMs": -1}),
+            ),
+            call("done", "return_control_now", json!({})),
+        ])
+        .unwrap();
+    let completion = complete(running).await;
+    assert_eq!(completion.model_steps, 1);
+    assert!(
+        !finish.is_cancelled(),
+        "return_control_now ends the Turn without cancelling its background Program"
+    );
+    assert_no_step(&mut steps);
+
+    // The Program's real terminal report is accepted but stays silent with no active Turn.
+    started.cancelled().await;
+    finish.cancel();
+    observe(&thread, |snapshot| task_is_terminal(snapshot, "task:hold")).await;
+    let silent = thread.snapshot();
+    assert_eq!(silent.execution, None);
+    assert_eq!(silent.consumed_messages, 0);
+    assert_eq!(silent.inbox.len(), 1);
+    assert_no_step(&mut steps);
+
+    // The next explicit Turn delivers it exactly once.
+    let next_turn = run_with_limit(&thread, "turn-2", ModelStepLimit::Unlimited);
+    let step = next_step(&mut steps).await;
+    let events = reports(&step.request.context);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["id"], "task:hold");
+    step.respond.send(vec![]).unwrap();
+    assert_eq!(complete(next_turn).await.model_steps, 1);
+    assert_no_step(&mut steps);
+    lease.release();
+    thread.close().await.unwrap();
+}
