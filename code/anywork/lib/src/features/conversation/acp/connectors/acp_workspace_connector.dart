@@ -6,6 +6,7 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../presentation/providers/mcp_store.dart'
     show threadMcpProvider;
+import '../../../../shared/latest_scroll.dart';
 import '../../../../shared/studio_child_readonly_panel.dart';
 import '../../../../shared/studio_chrome.dart';
 import '../../../agent_info/connectors/agent_info_panel_connector.dart';
@@ -80,6 +81,7 @@ class AcpWorkspaceConnector extends ConsumerWidget {
           sidebar: sidebar,
           child: AcpTimelineConnector(threadId: threadId),
         ),
+        readingAction: const ReturnToLatestButton(),
         workflowPanel: hasWorkflow
             ? (_) => AcpWorkflowGraphPanelConnector(threadId: threadId)
             : null,

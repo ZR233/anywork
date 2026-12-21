@@ -197,11 +197,7 @@ Widget acpUxStickyPlanAndSlashPreview() => _shell(
       header: const AcpTimelineHeaderViewState(
         ready: true,
         loading: false,
-        capabilities: [
-          AcpCapabilityKind.image,
-          AcpCapabilityKind.embeddedContext,
-          AcpCapabilityKind.listSessions,
-        ],
+        serviceName: 'Claude Code',
         availableCommands: _sampleSlashCommands,
       ),
       rows: const [],
@@ -251,6 +247,99 @@ Widget acpUxStickyPlanAndSlashPreview() => _shell(
       cost: SizedBox.shrink(),
       externalHistory: SizedBox.shrink(),
     ),
+  ),
+);
+
+@Preview(
+  name: 'UX 6 · 重构全景（吸顶重连、来源分隔、语义过程组、压缩摘要与实时锚点）',
+  group: 'ACP UX',
+  size: Size(980, 900),
+)
+Widget acpUxRefactoredTimelineShowcasePreview() => _shell(
+  AcpConversationContentView(
+    threadId: 'preview-refactored-showcase',
+    header: const AcpTimelineHeaderViewState(
+      ready: true,
+      loading: false,
+      running: true,
+      disconnected: true,
+      canRecover: true,
+      hasConversationalContent: true,
+      historyKind: AcpHistoryOriginKind.resumedWithoutHistory,
+      serviceName: 'Claude Code',
+    ),
+    onReconnect: () {},
+    rows: [
+      const AcpTimelineMessageRow(
+        AcpTimelineUserMessage(
+          id: 'showcase-u1',
+          blocks: [
+            AcpTextBlockPresentation(
+              text: '帮我排查 ACP 会话时间线的视觉层级问题，并复用 Normal 会话的共享组件。',
+            ),
+          ],
+        ),
+      ),
+      const AcpTimelineMessageRow(
+        AcpTimelineThoughtItem(
+          id: 'showcase-th1',
+          summary: '先核对 Normal 与 ACP 共用的消息气泡、滚动视口与活动行基座',
+          blocks: [
+            AcpTextBlockPresentation(
+              text: '单独一条思考不再嵌套在“思考了 1 段”外层中，直接通过共享 TimelineReasoningView 展示。',
+            ),
+          ],
+        ),
+      ),
+      _sampleDiffProcessRow(),
+      const AcpTimelineMessageRow(
+        AcpTimelineSessionUpdateItem(
+          id: 'showcase-warn',
+          update: AcpNoticeUpdatePresentation(
+            severity: AcpNoticeSeverityKind.warning,
+            title: '上下文接近上限',
+            description: '对端已触发自动上下文整理，可随时展开下方摘要查看保留信息。',
+          ),
+        ),
+      ),
+      const AcpTimelineMessageRow(
+        AcpTimelineSessionUpdateItem(
+          id: 'showcase-compact',
+          update: AcpCompactionUpdatePresentation(
+            status: AcpCompactionStatusKind.completed,
+            summaryBlocks: [
+              AcpTextBlockPresentation(
+                text: '- 已统一 `TimelinePromptBubble` 与 `StudioCopyIconButton`\n- 已为过程组增加语义化分类计数与 `+N -M` 统计',
+              ),
+            ],
+          ),
+        ),
+      ),
+      const AcpTimelineMessageRow(
+        AcpTimelineAssistantMessage(
+          id: 'showcase-a1',
+          blocks: [
+            AcpTextBlockPresentation(
+              text: '已完成整体重构：\n\n1. **统一共享组件**：复用 `TimelinePromptBubble`、`StudioCopyIconButton`、`LatestScrollViewport` 与 `StudioNotice`。\n2. **过程组语义摘要**：折叠态一眼可读 `编辑 1 项 · 运行 1 条命令`，并直接附带 `+4 -3` 与 `1 项失败` 徽标。\n3. **主输出优先**：Diff 置顶展示，原始 JSON 参数与输出收纳至次级折叠。',
+            ),
+            AcpResourceLinkBlockPresentation(
+              label: 'design/19-studio-ui.md',
+              uri: 'https://github.com/ZR233/anywork/blob/main/design/19-studio-ui.md',
+              mimeType: 'text/markdown',
+              description: '桌面端 UI 设计规范与 ACP 时间线约定',
+              canOpenExternal: true,
+            ),
+          ],
+        ),
+      ),
+    ],
+    itemBuilder: (context, row) => switch (row) {
+      AcpTimelineMessageRow(:final item) => AcpTimelineEntryView(item: item),
+      final AcpTimelineProcessRow process => AcpTimelineProcessGroupView(
+        row: process,
+        initiallyExpanded: false,
+      ),
+    },
   ),
 );
 

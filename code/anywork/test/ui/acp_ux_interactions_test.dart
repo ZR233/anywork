@@ -8,6 +8,7 @@ import 'package:anywork/src/features/conversation/workspace/conversation_workspa
 import 'package:anywork/src/features/conversation/timeline/state/patch_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_patch_diff_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_prompt_bubble.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp_sessions.dart';
@@ -100,9 +101,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byType(TimelineDiffStatBadge), findsOneWidget);
-    expect(find.text('+2'), findsOneWidget);
-    expect(find.text('-1'), findsOneWidget);
+    // Diff stats surface on the process group header, the edit tool row, and
+    // the expanded TimelinePatchDiffView file header.
+    expect(find.byType(TimelineDiffStatBadge), findsNWidgets(3));
+    expect(find.text('+2'), findsNWidgets(3));
+    expect(find.text('-1'), findsNWidgets(3));
     expect(find.text('编辑'), findsOneWidget);
 
     await tester.tap(find.byTooltip('复制路径').first);
@@ -313,7 +316,7 @@ void main() {
     expect(draft, '/re');
   });
 
-  testWidgets('就绪空态渲染能力与可点击斜杠命令芯片', (tester) async {
+  testWidgets('就绪空态渲染服务标题与结构化斜杠命令卡片', (tester) async {
     String? inserted;
     await tester.pumpWidget(
       _zhApp(
@@ -322,9 +325,13 @@ void main() {
           header: const AcpTimelineHeaderViewState(
             ready: true,
             loading: false,
-            capabilities: [AcpCapabilityKind.image],
+            serviceName: 'Claude Code',
             availableCommands: [
-              AcpSlashCommandPresentation(name: 'review', description: '审查改动'),
+              AcpSlashCommandPresentation(
+                name: 'review',
+                description: '审查改动',
+                inputHint: 'target',
+              ),
             ],
           ),
           rows: const [],
@@ -335,10 +342,54 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('图片输入'), findsOneWidget);
+    expect(find.text('Claude Code 已就绪'), findsOneWidget);
+    expect(find.text('/review'), findsOneWidget);
+    expect(find.text('审查改动'), findsOneWidget);
+    expect(find.text('target'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('acp-empty-cmd:review')));
     await tester.pump();
     expect(inserted, 'review');
+  });
+
+  testWidgets('断线吸顶横幅支持重连，运行中无活跃过程组时显示实时锚点', (tester) async {
+    var reconnected = false;
+    await tester.pumpWidget(
+      _zhApp(
+        AcpConversationContentView(
+          threadId: 'sticky-live-thread',
+          header: const AcpTimelineHeaderViewState(
+            ready: true,
+            loading: false,
+            running: true,
+            disconnected: true,
+            canRecover: true,
+            hasConversationalContent: true,
+          ),
+          onReconnect: () => reconnected = true,
+          rows: const [
+            AcpTimelineMessageRow(
+              AcpTimelineUserMessage(
+                id: 'u1',
+                blocks: [AcpTextBlockPresentation(text: '检查构建状态')],
+              ),
+            ),
+          ],
+          itemBuilder: _messageView,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('acp-reconnect-button')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('acp-live-running-anchor')),
+      findsOneWidget,
+    );
+    expect(find.text('等待响应'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('acp-reconnect-button')));
+    await tester.pump();
+    expect(reconnected, isTrue);
   });
 
   testWidgets('超长用户消息自动折叠与展开，复制后可跳到最新', (tester) async {
@@ -434,7 +485,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
     expect(returnButton.hitTestable(), findsOneWidget);
-    expect(find.byTooltip('回到最新'), findsOneWidget);
+    expect(find.text('回到最新'), findsOneWidget);
     await tester.tap(returnButton);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('a-19')).hitTestable(), findsOneWidget);
@@ -490,7 +541,7 @@ void main() {
     expect(find.text('展开全部'), findsOneWidget);
 
     final scrim = find.descendant(
-      of: find.byType(AcpCollapsibleUserBubble),
+      of: find.byType(TimelinePromptBubble),
       matching: find.byWidgetPredicate(
         (widget) =>
             widget is DecoratedBox &&

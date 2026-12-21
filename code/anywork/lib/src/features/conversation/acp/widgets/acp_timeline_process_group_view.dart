@@ -3,10 +3,12 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_chrome.dart';
+import '../../timeline/tools/items/acp/acp_tool_item.dart';
 import '../../timeline/tools/tool_item_registry.dart';
-import '../../timeline/tools/tool_item_adapter.dart';
-import '../../timeline/widgets/timeline_expanded_items.dart';
 import '../../timeline/widgets/timeline_activity_row.dart';
+import '../../timeline/widgets/timeline_expanded_items.dart';
+import '../../timeline/widgets/timeline_patch_diff_view.dart';
 import '../../timeline/widgets/timeline_reasoning_view.dart';
 import '../../timeline/widgets/timeline_work_group_shell.dart';
 import '../state/acp_timeline_row.dart';
@@ -39,7 +41,7 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
   Widget build(BuildContext context) {
     final active = row.active;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.only(bottom: 12),
       child: TimelineWorkGroupShell(
         storageKey: PageStorageKey<String>(row.id),
         disclosureKey: ValueKey('acp-process-group-disclosure:${row.id}'),
@@ -93,22 +95,10 @@ class _AcpProcessGroupHeader extends StatelessWidget {
         activeTool.tool,
       );
       final label = adapter.displayName(l10n, activeTool.tool);
-      final controller = adapter.createController(activeTool.tool);
-      final TimelineToolIcon icon;
-      try {
-        icon = adapter
-            .buildRowSummary(
-              TimelineToolItemContext(
-                buildContext: context,
-                l10n: l10n,
-                item: activeTool.tool,
-                controller: controller,
-              ),
-            )
-            .icon;
-      } finally {
-        controller.dispose();
-      }
+      final icon = AcpToolItem.resolveHeaderIcon(
+        activeTool.tool,
+        kind: activeTool.kindLabel,
+      );
       final meta = row.toolCount > 0
           ? l10n.acpProcessGroupRunningToolsMeta(row.toolCount)
           : l10n.acpProcessGroupRunningActivitiesMeta(row.items.length);
@@ -116,10 +106,7 @@ class _AcpProcessGroupHeader extends StatelessWidget {
           ? TimelineActivityIndicatorStyle.circularProgress
           : TimelineActivityIndicatorStyle.restingCat;
       return TimelineActivityRow(
-        icon: switch (icon) {
-          TimelineToolIconData(:final icon) => icon,
-          TimelineToolIconWidget(:final fallbackIcon) => fallbackIcon,
-        },
+        icon: icon,
         indicatorStyle: style,
         label: label,
         meta: meta,
@@ -133,7 +120,12 @@ class _AcpProcessGroupHeader extends StatelessWidget {
 
     final activeCompaction = row.activeCompaction;
     if (activeCompaction != null) {
-      final label = l10n.acpUpdateCompaction(activeCompaction.statusLabel);
+      final statusLabel = localizedAcpCompactionStatus(
+        l10n,
+        activeCompaction.status,
+        activeCompaction.rawStatus,
+      );
+      final label = l10n.acpUpdateCompaction(statusLabel);
       final meta = row.items.length > 1
           ? l10n.acpProcessGroupRunningActivitiesMeta(row.items.length)
           : null;
@@ -196,20 +188,62 @@ class _AcpProcessGroupHeader extends StatelessWidget {
     if (row.hasOnlyThoughts) {
       icon = Icons.psychology_alt_outlined;
       summary = l10n.acpProcessGroupThoughtsOnly(row.thoughtCount);
-    } else if (row.hasOnlyTools) {
-      icon = Icons.work_outline;
-      summary = l10n.acpProcessGroupToolsOnly(row.toolCount);
     } else if (row.toolCount > 0) {
       icon = Icons.work_outline;
-      summary = l10n.acpProcessGroupSummary(row.items.length, row.toolCount);
+      final parts = <String>[
+        if (row.readCount > 0) l10n.acpProcessGroupPartRead(row.readCount),
+        if (row.editCount > 0) l10n.acpProcessGroupPartEdit(row.editCount),
+        if (row.executeCount > 0)
+          l10n.acpProcessGroupPartExecute(row.executeCount),
+        if (row.searchCount > 0)
+          l10n.acpProcessGroupPartSearch(row.searchCount),
+        if (row.otherToolCount > 0)
+          l10n.acpProcessGroupPartOtherTools(row.otherToolCount),
+      ];
+      summary = parts.isNotEmpty
+          ? parts.join(' · ')
+          : l10n.acpProcessGroupToolsOnly(row.toolCount);
     } else {
       icon = Icons.tune_rounded;
       summary = l10n.acpProcessGroupActivitiesOnly(row.items.length);
     }
 
+    final additions = row.totalDiffAdditions;
+    final deletions = row.totalDiffDeletions;
+    final hasDiffStats = additions > 0 || deletions > 0;
+    final failedCount = row.failedToolCount;
+
+    final Widget? trailing = (hasDiffStats || failedCount > 0)
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 6,
+            children: [
+              if (hasDiffStats)
+                TimelineDiffStatBadge(
+                  additions: additions,
+                  deletions: deletions,
+                ),
+              if (failedCount > 0)
+                StudioPill(
+                  label: l10n.acpProcessGroupFailedPill(failedCount),
+                  tone: StudioTone.error,
+                ),
+            ],
+          )
+        : null;
+
+    final trailingSemanticsParts = <String>[
+      if (hasDiffStats) l10n.timelineDiffStatLabel(additions, deletions),
+      if (failedCount > 0) l10n.acpProcessGroupFailedPill(failedCount),
+    ];
+
     return TimelineActivityRow(
       icon: icon,
       label: summary,
+      trailing: trailing,
+      trailingSemantics: trailingSemanticsParts.isEmpty
+          ? null
+          : trailingSemanticsParts.join(' · '),
       active: false,
       isIssue: false,
       header: false,

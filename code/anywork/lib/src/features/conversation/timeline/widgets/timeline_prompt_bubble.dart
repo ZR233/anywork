@@ -1,111 +1,82 @@
-import 'dart:async';
-
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 
-/// Compact clipboard copy icon button with a 1.8s checkmark confirmation.
-class AcpCopyIconButton extends StatefulWidget {
-  const AcpCopyIconButton({
+/// Normal 与 ACP 会话共用的用户输入气泡容器。
+///
+/// 统一表面色、细腻边线、非对称圆角与内边距；当 [collapsible] 为 `true` 时，
+/// 超长用户输入自动在达到 [foldThresholdHeight] 后折叠为 [collapsedMaxHeight]，
+/// 并附带可点击渐隐遮罩与展开/收起按钮。
+class TimelinePromptBubble extends StatelessWidget {
+  const TimelinePromptBubble({
     super.key,
-    required this.text,
-    required this.tooltip,
-    this.onCopy,
-    this.baseOpacity = 0.5,
+    required this.child,
+    this.collapsible = false,
+    this.toggleKey,
+    this.collapsedMaxHeight = 180.0,
+    this.foldThresholdHeight = 360.0,
+    this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
   });
 
-  final String text;
-  final String tooltip;
-  final ValueChanged<String>? onCopy;
-  final double baseOpacity;
-
-  @override
-  State<AcpCopyIconButton> createState() => _AcpCopyIconButtonState();
-}
-
-class _AcpCopyIconButtonState extends State<AcpCopyIconButton> {
-  bool _hovered = false;
-  bool _copied = false;
-  Timer? _timer;
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  void _handleTap() {
-    final text = widget.text;
-    if (widget.onCopy != null) {
-      widget.onCopy!(text);
-    } else {
-      unawaited(Clipboard.setData(ClipboardData(text: text)));
-    }
-    _timer?.cancel();
-    setState(() => _copied = true);
-    _timer = Timer(const Duration(milliseconds: 1800), () {
-      if (mounted) setState(() => _copied = false);
-    });
-  }
+  final Widget child;
+  final bool collapsible;
+  final Key? toggleKey;
+  final double collapsedMaxHeight;
+  final double foldThresholdHeight;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final colors = context.colors;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedOpacity(
-        opacity: (_hovered || _copied) ? 1.0 : widget.baseOpacity,
-        duration: const Duration(milliseconds: 140),
-        child: Tooltip(
-          message: _copied ? l10n.timelineOutcomeCopied : widget.tooltip,
-          child: InkWell(
-            onTap: _handleTap,
-            borderRadius: const BorderRadius.all(Radius.circular(6)),
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: Icon(
-                _copied ? Icons.check_rounded : Icons.content_copy_rounded,
-                size: 14,
-                color: _copied ? colors.primary : colors.onSurfaceVariant,
-              ),
-            ),
-          ),
+    final bubbleColor = context.colors.surfaceContainerLow;
+    final content = collapsible
+        ? _CollapsiblePromptBody(
+            toggleKey: toggleKey,
+            bubbleColor: bubbleColor,
+            collapsedMaxHeight: collapsedMaxHeight,
+            foldThresholdHeight: foldThresholdHeight,
+            child: child,
+          )
+        : child;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: bubbleColor,
+        border: Border.all(
+          color: context.colors.outlineVariant.withValues(alpha: 0.45),
+        ),
+        borderRadius: const BorderRadiusDirectional.only(
+          topStart: Radius.circular(16),
+          topEnd: Radius.circular(16),
+          bottomStart: Radius.circular(16),
+          bottomEnd: Radius.circular(4),
         ),
       ),
+      child: Padding(padding: padding, child: content),
     );
   }
 }
 
-/// Automatically folds long user messages (`>= foldThresholdHeight`) to
-/// `collapsedMaxHeight` with a soft fade scrim and an expand/collapse toggle,
-/// keeping short/medium bubbles completely untouched.
-class AcpCollapsibleUserBubble extends StatefulWidget {
-  const AcpCollapsibleUserBubble({
-    super.key,
-    required this.toggleKey,
+class _CollapsiblePromptBody extends StatefulWidget {
+  const _CollapsiblePromptBody({
     required this.bubbleColor,
     required this.child,
+    this.toggleKey,
     this.collapsedMaxHeight = 180.0,
     this.foldThresholdHeight = 360.0,
   });
 
-  final Key toggleKey;
+  final Key? toggleKey;
   final Color bubbleColor;
   final Widget child;
   final double collapsedMaxHeight;
   final double foldThresholdHeight;
 
   @override
-  State<AcpCollapsibleUserBubble> createState() =>
-      _AcpCollapsibleUserBubbleState();
+  State<_CollapsiblePromptBody> createState() => _CollapsiblePromptBodyState();
 }
 
-class _AcpCollapsibleUserBubbleState extends State<AcpCollapsibleUserBubble> {
+class _CollapsiblePromptBodyState extends State<_CollapsiblePromptBody> {
   bool _tallEnough = false;
   bool _expanded = false;
 
@@ -119,7 +90,7 @@ class _AcpCollapsibleUserBubbleState extends State<AcpCollapsibleUserBubble> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final collapsed = _tallEnough && !_expanded;
-    final measured = _MeasureChildHeight(
+    final measured = _MeasurePromptHeight(
       onHeightChanged: _onChildHeightChanged,
       child: widget.child,
     );
@@ -213,26 +184,26 @@ class _AcpCollapsibleUserBubbleState extends State<AcpCollapsibleUserBubble> {
   }
 }
 
-class _MeasureChildHeight extends SingleChildRenderObjectWidget {
-  const _MeasureChildHeight({required this.onHeightChanged, super.child});
+class _MeasurePromptHeight extends SingleChildRenderObjectWidget {
+  const _MeasurePromptHeight({required this.onHeightChanged, super.child});
 
   final ValueChanged<double> onHeightChanged;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _RenderMeasureChildHeight(onHeightChanged);
+      _RenderMeasurePromptHeight(onHeightChanged);
 
   @override
   void updateRenderObject(
     BuildContext context,
-    covariant _RenderMeasureChildHeight renderObject,
+    covariant _RenderMeasurePromptHeight renderObject,
   ) {
     renderObject.onHeightChanged = onHeightChanged;
   }
 }
 
-class _RenderMeasureChildHeight extends RenderProxyBox {
-  _RenderMeasureChildHeight(this.onHeightChanged);
+class _RenderMeasurePromptHeight extends RenderProxyBox {
+  _RenderMeasurePromptHeight(this.onHeightChanged);
 
   ValueChanged<double> onHeightChanged;
   double? _lastHeight;

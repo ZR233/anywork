@@ -308,8 +308,7 @@ Widget _runningStatesBody() => Column(
             AcpTimelineSessionUpdateItem(
               id: 'run:compact:item',
               update: AcpCompactionUpdatePresentation(
-                statusLabel: '进行中',
-                inProgress: true,
+                status: AcpCompactionStatusKind.inProgress,
               ),
             ),
           ],

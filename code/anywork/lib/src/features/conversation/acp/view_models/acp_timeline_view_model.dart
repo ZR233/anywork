@@ -1,7 +1,11 @@
+import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/acp_sessions.dart';
+import 'package:anywork_client/models.dart' show AcpAgentBackendView;
 import 'package:riverpod/riverpod.dart' show ProviderListenableSelect;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../../../../presentation/providers/account_domains.dart';
+import '../../../../presentation/providers/thread_directory_store.dart';
 import '../state/acp_timeline_row.dart';
 import '../state/acp_view_state.dart';
 import 'acp_content_view_model.dart';
@@ -41,23 +45,49 @@ AcpHistoryOriginKind? mapAcpHistoryOrigin(AcpConversationHistory? history) =>
       AcpConversationHistory.incomplete => AcpHistoryOriginKind.incomplete,
     };
 
+String? _trimOrNull(String? value) {
+  final trimmed = value?.trim();
+  return trimmed == null || trimmed.isEmpty ? null : trimmed;
+}
+
 @riverpod
 AcpTimelineHeaderViewState acpTimelineHeaderViewModel(
   Ref ref,
   String threadId,
 ) {
+  final owner = ref.watch(acpConversationOwnerProvider(threadId)).asData?.value;
   final asyncState = ref.watch(acpConversationStateProvider(threadId));
   final state = asyncState.value;
   final rawError = asyncState.error ?? state?.error;
+  final backend = ref.watch(
+    threadMetadataStoreProvider(threadId).select((s) => s.frame?.row?.backend),
+  );
+  final accounts = ref.watch(accountsStateProvider.select((s) => s.accounts));
+  String? serviceName;
+  if (backend case AcpAgentBackendView(:final reference)) {
+    for (final account in accounts) {
+      if (account.identity case AcpAccountIdentity(accountId: final id)
+          when id == reference.accountId) {
+        serviceName = _trimOrNull(account.name);
+        break;
+      }
+    }
+  }
+  serviceName ??=
+      _trimOrNull(state?.serverInfo?.title) ??
+      _trimOrNull(state?.serverInfo?.name);
+
   return AcpTimelineHeaderViewState(
     loading: asyncState.isLoading || state?.openPending == true,
     ready: state?.ready ?? false,
+    running: state?.activeRun != null,
     disconnected: state?.disconnected ?? false,
     observationEnded: state?.observationEnded ?? false,
+    canRecover: owner?.canRecover ?? asyncState.hasError,
     hasConversationalContent: state == null
         ? false
         : hasConversationalAcpContent(state.content),
-    capabilities: mapAcpCapabilities(state?.capabilities),
+    serviceName: serviceName,
     availableCommands: mapAcpSlashCommands(
       state?.availableCommands ?? const [],
     ),
@@ -217,6 +247,7 @@ int _compareRows(_RowRange left, _RowRange right) {
 typedef _PresentedItem = ({
   Object source,
   bool active,
+  int extraCount,
   AcpTimelineItemPresentation item,
 });
 
@@ -264,6 +295,19 @@ List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
         return false;
       });
     }
+    if (process.isEmpty) return;
+    // A single standalone thought needs no outer "思考了 1 段" wrapper; render
+    // it directly with TimelineReasoningView.
+    if (process.length == 1) {
+      final single = process.single;
+      if (content[single.entry] case AcpConversationMessageItem(:final parts)
+          when parts[single.part].kind == AcpEntryKindView.thought) {
+        rows.add((boundary: single, items: const [], isMessage: true));
+        boundary = single;
+        process = [];
+        return;
+      }
+    }
     rows.add((boundary: boundary, items: process, isMessage: false));
     process = [];
   }
@@ -286,6 +330,41 @@ List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
       final position = (entry: index, part: 0);
       rows.add((boundary: position, items: const [], isMessage: true));
       boundary = position;
+    } else if (source case AcpConversationUpdateItem(:final update)) {
+      if (!isAcpTimelineUpdate(update)) {
+        continue;
+      }
+      final position = (entry: index, part: 0);
+      if (update case AcpCompactionSummaryChunkView(:final compactionId)) {
+        // Merge streamed summary chunks into the immediately preceding matching
+        // compaction row (or preceding orphan summary row with same ID).
+        if (process.isEmpty && rows.isNotEmpty && rows.last.isMessage) {
+          final previousSource = content[rows.last.boundary.entry];
+          final matchesPrevious = switch (previousSource) {
+            AcpConversationUpdateItem(
+              update: AcpCompactionUpdateView(compactionId: final prevId),
+            ) =>
+              prevId == compactionId,
+            AcpConversationUpdateItem(
+              update: AcpCompactionSummaryChunkView(compactionId: final prevId),
+            ) =>
+              prevId == compactionId,
+            _ => false,
+          };
+          if (matchesPrevious) {
+            final last = rows.removeLast();
+            rows.add((
+              boundary: last.boundary,
+              items: [...last.items, position],
+              isMessage: true,
+            ));
+            continue;
+          }
+        }
+      }
+      flushProcess();
+      rows.add((boundary: position, items: const [], isMessage: true));
+      boundary = position;
     } else {
       process.add((entry: index, part: 0));
     }
@@ -300,7 +379,10 @@ List<AcpTimelineRow> _projectRows(
   Map<_ItemPosition, _PresentedItem> presented,
 ) {
   final nextPresented = <_ItemPosition, _PresentedItem>{};
-  AcpTimelineItemPresentation project(_ItemPosition position) {
+  AcpTimelineItemPresentation project(
+    _ItemPosition position, {
+    List<_ItemPosition> extraPositions = const [],
+  }) {
     final source = history.content[position.entry];
     final part = source is AcpConversationMessageItem
         ? source.parts[position.part]
@@ -318,18 +400,32 @@ List<AcpTimelineRow> _projectRows(
     final cached = presented[position];
     if (cached != null &&
         identical(cached.source, identity) &&
-        cached.active == active) {
+        cached.active == active &&
+        cached.extraCount == extraPositions.length) {
       nextPresented[position] = cached;
       return cached.item;
     }
+    final extraSummaryBlocks = <AcpContentBlockView>[
+      for (final extra in extraPositions)
+        if (history.content[extra.entry] case AcpConversationUpdateItem(
+          update: AcpCompactionSummaryChunkView(:final content),
+        ))
+          content,
+    ];
     final item = mapAcpTimelineItem(
       threadId: history.threadId,
       index: position.entry,
       partIndex: position.part,
       item: source,
       isLastAndRunning: active,
+      extraSummaryBlocks: extraSummaryBlocks,
     );
-    nextPresented[position] = (source: identity, active: active, item: item);
+    nextPresented[position] = (
+      source: identity,
+      active: active,
+      extraCount: extraPositions.length,
+      item: item,
+    );
     return item;
   }
 
@@ -341,7 +437,9 @@ List<AcpTimelineRow> _projectRows(
   for (var i = firstRow; i < history._rows.length; i++) {
     final row = history._rows[i];
     if (row.isMessage) {
-      rows.add(AcpTimelineMessageRow(project(row.boundary)));
+      rows.add(
+        AcpTimelineMessageRow(project(row.boundary, extraPositions: row.items)),
+      );
     } else {
       final (entry: entry, part: part) = row.boundary;
       final boundary = entry < 0

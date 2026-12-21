@@ -6607,13 +6607,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpSessionConnectingTitle => '正在连接 ACP 服务…';
 
   @override
-  String get acpSessionConnectingSubtitle => '正在完成协议初始化与能力协商。';
-
-  @override
   String get acpSessionReadyEmptyTitle => 'ACP 会话已就绪';
 
   @override
-  String get acpSessionReadyEmptySubtitle => '可在下方输入消息开始对话，或在工具栏调整服务端选项。';
+  String acpSessionReadyEmptyWithService(String serviceName) {
+    return '$serviceName 已就绪';
+  }
 
   @override
   String get acpCapabilityImage => '图片输入';
@@ -6662,7 +6661,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpNoticeIncompleteHistory => '历史记录未完整加载，不能据此认为历史完整。';
 
   @override
-  String get acpNoticeLoadReplay => '已从外部会话回放历史记录';
+  String get acpReconnectAction => '重新连接';
 
   @override
   String get acpStatusConnecting => '正在连接';
@@ -6857,6 +6856,45 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String acpProcessGroupPartRead(int count) {
+    return '读取 $count 项';
+  }
+
+  @override
+  String acpProcessGroupPartEdit(int count) {
+    return '编辑 $count 项';
+  }
+
+  @override
+  String acpProcessGroupPartExecute(int count) {
+    return '运行 $count 条命令';
+  }
+
+  @override
+  String acpProcessGroupPartSearch(int count) {
+    return '搜索 $count 次';
+  }
+
+  @override
+  String acpProcessGroupPartOtherTools(int count) {
+    return '$count 个工具';
+  }
+
+  @override
+  String acpProcessGroupFailedPill(int count) {
+    return '$count 项失败';
+  }
+
+  @override
+  String get acpToolRawPayloadToggle => '原始参数与输出';
+
+  @override
+  String get acpLiveWaitingResponse => '等待响应';
+
+  @override
+  String get acpLiveStreamingResponse => '正在输出';
+
+  @override
   String get acpToolKindRead => '读取';
 
   @override
@@ -6914,12 +6952,19 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get acpUpdateGeneric => 'ACP 会话状态已更新';
+  String get acpCompactionStatusInProgress => '进行中';
 
   @override
-  String acpCommandsSummary(int count) {
-    return '可用命令 ($count)';
-  }
+  String get acpCompactionStatusCompleted => '已完成';
+
+  @override
+  String get acpCompactionStatusFailed => '失败';
+
+  @override
+  String get acpCompactionStatusCancelled => '已取消';
+
+  @override
+  String get acpCompactionSummaryTitle => '上下文摘要';
 
   @override
   String get acpHistorySubtitle => '浏览当前 ACP 服务对端已有的会话，可选择回放历史或直接继续对话。';

@@ -2712,9 +2712,15 @@
   "acpBackendReadyBadge": "可用",
   "acpStartCreatingAction": "正在创建…",
   "acpSessionConnectingTitle": "正在连接 ACP 服务…",
-  "acpSessionConnectingSubtitle": "正在完成协议初始化与能力协商。",
   "acpSessionReadyEmptyTitle": "ACP 会话已就绪",
-  "acpSessionReadyEmptySubtitle": "可在下方输入消息开始对话，或在工具栏调整服务端选项。",
+  "acpSessionReadyEmptyWithService": "{serviceName} 已就绪",
+  "@acpSessionReadyEmptyWithService": {
+    "placeholders": {
+      "serviceName": {
+        "type": "String"
+      }
+    }
+  },
   "acpCapabilityImage": "图片输入",
   "acpCapabilityAudio": "音频输入",
   "acpCapabilityEmbeddedContext": "内嵌上下文",
@@ -2730,7 +2736,7 @@
   "acpNoticeResumedWithoutHistory": "该会话由外部继续打开，对端未回放历史，不能据此认为历史完整。",
   "acpNoticeResidentWithoutObservation": "已附着到驻留会话但无早先观察流，不能据此认为历史完整。",
   "acpNoticeIncompleteHistory": "历史记录未完整加载，不能据此认为历史完整。",
-  "acpNoticeLoadReplay": "已从外部会话回放历史记录",
+  "acpReconnectAction": "重新连接",
   "acpStatusConnecting": "正在连接",
   "acpStatusReady": "已就绪",
   "acpStatusRunning": "正在运行",
@@ -2932,6 +2938,57 @@
       }
     }
   },
+  "acpProcessGroupPartRead": "读取 {count} 项",
+  "@acpProcessGroupPartRead": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupPartEdit": "编辑 {count} 项",
+  "@acpProcessGroupPartEdit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupPartExecute": "运行 {count} 条命令",
+  "@acpProcessGroupPartExecute": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupPartSearch": "搜索 {count} 次",
+  "@acpProcessGroupPartSearch": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupPartOtherTools": "{count} 个工具",
+  "@acpProcessGroupPartOtherTools": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupFailedPill": "{count} 项失败",
+  "@acpProcessGroupFailedPill": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpToolRawPayloadToggle": "原始参数与输出",
+  "acpLiveWaitingResponse": "等待响应",
+  "acpLiveStreamingResponse": "正在输出",
   "acpToolKindRead": "读取",
   "acpToolKindEdit": "编辑",
   "acpToolKindDelete": "删除",
@@ -2973,15 +3030,11 @@
       }
     }
   },
-  "acpUpdateGeneric": "ACP 会话状态已更新",
-  "acpCommandsSummary": "可用命令 ({count})",
-  "@acpCommandsSummary": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
+  "acpCompactionStatusInProgress": "进行中",
+  "acpCompactionStatusCompleted": "已完成",
+  "acpCompactionStatusFailed": "失败",
+  "acpCompactionStatusCancelled": "已取消",
+  "acpCompactionSummaryTitle": "上下文摘要",
   "acpHistorySubtitle": "浏览当前 ACP 服务对端已有的会话，可选择回放历史或直接继续对话。",
   "acpMediaOpenLinkFailed": "无法打开链接：{error}",
   "@acpMediaOpenLinkFailed": {

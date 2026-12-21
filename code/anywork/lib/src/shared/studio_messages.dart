@@ -139,6 +139,7 @@ class StudioNotice extends StatelessWidget {
     this.padding = const EdgeInsets.all(12),
     this.iconSize,
     this.showCopyButton,
+    this.trailing,
     super.key,
   });
 
@@ -149,6 +150,7 @@ class StudioNotice extends StatelessWidget {
   final EdgeInsetsGeometry padding;
   final double? iconSize;
   final bool? showCopyButton;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -210,6 +212,10 @@ class StudioNotice extends StatelessWidget {
                 copyText.isNotEmpty) ...[
               const SizedBox(width: 4),
               StudioCopyIconButton(text: copyText),
+            ],
+            if (trailing case final action?) ...[
+              const SizedBox(width: 8),
+              SelectionContainer.disabled(child: action),
             ],
           ],
         ),

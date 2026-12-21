@@ -41,6 +41,8 @@ class TimelineActivityRow extends StatelessWidget {
     this.meta,
     this.essentialMeta,
     this.metaKey,
+    this.trailing,
+    this.trailingSemantics,
     this.emphasized = false,
     this.header = false,
     super.key,
@@ -116,6 +118,12 @@ class TimelineActivityRow extends StatelessWidget {
   final String? meta;
   final String? essentialMeta;
   final Key? metaKey;
+
+  /// Optional inline trailing badges (e.g., diff stats or subtle status pill).
+  /// Hidden automatically on very narrow viewports / large text scales so the
+  /// primary label is never starved or clipped.
+  final Widget? trailing;
+  final String? trailingSemantics;
   final bool emphasized;
 
   /// 组标题使用固定顶行几何；附属计时不另起第二行。
@@ -198,13 +206,17 @@ class TimelineActivityRow extends StatelessWidget {
     Widget row = SelectionContainer.disabled(
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final textScaler = MediaQuery.textScalerOf(context);
+          final showTrailing =
+              trailing != null &&
+              (!constraints.maxWidth.isFinite ||
+                  constraints.maxWidth >= textScaler.scale(260));
           // Prefer the primary text on narrow rows or enlarged text scales.
           // Measure meta against remaining title budget so the primary label is never starved.
           final bool showMeta;
           if (meta != null &&
               constraints.maxWidth >= 240 &&
               constraints.maxWidth.isFinite) {
-            final textScaler = MediaQuery.textScalerOf(context);
             final metaPainter = TextPainter(
               text: TextSpan(text: meta, style: metaStyle),
               maxLines: 1,
@@ -230,6 +242,7 @@ class TimelineActivityRow extends StatelessWidget {
             children: [
               if (symbol != null) ...[symbol, SizedBox(width: rowGap)],
               Flexible(child: labelView),
+              if (showTrailing) ...[const SizedBox(width: 8), trailing!],
               if (!header && expandable) ...[const SizedBox(width: 4), mark],
             ],
           );
@@ -285,7 +298,7 @@ class TimelineActivityRow extends StatelessWidget {
       ),
     );
     row = Semantics(
-      label: semanticsLabel ?? {label, ?meta}.join('\n'),
+      label: semanticsLabel ?? {label, ?meta, ?trailingSemantics}.join('\n'),
       excludeSemantics: true,
       child: row,
     );

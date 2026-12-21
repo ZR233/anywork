@@ -606,7 +606,7 @@ as String?,
 /// @nodoc
 mixin _$AcpTimelineHeaderViewState {
 
- bool get loading; bool get ready; bool get disconnected; bool get observationEnded; bool get hasConversationalContent; List<AcpCapabilityKind> get capabilities; List<AcpSlashCommandPresentation> get availableCommands; String? get errorMessage; AcpGapKind? get gapKind; AcpHistoryOriginKind? get historyKind;
+ bool get loading; bool get ready; bool get running; bool get disconnected; bool get observationEnded; bool get canRecover; bool get hasConversationalContent; String? get serviceName; List<AcpSlashCommandPresentation> get availableCommands; String? get errorMessage; AcpGapKind? get gapKind; AcpHistoryOriginKind? get historyKind;
 /// Create a copy of AcpTimelineHeaderViewState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -618,20 +618,20 @@ $AcpTimelineHeaderViewStateCopyWith<AcpTimelineHeaderViewState> get copyWith => 
 @override
 bool operator ==(Object other) {
   final _this = this as AcpTimelineHeaderViewState;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpTimelineHeaderViewState&&(identical(other.loading, _this.loading) || other.loading == _this.loading)&&(identical(other.ready, _this.ready) || other.ready == _this.ready)&&(identical(other.disconnected, _this.disconnected) || other.disconnected == _this.disconnected)&&(identical(other.observationEnded, _this.observationEnded) || other.observationEnded == _this.observationEnded)&&(identical(other.hasConversationalContent, _this.hasConversationalContent) || other.hasConversationalContent == _this.hasConversationalContent)&&const DeepCollectionEquality().equals(other.capabilities, _this.capabilities)&&const DeepCollectionEquality().equals(other.availableCommands, _this.availableCommands)&&(identical(other.errorMessage, _this.errorMessage) || other.errorMessage == _this.errorMessage)&&(identical(other.gapKind, _this.gapKind) || other.gapKind == _this.gapKind)&&(identical(other.historyKind, _this.historyKind) || other.historyKind == _this.historyKind));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpTimelineHeaderViewState&&(identical(other.loading, _this.loading) || other.loading == _this.loading)&&(identical(other.ready, _this.ready) || other.ready == _this.ready)&&(identical(other.running, _this.running) || other.running == _this.running)&&(identical(other.disconnected, _this.disconnected) || other.disconnected == _this.disconnected)&&(identical(other.observationEnded, _this.observationEnded) || other.observationEnded == _this.observationEnded)&&(identical(other.canRecover, _this.canRecover) || other.canRecover == _this.canRecover)&&(identical(other.hasConversationalContent, _this.hasConversationalContent) || other.hasConversationalContent == _this.hasConversationalContent)&&(identical(other.serviceName, _this.serviceName) || other.serviceName == _this.serviceName)&&const DeepCollectionEquality().equals(other.availableCommands, _this.availableCommands)&&(identical(other.errorMessage, _this.errorMessage) || other.errorMessage == _this.errorMessage)&&(identical(other.gapKind, _this.gapKind) || other.gapKind == _this.gapKind)&&(identical(other.historyKind, _this.historyKind) || other.historyKind == _this.historyKind));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AcpTimelineHeaderViewState;
-  return Object.hash(runtimeType,_this.loading,_this.ready,_this.disconnected,_this.observationEnded,_this.hasConversationalContent,const DeepCollectionEquality().hash(_this.capabilities),const DeepCollectionEquality().hash(_this.availableCommands),_this.errorMessage,_this.gapKind,_this.historyKind);
+  return Object.hash(runtimeType,_this.loading,_this.ready,_this.running,_this.disconnected,_this.observationEnded,_this.canRecover,_this.hasConversationalContent,_this.serviceName,const DeepCollectionEquality().hash(_this.availableCommands),_this.errorMessage,_this.gapKind,_this.historyKind);
 }
 
 @override
 String toString() {
   final _this = this as AcpTimelineHeaderViewState;
-  return 'AcpTimelineHeaderViewState(loading: ${_this.loading}, ready: ${_this.ready}, disconnected: ${_this.disconnected}, observationEnded: ${_this.observationEnded}, hasConversationalContent: ${_this.hasConversationalContent}, capabilities: ${_this.capabilities}, availableCommands: ${_this.availableCommands}, errorMessage: ${_this.errorMessage}, gapKind: ${_this.gapKind}, historyKind: ${_this.historyKind})';
+  return 'AcpTimelineHeaderViewState(loading: ${_this.loading}, ready: ${_this.ready}, running: ${_this.running}, disconnected: ${_this.disconnected}, observationEnded: ${_this.observationEnded}, canRecover: ${_this.canRecover}, hasConversationalContent: ${_this.hasConversationalContent}, serviceName: ${_this.serviceName}, availableCommands: ${_this.availableCommands}, errorMessage: ${_this.errorMessage}, gapKind: ${_this.gapKind}, historyKind: ${_this.historyKind})';
 }
 
 
@@ -642,7 +642,7 @@ abstract mixin class $AcpTimelineHeaderViewStateCopyWith<$Res>  {
   factory $AcpTimelineHeaderViewStateCopyWith(AcpTimelineHeaderViewState value, $Res Function(AcpTimelineHeaderViewState) _then) = _$AcpTimelineHeaderViewStateCopyWithImpl;
 @useResult
 $Res call({
- bool loading, bool ready, bool disconnected, bool observationEnded, bool hasConversationalContent, List<AcpCapabilityKind> capabilities, List<AcpSlashCommandPresentation> availableCommands, String? errorMessage, AcpGapKind? gapKind, AcpHistoryOriginKind? historyKind
+ bool loading, bool ready, bool running, bool disconnected, bool observationEnded, bool canRecover, bool hasConversationalContent, String? serviceName, List<AcpSlashCommandPresentation> availableCommands, String? errorMessage, AcpGapKind? gapKind, AcpHistoryOriginKind? historyKind
 });
 
 
@@ -659,15 +659,17 @@ class _$AcpTimelineHeaderViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpTimelineHeaderViewState
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? loading = null,Object? ready = null,Object? disconnected = null,Object? observationEnded = null,Object? hasConversationalContent = null,Object? capabilities = null,Object? availableCommands = null,Object? errorMessage = freezed,Object? gapKind = freezed,Object? historyKind = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? loading = null,Object? ready = null,Object? running = null,Object? disconnected = null,Object? observationEnded = null,Object? canRecover = null,Object? hasConversationalContent = null,Object? serviceName = freezed,Object? availableCommands = null,Object? errorMessage = freezed,Object? gapKind = freezed,Object? historyKind = freezed,}) {
   return _then(AcpTimelineHeaderViewState(
 loading: null == loading ? _self.loading : loading // ignore: cast_nullable_to_non_nullable
 as bool,ready: null == ready ? _self.ready : ready // ignore: cast_nullable_to_non_nullable
+as bool,running: null == running ? _self.running : running // ignore: cast_nullable_to_non_nullable
 as bool,disconnected: null == disconnected ? _self.disconnected : disconnected // ignore: cast_nullable_to_non_nullable
 as bool,observationEnded: null == observationEnded ? _self.observationEnded : observationEnded // ignore: cast_nullable_to_non_nullable
+as bool,canRecover: null == canRecover ? _self.canRecover : canRecover // ignore: cast_nullable_to_non_nullable
 as bool,hasConversationalContent: null == hasConversationalContent ? _self.hasConversationalContent : hasConversationalContent // ignore: cast_nullable_to_non_nullable
-as bool,capabilities: null == capabilities ? _self.capabilities : capabilities // ignore: cast_nullable_to_non_nullable
-as List<AcpCapabilityKind>,availableCommands: null == availableCommands ? _self.availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable
+as bool,serviceName: freezed == serviceName ? _self.serviceName : serviceName // ignore: cast_nullable_to_non_nullable
+as String?,availableCommands: null == availableCommands ? _self.availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable
 as List<AcpSlashCommandPresentation>,errorMessage: freezed == errorMessage ? _self.errorMessage : errorMessage // ignore: cast_nullable_to_non_nullable
 as String?,gapKind: freezed == gapKind ? _self.gapKind : gapKind // ignore: cast_nullable_to_non_nullable
 as AcpGapKind?,historyKind: freezed == historyKind ? _self.historyKind : historyKind // ignore: cast_nullable_to_non_nullable
@@ -756,10 +758,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( bool loading,  bool ready,  bool disconnected,  bool observationEnded,  bool hasConversationalContent,  List<AcpCapabilityKind> capabilities,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( bool loading,  bool ready,  bool running,  bool disconnected,  bool observationEnded,  bool canRecover,  bool hasConversationalContent,  String? serviceName,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpTimelineHeaderViewState() when $default != null:
-return $default(_that.loading,_that.ready,_that.disconnected,_that.observationEnded,_that.hasConversationalContent,_that.capabilities,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
+return $default(_that.loading,_that.ready,_that.running,_that.disconnected,_that.observationEnded,_that.canRecover,_that.hasConversationalContent,_that.serviceName,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
   return orElse();
 
 }
@@ -777,10 +779,10 @@ return $default(_that.loading,_that.ready,_that.disconnected,_that.observationEn
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( bool loading,  bool ready,  bool disconnected,  bool observationEnded,  bool hasConversationalContent,  List<AcpCapabilityKind> capabilities,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( bool loading,  bool ready,  bool running,  bool disconnected,  bool observationEnded,  bool canRecover,  bool hasConversationalContent,  String? serviceName,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)  $default,) {final _that = this;
 switch (_that) {
 case _AcpTimelineHeaderViewState():
-return $default(_that.loading,_that.ready,_that.disconnected,_that.observationEnded,_that.hasConversationalContent,_that.capabilities,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
+return $default(_that.loading,_that.ready,_that.running,_that.disconnected,_that.observationEnded,_that.canRecover,_that.hasConversationalContent,_that.serviceName,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -797,10 +799,10 @@ return $default(_that.loading,_that.ready,_that.disconnected,_that.observationEn
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( bool loading,  bool ready,  bool disconnected,  bool observationEnded,  bool hasConversationalContent,  List<AcpCapabilityKind> capabilities,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( bool loading,  bool ready,  bool running,  bool disconnected,  bool observationEnded,  bool canRecover,  bool hasConversationalContent,  String? serviceName,  List<AcpSlashCommandPresentation> availableCommands,  String? errorMessage,  AcpGapKind? gapKind,  AcpHistoryOriginKind? historyKind)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpTimelineHeaderViewState() when $default != null:
-return $default(_that.loading,_that.ready,_that.disconnected,_that.observationEnded,_that.hasConversationalContent,_that.capabilities,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
+return $default(_that.loading,_that.ready,_that.running,_that.disconnected,_that.observationEnded,_that.canRecover,_that.hasConversationalContent,_that.serviceName,_that.availableCommands,_that.errorMessage,_that.gapKind,_that.historyKind);case _:
   return null;
 
 }
@@ -812,21 +814,17 @@ return $default(_that.loading,_that.ready,_that.disconnected,_that.observationEn
 
 
 class _AcpTimelineHeaderViewState implements AcpTimelineHeaderViewState {
-  const _AcpTimelineHeaderViewState({this.loading = true, this.ready = false, this.disconnected = false, this.observationEnded = false, this.hasConversationalContent = false,  List<AcpCapabilityKind> capabilities = const <AcpCapabilityKind>[],  List<AcpSlashCommandPresentation> availableCommands = const <AcpSlashCommandPresentation>[], this.errorMessage, this.gapKind, this.historyKind}): _capabilities = capabilities,_availableCommands = availableCommands;
+  const _AcpTimelineHeaderViewState({this.loading = true, this.ready = false, this.running = false, this.disconnected = false, this.observationEnded = false, this.canRecover = false, this.hasConversationalContent = false, this.serviceName,  List<AcpSlashCommandPresentation> availableCommands = const <AcpSlashCommandPresentation>[], this.errorMessage, this.gapKind, this.historyKind}): _availableCommands = availableCommands;
 
 
 @override@JsonKey() final  bool loading;
 @override@JsonKey() final  bool ready;
+@override@JsonKey() final  bool running;
 @override@JsonKey() final  bool disconnected;
 @override@JsonKey() final  bool observationEnded;
+@override@JsonKey() final  bool canRecover;
 @override@JsonKey() final  bool hasConversationalContent;
- final  List<AcpCapabilityKind> _capabilities;
-@override@JsonKey() List<AcpCapabilityKind> get capabilities {
-  if (_capabilities is EqualUnmodifiableListView) return _capabilities;
-  // ignore: implicit_dynamic_type
-  return EqualUnmodifiableListView(_capabilities);
-}
-
+@override final  String? serviceName;
  final  List<AcpSlashCommandPresentation> _availableCommands;
 @override@JsonKey() List<AcpSlashCommandPresentation> get availableCommands {
   if (_availableCommands is EqualUnmodifiableListView) return _availableCommands;
@@ -848,18 +846,18 @@ _$AcpTimelineHeaderViewStateCopyWith<_AcpTimelineHeaderViewState> get copyWith =
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpTimelineHeaderViewState&&(identical(other.loading, loading) || other.loading == loading)&&(identical(other.ready, ready) || other.ready == ready)&&(identical(other.disconnected, disconnected) || other.disconnected == disconnected)&&(identical(other.observationEnded, observationEnded) || other.observationEnded == observationEnded)&&(identical(other.hasConversationalContent, hasConversationalContent) || other.hasConversationalContent == hasConversationalContent)&&const DeepCollectionEquality().equals(other.capabilities, _capabilities)&&const DeepCollectionEquality().equals(other.availableCommands, _availableCommands)&&(identical(other.errorMessage, errorMessage) || other.errorMessage == errorMessage)&&(identical(other.gapKind, gapKind) || other.gapKind == gapKind)&&(identical(other.historyKind, historyKind) || other.historyKind == historyKind));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpTimelineHeaderViewState&&(identical(other.loading, loading) || other.loading == loading)&&(identical(other.ready, ready) || other.ready == ready)&&(identical(other.running, running) || other.running == running)&&(identical(other.disconnected, disconnected) || other.disconnected == disconnected)&&(identical(other.observationEnded, observationEnded) || other.observationEnded == observationEnded)&&(identical(other.canRecover, canRecover) || other.canRecover == canRecover)&&(identical(other.hasConversationalContent, hasConversationalContent) || other.hasConversationalContent == hasConversationalContent)&&(identical(other.serviceName, serviceName) || other.serviceName == serviceName)&&const DeepCollectionEquality().equals(other.availableCommands, _availableCommands)&&(identical(other.errorMessage, errorMessage) || other.errorMessage == errorMessage)&&(identical(other.gapKind, gapKind) || other.gapKind == gapKind)&&(identical(other.historyKind, historyKind) || other.historyKind == historyKind));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,loading,ready,disconnected,observationEnded,hasConversationalContent,const DeepCollectionEquality().hash(_capabilities),const DeepCollectionEquality().hash(_availableCommands),errorMessage,gapKind,historyKind);
+    return Object.hash(runtimeType,loading,ready,running,disconnected,observationEnded,canRecover,hasConversationalContent,serviceName,const DeepCollectionEquality().hash(_availableCommands),errorMessage,gapKind,historyKind);
 }
 
 @override
 String toString() {
-    return 'AcpTimelineHeaderViewState(loading: $loading, ready: $ready, disconnected: $disconnected, observationEnded: $observationEnded, hasConversationalContent: $hasConversationalContent, capabilities: $capabilities, availableCommands: $availableCommands, errorMessage: $errorMessage, gapKind: $gapKind, historyKind: $historyKind)';
+    return 'AcpTimelineHeaderViewState(loading: $loading, ready: $ready, running: $running, disconnected: $disconnected, observationEnded: $observationEnded, canRecover: $canRecover, hasConversationalContent: $hasConversationalContent, serviceName: $serviceName, availableCommands: $availableCommands, errorMessage: $errorMessage, gapKind: $gapKind, historyKind: $historyKind)';
 }
 
 
@@ -870,7 +868,7 @@ abstract mixin class _$AcpTimelineHeaderViewStateCopyWith<$Res> implements $AcpT
   factory _$AcpTimelineHeaderViewStateCopyWith(_AcpTimelineHeaderViewState value, $Res Function(_AcpTimelineHeaderViewState) _then) = __$AcpTimelineHeaderViewStateCopyWithImpl;
 @override @useResult
 $Res call({
- bool loading, bool ready, bool disconnected, bool observationEnded, bool hasConversationalContent, List<AcpCapabilityKind> capabilities, List<AcpSlashCommandPresentation> availableCommands, String? errorMessage, AcpGapKind? gapKind, AcpHistoryOriginKind? historyKind
+ bool loading, bool ready, bool running, bool disconnected, bool observationEnded, bool canRecover, bool hasConversationalContent, String? serviceName, List<AcpSlashCommandPresentation> availableCommands, String? errorMessage, AcpGapKind? gapKind, AcpHistoryOriginKind? historyKind
 });
 
 
@@ -887,15 +885,17 @@ class __$AcpTimelineHeaderViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpTimelineHeaderViewState
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? loading = null,Object? ready = null,Object? disconnected = null,Object? observationEnded = null,Object? hasConversationalContent = null,Object? capabilities = null,Object? availableCommands = null,Object? errorMessage = freezed,Object? gapKind = freezed,Object? historyKind = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? loading = null,Object? ready = null,Object? running = null,Object? disconnected = null,Object? observationEnded = null,Object? canRecover = null,Object? hasConversationalContent = null,Object? serviceName = freezed,Object? availableCommands = null,Object? errorMessage = freezed,Object? gapKind = freezed,Object? historyKind = freezed,}) {
   return _then(_AcpTimelineHeaderViewState(
 loading: null == loading ? _self.loading : loading // ignore: cast_nullable_to_non_nullable
 as bool,ready: null == ready ? _self.ready : ready // ignore: cast_nullable_to_non_nullable
+as bool,running: null == running ? _self.running : running // ignore: cast_nullable_to_non_nullable
 as bool,disconnected: null == disconnected ? _self.disconnected : disconnected // ignore: cast_nullable_to_non_nullable
 as bool,observationEnded: null == observationEnded ? _self.observationEnded : observationEnded // ignore: cast_nullable_to_non_nullable
+as bool,canRecover: null == canRecover ? _self.canRecover : canRecover // ignore: cast_nullable_to_non_nullable
 as bool,hasConversationalContent: null == hasConversationalContent ? _self.hasConversationalContent : hasConversationalContent // ignore: cast_nullable_to_non_nullable
-as bool,capabilities: null == capabilities ? _self._capabilities : capabilities // ignore: cast_nullable_to_non_nullable
-as List<AcpCapabilityKind>,availableCommands: null == availableCommands ? _self._availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable
+as bool,serviceName: freezed == serviceName ? _self.serviceName : serviceName // ignore: cast_nullable_to_non_nullable
+as String?,availableCommands: null == availableCommands ? _self._availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable
 as List<AcpSlashCommandPresentation>,errorMessage: freezed == errorMessage ? _self.errorMessage : errorMessage // ignore: cast_nullable_to_non_nullable
 as String?,gapKind: freezed == gapKind ? _self.gapKind : gapKind // ignore: cast_nullable_to_non_nullable
 as AcpGapKind?,historyKind: freezed == historyKind ? _self.historyKind : historyKind // ignore: cast_nullable_to_non_nullable
@@ -2182,16 +2182,13 @@ extension AcpUpdatePresentationPatterns on AcpUpdatePresentation {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( AcpNoticeUpdatePresentation value)?  notice,TResult Function( AcpUsageUpdatePresentation value)?  usage,TResult Function( AcpCompactionUpdatePresentation value)?  compaction,TResult Function( AcpCommandsUpdatePresentation value)?  availableCommands,TResult Function( AcpSupersededUpdatePresentation value)?  superseded,TResult Function( AcpGenericUpdatePresentation value)?  generic,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( AcpNoticeUpdatePresentation value)?  notice,TResult Function( AcpCompactionUpdatePresentation value)?  compaction,TResult Function( AcpCompactionSummaryUpdatePresentation value)?  compactionSummary,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case AcpNoticeUpdatePresentation() when notice != null:
-return notice(_that);case AcpUsageUpdatePresentation() when usage != null:
-return usage(_that);case AcpCompactionUpdatePresentation() when compaction != null:
-return compaction(_that);case AcpCommandsUpdatePresentation() when availableCommands != null:
-return availableCommands(_that);case AcpSupersededUpdatePresentation() when superseded != null:
-return superseded(_that);case AcpGenericUpdatePresentation() when generic != null:
-return generic(_that);case _:
+return notice(_that);case AcpCompactionUpdatePresentation() when compaction != null:
+return compaction(_that);case AcpCompactionSummaryUpdatePresentation() when compactionSummary != null:
+return compactionSummary(_that);case _:
   return orElse();
 
 }
@@ -2209,16 +2206,13 @@ return generic(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( AcpNoticeUpdatePresentation value)  notice,required TResult Function( AcpUsageUpdatePresentation value)  usage,required TResult Function( AcpCompactionUpdatePresentation value)  compaction,required TResult Function( AcpCommandsUpdatePresentation value)  availableCommands,required TResult Function( AcpSupersededUpdatePresentation value)  superseded,required TResult Function( AcpGenericUpdatePresentation value)  generic,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( AcpNoticeUpdatePresentation value)  notice,required TResult Function( AcpCompactionUpdatePresentation value)  compaction,required TResult Function( AcpCompactionSummaryUpdatePresentation value)  compactionSummary,}){
 final _that = this;
 switch (_that) {
 case AcpNoticeUpdatePresentation():
-return notice(_that);case AcpUsageUpdatePresentation():
-return usage(_that);case AcpCompactionUpdatePresentation():
-return compaction(_that);case AcpCommandsUpdatePresentation():
-return availableCommands(_that);case AcpSupersededUpdatePresentation():
-return superseded(_that);case AcpGenericUpdatePresentation():
-return generic(_that);}
+return notice(_that);case AcpCompactionUpdatePresentation():
+return compaction(_that);case AcpCompactionSummaryUpdatePresentation():
+return compactionSummary(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -2232,16 +2226,13 @@ return generic(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( AcpNoticeUpdatePresentation value)?  notice,TResult? Function( AcpUsageUpdatePresentation value)?  usage,TResult? Function( AcpCompactionUpdatePresentation value)?  compaction,TResult? Function( AcpCommandsUpdatePresentation value)?  availableCommands,TResult? Function( AcpSupersededUpdatePresentation value)?  superseded,TResult? Function( AcpGenericUpdatePresentation value)?  generic,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( AcpNoticeUpdatePresentation value)?  notice,TResult? Function( AcpCompactionUpdatePresentation value)?  compaction,TResult? Function( AcpCompactionSummaryUpdatePresentation value)?  compactionSummary,}){
 final _that = this;
 switch (_that) {
 case AcpNoticeUpdatePresentation() when notice != null:
-return notice(_that);case AcpUsageUpdatePresentation() when usage != null:
-return usage(_that);case AcpCompactionUpdatePresentation() when compaction != null:
-return compaction(_that);case AcpCommandsUpdatePresentation() when availableCommands != null:
-return availableCommands(_that);case AcpSupersededUpdatePresentation() when superseded != null:
-return superseded(_that);case AcpGenericUpdatePresentation() when generic != null:
-return generic(_that);case _:
+return notice(_that);case AcpCompactionUpdatePresentation() when compaction != null:
+return compaction(_that);case AcpCompactionSummaryUpdatePresentation() when compactionSummary != null:
+return compactionSummary(_that);case _:
   return null;
 
 }
@@ -2258,15 +2249,12 @@ return generic(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String title,  String? description)?  notice,TResult Function( String usedFormatted,  String sizeFormatted,  String? costLabel)?  usage,TResult Function( String statusLabel,  String? errorMessage,  bool inProgress)?  compaction,TResult Function( List<AcpSlashCommandPresentation> commands)?  availableCommands,TResult Function()?  superseded,TResult Function()?  generic,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AcpNoticeSeverityKind severity,  String title,  String? description)?  notice,TResult Function( AcpCompactionStatusKind status,  String? rawStatus,  List<AcpContentBlockPresentation> summaryBlocks,  String? errorMessage)?  compaction,TResult Function( List<AcpContentBlockPresentation> blocks)?  compactionSummary,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case AcpNoticeUpdatePresentation() when notice != null:
-return notice(_that.title,_that.description);case AcpUsageUpdatePresentation() when usage != null:
-return usage(_that.usedFormatted,_that.sizeFormatted,_that.costLabel);case AcpCompactionUpdatePresentation() when compaction != null:
-return compaction(_that.statusLabel,_that.errorMessage,_that.inProgress);case AcpCommandsUpdatePresentation() when availableCommands != null:
-return availableCommands(_that.commands);case AcpSupersededUpdatePresentation() when superseded != null:
-return superseded();case AcpGenericUpdatePresentation() when generic != null:
-return generic();case _:
+return notice(_that.severity,_that.title,_that.description);case AcpCompactionUpdatePresentation() when compaction != null:
+return compaction(_that.status,_that.rawStatus,_that.summaryBlocks,_that.errorMessage);case AcpCompactionSummaryUpdatePresentation() when compactionSummary != null:
+return compactionSummary(_that.blocks);case _:
   return orElse();
 
 }
@@ -2284,15 +2272,12 @@ return generic();case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String title,  String? description)  notice,required TResult Function( String usedFormatted,  String sizeFormatted,  String? costLabel)  usage,required TResult Function( String statusLabel,  String? errorMessage,  bool inProgress)  compaction,required TResult Function( List<AcpSlashCommandPresentation> commands)  availableCommands,required TResult Function()  superseded,required TResult Function()  generic,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AcpNoticeSeverityKind severity,  String title,  String? description)  notice,required TResult Function( AcpCompactionStatusKind status,  String? rawStatus,  List<AcpContentBlockPresentation> summaryBlocks,  String? errorMessage)  compaction,required TResult Function( List<AcpContentBlockPresentation> blocks)  compactionSummary,}) {final _that = this;
 switch (_that) {
 case AcpNoticeUpdatePresentation():
-return notice(_that.title,_that.description);case AcpUsageUpdatePresentation():
-return usage(_that.usedFormatted,_that.sizeFormatted,_that.costLabel);case AcpCompactionUpdatePresentation():
-return compaction(_that.statusLabel,_that.errorMessage,_that.inProgress);case AcpCommandsUpdatePresentation():
-return availableCommands(_that.commands);case AcpSupersededUpdatePresentation():
-return superseded();case AcpGenericUpdatePresentation():
-return generic();}
+return notice(_that.severity,_that.title,_that.description);case AcpCompactionUpdatePresentation():
+return compaction(_that.status,_that.rawStatus,_that.summaryBlocks,_that.errorMessage);case AcpCompactionSummaryUpdatePresentation():
+return compactionSummary(_that.blocks);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -2306,15 +2291,12 @@ return generic();}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String title,  String? description)?  notice,TResult? Function( String usedFormatted,  String sizeFormatted,  String? costLabel)?  usage,TResult? Function( String statusLabel,  String? errorMessage,  bool inProgress)?  compaction,TResult? Function( List<AcpSlashCommandPresentation> commands)?  availableCommands,TResult? Function()?  superseded,TResult? Function()?  generic,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AcpNoticeSeverityKind severity,  String title,  String? description)?  notice,TResult? Function( AcpCompactionStatusKind status,  String? rawStatus,  List<AcpContentBlockPresentation> summaryBlocks,  String? errorMessage)?  compaction,TResult? Function( List<AcpContentBlockPresentation> blocks)?  compactionSummary,}) {final _that = this;
 switch (_that) {
 case AcpNoticeUpdatePresentation() when notice != null:
-return notice(_that.title,_that.description);case AcpUsageUpdatePresentation() when usage != null:
-return usage(_that.usedFormatted,_that.sizeFormatted,_that.costLabel);case AcpCompactionUpdatePresentation() when compaction != null:
-return compaction(_that.statusLabel,_that.errorMessage,_that.inProgress);case AcpCommandsUpdatePresentation() when availableCommands != null:
-return availableCommands(_that.commands);case AcpSupersededUpdatePresentation() when superseded != null:
-return superseded();case AcpGenericUpdatePresentation() when generic != null:
-return generic();case _:
+return notice(_that.severity,_that.title,_that.description);case AcpCompactionUpdatePresentation() when compaction != null:
+return compaction(_that.status,_that.rawStatus,_that.summaryBlocks,_that.errorMessage);case AcpCompactionSummaryUpdatePresentation() when compactionSummary != null:
+return compactionSummary(_that.blocks);case _:
   return null;
 
 }
@@ -2326,9 +2308,10 @@ return generic();case _:
 
 
 class AcpNoticeUpdatePresentation implements AcpUpdatePresentation {
-  const AcpNoticeUpdatePresentation({required this.title, this.description});
+  const AcpNoticeUpdatePresentation({this.severity = AcpNoticeSeverityKind.info, required this.title, this.description});
 
 
+@JsonKey() final  AcpNoticeSeverityKind severity;
  final  String title;
  final  String? description;
 
@@ -2342,18 +2325,18 @@ $AcpNoticeUpdatePresentationCopyWith<AcpNoticeUpdatePresentation> get copyWith =
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpNoticeUpdatePresentation&&(identical(other.title, title) || other.title == title)&&(identical(other.description, description) || other.description == description));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpNoticeUpdatePresentation&&(identical(other.severity, severity) || other.severity == severity)&&(identical(other.title, title) || other.title == title)&&(identical(other.description, description) || other.description == description));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,title,description);
+    return Object.hash(runtimeType,severity,title,description);
 }
 
 @override
 String toString() {
-    return 'AcpUpdatePresentation.notice(title: $title, description: $description)';
+    return 'AcpUpdatePresentation.notice(severity: $severity, title: $title, description: $description)';
 }
 
 
@@ -2364,7 +2347,7 @@ abstract mixin class $AcpNoticeUpdatePresentationCopyWith<$Res> implements $AcpU
   factory $AcpNoticeUpdatePresentationCopyWith(AcpNoticeUpdatePresentation value, $Res Function(AcpNoticeUpdatePresentation) _then) = _$AcpNoticeUpdatePresentationCopyWithImpl;
 @useResult
 $Res call({
- String title, String? description
+ AcpNoticeSeverityKind severity, String title, String? description
 });
 
 
@@ -2381,9 +2364,10 @@ class _$AcpNoticeUpdatePresentationCopyWithImpl<$Res>
 
 /// Create a copy of AcpUpdatePresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? title = null,Object? description = freezed,}) {
+@pragma('vm:prefer-inline') $Res call({Object? severity = null,Object? title = null,Object? description = freezed,}) {
   return _then(AcpNoticeUpdatePresentation(
-title: null == title ? _self.title : title // ignore: cast_nullable_to_non_nullable
+severity: null == severity ? _self.severity : severity // ignore: cast_nullable_to_non_nullable
+as AcpNoticeSeverityKind,title: null == title ? _self.title : title // ignore: cast_nullable_to_non_nullable
 as String,description: freezed == description ? _self.description : description // ignore: cast_nullable_to_non_nullable
 as String?,
   ));
@@ -2395,85 +2379,20 @@ as String?,
 /// @nodoc
 
 
-class AcpUsageUpdatePresentation implements AcpUpdatePresentation {
-  const AcpUsageUpdatePresentation({required this.usedFormatted, required this.sizeFormatted, this.costLabel});
-
-
- final  String usedFormatted;
- final  String sizeFormatted;
- final  String? costLabel;
-
-/// Create a copy of AcpUpdatePresentation
-/// with the given fields replaced by the non-null parameter values.
-@JsonKey(includeFromJson: false, includeToJson: false)
-@pragma('vm:prefer-inline')
-$AcpUsageUpdatePresentationCopyWith<AcpUsageUpdatePresentation> get copyWith => _$AcpUsageUpdatePresentationCopyWithImpl<AcpUsageUpdatePresentation>(this, _$identity);
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpUsageUpdatePresentation&&(identical(other.usedFormatted, usedFormatted) || other.usedFormatted == usedFormatted)&&(identical(other.sizeFormatted, sizeFormatted) || other.sizeFormatted == sizeFormatted)&&(identical(other.costLabel, costLabel) || other.costLabel == costLabel));
-}
-
-
-@override
-int get hashCode {
-    return Object.hash(runtimeType,usedFormatted,sizeFormatted,costLabel);
-}
-
-@override
-String toString() {
-    return 'AcpUpdatePresentation.usage(usedFormatted: $usedFormatted, sizeFormatted: $sizeFormatted, costLabel: $costLabel)';
-}
-
-
-}
-
-/// @nodoc
-abstract mixin class $AcpUsageUpdatePresentationCopyWith<$Res> implements $AcpUpdatePresentationCopyWith<$Res> {
-  factory $AcpUsageUpdatePresentationCopyWith(AcpUsageUpdatePresentation value, $Res Function(AcpUsageUpdatePresentation) _then) = _$AcpUsageUpdatePresentationCopyWithImpl;
-@useResult
-$Res call({
- String usedFormatted, String sizeFormatted, String? costLabel
-});
-
-
-
-
-}
-/// @nodoc
-class _$AcpUsageUpdatePresentationCopyWithImpl<$Res>
-    implements $AcpUsageUpdatePresentationCopyWith<$Res> {
-  _$AcpUsageUpdatePresentationCopyWithImpl(this._self, this._then);
-
-  final AcpUsageUpdatePresentation _self;
-  final $Res Function(AcpUsageUpdatePresentation) _then;
-
-/// Create a copy of AcpUpdatePresentation
-/// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? usedFormatted = null,Object? sizeFormatted = null,Object? costLabel = freezed,}) {
-  return _then(AcpUsageUpdatePresentation(
-usedFormatted: null == usedFormatted ? _self.usedFormatted : usedFormatted // ignore: cast_nullable_to_non_nullable
-as String,sizeFormatted: null == sizeFormatted ? _self.sizeFormatted : sizeFormatted // ignore: cast_nullable_to_non_nullable
-as String,costLabel: freezed == costLabel ? _self.costLabel : costLabel // ignore: cast_nullable_to_non_nullable
-as String?,
-  ));
-}
-
-
-}
-
-/// @nodoc
-
-
 class AcpCompactionUpdatePresentation implements AcpUpdatePresentation {
-  const AcpCompactionUpdatePresentation({required this.statusLabel, this.errorMessage, this.inProgress = false});
+  const AcpCompactionUpdatePresentation({required this.status, this.rawStatus,  List<AcpContentBlockPresentation> summaryBlocks = const <AcpContentBlockPresentation>[], this.errorMessage}): _summaryBlocks = summaryBlocks;
 
 
- final  String statusLabel;
+ final  AcpCompactionStatusKind status;
+ final  String? rawStatus;
+ final  List<AcpContentBlockPresentation> _summaryBlocks;
+@JsonKey() List<AcpContentBlockPresentation> get summaryBlocks {
+  if (_summaryBlocks is EqualUnmodifiableListView) return _summaryBlocks;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_summaryBlocks);
+}
+
  final  String? errorMessage;
-@JsonKey() final  bool inProgress;
 
 /// Create a copy of AcpUpdatePresentation
 /// with the given fields replaced by the non-null parameter values.
@@ -2485,18 +2404,18 @@ $AcpCompactionUpdatePresentationCopyWith<AcpCompactionUpdatePresentation> get co
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpCompactionUpdatePresentation&&(identical(other.statusLabel, statusLabel) || other.statusLabel == statusLabel)&&(identical(other.errorMessage, errorMessage) || other.errorMessage == errorMessage)&&(identical(other.inProgress, inProgress) || other.inProgress == inProgress));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpCompactionUpdatePresentation&&(identical(other.status, status) || other.status == status)&&(identical(other.rawStatus, rawStatus) || other.rawStatus == rawStatus)&&const DeepCollectionEquality().equals(other.summaryBlocks, _summaryBlocks)&&(identical(other.errorMessage, errorMessage) || other.errorMessage == errorMessage));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,statusLabel,errorMessage,inProgress);
+    return Object.hash(runtimeType,status,rawStatus,const DeepCollectionEquality().hash(_summaryBlocks),errorMessage);
 }
 
 @override
 String toString() {
-    return 'AcpUpdatePresentation.compaction(statusLabel: $statusLabel, errorMessage: $errorMessage, inProgress: $inProgress)';
+    return 'AcpUpdatePresentation.compaction(status: $status, rawStatus: $rawStatus, summaryBlocks: $summaryBlocks, errorMessage: $errorMessage)';
 }
 
 
@@ -2507,7 +2426,7 @@ abstract mixin class $AcpCompactionUpdatePresentationCopyWith<$Res> implements $
   factory $AcpCompactionUpdatePresentationCopyWith(AcpCompactionUpdatePresentation value, $Res Function(AcpCompactionUpdatePresentation) _then) = _$AcpCompactionUpdatePresentationCopyWithImpl;
 @useResult
 $Res call({
- String statusLabel, String? errorMessage, bool inProgress
+ AcpCompactionStatusKind status, String? rawStatus, List<AcpContentBlockPresentation> summaryBlocks, String? errorMessage
 });
 
 
@@ -2524,12 +2443,13 @@ class _$AcpCompactionUpdatePresentationCopyWithImpl<$Res>
 
 /// Create a copy of AcpUpdatePresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? statusLabel = null,Object? errorMessage = freezed,Object? inProgress = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? status = null,Object? rawStatus = freezed,Object? summaryBlocks = null,Object? errorMessage = freezed,}) {
   return _then(AcpCompactionUpdatePresentation(
-statusLabel: null == statusLabel ? _self.statusLabel : statusLabel // ignore: cast_nullable_to_non_nullable
-as String,errorMessage: freezed == errorMessage ? _self.errorMessage : errorMessage // ignore: cast_nullable_to_non_nullable
-as String?,inProgress: null == inProgress ? _self.inProgress : inProgress // ignore: cast_nullable_to_non_nullable
-as bool,
+status: null == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
+as AcpCompactionStatusKind,rawStatus: freezed == rawStatus ? _self.rawStatus : rawStatus // ignore: cast_nullable_to_non_nullable
+as String?,summaryBlocks: null == summaryBlocks ? _self._summaryBlocks : summaryBlocks // ignore: cast_nullable_to_non_nullable
+as List<AcpContentBlockPresentation>,errorMessage: freezed == errorMessage ? _self.errorMessage : errorMessage // ignore: cast_nullable_to_non_nullable
+as String?,
   ));
 }
 
@@ -2539,15 +2459,15 @@ as bool,
 /// @nodoc
 
 
-class AcpCommandsUpdatePresentation implements AcpUpdatePresentation {
-  const AcpCommandsUpdatePresentation({required  List<AcpSlashCommandPresentation> commands}): _commands = commands;
+class AcpCompactionSummaryUpdatePresentation implements AcpUpdatePresentation {
+  const AcpCompactionSummaryUpdatePresentation({required  List<AcpContentBlockPresentation> blocks}): _blocks = blocks;
 
 
- final  List<AcpSlashCommandPresentation> _commands;
- List<AcpSlashCommandPresentation> get commands {
-  if (_commands is EqualUnmodifiableListView) return _commands;
+ final  List<AcpContentBlockPresentation> _blocks;
+ List<AcpContentBlockPresentation> get blocks {
+  if (_blocks is EqualUnmodifiableListView) return _blocks;
   // ignore: implicit_dynamic_type
-  return EqualUnmodifiableListView(_commands);
+  return EqualUnmodifiableListView(_blocks);
 }
 
 
@@ -2555,35 +2475,35 @@ class AcpCommandsUpdatePresentation implements AcpUpdatePresentation {
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
 @pragma('vm:prefer-inline')
-$AcpCommandsUpdatePresentationCopyWith<AcpCommandsUpdatePresentation> get copyWith => _$AcpCommandsUpdatePresentationCopyWithImpl<AcpCommandsUpdatePresentation>(this, _$identity);
+$AcpCompactionSummaryUpdatePresentationCopyWith<AcpCompactionSummaryUpdatePresentation> get copyWith => _$AcpCompactionSummaryUpdatePresentationCopyWithImpl<AcpCompactionSummaryUpdatePresentation>(this, _$identity);
 
 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpCommandsUpdatePresentation&&const DeepCollectionEquality().equals(other.commands, _commands));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpCompactionSummaryUpdatePresentation&&const DeepCollectionEquality().equals(other.blocks, _blocks));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_commands));
+    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_blocks));
 }
 
 @override
 String toString() {
-    return 'AcpUpdatePresentation.availableCommands(commands: $commands)';
+    return 'AcpUpdatePresentation.compactionSummary(blocks: $blocks)';
 }
 
 
 }
 
 /// @nodoc
-abstract mixin class $AcpCommandsUpdatePresentationCopyWith<$Res> implements $AcpUpdatePresentationCopyWith<$Res> {
-  factory $AcpCommandsUpdatePresentationCopyWith(AcpCommandsUpdatePresentation value, $Res Function(AcpCommandsUpdatePresentation) _then) = _$AcpCommandsUpdatePresentationCopyWithImpl;
+abstract mixin class $AcpCompactionSummaryUpdatePresentationCopyWith<$Res> implements $AcpUpdatePresentationCopyWith<$Res> {
+  factory $AcpCompactionSummaryUpdatePresentationCopyWith(AcpCompactionSummaryUpdatePresentation value, $Res Function(AcpCompactionSummaryUpdatePresentation) _then) = _$AcpCompactionSummaryUpdatePresentationCopyWithImpl;
 @useResult
 $Res call({
- List<AcpSlashCommandPresentation> commands
+ List<AcpContentBlockPresentation> blocks
 });
 
 
@@ -2591,88 +2511,24 @@ $Res call({
 
 }
 /// @nodoc
-class _$AcpCommandsUpdatePresentationCopyWithImpl<$Res>
-    implements $AcpCommandsUpdatePresentationCopyWith<$Res> {
-  _$AcpCommandsUpdatePresentationCopyWithImpl(this._self, this._then);
+class _$AcpCompactionSummaryUpdatePresentationCopyWithImpl<$Res>
+    implements $AcpCompactionSummaryUpdatePresentationCopyWith<$Res> {
+  _$AcpCompactionSummaryUpdatePresentationCopyWithImpl(this._self, this._then);
 
-  final AcpCommandsUpdatePresentation _self;
-  final $Res Function(AcpCommandsUpdatePresentation) _then;
+  final AcpCompactionSummaryUpdatePresentation _self;
+  final $Res Function(AcpCompactionSummaryUpdatePresentation) _then;
 
 /// Create a copy of AcpUpdatePresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? commands = null,}) {
-  return _then(AcpCommandsUpdatePresentation(
-commands: null == commands ? _self._commands : commands // ignore: cast_nullable_to_non_nullable
-as List<AcpSlashCommandPresentation>,
+@pragma('vm:prefer-inline') $Res call({Object? blocks = null,}) {
+  return _then(AcpCompactionSummaryUpdatePresentation(
+blocks: null == blocks ? _self._blocks : blocks // ignore: cast_nullable_to_non_nullable
+as List<AcpContentBlockPresentation>,
   ));
 }
 
 
 }
-
-/// @nodoc
-
-
-class AcpSupersededUpdatePresentation implements AcpUpdatePresentation {
-  const AcpSupersededUpdatePresentation();
-
-
-
-
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpSupersededUpdatePresentation);
-}
-
-
-@override
-int get hashCode => runtimeType.hashCode;
-
-@override
-String toString() {
-    return 'AcpUpdatePresentation.superseded()';
-}
-
-
-}
-
-
-
-
-/// @nodoc
-
-
-class AcpGenericUpdatePresentation implements AcpUpdatePresentation {
-  const AcpGenericUpdatePresentation();
-
-
-
-
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpGenericUpdatePresentation);
-}
-
-
-@override
-int get hashCode => runtimeType.hashCode;
-
-@override
-String toString() {
-    return 'AcpUpdatePresentation.generic()';
-}
-
-
-}
-
-
-
 
 /// @nodoc
 mixin _$AcpTimelineItemPresentation {

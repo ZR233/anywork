@@ -11,6 +11,9 @@ class LatestScrollScope extends StatefulWidget {
 
   final Widget child;
 
+  static bool hasScope(BuildContext context) =>
+      _LatestScrollHost.maybeOf(context) != null;
+
   @override
   State<LatestScrollScope> createState() => _LatestScrollScopeState();
 }

@@ -290,6 +290,8 @@ class TimelineToolRowSummary {
     this.meta,
     this.essentialMeta,
     this.keepEssentialMetaExpanded = false,
+    this.trailing,
+    this.trailingSemantics,
     this.active = false,
     this.isIssue = false,
     this.isStopped = false,
@@ -305,6 +307,8 @@ class TimelineToolRowSummary {
   /// A terminal failure must remain readable when optional metadata is hidden.
   final String? essentialMeta;
   final bool keepEssentialMetaExpanded;
+  final Widget? trailing;
+  final String? trailingSemantics;
   final bool active;
   final bool isIssue;
   final bool isStopped;

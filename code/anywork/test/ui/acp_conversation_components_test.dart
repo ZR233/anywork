@@ -381,7 +381,9 @@ void main() {
         chunks: [host],
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('hi'), findsOneWidget);
     expect(find.text('[Studio Host State] 对端回放'), findsOneWidget);
     final last = harness.owner.state.content.last as AcpConversationMessageItem;
@@ -494,7 +496,8 @@ void main() {
       ),
     );
     await pumpClientFuture(tester, sending, 'Composer receipt');
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('hi'), findsOneWidget);
     expect(find.text('原始文件.pdf'), findsNothing);
     expect(find.text('回执文件.pdf'), findsOneWidget);
@@ -511,14 +514,17 @@ void main() {
     );
     expect(tester.getSize(locationThumbnail), const Size.square(112));
     await tester.tap(locationThumbnail);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('位置.bmp'), findsOneWidget);
     expect(find.text('2 / 2'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('直投.bmp'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('待确认'), findsNothing);
   });
 

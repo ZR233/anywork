@@ -24,6 +24,7 @@ import 'timeline_activity_row.dart';
 import '../../../../shared/studio_markdown.dart';
 import 'timeline_outcome_card.dart';
 import 'timeline_connection_strip.dart';
+import 'timeline_prompt_bubble.dart';
 import 'timeline_reasoning_view.dart';
 import 'timeline_display_unit_view.dart';
 
@@ -103,21 +104,9 @@ class _ChatItemViewState extends State<ChatItemView> {
 
   Widget _promptBubble(Widget content) {
     if (!widget.promptBubble) return content;
-    return DecoratedBox(
+    return TimelinePromptBubble(
       key: ValueKey('timeline-prompt-bubble:${item.id}'),
-      decoration: BoxDecoration(
-        color: context.colors.surfaceContainerLow,
-        borderRadius: const BorderRadiusDirectional.only(
-          topStart: Radius.circular(16),
-          topEnd: Radius.circular(16),
-          bottomStart: Radius.circular(16),
-          bottomEnd: Radius.circular(4),
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        child: _withParentLabel(content),
-      ),
+      child: _withParentLabel(content),
     );
   }
 

@@ -29,6 +29,63 @@ final class AcpTimelineProcessRow extends AcpTimelineRow {
 
   int get thoughtCount => items.whereType<AcpTimelineThoughtItem>().length;
 
+  int get readCount => items
+      .whereType<AcpTimelineToolCallItem>()
+      .where((tool) => tool.kindLabel == 'read')
+      .length;
+
+  int get editCount => items
+      .whereType<AcpTimelineToolCallItem>()
+      .where(
+        (tool) =>
+            tool.kindLabel == 'edit' ||
+            tool.kindLabel == 'delete' ||
+            tool.kindLabel == 'move',
+      )
+      .length;
+
+  int get executeCount => items
+      .whereType<AcpTimelineToolCallItem>()
+      .where((tool) => tool.kindLabel == 'execute')
+      .length;
+
+  int get searchCount => items
+      .whereType<AcpTimelineToolCallItem>()
+      .where((tool) => tool.kindLabel == 'search' || tool.kindLabel == 'fetch')
+      .length;
+
+  int get otherToolCount =>
+      toolCount - readCount - editCount - executeCount - searchCount;
+
+  int get failedToolCount => items
+      .whereType<AcpTimelineToolCallItem>()
+      .where((tool) => tool.status == AcpToolStatusKind.failed)
+      .length;
+
+  int get totalDiffAdditions {
+    var total = 0;
+    for (final tool in items.whereType<AcpTimelineToolCallItem>()) {
+      for (final doc in tool.diffs) {
+        for (final file in doc.files) {
+          total += file.additions;
+        }
+      }
+    }
+    return total;
+  }
+
+  int get totalDiffDeletions {
+    var total = 0;
+    for (final tool in items.whereType<AcpTimelineToolCallItem>()) {
+      for (final doc in tool.diffs) {
+        for (final file in doc.files) {
+          total += file.deletions;
+        }
+      }
+    }
+    return total;
+  }
+
   bool get hasOnlyThoughts =>
       items.isNotEmpty && items.every((item) => item is AcpTimelineThoughtItem);
 
@@ -71,7 +128,8 @@ final class AcpTimelineProcessRow extends AcpTimelineRow {
           case AcpTimelineSessionUpdateItem(
             update: final AcpCompactionUpdatePresentation compaction,
           )
-          when compaction.inProgress && compaction.errorMessage == null) {
+          when compaction.status == AcpCompactionStatusKind.inProgress &&
+              compaction.errorMessage == null) {
         return compaction;
       }
     }
@@ -99,9 +157,9 @@ final class AcpTimelineProcessRow extends AcpTimelineRow {
             status == AcpToolStatusKind.inProgress,
       AcpTimelineThoughtItem(:final active) => active,
       AcpTimelineSessionUpdateItem(
-        update: AcpCompactionUpdatePresentation(:final inProgress),
+        update: AcpCompactionUpdatePresentation(:final status),
       ) =>
-        inProgress,
+        status == AcpCompactionStatusKind.inProgress,
       _ => false,
     },
   );

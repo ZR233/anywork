@@ -74,7 +74,7 @@ final class AcpTimelineHeaderViewModelProvider
 }
 
 String _$acpTimelineHeaderViewModelHash() =>
-    r'0595799b1f6fbf2e3a6dca1324bac5c777013be6';
+    r'9fd59c0e267bf0c9af88d47f96062879fe8e2235';
 
 final class AcpTimelineHeaderViewModelFamily extends $Family
     with $FunctionalFamilyOverride<AcpTimelineHeaderViewState, String> {

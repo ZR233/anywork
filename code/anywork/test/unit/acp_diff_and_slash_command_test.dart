@@ -173,26 +173,26 @@ void main() {
       expect(rankAcpSlashCommands(commands, '').length, commands.length);
     });
 
-    test(
-      'mapAcpSlashCommands and mapAcpUpdatePresentation preserve inputHint',
-      () {
-        final commands = mapAcpSlashCommands(const [
-          AcpAvailableCommandView(name: 'compact', description: '整理上下文'),
-          AcpAvailableCommandView(
-            name: 'review',
-            description: 'Review diff',
-            input: AcpUnstructuredCommandInputView(hint: 'scope'),
-          ),
-          AcpAvailableCommandView(name: '   ', description: 'ignored blank'),
-        ]);
-        expect(commands, hasLength(2));
-        expect(commands[0].name, 'compact');
-        expect(commands[0].inputHint, isNull);
-        expect(commands[1].name, 'review');
-        expect(commands[1].description, 'Review diff');
-        expect(commands[1].inputHint, 'scope');
+    test('mapAcpSlashCommands preserves inputHint and mapAcpUpdatePresentation maps timeline updates only', () {
+      final commands = mapAcpSlashCommands(const [
+        AcpAvailableCommandView(name: 'compact', description: '整理上下文'),
+        AcpAvailableCommandView(
+          name: 'review',
+          description: 'Review diff',
+          input: AcpUnstructuredCommandInputView(hint: 'scope'),
+        ),
+        AcpAvailableCommandView(name: '   ', description: 'ignored blank'),
+      ]);
+      expect(commands, hasLength(2));
+      expect(commands[0].name, 'compact');
+      expect(commands[0].inputHint, isNull);
+      expect(commands[1].name, 'review');
+      expect(commands[1].description, 'Review diff');
+      expect(commands[1].inputHint, 'scope');
 
-        final presentation = mapAcpUpdatePresentation(
+      // Control-plane updates no longer emit timeline presentation items.
+      expect(
+        mapAcpUpdatePresentation(
           AcpAvailableCommandsUpdateView(
             commands: const [
               AcpAvailableCommandView(
@@ -202,23 +202,51 @@ void main() {
               ),
             ],
           ),
-        );
-        expect(presentation, isA<AcpCommandsUpdatePresentation>());
-        final available = presentation as AcpCommandsUpdatePresentation;
-        expect(available.commands, hasLength(1));
-        expect(available.commands.single.name, 'review');
-        expect(available.commands.single.inputHint, 'scope');
+        ),
+        isNull,
+      );
+      expect(
+        mapAcpUpdatePresentation(
+          AcpUsageUpdateView(used: BigInt.from(1200), size: BigInt.from(8000)),
+        ),
+        isNull,
+      );
+      expect(
+        mapAcpUpdatePresentation(const AcpSessionInfoUpdateView()),
+        isNull,
+      );
 
-        final superseded = mapAcpUpdatePresentation(
-          AcpAvailableCommandsUpdateView(
-            commands: const [
-              AcpAvailableCommandView(name: 'old', description: 'Old'),
-            ],
+      final notice = mapAcpUpdatePresentation(
+        const AcpNoticeView(
+          severity: AcpNoticeSeverityView.known(
+            AcpNoticeSeverityKindView.warning,
           ),
-          superseded: true,
-        );
-        expect(superseded, isA<AcpSupersededUpdatePresentation>());
-      },
-    );
+          title: 'Rate limit',
+          description: 'Retrying soon',
+        ),
+      );
+      expect(notice, isA<AcpNoticeUpdatePresentation>());
+      final noticeView = notice as AcpNoticeUpdatePresentation;
+      expect(noticeView.severity, AcpNoticeSeverityKind.warning);
+      expect(noticeView.title, 'Rate limit');
+      expect(noticeView.description, 'Retrying soon');
+
+      final compaction = mapAcpUpdatePresentation(
+        AcpCompactionUpdateView(
+          compactionId: const AcpCompactionId('cmp-1'),
+          status: const AcpCompactionStatusView.known(
+            AcpCompactionStatusKindView.completed,
+          ),
+          summary: const AcpFieldValue([AcpTextContentView(text: 'Part 1 ')]),
+        ),
+        extraSummaryBlocks: const [AcpTextContentView(text: 'Part 2')],
+      );
+      expect(compaction, isA<AcpCompactionUpdatePresentation>());
+      final compactionView = compaction as AcpCompactionUpdatePresentation;
+      expect(compactionView.status, AcpCompactionStatusKind.completed);
+      expect(compactionView.summaryBlocks, [
+        const AcpContentBlockPresentation.text(text: 'Part 1 Part 2'),
+      ]);
+    });
   });
 }
