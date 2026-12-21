@@ -22,6 +22,18 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.108.0](https://github.com/ZR233/anywork/compare/v6.107.0...v6.108.0) (2026-12-21)
+
+
+### Bug Fixes
+
+* **model:** 修复 ChatGPT 订阅模型目录刷新失败并升级 client_version 至 0.179.0 ([#963](https://github.com/ZR233/anywork/issues/963)) ([eddfdd8](https://github.com/ZR233/anywork/commit/eddfdd86e2a5aae78c235bc827064ef4851c6293))
+
+
+### Performance
+
+* **any-agent:** 单 Owner 循环内统一业务命令取批与用户消息插入 ([#962](https://github.com/ZR233/anywork/issues/962)) ([18b860f](https://github.com/ZR233/anywork/commit/18b860fb28fbbe84d4e35685aa89ca5d064dd514))
+
 ## [6.107.0](https://github.com/ZR233/anywork/compare/v6.106.0...v6.107.0) (2026-12-20)
 
 
