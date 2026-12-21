@@ -4189,8 +4189,10 @@ fn owner_memory_report() {
 const SUSTAINED_SOURCES: usize = 100;
 /// Total preview versions generated per second across every source.
 const SUSTAINED_UPDATES_PER_SECOND: usize = 1000;
-/// Wall-clock length of the preview window unless `ANYWORK_SUSTAINED_SECONDS` overrides it.
-const SUSTAINED_SECONDS: u64 = 30 * 60;
+/// Wall-clock length of the preview window unless `ANYWORK_SUSTAINED_SECONDS` overrides it. The
+/// accepted sustained window is three minutes: a hundred real Program sources report a thousand
+/// live previews per second for 180 seconds.
+const SUSTAINED_SECONDS: u64 = 180;
 /// Trials of each insertion or stop variant unless `ANYWORK_SUSTAINED_VARIANT_TRIALS` overrides it.
 const SUSTAINED_VARIANT_TRIALS: usize = 100;
 /// How often the preview window prints depth, rates, RSS and its counters.
@@ -4553,12 +4555,12 @@ struct SustainedMarks {
     target_attempt: Option<String>,
     /// How many times the measured input record appears in the newest executed context. A count
     /// instead of a copied identity list keeps the probe independent of the retained history
-    /// size, which a 30 minute run must not duplicate into the report itself.
+    /// size, which a long preview window must not duplicate into the report itself.
     target_occurrences: usize,
 }
 
 /// Bounded observation of one sustained thread. Only counters and a constant number of
-/// timestamps are kept, so a 30 minute run cannot grow the report itself.
+/// timestamps are kept, so a long preview window cannot grow the report itself.
 struct SustainedProbe {
     marks: Mutex<SustainedMarks>,
     target: Mutex<String>,
@@ -5399,9 +5401,87 @@ async fn sustained_trial(
     }
 }
 
+/// Prints one preview window sample row and keeps the interval it measured.
+///
+/// The same row is printed at every [`SUSTAINED_PROGRESS_INTERVAL`] boundary and once more when the
+/// window closes, before production stops, so the last interval of the window is reported too. The
+/// window throughput therefore always has a window-only denominator: the closing sample is taken
+/// before the last trial is awaited and before the drain starts.
+struct PreviewSampler {
+    sources: usize,
+    window_started: Instant,
+    last_sample: Instant,
+    index: u64,
+    reported_generated: u64,
+}
+
+impl PreviewSampler {
+    fn new(sources: usize, window_started: Instant) -> Self {
+        Self {
+            sources,
+            window_started,
+            last_sample: window_started,
+            index: 0,
+            reported_generated: 0,
+        }
+    }
+
+    /// Prints one sample row for the elapsed window and returns its sampled totals.
+    fn sample(
+        &mut self,
+        window_end: bool,
+        pressure: &PreviewPressure,
+        probe: &Arc<SustainedProbe>,
+        host: &AgentHost,
+        trials: u64,
+        missed_rounds: u64,
+    ) -> PreviewTotals {
+        let totals = pressure.totals();
+        let delta = totals.generated.saturating_sub(self.reported_generated);
+        self.reported_generated = totals.generated;
+        let now = Instant::now();
+        let elapsed_s = now
+            .saturating_duration_since(self.window_started)
+            .as_secs_f64();
+        let interval_s = now
+            .saturating_duration_since(self.last_sample)
+            .as_secs_f64()
+            .max(f64::EPSILON);
+        self.last_sample = now;
+        let rate = delta as f64 / interval_s;
+        let snapshot = host.snapshot();
+        let (rss, hwm) = process_memory_bytes().unwrap_or((0, 0));
+        let requests = probe.executed.load(Ordering::SeqCst);
+        let cancels = probe.cancels.load(Ordering::SeqCst);
+        println!(
+            "group=preview_sustained minute={} elapsed_s={elapsed_s:.0} window_end={window_end} sources={} preview_versions_generated={} preview_versions_this_minute={delta} preview_versions_per_second={rate:.1} reports_attempted={} reports_enqueued={} reports_acked={} previews_coalesced={} pending_inbox_records={} pending_inputs={} retained_context_records={} rss_mib={:.2} hwm_mib={:.2} requests={requests} cancels={cancels} trials={trials} missed_rounds={missed_rounds}",
+            self.index,
+            self.sources,
+            totals.generated,
+            totals.attempted,
+            totals.enqueued,
+            totals.acked,
+            totals.coalesced,
+            snapshot.inbox.len(),
+            snapshot.inputs.len(),
+            snapshot.context.records.len(),
+            mib(rss),
+            mib(hwm),
+        );
+        self.index += 1;
+        totals
+    }
+}
+
 /// Runs the preview window: many real report Programs keep reporting bounded live previews while
 /// one cooperative first-packet insertion trial runs every second. A tick that arrives while the
 /// previous trial is still unfinished is counted as a missed round instead of overlapping it.
+///
+/// The window is half-open, so `seconds` seconds of window schedule `seconds - 1` trial ticks
+/// (`t = 1 ..= seconds - 1`) and the report names that planned count. Throughput is taken from the
+/// closing sample of the window alone; the last trial still in flight when the window closes, the
+/// last acknowledgement confirmation and the drain are timed apart and never divided into the
+/// window's seconds.
 async fn preview_sustained(
     sources: usize,
     seconds: u64,
@@ -5413,12 +5493,12 @@ async fn preview_sustained(
     let probe = Arc::clone(&pressure.probe);
     let window_started = pressure.started;
     let window_end = window_started + Duration::from_secs(seconds);
+    let planned_trials = seconds.saturating_sub(1);
+    let mut sampler = PreviewSampler::new(sources, window_started);
     let mut samples = SustainedSamples::default();
     let mut pending: Option<tokio::task::JoinHandle<SustainedTrial>> = None;
     let mut tick = 0_u64;
-    let mut minute = 0_u64;
     let mut next_report = window_started + SUSTAINED_PROGRESS_INTERVAL;
-    let mut reported_generated = 0_u64;
     loop {
         let scheduled = window_started + Duration::from_secs(tick + 1);
         let wake = scheduled.min(window_end);
@@ -5449,46 +5529,43 @@ async fn preview_sustained(
             samples.missed_rounds += 1;
         }
         if Instant::now() >= next_report {
-            let totals = pressure.totals();
-            let delta = totals.generated.saturating_sub(reported_generated);
-            reported_generated = totals.generated;
-            let elapsed_s = window_started.elapsed().as_secs_f64();
-            let rate = delta as f64 / SUSTAINED_PROGRESS_INTERVAL.as_secs_f64();
-            let snapshot = host.snapshot();
-            let (rss, hwm) = process_memory_bytes().unwrap_or((0, 0));
-            let requests = probe.executed.load(Ordering::SeqCst);
-            let cancels = probe.cancels.load(Ordering::SeqCst);
-            let rounds = samples.rounds;
-            let missed = samples.missed_rounds;
-            println!(
-                "group=preview_sustained minute={minute} elapsed_s={elapsed_s:.0} sources={sources} preview_versions_generated={} preview_versions_this_minute={delta} preview_versions_per_second={rate:.1} reports_attempted={} reports_enqueued={} reports_acked={} previews_coalesced={} pending_inbox_records={} pending_inputs={} retained_context_records={} rss_mib={:.2} hwm_mib={:.2} requests={requests} cancels={cancels} trials={rounds} missed_rounds={missed}",
-                totals.generated,
-                totals.attempted,
-                totals.enqueued,
-                totals.acked,
-                totals.coalesced,
-                snapshot.inbox.len(),
-                snapshot.inputs.len(),
-                snapshot.context.records.len(),
-                mib(rss),
-                mib(hwm),
+            sampler.sample(
+                false,
+                &pressure,
+                &probe,
+                &host,
+                samples.rounds,
+                samples.missed_rounds,
             );
-            minute += 1;
             next_report += SUSTAINED_PROGRESS_INTERVAL;
         }
     }
+    // The window closes here. The closing sample is taken while production still runs, so the
+    // window row and the window throughput cover exactly the window and never the drain.
+    let window_closed_at = Instant::now();
+    let window_totals = sampler.sample(
+        true,
+        &pressure,
+        &probe,
+        &host,
+        samples.rounds,
+        samples.missed_rounds,
+    );
     // The last trial of the window still owes its outcome.
+    let final_trial_started = Instant::now();
     if let Some(handle) = pending.take() {
         let trial = handle.await.expect("the preview trial task finished");
         samples.absorb(trial);
     }
-    let window_elapsed = window_started.elapsed();
+    let final_trial = final_trial_started.elapsed();
     let drain = pressure.finish().await;
+    let after_window = window_closed_at.elapsed();
     let totals = drain.totals;
+    let window_elapsed = window_closed_at.saturating_duration_since(window_started);
     let seconds_elapsed = window_elapsed.as_secs_f64().max(f64::EPSILON);
-    let per_second = totals.generated as f64 / seconds_elapsed;
-    let enqueued_per_second = totals.enqueued as f64 / seconds_elapsed;
-    let acked_per_second = totals.acked as f64 / seconds_elapsed;
+    let per_second = window_totals.generated as f64 / seconds_elapsed;
+    let enqueued_per_second = window_totals.enqueued as f64 / seconds_elapsed;
+    let acked_per_second = window_totals.acked as f64 / seconds_elapsed;
     histogram_row(
         "preview_sustained",
         "report_to_ack",
@@ -5500,17 +5577,17 @@ async fn preview_sustained(
     histogram_row("preview_sustained", "T2_minus_T0", &samples.execute, "");
     histogram_row("preview_sustained", "T3_minus_T0", &samples.output, "");
     println!(
-        "group=preview_sustained summary elapsed_s={:.0} sources={sources} updates_per_second_target={updates_per_second} preview_versions_generated={} preview_versions_per_second={per_second:.1} reports_attempted={} reports_enqueued={} reports_acked={} enqueued_per_second={enqueued_per_second:.1} acked_per_second={acked_per_second:.1} previews_coalesced={} missed_ticks={} report_refused={} last_generated_version={} last_accepted_version={} trials={} missed_rounds={} prepared={} requests={} cancels={} lost={} duplicate={} max_concurrency={} confirm_last_ms={:.3} drain_ms={:.3} pending_inbox_records={} retained_context_records={} note=every_source_is_a_real_background_program_reporting_a_bounded_live_window",
+        "group=preview_sustained summary planned_trials={planned_trials} window_elapsed_s={:.1} sources={sources} updates_per_second_target={updates_per_second} preview_versions_generated={} preview_versions_per_second={per_second:.1} reports_attempted={} reports_enqueued={} reports_acked={} enqueued_per_second={enqueued_per_second:.1} acked_per_second={acked_per_second:.1} previews_coalesced={} missed_ticks={} report_refused={} last_generated_version={} last_accepted_version={} trials={} missed_rounds={} prepared={} requests={} cancels={} lost={} duplicate={} max_concurrency={} final_preview_versions_generated={} final_reports_acked={} final_trial_ms={:.3} confirm_last_ms={:.3} drain_ms={:.3} after_window_ms={:.3} pending_inbox_records={} retained_context_records={} note=window_counters_divide_only_by_the_window_and_the_last_trial_the_last_ack_confirmation_and_the_drain_are_reported_apart",
         window_elapsed.as_secs_f64(),
-        totals.generated,
-        totals.attempted,
-        totals.enqueued,
-        totals.acked,
-        totals.coalesced,
-        totals.missed_ticks,
-        totals.refused,
-        totals.last_generated_version,
-        totals.last_accepted_version,
+        window_totals.generated,
+        window_totals.attempted,
+        window_totals.enqueued,
+        window_totals.acked,
+        window_totals.coalesced,
+        window_totals.missed_ticks,
+        window_totals.refused,
+        window_totals.last_generated_version,
+        window_totals.last_accepted_version,
         samples.rounds,
         samples.missed_rounds,
         samples.prepared,
@@ -5519,14 +5596,23 @@ async fn preview_sustained(
         samples.lost,
         samples.duplicate,
         samples.max_concurrency,
+        totals.generated,
+        totals.acked,
+        final_trial.as_secs_f64() * 1000.0,
         drain.confirm_last.as_secs_f64() * 1000.0,
         drain.drain.as_secs_f64() * 1000.0,
+        after_window.as_secs_f64() * 1000.0,
         drain.pending_inbox_records,
         drain.retained_context_records,
     );
 
     // A required metric may only be N/A where its event does not exist. In this window every
     // trial has a receipt, an execute and a cancellation of the withdrawn old request.
+    assert_eq!(
+        samples.rounds + samples.missed_rounds,
+        planned_trials,
+        "every planned trial tick either ran its trial or was counted as missed"
+    );
     assert_eq!(
         samples.accept.count, samples.rounds,
         "every preview trial reports its receipt"
@@ -6019,6 +6105,16 @@ async fn sustained_stop_variant(
             "the stop old request execute",
         )
         .await;
+        // The stop is measured under live preview pressure: at least one source confirms its
+        // preview receipt while the old request still waits for its first packet.
+        let pressure_deadline = Instant::now() + SUSTAINED_ROUND_TIMEOUT;
+        while pressure.totals().acked == 0 {
+            assert!(
+                Instant::now() < pressure_deadline,
+                "a preview source confirms a report while {label} waits to stop"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         let (started_at, confirm_at) = match stop {
             SustainedStop::Turn => {
                 let running = host
@@ -6116,9 +6212,20 @@ const RELIABLE_INBOX_SECONDS: u64 = 60;
 const RELIABLE_INBOX_TOTAL: u64 = 10_000;
 /// Facts admitted before one qualified input consumes the whole pending backlog.
 const RELIABLE_INBOX_ROUND: u64 = 10_000;
-/// Pre-declared memory safety cutoff: the producers stop admitting once the pending backlog holds
-/// this many payload bytes, so a wrong parameter can never exhaust the host.
+/// Pre-declared test-only memory safety cutoff on the pending backlog: the fixture stops starting
+/// new sends once this many payload bytes are accepted and still unconsumed. It belongs to this
+/// fixture alone, never to the product queue, and a hit is reported as a cutoff instead of a pass.
 const RELIABLE_INBOX_BACKLOG_BYTES_LIMIT: u64 = 256 * 1024 * 1024;
+/// Pre-declared test-only memory safety cutoff on the process RSS, so a wrong parameter can never
+/// exhaust the host while rounds wait and consume. It is reported like the backlog cutoff and is
+/// never read as product backpressure or as a performance result.
+const RELIABLE_INBOX_RSS_LIMIT_BYTES: u64 = 1536 * 1024 * 1024;
+/// How long already submitted sends may still settle after a time budget's deadline. A longer tail
+/// means production ignored its own deadline.
+const RELIABLE_INBOX_PRODUCTION_GRACE: Duration = Duration::from_secs(30);
+/// How often the fixture's monitor compares the pending backlog and the RSS with the cutoffs above
+/// while a round waits for facts or consumes them.
+const RELIABLE_INBOX_MONITOR_INTERVAL: Duration = Duration::from_millis(25);
 /// Upper bound on one round's consumption.
 const RELIABLE_INBOX_CONSUME_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -6244,10 +6351,21 @@ enum ReliableInboxBudget {
 }
 
 impl ReliableInboxBudget {
-    fn requested_facts(self) -> u64 {
+    /// Facts this budget plans for: the fixed total itself, or the fact count the time budget
+    /// would reach if production kept up with its rate. A plan is never a floor the run chases:
+    /// the time budget stops at its deadline and reports what it really accepted.
+    fn planned_facts(self) -> u64 {
         match self {
             Self::Facts(total) => total,
             Self::Seconds(seconds) => seconds * RELIABLE_INBOX_UPDATES_PER_SECOND as u64,
+        }
+    }
+
+    /// Monotonic deadline of a time budget. A fixed total has none and stops on its quota instead.
+    fn production_deadline(self, started: Instant) -> Option<Instant> {
+        match self {
+            Self::Facts(_) => None,
+            Self::Seconds(seconds) => Some(started + Duration::from_secs(seconds)),
         }
     }
 
@@ -6257,6 +6375,24 @@ impl ReliableInboxBudget {
             Self::Seconds(_) => "seconds",
         }
     }
+}
+
+/// Sends one source of a fixed total may start: every source sends the same base amount and the
+/// remainder goes to the lowest source indices, so the quotas sum to exactly the requested total
+/// and no two producers can overshoot it together.
+fn reliable_inbox_quota(total: u64, source: usize, sources: usize) -> u64 {
+    let sources = sources as u64;
+    total / sources + u64::from((source as u64) < total % sources)
+}
+
+/// First declared test-only stop condition the fixture observed, with the numbers at that moment.
+#[derive(Debug, Clone)]
+struct ReliableInboxCutoff {
+    trigger: &'static str,
+    accepted: u64,
+    consumed: u64,
+    pending_bytes: u64,
+    rss: u64,
 }
 
 /// One consumed round: its real consumption watermark, consuming attempt and timings.
@@ -6273,16 +6409,70 @@ struct ReliableInboxRound {
     source_attempts: u64,
 }
 
+/// Evidence of the real effect stream, folded as its batches commit.
+///
+/// The live effect window keeps only its newest bounded tail (512 batches and 16 MiB), and a round
+/// that consumes ten thousand records commits a context append larger than that, so a finished
+/// round can no longer be read back from the window. The fixture subscribes to the ordered durable
+/// domain events before production starts and folds every committed batch into this record: the
+/// highest consumption watermark, the `inbox:{sequence}` records that entered model context, the
+/// input-to-attempt transition of every consumed input and the attempt identities. A subscriber gap
+/// is counted instead of hidden, and the proof fails on it.
+#[derive(Debug, Default)]
+struct ReliableInboxEvidence {
+    watermark: u64,
+    seen: SequenceSet,
+    consuming: std::collections::BTreeMap<String, Vec<String>>,
+    attempts: std::collections::BTreeSet<String>,
+    batches: u64,
+    lagged: u64,
+}
+
+impl ReliableInboxEvidence {
+    fn fold(&mut self, batch: &any_agent::thread::ThreadEffectBatch) {
+        self.batches += 1;
+        if let Some(watermark) = batch.consumed_messages {
+            self.watermark = self.watermark.max(watermark);
+        }
+        for change in batch.inputs.iter() {
+            if let any_agent::thread::input::InputChange::Transition {
+                id,
+                state: InputState::Consumed { attempt_id, .. },
+                ..
+            } = change
+            {
+                self.consuming
+                    .entry(id.clone())
+                    .or_default()
+                    .push(attempt_id.clone());
+            }
+        }
+        if let Some(attempt) = &batch.attempt {
+            self.attempts.insert(attempt.attempt_id.clone());
+        }
+        if let Some(any_agent::thread::journal::ContextChange::Append { records, .. }) =
+            &batch.context
+        {
+            for record in records.iter() {
+                if let Some(sequence) = inbox_record_sequence(&record.id) {
+                    self.seen.insert(sequence);
+                }
+            }
+        }
+    }
+}
+
 /// Consumes the whole pending backlog with one qualified input and proves, sequence by sequence,
 /// that every accepted fact is consumed exactly once below the real consumption watermark and still
-/// pending above it. The proof reads the real effect stream of the round: its consumption watermark,
-/// the consuming input's attempt identity and the appended `inbox:{sequence}` context records.
+/// pending above it. The proof reads the real effect stream of the round as it was recorded by the
+/// fixture: its consumption watermark, the consuming input's attempt identity and the appended
+/// `inbox:{sequence}` context records.
 async fn reliable_inbox_round(
     host: &AgentHost,
     observation: &Arc<Mutex<InboxObservation>>,
     accepted: &Arc<Mutex<SequenceSet>>,
+    evidence: &Arc<Mutex<ReliableInboxEvidence>>,
     input_id: &str,
-    effect_sequence: &mut u64,
     consumed_through: &mut u64,
 ) -> ReliableInboxRound {
     let lookup_started = Instant::now();
@@ -6311,46 +6501,36 @@ async fn reliable_inbox_round(
     let consume = consume_started.elapsed();
     let snapshot = host.snapshot();
     let consumed_now = snapshot.consumed_messages;
-    // The real effect stream: consumption watermark, consuming attempt and appended context facts.
-    let batches = host.effects().await.expect("the live effect window serves");
-    let mut effect_seen = SequenceSet::default();
-    let mut effect_watermark = *consumed_through;
-    let mut consuming_attempts: Vec<String> = Vec::new();
-    let mut effect_attempts: Vec<String> = Vec::new();
-    for batch in &batches {
-        if batch.sequence <= *effect_sequence {
-            continue;
-        }
-        *effect_sequence = batch.sequence;
-        if let Some(watermark) = batch.consumed_messages {
-            effect_watermark = effect_watermark.max(watermark);
-        }
-        for change in batch.inputs.iter() {
-            match change {
-                any_agent::thread::input::InputChange::Transition {
-                    id,
-                    state: InputState::Consumed { attempt_id, .. },
-                    ..
-                } if id.as_str() == input_id => consuming_attempts.push(attempt_id.clone()),
-                _ => {}
+    // The real effect stream, folded as its batches committed. The fixture waits until the stream
+    // really reported this round's watermark, then proves the round from the recorded facts.
+    tokio::time::timeout(RELIABLE_INBOX_CONSUME_TIMEOUT, async {
+        loop {
+            if evidence.lock().unwrap().watermark >= consumed_now {
+                break;
             }
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        if let Some(attempt) = &batch.attempt {
-            effect_attempts.push(attempt.attempt_id.clone());
-        }
-        if let Some(any_agent::thread::journal::ContextChange::Append { records, .. }) =
-            &batch.context
-        {
-            for record in records.iter() {
-                if let Some(sequence) = inbox_record_sequence(&record.id) {
-                    assert!(
-                        effect_seen.insert(sequence),
-                        "one consumed Inbox fact enters model context exactly once"
-                    );
-                }
-            }
-        }
-    }
+    })
+    .await
+    .expect("the real effect stream reports this round's consumption watermark");
+    let (effect_seen, effect_watermark, consuming_attempts, effect_attempts, lagged) = {
+        let evidence = evidence.lock().unwrap();
+        (
+            evidence.seen.clone(),
+            evidence.watermark,
+            evidence
+                .consuming
+                .get(input_id)
+                .cloned()
+                .unwrap_or_default(),
+            evidence.attempts.clone(),
+            evidence.lagged,
+        )
+    };
+    assert_eq!(
+        lagged, 0,
+        "the fixture received every durable batch instead of missing part of the effect stream"
+    );
     assert_eq!(
         effect_seen.duplicates, 0,
         "no consumed Inbox fact is appended to context twice"
@@ -6430,7 +6610,7 @@ async fn reliable_inbox_round(
     );
     if let Some(attempt) = &consuming_attempt {
         assert!(
-            effect_attempts.iter().any(|candidate| candidate == attempt),
+            effect_attempts.contains(attempt),
             "the effect stream reports the consuming attempt"
         );
     }
@@ -6483,6 +6663,7 @@ fn print_reliable_inbox_round(
     round: usize,
     outcome: &ReliableInboxRound,
     send: &LatencyHistogram,
+    backlog_bytes_limit: u64,
     backlog_cutoff_hit: bool,
     peak_hwm: u64,
     final_drain: bool,
@@ -6498,9 +6679,10 @@ fn print_reliable_inbox_round(
     };
     let send_p50_ms = send_ms(send.percentile_ns(0.50));
     let send_p95_ms = send_ms(send.percentile_ns(0.95));
+    let send_p99_ms = send_ms(send.percentile_ns(0.99));
     let send_max_ms = send_ms((send.count > 0).then_some(send.max_ns));
     println!(
-        "group=reliable_inbox_stress round={round} accepted={} consumed={} consumed_this_round={} pending={} pending_inbox_records={} backlog_bytes={backlog_bytes} backlog_bytes_limit={RELIABLE_INBOX_BACKLOG_BYTES_LIMIT} backlog_cutoff_hit={backlog_cutoff_hit} send_count={} send_p50_ms={send_p50_ms} send_p95_ms={send_p95_ms} send_max_ms={send_max_ms} consume_ms={:.3} snapshot_lookup_us={:.3} cpu_s={} rss_mib={:.2} peak_hwm_mib={:.2} consuming_attempt={} source_attempts={} final_drain={final_drain} note=send_measures_append_publish_and_receipt_as_one_public_receipt",
+        "group=reliable_inbox_stress round={round} accepted={} consumed={} consumed_this_round={} pending={} pending_inbox_records={} backlog_bytes={backlog_bytes} backlog_bytes_limit={backlog_bytes_limit} backlog_cutoff_hit={backlog_cutoff_hit} send_count={} send_p50_ms={send_p50_ms} send_p95_ms={send_p95_ms} send_p99_ms={send_p99_ms} send_max_ms={send_max_ms} consume_ms={:.3} snapshot_lookup_us={:.3} cpu_s={} rss_mib={:.2} peak_hwm_mib={:.2} consuming_attempt={} source_attempts={} final_drain={final_drain} note=send_measures_append_publish_and_receipt_as_one_public_receipt",
         outcome.accepted,
         outcome.consumed,
         outcome.consumed_this_round,
@@ -6520,6 +6702,15 @@ fn print_reliable_inbox_round(
 /// Reliable Inbox stress kept as its own scenario: unique 1 KiB facts from many sources at a fixed
 /// rate, a continuously growing StoreOnly backlog consumed in rounds, and a per-sequence proof from
 /// the real effect stream instead of counters.
+///
+/// The two budgets end production differently and both honestly. A fixed total splits into one
+/// deterministic send quota per source, so concurrent producers cannot overshoot it. A time budget
+/// stops starting new sends at its monotonic deadline, waits for the receipt of every send it
+/// already submitted and then drains what was accepted; the report states the production time, the
+/// drain time, the planned facts and what was really accepted instead of extending production to
+/// reach a target. The declared cutoffs above belong to this fixture alone: they cancel further
+/// production and complete what was accepted, and they are reported as a cutoff, never as product
+/// backpressure or as a performance result.
 async fn reliable_inbox_stress() {
     let total = env_u64("ANYWORK_RELIABLE_INBOX_TOTAL", RELIABLE_INBOX_TOTAL);
     let seconds = env_u64("ANYWORK_RELIABLE_INBOX_SECONDS", RELIABLE_INBOX_SECONDS).max(1);
@@ -6528,7 +6719,14 @@ async fn reliable_inbox_stress() {
     } else {
         ReliableInboxBudget::Facts(total)
     };
-    let run_facts = budget.requested_facts().max(1);
+    let planned_facts = budget.planned_facts().max(1);
+    // The fixture's own memory cutoff. Its default is the declared constant above; the override
+    // exists so the cutoff path itself can be exercised and reported as a sample.
+    let backlog_bytes_limit = env_u64(
+        "ANYWORK_RELIABLE_INBOX_BACKLOG_BYTES_LIMIT",
+        RELIABLE_INBOX_BACKLOG_BYTES_LIMIT,
+    )
+    .max(1);
     let observation = Arc::new(Mutex::new(InboxObservation::default()));
     let host = support::start(
         "reliable-inbox-stress".into(),
@@ -6539,49 +6737,102 @@ async fn reliable_inbox_stress() {
     .await
     .expect("the reliable Inbox stress thread starts");
     println!(
-        "group=reliable_inbox_stress budget={} run_facts={run_facts} sources={RELIABLE_INBOX_SOURCES} updates_per_second={RELIABLE_INBOX_UPDATES_PER_SECOND} payload_bytes={PRESSURE_PAYLOAD_BYTES} round_facts={RELIABLE_INBOX_ROUND} backlog_bytes_limit={RELIABLE_INBOX_BACKLOG_BYTES_LIMIT} note=unique_reliable_inbox_facts_with_store_only_backlog_and_round_consumption",
+        "group=reliable_inbox_stress budget={} planned_facts={planned_facts} sources={RELIABLE_INBOX_SOURCES} updates_per_second_target={RELIABLE_INBOX_UPDATES_PER_SECOND} payload_bytes={PRESSURE_PAYLOAD_BYTES} round_facts={RELIABLE_INBOX_ROUND} backlog_bytes_limit={backlog_bytes_limit} rss_limit_bytes={RELIABLE_INBOX_RSS_LIMIT_BYTES} production_grace_s={} monitor_ms={} note=unique_reliable_inbox_facts_with_store_only_backlog_and_round_consumption",
         budget.name(),
+        RELIABLE_INBOX_PRODUCTION_GRACE.as_secs(),
+        RELIABLE_INBOX_MONITOR_INTERVAL.as_millis(),
     );
     let accepted = Arc::new(Mutex::new(SequenceSet::default()));
     let accepted_total = Arc::new(AtomicU64::new(0));
+    let consumed_total = Arc::new(AtomicU64::new(0));
+    let producers_done = Arc::new(AtomicUsize::new(RELIABLE_INBOX_SOURCES));
     let produce_stop = Arc::new(tokio_util::sync::CancellationToken::new());
     let cutoff = Arc::new(AtomicBool::new(false));
+    let cutoff_sample: Arc<Mutex<Option<ReliableInboxCutoff>>> = Arc::new(Mutex::new(None));
     let started = Instant::now();
+    let production_deadline = budget.production_deadline(started);
+    let quotas = match budget {
+        ReliableInboxBudget::Facts(total) => {
+            let quotas: Vec<u64> = (0..RELIABLE_INBOX_SOURCES)
+                .map(|source| reliable_inbox_quota(total, source, RELIABLE_INBOX_SOURCES))
+                .collect();
+            assert_eq!(
+                quotas.iter().sum::<u64>(),
+                total,
+                "the fixed total splits exactly over its sources"
+            );
+            Some(quotas)
+        }
+        ReliableInboxBudget::Seconds(_) => None,
+    };
     let per_source = RELIABLE_INBOX_UPDATES_PER_SECOND / RELIABLE_INBOX_SOURCES;
     let interval_ns = SUSTAINED_NS_PER_SECOND / per_source as u64;
     let latencies: Vec<Arc<Mutex<LatencyHistogram>>> = (0..RELIABLE_INBOX_SOURCES)
         .map(|_| Arc::new(Mutex::new(LatencyHistogram::new())))
         .collect();
+    // The durable batches of the effect stream, folded as they commit: the live effect window is
+    // bounded, so the round proof reads this stream instead of reading the window back later.
+    let evidence = Arc::new(Mutex::new(ReliableInboxEvidence::default()));
+    let mut event_stream = host.subscribe_events();
+    let collector = tokio::spawn({
+        let evidence = Arc::clone(&evidence);
+        async move {
+            loop {
+                match event_stream.receiver.recv().await {
+                    Ok(batch) => {
+                        let mut evidence = evidence.lock().unwrap();
+                        for event in &batch.events {
+                            if let CoreEvent::Durable(durable) = event {
+                                evidence.fold(durable);
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                        evidence.lock().unwrap().lagged += missed;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    });
     let mut producers = Vec::with_capacity(RELIABLE_INBOX_SOURCES);
     for (source, latency) in latencies.iter().enumerate() {
         let host = host.clone();
         let accepted = Arc::clone(&accepted);
         let accepted_total = Arc::clone(&accepted_total);
+        let producers_done = Arc::clone(&producers_done);
         let produce_stop = Arc::clone(&produce_stop);
         let cutoff = Arc::clone(&cutoff);
         let latency = Arc::clone(latency);
+        let quota = quotas.as_ref().map_or(u64::MAX, |quotas| quotas[source]);
         producers.push(tokio::spawn(async move {
-            let mut tick = 0_u64;
+            let mut sent = 0_u64;
             loop {
-                if produce_stop.is_cancelled()
-                    || cutoff.load(Ordering::SeqCst)
-                    || accepted_total.load(Ordering::SeqCst) >= run_facts
-                {
+                // Every stop is a plan or a declared fixture cutoff: this source's quota of the
+                // fixed total, the monotonic deadline of the time budget, or the memory cutoff.
+                if produce_stop.is_cancelled() || cutoff.load(Ordering::SeqCst) || sent >= quota {
                     break;
                 }
-                tick += 1;
-                let deadline = started + Duration::from_nanos(interval_ns * tick);
+                let next = sent + 1;
+                let deadline = started + Duration::from_nanos(interval_ns * next);
+                let wake = match production_deadline {
+                    Some(limit) => deadline.min(limit),
+                    None => deadline,
+                };
                 tokio::select! {
                     () = produce_stop.cancelled() => break,
-                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {}
+                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(wake)) => {}
                 }
-                if produce_stop.is_cancelled()
-                    || cutoff.load(Ordering::SeqCst)
-                    || accepted_total.load(Ordering::SeqCst) >= run_facts
-                {
+                if produce_stop.is_cancelled() || cutoff.load(Ordering::SeqCst) {
                     break;
                 }
-                let id = format!("reliable-report-{source}-{tick}");
+                // The time budget stops starting new sends at its deadline: the tick that woke at
+                // the deadline belongs to the drain, not to production.
+                if production_deadline.is_some_and(|limit| Instant::now() >= limit) {
+                    break;
+                }
+                sent = next;
+                let id = format!("reliable-report-{source}-{sent}");
                 let message = pressure_message(
                     &id,
                     format!("tool:reliable-{source}"),
@@ -6602,45 +6853,83 @@ async fn reliable_inbox_stress() {
                 }
                 accepted_total.fetch_add(1, Ordering::SeqCst);
             }
+            producers_done.fetch_sub(1, Ordering::SeqCst);
         }));
     }
+
+    // Test-only monitor: while a round waits for facts and while it consumes, both the pending
+    // backlog and the process RSS keep growing. It compares them with the declared cutoffs and
+    // cancels further production as soon as one is reached, so a slow round can never exhaust the
+    // host. The already accepted facts are still consumed and reported as usual.
+    let monitor = tokio::spawn({
+        let accepted_total = Arc::clone(&accepted_total);
+        let consumed_total = Arc::clone(&consumed_total);
+        let produce_stop = Arc::clone(&produce_stop);
+        let cutoff = Arc::clone(&cutoff);
+        let cutoff_sample = Arc::clone(&cutoff_sample);
+        async move {
+            loop {
+                tokio::time::sleep(RELIABLE_INBOX_MONITOR_INTERVAL).await;
+                if produce_stop.is_cancelled() {
+                    break;
+                }
+                let accepted = accepted_total.load(Ordering::SeqCst);
+                let consumed = consumed_total.load(Ordering::SeqCst);
+                let pending_bytes = accepted
+                    .saturating_sub(consumed)
+                    .saturating_mul(PRESSURE_PAYLOAD_BYTES as u64);
+                let (rss, _) = process_memory_bytes().unwrap_or((0, 0));
+                let trigger = if pending_bytes >= backlog_bytes_limit {
+                    Some("pending_backlog_bytes")
+                } else if rss >= RELIABLE_INBOX_RSS_LIMIT_BYTES {
+                    Some("process_rss")
+                } else {
+                    None
+                };
+                let Some(trigger) = trigger else {
+                    continue;
+                };
+                cutoff_sample
+                    .lock()
+                    .unwrap()
+                    .get_or_insert(ReliableInboxCutoff {
+                        trigger,
+                        accepted,
+                        consumed,
+                        pending_bytes,
+                        rss,
+                    });
+                cutoff.store(true, Ordering::SeqCst);
+                produce_stop.cancel();
+                break;
+            }
+        }
+    });
+
     let mut round = 0_usize;
     let mut consumed_through = 0_u64;
-    let mut effect_sequence = 0_u64;
-    let mut backlog_cutoff_hit = false;
     let mut peak_hwm = process_memory_bytes().unwrap_or((0, 0)).1;
     let mut send_histogram = LatencyHistogram::new();
     let mut consume_histogram = LatencyHistogram::new();
+
+    // Production keeps running while rounds consume the full blocks it admits.
     loop {
-        let produced = accepted_total.load(Ordering::SeqCst);
-        if produced >= run_facts {
-            produce_stop.cancel();
-        }
-        let stopped = produce_stop.is_cancelled() || cutoff.load(Ordering::SeqCst);
-        if stopped && consumed_through >= produced {
+        if producers_done.load(Ordering::SeqCst) == 0 {
             break;
         }
-        let boundary = if stopped {
-            produced.max(1)
-        } else {
-            (((produced / RELIABLE_INBOX_ROUND) + 1) * RELIABLE_INBOX_ROUND).min(run_facts)
-        };
+        let target = consumed_through + RELIABLE_INBOX_ROUND;
         let deadline = Instant::now() + RELIABLE_INBOX_CONSUME_TIMEOUT;
-        while accepted_total.load(Ordering::SeqCst) < boundary && !cutoff.load(Ordering::SeqCst) {
+        while accepted_total.load(Ordering::SeqCst) < target
+            && producers_done.load(Ordering::SeqCst) > 0
+        {
             assert!(
                 Instant::now() < deadline,
-                "the reliable sources keep admitting facts"
+                "the reliable sources keep admitting facts inside the consume bound"
             );
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        // Pre-declared memory safety cutoff measured on the pending payload bytes before consuming.
-        let pending_now = accepted_total
-            .load(Ordering::SeqCst)
-            .saturating_sub(consumed_through);
-        if pending_now * PRESSURE_PAYLOAD_BYTES as u64 >= RELIABLE_INBOX_BACKLOG_BYTES_LIMIT {
-            cutoff.store(true, Ordering::SeqCst);
-            backlog_cutoff_hit = true;
-            produce_stop.cancel();
+        if accepted_total.load(Ordering::SeqCst) <= consumed_through {
+            continue;
         }
         round += 1;
         let input_id = format!("reliable-consume-{round}");
@@ -6648,11 +6937,12 @@ async fn reliable_inbox_stress() {
             &host,
             &observation,
             &accepted,
+            &evidence,
             &input_id,
-            &mut effect_sequence,
             &mut consumed_through,
         )
         .await;
+        consumed_total.store(consumed_through, Ordering::SeqCst);
         send_histogram = merge_source_latencies(&latencies);
         consume_histogram.record(outcome.consume);
         peak_hwm = peak_hwm.max(process_memory_bytes().unwrap_or((0, peak_hwm)).1);
@@ -6660,42 +6950,62 @@ async fn reliable_inbox_stress() {
             round,
             &outcome,
             &send_histogram,
-            backlog_cutoff_hit,
+            backlog_bytes_limit,
+            cutoff.load(Ordering::SeqCst),
             peak_hwm,
             false,
         );
     }
-    // The final qualified input drains every fact still pending after production stopped.
-    produce_stop.cancel();
+
+    // Production is over: join every producer so no send is still in flight, and time the
+    // production phase apart from the drain that follows.
     for producer in producers {
         producer.await.expect("a reliable producer task joins");
     }
-    let mut final_accepted = accepted_total.load(Ordering::SeqCst);
-    if consumed_through < final_accepted {
+    let production_finished = Instant::now();
+    let production_elapsed = production_finished.saturating_duration_since(started);
+    let production_accepted = accepted_total.load(Ordering::SeqCst);
+    let production_rate =
+        production_accepted as f64 / production_elapsed.as_secs_f64().max(f64::EPSILON);
+    let production_target_met = production_accepted >= planned_facts;
+
+    // Qualified inputs drain every fact still pending after production stopped.
+    let drain_started = Instant::now();
+    let mut final_accepted = production_accepted;
+    while consumed_through < final_accepted {
         round += 1;
         let input_id = format!("reliable-consume-{round}");
         let outcome = reliable_inbox_round(
             &host,
             &observation,
             &accepted,
+            &evidence,
             &input_id,
-            &mut effect_sequence,
             &mut consumed_through,
         )
         .await;
+        consumed_total.store(consumed_through, Ordering::SeqCst);
         send_histogram = merge_source_latencies(&latencies);
         consume_histogram.record(outcome.consume);
         peak_hwm = peak_hwm.max(process_memory_bytes().unwrap_or((0, peak_hwm)).1);
+        final_accepted = outcome.accepted;
+        let final_drain = consumed_through >= final_accepted;
         print_reliable_inbox_round(
             round,
             &outcome,
             &send_histogram,
-            backlog_cutoff_hit,
+            backlog_bytes_limit,
+            cutoff.load(Ordering::SeqCst),
             peak_hwm,
-            true,
+            final_drain,
         );
-        final_accepted = outcome.accepted;
     }
+    let drain_elapsed = drain_started.elapsed();
+    produce_stop.cancel();
+    monitor
+        .await
+        .expect("the reliable Inbox monitor task joins");
+
     let snapshot = host.snapshot();
     assert!(
         snapshot.inbox.is_empty(),
@@ -6705,10 +7015,18 @@ async fn reliable_inbox_stress() {
         consumed_through, final_accepted,
         "every admitted fact is consumed before the report ends"
     );
-    assert!(
-        final_accepted >= run_facts || backlog_cutoff_hit,
-        "production reaches the requested budget unless the declared memory cutoff stops it"
-    );
+    let cutoff_sample = cutoff_sample.lock().unwrap().clone();
+    let backlog_cutoff_hit = cutoff_sample.is_some();
+    match budget {
+        ReliableInboxBudget::Facts(total) => assert!(
+            final_accepted == total || backlog_cutoff_hit,
+            "the fixed total budget admits exactly its per-source quota unless the declared test cutoff stops it: accepted={final_accepted} planned={total}"
+        ),
+        ReliableInboxBudget::Seconds(seconds) => assert!(
+            production_elapsed <= Duration::from_secs(seconds) + RELIABLE_INBOX_PRODUCTION_GRACE,
+            "the time budget stops starting sends at its deadline: production took {production_elapsed:?} for a {seconds} second budget"
+        ),
+    }
     let cpu = process_cpu_seconds();
     let elapsed = started.elapsed();
     histogram_row(
@@ -6723,9 +7041,26 @@ async fn reliable_inbox_stress() {
         &consume_histogram,
         "",
     );
+    let cutoff_fields = match &cutoff_sample {
+        Some(sample) => format!(
+            "cutoff_trigger={} cutoff_accepted={} cutoff_consumed={} cutoff_pending_bytes={} cutoff_rss_mib={:.2}",
+            sample.trigger,
+            sample.accepted,
+            sample.consumed,
+            sample.pending_bytes,
+            mib(sample.rss),
+        ),
+        None => "cutoff_trigger=none cutoff_accepted=0 cutoff_consumed=0 cutoff_pending_bytes=0 cutoff_rss_mib=0.00".to_owned(),
+    };
+    let (effect_batches, effect_lagged) = {
+        let evidence = evidence.lock().unwrap();
+        (evidence.batches, evidence.lagged)
+    };
     println!(
-        "group=reliable_inbox_stress summary accepted={final_accepted} consumed={consumed_through} pending=0 rounds={round} budget={} run_facts={run_facts} elapsed_s={:.1} backlog_cutoff_hit={backlog_cutoff_hit} cpu_s={} peak_hwm_mib={:.2} note=every_sequence_is_proven_by_the_real_consumption_watermark_each_effect_batch_and_the_consuming_attempt_id",
+        "group=reliable_inbox_stress summary budget={} planned_facts={planned_facts} production_accepted={production_accepted} final_accepted={final_accepted} consumed={consumed_through} pending=0 rounds={round} production_elapsed_s={:.3} production_rate_per_second={production_rate:.1} production_target_met={production_target_met} drain_ms={:.3} elapsed_s={:.1} backlog_cutoff_hit={backlog_cutoff_hit} {cutoff_fields} effect_batches={effect_batches} effect_lagged={effect_lagged} cpu_s={} peak_hwm_mib={:.2} note=every_sequence_is_proven_by_the_real_consumption_watermark_each_effect_batch_and_the_consuming_attempt_id",
         budget.name(),
+        production_elapsed.as_secs_f64(),
+        drain_elapsed.as_secs_f64() * 1000.0,
         elapsed.as_secs_f64(),
         cpu.map_or_else(|| "N/A".to_owned(), |value| format!("{value:.3}")),
         mib(peak_hwm),
@@ -6733,6 +7068,23 @@ async fn reliable_inbox_stress() {
     host.close()
         .await
         .expect("the reliable Inbox stress thread closes");
+    collector
+        .await
+        .expect("the reliable Inbox event collector joins");
+    let closed = host.snapshot();
+    let (rss, hwm) = process_memory_bytes().unwrap_or((0, 0));
+    println!(
+        "group=reliable_inbox_stress closed lifecycle={:?} pending_inbox_records={} pending_inputs={} live_tasks={} terminal_tasks={} deliveries={} retained_context_records={} rss_mib={:.2} hwm_mib={:.2}",
+        closed.lifecycle,
+        closed.inbox.len(),
+        closed.inputs.len(),
+        closed.tasks.len(),
+        closed.terminal_tasks.len(),
+        closed.deliveries.len(),
+        closed.context.records.len(),
+        mib(rss),
+        mib(hwm),
+    );
 }
 
 async fn owner_sustained_stress_report_async() {
@@ -6807,7 +7159,7 @@ async fn owner_sustained_stress_report_async() {
 }
 
 #[test]
-#[ignore = "30 minute sustained stress report; run with -- --ignored --nocapture --test-threads=1"]
+#[ignore = "180 second sustained preview stress report; run with -- --ignored --nocapture --test-threads=1"]
 fn owner_sustained_stress_report() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

@@ -917,29 +917,44 @@ impl ThreadSnapshot {
         // is a fixed window over the newest entries, so it never accumulates a full history. A
         // watermark below the oldest resident sequence consumes nothing, so neither the shared
         // inbox version nor the ledger is walked or replaced then.
+        //
+        // The resident inbox keeps message identities unique, so a consumed record can only already
+        // be known through the bounded previous ledger. Comparing each record against that fixed
+        // window keeps one consumption linear in the consumed count. Only the newest window
+        // survives either way, so only the newest candidates ever need an identity digest.
         if self
             .inbox
             .first()
             .is_some_and(|record| record.sequence <= consumed_messages)
         {
             let consumed = self.inbox.remove_through(consumed_messages);
-            let mut consumed_ledger = self.consumed_message_identities.to_vec();
-            for record in &consumed {
-                if consumed_ledger
+            let ledger = {
+                let previous = self.consumed_message_identities.as_ref();
+                let known: std::collections::HashSet<&str> = previous
                     .iter()
-                    .any(|identity| identity.id == record.message.id)
-                {
-                    continue;
+                    .map(|identity| identity.id.as_str())
+                    .collect();
+                let capacity = CONSUMED_MESSAGE_LEDGER_CAPACITY;
+                let mut candidates: std::collections::VecDeque<&inbox::InboxRecord> =
+                    std::collections::VecDeque::with_capacity(capacity.min(consumed.len()));
+                for record in &consumed {
+                    if known.contains(record.message.id.as_str()) {
+                        continue;
+                    }
+                    if candidates.len() == capacity {
+                        candidates.pop_front();
+                    }
+                    candidates.push_back(record.as_ref());
                 }
-                consumed_ledger.push(inbox::MessageIdentity::from_record(record));
-            }
-            let consumed_excess = consumed_ledger
-                .len()
-                .saturating_sub(CONSUMED_MESSAGE_LEDGER_CAPACITY);
-            if consumed_excess > 0 {
-                consumed_ledger.drain(..consumed_excess);
-            }
-            self.consumed_message_identities = consumed_ledger.into();
+                let kept_previous = previous.len().min(capacity - candidates.len());
+                let mut ledger = Vec::with_capacity(kept_previous + candidates.len());
+                ledger.extend(previous[previous.len() - kept_previous..].iter().cloned());
+                for record in candidates {
+                    ledger.push(inbox::MessageIdentity::from_record(record));
+                }
+                ledger
+            };
+            self.consumed_message_identities = ledger.into();
         }
 
         // A result is undelivered until its inbox message reaches model context. Only sequences past
@@ -2147,5 +2162,279 @@ mod collection_tests {
             "dropping the delta removes one structure constant and the encoded record body"
         );
         assert_eq!(export.retained_bytes(), Some(emptied));
+    }
+}
+
+#[cfg(test)]
+mod inbox_ledger_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn message(id: &str) -> inbox::ThreadMessage {
+        inbox::ThreadMessage {
+            id: id.to_owned(),
+            source_id: "host".into(),
+            kind: crate::context::AgentMessageKind::Report,
+            payload: crate::context::OpaquePayload::text("body"),
+            context: Vec::new(),
+        }
+    }
+
+    fn record_with_id(sequence: u64, id: &str) -> inbox::InboxRecord {
+        inbox::InboxRecord {
+            sequence,
+            message: message(id),
+        }
+    }
+
+    fn record(sequence: u64) -> inbox::InboxRecord {
+        record_with_id(sequence, &format!("message-{sequence:06}"))
+    }
+
+    fn identity(sequence: u64) -> inbox::MessageIdentity {
+        inbox::MessageIdentity::from_record(&record(sequence))
+    }
+
+    fn snapshot_with_prefix(count: u64) -> ThreadSnapshot {
+        let mut state = ThreadSnapshot {
+            consumed_messages: count,
+            ..Default::default()
+        };
+        for sequence in 1..=count {
+            assert!(state.inbox.insert(record(sequence)));
+        }
+        state
+    }
+
+    /// The previous quadratic ledger update, kept here as the reference the bounded linear pass
+    /// must reproduce exactly.
+    fn legacy_ledger_update(
+        previous: &[inbox::MessageIdentity],
+        consumed: &[inbox::InboxRecord],
+    ) -> Vec<inbox::MessageIdentity> {
+        let mut ledger = previous.to_vec();
+        for record in consumed {
+            if ledger
+                .iter()
+                .any(|identity| identity.id == record.message.id)
+            {
+                continue;
+            }
+            ledger.push(inbox::MessageIdentity::from_record(record));
+        }
+        let excess = ledger
+            .len()
+            .saturating_sub(CONSUMED_MESSAGE_LEDGER_CAPACITY);
+        if excess > 0 {
+            ledger.drain(..excess);
+        }
+        ledger
+    }
+
+    /// `VmRSS` and `VmHWM` of this process in bytes, the same observation the existing queue
+    /// reports use; absent on other platforms.
+    #[cfg(target_os = "linux")]
+    fn process_memory_bytes() -> Option<(u64, u64)> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let mut rss = None;
+        let mut hwm = None;
+        for line in status.lines() {
+            if let Some(value) = line.strip_prefix("VmRSS:") {
+                rss = value
+                    .split_whitespace()
+                    .next()
+                    .and_then(|kib| kib.parse::<u64>().ok())
+                    .map(|kib| kib * 1024);
+            } else if let Some(value) = line.strip_prefix("VmHWM:") {
+                hwm = value
+                    .split_whitespace()
+                    .next()
+                    .and_then(|kib| kib.parse::<u64>().ok())
+                    .map(|kib| kib * 1024);
+            }
+        }
+        Some((rss?, hwm?))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn process_memory_bytes() -> Option<(u64, u64)> {
+        None
+    }
+
+    fn mib(bytes: u64) -> f64 {
+        bytes as f64 / (1024.0 * 1024.0)
+    }
+
+    #[test]
+    fn consuming_a_long_prefix_keeps_only_the_newest_64_identities() {
+        for count in [10_000_u64, 100_000] {
+            let mut state = snapshot_with_prefix(count);
+            let before = process_memory_bytes();
+            let started = Instant::now();
+            state
+                .retain_live_facts()
+                .expect("pruning a long prefix succeeds");
+            let elapsed = started.elapsed();
+            let after = process_memory_bytes();
+            let memory = match (before, after) {
+                (Some((rss0, hwm0)), Some((rss1, hwm1))) => format!(
+                    "VmRSS {:.1}->{:.1} MiB, VmHWM {:.1}->{:.1} MiB",
+                    mib(rss0),
+                    mib(rss1),
+                    mib(hwm0),
+                    mib(hwm1)
+                ),
+                _ => "memory counters unavailable".to_owned(),
+            };
+            eprintln!("consumed {count} records in {elapsed:?}; {memory}");
+
+            // The pending queue drained and the watermark never regressed.
+            assert!(state.inbox.is_empty(), "count={count} pending cleared");
+            assert_eq!(state.consumed_messages, count);
+            assert_eq!(state.inbox_sequence, count);
+            // The bounded ledger keeps exactly the newest window in admission order.
+            let ledger = state.consumed_message_identities.as_ref();
+            assert_eq!(
+                ledger.len(),
+                CONSUMED_MESSAGE_LEDGER_CAPACITY,
+                "count={count} keeps one bounded window"
+            );
+            let window = CONSUMED_MESSAGE_LEDGER_CAPACITY as u64;
+            for (offset, stored) in ledger.iter().enumerate() {
+                let sequence = count - window + offset as u64 + 1;
+                let expected = identity(sequence);
+                assert_eq!(stored.sequence, sequence);
+                assert_eq!(stored.id, expected.id);
+                assert_eq!(stored.digest, expected.digest);
+            }
+            assert!(
+                ledger
+                    .windows(2)
+                    .all(|pair| pair[0].sequence < pair[1].sequence),
+                "count={count} keeps admission order"
+            );
+            // The newest window answers a repeat by digest; a conflicting body would not match.
+            let newest = ledger.last().expect("the window keeps 64 entries");
+            let repeat = identity(count);
+            assert_eq!(repeat.id, newest.id);
+            assert_eq!(repeat.digest, newest.digest);
+            let conflicting = inbox::ThreadMessage {
+                id: newest.id.clone(),
+                source_id: "host".into(),
+                kind: crate::context::AgentMessageKind::Report,
+                payload: crate::context::OpaquePayload::text("different body"),
+                context: Vec::new(),
+            };
+            assert_ne!(conflicting.digest(), newest.digest);
+            // Identities older than the window were pruned: those stay the durable history path.
+            for pruned in [1_u64, count - window] {
+                let pruned_id = format!("message-{pruned:06}");
+                assert!(
+                    ledger.iter().all(|stored| stored.id != pruned_id),
+                    "count={count} pruned {pruned_id}"
+                );
+            }
+            // Pruning an already drained snapshot leaves the ledger version untouched.
+            let unchanged = state.consumed_message_identities.clone();
+            state
+                .retain_live_facts()
+                .expect("an already pruned snapshot stays valid");
+            assert!(Arc::ptr_eq(&unchanged, &state.consumed_message_identities));
+            assert!(
+                elapsed < std::time::Duration::from_secs(60),
+                "count={count} stayed linear: {elapsed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn consumed_ledger_matches_the_legacy_window_across_prefixes() {
+        for count in [1_u64, 63, 64, 65, 130, 512] {
+            for previous in [0_usize, 1, 40, 63, 64] {
+                let old: Vec<inbox::MessageIdentity> = (1..=previous as u64)
+                    .map(|sequence| inbox::MessageIdentity {
+                        id: format!("legacy-{sequence:06}"),
+                        digest: format!("sha256:{sequence:064x}"),
+                        sequence,
+                    })
+                    .collect();
+                let prefix: Vec<inbox::InboxRecord> = (1..=count)
+                    .map(|sequence| record_with_id(sequence, &format!("fresh-{sequence:06}")))
+                    .collect();
+                let mut state = ThreadSnapshot {
+                    consumed_messages: count,
+                    consumed_message_identities: old.clone().into(),
+                    ..Default::default()
+                };
+                for record in &prefix {
+                    assert!(state.inbox.insert(record.clone()));
+                }
+                state.retain_live_facts().expect("pruning succeeds");
+                assert_eq!(
+                    state.consumed_message_identities.as_ref(),
+                    legacy_ledger_update(&old, &prefix).as_slice(),
+                    "count={count} previous={previous}"
+                );
+                assert!(
+                    state.consumed_message_identities.len() <= CONSUMED_MESSAGE_LEDGER_CAPACITY
+                );
+                assert!(state.inbox.is_empty());
+                assert_eq!(state.consumed_messages, count);
+            }
+        }
+    }
+
+    #[test]
+    fn consumed_record_already_in_the_ledger_keeps_its_old_entry() {
+        let mut state = ThreadSnapshot {
+            consumed_messages: 3,
+            ..Default::default()
+        };
+        let prefix: Vec<inbox::InboxRecord> = (1..=3)
+            .map(|sequence| record_with_id(sequence, &format!("fresh-{sequence:06}")))
+            .collect();
+        for record in &prefix {
+            assert!(state.inbox.insert(record.clone()));
+        }
+        let old = vec![inbox::MessageIdentity {
+            id: "fresh-000002".into(),
+            digest: "sha256:previous".into(),
+            sequence: 99,
+        }];
+        state.consumed_message_identities = old.clone().into();
+        state.retain_live_facts().expect("pruning succeeds");
+        assert_eq!(
+            state.consumed_message_identities.as_ref(),
+            legacy_ledger_update(&old, &prefix).as_slice()
+        );
+        assert_eq!(state.consumed_message_identities.len(), 3);
+        assert_eq!(state.consumed_message_identities[0], old[0]);
+        assert_eq!(state.consumed_message_identities[1].id, "fresh-000001");
+        assert_eq!(state.consumed_message_identities[2].id, "fresh-000003");
+    }
+
+    #[test]
+    fn repeated_consumption_slides_the_bounded_window() {
+        let mut state = snapshot_with_prefix(200);
+        state.consumed_messages = 150;
+        state.retain_live_facts().expect("first prune succeeds");
+        assert_eq!(state.consumed_message_identities.len(), 64);
+        assert_eq!(state.consumed_message_identities[0].sequence, 150 - 63);
+        assert_eq!(state.consumed_message_identities[63].sequence, 150);
+        assert_eq!(state.inbox.len(), 50);
+        state.consumed_messages = 160;
+        state.retain_live_facts().expect("second prune succeeds");
+        let ledger = state.consumed_message_identities.as_ref();
+        assert_eq!(ledger.len(), 64);
+        for (offset, stored) in ledger.iter().enumerate() {
+            let sequence = 160 - 63 + offset as u64;
+            let expected = identity(sequence);
+            assert_eq!(stored.sequence, sequence);
+            assert_eq!(stored.id, expected.id);
+            assert_eq!(stored.digest, expected.digest);
+        }
+        assert_eq!(state.inbox.len(), 40);
+        assert_eq!(state.consumed_messages, 160);
+        assert_eq!(state.inbox_sequence, 200);
     }
 }
