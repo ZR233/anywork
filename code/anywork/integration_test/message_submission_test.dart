@@ -600,9 +600,9 @@ void main() {
     expect(activeTurn()?.turnId, steerTurnId);
     expect(activeTurn()?.state.status, StudioTurnStatus.running);
     expect(
-      observed.main
-          .whereType<TimelineAssistantText>()
-          .where((item) => item.turnId == steerTurnId),
+      observed.main.whereType<TimelineAssistantText>().where(
+        (item) => item.turnId == steerTurnId,
+      ),
       isEmpty,
     );
     await capturePresentation(tester, 'submission-preempt-awaiting.png');
@@ -614,23 +614,23 @@ void main() {
       feeds: transport,
       threadId: threadId,
       matches: (rows) {
-        final texts = rows
-            .whereType<TimelineUserMessage>()
-            .map((entry) => entry.text);
+        final texts = rows.whereType<TimelineUserMessage>().map(
+          (entry) => entry.text,
+        );
         return texts.contains(_steerFirst) && texts.contains(_steerSecond);
       },
       description: 'canonical History rows for both original inputs',
     );
     expect(
-      steerHistory
-          .whereType<TimelineUserMessage>()
-          .where((entry) => entry.text == _steerFirst),
+      steerHistory.whereType<TimelineUserMessage>().where(
+        (entry) => entry.text == _steerFirst,
+      ),
       hasLength(1),
     );
     expect(
-      steerHistory
-          .whereType<TimelineUserMessage>()
-          .where((entry) => entry.text == _steerSecond),
+      steerHistory.whereType<TimelineUserMessage>().where(
+        (entry) => entry.text == _steerSecond,
+      ),
       hasLength(1),
     );
 
@@ -693,9 +693,9 @@ void main() {
       reason: 'the preempted sampling contributed no candidate body',
     );
     expect(
-      observed.main
-          .whereType<TimelineTurnOutcome>()
-          .where((outcome) => outcome.turnId == steerTurnId),
+      observed.main.whereType<TimelineTurnOutcome>().where(
+        (outcome) => outcome.turnId == steerTurnId,
+      ),
       isEmpty,
       reason: 'a preempted sampling publishes no terminal state for its Turn',
     );

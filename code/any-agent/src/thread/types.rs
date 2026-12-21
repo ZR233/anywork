@@ -2111,7 +2111,7 @@ mod collection_tests {
         let admitted = inbox_record(65, "message-65");
         let mut extended = resident.clone();
         extended.push(admitted.clone());
-        let mut export = inbox_export(&extended, &[admitted.clone()], 3);
+        let mut export = inbox_export(&extended, std::slice::from_ref(&admitted), 3);
         let first = export.retained_bytes().expect("measurable");
         assert_eq!(
             export.retained_bytes(),

@@ -2860,16 +2860,27 @@ mod tests {
         }
     }
 
-    fn print_hist_row(
+    /// The coordinate every `queue_compare` report line carries: which phase, group, mode and
+    /// scope produced the numbers, and the producer and command counts behind them.
+    #[derive(Clone, Copy)]
+    struct ReportPoint {
         phase: ReportPhase,
         group: ReportGroup,
         mode: ReportMode,
         scope: ReportScope,
         producers: usize,
         total: usize,
-        metric: &str,
-        hist: &LatencyHistogram,
-    ) {
+    }
+
+    fn print_hist_row(point: ReportPoint, metric: &str, hist: &LatencyHistogram) {
+        let ReportPoint {
+            phase,
+            group,
+            mode,
+            scope,
+            producers,
+            total,
+        } = point;
         match hist.summary() {
             Some(summary) => println!(
                 "report=queue_compare phase={} group={} mode={} scope={} producers={producers} total={total} metric={metric} count={} p50_us={:.3} p95_us={:.3} p99_us={:.3} max_us={:.3} mean_us={:.3}",
@@ -2894,16 +2905,15 @@ mod tests {
         }
     }
 
-    fn print_note(
-        phase: ReportPhase,
-        group: ReportGroup,
-        mode: ReportMode,
-        scope: ReportScope,
-        producers: usize,
-        total: usize,
-        metric: &str,
-        extra: &str,
-    ) {
+    fn print_note(point: ReportPoint, metric: &str, extra: &str) {
+        let ReportPoint {
+            phase,
+            group,
+            mode,
+            scope,
+            producers,
+            total,
+        } = point;
         println!(
             "report=queue_compare phase={} group={} mode={} scope={} producers={producers} total={total} metric={metric} {extra}",
             phase.name(),
@@ -2922,105 +2932,35 @@ mod tests {
         total: usize,
         aggregate: &ReportAggregate,
     ) {
-        print_hist_row(
+        let point = ReportPoint {
             phase,
             group,
             mode,
             scope,
             producers,
             total,
-            "send",
-            &aggregate.sends,
-        );
-        print_hist_row(
-            phase,
-            group,
-            mode,
-            scope,
-            producers,
-            total,
-            "first_ready",
-            &aggregate.first_ready,
-        );
-        print_hist_row(
-            phase,
-            group,
-            mode,
-            scope,
-            producers,
-            total,
-            "batch_done",
-            &aggregate.batch_done,
-        );
-        print_hist_row(
-            phase,
-            group,
-            mode,
-            scope,
-            producers,
-            total,
-            "wait_first",
-            &aggregate.wait_hist,
-        );
-        print_hist_row(
-            phase,
-            group,
-            mode,
-            scope,
-            producers,
-            total,
-            "round_duration",
-            &aggregate.round_hist,
-        );
+        };
+        print_hist_row(point, "send", &aggregate.sends);
+        print_hist_row(point, "first_ready", &aggregate.first_ready);
+        print_hist_row(point, "batch_done", &aggregate.batch_done);
+        print_hist_row(point, "wait_first", &aggregate.wait_hist);
+        print_hist_row(point, "round_duration", &aggregate.round_hist);
 
         if scope == ReportScope::Execute {
+            print_hist_row(point, "marked_send_ts_minus_tq", &aggregate.marker_send);
             print_hist_row(
-                phase,
-                group,
-                mode,
-                scope,
-                producers,
-                total,
-                "marked_send_ts_minus_tq",
-                &aggregate.marker_send,
-            );
-            print_hist_row(
-                phase,
-                group,
-                mode,
-                scope,
-                producers,
-                total,
+                point,
                 "marked_enqueue_to_apply_ta_minus_tq",
                 &aggregate.marker_enqueue_to_apply,
             );
             print_hist_row(
-                phase,
-                group,
-                mode,
-                scope,
-                producers,
-                total,
+                point,
                 "marked_apply_to_reply_t1_minus_ta",
                 &aggregate.marker_apply_to_reply,
             );
-            print_hist_row(
-                phase,
-                group,
-                mode,
-                scope,
-                producers,
-                total,
-                "marked_tq_to_reply",
-                &aggregate.marker_tq_to_reply,
-            );
+            print_hist_row(point, "marked_tq_to_reply", &aggregate.marker_tq_to_reply);
             print_note(
-                phase,
-                group,
-                mode,
-                scope,
-                producers,
-                total,
+                point,
                 "marked_clock_order",
                 &format!(
                     "marked_samples={} ts_before_ta_count={} note=Ta_can_precede_Ts",
@@ -3029,12 +2969,7 @@ mod tests {
             );
         } else {
             print_note(
-                phase,
-                group,
-                mode,
-                scope,
-                producers,
-                total,
+                point,
                 "marked_clock_order",
                 "marked_samples=0 note=queue_only_scope_sends_no_marked_processing_command",
             );
@@ -3046,12 +2981,7 @@ mod tests {
             aggregate.commands as f64 / aggregate.wall.as_secs_f64()
         };
         print_note(
-            phase,
-            group,
-            mode,
-            scope,
-            producers,
-            total,
+            point,
             "throughput",
             &format!(
                 "commands={} wall_ms={:.3} cmds_per_s={throughput:.0}",
@@ -3076,12 +3006,7 @@ mod tests {
                 None => format!("source={} cpu=N/A", cpu_source()),
             };
             print_note(
-                phase,
-                group,
-                mode,
-                scope,
-                producers,
-                total,
+                point,
                 "prefill_send",
                 &format!(
                     "wall_ms_total={:.3} wall_ms_per_round={:.3} {send_cpu}",
@@ -3104,12 +3029,7 @@ mod tests {
                 None => format!("source={} cpu=N/A", cpu_source()),
             };
             print_note(
-                phase,
-                group,
-                mode,
-                scope,
-                producers,
-                total,
+                point,
                 "prefill_drain",
                 &format!(
                     "wall_ms_total={:.3} wall_ms_per_round={:.3} {drain_cpu}",
@@ -3133,9 +3053,7 @@ mod tests {
             ),
             None => format!("source={} cpu=N/A", cpu_source()),
         };
-        print_note(
-            phase, group, mode, scope, producers, total, "cpu", &cpu_note,
-        );
+        print_note(point, "cpu", &cpu_note);
 
         let memory_note = match (aggregate.rss_start, aggregate.rss_peak, aggregate.hwm) {
             (Some(start), Some(peak), Some(hwm)) => format!(
@@ -3150,33 +3068,14 @@ mod tests {
                 memory_source()
             ),
         };
+        print_note(point, "memory", &memory_note);
         print_note(
-            phase,
-            group,
-            mode,
-            scope,
-            producers,
-            total,
-            "memory",
-            &memory_note,
-        );
-        print_note(
-            phase,
-            group,
-            mode,
-            scope,
-            producers,
-            total,
+            point,
             "allocs",
             "allocs=N/A reason=no_counting_global_allocator_in_this_test_binary_use_separate_profiler_round",
         );
         print_note(
-            phase,
-            group,
-            mode,
-            scope,
-            producers,
-            total,
+            point,
             "consumer_rounds",
             &format!(
                 "drain_rounds_per_run={:.2} non_empty_batches_per_run={:.2} max_batch_depth={} max_advance_interval_us={:.3}",

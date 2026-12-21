@@ -10,8 +10,7 @@ use std::{
 };
 
 use any_agent::{
-    context::{ContextSnapshot, ContextSource, OpaquePayload},
-    control::{ProgramTiming, ProgramWake, register_run_code},
+    context::{ContextContent, ContextSnapshot, ContextSource, OpaquePayload},
     model::{
         DynModelSession, ModelError, ModelFailureKind, ModelProgress, ModelRequest, ModelSession,
         ModelStepOutput, ModelTextChannel, ObservedItemKind, ObservedPart, ObservedPartIdentity,
@@ -26,7 +25,7 @@ use any_agent::{
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, RuntimeTool, ToolError},
+        opaque::{CallContext, Registration, ToolError},
     },
 };
 use pl_agent_tool::Tool;
@@ -2634,9 +2633,9 @@ const PRESSURE_SERIAL_MESSAGES: usize = 256;
 const PRESSURE_SERIAL_INPUTS: usize = 256;
 const PRESSURE_SUSTAINED_MESSAGES: usize = 200;
 const PRESSURE_MODEL_GATE: Duration = Duration::from_secs(5);
-/// How long the Owner stays held before the report releases it.
-const PRESSURE_OWNER_GATE: Duration = Duration::from_secs(5);
-const PRESSURE_DRAIN_TIMEOUT: Duration = Duration::from_secs(600);
+/// Bounded safety net for every asynchronous pause gate. The report always releases a held model
+/// call explicitly; this bound only turns a missed release into a failure instead of a hang.
+const PRESSURE_PAUSE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// A provider that answers every request immediately and asks for no tool.
 struct QuietModel;
@@ -2686,32 +2685,42 @@ fn pressure_message(
     }
 }
 
-/// Result of one paused-Owner producer phase.
+/// Result of one "model paused, Owner still serving" phase.
 struct PressurePhase {
-    /// Send-to-receipt latency of every reliable update, in a fixed-size histogram.
-    enqueue: LatencyHistogram,
-    /// Time from the barrier release until the first receipt came back.
-    first_receipt: Duration,
-    /// Time from the barrier release until every receipt came back.
-    recovery: Duration,
-    /// When the report released the Owner.
-    release: Instant,
+    /// Send-to-receipt latency of every answered command. The pause covers only the model call, so
+    /// it never spans this latency: the Owner answers regardless of the paused model call.
+    receipt: LatencyHistogram,
+    /// Commands (reports or burst commands) the Owner answered while the model call was paused.
+    answered_while_paused: usize,
+    /// Admitted Inbox reports the phase produced.
     accepted: usize,
-    /// Commands the Owner had accepted into its queue but had not answered while it was held.
-    unconfirmed_while_gated: usize,
-    /// The largest number of unconfirmed commands one reliable source held while gated.
-    max_unconfirmed_per_source: usize,
-    /// Whether the phase accumulates an unconsumed backlog instead of consuming what it sends.
+    /// Inbox records the snapshot still held while the model call was paused.
+    pending_inbox_records: usize,
+    /// Highest Inbox admission sequence the serving Owner already reached while paused.
+    inbox_sequence_while_paused: u64,
+    /// Model execution phase the snapshot exposed while the model call was paused.
+    model_execution_phase: Option<any_agent::thread::ModelExecutionPhase>,
+    /// When the report released the model call; every release measurement starts here.
+    release: Instant,
+    /// Time from the release to the first provider execute after it.
+    release_to_first_execute: Option<Duration>,
+    /// Time from the release to the provider execute carrying the inserted input.
+    release_to_input_execute: Option<Duration>,
+    /// The unique user input inserted while the model call was paused.
+    input_id: Option<String>,
+    /// Whether that insertion was answered while the model call was still paused.
+    input_receipt_while_paused: bool,
+    /// Whether the phase leaves its accepted backlog pending after the release because nothing
+    /// wakes a consumer for it.
+    backlog_stays_pending: bool,
+    /// Whether the phase sends StoreOnly reports instead of wake-requesting ones.
     store_only: bool,
-    /// Admitted updates the snapshot still held when the Owner was released.
-    paused_inbox_len: usize,
+    /// The provider boundary the gate paused the model call at.
+    pause_point: ModelPausePoint,
     /// A bounded sample of admission sequences; correctness uses counters, not this sample.
     sampled_sequences: Vec<u64>,
-    /// The unique user input inserted while the Owner was held.
-    input_id: Option<String>,
-    input_send_started: Option<Instant>,
-    input_receipt: Option<Instant>,
-    input_execute: Option<Instant>,
+    /// The largest number of unconfirmed commands one reliable caller held at any moment.
+    max_unconfirmed_per_source: usize,
 }
 
 /// How many frozen request contexts one paused phase keeps for its execute checks.
@@ -2719,90 +2728,165 @@ const PRESSURE_CONTEXT_SAMPLES: usize = 16;
 /// How many admission sequences one phase keeps as a readable sample.
 const PRESSURE_SEQUENCE_SAMPLES: usize = 1024;
 
-/// Holds the Owner task without blocking the runtime.
-///
-/// The public API exposes no Owner-side gate and an integration test cannot reach the crate
-/// private one. A model session's `prepare` future is polled by the Owner itself, so a blocking
-/// wait inside that first poll holds the Owner inside its own event wait: it swaps no batch and
-/// answers no receipt, while the second worker and the producer threads keep running. The
-/// crate-private Owner gate in `owner.rs` stays the authoritative fixture; this one exists so the
-/// public-API report can still observe accepted-but-unconfirmed work.
-struct OwnerGate {
-    armed: AtomicBool,
-    entered: AtomicUsize,
-    release: Mutex<Option<std::sync::mpsc::Sender<()>>>,
-    wait: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+/// Where the asynchronous model pause gate awaits inside the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelPausePoint {
+    /// The pause awaits inside `ModelSession::prepare`, before the provider call exists.
+    Prepare,
+    /// The pause awaits at the first step of the prepared call the driver already dispatched.
+    Execute,
 }
 
-impl OwnerGate {
-    fn new() -> Self {
-        let (release, wait) = std::sync::mpsc::channel();
-        Self {
-            armed: AtomicBool::new(false),
-            entered: AtomicUsize::new(0),
-            release: Mutex::new(Some(release)),
-            wait: Mutex::new(Some(wait)),
+impl ModelPausePoint {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Prepare => "prepare",
+            Self::Execute => "execute",
         }
+    }
+}
+
+/// Observable state of one pause gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelPauseState {
+    /// The next model call pauses when it reaches the configured boundary.
+    Armed,
+    /// The model call is paused at the gate.
+    Held,
+    /// The report released the model call; later calls pass through.
+    Released,
+}
+
+/// Asynchronous gate that pauses one model call at a provider boundary.
+///
+/// The pause is an `await` inside the model future the Owner polls from its own event select: no
+/// Tokio worker blocks, so the Owner keeps serving commands, receipts and Inbox admission while
+/// the model call is paused. Releasing is an explicit state change the waiting future observes,
+/// and the bounded timeout only turns a missed release into a failure instead of a hang. The pause
+/// covers the model call alone, so a latency measured from the release never contains the pause.
+struct ModelPauseGate {
+    state: watch::Sender<ModelPauseState>,
+}
+
+impl ModelPauseGate {
+    fn new() -> Self {
+        let (state, _) = watch::channel(ModelPauseState::Released);
+        Self { state }
+    }
+
+    fn state(&self) -> ModelPauseState {
+        *self.state.borrow()
     }
 
     fn arm(&self) {
-        self.armed.store(true, Ordering::SeqCst);
-    }
-
-    /// Blocks the calling Owner task until the report releases the gate.
-    fn hold(&self) {
-        if !self.armed.load(Ordering::SeqCst) {
-            return;
-        }
-        self.entered.fetch_add(1, Ordering::SeqCst);
-        let wait = self.wait.lock().unwrap().take();
-        if let Some(wait) = wait {
-            let _ = wait.recv();
-        }
+        self.state.send_replace(ModelPauseState::Armed);
     }
 
     fn release(&self) {
-        self.armed.store(false, Ordering::SeqCst);
-        let release = self.release.lock().unwrap().take();
-        if let Some(release) = release {
-            let _ = release.send(());
+        self.state.send_replace(ModelPauseState::Released);
+    }
+
+    /// Waits until the model call really reached the gate, within the bounded pause timeout.
+    async fn wait_held(&self) {
+        let mut state = self.state.subscribe();
+        let reached = async {
+            loop {
+                if *state.borrow_and_update() == ModelPauseState::Held {
+                    return true;
+                }
+                if state.changed().await.is_err() {
+                    return false;
+                }
+            }
+        };
+        assert!(
+            tokio::time::timeout(PRESSURE_PAUSE_TIMEOUT, reached)
+                .await
+                .expect("the model call reaches its pause gate within the bound"),
+            "the pause gate stays open until the model call reaches it"
+        );
+    }
+
+    /// Pauses the calling model future until the report releases the gate.
+    async fn hold(&self) {
+        let mut state = self.state.subscribe();
+        if *state.borrow_and_update() != ModelPauseState::Armed {
+            return;
         }
+        self.state.send_replace(ModelPauseState::Held);
+        let released = async {
+            loop {
+                if *state.borrow_and_update() == ModelPauseState::Released {
+                    return true;
+                }
+                if state.changed().await.is_err() {
+                    return false;
+                }
+            }
+        };
+        assert!(
+            tokio::time::timeout(PRESSURE_PAUSE_TIMEOUT, released)
+                .await
+                .expect("the model pause gate is released within the bound"),
+            "the pause gate stays open until the report releases it"
+        );
     }
 }
 
-/// Gate plus the bounded observation the paused phases need.
+/// Gate plus the bounded observation one paused-model phase needs.
 struct OwnerGateProbe {
-    gate: OwnerGate,
+    gate: ModelPauseGate,
+    pause_point: ModelPausePoint,
     executes: AtomicUsize,
+    first_execute: Mutex<Option<Instant>>,
     contexts: Mutex<Vec<(Instant, Vec<String>)>>,
 }
 
 impl OwnerGateProbe {
-    fn new() -> Arc<Self> {
+    fn new(pause_point: ModelPausePoint) -> Arc<Self> {
         Arc::new(Self {
-            gate: OwnerGate::new(),
+            gate: ModelPauseGate::new(),
+            pause_point,
             executes: AtomicUsize::new(0),
+            first_execute: Mutex::new(None),
             contexts: Mutex::new(Vec::new()),
         })
     }
+
+    fn first_execute(&self) -> Option<Instant> {
+        *self.first_execute.lock().unwrap()
+    }
 }
 
-/// A quiet provider that holds the Owner at the start of a model request while the gate is armed.
-struct GatedOwnerModel {
+/// A quiet provider whose next model call pauses asynchronously at the configured boundary.
+struct PausingModel {
     probe: Arc<OwnerGateProbe>,
 }
 
-impl ModelSession for GatedOwnerModel {
+impl ModelSession for PausingModel {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         let probe = Arc::clone(&self.probe);
-        probe.gate.hold();
+        if probe.pause_point == ModelPausePoint::Prepare {
+            probe.gate.hold().await;
+        }
+        let pause_at_execute = probe.pause_point == ModelPausePoint::Execute;
         Ok(PreparedModelCall::new(async move {
+            if pause_at_execute {
+                probe.gate.hold().await;
+            }
+            let at = Instant::now();
             probe.executes.fetch_add(1, Ordering::SeqCst);
+            {
+                let mut first = probe.first_execute.lock().unwrap();
+                if first.is_none() {
+                    *first = Some(at);
+                }
+            }
             {
                 let mut contexts = probe.contexts.lock().unwrap();
                 if contexts.len() < PRESSURE_CONTEXT_SAMPLES {
                     contexts.push((
-                        Instant::now(),
+                        at,
                         request
                             .context
                             .records
@@ -2821,75 +2905,61 @@ impl ModelSession for GatedOwnerModel {
     }
 }
 
-/// Starts a Thread whose Owner is held by the gate, and waits until the Owner really reached it.
-async fn gated_owner_thread(label: &str) -> (AgentHost, Arc<OwnerGateProbe>) {
-    let probe = OwnerGateProbe::new();
+/// Starts a Thread whose first model call pauses at `pause_point`, and waits until it really is
+/// parked at that gate. While it is held the Owner stays in its event select, so it answers
+/// commands, receipts and Inbox admission; the phase functions below observe exactly that.
+async fn paused_model_thread(
+    label: &str,
+    pause_point: ModelPausePoint,
+) -> (AgentHost, Arc<OwnerGateProbe>) {
+    let probe = OwnerGateProbe::new(pause_point);
     let host = support::start(
         format!("pressure-{label}"),
-        DynModelSession::new(GatedOwnerModel {
+        DynModelSession::new(PausingModel {
             probe: Arc::clone(&probe),
         }),
     )
     .await
     .expect("the report thread starts");
     probe.gate.arm();
-    host.submit_input(msg("owner-gate", "owner gate"), Some(unlimited_driver()))
-        .await
-        .expect("the gate input is accepted");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while probe.gate.entered.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "the owner reaches its gate");
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    host.submit_input(
+        msg("model-pause", "pause the first model call"),
+        Some(unlimited_driver()),
+    )
+    .await
+    .expect("the pause input is accepted");
+    probe.gate.wait_held().await;
     (host, probe)
 }
 
-/// Waits until every producer of one phase settled and returns its timings.
-async fn drain_pressure_phase(
-    settled: &AtomicUsize,
-    accepted: usize,
-    release: Instant,
-) -> (Duration, Duration) {
-    let mut drained = 0;
-    let mut first = None;
-    while drained < accepted {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-        drained = settled.load(Ordering::SeqCst);
-        if first.is_none() && drained > 0 {
-            first = Some(release.elapsed());
-        }
-        assert!(
-            release.elapsed() < PRESSURE_DRAIN_TIMEOUT,
-            "a released Owner drains the backlog"
-        );
-    }
-    (first.unwrap_or_default(), release.elapsed())
-}
-
-/// Pauses the Owner while `loops` independent tool report loops each send 1 KiB updates and
-/// await every receipt before the next one.
-async fn paused_owner_loops(
+/// Runs `loops` reliable callers while the model call is paused: every caller awaits each receipt
+/// before its next update, so it holds at most one unconfirmed command.
+///
+/// The pause covers the model call only. Every receipt returns while the gate is still held, which
+/// the phase proves by joining every caller before it releases; the latency histogram therefore
+/// never contains a paused interval, and the release measurements start at the release instant.
+async fn paused_model_loops(
     host: &AgentHost,
     probe: &Arc<OwnerGateProbe>,
     loops: usize,
     updates: usize,
     store_only: bool,
 ) -> PressurePhase {
-    let gated_at = Instant::now();
-    let entered = Arc::new(AtomicUsize::new(0));
-    let settled = Arc::new(AtomicUsize::new(0));
-    let enqueue = Arc::new(Mutex::new(LatencyHistogram::new()));
+    assert_eq!(
+        probe.gate.state(),
+        ModelPauseState::Held,
+        "the model call is paused before the phase starts"
+    );
+    let receipt = Arc::new(Mutex::new(LatencyHistogram::new()));
     let sequences = Arc::new(Mutex::new(Vec::with_capacity(PRESSURE_SEQUENCE_SAMPLES)));
     let max_unconfirmed = Arc::new(AtomicUsize::new(0));
-    let mut threads = Vec::with_capacity(loops);
+    let mut callers = Vec::with_capacity(loops);
     for loop_index in 0..loops {
         let host = host.clone();
-        let entered = Arc::clone(&entered);
-        let settled = Arc::clone(&settled);
-        let enqueue = Arc::clone(&enqueue);
+        let receipt = Arc::clone(&receipt);
         let sequences = Arc::clone(&sequences);
         let max_unconfirmed = Arc::clone(&max_unconfirmed);
-        threads.push(std::thread::spawn(move || {
+        callers.push(tokio::spawn(async move {
             let mut previous: Option<u64> = None;
             for update in 0..updates {
                 let id = format!("report-{loop_index}-{update}");
@@ -2898,21 +2968,20 @@ async fn paused_owner_loops(
                     format!("tool:report-{loop_index}"),
                     pressure_payload(&id),
                 );
-                entered.fetch_add(1, Ordering::SeqCst);
                 // A reliable caller awaits every receipt, so it holds at most one unconfirmed
                 // command at any moment.
                 max_unconfirmed.fetch_max(1, Ordering::SeqCst);
                 let started = Instant::now();
                 let sequence = if store_only {
-                    futures::executor::block_on(host.send_message(message))
+                    host.send_message(message)
+                        .await
                         .expect("every update is accepted")
                 } else {
-                    futures::executor::block_on(
-                        host.send_message_and_resume(message, unlimited_driver()),
-                    )
-                    .expect("every update is accepted")
+                    host.send_message_and_resume(message, unlimited_driver())
+                        .await
+                        .expect("every update is accepted")
                 };
-                enqueue.lock().unwrap().record(started.elapsed());
+                receipt.lock().unwrap().record(started.elapsed());
                 if let Some(previous) = previous {
                     assert!(
                         sequence > previous,
@@ -2926,109 +2995,90 @@ async fn paused_owner_loops(
                         sampled.push(sequence);
                     }
                 }
-                settled.fetch_add(1, Ordering::SeqCst);
             }
         }));
     }
-    // Every reliable source must reach its first send and must still be waiting for its receipt.
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while entered.load(Ordering::SeqCst) < loops {
-        assert!(
-            Instant::now() < deadline,
-            "producers reach their first send"
-        );
-        tokio::time::sleep(Duration::from_millis(1)).await;
+    for caller in callers {
+        caller
+            .await
+            .expect("a reliable caller finishes while the model call is paused");
     }
+    // Every receipt came back before the release: the Owner served the whole phase.
     assert_eq!(
-        settled.load(Ordering::SeqCst),
-        0,
-        "a held Owner answers no receipt"
+        probe.gate.state(),
+        ModelPauseState::Held,
+        "the model call stays paused while the Owner answers every receipt"
     );
-
-    // Insert one unique user input while the Owner is still held. Its call starts before the
-    // release and its receipt can only come back afterwards.
+    let accepted = loops * updates;
+    let paused = host.snapshot();
+    let pending_inbox_records = paused.inbox.len();
+    let inbox_sequence_while_paused = paused.inbox_sequence;
+    let model_execution_phase = paused.model_execution;
+    // Insert one unique user input while the model call is still paused. Its receipt returns
+    // before the release, and its execute after the release is this phase's T2.
     let input_id = format!("paused-input-{loops}-{updates}");
-    let input_send_started = Instant::now();
-    let input_task = {
-        let host = host.clone();
-        let id = input_id.clone();
-        tokio::spawn(async move {
-            let receipt = host
-                .submit_input(
-                    msg(&id, "inserted while the owner was held"),
-                    Some(unlimited_driver()),
-                )
-                .await
-                .expect("the paused insertion is accepted");
-            assert_eq!(receipt.state, InputState::Pending);
-            Instant::now()
-        })
-    };
-    let hold_deadline = gated_at + PRESSURE_OWNER_GATE;
-    if Instant::now() < hold_deadline {
-        tokio::time::sleep_until(tokio::time::Instant::from_std(hold_deadline)).await;
-    }
-    assert!(
-        !input_task.is_finished(),
-        "the insertion receipt cannot arrive before the release"
-    );
-
-    // Nothing is consumed while the Owner is held, so this is the backlog the release wakes up.
-    let paused_inbox_len = host.snapshot().inbox.len();
+    let input_receipt = host
+        .submit_input(
+            msg(&input_id, "inserted while the model call was paused"),
+            Some(unlimited_driver()),
+        )
+        .await
+        .expect("the paused insertion is accepted");
+    assert_eq!(input_receipt.state, InputState::Pending);
+    let input_receipt_while_paused = probe.gate.state() == ModelPauseState::Held;
     let release = Instant::now();
     probe.gate.release();
-    let input_receipt = input_task.await.expect("the insertion task finished");
-    let (first_receipt, recovery) = drain_pressure_phase(&settled, loops * updates, release).await;
-    for thread in threads {
-        thread.join().expect("the producer thread joins");
-    }
-    let input_execute = {
+    settle_report_thread(host, PRESSURE_PAUSE_TIMEOUT).await;
+    let release_to_first_execute = probe
+        .first_execute()
+        .map(|at| at.saturating_duration_since(release));
+    let release_to_input_execute = {
         let record = format!("input:{input_id}");
         let contexts = probe.contexts.lock().unwrap();
         contexts
             .iter()
-            .find(|(_, ids)| ids.iter().any(|candidate| *candidate == record))
-            .map(|(instant, _)| *instant)
+            .find(|(_, ids)| ids.contains(&record))
+            .map(|(instant, _)| instant.saturating_duration_since(release))
     };
     PressurePhase {
-        enqueue: enqueue.lock().unwrap().clone(),
-        first_receipt,
-        recovery,
+        receipt: receipt.lock().unwrap().clone(),
+        answered_while_paused: accepted + 1,
+        accepted,
+        pending_inbox_records,
+        inbox_sequence_while_paused,
+        model_execution_phase,
         release,
-        accepted: loops * updates,
-        unconfirmed_while_gated: loops,
-        max_unconfirmed_per_source: max_unconfirmed.load(Ordering::SeqCst),
-        store_only,
-        paused_inbox_len,
-        sampled_sequences: sequences.lock().unwrap().clone(),
+        release_to_first_execute,
+        release_to_input_execute,
         input_id: Some(input_id),
-        input_send_started: Some(input_send_started),
-        input_receipt: Some(input_receipt),
-        input_execute,
+        input_receipt_while_paused,
+        backlog_stays_pending: false,
+        store_only,
+        pause_point: probe.pause_point,
+        sampled_sequences: sequences.lock().unwrap().clone(),
+        max_unconfirmed_per_source: max_unconfirmed.load(Ordering::SeqCst),
     }
 }
 
-/// Pauses the Owner while every caller sends small commands and awaits their receipts.
-/// Issues a mixed burst of lightweight commands while the Owner is held and awaits no receipt, so
-/// the whole burst stays unconfirmed until the release.
+/// Issues a mixed burst of lightweight commands while the model call is paused. Every command is
+/// answered before the release: the pause never reaches the command path of the Owner.
 async fn paused_owner_command_burst(
     host: &AgentHost,
     probe: &Arc<OwnerGateProbe>,
 ) -> PressurePhase {
-    let gated_at = Instant::now();
-    let issued = Arc::new(AtomicUsize::new(0));
-    let settled = Arc::new(AtomicUsize::new(0));
+    assert_eq!(
+        probe.gate.state(),
+        ModelPauseState::Held,
+        "the model call is paused before the burst starts"
+    );
+    let receipt = Arc::new(Mutex::new(LatencyHistogram::new()));
     let rejected = Arc::new(AtomicUsize::new(0));
-    let enqueue = Arc::new(Mutex::new(LatencyHistogram::new()));
     let mut tasks = Vec::with_capacity(PRESSURE_COMMAND_BURST);
     for index in 0..PRESSURE_COMMAND_BURST {
         let host = host.clone();
-        let issued = Arc::clone(&issued);
-        let settled = Arc::clone(&settled);
+        let receipt = Arc::clone(&receipt);
         let rejected = Arc::clone(&rejected);
-        let enqueue = Arc::clone(&enqueue);
         tasks.push(tokio::spawn(async move {
-            issued.fetch_add(1, Ordering::SeqCst);
             let started = Instant::now();
             if index < PRESSURE_COMMAND_BURST_MESSAGES {
                 let id = format!("burst-message-{index}");
@@ -3042,7 +3092,7 @@ async fn paused_owner_command_burst(
             } else {
                 // A stop naming an execution nobody owns is answered with the identity error. The
                 // command still travels the Owner queue, it just cannot stop a Turn it does not
-                // match, so it answers before the release instead of becoming a pending message.
+                // match.
                 let error = host
                     .interrupt_turn(Some(format!("stale-{index}")))
                     .await
@@ -3053,98 +3103,86 @@ async fn paused_owner_command_burst(
                 );
                 rejected.fetch_add(1, Ordering::SeqCst);
             }
-            enqueue.lock().unwrap().record(started.elapsed());
-            settled.fetch_add(1, Ordering::SeqCst);
+            receipt.lock().unwrap().record(started.elapsed());
         }));
     }
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while issued.load(Ordering::SeqCst) < PRESSURE_COMMAND_BURST {
-        assert!(Instant::now() < deadline, "the burst issues every command");
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    assert_eq!(
-        settled.load(Ordering::SeqCst),
-        0,
-        "a held Owner answers no receipt at all"
-    );
-    assert_eq!(
-        rejected.load(Ordering::SeqCst),
-        0,
-        "a held Owner rejects no stale interrupt yet"
-    );
-    let hold_deadline = gated_at + PRESSURE_OWNER_GATE;
-    if Instant::now() < hold_deadline {
-        tokio::time::sleep_until(tokio::time::Instant::from_std(hold_deadline)).await;
-    }
-    let release = Instant::now();
-    probe.gate.release();
-    let (first_receipt, recovery) =
-        drain_pressure_phase(&settled, PRESSURE_COMMAND_BURST, release).await;
     for task in tasks {
-        task.await.expect("the burst command finished");
+        task.await
+            .expect("the burst command finished while the model call is paused");
     }
+    assert_eq!(
+        probe.gate.state(),
+        ModelPauseState::Held,
+        "the model call stays paused while the Owner answers the whole burst"
+    );
     assert_eq!(
         rejected.load(Ordering::SeqCst),
         PRESSURE_COMMAND_BURST - PRESSURE_COMMAND_BURST_MESSAGES,
-        "every stale interrupt answers the identity error once the Owner is released"
+        "every stale interrupt answers the identity error while the Owner serves"
     );
+    let accepted = PRESSURE_COMMAND_BURST_MESSAGES;
+    let paused = host.snapshot();
+    let pending_inbox_records = paused.inbox.len();
+    let inbox_sequence_while_paused = paused.inbox_sequence;
+    let model_execution_phase = paused.model_execution;
+    let release = Instant::now();
+    probe.gate.release();
+    settle_report_thread(host, PRESSURE_PAUSE_TIMEOUT).await;
+    let release_to_first_execute = probe
+        .first_execute()
+        .map(|at| at.saturating_duration_since(release));
     println!(
-        "group=command_burst summary burst_commands={PRESSURE_COMMAND_BURST} admitted_messages={PRESSURE_COMMAND_BURST_MESSAGES} stale_interrupts_rejected_invalid_identity={} note=every_command_travels_the_owner_queue_and_the_messages_wait_for_the_release",
+        "group=command_burst summary burst_commands={PRESSURE_COMMAND_BURST} admitted_messages={accepted} stale_interrupts_rejected_invalid_identity={} note=every_command_is_answered_while_the_model_call_is_paused",
         rejected.load(Ordering::SeqCst)
     );
     PressurePhase {
-        enqueue: enqueue.lock().unwrap().clone(),
-        first_receipt,
-        recovery,
+        receipt: receipt.lock().unwrap().clone(),
+        answered_while_paused: PRESSURE_COMMAND_BURST,
+        accepted,
+        pending_inbox_records,
+        inbox_sequence_while_paused,
+        model_execution_phase,
         release,
-        accepted: PRESSURE_COMMAND_BURST_MESSAGES,
-        unconfirmed_while_gated: PRESSURE_COMMAND_BURST_MESSAGES,
-        max_unconfirmed_per_source: PRESSURE_COMMAND_BURST_MESSAGES,
-        store_only: false,
-        paused_inbox_len: 0,
-        sampled_sequences: Vec::new(),
+        release_to_first_execute,
+        release_to_input_execute: None,
         input_id: None,
-        input_send_started: None,
-        input_receipt: None,
-        input_execute: None,
+        input_receipt_while_paused: false,
+        backlog_stays_pending: true,
+        store_only: true,
+        pause_point: probe.pause_point,
+        sampled_sequences: Vec::new(),
+        max_unconfirmed_per_source: PRESSURE_COMMAND_BURST,
     }
 }
 
-/// Checks one paused-Owner message phase against the updates it sent.
+/// Checks one "model paused, Owner still serving" phase against the commands it issued.
 fn check_pressure_phase(host: &AgentHost, phase: &PressurePhase) {
-    let snapshot = host.snapshot();
     assert!(
-        snapshot.inbox_sequence >= phase.accepted as u64,
-        "the admission watermark follows every accepted update"
+        phase.answered_while_paused >= phase.accepted,
+        "every command of the phase was answered while the model call was paused"
     );
-    if phase.store_only {
-        // While the Owner was held every accepted update stayed pending; after the release the
-        // Owner consumes them, so only the held snapshot proves none was lost on admission.
-        assert!(
-            phase.paused_inbox_len <= phase.accepted,
-            "the held snapshot keeps no more updates than were accepted"
-        );
-        if phase.paused_inbox_len != 0 {
-            assert_eq!(
-                phase.paused_inbox_len, phase.accepted,
-                "no accepted update may be lost"
-            );
-        }
-        assert!(
-            snapshot.inbox.len() <= phase.accepted,
-            "the drained snapshot keeps no more updates than were accepted"
-        );
-        // The live preview is the newest accepted fact, not an older publication.
-        let newest = snapshot
-            .inbox
-            .last()
-            .expect("the pending Inbox keeps every update");
-        assert_eq!(newest.sequence, phase.accepted as u64);
-        assert_eq!(
-            newest.message.payload.content().len(),
-            PRESSURE_PAYLOAD_BYTES
-        );
-    }
+    assert_eq!(
+        phase.pending_inbox_records, phase.accepted,
+        "every admitted report stayed pending while the model call that consumes it was paused"
+    );
+    assert_eq!(
+        phase.inbox_sequence_while_paused, phase.accepted as u64,
+        "the serving Owner reached the whole admission watermark while the model call was paused"
+    );
+    assert_eq!(
+        phase.model_execution_phase,
+        Some(match phase.pause_point {
+            ModelPausePoint::Prepare => {
+                any_agent::thread::ModelExecutionPhase::PreparingRequest
+            }
+            ModelPausePoint::Execute => any_agent::thread::ModelExecutionPhase::Running,
+        }),
+        "the snapshot names the paused model boundary while the Owner keeps serving"
+    );
+    assert!(
+        phase.release_to_first_execute.is_some(),
+        "a provider execute follows the release of the paused model call"
+    );
     let mut sorted = phase.sampled_sequences.clone();
     sorted.sort_unstable();
     sorted.dedup();
@@ -3153,53 +3191,94 @@ fn check_pressure_phase(host: &AgentHost, phase: &PressurePhase) {
         phase.sampled_sequences.len(),
         "no sampled update is admitted twice"
     );
-    if let (Some(send), Some(receipt)) = (phase.input_send_started, phase.input_receipt) {
+    if let Some(id) = &phase.input_id {
         assert!(
-            send < phase.release,
-            "the paused insertion was issued before the release"
+            phase.input_receipt_while_paused,
+            "the insertion {id} was accepted while the model call was still paused"
         );
         assert!(
-            receipt > phase.release,
-            "the paused insertion receipt arrived after the release"
+            phase.release_to_input_execute.is_some(),
+            "the insertion {id} reaches an execute after the release"
         );
+    }
+    let snapshot = host.snapshot();
+    if phase.backlog_stays_pending {
+        assert_eq!(
+            snapshot.inbox.len(),
+            phase.accepted,
+            "the released model leaves the StoreOnly backlog pending"
+        );
+        let newest = snapshot
+            .inbox
+            .last()
+            .expect("the pending Inbox keeps every accepted report");
+        assert_eq!(newest.sequence, phase.accepted as u64);
+        assert_eq!(
+            newest.message.payload.content().len(),
+            PRESSURE_PAYLOAD_BYTES
+        );
+    } else {
+        assert!(
+            snapshot.inbox.is_empty(),
+            "the released model consumes every accepted report"
+        );
+        assert_eq!(
+            snapshot.consumed_messages, phase.accepted as u64,
+            "every accepted report is consumed exactly once after the release"
+        );
+    }
+}
+
+/// Prints the readable name of one model execution phase.
+fn model_execution_phase_name(phase: any_agent::thread::ModelExecutionPhase) -> &'static str {
+    use any_agent::thread::ModelExecutionPhase;
+    match phase {
+        ModelExecutionPhase::PreparingContext => "preparing_context",
+        ModelExecutionPhase::CompactingContext => "compacting_context",
+        ModelExecutionPhase::BuildingRequest => "building_request",
+        ModelExecutionPhase::PreparingRequest => "preparing_request",
+        ModelExecutionPhase::Admitting => "admitting",
+        ModelExecutionPhase::Running => "running",
     }
 }
 
 fn print_pressure_phase(label: &str, phase: &PressurePhase, note: &str) {
     histogram_row(
         label,
-        "enqueue_to_receipt",
-        &phase.enqueue,
-        " note=includes_the_owner_gate",
+        "answer_to_receipt",
+        &phase.receipt,
+        " note=the_pause_covers_the_model_call_only_and_never_spans_this_latency",
     );
-    let seconds = phase.recovery.as_secs_f64().max(0.001);
+    let answered = phase.answered_while_paused;
     let accepted = phase.accepted;
-    let unconfirmed = phase.unconfirmed_while_gated;
     let per_source = phase.max_unconfirmed_per_source;
-    let first_receipt_ms = phase.first_receipt.as_secs_f64() * 1000.0;
-    let drained_ms = phase.recovery.as_secs_f64() * 1000.0;
-    let throughput = accepted as f64 / seconds;
+    let pending = phase.pending_inbox_records;
+    let watermark = phase.inbox_sequence_while_paused;
+    let phase_name = phase
+        .model_execution_phase
+        .map_or("N/A", model_execution_phase_name);
+    let first_execute_ms = phase
+        .release_to_first_execute
+        .map_or(f64::NAN, |value| value.as_secs_f64() * 1000.0);
+    let settled_ms = phase.release.elapsed().as_secs_f64() * 1000.0;
+    let store_only = phase.store_only;
     println!(
-        "group={label} summary accepted={accepted} unconfirmed_while_gated={unconfirmed} max_unconfirmed_per_source={per_source} release_to_first_receipt_ms={first_receipt_ms:.3} release_to_drained_ms={drained_ms:.3} throughput_per_second={throughput:.0}{note}"
+        "group={label} pause summary pause_point={} model_call_paused=true owner_serving=true answered_while_paused={answered} accepted={accepted} store_only={store_only} pending_inbox_records={pending} inbox_sequence_while_paused={watermark} model_execution_phase={phase_name} max_unconfirmed_per_source={per_source} release_to_first_execute_ms={first_execute_ms:.3} release_to_settled_ms={settled_ms:.3}{note}",
+        phase.pause_point.name(),
     );
-    // The insertion issued while the Owner was held is a required metric of every phase that
-    // issues one, so the row is printed even when a timestamp is missing: a gap must never hide
-    // behind an absent row.
+    // The insertion issued while the model call was paused is a required metric of every phase
+    // that issues one, so the row is printed even when a timestamp is missing: a gap must never
+    // hide behind an absent row.
     if let Some(id) = &phase.input_id {
-        let receipt_ns = phase
-            .input_receipt
-            .map(|receipt| receipt.saturating_duration_since(phase.release))
-            .map_or_else(|| "N/A".to_owned(), nanos_or_max);
+        let receipt_while_paused = phase.input_receipt_while_paused;
         let execute_ns = phase
-            .input_execute
-            .map(|execute| execute.saturating_duration_since(phase.release))
+            .release_to_input_execute
             .map_or_else(|| "N/A".to_owned(), nanos_or_max);
         println!(
-            "group={label} paused_input id={id} send_before_release=true receipt_after_release=true release_to_T1_ns={receipt_ns} release_to_T2_ns={execute_ns}"
+            "group={label} paused_input id={id} receipt_while_model_paused={receipt_while_paused} release_to_T2_ns={execute_ns}"
         );
     }
 }
-
 /// Prints one duration as nanoseconds, saturating instead of wrapping past 18 minutes.
 fn nanos_or_max(duration: Duration) -> String {
     u64::try_from(duration.as_nanos())
@@ -3363,7 +3442,24 @@ async fn paused_model_pressure_variant(
 
     let release = Instant::now();
     probe.release.notify_one();
-    tokio::time::sleep(Duration::from_millis(1)).await;
+    // Barrier instead of a sleep: wait until the released request really executed before the
+    // Turn-admission hold drops.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if probe
+                .contexts
+                .lock()
+                .unwrap()
+                .last()
+                .is_some_and(|(at, _)| *at >= release)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the released model request executes before the admission hold drops");
     drop(hold);
     settle_report_thread(&host, Duration::from_secs(60)).await;
     let settled = release.elapsed();
@@ -3537,34 +3633,42 @@ async fn apply_final_authorization(host: &AgentHost) -> Option<&'static str> {
 
 async fn owner_pressure_report_async() {
     let model_gate_ms = PRESSURE_MODEL_GATE.as_millis();
-    let owner_gate_ms = PRESSURE_OWNER_GATE.as_millis();
+    let pause_timeout_ms = PRESSURE_PAUSE_TIMEOUT.as_millis();
     let filter = scenario_filter().map_or_else(|| "all".to_owned(), |names| names.join("+"));
     println!(
-        "report=owner_pressure runtime=multi_thread workers=2 payload_bytes={PRESSURE_PAYLOAD_BYTES} single_loop_updates={PRESSURE_SINGLE_LOOP_UPDATES} many_loops={PRESSURE_MANY_LOOPS} many_loop_updates={PRESSURE_MANY_LOOP_UPDATES} store_only_loops={PRESSURE_STORE_ONLY_LOOPS} store_only_updates={PRESSURE_STORE_ONLY_UPDATES} authorization_notifications={PRESSURE_AUTHORIZATION_NOTIFICATIONS} reliable_report_burst={PRESSURE_RELIABLE_REPORT_BURST} watch_preview_updates={PRESSURE_WATCH_PREVIEW_UPDATES} command_burst={PRESSURE_COMMAND_BURST} command_burst_messages={PRESSURE_COMMAND_BURST_MESSAGES} callers={PRESSURE_CALLERS} paused_messages={PRESSURE_PAUSED_MESSAGES} paused_inputs={PRESSURE_PAUSED_INPUTS} serial_messages={PRESSURE_SERIAL_MESSAGES} serial_inputs={PRESSURE_SERIAL_INPUTS} sustained_messages={PRESSURE_SUSTAINED_MESSAGES} model_gate_ms={model_gate_ms} owner_gate_ms={owner_gate_ms} scenario_filter={filter}"
+        "report=owner_pressure runtime=multi_thread workers=2 payload_bytes={PRESSURE_PAYLOAD_BYTES} single_loop_updates={PRESSURE_SINGLE_LOOP_UPDATES} many_loops={PRESSURE_MANY_LOOPS} many_loop_updates={PRESSURE_MANY_LOOP_UPDATES} store_only_loops={PRESSURE_STORE_ONLY_LOOPS} store_only_updates={PRESSURE_STORE_ONLY_UPDATES} authorization_notifications={PRESSURE_AUTHORIZATION_NOTIFICATIONS} reliable_report_burst={PRESSURE_RELIABLE_REPORT_BURST} watch_preview_updates={PRESSURE_WATCH_PREVIEW_UPDATES} command_burst={PRESSURE_COMMAND_BURST} command_burst_messages={PRESSURE_COMMAND_BURST_MESSAGES} callers={PRESSURE_CALLERS} paused_messages={PRESSURE_PAUSED_MESSAGES} paused_inputs={PRESSURE_PAUSED_INPUTS} serial_messages={PRESSURE_SERIAL_MESSAGES} serial_inputs={PRESSURE_SERIAL_INPUTS} sustained_messages={PRESSURE_SUSTAINED_MESSAGES} model_gate_ms={model_gate_ms} pause_timeout_ms={pause_timeout_ms} pause_points=prepare+execute scenario_filter={filter} note=every_gate_pauses_the_model_call_asynchronously_and_the_owner_keeps_serving"
     );
-    for (label, loops, updates, store_only) in [
-        ("loops_1", 1, PRESSURE_SINGLE_LOOP_UPDATES, false),
+    for (label, loops, updates, store_only, pause_point) in [
+        (
+            "loops_1",
+            1,
+            PRESSURE_SINGLE_LOOP_UPDATES,
+            false,
+            ModelPausePoint::Prepare,
+        ),
         (
             "loops_100",
             PRESSURE_MANY_LOOPS,
             PRESSURE_MANY_LOOP_UPDATES,
             false,
+            ModelPausePoint::Prepare,
         ),
         (
             "store_only_backlog",
             PRESSURE_STORE_ONLY_LOOPS,
             PRESSURE_STORE_ONLY_UPDATES,
             true,
+            ModelPausePoint::Execute,
         ),
     ] {
         if !scenario_enabled(label) {
             println!("group={label} skipped=scenario_filter");
             continue;
         }
-        let (host, probe) = gated_owner_thread(label).await;
+        let (host, probe) = paused_model_thread(label, pause_point).await;
         let delivery = host.subscribe_delivery();
         let before = delivery.version();
-        let phase = paused_owner_loops(&host, &probe, loops, updates, store_only).await;
+        let phase = paused_model_loops(&host, &probe, loops, updates, store_only).await;
         check_pressure_phase(&host, &phase);
         let moved = delivery.version().wrapping_sub(before);
         assert!(
@@ -3573,12 +3677,13 @@ async fn owner_pressure_report_async() {
         );
         print_pressure_phase(label, &phase, "");
         println!(
-            "group={label} summary loops={loops} updates_per_loop={updates} store_only={store_only} delivery_version_delta={moved} note=the_owner_is_held_by_a_gate_not_by_a_blocked_runtime"
+            "group={label} summary loops={loops} updates_per_loop={updates} store_only={store_only} delivery_version_delta={moved} pause_point={} note=the_owner_serves_every_receipt_while_the_model_call_is_paused",
+            pause_point.name()
         );
         host.close().await.expect("the report thread closes");
     }
     if scenario_enabled("authorization") {
-        let (host, probe) = gated_owner_thread("authorization").await;
+        let (host, probe) = paused_model_thread("authorization", ModelPausePoint::Prepare).await;
         let reader = host.runtime_binding();
         let started = Instant::now();
         for _ in 0..PRESSURE_AUTHORIZATION_NOTIFICATIONS {
@@ -3596,10 +3701,11 @@ async fn owner_pressure_report_async() {
         };
         racer.join().expect("the authorization racer joins");
         let authorization = started.elapsed();
-        let gate_deadline = started + PRESSURE_OWNER_GATE;
-        if Instant::now() < gate_deadline {
-            tokio::time::sleep_until(tokio::time::Instant::from_std(gate_deadline)).await;
-        }
+        assert_eq!(
+            probe.gate.state(),
+            ModelPauseState::Held,
+            "the model call stays paused while the authorization burst coalesces"
+        );
         probe.gate.release();
         let binding = apply_final_authorization(&host).await;
         assert_eq!(
@@ -3607,9 +3713,10 @@ async fn owner_pressure_report_async() {
             Some("final-authorization"),
             "the scan ends on the newest authorization"
         );
+        settle_report_thread(&host, PRESSURE_PAUSE_TIMEOUT).await;
         let burst_ms = authorization.as_secs_f64() * 1000.0;
         println!(
-            "group=authorization summary notifications={PRESSURE_AUTHORIZATION_NOTIFICATIONS} burst_ms={burst_ms:.3} final_binding={} owner_responsive=true note=authorization_dirty_coalescing_only",
+            "group=authorization summary notifications={PRESSURE_AUTHORIZATION_NOTIFICATIONS} burst_ms={burst_ms:.3} model_call_paused=true final_binding={} owner_responsive=true note=authorization_dirty_coalescing_only",
             binding.unwrap_or("N/A")
         );
         host.close().await.expect("the report thread closes");
@@ -3617,8 +3724,8 @@ async fn owner_pressure_report_async() {
         println!("group=authorization skipped=scenario_filter");
     }
     if scenario_enabled("reliable_report_burst") {
-        let (host, probe) = gated_owner_thread("reliable_report_burst").await;
-        probe.gate.release();
+        let (host, probe) =
+            paused_model_thread("reliable_report_burst", ModelPausePoint::Execute).await;
         let mut durations = LatencyHistogram::new();
         let mut newest = String::new();
         for index in 0..PRESSURE_RELIABLE_REPORT_BURST {
@@ -3631,6 +3738,11 @@ async fn owner_pressure_report_async() {
             durations.record(started.elapsed());
             newest = id;
         }
+        assert_eq!(
+            probe.gate.state(),
+            ModelPauseState::Held,
+            "the model call stays paused while every reliable report receipt returns"
+        );
         histogram_row("reliable_report_burst", "report_to_receipt", &durations, "");
         let snapshot = host.snapshot();
         assert!(
@@ -3646,8 +3758,15 @@ async fn owner_pressure_report_async() {
             "the newest reliable report is the one the Inbox holds last"
         );
         println!(
-            "group=reliable_report_burst summary reports={PRESSURE_RELIABLE_REPORT_BURST} payload_bytes={PRESSURE_PAYLOAD_BYTES} inbox_sequence={} newest_identity={newest_identity} note=every_report_is_a_reliable_immutable_inbox_fact",
+            "group=reliable_report_burst summary reports={PRESSURE_RELIABLE_REPORT_BURST} payload_bytes={PRESSURE_PAYLOAD_BYTES} inbox_sequence={} newest_identity={newest_identity} model_call_paused=true owner_serving=true note=every_report_is_a_reliable_immutable_inbox_fact",
             snapshot.inbox_sequence
+        );
+        probe.gate.release();
+        settle_report_thread(&host, PRESSURE_PAUSE_TIMEOUT).await;
+        let drained = host.snapshot();
+        assert!(
+            drained.inbox.len() >= PRESSURE_RELIABLE_REPORT_BURST,
+            "released non-actionable reports stay pending in the Inbox"
         );
         host.close().await.expect("the report thread closes");
     } else {
@@ -3659,7 +3778,7 @@ async fn owner_pressure_report_async() {
         println!("group=watch_updates skipped=scenario_filter");
     }
     if scenario_enabled("command_burst") {
-        let (host, probe) = gated_owner_thread("command_burst").await;
+        let (host, probe) = paused_model_thread("command_burst", ModelPausePoint::Execute).await;
         let phase = paused_owner_command_burst(&host, &probe).await;
         check_pressure_phase(&host, &phase);
         print_pressure_phase(
@@ -4280,25 +4399,11 @@ impl Tool for PreviewSourceTool {
     }
 }
 
-/// Registers the preview source `run_code` Program with explicit no-timer timing: the Program is
-/// a real long-running background call, so it never needs an artificial wake clock or timeout.
+/// Registers the preview source `run_code` Program through the shared Program registration. Its
+/// default timing leaves the Program a real long-running background call: no artificial wake clock
+/// and no timeout.
 fn preview_source_program(fixture: Arc<PreviewFixture>) -> Registration {
-    let prepared = Registration::prepare(
-        "run_code".into(),
-        crate::native_program::definition().clone(),
-        false,
-    )
-    .expect("the preview source program definition is valid");
-    register_run_code(
-        prepared.attach(RuntimeTool::new(PreviewSourceTool { fixture })),
-        |_| {
-            Ok(ProgramTiming {
-                wake: ProgramWake::Disabled,
-                timeout: None,
-            })
-        },
-    )
-    .expect("the preview source program timing is accepted")
+    crate::native_program::program(PreviewSourceTool { fixture })
 }
 
 /// Real watch latest-value coverage: one running Program task reports a bounded preview under one
@@ -4458,6 +4563,11 @@ struct SustainedProbe {
     marks: Mutex<SustainedMarks>,
     target: Mutex<String>,
     fixture: Option<Arc<PreviewFixture>>,
+    /// Per preview source: whether its own completion report reached the parent model with a
+    /// successful terminal status. The snapshot keeps only a bounded tail of terminal task
+    /// identities, so per-source success is observed in every frozen request context instead;
+    /// this ledger is sized by the source count and never grows with the window length.
+    completed: Mutex<Vec<bool>>,
     startup: AtomicBool,
     empty_steps: AtomicUsize,
     prepared: AtomicUsize,
@@ -4469,10 +4579,12 @@ struct SustainedProbe {
 
 impl SustainedProbe {
     fn new(fixture: Option<Arc<PreviewFixture>>) -> Arc<Self> {
+        let sources = fixture.as_ref().map_or(0, |fixture| fixture.sources.len());
         Arc::new(Self {
             marks: Mutex::new(SustainedMarks::default()),
             target: Mutex::new(String::new()),
             fixture,
+            completed: Mutex::new(vec![false; sources]),
             startup: AtomicBool::new(false),
             empty_steps: AtomicUsize::new(0),
             prepared: AtomicUsize::new(0),
@@ -4526,6 +4638,76 @@ impl SustainedProbe {
             .filter(|record| record.id == record_id)
             .count()
     }
+
+    /// Records each preview source whose own completion report the parent model really saw with a
+    /// successful terminal status.
+    ///
+    /// A finished task leaves `tasks` only after its terminal status and its delivery, while the
+    /// snapshot's terminal ledger keeps only its newest bounded tail. One snapshot therefore
+    /// cannot prove per-source success for a hundred sources, so every frozen request context is
+    /// observed instead and the ledger is sized by the source count, not the window length.
+    fn observe_completions(&self, context: &ContextSnapshot) {
+        if self.fixture.is_none() {
+            return;
+        }
+        let mut completed = self.completed.lock().unwrap();
+        for record in context.records.iter() {
+            match &record.source {
+                ContextSource::AgentMessage {
+                    purpose: any_agent::context::AgentMessageKind::Report,
+                    ..
+                } => {
+                    let Some(ContextContent::Text { text }) = record.content.first() else {
+                        continue;
+                    };
+                    let Ok(event) = serde_json::from_str::<serde_json::Value>(text) else {
+                        continue;
+                    };
+                    if event["event"] != "task_completed"
+                        || !event["status"]
+                            .as_str()
+                            .is_some_and(|status| status.eq_ignore_ascii_case("succeeded"))
+                    {
+                        continue;
+                    }
+                    if let Some(index) = event["id"].as_str().and_then(preview_source_index)
+                        && index < completed.len()
+                    {
+                        completed[index] = true;
+                    }
+                }
+                ContextSource::ToolResult { call_id, tool_id } => {
+                    let Some(index) = call_id
+                        .strip_prefix("preview-source-")
+                        .and_then(|index| index.parse::<usize>().ok())
+                    else {
+                        continue;
+                    };
+                    let released = record.content.iter().any(|content| {
+                        matches!(
+                            content,
+                            ContextContent::Text { text } if text.contains("\"released\":true")
+                        )
+                    });
+                    if tool_id == "run_code" && released && index < completed.len() {
+                        completed[index] = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether every preview source delivered its own successful completion report.
+    fn all_sources_completed(&self) -> bool {
+        let completed = self.completed.lock().unwrap();
+        !completed.is_empty() && completed.iter().all(|source| *source)
+    }
+}
+
+/// Source index of one preview source task identity, `task:preview-source-{index}`.
+fn preview_source_index(task_id: &str) -> Option<usize> {
+    task_id.strip_prefix("task:preview-source-")?.parse().ok()
 }
 
 /// Counts concurrent provider calls so the report can assert a single owner serializes them.
@@ -4568,6 +4750,7 @@ impl ModelSession for SustainedProvider {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         let probe = Arc::clone(&self.probe);
         probe.prepared.fetch_add(1, Ordering::SeqCst);
+        probe.observe_completions(&request.context);
         let (role, shape) = probe.claim();
         Ok(PreparedModelCall::new(async move {
             let active = probe.active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -4908,6 +5091,7 @@ impl PreviewPressure {
     async fn finish(self) -> PreviewDrain {
         let PreviewPressure {
             host,
+            probe,
             fixture,
             runtimes,
             generators,
@@ -4998,18 +5182,23 @@ impl PreviewPressure {
         wait_snapshot(
             &host,
             SUSTAINED_SETTLE_TIMEOUT,
-            "every preview source task to reach its terminal state, the Inbox to drain and the Turn to end",
+            "every preview source task to finish and deliver its own completion report, the Inbox \
+             to drain and the Turn to end",
             |snapshot| {
-                task_ids.iter().all(|task_id| {
-                    snapshot
-                        .tasks
-                        .get(task_id)
-                        .is_some_and(|task| task.status == TaskStatus::Succeeded)
-                        || snapshot
-                            .terminal_tasks
-                            .iter()
-                            .any(|task| &task.id == task_id && task.status == TaskStatus::Succeeded)
-                }) && snapshot.inbox.is_empty()
+                // A finished task leaves the live map only after its terminal status and its
+                // delivery to model context, so no live preview task means nothing is still owed.
+                // The terminal ledger keeps only its newest bounded tail, so per-source success is
+                // proven by the completion report each source delivered to the parent model.
+                !task_ids
+                    .iter()
+                    .any(|task_id| snapshot.tasks.contains_key(task_id))
+                    && snapshot
+                        .terminal_tasks
+                        .iter()
+                        .filter(|task| task_ids.contains(&task.id))
+                        .all(|task| task.status == TaskStatus::Succeeded)
+                    && probe.all_sources_completed()
+                    && snapshot.inbox.is_empty()
                     && snapshot.inputs.is_empty()
                     && snapshot.execution.is_none()
             },
@@ -5019,6 +5208,16 @@ impl PreviewPressure {
         let totals = fixture.totals();
         let report_latency = merged_preview_latency(&fixture);
         let snapshot = host.snapshot();
+        assert!(
+            probe.all_sources_completed(),
+            "every preview source delivered its own successful completion report"
+        );
+        assert!(
+            !task_ids
+                .iter()
+                .any(|task_id| snapshot.tasks.contains_key(task_id)),
+            "no preview source task is still live or owes its result"
+        );
         assert_eq!(
             totals.refused, 0,
             "every preview report was accepted while its source task ran"
@@ -6018,10 +6217,10 @@ impl ModelSession for InboxStressModel {
             {
                 let mut observation = observation.lock().unwrap();
                 for record in request.context.records.iter().skip(observation.scanned) {
-                    if let Some(sequence) = inbox_record_sequence(&record.id) {
-                        if !observation.mark(sequence) {
-                            observation.duplicate += 1;
-                        }
+                    if let Some(sequence) = inbox_record_sequence(&record.id)
+                        && !observation.mark(sequence)
+                    {
+                        observation.duplicate += 1;
                     }
                 }
                 observation.scanned = request.context.records.len();
@@ -6277,9 +6476,13 @@ fn process_cpu_seconds() -> Option<f64> {
 }
 
 /// Prints one reliable Inbox round row from its measured facts.
+///
+/// The send columns are the publish path of every fact admitted so far: one public receipt covers
+/// the append, the publish and the caller's acknowledgement, so it is reported as one measure.
 fn print_reliable_inbox_round(
     round: usize,
     outcome: &ReliableInboxRound,
+    send: &LatencyHistogram,
     backlog_cutoff_hit: bool,
     peak_hwm: u64,
     final_drain: bool,
@@ -6287,13 +6490,23 @@ fn print_reliable_inbox_round(
     let cpu = process_cpu_seconds();
     let (rss, _) = process_memory_bytes().unwrap_or((0, 0));
     let backlog_bytes = outcome.pending * PRESSURE_PAYLOAD_BYTES as u64;
+    let send_ms = |nanos: Option<u64>| {
+        nanos.map_or_else(
+            || "N/A".to_owned(),
+            |nanos| format!("{:.3}", nanos as f64 / 1_000_000.0),
+        )
+    };
+    let send_p50_ms = send_ms(send.percentile_ns(0.50));
+    let send_p95_ms = send_ms(send.percentile_ns(0.95));
+    let send_max_ms = send_ms((send.count > 0).then_some(send.max_ns));
     println!(
-        "group=reliable_inbox_stress round={round} accepted={} consumed={} consumed_this_round={} pending={} pending_inbox_records={} backlog_bytes={backlog_bytes} backlog_bytes_limit={RELIABLE_INBOX_BACKLOG_BYTES_LIMIT} backlog_cutoff_hit={backlog_cutoff_hit} consume_ms={:.3} snapshot_lookup_us={:.3} cpu_s={} rss_mib={:.2} peak_hwm_mib={:.2} consuming_attempt={} source_attempts={} final_drain={final_drain}",
+        "group=reliable_inbox_stress round={round} accepted={} consumed={} consumed_this_round={} pending={} pending_inbox_records={} backlog_bytes={backlog_bytes} backlog_bytes_limit={RELIABLE_INBOX_BACKLOG_BYTES_LIMIT} backlog_cutoff_hit={backlog_cutoff_hit} send_count={} send_p50_ms={send_p50_ms} send_p95_ms={send_p95_ms} send_max_ms={send_max_ms} consume_ms={:.3} snapshot_lookup_us={:.3} cpu_s={} rss_mib={:.2} peak_hwm_mib={:.2} consuming_attempt={} source_attempts={} final_drain={final_drain} note=send_measures_append_publish_and_receipt_as_one_public_receipt",
         outcome.accepted,
         outcome.consumed,
         outcome.consumed_this_round,
         outcome.pending,
         outcome.pending_inbox_records,
+        send.count,
         outcome.consume.as_secs_f64() * 1000.0,
         outcome.snapshot_lookup.as_secs_f64() * 1_000_000.0,
         cpu.map_or_else(|| "N/A".to_owned(), |value| format!("{value:.3}")),
@@ -6340,13 +6553,13 @@ async fn reliable_inbox_stress() {
         .map(|_| Arc::new(Mutex::new(LatencyHistogram::new())))
         .collect();
     let mut producers = Vec::with_capacity(RELIABLE_INBOX_SOURCES);
-    for source in 0..RELIABLE_INBOX_SOURCES {
+    for (source, latency) in latencies.iter().enumerate() {
         let host = host.clone();
         let accepted = Arc::clone(&accepted);
         let accepted_total = Arc::clone(&accepted_total);
         let produce_stop = Arc::clone(&produce_stop);
         let cutoff = Arc::clone(&cutoff);
-        let latency = Arc::clone(&latencies[source]);
+        let latency = Arc::clone(latency);
         producers.push(tokio::spawn(async move {
             let mut tick = 0_u64;
             loop {
@@ -6443,7 +6656,14 @@ async fn reliable_inbox_stress() {
         send_histogram = merge_source_latencies(&latencies);
         consume_histogram.record(outcome.consume);
         peak_hwm = peak_hwm.max(process_memory_bytes().unwrap_or((0, peak_hwm)).1);
-        print_reliable_inbox_round(round, &outcome, backlog_cutoff_hit, peak_hwm, false);
+        print_reliable_inbox_round(
+            round,
+            &outcome,
+            &send_histogram,
+            backlog_cutoff_hit,
+            peak_hwm,
+            false,
+        );
     }
     // The final qualified input drains every fact still pending after production stopped.
     produce_stop.cancel();
@@ -6466,7 +6686,14 @@ async fn reliable_inbox_stress() {
         send_histogram = merge_source_latencies(&latencies);
         consume_histogram.record(outcome.consume);
         peak_hwm = peak_hwm.max(process_memory_bytes().unwrap_or((0, peak_hwm)).1);
-        print_reliable_inbox_round(round, &outcome, backlog_cutoff_hit, peak_hwm, true);
+        print_reliable_inbox_round(
+            round,
+            &outcome,
+            &send_histogram,
+            backlog_cutoff_hit,
+            peak_hwm,
+            true,
+        );
         final_accepted = outcome.accepted;
     }
     let snapshot = host.snapshot();

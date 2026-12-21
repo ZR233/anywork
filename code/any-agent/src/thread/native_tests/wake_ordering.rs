@@ -431,22 +431,24 @@ async fn user_input_bypasses_long_wait_lease_and_program_without_replaying_old_w
     .await;
     let lease = thread.acquire_wake_lease("independent").unwrap();
     let running = run(&thread);
+    // One response both accepts the Program and registers the long wait timer. Each call answers
+    // only itself with a passive receipt and the Program stays an active wake source, so the Turn
+    // parks instead of opening another Step.
     next_step(&mut steps)
         .await
         .respond
-        .send(vec![call(
-            "held",
-            "run_code",
-            json!({"code":"hold", "wakeIntervalMs":-1}),
-        )])
+        .send(vec![
+            call(
+                "held",
+                "run_code",
+                json!({"code":"hold", "wakeIntervalMs":-1}),
+            ),
+            call("long-wait", "wait", json!({"delayMs":600_000})),
+        ])
         .unwrap();
     started.cancelled().await;
-    next_step(&mut steps)
-        .await
-        .respond
-        .send(vec![call("long-wait", "wait", json!({"delayMs":600_000}))])
-        .unwrap();
     waiting(&thread).await;
+    assert_no_step(&mut steps);
 
     let before = tokio::time::Instant::now();
     thread
@@ -481,7 +483,7 @@ async fn user_input_bypasses_long_wait_lease_and_program_without_replaying_old_w
     assert_eq!(user_occurrences(&late.request.context, "wake-now"), 1);
     drop(lease);
     late.respond.send(vec![]).unwrap();
-    assert_eq!(complete(running).await.model_steps, 4);
+    assert_eq!(complete(running).await.model_steps, 3);
     let snapshot = thread.snapshot();
     let completed_sequence = snapshot.consumed_messages;
     tokio::time::advance(Duration::from_secs(600)).await;
@@ -530,7 +532,16 @@ async fn progress_ticks_and_agent_reports_do_not_cancel_sampling_but_user_input_
         )])
         .unwrap();
     started.cancelled().await;
+    // An accepted Program answers only its own call passively: no Step until a real wake.
+    assert_no_step(&mut steps);
+    // The registered periodic wake delivers its task_tick through the Inbox and opens the Step.
+    tokio::time::advance(Duration::from_secs(1)).await;
     let sampling = next_step(&mut steps).await;
+    let tick = reports(&sampling.request.context)
+        .into_iter()
+        .find(|r| r["event"] == "task_tick" && r["id"] == "task:ticker")
+        .expect("the registered periodic tick reaches the next Step through the Inbox");
+    assert_eq!(tick["reason"], "periodic");
     let stream = sampling.request.stream.as_ref().unwrap();
     // Publish all replacements without an await, so this current-thread owner sees the latest cut.
     for version in 1..=1000 {
@@ -549,6 +560,8 @@ async fn progress_ticks_and_agent_reports_do_not_cancel_sampling_but_user_input_
         .send_message_wake_if_active(report_message("passive-agent-report"))
         .await
         .unwrap();
+    // Progress and a passive report only update observation facts: the next tick is recorded in
+    // the Inbox, while the sampling stays neither cancelled nor joined by another Step.
     tokio::time::advance(Duration::from_secs(1)).await;
     observe(&thread, |s| s.inbox.iter().any(|r| r.is_program_tick())).await;
     assert!(!sampling.request.cancellation.is_cancelled());
@@ -1463,7 +1476,11 @@ async fn a_report_before_the_swap_and_an_insert_after_it_share_one_live_step() {
     };
     assert_eq!(merged.request.turn_id, "turn");
     merged.respond.send(vec![]).unwrap();
-    waiting(&thread).await;
+    let parked = waiting(&thread).await;
+    assert!(
+        parked.inbox.iter().all(|r| r.message.id != "before-swap"),
+        "the merged batch is consumed, so its report waits in no resident queue"
+    );
 
     // A later batch carries only its own news: nothing is replayed and nothing is dropped.
     let later_sequence = thread
@@ -1475,11 +1492,27 @@ async fn a_report_before_the_swap_and_an_insert_after_it_share_one_live_step() {
         "acceptance keeps the durable order of the two batches"
     );
     let later = next_step(&mut steps).await;
+    // The model context is cumulative: the merged batch stays in it, and the later batch adds its
+    // own news exactly once without replaying or dropping anything.
+    let events = reports(&later.request.context);
     assert_eq!(
-        reports(&later.request.context),
-        [json!({"event": "after-step"})]
+        events.iter().filter(|r| r["event"] == "after-step").count(),
+        1,
+        "the later batch carries its own report exactly once"
     );
-    assert_eq!(user_occurrences(&later.request.context, "after-swap"), 0);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|r| r["event"] == "before-swap")
+            .count(),
+        1,
+        "the merged batch stays in the cumulative context once, never replayed"
+    );
+    assert_eq!(
+        user_occurrences(&later.request.context, "after-swap"),
+        1,
+        "the accepted insert stays in the cumulative context once, never replayed"
+    );
     later.respond.send(vec![]).unwrap();
     waiting(&thread).await;
 
@@ -1714,8 +1747,10 @@ async fn return_control_now_ends_the_turn_while_a_real_program_report_arrives_la
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["id"], "task:hold");
     step.respond.send(vec![]).unwrap();
+    // The lease kept the first Turn alive across return_control_now; it still parks any Turn that
+    // ends its response without tool calls, so the explicit next Turn settles after its release.
+    lease.release();
     assert_eq!(complete(next_turn).await.model_steps, 1);
     assert_no_step(&mut steps);
-    lease.release();
     thread.close().await.unwrap();
 }

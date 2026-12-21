@@ -314,8 +314,15 @@ fn reports(context: &ContextSnapshot) -> Vec<Value> {
 }
 
 fn assert_no_step(steps: &mut mpsc::UnboundedReceiver<ModelStep>) {
+    let observed = steps.try_recv();
+    // A closed Thread drops its model session, which drops the sender; buffered requests are
+    // still returned before the channel reports disconnection, so a real extra request is still
+    // caught while "the model is gone" never reads as a request.
     assert!(
-        matches!(steps.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        matches!(
+            observed,
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
+        ),
         "unexpected model request"
     );
 }
@@ -4368,6 +4375,7 @@ async fn cold_recovery_keeps_completed_child_behind_16_running_children_and_mark
 
 mod cold_repair;
 mod discovery;
+mod owner_pressure;
 mod process_admission;
 mod process_observation;
 mod wake_ordering;
