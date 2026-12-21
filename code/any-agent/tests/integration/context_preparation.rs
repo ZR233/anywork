@@ -2880,7 +2880,12 @@ async fn batch_counts(host: &AgentHost, probe: &Arc<BatchProbe>) -> BatchOutcome
     }
 }
 
-/// Every consumed identity must appear exactly once across the executed request contexts.
+/// Every expected identity must be consumed by some executed request, and no single request may
+/// carry it twice.
+///
+/// A rebuilt candidate legitimately repeats the inputs of the request it replaces, and a retry or
+/// a new Turn rebuilds the context again, so an identity appearing in several executed requests is
+/// the normal shape here; only a second copy inside one frozen request is a duplicate.
 fn check_batch_consumption(
     probe: &Arc<BatchProbe>,
     expected: &[String],
@@ -2888,16 +2893,18 @@ fn check_batch_consumption(
 ) {
     let contexts = probe.executed_contexts();
     for id in expected {
-        let count = contexts
-            .iter()
-            .flatten()
-            .filter(|candidate| *candidate == id)
-            .count();
-        if count == 0 {
-            outcome.lost += 1;
+        let mut consumed = false;
+        for context in &contexts {
+            let count = context.iter().filter(|candidate| *candidate == id).count();
+            if count > 0 {
+                consumed = true;
+            }
+            if count > 1 {
+                outcome.duplicate += 1;
+            }
         }
-        if count > 1 {
-            outcome.duplicate += 1;
+        if !consumed {
+            outcome.lost += 1;
         }
     }
 }
