@@ -6,7 +6,7 @@
 //! Lock order is defined by the push order inside the lock, and the swap is the batch boundary.
 use super::*;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use tokio::sync::Notify;
 
 /// The allocation every producer and the single consumer share.
@@ -31,15 +31,42 @@ struct Shared {
 struct State {
     pending: Vec<OwnerCommand>,
     closed: bool,
+    /// Test-only: this queue records one diagnostic round. It lives inside the lock so the
+    /// production `send` path never reads an atomic or takes an extra branch when diagnostics are
+    /// off.
+    #[cfg(test)]
+    diag_enabled: bool,
 }
 
 impl Shared {
     /// Poison only means a producer panicked while holding the lock; the buffer itself stays
     /// consistent because every critical section is a check, a push, a swap or a close take.
+    ///
+    /// The critical section is one push, one close check or one swap. A waiter that misses the
+    /// fast path retries `try_lock` a few times around `yield_now` before it parks in the kernel:
+    /// taking the lock through `try_lock` keeps the mutex uncontended, so its unlock needs no
+    /// `futex_wake` syscall.
     fn lock(&self) -> MutexGuard<'_, State> {
+        match self.state.try_lock() {
+            Ok(guard) => return guard,
+            Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        for _ in 0..LOCK_RETRIES {
+            std::thread::yield_now();
+            match self.state.try_lock() {
+                Ok(guard) => return guard,
+                Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => {}
+            }
+        }
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+/// Bounded `try_lock` retries of a waiter before it blocks. The critical section is one `Vec`
+/// push, close check or swap, so a short wait is cheaper than the contended futex path.
+const LOCK_RETRIES: u32 = 4;
 
 /// A cheap producer handle. Cloning it imposes no concurrency or memory bound on the host.
 #[derive(Debug, Clone)]
@@ -73,14 +100,21 @@ impl CommandSender {
     /// Only the empty-to-non-empty transition wakes the Owner, so a paused consumer receives one
     /// notification per burst instead of one per command.
     pub(super) fn send(&self, command: OwnerCommand) -> Result<(), OwnerCommand> {
+        self.push::<false>(command)
+    }
+
+    /// Test-only: the same append while recording one diagnostic round.
+    #[cfg(test)]
+    pub(super) fn send_diag(&self, command: OwnerCommand) -> Result<(), OwnerCommand> {
+        self.push::<true>(command)
+    }
+
+    /// The single append implementation. `DIAG` is a const parameter, so the production
+    /// monomorphization drops every diagnostic branch and keeps the lock, the close check, the
+    /// push and the notification.
+    fn push<const DIAG: bool>(&self, command: OwnerCommand) -> Result<(), OwnerCommand> {
         #[cfg(test)]
-        let diag = self
-            .0
-            .diag
-            .enabled
-            .load(std::sync::atomic::Ordering::Relaxed);
-        #[cfg(test)]
-        let wait_start = diag.then(std::time::Instant::now);
+        let wait_start = DIAG.then(std::time::Instant::now);
         #[cfg(test)]
         let mut waited = None;
         #[cfg(test)]
@@ -98,7 +132,7 @@ impl CommandSender {
             }
             let wake = state.pending.is_empty();
             #[cfg(test)]
-            let capacity_before = diag.then(|| state.pending.capacity());
+            let capacity_before = DIAG.then(|| state.pending.capacity());
             state.pending.push(command);
             #[cfg(test)]
             if let Some(before) = capacity_before {
@@ -111,7 +145,7 @@ impl CommandSender {
             wake
         };
         #[cfg(test)]
-        if diag {
+        if DIAG {
             if let Some(duration) = waited {
                 self.0.diag.record_lock_wait(duration);
             }
@@ -169,19 +203,13 @@ impl CommandSender {
     #[cfg(test)]
     pub(super) fn diag_enable(&self) {
         self.0.diag.reset();
-        self.0
-            .diag
-            .enabled
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.0.lock().diag_enabled = true;
     }
 
     /// Test-only: stops recording and returns one round of queue diagnostics.
     #[cfg(test)]
     pub(super) fn diag_take(&self) -> QueueDiagReport {
-        self.0
-            .diag
-            .enabled
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.0.lock().diag_enabled = false;
         self.0.diag.report()
     }
 }
@@ -203,14 +231,11 @@ impl CommandInbox {
             return;
         }
         std::mem::swap(&mut state.pending, batch);
+        #[cfg(test)]
+        let record_swap = state.diag_enabled;
         drop(state);
         #[cfg(test)]
-        if self
-            .0
-            .diag
-            .enabled
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
+        if record_swap {
             self.0.diag.record_swap();
         }
     }
@@ -495,12 +520,12 @@ impl QueueBufferStats {
     }
 }
 
-/// Test-only counters for the comparison diagnostics. Every field is only written when the
-/// diagnostic round switched `enabled` on, so formal timing rounds pay one relaxed load per send.
+/// Test-only counters for the comparison diagnostics. Every field is only written by the
+/// diagnostic round (`CommandSender::send_diag` and a queue that marked itself enabled), so the
+/// formal timing rounds and the production send path never touch them.
 #[cfg(test)]
 #[derive(Debug, Default)]
 struct QueueDiag {
-    enabled: std::sync::atomic::AtomicBool,
     notify_count: std::sync::atomic::AtomicUsize,
     swap_count: std::sync::atomic::AtomicUsize,
     max_depth: std::sync::atomic::AtomicUsize,
@@ -1884,6 +1909,9 @@ mod tests {
     #[derive(Clone)]
     enum ReportSender {
         Queue(CommandSender),
+        /// Test-only: the experiment group's diagnostic round, which records lock wait, growth,
+        /// depth and notifications through the diagnostic send path.
+        QueueDiag(CommandSender),
         Mpsc(mpsc::UnboundedSender<OwnerCommand>),
     }
 
@@ -1891,6 +1919,7 @@ mod tests {
         fn send(&self, command: OwnerCommand) -> Result<(), OwnerCommand> {
             match self {
                 Self::Queue(sender) => sender.send(command),
+                Self::QueueDiag(sender) => sender.send_diag(command),
                 Self::Mpsc(sender) => sender.send(command).map_err(|error| error.0),
             }
         }
@@ -2219,8 +2248,10 @@ mod tests {
         /// The control group waits for the first item with `recv`, reads `len` once and
         /// `try_recv`s exactly that many items, so it never pays for an extra `Vec` copy. The
         /// experiment group uses production `wait_ready`, `take_all` and the batch guard. In
-        /// queue_only scope neither group processes a command, so the round is pure queue cost;
-        /// in execute scope both run the same processing function and yield condition.
+        /// queue_only scope both groups only take and drop every command: neither calls the
+        /// processing function, and the drained count is recorded once per round instead of once
+        /// per command. In execute scope both run the same processing function and yield
+        /// condition, so every per-command step of the harness is identical for both groups.
         async fn drain_round(
             &mut self,
             scope: ReportScope,
@@ -2283,17 +2314,28 @@ mod tests {
                             state.first_ready =
                                 Some(Instant::now().saturating_duration_since(start));
                         }
-                        consume_one(first, scope, state).await;
+                        if scope == ReportScope::Execute {
+                            consume_one(first, scope, state).await;
+                        } else {
+                            drop(first);
+                        }
                     }
                     let queued = receiver.len();
                     for _ in 0..queued {
                         match receiver.try_recv() {
                             Ok(command) => {
                                 taken_this += 1;
-                                consume_one(command, scope, state).await;
+                                if scope == ReportScope::Execute {
+                                    consume_one(command, scope, state).await;
+                                } else {
+                                    drop(command);
+                                }
                             }
                             Err(_) => break,
                         }
+                    }
+                    if scope == ReportScope::QueueOnly {
+                        state.taken += taken_this;
                     }
                     if taken_this > 0 {
                         state.batches += 1;
@@ -3218,7 +3260,7 @@ mod tests {
             ReportGroup::Experiment => {
                 let (sender, mut inbox) = new();
                 sender.diag_enable();
-                let handle = ReportSender::Queue(sender.clone());
+                let handle = ReportSender::QueueDiag(sender.clone());
                 let rig = spawn_producer_rig(&handle, producers, total, true);
                 rig.ready.wait();
                 rig.start.wait();
