@@ -26,6 +26,19 @@ pub const HOT_UPDATE_PROMPT: &str = "同一正文内依次追加二十个可控�
 /// First user input of the `message-submission` story. The lifecycle provider of
 /// that story reuses it to recognize the deferred automatic title request.
 pub const MESSAGE_SUBMISSION_FIRST_PROMPT: &str = "请保持第一轮运行，我将继续发送一条消息。";
+/// Second story of the `message-submission` preset: the UI submits another input
+/// while the first request has written `response.created` only, so no visible
+/// content was ever observed and the running sampling is preempted inside the
+/// same Turn by a replacement request carrying both original inputs.
+pub const MESSAGE_SUBMISSION_PREEMPT_FIRST_PROMPT: &str =
+    "请保持这一轮停在首段内容之前，我将立即追加一条消息。";
+pub const MESSAGE_SUBMISSION_PREEMPT_SECOND_PROMPT: &str =
+    "这是首段内容到达前的第二条消息，请在同一次运行内确认。";
+/// Body of the preempted first response. It sits behind a gate the observer never
+/// releases, so it must never reach the timeline as a candidate body.
+pub const MESSAGE_SUBMISSION_PREEMPT_HELD_TEXT: &str = "被抢占的旧采样正文不应出现在时间线中。";
+/// Answer of the replacement request that finishes the same Turn.
+pub const MESSAGE_SUBMISSION_PREEMPT_REPLY: &str = "第二条消息已并入同一轮并完成处理。";
 const HOT_UPDATE_HEAD: &str = "热更新正文：";
 pub const REQUIRED_STEPS: usize = 10;
 // Distinct production assets, copied by the isolated harness for ONE input.
@@ -193,11 +206,20 @@ impl Control {
         ]
     }
 
-    /// Holds the first real model response while the UI submits a second input.
+    /// Holds the two real model responses of the `message-submission` story.
+    ///
+    /// The first stage gates after visible content started, so the original
+    /// story covers "content observed ⇒ the running sampling is not preempted".
+    /// The second stage gates after `response.created` only, so the second
+    /// story covers "no visible content yet ⇒ the replacement request preempts
+    /// the running sampling inside the same Turn".
     pub fn message_submission() -> Self {
         Self {
-            names: vec!["submission-first-running"],
-            stages: vec![ReplyStage::new()],
+            names: vec![
+                "submission-first-running",
+                "submission-steer-before-content",
+            ],
+            stages: vec![ReplyStage::new(), ReplyStage::new()],
         }
     }
 
@@ -208,11 +230,17 @@ impl Control {
         script.optional_title(&session_title_prompt(first));
         script.add(|index| {
             let events = responses_text("第一轮处理完成。", "submission-first", "fixture-model");
+            // `events[..3]` is `response.created`, `response.output_item.added` and a
+            // non-empty `response.output_text.delta`. Holding the rest (`item.done`
+            // and `completed`) after that point keeps the request in flight while
+            // visible content already started, which is the protected case: the
+            // second input must continue the Turn on the next Step instead of
+            // preempting this sampling.
             Step::prompt(
                 Protocol::ResponsesHttp,
                 first,
                 index,
-                self.stages[0].gated(events[..1].to_vec(), events[1..].to_vec()),
+                self.stages[0].gated(events[..3].to_vec(), events[3..].to_vec()),
             )
         });
         // Title generation is independent of the foreground request. The first
@@ -226,6 +254,43 @@ impl Control {
                 Reply::Sse(responses_text(
                     "第二条消息已处理。",
                     "submission-second",
+                    "fixture-model",
+                )),
+            )
+        });
+        script.optional_title(&session_title_prompt(first));
+        // Second story. Only `response.created` is written before the gate, so the
+        // product observed no reasoning, body or tool arguments when the observer
+        // submits the next input. This gate is never released: the old response can
+        // not complete on its own, so only the replacement request below can finish
+        // the Turn.
+        script.add(|index| {
+            let events = responses_text(
+                MESSAGE_SUBMISSION_PREEMPT_HELD_TEXT,
+                "submission-preempt-first",
+                "fixture-model",
+            );
+            debug_assert_eq!(events[0]["type"], "response.created");
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                MESSAGE_SUBMISSION_PREEMPT_FIRST_PROMPT,
+                index,
+                self.stages[1].gated(events[..1].to_vec(), events[1..].to_vec()),
+            )
+        });
+        script.optional_title(&session_title_prompt(first));
+        // The replacement request carries both original inputs, so its latest user
+        // message is the second input and it answers the same Turn. The strict step
+        // itself proves the provider accepted a new request while the preempted one
+        // above was still held.
+        script.add(|index| {
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                MESSAGE_SUBMISSION_PREEMPT_SECOND_PROMPT,
+                index,
+                Reply::Sse(responses_text(
+                    MESSAGE_SUBMISSION_PREEMPT_REPLY,
+                    "submission-preempt-second",
                     "fixture-model",
                 )),
             )

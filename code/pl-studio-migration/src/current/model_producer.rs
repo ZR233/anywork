@@ -155,28 +155,35 @@ fn relocate_calls(
             replace_call(parent_call_id, moves);
         }
     }
-    for record in Arc::make_mut(&mut state.inbox) {
-        let message = &mut record.message;
-        if message.payload.format() == "pl.core.tool-result-reference" {
-            ensure!(
-                message.payload.version() == 1,
-                "unsupported saved tool result reference"
-            );
-            if let Some(binding) = moves.get(message.payload.content()) {
-                ensure!(state.deliveries.iter().any(|delivery| {
-                    delivery.call_id == binding.current
-                        && matches!(&delivery.target, ToolDeliveryTarget::Inbox { message_id } if message_id == &message.id)
-                }), "saved tool result reference has no matching delivery");
-                // The task and message identities still own the original archive;
-                // only the reference follows the remapped protocol call identity.
-                message.payload = OpaquePayload::new(
-                    "pl.core.tool-result-reference",
-                    1,
-                    binding.current.clone(),
-                )?;
-            }
+    // Cold path: rebuild the immutable inbox version once, and only a remapped reference leaves
+    // the record it replaced. A failed conversion keeps the original version untouched.
+    let inbox = state.inbox.try_map_records(|record| {
+        let message = &record.message;
+        if message.payload.format() != "pl.core.tool-result-reference" {
+            return Ok(Some(Arc::clone(record)));
         }
-    }
+        ensure!(
+            message.payload.version() == 1,
+            "unsupported saved tool result reference"
+        );
+        let Some(binding) = moves.get(message.payload.content()) else {
+            return Ok(Some(Arc::clone(record)));
+        };
+        ensure!(state.deliveries.iter().any(|delivery| {
+            delivery.call_id == binding.current
+                && matches!(&delivery.target, ToolDeliveryTarget::Inbox { message_id } if message_id == &message.id)
+        }), "saved tool result reference has no matching delivery");
+        // The task and message identities still own the original archive;
+        // only the reference follows the remapped protocol call identity.
+        let mut rewritten = record.as_ref().clone();
+        rewritten.message.payload = OpaquePayload::new(
+            "pl.core.tool-result-reference",
+            1,
+            binding.current.clone(),
+        )?;
+        Ok(Some(Arc::new(rewritten)))
+    })?;
+    state.inbox = inbox;
     for permission in state.permissions.values_mut() {
         if let Some(binding) = moves.get(&permission.call_id) {
             ensure!(
@@ -294,7 +301,7 @@ mod result_reference_tests {
     use any_agent::thread::{
         ToolDelivery, ToolOutcome,
         current::RuntimeEpoch,
-        inbox::{InboxRecord, ThreadMessage},
+        inbox::{InboxRecord, InboxRecords, ThreadMessage},
         task::{LifetimeOwner, TaskKind, TaskRecord, TaskStatus},
     };
 
@@ -347,21 +354,26 @@ mod result_reference_tests {
             outcome: ToolOutcome::Succeeded,
             cancellation_cause: None,
         }]);
-        current.state.inbox = Arc::from([InboxRecord {
-            sequence: 1,
-            message: ThreadMessage {
-                id: "task-result:1".into(),
-                source_id: task.id.clone(),
-                kind: any_agent::context::AgentMessageKind::Report,
-                payload: OpaquePayload::new(
-                    "pl.core.tool-result-reference",
-                    1,
-                    call.call_id.clone(),
-                )
-                .unwrap(),
-                context: content.clone(),
-            },
-        }]);
+        let mut inbox = InboxRecords::default();
+        assert!(
+            inbox.insert(InboxRecord {
+                sequence: 1,
+                message: ThreadMessage {
+                    id: "task-result:1".into(),
+                    source_id: task.id.clone(),
+                    kind: any_agent::context::AgentMessageKind::Report,
+                    payload: OpaquePayload::new(
+                        "pl.core.tool-result-reference",
+                        1,
+                        call.call_id.clone(),
+                    )
+                    .unwrap(),
+                    context: content.clone(),
+                },
+            }),
+            "fixture inbox record must be admissible"
+        );
+        current.state.inbox = inbox;
         let moves = BTreeMap::from([(
             call.call_id.clone(),
             CallMove {
@@ -384,7 +396,12 @@ mod result_reference_tests {
         assert_eq!(current.state.tasks[&task.id].call_id, "scoped-call");
         assert_eq!(current.state.deliveries[0].call_id, "scoped-call");
         assert_eq!(current.state.deliveries[0].delivered_context, content);
-        let message = &current.state.inbox[0].message;
+        let message = &current
+            .state
+            .inbox
+            .first()
+            .expect("fixture inbox holds one record")
+            .message;
         assert_eq!(message.id, "task-result:1");
         assert_eq!(message.source_id, task.id);
         assert_eq!(message.payload.content(), "scoped-call");

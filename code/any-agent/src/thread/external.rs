@@ -120,9 +120,11 @@ impl AgentHost {
         let _cancel_when_dropped = admission.clone().drop_guard();
         let (reply, response) = oneshot::channel();
         let submit = async {
-            self.user_commands
-                .send(UserCommand::SubmitExternal(call, cursor, admission, reply))
-                .await
+            if observer.is_cancelled() {
+                return Err(ThreadError::Cancelled);
+            }
+            self.commands
+                .send((UserCommand::SubmitExternal(call, cursor, admission, reply)).into())
                 .map_err(|_| ThreadError::Closed)?;
             let (admission, confirmed_cursor) =
                 response.await.map_err(|_| ThreadError::Closed)??;
@@ -149,9 +151,8 @@ impl AgentHost {
 
     pub async fn discover_external(&self, input: ApiInput) -> Result<ToolOutput, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::DiscoverExternal(input, reply))
-            .await
+        self.commands
+            .send((UserCommand::DiscoverExternal(input, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -177,9 +178,8 @@ impl AgentHost {
     pub async fn stop_external_scope(&self, scope: String) -> Result<(), ThreadError> {
         let mut snapshots = self.subscribe();
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::StopExternalScope(scope.clone(), reply))
-            .await
+        self.commands
+            .send((UserCommand::StopExternalScope(scope.clone(), reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)??;
         // Cancellation admission closes this scope atomically. Wait for the original tasks'
@@ -201,9 +201,8 @@ impl AgentHost {
         key: Option<String>,
     ) -> Result<(task_access::TaskReader, Option<String>), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::ExternalTaskReader(key, reply))
-            .await
+        self.commands
+            .send((UserCommand::ExternalTaskReader(key, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -229,9 +228,11 @@ impl AgentHost {
             .ok_or(ThreadError::InvalidEventReference)?;
         let (reply, response) = oneshot::channel();
         let read = async {
-            self.user_commands
-                .send(UserCommand::ExternalEventOriginal(sequence, reply))
-                .await
+            if observer.is_cancelled() {
+                return Err(ThreadError::Cancelled);
+            }
+            self.commands
+                .send((UserCommand::ExternalEventOriginal(sequence, reply)).into())
                 .map_err(|_| ThreadError::Closed)?;
             match response.await.map_err(|_| ThreadError::Closed)?? {
                 EventOriginal::Live(message) => Ok(message),
@@ -284,13 +285,13 @@ impl Owner {
             return Err(ThreadError::InvalidEventReference);
         }
         let batches = self.effect_window.retained();
-        if let Some(record) = self
-            .state
-            .inbox
-            .iter()
-            .chain(batches.iter().flat_map(|batch| batch.inbox.iter()))
-            .find(|record| record.sequence == sequence)
-        {
+        let record = self.state.inbox.get_by_sequence(sequence).or_else(|| {
+            batches
+                .iter()
+                .flat_map(|batch| batch.inbox.iter())
+                .find(|record| record.sequence == sequence)
+        });
+        if let Some(record) = record {
             if record.is_task_completion() || record.is_program_tick() {
                 return Err(ThreadError::InvalidEventReference);
             }
@@ -601,12 +602,8 @@ impl Owner {
         let offered = driver.offered.as_ref()?;
         let mut events = Vec::with_capacity(offered.sequences.len());
         for sequence in &offered.sequences {
-            let index = self
-                .state
-                .inbox
-                .binary_search_by_key(sequence, |record| record.sequence)
-                .ok()?;
-            events.push(project_event(self.runtime_epoch, &self.state.inbox[index]));
+            let record = self.state.inbox.get_by_sequence(*sequence)?;
+            events.push(project_event(self.runtime_epoch, record));
         }
         Some(EventBatch {
             events,
@@ -726,49 +723,155 @@ pub(super) fn project_event(epoch: current::RuntimeEpoch, record: &inbox::InboxR
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool::opaque::ToolError;
 
-    #[tokio::test(start_paused = true)]
-    async fn event_deadline_includes_a_full_mailbox_and_an_unanswered_command() {
-        for mailbox_full in [true, false] {
-            let mut owner = AgentHost::start_external("deadline-fixture".into()).unwrap();
-            let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
-            owner.user_commands = sender;
-            if mailbox_full {
-                let (reply, _) = oneshot::channel();
-                owner
-                    .user_commands
-                    .send(UserCommand::StopExternalScope("buffer".into(), reply))
+    fn user_command(command: OwnerCommand) -> UserCommand {
+        let OwnerCommand::User(command) = command else {
+            panic!("expected a host control command");
+        };
+        *command
+    }
+
+    /// Takes the next command the owner would see, or `None` when the shared buffer is empty.
+    ///
+    /// The fixture owner only ever has one command in flight, so a batch that holds more than one
+    /// command fails the test instead of silently dropping the rest.
+    async fn next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
+        inbox.wait_ready().await;
+        try_next_command(inbox)
+    }
+
+    /// Reads the shared buffer without waiting, keeping the assertions non-blocking.
+    ///
+    /// A dropped command would hide exactly the receipts and cleanups these tests observe, so the
+    /// batch length is asserted before its single command is returned in FIFO order.
+    fn try_next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
+        let mut taken = Vec::new();
+        inbox.take_all(&mut taken);
+        assert!(
+            taken.len() <= 1,
+            "the fixture owner must see one command at a time, but {} are pending",
+            taken.len()
+        );
+        taken.pop()
+    }
+
+    fn inbox_message(id: &str) -> inbox::ThreadMessage {
+        inbox::ThreadMessage {
+            id: id.to_owned(),
+            source_id: "host".into(),
+            kind: crate::context::AgentMessageKind::Report,
+            payload: OpaquePayload::text("body"),
+            context: Vec::new(),
+        }
+    }
+
+    fn program_input(code: &str) -> OpaquePayload {
+        OpaquePayload::new(
+            "application/json",
+            1,
+            serde_json::json!({"code": code, "wakeIntervalMs": -1}).to_string(),
+        )
+        .unwrap()
+    }
+
+    fn external_program(code: &str, key: Option<&str>) -> ExternalProgram {
+        ExternalProgram {
+            input: program_input(code),
+            client_request_id: key.map(str::to_owned),
+            prompt_id: None,
+        }
+    }
+
+    /// Installs a Program author that never finishes on its own, so admitted Programs keep
+    /// occupying their slot until the host cancels them.
+    async fn install_holding_program(host: &AgentHost) {
+        super::super::native_tests::install(
+            host,
+            |_, context| async move {
+                context.cancellation.cancelled().await;
+                let outcome: Result<ToolOutput, ToolError> =
+                    Err(ToolError::new(ThreadError::Cancelled));
+                outcome
+            },
+            Vec::new(),
+        )
+        .await;
+    }
+
+    async fn wait_all_programs_terminal(host: &AgentHost) {
+        let mut snapshots = host.subscribe();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let snapshot = snapshots.next().await.expect("owner stays open");
+                if snapshot
+                    .tasks
+                    .values()
+                    .all(|task| task.status.is_terminal())
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("every submitted external Program reaches a terminal state");
+    }
+
+    async fn acknowledge_all_offered(host: &AgentHost) {
+        let deadline = || Instant::now() + std::time::Duration::from_secs(30);
+        let mut cursor = None;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let batch = host
+                    .observe_next_event(cursor.clone(), deadline(), CancellationToken::new())
                     .await
                     .unwrap();
+                if batch.events.is_empty() {
+                    break;
+                }
+                cursor = Some(batch.cursor);
             }
+        })
+        .await
+        .expect("acknowledged external events drain without waiting for virtual time");
+    }
 
+    #[tokio::test(start_paused = true)]
+    async fn event_deadline_covers_dispatch_and_owner_reply() {
+        for expired_before_dispatch in [true, false] {
+            let mut owner = AgentHost::start_external("deadline-fixture".into()).unwrap();
+            let (sender, mut receiver) = command_queue::new();
+            owner.commands = sender;
             let started = Instant::now();
             let deadline = started + std::time::Duration::from_millis(50);
+            if expired_before_dispatch {
+                tokio::time::advance(deadline - started).await;
+            }
             let observation = tokio::spawn(async move {
                 owner
                     .observe_next_event(Some("original".into()), deadline, CancellationToken::new())
                     .await
             });
-            let command = if mailbox_full {
+            let command = if expired_before_dispatch {
                 None
             } else {
-                receiver.recv().await
+                next_command(&mut receiver).await.map(user_command)
             };
             assert!(matches!(
                 observation.await.unwrap(),
                 Err(ThreadError::EventObservationTimeout)
             ));
             assert_eq!(Instant::now(), deadline);
+            assert!(
+                try_next_command(&mut receiver).is_none(),
+                "an expired observation must not leave a ghost command behind"
+            );
             if let Some(UserCommand::InspectObservation(_, _, cancellation, reply)) = command {
                 assert!(reply.is_closed());
                 assert!(cancellation.is_cancelled());
             } else {
-                assert!(mailbox_full);
-                assert!(matches!(
-                    receiver.try_recv(),
-                    Ok(UserCommand::StopExternalScope(_, _))
-                ));
-                assert!(receiver.try_recv().is_err());
+                assert!(expired_before_dispatch);
+                assert!(try_next_command(&mut receiver).is_none());
             }
         }
     }
@@ -789,10 +892,10 @@ mod tests {
                 binding: None,
             });
             let (frontier, deliveries) = tokio::sync::watch::channel(0);
-            let (mailbox, mut commands) = tokio::sync::mpsc::channel(8);
+            let (mailbox, mut commands) = command_queue::new();
             owner.snapshots = receiver;
             owner.delivery = deliveries;
-            owner.user_commands = mailbox;
+            owner.commands = mailbox;
             let expected =
                 serde_json::json!({"type":"task_completed","id":"fixture","status":"succeeded"});
             let answer = |finished| Observation {
@@ -823,7 +926,8 @@ mod tests {
                     )
                     .await
             });
-            let Some(UserCommand::InspectObservation(_, _, _, reply)) = commands.recv().await
+            let Some(UserCommand::InspectObservation(_, _, _, reply)) =
+                next_command(&mut commands).await.map(user_command)
             else {
                 panic!("expected initial owner read");
             };
@@ -836,14 +940,17 @@ mod tests {
                 });
                 tokio::task::yield_now().await;
                 assert!(
-                    commands.try_recv().is_err(),
+                    try_next_command(&mut commands).is_none(),
                     "snapshot caused a new owner read"
                 );
             }
             for step in milestones {
                 tokio::time::advance(Duration::from_secs(*step)).await;
                 tokio::task::yield_now().await;
-                assert!(commands.try_recv().is_err(), "time caused a new owner read");
+                assert!(
+                    try_next_command(&mut commands).is_none(),
+                    "time caused a new owner read"
+                );
                 assert!(
                     !observed.is_finished(),
                     "time ended a wait with no deadline"
@@ -851,15 +958,16 @@ mod tests {
             }
 
             frontier.send_replace(1);
-            let last = tokio::time::timeout(Duration::from_secs(1), commands.recv())
+            let last = tokio::time::timeout(Duration::from_secs(1), next_command(&mut commands))
                 .await
                 .unwrap();
-            let Some(UserCommand::InspectObservation(_, _, _, reply)) = last else {
+            let Some(UserCommand::InspectObservation(_, _, _, reply)) = last.map(user_command)
+            else {
                 panic!("expected final owner read after delivery");
             };
             reply.send(Ok(answer(true))).unwrap();
             assert_eq!(observed.await.unwrap().unwrap().batch.events, [expected]);
-            assert!(commands.try_recv().is_err());
+            assert!(try_next_command(&mut commands).is_none());
         }
     }
 
@@ -876,15 +984,17 @@ mod tests {
         // channel open exactly like the snapshot one: the owner is slow here, not closed.
         let (_delivery_owner, delivery) = tokio::sync::watch::channel(0u64);
         owner.delivery = delivery;
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
-        owner.user_commands = sender;
+        let (sender, mut receiver) = command_queue::new();
+        owner.commands = sender;
         let deadline = Instant::now() + std::time::Duration::from_millis(50);
         let read = tokio::spawn(async move {
             owner
                 .observe_next_event(None, deadline, CancellationToken::new())
                 .await
         });
-        let Some(UserCommand::InspectObservation(_, _, _, reply)) = receiver.recv().await else {
+        let Some(UserCommand::InspectObservation(_, _, _, reply)) =
+            next_command(&mut receiver).await.map(user_command)
+        else {
             panic!("expected original mailbox read");
         };
         reply
@@ -906,7 +1016,206 @@ mod tests {
         assert!(result.timed_out);
         assert_eq!(result.cursor, "confirmed");
         assert_eq!(Instant::now(), deadline);
-        assert!(receiver.try_recv().is_err());
+        assert!(try_next_command(&mut receiver).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn external_program_limit_admits_the_boundary_and_releases_terminal_slots() {
+        let host = AgentHost::start_external("external-program-limit".into()).unwrap();
+        install_holding_program(&host).await;
+        let mut ids = Vec::new();
+        for _ in 0..MAX_PROGRAMS {
+            let receipt = host
+                .submit_external(external_program("hold", None), CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(receipt.status, task::TaskStatus::Running);
+            ids.push(receipt.id);
+        }
+        assert_eq!(
+            host.snapshot()
+                .tasks
+                .values()
+                .filter(|task| task.kind == task::TaskKind::Program && !task.status.is_terminal())
+                .count(),
+            MAX_PROGRAMS
+        );
+        // One over the boundary keeps the original capacity error.
+        assert!(matches!(
+            host.submit_external(external_program("hold", None), CancellationToken::new())
+                .await,
+            Err(ThreadError::ExternalRequestCapacity)
+        ));
+        // Only a terminal Program frees its slot again.
+        let released = ids.remove(0);
+        host.cancel_task(released.clone()).await.unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            host.wait_task(&released, CancellationToken::new()),
+        )
+        .await
+        .expect("cancelling releases the Program")
+        .unwrap();
+        let replacement = host
+            .submit_external(external_program("hold", None), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(replacement.status, task::TaskStatus::Running);
+        for id in ids {
+            let _ = host.cancel_task(id).await;
+        }
+        let _ = host.cancel_task(replacement.id).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), host.close())
+            .await
+            .expect("close settles the cancelled Programs")
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_event_limit_refuses_the_boundary_crossing_and_releases_through_ack() {
+        let host = AgentHost::start_external("external-pending-limit".into()).unwrap();
+        install_holding_program(&host).await;
+        for index in 0..MAX_PENDING_EVENTS - 1 {
+            host.send_message(inbox_message(&format!("pending-{index}")))
+                .await
+                .unwrap();
+        }
+        assert_eq!(host.snapshot().inbox.len(), MAX_PENDING_EVENTS - 1);
+        // One below the limit still admits one Program.
+        let boundary = host
+            .submit_external(external_program("hold", None), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(boundary.status, task::TaskStatus::Running);
+        host.send_message(inbox_message("pending-boundary"))
+            .await
+            .unwrap();
+        assert_eq!(host.snapshot().inbox.len(), MAX_PENDING_EVENTS);
+        assert!(matches!(
+            host.submit_external(external_program("hold", None), CancellationToken::new())
+                .await,
+            Err(ThreadError::ExternalRequestCapacity)
+        ));
+        // Acknowledging the offered batch prunes consumed records and makes room again.
+        let deadline = || Instant::now() + std::time::Duration::from_secs(30);
+        let offered = host
+            .observe_next_event(None, deadline(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!offered.events.is_empty());
+        let acked = host
+            .observe_next_event(
+                Some(offered.cursor.clone()),
+                deadline(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(acked.cursor, offered.cursor);
+        assert!(host.snapshot().inbox.len() < MAX_PENDING_EVENTS);
+        let after_ack = host
+            .submit_external(external_program("hold", None), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(after_ack.status, task::TaskStatus::Running);
+        let _ = host.cancel_task(boundary.id).await;
+        let _ = host.cancel_task(after_ack.id).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), host.close())
+            .await
+            .expect("close settles the cancelled Programs")
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn request_key_limit_admits_the_boundary_and_keeps_idempotent_replay() {
+        let host = AgentHost::start_external("external-request-limit".into()).unwrap();
+        super::super::native_tests::install(
+            &host,
+            |_, _| async {
+                let outcome: Result<ToolOutput, ToolError> = Ok(ToolOutput::json(
+                    serde_json::json!({"output": "done", "error": null}),
+                ));
+                outcome
+            },
+            Vec::new(),
+        )
+        .await;
+        let input = program_input("done");
+        let mut last = None;
+        for index in 0..MAX_REQUEST_KEYS {
+            let receipt = host
+                .submit_external(
+                    ExternalProgram {
+                        input: input.clone(),
+                        client_request_id: Some(format!("request-{index}")),
+                        prompt_id: None,
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            last = Some(receipt);
+            if (index + 1) % 48 == 0 {
+                wait_all_programs_terminal(&host).await;
+                acknowledge_all_offered(&host).await;
+            }
+        }
+        wait_all_programs_terminal(&host).await;
+        acknowledge_all_offered(&host).await;
+        let last = last.unwrap();
+        // One new key over the boundary keeps the original capacity error.
+        assert!(matches!(
+            host.submit_external(
+                ExternalProgram {
+                    input: input.clone(),
+                    client_request_id: Some(format!("request-{MAX_REQUEST_KEYS}")),
+                    prompt_id: None,
+                },
+                CancellationToken::new(),
+            )
+            .await,
+            Err(ThreadError::ExternalRequestCapacity)
+        ));
+        // A repeated key is idempotent even at capacity and starts no second Program.
+        let replay = host
+            .submit_external(
+                ExternalProgram {
+                    input: input.clone(),
+                    client_request_id: Some(format!("request-{}", MAX_REQUEST_KEYS - 1)),
+                    prompt_id: None,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay.id, last.id);
+        // The same key with a different body is refused before any side effect.
+        assert!(matches!(
+            host.submit_external(
+                ExternalProgram {
+                    input: program_input("different"),
+                    client_request_id: Some(format!("request-{}", MAX_REQUEST_KEYS - 1)),
+                    prompt_id: None,
+                },
+                CancellationToken::new(),
+            )
+            .await,
+            Err(ThreadError::InvalidExternalRequestId)
+        ));
+        // Key validation keeps its own error instead of reporting the capacity rule.
+        assert!(matches!(
+            host.submit_external(
+                ExternalProgram {
+                    input: input.clone(),
+                    client_request_id: Some("bad key!".into()),
+                    prompt_id: None,
+                },
+                CancellationToken::new(),
+            )
+            .await,
+            Err(ThreadError::InvalidExternalRequestId)
+        ));
+        host.close().await.unwrap();
     }
 }
 

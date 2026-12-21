@@ -177,19 +177,24 @@ pub fn upgrade_pending_tool_messages(state: &mut ThreadCurrentState) -> Result<(
             payload,
             context,
         };
-        if let Some(stored) = std::sync::Arc::make_mut(&mut state.inbox)
-            .iter_mut()
-            .find(|record| record.message.id == *message_id)
-        {
+        // Cold path: one rebuild of the immutable inbox version names the record this delivery
+        // owns. A failed comparison returns before the rebuilt version replaces the original.
+        let inbox = state.inbox.try_map_records(|record| {
+            if record.message.id != *message_id {
+                return Ok(Some(std::sync::Arc::clone(record)));
+            }
             let mut expected = legacy.clone();
-            expected.payload = stored.message.payload.clone();
+            expected.payload = record.message.payload.clone();
             ensure!(
-                stored.message == expected
+                record.message == expected
                     && (expected.payload == legacy.payload || expected.payload == reference),
                 "legacy Inbox delivery {message_id} differs from its saved notification"
             );
-            stored.message.payload = reference.clone();
-        }
+            let mut rewritten = record.as_ref().clone();
+            rewritten.message.payload = reference.clone();
+            Ok(Some(std::sync::Arc::new(rewritten)))
+        })?;
+        state.inbox = inbox;
         if let Some(consumed) = std::sync::Arc::make_mut(&mut state.consumed_message_identities)
             .iter_mut()
             .find(|record| record.id == *message_id)

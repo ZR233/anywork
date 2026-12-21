@@ -24,6 +24,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+use tokio_util::sync::CancellationToken;
 
 struct GatedResponse {
     gate_preparation: bool,
@@ -301,7 +302,7 @@ impl pl_agent_tool::Tool for FailingDuringStop {
 #[tokio::test]
 async fn tool_error_during_interrupt_does_not_poison_input_driver() {
     let entered = Arc::new(tokio::sync::Notify::new());
-    let (thread, _, _) = start(vec![vec![call("failing", "run_code", None)], vec![]], false).await;
+    let (thread, _, _) = start(vec![vec![call("failing", "run_code", None)], vec![]], None).await;
     thread
         .register_tools(crate::native_program::controls(vec![
             crate::native_program::program(FailingDuringStop {
@@ -397,7 +398,7 @@ async fn unknown_call_does_not_discard_an_authorized_program() {
 struct Sequence {
     batches: VecDeque<Vec<ModelToolCall>>,
     requests: Arc<Mutex<Vec<ModelRequest>>>,
-    cancel_response: bool,
+    cancel: Option<CancellationToken>,
 }
 impl ModelSession for Sequence {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
@@ -406,10 +407,10 @@ impl ModelSession for Sequence {
             .batches
             .pop_front()
             .expect("unexpected extra model request");
-        let cancel = self.cancel_response;
+        let cancel = self.cancel.clone();
         Ok(PreparedModelCall::new(async move {
-            if cancel {
-                request.cancellation.cancel();
+            if let Some(token) = cancel {
+                token.cancel();
             }
             let mut output = support::response(&request, calls);
             output.private_context = Some(OpaquePayload::text(request.attempt_id.as_str()));
@@ -453,7 +454,7 @@ fn invalid(id: &str) -> ModelToolCall {
 }
 async fn start(
     batches: Vec<Vec<ModelToolCall>>,
-    cancel_response: bool,
+    cancel: Option<CancellationToken>,
 ) -> (
     AgentHost,
     Arc<Mutex<Vec<ModelRequest>>>,
@@ -466,7 +467,7 @@ async fn start(
         DynModelSession::new(Sequence {
             batches: batches.into(),
             requests: requests.clone(),
-            cancel_response,
+            cancel,
         }),
     )
     .await
@@ -513,7 +514,7 @@ impl ContextPreparationHook for RestrictCorrections {
 async fn rejected_calls_preserve_response_facts_and_pair_before_the_next_step() {
     let first = vec![unknown("unknown"), call("not-executed", "record", None)];
     let second = vec![invalid("invalid")];
-    let (thread, requests, log) = start(vec![first.clone(), second.clone(), vec![]], false).await;
+    let (thread, requests, log) = start(vec![first.clone(), second.clone(), vec![]], None).await;
     assert_eq!(
         thread
             .run_turn(support::turn("paired-rejections"))
@@ -570,7 +571,7 @@ async fn rejected_calls_preserve_response_facts_and_pair_before_the_next_step() 
 
 #[tokio::test]
 async fn cancellation_during_correction_preparation_prevents_model_dispatch() {
-    let (thread, requests, log) = start(vec![vec![unknown("bad")]], false).await;
+    let (thread, requests, log) = start(vec![vec![unknown("bad")]], None).await;
     thread
         .set_context_preparation(Some(ContextPreparer::new(RestrictCorrections {
             cancel: true,
@@ -600,7 +601,7 @@ async fn identity_errors_cannot_be_hidden_by_recoverable_calls() {
             },
         ),
     ] {
-        let (thread, requests, log) = start(vec![batch], false).await;
+        let (thread, requests, log) = start(vec![batch], None).await;
         assert!(matches!(thread.run_turn(support::turn("hard-error")).await,
             Err(ThreadError::ModelOutput(reason)) if reason == expected));
         assert_eq!(requests.lock().unwrap().len(), 1);
@@ -623,7 +624,7 @@ async fn legacy_rejection_decodes_and_missing_registration_still_gets_a_result()
             vec![call("unregistered-call", "unregistered", None)],
             vec![],
         ],
-        false,
+        None,
     )
     .await;
     assert_eq!(
@@ -652,8 +653,11 @@ async fn legacy_rejection_decodes_and_missing_registration_still_gets_a_result()
 #[tokio::test]
 async fn step_budget_and_cancellation_stop_correction_before_another_request() {
     for cancel in [false, true] {
-        let (thread, requests, log) = start(vec![vec![unknown("bad")]], cancel).await;
+        let token = CancellationToken::new();
+        let (thread, requests, log) =
+            start(vec![vec![unknown("bad")]], cancel.then(|| token.clone())).await;
         let mut input = support::turn("bounded");
+        input.cancellation = token;
         if !cancel {
             input.max_model_steps = ModelStepLimit::Limited(1.try_into().unwrap());
         }

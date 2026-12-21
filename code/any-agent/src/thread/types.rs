@@ -26,6 +26,26 @@ struct EffectWindowState {
     durable_through: u64,
 }
 
+/// Fixed estimate of the non-body structure one admitted record adds to a shared inbox version.
+///
+/// Measured with a standalone heap probe of `InboxRecords` (same `imbl` 7.0.2 nodes and a
+/// `ThreadMessage` layout whose `size_of::<InboxRecord>()` is 128): one `insert_shared` on a
+/// version an older export still holds clones the 72-byte `InboxStorage` shell (96 B with its Arc
+/// header), one `Arc<InboxRecord>` allocation (144 B: 16 B header plus the inline record) and the
+/// path-copied `imbl::HashMap` and `imbl::OrdMap` chains. Counting allocator totals per insert:
+/// 1,596 B at a 16-record backlog, 2,424 B at 256, 3,050 B at 1,024 and 4,150 B at 16,384. The
+/// fixed value covers that envelope plus the record allocation; it is an admission estimate, not
+/// an allocator or RSS bound. The record's own string and context buffers are body bytes already
+/// counted by the encoded effect delta.
+const INBOX_INSERT_STRUCTURE_BYTES: u64 = 4_608;
+
+/// Fixed estimate of the non-body structure one consumed record removed from the prefix adds to
+/// the next inbox version: one `remove_through` clones the same storage shell and path-copies
+/// both indexes. Measured per removal: 1,526 B at a 16-record backlog, 2,465 B at 256, 3,334 B at
+/// 1,024 and 4,473 B at 16,384. Two index nodes per record are therefore the whole rule; the
+/// removed record's body belonged to an earlier commit's delta and is never charged again.
+const INBOX_REMOVE_STRUCTURE_BYTES: u64 = 5_120;
+
 /// One immutable export from a Current owner to its independent history consumer.
 /// The state is the original observation cut needed by the product projector. It is never a
 /// recovery document, a history fence, or a candidate for saving Current.
@@ -36,6 +56,9 @@ pub struct HistoryExport {
     /// Transient reliable-output reservation transferred with this exact export.
     pub output_claim: Option<String>,
     measured: std::sync::OnceLock<(std::sync::Weak<ThreadEffectBatch>, Option<u64>)>,
+    /// Non-body inbox structure estimate for the same effect identity as `measured`, so enqueue
+    /// and release of this export read one cached value instead of measuring twice.
+    inbox_structure: std::sync::OnceLock<(std::sync::Weak<ThreadEffectBatch>, u64)>,
 }
 
 impl HistoryExport {
@@ -49,6 +72,7 @@ impl HistoryExport {
             state,
             output_claim,
             measured: std::sync::OnceLock::new(),
+            inbox_structure: std::sync::OnceLock::new(),
         }
     }
 
@@ -67,8 +91,37 @@ impl HistoryExport {
                 .saturating_add(entries(&state.permissions))
                 .saturating_add(entries(&state.extensions))
                 .saturating_add(entries(&state.interactions))
-                .saturating_add(entries(&state.tool_progress)),
+                .saturating_add(entries(&state.tool_progress))
+                .saturating_add(self.inbox_structure_bytes()),
         )
+    }
+
+    /// Non-body structure this commit's inbox change leaves in the shared version: one index path
+    /// copy per admitted record and per consumed prefix record. The delta's body bytes are already
+    /// inside [`Self::encoded_effect_bytes`], so the resident inbox or its context is never charged
+    /// again, and a shared prefix costs nothing more for later exports.
+    fn inbox_structure_bytes(&self) -> u64 {
+        let measure = || {
+            let inserted = self.effect.inbox.len() as u64;
+            // The export snapshot keeps the pre-prune inbox: records at or below the watermark are
+            // exactly the consumed prefix the live state drops right after this export is made.
+            let removed = self
+                .state
+                .inbox
+                .iter_through(self.state.consumed_messages)
+                .count() as u64;
+            inserted
+                .saturating_mul(INBOX_INSERT_STRUCTURE_BYTES)
+                .saturating_add(removed.saturating_mul(INBOX_REMOVE_STRUCTURE_BYTES))
+        };
+        let (effect, bytes) = self
+            .inbox_structure
+            .get_or_init(|| (Arc::downgrade(&self.effect), measure()));
+        if std::ptr::eq(effect.as_ptr(), Arc::as_ptr(&self.effect)) {
+            *bytes
+        } else {
+            measure()
+        }
     }
 
     /// Compact JSON length shared by output reservations, pressure and admission retries.
@@ -527,7 +580,12 @@ pub struct ThreadSnapshot {
     pub extension_sequence: u64,
     /// Unconsumed messages, ordered by sequence; consumed entries are pruned and referenced only
     /// by [`Self::consumed_messages`], so the resident queue is bounded by pending notifications.
-    pub inbox: Arc<[inbox::InboxRecord]>,
+    ///
+    /// The value is a shared version, so cloning a snapshot or publishing a current state only
+    /// shares handles. Rewriting stored records during a cold migration goes through
+    /// [`inbox::InboxRecords::try_map_records`] at the migration call site, which rebuilds both
+    /// indexes once from the mapped order instead of editing the resident version in place.
+    pub inbox: inbox::InboxRecords,
     pub consumed_messages: u64,
     /// Highest message sequence this Thread ever admitted; kept across consumption pruning and the
     /// cold checkpoint like [`Self::input_ordinal`].
@@ -703,9 +761,11 @@ impl ThreadSnapshot {
                     !task.status.is_terminal() || self.deliveries.iter().any(|delivery| {
                         delivery.call_id == task.call_id
                             && matches!(&delivery.target, ToolDeliveryTarget::Inbox { message_id }
-                                    if self.inbox.iter().any(|message|
-                                        message.sequence > self.consumed_messages
-                                        && message.message.id == *message_id))
+                                    if self
+                                        .inbox
+                                        .get_by_id(message_id.as_str())
+                                        .is_some_and(|message|
+                                            message.sequence > self.consumed_messages))
                     })
                 })
             })
@@ -854,46 +914,64 @@ impl ThreadSnapshot {
             .max(consumed_messages);
         // Consumed messages leave only their minimal identity behind: a repeated delivery of the
         // same stable id is answered by digest instead of being delivered a second time. The ledger
-        // is a fixed window over the newest entries, so it never accumulates a full history.
-        let mut consumed_ledger = self.consumed_message_identities.to_vec();
-        for record in self.inbox.iter() {
-            if record.sequence > consumed_messages {
-                continue;
-            }
-            if consumed_ledger
-                .iter()
-                .any(|identity| identity.id == record.message.id)
-            {
-                continue;
-            }
-            consumed_ledger.push(inbox::MessageIdentity::from_record(record));
-        }
-        retain_arc_slice(&mut self.inbox, |record| {
-            record.sequence > consumed_messages
-        });
-        let consumed_excess = consumed_ledger
-            .len()
-            .saturating_sub(CONSUMED_MESSAGE_LEDGER_CAPACITY);
-        if consumed_excess > 0 {
-            consumed_ledger.drain(..consumed_excess);
-        }
-        self.consumed_message_identities = consumed_ledger.into();
-
-        // A result is undelivered until its inbox message reaches model context.
-        let consumed = self.consumed_messages;
-        let undelivered = self
+        // is a fixed window over the newest entries, so it never accumulates a full history. A
+        // watermark below the oldest resident sequence consumes nothing, so neither the shared
+        // inbox version nor the ledger is walked or replaced then.
+        //
+        // The resident inbox keeps message identities unique, so a consumed record can only already
+        // be known through the bounded previous ledger. Comparing each record against that fixed
+        // window keeps one consumption linear in the consumed count. Only the newest window
+        // survives either way, so only the newest candidates ever need an identity digest.
+        if self
             .inbox
-            .iter()
-            .filter(|record| record.sequence > consumed)
-            .map(|record| record.message.id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
+            .first()
+            .is_some_and(|record| record.sequence <= consumed_messages)
+        {
+            let consumed = self.inbox.remove_through(consumed_messages);
+            let ledger = {
+                let previous = self.consumed_message_identities.as_ref();
+                let known: std::collections::HashSet<&str> = previous
+                    .iter()
+                    .map(|identity| identity.id.as_str())
+                    .collect();
+                let capacity = CONSUMED_MESSAGE_LEDGER_CAPACITY;
+                let mut candidates: std::collections::VecDeque<&inbox::InboxRecord> =
+                    std::collections::VecDeque::with_capacity(capacity.min(consumed.len()));
+                for record in &consumed {
+                    if known.contains(record.message.id.as_str()) {
+                        continue;
+                    }
+                    if candidates.len() == capacity {
+                        candidates.pop_front();
+                    }
+                    candidates.push_back(record.as_ref());
+                }
+                let kept_previous = previous.len().min(capacity - candidates.len());
+                let mut ledger = Vec::with_capacity(kept_previous + candidates.len());
+                ledger.extend(previous[previous.len() - kept_previous..].iter().cloned());
+                for record in candidates {
+                    ledger.push(inbox::MessageIdentity::from_record(record));
+                }
+                ledger
+            };
+            self.consumed_message_identities = ledger.into();
+        }
+
+        // A result is undelivered until its inbox message reaches model context. Only sequences past
+        // the consumption watermark stay resident, so the identity index answers each delivery
+        // instead of rebuilding the whole undelivered set from the queue.
+        let inbox = self.inbox.clone();
+        let consumed = self.consumed_messages;
         let resident_delivery = |delivery: &ToolDelivery| match &delivery.target {
-            ToolDeliveryTarget::Inbox { message_id } => undelivered.contains(message_id.as_str()),
+            ToolDeliveryTarget::Inbox { message_id } => inbox
+                .get_by_id(message_id.as_str())
+                .is_some_and(|record| record.sequence > consumed),
             ToolDeliveryTarget::Nested { .. } => {
                 // A recovered parent no longer has a future to receive the original child's
                 // result. Keep its material with its pending recovery report through admission.
-                undelivered
-                    .contains(current::recovered_nested_report_id(&delivery.call_id).as_str())
+                inbox
+                    .get_by_id(&current::recovered_nested_report_id(&delivery.call_id))
+                    .is_some_and(|record| record.sequence > consumed)
             }
             ToolDeliveryTarget::CallResult => false,
         };
@@ -1878,5 +1956,485 @@ mod collection_tests {
         ));
         assert!(Arc::ptr_eq(&exported, &state.interaction_changes));
         assert_eq!(serde_json::to_value(state).unwrap(), original);
+    }
+
+    fn inbox_message(id: &str) -> inbox::ThreadMessage {
+        inbox::ThreadMessage {
+            id: id.to_owned(),
+            source_id: "host".into(),
+            kind: crate::context::AgentMessageKind::Report,
+            payload: crate::context::OpaquePayload::text("body"),
+            context: Vec::new(),
+        }
+    }
+
+    fn inbox_record(sequence: u64, id: &str) -> inbox::InboxRecord {
+        inbox::InboxRecord {
+            sequence,
+            message: inbox_message(id),
+        }
+    }
+
+    fn inbox_prefix(count: u64) -> Vec<inbox::InboxRecord> {
+        (1..=count)
+            .map(|sequence| inbox_record(sequence, &format!("message-{sequence:04}")))
+            .collect()
+    }
+
+    /// Export whose snapshot holds `resident` and whose effect carries `admitted` as this
+    /// commit's inbox delta, with the snapshot taken before the live state prunes `consumed`.
+    fn inbox_export(
+        resident: &[inbox::InboxRecord],
+        admitted: &[inbox::InboxRecord],
+        consumed: u64,
+    ) -> HistoryExport {
+        let mut state = ThreadSnapshot {
+            consumed_messages: consumed,
+            ..Default::default()
+        };
+        for record in resident {
+            assert!(state.inbox.insert(record.clone()));
+        }
+        HistoryExport::new(
+            Arc::new(ThreadEffectBatch {
+                inbox: admitted.to_vec().into(),
+                ..Default::default()
+            }),
+            state,
+            None,
+        )
+    }
+
+    #[test]
+    fn inbox_structure_estimate_scales_with_admitted_records() {
+        let mut previous = inbox_export(&[], &[], 0)
+            .retained_bytes()
+            .expect("an empty export is measurable");
+        for count in [1_u64, 4, 16] {
+            let admitted = inbox_prefix(count);
+            let current = inbox_export(&admitted, &admitted, 0)
+                .retained_bytes()
+                .expect("an export with admitted records is measurable");
+            assert!(
+                current > previous,
+                "the estimate grows with {count} admitted records"
+            );
+            previous = current;
+        }
+        // Each added record charges one index path copy plus its encoded delta, not the prefix.
+        for count in [2_u64, 5, 17] {
+            let smaller = inbox_prefix(count - 1);
+            let larger = inbox_prefix(count);
+            let before = inbox_export(&smaller, &smaller, 0)
+                .retained_bytes()
+                .expect("measurable");
+            let after = inbox_export(&larger, &larger, 0)
+                .retained_bytes()
+                .expect("measurable");
+            let increment = after - before;
+            assert!(
+                increment >= INBOX_INSERT_STRUCTURE_BYTES,
+                "one admitted record must charge the measured structure constant"
+            );
+            assert!(
+                increment <= INBOX_INSERT_STRUCTURE_BYTES + 512,
+                "the extra growth is only the small encoded record body"
+            );
+        }
+    }
+
+    #[test]
+    fn inbox_structure_estimate_does_not_recharge_a_shared_prefix() {
+        // An export whose inbox did not change pays no inbox structure at all, however long the
+        // resident prefix is.
+        let unchanged = inbox_export(&[], &[], 0)
+            .retained_bytes()
+            .expect("measurable");
+        for prefix in [8_u64, 64, 512] {
+            let resident = inbox_prefix(prefix);
+            assert_eq!(
+                inbox_export(&resident, &[], 0)
+                    .retained_bytes()
+                    .expect("measurable"),
+                unchanged,
+                "an unchanged {prefix}-record inbox adds nothing per export"
+            );
+        }
+        // Two adjacent versions differ by exactly one admit, whatever prefix both share.
+        let mut increments = Vec::new();
+        for prefix in [8_u64, 64, 512] {
+            let resident = inbox_prefix(prefix);
+            let admitted = inbox_record(prefix + 1, &format!("message-{:04}", prefix + 1));
+            let before = inbox_export(&resident, &[], 0)
+                .retained_bytes()
+                .expect("measurable");
+            let mut extended = resident.clone();
+            extended.push(admitted.clone());
+            let after = inbox_export(&extended, &[admitted], 0)
+                .retained_bytes()
+                .expect("measurable");
+            let increment = after - before;
+            assert!(
+                increment >= INBOX_INSERT_STRUCTURE_BYTES,
+                "one admit charges one shell and one index path copy"
+            );
+            assert!(
+                increment <= INBOX_INSERT_STRUCTURE_BYTES + 512,
+                "no shared prefix record is charged again"
+            );
+            increments.push(increment);
+        }
+        let smallest = *increments.iter().min().expect("three increments");
+        let largest = *increments.iter().max().expect("three increments");
+        assert!(
+            largest - smallest <= 4,
+            "the adjacent-version cost stays one admit plus its few encoded digits, not the \
+             shared prefix, whatever its length: {increments:?}"
+        );
+    }
+
+    #[test]
+    fn inbox_structure_estimate_charges_the_consumed_prefix_once() {
+        let resident = inbox_prefix(8);
+        let unconsumed = inbox_export(&resident, &[], 0)
+            .retained_bytes()
+            .expect("measurable");
+        let consumed = inbox_export(&resident, &[], 3)
+            .retained_bytes()
+            .expect("measurable");
+        assert_eq!(
+            consumed - unconsumed,
+            3 * INBOX_REMOVE_STRUCTURE_BYTES,
+            "three consumed records charge three removal path copies"
+        );
+        // After the live prune the surviving version no longer carries the consumed prefix, so the
+        // next export pays nothing for it again.
+        let pruned: Vec<_> = resident
+            .iter()
+            .filter(|record| record.sequence > 3)
+            .cloned()
+            .collect();
+        let after_prune = inbox_export(&pruned, &[], 3)
+            .retained_bytes()
+            .expect("measurable");
+        assert_eq!(after_prune, unconsumed);
+    }
+
+    #[test]
+    fn retained_bytes_reuses_one_cached_inbox_estimate() {
+        let resident = inbox_prefix(64);
+        let admitted = inbox_record(65, "message-65");
+        let mut extended = resident.clone();
+        extended.push(admitted.clone());
+        let mut export = inbox_export(&extended, std::slice::from_ref(&admitted), 3);
+        let first = export.retained_bytes().expect("measurable");
+        assert_eq!(
+            export.retained_bytes(),
+            Some(first),
+            "the same export answers one cached estimate"
+        );
+        assert_eq!(export.retained_bytes(), Some(first));
+        // Detaching the effect replaces the cached identity, as the encoded length does.
+        Arc::make_mut(&mut export.effect).inbox = vec![admitted].into();
+        let detached = export.retained_bytes().expect("measurable");
+        assert_eq!(
+            detached, first,
+            "rewriting the same single delta record keeps the same estimate"
+        );
+        assert_eq!(export.retained_bytes(), Some(detached));
+        let encoded_one = export
+            .effect
+            .encode()
+            .expect("valid effect")
+            .content()
+            .len() as u64;
+        Arc::make_mut(&mut export.effect).inbox = Vec::new().into();
+        let encoded_none = export
+            .effect
+            .encode()
+            .expect("valid effect")
+            .content()
+            .len() as u64;
+        let emptied = export.retained_bytes().expect("measurable");
+        assert_eq!(
+            detached - emptied,
+            INBOX_INSERT_STRUCTURE_BYTES + (encoded_one - encoded_none),
+            "dropping the delta removes one structure constant and the encoded record body"
+        );
+        assert_eq!(export.retained_bytes(), Some(emptied));
+    }
+}
+
+#[cfg(test)]
+mod inbox_ledger_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn message(id: &str) -> inbox::ThreadMessage {
+        inbox::ThreadMessage {
+            id: id.to_owned(),
+            source_id: "host".into(),
+            kind: crate::context::AgentMessageKind::Report,
+            payload: crate::context::OpaquePayload::text("body"),
+            context: Vec::new(),
+        }
+    }
+
+    fn record_with_id(sequence: u64, id: &str) -> inbox::InboxRecord {
+        inbox::InboxRecord {
+            sequence,
+            message: message(id),
+        }
+    }
+
+    fn record(sequence: u64) -> inbox::InboxRecord {
+        record_with_id(sequence, &format!("message-{sequence:06}"))
+    }
+
+    fn identity(sequence: u64) -> inbox::MessageIdentity {
+        inbox::MessageIdentity::from_record(&record(sequence))
+    }
+
+    fn snapshot_with_prefix(count: u64) -> ThreadSnapshot {
+        let mut state = ThreadSnapshot {
+            consumed_messages: count,
+            ..Default::default()
+        };
+        for sequence in 1..=count {
+            assert!(state.inbox.insert(record(sequence)));
+        }
+        state
+    }
+
+    /// The previous quadratic ledger update, kept here as the reference the bounded linear pass
+    /// must reproduce exactly.
+    fn legacy_ledger_update(
+        previous: &[inbox::MessageIdentity],
+        consumed: &[inbox::InboxRecord],
+    ) -> Vec<inbox::MessageIdentity> {
+        let mut ledger = previous.to_vec();
+        for record in consumed {
+            if ledger
+                .iter()
+                .any(|identity| identity.id == record.message.id)
+            {
+                continue;
+            }
+            ledger.push(inbox::MessageIdentity::from_record(record));
+        }
+        let excess = ledger
+            .len()
+            .saturating_sub(CONSUMED_MESSAGE_LEDGER_CAPACITY);
+        if excess > 0 {
+            ledger.drain(..excess);
+        }
+        ledger
+    }
+
+    /// `VmRSS` and `VmHWM` of this process in bytes, the same observation the existing queue
+    /// reports use; absent on other platforms.
+    #[cfg(target_os = "linux")]
+    fn process_memory_bytes() -> Option<(u64, u64)> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let mut rss = None;
+        let mut hwm = None;
+        for line in status.lines() {
+            if let Some(value) = line.strip_prefix("VmRSS:") {
+                rss = value
+                    .split_whitespace()
+                    .next()
+                    .and_then(|kib| kib.parse::<u64>().ok())
+                    .map(|kib| kib * 1024);
+            } else if let Some(value) = line.strip_prefix("VmHWM:") {
+                hwm = value
+                    .split_whitespace()
+                    .next()
+                    .and_then(|kib| kib.parse::<u64>().ok())
+                    .map(|kib| kib * 1024);
+            }
+        }
+        Some((rss?, hwm?))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn process_memory_bytes() -> Option<(u64, u64)> {
+        None
+    }
+
+    fn mib(bytes: u64) -> f64 {
+        bytes as f64 / (1024.0 * 1024.0)
+    }
+
+    #[test]
+    fn consuming_a_long_prefix_keeps_only_the_newest_64_identities() {
+        for count in [10_000_u64, 100_000] {
+            let mut state = snapshot_with_prefix(count);
+            let before = process_memory_bytes();
+            let started = Instant::now();
+            state
+                .retain_live_facts()
+                .expect("pruning a long prefix succeeds");
+            let elapsed = started.elapsed();
+            let after = process_memory_bytes();
+            let memory = match (before, after) {
+                (Some((rss0, hwm0)), Some((rss1, hwm1))) => format!(
+                    "VmRSS {:.1}->{:.1} MiB, VmHWM {:.1}->{:.1} MiB",
+                    mib(rss0),
+                    mib(rss1),
+                    mib(hwm0),
+                    mib(hwm1)
+                ),
+                _ => "memory counters unavailable".to_owned(),
+            };
+            eprintln!("consumed {count} records in {elapsed:?}; {memory}");
+
+            // The pending queue drained and the watermark never regressed.
+            assert!(state.inbox.is_empty(), "count={count} pending cleared");
+            assert_eq!(state.consumed_messages, count);
+            assert_eq!(state.inbox_sequence, count);
+            // The bounded ledger keeps exactly the newest window in admission order.
+            let ledger = state.consumed_message_identities.as_ref();
+            assert_eq!(
+                ledger.len(),
+                CONSUMED_MESSAGE_LEDGER_CAPACITY,
+                "count={count} keeps one bounded window"
+            );
+            let window = CONSUMED_MESSAGE_LEDGER_CAPACITY as u64;
+            for (offset, stored) in ledger.iter().enumerate() {
+                let sequence = count - window + offset as u64 + 1;
+                let expected = identity(sequence);
+                assert_eq!(stored.sequence, sequence);
+                assert_eq!(stored.id, expected.id);
+                assert_eq!(stored.digest, expected.digest);
+            }
+            assert!(
+                ledger
+                    .windows(2)
+                    .all(|pair| pair[0].sequence < pair[1].sequence),
+                "count={count} keeps admission order"
+            );
+            // The newest window answers a repeat by digest; a conflicting body would not match.
+            let newest = ledger.last().expect("the window keeps 64 entries");
+            let repeat = identity(count);
+            assert_eq!(repeat.id, newest.id);
+            assert_eq!(repeat.digest, newest.digest);
+            let conflicting = inbox::ThreadMessage {
+                id: newest.id.clone(),
+                source_id: "host".into(),
+                kind: crate::context::AgentMessageKind::Report,
+                payload: crate::context::OpaquePayload::text("different body"),
+                context: Vec::new(),
+            };
+            assert_ne!(conflicting.digest(), newest.digest);
+            // Identities older than the window were pruned: those stay the durable history path.
+            for pruned in [1_u64, count - window] {
+                let pruned_id = format!("message-{pruned:06}");
+                assert!(
+                    ledger.iter().all(|stored| stored.id != pruned_id),
+                    "count={count} pruned {pruned_id}"
+                );
+            }
+            // Pruning an already drained snapshot leaves the ledger version untouched.
+            let unchanged = state.consumed_message_identities.clone();
+            state
+                .retain_live_facts()
+                .expect("an already pruned snapshot stays valid");
+            assert!(Arc::ptr_eq(&unchanged, &state.consumed_message_identities));
+            assert!(
+                elapsed < std::time::Duration::from_secs(60),
+                "count={count} stayed linear: {elapsed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn consumed_ledger_matches_the_legacy_window_across_prefixes() {
+        for count in [1_u64, 63, 64, 65, 130, 512] {
+            for previous in [0_usize, 1, 40, 63, 64] {
+                let old: Vec<inbox::MessageIdentity> = (1..=previous as u64)
+                    .map(|sequence| inbox::MessageIdentity {
+                        id: format!("legacy-{sequence:06}"),
+                        digest: format!("sha256:{sequence:064x}"),
+                        sequence,
+                    })
+                    .collect();
+                let prefix: Vec<inbox::InboxRecord> = (1..=count)
+                    .map(|sequence| record_with_id(sequence, &format!("fresh-{sequence:06}")))
+                    .collect();
+                let mut state = ThreadSnapshot {
+                    consumed_messages: count,
+                    consumed_message_identities: old.clone().into(),
+                    ..Default::default()
+                };
+                for record in &prefix {
+                    assert!(state.inbox.insert(record.clone()));
+                }
+                state.retain_live_facts().expect("pruning succeeds");
+                assert_eq!(
+                    state.consumed_message_identities.as_ref(),
+                    legacy_ledger_update(&old, &prefix).as_slice(),
+                    "count={count} previous={previous}"
+                );
+                assert!(
+                    state.consumed_message_identities.len() <= CONSUMED_MESSAGE_LEDGER_CAPACITY
+                );
+                assert!(state.inbox.is_empty());
+                assert_eq!(state.consumed_messages, count);
+            }
+        }
+    }
+
+    #[test]
+    fn consumed_record_already_in_the_ledger_keeps_its_old_entry() {
+        let mut state = ThreadSnapshot {
+            consumed_messages: 3,
+            ..Default::default()
+        };
+        let prefix: Vec<inbox::InboxRecord> = (1..=3)
+            .map(|sequence| record_with_id(sequence, &format!("fresh-{sequence:06}")))
+            .collect();
+        for record in &prefix {
+            assert!(state.inbox.insert(record.clone()));
+        }
+        let old = vec![inbox::MessageIdentity {
+            id: "fresh-000002".into(),
+            digest: "sha256:previous".into(),
+            sequence: 99,
+        }];
+        state.consumed_message_identities = old.clone().into();
+        state.retain_live_facts().expect("pruning succeeds");
+        assert_eq!(
+            state.consumed_message_identities.as_ref(),
+            legacy_ledger_update(&old, &prefix).as_slice()
+        );
+        assert_eq!(state.consumed_message_identities.len(), 3);
+        assert_eq!(state.consumed_message_identities[0], old[0]);
+        assert_eq!(state.consumed_message_identities[1].id, "fresh-000001");
+        assert_eq!(state.consumed_message_identities[2].id, "fresh-000003");
+    }
+
+    #[test]
+    fn repeated_consumption_slides_the_bounded_window() {
+        let mut state = snapshot_with_prefix(200);
+        state.consumed_messages = 150;
+        state.retain_live_facts().expect("first prune succeeds");
+        assert_eq!(state.consumed_message_identities.len(), 64);
+        assert_eq!(state.consumed_message_identities[0].sequence, 150 - 63);
+        assert_eq!(state.consumed_message_identities[63].sequence, 150);
+        assert_eq!(state.inbox.len(), 50);
+        state.consumed_messages = 160;
+        state.retain_live_facts().expect("second prune succeeds");
+        let ledger = state.consumed_message_identities.as_ref();
+        assert_eq!(ledger.len(), 64);
+        for (offset, stored) in ledger.iter().enumerate() {
+            let sequence = 160 - 63 + offset as u64;
+            let expected = identity(sequence);
+            assert_eq!(stored.sequence, sequence);
+            assert_eq!(stored.id, expected.id);
+            assert_eq!(stored.digest, expected.digest);
+        }
+        assert_eq!(state.inbox.len(), 40);
+        assert_eq!(state.consumed_messages, 160);
+        assert_eq!(state.inbox_sequence, 200);
     }
 }

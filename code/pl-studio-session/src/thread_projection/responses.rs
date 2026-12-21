@@ -907,7 +907,16 @@ fn failure_content(
         None => ResponseContent::default(),
     };
     if let Some(receipt) = receipt {
+        // `report.retry` is recorded as `Some(0)` as soon as the first transport attempt starts,
+        // so a clean cancellation before any failure (such as steer preemption) still carries
+        // `retry_count = Some(0)`. Only emit a recovery-cancelled notice when recovery actually
+        // started or recorded a recovery error.
+        let had_recovery = content.observation.recovery.is_some()
+            || !content.observation.failed.is_empty()
+            || receipt.retry_count.is_some_and(|retry| retry > 0)
+            || receipt.recovery_error.is_some();
         if cancelled
+            && had_recovery
             && let (Some(retry_count), Some(max_retries)) =
                 (receipt.retry_count, receipt.max_retries)
         {
@@ -1224,6 +1233,89 @@ mod recovery_tests {
             .expect("cancelled wait diagnosis");
         assert_eq!(failure.request_id.as_deref(), Some("upload-2"));
         assert_eq!(cancelled[1].2.failure.as_ref(), Some(failure));
+        Ok(())
+    }
+
+    fn cancelled_error_with_receipt(
+        retry_count: Option<u32>,
+        max_retries: Option<u32>,
+        partial_progress: Option<any_agent::model::ModelProgress>,
+        provider_failure: Option<ProviderFailure>,
+        recovery_error: Option<String>,
+    ) -> anyhow::Result<any_agent::model::ModelError> {
+        let receipt = pl_model::runtime::ModelFailureReceipt {
+            legacy_accounting: None,
+            settlements: Vec::new(),
+            recovery_stop: Some(pl_model::runtime::ModelRecoveryStopReason::Cancelled),
+            recovery_error,
+            retry_count,
+            max_retries,
+            timing: None,
+            provider_failure,
+            message: "cancelled".into(),
+            binding: pl_model::runtime::ModelCallBinding {
+                account_id: "acct".into(),
+                model_id: "fixture-model".into(),
+                protocol: pl_model::protocol::ProtocolId::from_static("openai"),
+                wire_api: pl_model::protocol::WireApi::Responses,
+                isolation: "test".into(),
+                purpose: "turn".into(),
+                context_window: None,
+                max_context_window: None,
+                auto_compact_limit: None,
+            },
+            accounting: Default::default(),
+            model_observation: None,
+            presentation_items: Vec::new(),
+            partial_progress,
+        };
+        let payload = OpaquePayload::new("pl.model.failure", 8, serde_json::to_string(&receipt)?)?;
+        Ok(any_agent::model::ModelError {
+            context_recovery: None,
+            kind: any_agent::model::ModelFailureKind::Cancelled,
+            details: Some(Box::new(payload)),
+            usage: Default::default(),
+            source: None,
+        })
+    }
+
+    #[test]
+    fn clean_initial_cancellation_emits_no_recovery_notice() -> anyhow::Result<()> {
+        let error = cancelled_error_with_receipt(Some(0), Some(5), None, None, None)?;
+        let content = failure_content(&error, true)?;
+        assert!(content.cancelled_failure.is_none());
+        assert!(content.observation.recovery.is_none());
+        assert!(content.observation.failed.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_during_active_recovery_retains_cancelled_notice() -> anyhow::Result<()> {
+        let progress = ModelStreamSender::detached(4096);
+        reject_upload(&progress, 1, "upload service busy")?;
+        progress.finish_recovery(ModelRecoveryPhase::Cancelled);
+        let provider_failure = ProviderFailure::new(
+            ProviderFailureKind::ServiceBusy,
+            "upload service busy",
+            RetryDisposition::Retryable {
+                retry_after_ms: Some(1200),
+            },
+        );
+        let error = cancelled_error_with_receipt(
+            Some(0),
+            Some(5),
+            Some(progress.latest()),
+            Some(provider_failure),
+            None,
+        )?;
+        let content = failure_content(&error, true)?;
+        let notice = content
+            .cancelled_failure
+            .expect("active recovery cancellation should retain its notice");
+        assert_eq!(notice.phase, ModelRecoveryPhase::Cancelled);
+        assert_eq!(notice.retry_count, 0);
+        assert_eq!(notice.max_retries, 5);
+        assert_eq!(notice.failure_kind, Some(ProviderFailureKind::ServiceBusy));
         Ok(())
     }
 }

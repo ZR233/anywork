@@ -487,7 +487,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
             ToolDelivery, ToolDeliveryTarget,
             cold::OutputRepair,
             history_sink::HistoryColdReader,
-            inbox::{InboxRecord, ThreadMessage},
+            inbox::{InboxRecord, InboxRecords, ThreadMessage},
             journal::ContextChange,
             task::{LifetimeOwner, TaskAcknowledgement, TaskKind, TaskRecord, TaskStatus},
         },
@@ -600,6 +600,16 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
             },
         })
     };
+    let inbox = |records: Vec<InboxRecord>| {
+        let mut inbox = InboxRecords::default();
+        for record in records {
+            assert!(
+                inbox.insert(record),
+                "fixture inbox records must keep strictly increasing sequences"
+            );
+        }
+        inbox
+    };
     program.status = TaskStatus::Succeeded;
     program.finished_at_ms = Some(3000);
     program.revision += 1;
@@ -623,11 +633,11 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         .insert(process.id.clone(), process.clone());
     export.state.terminal_tasks = Arc::from([program.clone()]);
     export.state.deliveries = Arc::from([program_delivery.clone()]);
-    export.state.inbox = Arc::from([program_notice.clone()]);
+    export.state.inbox = inbox(vec![program_notice.clone()]);
     let effect = Arc::make_mut(&mut export.effect);
     effect.tasks = Arc::from([program.clone()]);
     effect.deliveries = export.state.deliveries.clone();
-    effect.inbox = export.state.inbox.clone();
+    effect.inbox = export.state.inbox.to_vec().into();
     fixture.handoff(&terminal).await?;
 
     process.status = TaskStatus::TimedOut;
@@ -651,7 +661,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
     let export = Arc::make_mut(&mut terminal);
     export.state.terminal_tasks = Arc::from([program.clone(), process.clone()]);
     export.state.deliveries = Arc::from([process_delivery]);
-    export.state.inbox = Arc::from([program_notice, process_notice.clone()]);
+    export.state.inbox = inbox(vec![program_notice, process_notice.clone()]);
     let effect = Arc::make_mut(&mut export.effect);
     effect.tasks = Arc::from([process.clone()]);
     effect.deliveries = export.state.deliveries.clone();

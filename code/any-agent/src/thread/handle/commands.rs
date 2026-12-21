@@ -1,6 +1,34 @@
 //! Owner command and internal runtime event protocols.
 use super::*;
 
+/// The single FIFO transport; the inner protocols retain their own admission and receipts.
+#[derive(Debug)]
+pub(in crate::thread) enum OwnerCommand {
+    User(Box<UserCommand>),
+    Runtime(Box<LoopEvent>),
+}
+
+impl From<UserCommand> for OwnerCommand {
+    fn from(command: UserCommand) -> Self {
+        Self::User(Box::new(command))
+    }
+}
+
+impl From<LoopEvent> for OwnerCommand {
+    fn from(event: LoopEvent) -> Self {
+        Self::Runtime(Box::new(event))
+    }
+}
+
+impl OwnerCommand {
+    pub(in crate::thread) fn reject_with(self, error: ThreadError) {
+        match self {
+            Self::User(command) => command.reject_with(error),
+            Self::Runtime(event) => event.reject_with(error),
+        }
+    }
+}
+
 /// Commands initiated directly by user/host control actions.
 #[derive(Debug)]
 pub(in crate::thread) enum UserCommand {

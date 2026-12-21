@@ -182,7 +182,7 @@ pub struct ThreadCurrentState {
     pub runtime_facts: Arc<[RuntimeFact]>,
     pub extensions: BTreeMap<String, extensions::ExtensionRecord>,
     pub extension_sequence: u64,
-    pub inbox: Arc<[inbox::InboxRecord]>,
+    pub inbox: inbox::InboxRecords,
     pub inbox_sequence: u64,
     pub consumed_messages: u64,
     pub wake_messages_through: u64,
@@ -1215,7 +1215,7 @@ fn deliver_message(
             .map_err(|_| CurrentError::InvalidIdentity)?,
         context,
     };
-    if let Some(existing) = state.inbox.iter().find(|record| record.message.id == id) {
+    if let Some(existing) = state.inbox.get_by_id(id) {
         if existing.message != message {
             return Err(CurrentError::RecordConflict(id.into()));
         }
@@ -1236,9 +1236,11 @@ fn deliver_message(
         .inbox_sequence
         .checked_add(1)
         .ok_or(CurrentError::RevisionExhausted)?;
-    let mut records = state.inbox.to_vec();
-    records.push(inbox::InboxRecord { sequence, message });
-    state.inbox = records.into();
+    if !state.inbox.insert(inbox::InboxRecord { sequence, message }) {
+        // A restored queue whose tail is already past the checkpointed watermark cannot take this
+        // report without breaking the ordered index; refuse instead of hiding the message.
+        return Err(CurrentError::InvalidIdentity);
+    }
     state.inbox_sequence = sequence;
     state.wake_messages_through = sequence;
     Ok(true)

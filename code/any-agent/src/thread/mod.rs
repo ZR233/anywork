@@ -1,7 +1,9 @@
 //! Serial Thread ownership over protocol-independent model context and committed private material.
 
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, watch};
+#[cfg(test)]
+use tokio::sync::mpsc;
+use tokio::sync::{oneshot, watch};
 mod accounting;
 pub use accounting::model_committed_sub_attempt_billing;
 mod admission;
@@ -14,6 +16,7 @@ pub use api_stats::{
 pub(crate) mod background;
 mod cancellation;
 pub mod cold;
+mod command_queue;
 pub mod context_preparation;
 mod continuation;
 pub use continuation::{
@@ -72,7 +75,7 @@ use crate::model::{
 
 mod handle;
 pub use handle::AgentHost;
-use handle::{LoopEvent, UserCommand};
+use handle::{LoopEvent, OwnerCommand, UserCommand};
 mod model_calls;
 mod model_members;
 mod model_step;

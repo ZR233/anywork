@@ -246,7 +246,7 @@ mod tests {
         model::ModelToolCall,
         thread::{
             ThreadSnapshot, ToolDelivery, ToolDeliveryTarget, ToolOutcome,
-            inbox::{InboxRecord, ThreadMessage},
+            inbox::{InboxRecord, InboxRecords, ThreadMessage},
             task::{TaskAcknowledgement, TaskKind, TaskRecord, TaskStatus},
         },
         tool::ToolOutput,
@@ -302,6 +302,17 @@ mod tests {
         }
     }
 
+    fn inbox_records(records: impl IntoIterator<Item = InboxRecord>) -> InboxRecords {
+        let mut inbox = InboxRecords::default();
+        for record in records {
+            assert!(
+                inbox.insert(record),
+                "fixture inbox records must keep strictly increasing sequences"
+            );
+        }
+        inbox
+    }
+
     fn inbox_delivery(call_id: &str, message_id: &str, outcome: ToolOutcome) -> ToolDelivery {
         ToolDelivery {
             target: ToolDeliveryTarget::Inbox {
@@ -328,7 +339,7 @@ mod tests {
                         inbox_sequence: 3,
                         consumed_messages: 2,
                         wake_messages_through: 1,
-                        inbox: Arc::from([inbox_record(3, "task-result:3", "task:call-bg")]),
+                        inbox: inbox_records([inbox_record(3, "task-result:3", "task:call-bg")]),
                         deliveries: Arc::from([inbox_delivery(
                             "call-bg",
                             "task-result:3",
@@ -351,7 +362,7 @@ mod tests {
                         inbox_sequence: 4,
                         consumed_messages: 2,
                         wake_messages_through: 1,
-                        inbox: Arc::from([
+                        inbox: inbox_records([
                             inbox_record(3, "task-result:3", "task:call-fail"),
                             inbox_record(4, "task-result:4", "task:call-cancel"),
                         ]),
@@ -387,7 +398,7 @@ mod tests {
                     inbox_sequence: 3,
                     consumed_messages: 2,
                     wake_messages_through: 1,
-                    inbox: Arc::from([inbox_record(3, "task-result:3", "task:call-bg")]),
+                    inbox: inbox_records([inbox_record(3, "task-result:3", "task:call-bg")]),
                     terminal_tasks: Arc::from([task_record(
                         "call-bg",
                         TaskStatus::Succeeded,
@@ -428,7 +439,7 @@ mod tests {
                         inbox_sequence: 3,
                         consumed_messages: 2,
                         wake_messages_through: 3,
-                        inbox: Arc::from([inbox_record(3, "task-result:3", "task:call-bg")]),
+                        inbox: inbox_records([inbox_record(3, "task-result:3", "task:call-bg")]),
                         deliveries: Arc::from([inbox_delivery(
                             "call-bg",
                             "task-result:3",
@@ -450,7 +461,7 @@ mod tests {
                     inbox_sequence: 3,
                     consumed_messages: 2,
                     wake_messages_through: 1,
-                    inbox: Arc::from([inbox_record(3, "agent-msg:3", "agent:root")]),
+                    inbox: inbox_records([inbox_record(3, "agent-msg:3", "agent:root")]),
                     ..Default::default()
                 },
                 false,
@@ -478,7 +489,7 @@ mod tests {
                         inbox_sequence: 3,
                         consumed_messages: 2,
                         wake_messages_through: 1,
-                        inbox: Arc::from([inbox_record(3, "task-result:3", "task:call-bg")]),
+                        inbox: inbox_records([inbox_record(3, "task-result:3", "task:call-bg")]),
                         deliveries: Arc::from([inbox_delivery(
                             "call-other",
                             "task-result:3",

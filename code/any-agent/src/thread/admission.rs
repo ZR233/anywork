@@ -39,9 +39,8 @@ impl AgentHost {
     /// owner 已开始关闭或不可达时返回 [`ThreadError::Closed`]。
     pub async fn hold_turn_admission(&self) -> Result<TurnAdmissionHold, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::HoldTurnAdmission(reply))
-            .await
+        self.commands
+            .send((UserCommand::HoldTurnAdmission(reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }

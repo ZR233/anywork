@@ -781,14 +781,11 @@ impl AgentHost {
         actionable: bool,
     ) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::PublishExternalReport(
-                message,
-                settlements,
-                actionable,
-                reply,
-            ))
-            .await
+        self.commands
+            .send(
+                (UserCommand::PublishExternalReport(message, settlements, actionable, reply))
+                    .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -796,9 +793,8 @@ impl AgentHost {
     /// Binds one opaque wake key to this owner.
     pub async fn bind_wake_key(&self, key: String) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::BindWakeKey(key, reply))
-            .await
+        self.commands
+            .send((UserCommand::BindWakeKey(key, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -806,9 +802,8 @@ impl AgentHost {
     /// Releases one wake key the host no longer observes.
     pub async fn release_wake_key(&self, key: String) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::ReleaseWakeKey(key, reply))
-            .await
+        self.commands
+            .send((UserCommand::ReleaseWakeKey(key, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -824,9 +819,8 @@ impl AgentHost {
         reference: Option<String>,
     ) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::SettleWakeKey(key, status, reference, reply))
-            .await
+        self.commands
+            .send((UserCommand::SettleWakeKey(key, status, reference, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -847,14 +841,25 @@ impl AgentHost {
         let _cancel_on_drop = cancellation.clone().drop_guard();
         let (reply, response) = oneshot::channel();
         let send = async {
-            self.user_commands
-                .send(UserCommand::InspectObservation(
-                    request.clone(),
-                    query,
-                    cancellation.clone(),
-                    reply,
-                ))
-                .await
+            if observer.is_cancelled() {
+                return Err(ThreadError::Cancelled);
+            }
+            if request
+                .deadline
+                .is_some_and(|deadline| deadline <= tokio::time::Instant::now())
+            {
+                return Err(ThreadError::EventObservationTimeout);
+            }
+            self.commands
+                .send(
+                    (UserCommand::InspectObservation(
+                        request.clone(),
+                        query,
+                        cancellation.clone(),
+                        reply,
+                    ))
+                    .into(),
+                )
                 .map_err(|_| ThreadError::Closed)?;
             response.await.map_err(|_| ThreadError::Closed)?
         };
@@ -1048,6 +1053,80 @@ mod tests {
             kind: crate::context::AgentMessageKind::Report,
             payload: OpaquePayload::text("body"),
             context: Vec::new(),
+        }
+    }
+
+    fn user_command(command: OwnerCommand) -> UserCommand {
+        let OwnerCommand::User(command) = command else {
+            panic!("expected a host control command");
+        };
+        *command
+    }
+
+    async fn next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
+        inbox.wait_ready().await;
+        try_next_command(inbox)
+    }
+
+    /// Takes the pending batch and returns its command in FIFO order.
+    ///
+    /// The fixture owner only ever has one command in flight, so a batch that holds more than one
+    /// command fails the test instead of silently dropping the rest: a dropped command would hide
+    /// exactly the receipts and resource cleanups these tests exist to observe.
+    fn try_next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
+        let mut taken = Vec::new();
+        inbox.take_all(&mut taken);
+        assert!(
+            taken.len() <= 1,
+            "the fixture owner must see one command at a time, but {} are pending",
+            taken.len()
+        );
+        taken.pop()
+    }
+
+    /// Builds a host whose owner mailbox, snapshot publication and delivery frontier are driven
+    /// manually, so a test can observe every request the observation loop sends without any
+    /// scheduling guess.
+    fn detached_host(
+        name: &str,
+    ) -> (
+        AgentHost,
+        Arc<ThreadSnapshot>,
+        tokio::sync::watch::Sender<super::super::subscription::OwnerPublication>,
+        tokio::sync::watch::Sender<u64>,
+        command_queue::CommandInbox,
+    ) {
+        let mut host = AgentHost::start_external(name.into()).unwrap();
+        let snapshot = Arc::new(host.snapshot());
+        let (publications, snapshots) =
+            tokio::sync::watch::channel(super::super::subscription::OwnerPublication {
+                snapshot: snapshot.clone(),
+                binding: None,
+            });
+        let (deliveries, delivery) = tokio::sync::watch::channel(0u64);
+        let (sender, commands) = command_queue::new();
+        host.snapshots = snapshots;
+        host.delivery = delivery;
+        host.commands = sender;
+        (host, snapshot, publications, deliveries, commands)
+    }
+
+    fn mock_observation(
+        reason: ObservationReason,
+        satisfied: bool,
+        events: Vec<serde_json::Value>,
+    ) -> Observation {
+        Observation {
+            batch: external::EventBatch {
+                events,
+                timed_out: false,
+                cursor: "confirmed".into(),
+                has_more: false,
+            },
+            settled: Vec::new(),
+            satisfied,
+            reason,
+            targets: Vec::new(),
         }
     }
 
@@ -1464,6 +1543,403 @@ mod tests {
         host.send_message(message("m-5")).await.unwrap();
         receiver.changed().await.expect("the owner is still open");
         assert!(*receiver.borrow() > before);
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_observation_does_not_acknowledge_an_offered_batch() {
+        let host = host();
+        host.send_message(message("m-cancel")).await.unwrap();
+        let offered = host
+            .initial_observation(&ObserveRequest::new(JoinCondition::Any))
+            .await
+            .unwrap();
+        assert_eq!(offered.batch.events.len(), 1);
+        let observer = CancellationToken::new();
+        observer.cancel();
+        let carried =
+            ObserveRequest::new(JoinCondition::Any).with_cursor(Some(offered.batch.cursor.clone()));
+        assert!(matches!(
+            host.observe_once(carried, ObservationQuery::Batch, observer)
+                .await,
+            Err(ThreadError::Cancelled)
+        ));
+        assert_eq!(host.snapshot().consumed_messages, 0);
+        // The outstanding offer was never acknowledged, so it replays unchanged.
+        let replay = host
+            .initial_observation(&ObserveRequest::new(JoinCondition::Any))
+            .await
+            .unwrap();
+        assert_eq!(replay.reason, ObservationReason::Replay);
+        assert_eq!(replay.batch.cursor, offered.batch.cursor);
+        assert_eq!(replay.batch.events, offered.batch.events);
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_observations_send_no_ghost_request_and_cancel_the_dispatched_token() {
+        let (host, _snapshot, _publications, _deliveries, mut commands) =
+            detached_host("observe-cancel");
+        let request = ObserveRequest::new(JoinCondition::Any)
+            .with_targets(vec![ObserveTarget::WakeKey("run".into())]);
+
+        // Cancelled before it could dispatch: no request ever reaches the owner mailbox.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(matches!(
+            host.observe_join(request.clone(), cancelled).await,
+            Err(ThreadError::Cancelled)
+        ));
+        assert!(try_next_command(&mut commands).is_none());
+
+        // Cancelled while the owner has not replied: the dispatched command carries a cancelled
+        // token so the owner refuses it instead of acknowledging anything.
+        let observer = CancellationToken::new();
+        let observed = {
+            let host = host.clone();
+            let request = request.clone();
+            let observer = observer.clone();
+            tokio::spawn(async move { host.observe_join(request, observer).await })
+        };
+        let Some(UserCommand::InspectObservation(_, _, token, reply)) =
+            next_command(&mut commands).await.map(user_command)
+        else {
+            panic!("expected the dispatched observation request");
+        };
+        assert!(!token.is_cancelled());
+        observer.cancel();
+        assert!(matches!(
+            observed.await.unwrap(),
+            Err(ThreadError::Cancelled)
+        ));
+        assert!(
+            token.is_cancelled(),
+            "the owner still owns a cancelled command that must be refused"
+        );
+        assert!(reply.is_closed());
+        assert!(try_next_command(&mut commands).is_none());
+
+        // Cancelled after the pending check while waiting for the delivery frontier.
+        let observer = CancellationToken::new();
+        let observed = {
+            let host = host.clone();
+            let request = request.clone();
+            let observer = observer.clone();
+            tokio::spawn(async move { host.observe_join(request, observer).await })
+        };
+        let Some(UserCommand::InspectObservation(_, _, _, reply)) =
+            next_command(&mut commands).await.map(user_command)
+        else {
+            panic!("expected the initial observation request");
+        };
+        reply
+            .send(Ok(mock_observation(
+                ObservationReason::Pending,
+                false,
+                Vec::new(),
+            )))
+            .unwrap();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::task::yield_now().await;
+        assert!(try_next_command(&mut commands).is_none());
+        assert!(!observed.is_finished());
+        observer.cancel();
+        assert!(matches!(
+            observed.await.unwrap(),
+            Err(ThreadError::Cancelled)
+        ));
+        assert!(try_next_command(&mut commands).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_observation_holds_one_outstanding_request_until_delivery_moves() {
+        let (host, snapshot, publications, deliveries, mut commands) =
+            detached_host("observe-single-request");
+        let request = ObserveRequest::new(JoinCondition::Any)
+            .with_targets(vec![ObserveTarget::WakeKey("run".into())]);
+        let observed = {
+            let host = host.clone();
+            let request = request.clone();
+            tokio::spawn(async move { host.observe_join(request, CancellationToken::new()).await })
+        };
+        let Some(UserCommand::InspectObservation(_, _, _, reply)) =
+            next_command(&mut commands).await.map(user_command)
+        else {
+            panic!("expected the first observation request");
+        };
+        reply
+            .send(Ok(mock_observation(
+                ObservationReason::Pending,
+                false,
+                Vec::new(),
+            )))
+            .unwrap();
+        // Once a request is pending, only the delivery frontier triggers the next check: neither
+        // virtual time nor unrelated snapshot publications cause a new request.
+        for step in [60_u64, 120, 600] {
+            tokio::time::advance(Duration::from_secs(step)).await;
+            for _ in 0..32 {
+                publications.send_replace(super::super::subscription::OwnerPublication {
+                    snapshot: snapshot.clone(),
+                    binding: None,
+                });
+                tokio::task::yield_now().await;
+                assert!(
+                    try_next_command(&mut commands).is_none(),
+                    "a snapshot publication caused a new owner request"
+                );
+            }
+            assert!(
+                try_next_command(&mut commands).is_none(),
+                "virtual time caused a new owner request"
+            );
+            assert!(!observed.is_finished(), "time ended an open-ended wait");
+        }
+        deliveries.send_replace(1);
+        let Some(UserCommand::InspectObservation(_, _, _, reply)) =
+            tokio::time::timeout(Duration::from_secs(1), next_command(&mut commands))
+                .await
+                .unwrap()
+                .map(user_command)
+        else {
+            panic!("expected one post-delivery request");
+        };
+        reply
+            .send(Ok(mock_observation(
+                ObservationReason::Condition,
+                true,
+                vec![serde_json::json!({
+                    "type": "task_completed",
+                    "id": "run",
+                    "status": "succeeded"
+                })],
+            )))
+            .unwrap();
+        let result = observed.await.unwrap().unwrap();
+        assert!(result.satisfied);
+        assert_eq!(result.batch.events.len(), 1);
+        assert!(
+            try_next_command(&mut commands).is_none(),
+            "one delivery fact triggers at most one new request"
+        );
+        drop(host);
+    }
+
+    #[tokio::test]
+    async fn an_outstanding_offer_is_not_rewritten_and_ack_releases_the_next_one() {
+        let host = host();
+        host.send_message(message("m-a")).await.unwrap();
+        let first = host
+            .initial_observation(&ObserveRequest::new(JoinCondition::Any))
+            .await
+            .unwrap();
+        assert_eq!(first.batch.events.len(), 1);
+        assert_eq!(first.batch.events[0]["messageId"], "m-a");
+        assert_eq!(first.batch.events[0]["sequence"].as_u64(), Some(1));
+
+        host.send_message(message("m-b")).await.unwrap();
+        // Re-reading without a cursor replays the outstanding offer exactly as it was offered.
+        let replay = host
+            .initial_observation(&ObserveRequest::new(JoinCondition::Any))
+            .await
+            .unwrap();
+        assert_eq!(replay.reason, ObservationReason::Replay);
+        assert_eq!(replay.batch.cursor, first.batch.cursor);
+        assert_eq!(replay.batch.events, first.batch.events);
+        // A condition check neither replaces nor acknowledges the outstanding offer.
+        let checked = host
+            .check_condition(&ObserveRequest::new(JoinCondition::Any))
+            .await
+            .unwrap();
+        assert!(checked.batch.events.is_empty());
+        assert_eq!(host.snapshot().consumed_messages, 0);
+        let still = host
+            .initial_observation(&ObserveRequest::new(JoinCondition::Any))
+            .await
+            .unwrap();
+        assert_eq!(still.batch.cursor, first.batch.cursor);
+        assert_eq!(still.batch.events, first.batch.events);
+
+        // Acknowledging the offer consumes only its prefix and offers the remaining message.
+        let acked = host
+            .initial_observation(
+                &ObserveRequest::new(JoinCondition::Any)
+                    .with_cursor(Some(first.batch.cursor.clone())),
+            )
+            .await
+            .unwrap();
+        assert_eq!(host.snapshot().consumed_messages, 1);
+        assert_eq!(acked.batch.events.len(), 1);
+        assert_eq!(acked.batch.events[0]["messageId"], "m-b");
+        assert_eq!(acked.batch.events[0]["sequence"].as_u64(), Some(2));
+        assert_ne!(acked.batch.cursor, first.batch.cursor);
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn acknowledged_cursors_advance_without_skipping_a_record() {
+        let host = host();
+        for index in 1..=70 {
+            host.send_message(message(&format!("m-{index}")))
+                .await
+                .unwrap();
+        }
+        let epoch = host.runtime_epoch.to_string();
+        let mut cursor = None;
+        let mut last_sequence = 0_u64;
+        loop {
+            let observation = host
+                .initial_observation(
+                    &ObserveRequest::new(JoinCondition::Any).with_cursor(cursor.clone()),
+                )
+                .await
+                .unwrap();
+            let batch = observation.batch;
+            if batch.events.is_empty() {
+                break;
+            }
+            let sequences = batch
+                .events
+                .iter()
+                .map(|event| event["sequence"].as_u64().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                sequences,
+                (last_sequence + 1..=last_sequence + sequences.len() as u64).collect::<Vec<_>>(),
+                "offered events keep every admitted sequence in order"
+            );
+            let through = *sequences.last().unwrap();
+            let parts = batch.cursor.split(':').collect::<Vec<_>>();
+            assert_eq!(parts.len(), 3);
+            assert_eq!(parts[0], epoch.as_str());
+            assert_eq!(
+                parts[1].parse::<u64>().unwrap(),
+                through,
+                "the cursor names the exact sequence it covers"
+            );
+            assert!(sequences.len() <= crate::thread::external::MAX_PAGE_EVENTS);
+            last_sequence = through;
+            cursor = Some(batch.cursor);
+        }
+        assert_eq!(last_sequence, 70);
+        assert_eq!(host.snapshot().consumed_messages, 70);
+
+        // Repeating the latest cursor acknowledges nothing twice and moves nothing.
+        let revision = host.subscribe_delivery().version();
+        let repeat = host
+            .initial_observation(
+                &ObserveRequest::new(JoinCondition::Any).with_cursor(cursor.clone()),
+            )
+            .await
+            .unwrap();
+        assert!(repeat.batch.events.is_empty());
+        assert_eq!(host.snapshot().consumed_messages, 70);
+        assert_eq!(host.subscribe_delivery().version(), revision);
+        // A cursor behind the confirmed frontier stays a stale-cursor error, never an ACK.
+        let stale = host
+            .initial_observation(
+                &ObserveRequest::new(JoinCondition::Any)
+                    .with_cursor(Some(format!("{epoch}:5:stale"))),
+            )
+            .await;
+        assert!(matches!(stale, Err(ThreadError::StaleEventCursor { .. })));
+        // A cursor this owner never issued is refused as an invalid cursor.
+        let invalid = host
+            .initial_observation(
+                &ObserveRequest::new(JoinCondition::Any)
+                    .with_cursor(Some("another-owner:1:foreign".into())),
+            )
+            .await;
+        assert!(matches!(invalid, Err(ThreadError::InvalidEventCursor)));
+        assert_eq!(host.snapshot().consumed_messages, 70);
+        assert_eq!(host.subscribe_delivery().version(), revision);
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wake_key_registry_admits_the_last_slot_and_refuses_the_next_change() {
+        let host = host();
+        for index in 0..MAX_WAKE_KEYS {
+            host.bind_wake_key(format!("key-{index}")).await.unwrap();
+        }
+        // The 1024th key is admitted; the 1025th keeps the original capacity error.
+        assert!(matches!(
+            host.bind_wake_key("overflow".into()).await,
+            Err(ThreadError::WakeKeyCapacity)
+        ));
+        let before = host.subscribe_delivery().version();
+        assert!(matches!(
+            host.publish_external_report(
+                message("report-overflow"),
+                vec![SettledTarget {
+                    target: ObserveTarget::WakeKey("overflow-report".into()),
+                    status: task::TaskStatus::Succeeded,
+                    reference: None,
+                }],
+                false,
+            )
+            .await,
+            Err(ThreadError::WakeKeyCapacity)
+        ));
+        assert_eq!(host.subscribe_delivery().version(), before);
+        // A settled key becomes evictable, so the next one is admitted in its place.
+        host.settle_wake_key("key-0".into(), task::TaskStatus::Succeeded, None)
+            .await
+            .unwrap();
+        host.bind_wake_key("replacement".into()).await.unwrap();
+        assert!(matches!(
+            host.check_condition(
+                &ObserveRequest::new(JoinCondition::Any)
+                    .with_targets(vec![ObserveTarget::WakeKey("key-0".into())])
+            )
+            .await,
+            Err(ThreadError::UnknownObservationTarget { .. })
+        ));
+        let replacement = host
+            .check_condition(
+                &ObserveRequest::new(JoinCondition::Any)
+                    .with_targets(vec![ObserveTarget::WakeKey("replacement".into())]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replacement.reason, ObservationReason::Pending);
+        // Releasing a bound key frees its slot explicitly.
+        host.release_wake_key("replacement".into()).await.unwrap();
+        host.bind_wake_key("after-release".into()).await.unwrap();
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_report_can_settle_a_new_key_at_the_boundary_before_binding() {
+        let host = host();
+        for index in 0..MAX_WAKE_KEYS - 1 {
+            host.bind_wake_key(format!("key-{index}")).await.unwrap();
+        }
+        host.publish_external_report(
+            message("report-last"),
+            vec![SettledTarget {
+                target: ObserveTarget::WakeKey("last".into()),
+                status: task::TaskStatus::Succeeded,
+                reference: Some("report-last".into()),
+            }],
+            false,
+        )
+        .await
+        .unwrap();
+        // The unbound settlement is adopted by the binding at the exact capacity.
+        host.bind_wake_key("last".into()).await.unwrap();
+        let observation = host
+            .check_condition(
+                &ObserveRequest::new(JoinCondition::All)
+                    .with_targets(vec![ObserveTarget::WakeKey("last".into())]),
+            )
+            .await
+            .unwrap();
+        assert!(observation.satisfied);
+        assert_eq!(
+            observation.settled[0].reference.as_deref(),
+            Some("report-last")
+        );
         host.close().await.unwrap();
     }
 }

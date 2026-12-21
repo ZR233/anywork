@@ -74,6 +74,141 @@ fn model_failure(kind: ModelFailureKind) -> ModelError {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn input_received_during_prepare_discards_the_unexecuted_candidate() {
+    crate::context_preparation::check_user_candidate_refresh(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn inserted_input_cannot_bypass_a_pending_execution_permission() {
+    use crate::context_preparation::{batch_idle, batch_input, user_ids};
+    use any_agent::{
+        context::OpaquePayload,
+        thread::{
+            input::{InputDriverOptions, InputState},
+            permissions::{PermissionDecision, PermissionResolution, PermissionState},
+        },
+        tool::{
+            ToolOutput,
+            opaque::{CallContext, ToolError},
+        },
+    };
+    struct PermissionTool;
+    impl pl_agent_tool::Tool for PermissionTool {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+        fn definition(&self) -> &pl_agent_tool::ToolDefinition {
+            static DEFINITION: std::sync::LazyLock<pl_agent_tool::ToolDefinition> =
+                std::sync::LazyLock::new(|| {
+                    pl_agent_tool::ToolDefinition::text("controlled", "permission gate").unwrap()
+                });
+            &DEFINITION
+        }
+        async fn execute(
+            &self,
+            _: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            let decision = context
+                .tasks
+                .as_ref()
+                .unwrap()
+                .request_execution_permission(
+                    OpaquePayload::text("allow execution?"),
+                    context.cancellation.clone(),
+                )
+                .await
+                .map_err(ToolError::new)?;
+            assert_eq!(decision, PermissionDecision::Allow);
+            Ok(ToolOutput::text("permitted once".into()))
+        }
+    }
+    let (model, requests) = crate::support::ScriptedModel::new(&["controlled"]);
+    let thread = crate::support::start("permission-steer".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
+    thread
+        .register_tools(crate::native_program::controls(vec![
+            crate::tool_support::prepare_text("controlled", "controlled")
+                .unwrap()
+                .attach(any_agent::tool::opaque::RuntimeTool::new(PermissionTool)),
+        ]))
+        .await
+        .unwrap();
+    let mut updates = thread.subscribe();
+    thread
+        .submit_input(
+            batch_input("original"),
+            Some(InputDriverOptions {
+                max_model_steps: ModelStepLimit::Limited(8.try_into().unwrap()),
+            }),
+        )
+        .await
+        .unwrap();
+    let permission = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(snapshot) = updates.next().await {
+            if let Some(record) = snapshot
+                .permissions
+                .values()
+                .find(|record| record.state == PermissionState::Pending)
+            {
+                return record.clone();
+            }
+        }
+        panic!("the running tool must publish its permission");
+    })
+    .await
+    .unwrap();
+    thread
+        .submit_input(batch_input("inserted"), None)
+        .await
+        .unwrap();
+    let pending = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        pending
+            .state
+            .inputs
+            .iter()
+            .any(|record| record.input.id == "inserted" && record.state == InputState::Pending)
+    );
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        1,
+        "an input is not permission to call the model"
+    );
+    thread
+        .resolve_execution_permission(PermissionResolution {
+            id: permission.id,
+            expected_revision: permission.revision,
+            decision: PermissionDecision::Allow,
+            payload: None,
+        })
+        .await
+        .unwrap();
+    batch_idle(&thread).await;
+    let snapshots = requests.lock().unwrap().clone();
+    assert_eq!(
+        user_ids(snapshots.last().unwrap()),
+        ["input:original", "input:inserted"]
+    );
+    assert_eq!(user_ids(&snapshots[0]), ["input:original"]);
+    let effects = thread.effects().await.unwrap();
+    assert_eq!(
+        effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .filter(|delivery| delivery.tool_id == "controlled")
+            .count(),
+        1
+    );
+    thread.close().await.unwrap();
+}
+
 /// One gated provider call: report entry, wait for the gate (or the Turn cancellation) and then either
 /// fail with the injected kind or return the scripted response.
 async fn gated_call(

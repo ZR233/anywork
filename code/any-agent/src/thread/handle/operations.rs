@@ -1,4 +1,4 @@
-//! Handle operations submit bounded priority commands; only the owner mutates Thread state.
+//! Handle operations submit FIFO commands; only the owner mutates Thread state.
 use super::*;
 
 enum InitialState {
@@ -25,7 +25,7 @@ impl AgentHost {
 
     /// Returns whether both handles address the same physical owner incarnation.
     pub fn same_instance(&self, other: &Self) -> bool {
-        self.user_commands.same_channel(&other.user_commands)
+        self.commands.same_queue(&other.commands)
     }
 
     /// Registers a domain reader at the same cut as its starting view and sequence.
@@ -74,14 +74,16 @@ impl AgentHost {
             cancellation,
         };
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::CurrentResume {
-                epoch: self.runtime_epoch,
-                expected_stop_generation: self.interrupt.stops(),
-                input,
-                reply,
-            })
-            .await
+        self.commands
+            .send(
+                (UserCommand::CurrentResume {
+                    epoch: self.runtime_epoch,
+                    expected_stop_generation: self.interrupt.stops(),
+                    input,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| current::CurrentError::Closed)?;
         response.await.map_err(|_| current::CurrentError::Closed)?
     }
@@ -173,8 +175,8 @@ impl AgentHost {
         };
         let state = current.state.to_paused_snapshot();
         let published = state.clone();
-        let (user_commands, user_rx) = mpsc::channel(64);
-        let (events, event_rx) = mpsc::channel(128);
+        let (commands, command_inbox) = command_queue::new();
+        let handles_gone = CancellationToken::new();
         let event_bus = super::super::events::EventBatch::default();
         let initial_view = Arc::new(published.clone());
         let observation_epoch = current::RuntimeEpoch::new();
@@ -263,7 +265,7 @@ impl AgentHost {
                 input::ExecutionDriver::Idle
             },
             interrupt: interrupt.clone(),
-            task_commands: events.downgrade(),
+            task_commands: commands.downgrade(),
             event_bus,
             domain_events: Arc::clone(&domain_events),
             api_stats: Arc::clone(&api_stats),
@@ -322,9 +324,18 @@ impl AgentHost {
         };
         owner.publish()?;
         owner.publish_snapshot();
-        tokio::spawn(owner.run(user_rx, event_rx));
+        // The inbox is not cloneable and only the Owner may close it. Passing it by value means
+        // its Drop runs even when the spawned future is dropped before its first poll.
+        let owner_task = tokio::spawn(owner.run(command_inbox, handles_gone.clone()));
+        // Test-only: remember how this instance's Owner task may be interrupted. A production
+        // build spawns exactly the same task and never aborts it.
+        #[cfg(test)]
+        commands.control().install_owner(owner_task.abort_handle());
+        #[cfg(not(test))]
+        drop(owner_task);
         let lifetime = Arc::new(HandleLifetime {
             interrupt: interrupt.clone(),
+            handles_gone,
             owner_exit: final_current_rx.clone(),
             runtime: tokio::runtime::Handle::current(),
         });
@@ -334,8 +345,7 @@ impl AgentHost {
             published_current: published_current_rx,
             current_dirty: current_dirty_rx,
             _lifetime: lifetime,
-            user_commands,
-            events,
+            commands,
             domain_events,
             call_events,
             api_stats,
@@ -358,12 +368,14 @@ impl AgentHost {
         }
         let (admitted, admission) = oneshot::channel();
         let (completion, outcome) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::BeginIdleClose {
-                admitted,
-                completion,
-            })
-            .await
+        self.commands
+            .send(
+                (UserCommand::BeginIdleClose {
+                    admitted,
+                    completion,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         if !admission.await.map_err(|_| ThreadError::Closed)? {
             return Ok(false);
@@ -379,9 +391,8 @@ impl AgentHost {
     /// Returns `InvalidIdentity` when another Turn is active, or `Closed` when the owner has exited.
     pub async fn interrupt_turn(&self, expected: Option<String>) -> Result<bool, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::InterruptTurn { expected, reply })
-            .await
+        self.commands
+            .send((UserCommand::InterruptTurn { expected, reply }).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -402,12 +413,14 @@ impl AgentHost {
         expected_execution_id: String,
     ) -> Result<bool, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::InterruptExecution {
-                expected: expected_execution_id,
-                reply,
-            })
-            .await
+        self.commands
+            .send(
+                (UserCommand::InterruptExecution {
+                    expected: expected_execution_id,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -424,12 +437,14 @@ impl AgentHost {
         expected_execution_id: String,
     ) -> Result<bool, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::CancelExecution {
-                expected: expected_execution_id,
-                reply,
-            })
-            .await
+        self.commands
+            .send(
+                (UserCommand::CancelExecution {
+                    expected: expected_execution_id,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -440,9 +455,8 @@ impl AgentHost {
     /// Returns [`ThreadError::Closed`] when the owner has already closed.
     pub async fn drain_execution(&self) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::DrainExecution(reply))
-            .await
+        self.commands
+            .send((UserCommand::DrainExecution(reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -455,9 +469,8 @@ impl AgentHost {
     /// Returns task cleanup errors or `Closed` when the owner is no longer reachable.
     pub async fn cancel_running_turn(&self, expected: String) -> Result<bool, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::CancelRunningTurn { expected, reply })
-            .await
+        self.commands
+            .send((UserCommand::CancelRunningTurn { expected, reply }).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -514,9 +527,8 @@ impl AgentHost {
         preparation: Option<context_preparation::ContextPreparer>,
     ) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::ContextPreparation(preparation, reply))
-            .await
+        self.commands
+            .send((LoopEvent::ContextPreparation(preparation, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -541,9 +553,8 @@ impl AgentHost {
             prepare: Arc::new(move || Box::pin(prepare())),
         };
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::RequestPreparation(preparation, reply))
-            .await
+        self.commands
+            .send((LoopEvent::RequestPreparation(preparation, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -557,9 +568,8 @@ impl AgentHost {
         resources: crate::context::ResourceAccess,
     ) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::Resources(resources, reply))
-            .await
+        self.commands
+            .send((LoopEvent::Resources(resources, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -573,9 +583,8 @@ impl AgentHost {
         update: extensions::ApplicationUpdate,
     ) -> Result<ThreadSnapshot, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::Application(update, reply))
-            .await
+        self.commands
+            .send((LoopEvent::Application(update, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -591,9 +600,8 @@ impl AgentHost {
         mutations: Vec<extensions::ExtensionMutation>,
     ) -> Result<std::collections::BTreeMap<String, extensions::ExtensionRecord>, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::MutateExtensions(mutations, reply))
-            .await
+        self.commands
+            .send((LoopEvent::MutateExtensions(mutations, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -605,13 +613,15 @@ impl AgentHost {
     ) -> Result<ModelCallPort, crate::model::ModelMemberError> {
         use crate::model::ModelMemberError;
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::OpenAuxiliaryModel {
-                caller: None,
-                turn_id,
-                reply,
-            })
-            .await
+        self.commands
+            .send(
+                (LoopEvent::OpenAuxiliaryModel {
+                    caller: None,
+                    turn_id,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ModelMemberError::Closed)?;
         response.await.map_err(|_| ModelMemberError::Closed)?
     }
@@ -627,9 +637,8 @@ impl AgentHost {
     /// Rejects changed content under an existing ID, invalid identities or a closed owner.
     pub async fn send_message(&self, message: inbox::ThreadMessage) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::Message(message, inbox::MessageWake::None, reply))
-            .await
+        self.commands
+            .send((LoopEvent::Message(message, inbox::MessageWake::None, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -657,13 +666,8 @@ impl AgentHost {
         message: inbox::ThreadMessage,
     ) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::Message(
-                message,
-                inbox::MessageWake::ActiveTurnOnly,
-                reply,
-            ))
-            .await
+        self.commands
+            .send((LoopEvent::Message(message, inbox::MessageWake::ActiveTurnOnly, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -681,13 +685,15 @@ impl AgentHost {
         mutations: Vec<extensions::ExtensionMutation>,
     ) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::MessageWithExtensions {
-                message,
-                mutations,
-                reply,
-            })
-            .await
+        self.commands
+            .send(
+                (LoopEvent::MessageWithExtensions {
+                    message,
+                    mutations,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -703,13 +709,8 @@ impl AgentHost {
         options: input::InputDriverOptions,
     ) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::Message(
-                message,
-                inbox::MessageWake::Resume(options),
-                reply,
-            ))
-            .await
+        self.commands
+            .send((LoopEvent::Message(message, inbox::MessageWake::Resume(options), reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -752,14 +753,16 @@ impl AgentHost {
         wake: inbox::MessageWake,
     ) -> Result<bool, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::WakeAcceptedMessage {
-                id: id.to_owned(),
-                sequence,
-                wake,
-                reply,
-            })
-            .await
+        self.commands
+            .send(
+                (LoopEvent::WakeAcceptedMessage {
+                    id: id.to_owned(),
+                    sequence,
+                    wake,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -775,9 +778,8 @@ impl AgentHost {
         options: input::InputDriverOptions,
     ) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::ContinueMessage(message, options, None, reply))
-            .await
+        self.commands
+            .send((UserCommand::ContinueMessage(message, options, None, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -796,14 +798,11 @@ impl AgentHost {
         receipt_extension_id: String,
     ) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::ContinueMessage(
-                message,
-                options,
-                Some(receipt_extension_id),
-                reply,
-            ))
-            .await
+        self.commands
+            .send(
+                (UserCommand::ContinueMessage(message, options, Some(receipt_extension_id), reply))
+                    .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -874,9 +873,8 @@ impl AgentHost {
         id: String,
     ) -> Result<task::TaskCancellationReceipt, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::CancelTask(id, reply))
-            .await
+        self.commands
+            .send((UserCommand::CancelTask(id, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -891,9 +889,8 @@ impl AgentHost {
         resolution: permissions::PermissionResolution,
     ) -> Result<permissions::PermissionRecord, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::ResolvePermission(resolution, reply))
-            .await
+        self.commands
+            .send((UserCommand::ResolvePermission(resolution, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -907,9 +904,8 @@ impl AgentHost {
         request: interactions::InteractionRequest,
     ) -> Result<interactions::InteractionRecord, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::RequestInteraction(request, reply))
-            .await
+        self.commands
+            .send((LoopEvent::RequestInteraction(request, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -923,9 +919,8 @@ impl AgentHost {
         resolution: interactions::InteractionResolution,
     ) -> Result<interactions::InteractionRecord, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::ResolveInteraction(resolution, reply))
-            .await
+        self.commands
+            .send((UserCommand::ResolveInteraction(resolution, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -940,9 +935,8 @@ impl AgentHost {
         cancellation: interactions::InteractionCancellation,
     ) -> Result<interactions::InteractionRecord, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::CancelInteraction(cancellation, reply))
-            .await
+        self.commands
+            .send((UserCommand::CancelInteraction(cancellation, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -953,9 +947,8 @@ impl AgentHost {
     /// Returns an unavailable or closing owner.
     pub async fn set_capacity(&self, capacity: ContextCapacity) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::Capacity(capacity, reply))
-            .await
+        self.commands
+            .send((LoopEvent::Capacity(capacity, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -973,7 +966,7 @@ impl AgentHost {
     pub fn runtime_binding(&self) -> RuntimeBindingReader {
         RuntimeBindingReader {
             snapshots: self.snapshots.clone(),
-            commands: self.events.downgrade(),
+            commands: self.commands.downgrade(),
             authorization_dirty: self.authorization_dirty.clone(),
         }
     }
@@ -1014,9 +1007,8 @@ impl AgentHost {
     /// Returns `Closed` when the owner no longer accepts operations.
     pub async fn retry_tool_cleanup(&self) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::RetryToolCleanup(reply))
-            .await
+        self.commands
+            .send((LoopEvent::RetryToolCleanup(reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1043,17 +1035,19 @@ impl AgentHost {
         let batch = crate::tool::opaque::RegistrationBatch::new(tools);
         let (reply, response) = oneshot::channel();
         let command = command(batch.clone(), reply);
-        let (mut completion, wait) = oneshot::channel();
-        let events = self.events.clone();
+        let (completion, wait) = oneshot::channel();
+        let commands = self.commands.clone();
         let runtime = tokio::runtime::Handle::current();
         tokio::spawn(async move {
-            let result = tokio::select! {
-                biased;
-                () = completion.closed() => Err(ThreadError::Cancelled),
-                sent = events.send(command) => match sent {
+            // Successful enqueue transfers ownership to the Owner. Caller drop after this
+            // boundary must not abandon the receipt or the registration cleanup.
+            let result = if completion.is_closed() {
+                Err(ThreadError::Cancelled)
+            } else {
+                match commands.send(command.into()) {
                     Ok(()) => response.await.unwrap_or(Err(ThreadError::Closed)),
                     Err(_) => Err(ThreadError::Closed),
-                },
+                }
             };
             let result = finish_tool_transfer(batch, result).await;
             let _ = completion.send(ToolTransferCompletion {
@@ -1076,9 +1070,8 @@ impl AgentHost {
     /// Rejects empty or duplicate source identities and a closing owner.
     pub async fn queue_runtime_facts(&self, facts: Vec<RuntimeFact>) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::QueueRuntimeFacts(facts, reply))
-            .await
+        self.commands
+            .send((LoopEvent::QueueRuntimeFacts(facts, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1093,9 +1086,8 @@ impl AgentHost {
         facts: Vec<RuntimeFact>,
     ) -> Result<ContextSnapshot, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::PatchRuntimeFacts(facts, reply))
-            .await
+        self.commands
+            .send((LoopEvent::PatchRuntimeFacts(facts, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1110,9 +1102,8 @@ impl AgentHost {
         facts: Vec<RuntimeFact>,
     ) -> Result<ContextSnapshot, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::UpdateFacts(facts, reply))
-            .await
+        self.commands
+            .send((LoopEvent::UpdateFacts(facts, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1126,13 +1117,8 @@ impl AgentHost {
         cancellation: CancellationToken,
     ) -> Result<ContextSnapshot, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::CompactContext(
-                expected_revision,
-                cancellation,
-                reply,
-            ))
-            .await
+        self.commands
+            .send((LoopEvent::CompactContext(expected_revision, cancellation, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1147,9 +1133,8 @@ impl AgentHost {
         replacement: ReplaceContext,
     ) -> Result<ContextSnapshot, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::ReplaceContext(replacement, reply))
-            .await
+        self.commands
+            .send((LoopEvent::ReplaceContext(replacement, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1162,9 +1147,8 @@ impl AgentHost {
         store: super::super::history_sink::ThreadPersistenceLink,
     ) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::AttachHistory(store, reply))
-            .await
+        self.commands
+            .send((LoopEvent::AttachHistory(store, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1172,9 +1156,8 @@ impl AgentHost {
     /// Continues new model/tool admission after a hard storage fault was recovered.
     pub async fn resume_storage(&self, generation: u64) -> Result<(), ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::ResumeStorage { generation, reply })
-            .await
+        self.commands
+            .send((LoopEvent::ResumeStorage { generation, reply }).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1183,9 +1166,8 @@ impl AgentHost {
     pub async fn retry_output_storage(&self) -> Result<(), ThreadError> {
         loop {
             let (reply, response) = oneshot::channel();
-            self.events
-                .send(LoopEvent::RetryOutputStorage(reply))
-                .await
+            self.commands
+                .send((LoopEvent::RetryOutputStorage(reply)).into())
                 .map_err(|_| ThreadError::Closed)?;
             match response.await.map_err(|_| ThreadError::Closed)? {
                 super::cold::OutputRetryReply::Finished(result) => return result,
@@ -1201,9 +1183,8 @@ impl AgentHost {
         }
         let (reply, response) = oneshot::channel();
         if self
-            .user_commands
-            .send(UserCommand::Flush(reply))
-            .await
+            .commands
+            .send((UserCommand::Flush(reply)).into())
             .is_err()
         {
             return self.settled_flush();
@@ -1264,9 +1245,8 @@ impl AgentHost {
     /// Returns model/admission/cancellation errors; committed tool failures remain available to the next step.
     pub async fn run_turn(&self, input: TurnInput) -> Result<TurnCompletion, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::Turn(input, reply))
-            .await
+        self.commands
+            .send((UserCommand::Turn(input, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1282,14 +1262,16 @@ impl AgentHost {
         cancellation: CancellationToken,
     ) -> Result<ModelStepOutput, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::Retry {
-                source,
-                attempt,
-                cancellation,
-                reply,
-            })
-            .await
+        self.commands
+            .send(
+                (LoopEvent::Retry {
+                    source,
+                    attempt,
+                    cancellation,
+                    reply,
+                })
+                .into(),
+            )
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1300,9 +1282,8 @@ impl AgentHost {
     /// Returns admission, model or output-validation failures. Admitted failures remain in history.
     pub async fn step(&self, input: StepInput) -> Result<ModelStepOutput, ThreadError> {
         let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::Step(input, reply))
-            .await
+        self.commands
+            .send((LoopEvent::Step(input, reply)).into())
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
@@ -1387,9 +1368,8 @@ impl AgentHost {
         }
         let (reply, response) = oneshot::channel();
         let result = async {
-            self.user_commands
-                .send(UserCommand::Close(purpose, reply))
-                .await
+            self.commands
+                .send((UserCommand::Close(purpose, reply)).into())
                 .map_err(|_| ThreadError::Closed)?;
             response.await.map_err(|_| ThreadError::Closed)?
         }
@@ -1501,16 +1481,8 @@ mod tool_transfer_tests {
         (tool, attempts)
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn cancelled_runtime_update_retires_the_original_candidate_before_admission() {
-        let mut host = AgentHost::start_current("queued-transfer".into(), None).unwrap();
-        let (sender, mut mailbox) = mpsc::channel(1);
-        let (reply, _response) = oneshot::channel();
-        assert!(sender.try_send(LoopEvent::RetryToolCleanup(reply)).is_ok());
-        host.events = sender;
-
-        let (tool, mut attempts) = candidate(2, None);
-        let mut transfer = Box::pin(host.apply_runtime_update(RuntimeBundle {
+    fn bundle(host: &AgentHost, tool: Registration) -> RuntimeBundle {
+        RuntimeBundle {
             base: host.runtime_bundle_base(&host.snapshot()),
             desired: Arc::from("candidate"),
             model: None,
@@ -1524,9 +1496,60 @@ mod tool_transfer_tests {
             }),
             application: None,
             is_current: Arc::new(|| true),
-        }));
+        }
+    }
+
+    /// Takes the whole batch the fake owner would swap out, or `None` when the shared buffer is
+    /// empty. Every call is the test barrier for a send that already happened.
+    ///
+    /// The fake owner only ever has one command in flight, so a batch that holds more than one
+    /// command fails the test instead of silently dropping the rest: a dropped command would skip
+    /// exactly the receipts and candidate cleanups these tests exist to observe.
+    async fn next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
+        inbox.wait_ready().await;
+        try_next_command(inbox)
+    }
+
+    fn try_next_command(inbox: &mut command_queue::CommandInbox) -> Option<OwnerCommand> {
+        let mut taken = Vec::new();
+        inbox.take_all(&mut taken);
+        assert!(
+            taken.len() <= 1,
+            "the fake owner must see one command at a time, but {} are pending",
+            taken.len()
+        );
+        taken.pop()
+    }
+
+    /// Lets every already spawned task finish its ready work without guessing any duration.
+    async fn settle_tasks() {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_runtime_update_retires_the_original_candidate_before_admission() {
+        let mut host = AgentHost::start_current("queued-transfer".into(), None).unwrap();
+        let (sender, mut inbox) = command_queue::new();
+        let (reply, _response) = oneshot::channel();
+        assert!(
+            sender
+                .send((LoopEvent::RetryToolCleanup(reply)).into())
+                .is_ok()
+        );
+        let original = std::mem::replace(&mut host.commands, sender);
+
+        let (tool, mut attempts) = candidate(2, None);
+        let mut transfer = Box::pin(host.apply_runtime_update(bundle(&host, tool)));
+        // Polling once spawns the cleanup task but the single-thread runtime never polls it
+        // before this task yields: the test barrier holds the task before its first send.
         assert!(futures::poll!(&mut transfer).is_pending());
-        tokio::task::yield_now().await;
+        let Some(OwnerCommand::Runtime(command)) = try_next_command(&mut inbox) else {
+            panic!("expected the original runtime command");
+        };
+        assert!(matches!(*command, LoopEvent::RetryToolCleanup(_)));
+        assert!(attempts.try_recv().is_err());
         drop(transfer);
 
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -1536,12 +1559,126 @@ mod tool_transfer_tests {
         })
         .await
         .unwrap();
-        assert!(matches!(
-            mailbox.try_recv(),
-            Ok(LoopEvent::RetryToolCleanup(_))
-        ));
-        assert!(mailbox.try_recv().is_err());
+        settle_tasks().await;
+        assert!(
+            attempts.try_recv().is_err(),
+            "the rejected candidate must not release a fourth time"
+        );
+        assert!(
+            try_next_command(&mut inbox).is_none(),
+            "a caller dropped before send must never enqueue its command"
+        );
+        host.commands = original;
         host.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runtime_update_settles_once_after_enqueue_when_the_caller_drops() {
+        let mut host = AgentHost::start_current("settled-transfer".into(), None).unwrap();
+        let (sender, mut inbox) = command_queue::new();
+        let original = std::mem::replace(&mut host.commands, sender);
+
+        let (tool, mut attempts) = candidate(0, None);
+        let mut transfer = Box::pin(host.apply_runtime_update(bundle(&host, tool)));
+        assert!(futures::poll!(&mut transfer).is_pending());
+        // Receiving the command is the enqueue barrier: the successful send already happened.
+        let command = tokio::time::timeout(Duration::from_secs(5), next_command(&mut inbox))
+            .await
+            .unwrap()
+            .expect("the cleanup task enqueues the runtime command");
+        let OwnerCommand::Runtime(command) = command else {
+            panic!("expected the runtime command");
+        };
+        let LoopEvent::InstallRuntimeBundle(_, batch, reply) = *command else {
+            panic!("expected the runtime bundle installation");
+        };
+
+        // The caller disappears after the successful send; ownership already moved to the owner.
+        drop(transfer);
+        settle_tasks().await;
+        assert!(
+            attempts.try_recv().is_err(),
+            "after a successful enqueue the cleanup task must await the owner result"
+        );
+
+        // The fake owner takes the candidate from the shared batch exactly once.
+        let tools = batch
+            .take()
+            .expect("the owner receives the candidate tools");
+        assert!(
+            batch.take().is_none(),
+            "a RegistrationBatch hands its tools over exactly once"
+        );
+        crate::tool::opaque::close_rejected(tools)
+            .await
+            .expect("the candidate closes cleanly");
+        assert_eq!(attempts.try_recv().ok(), Some(1));
+        assert!(
+            attempts.try_recv().is_err(),
+            "the candidate is released exactly once"
+        );
+
+        // Settling the owner refusal late must not release the already retired candidate again.
+        assert!(reply.send(Err(ThreadError::Closed)).is_ok());
+        settle_tasks().await;
+        assert!(
+            attempts.try_recv().is_err(),
+            "the late owner result must not trigger a second release"
+        );
+        assert!(try_next_command(&mut inbox).is_none());
+        host.commands = original;
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runtime_update_send_failure_retires_the_candidate_exactly_once() {
+        let mut host = AgentHost::start_current("closed-transfer".into(), None).unwrap();
+        let (sender, inbox) = command_queue::new();
+        // Closing the receiver rejects every command synchronously; no owner will see it.
+        drop(inbox);
+        let original = std::mem::replace(&mut host.commands, sender);
+        let (tool, mut attempts) = candidate(0, None);
+        let mut transfer = Box::pin(host.apply_runtime_update(bundle(&host, tool)));
+        let result = tokio::time::timeout(Duration::from_secs(5), &mut transfer)
+            .await
+            .expect("a closed receiver refuses the send without blocking");
+        assert!(
+            matches!(result, Err(ThreadError::Closed)),
+            "a failed send keeps the closed error: {result:?}"
+        );
+        assert_eq!(attempts.try_recv().ok(), Some(1));
+        settle_tasks().await;
+        assert!(
+            attempts.try_recv().is_err(),
+            "the failed send releases the candidate exactly once"
+        );
+        drop(transfer);
+        host.commands = original;
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cloned_handles_share_one_queue_and_a_restored_owner_is_a_new_instance() {
+        let host = AgentHost::start_current("same-queue".into(), None).unwrap();
+        let cloned = host.clone();
+        assert!(host.same_instance(&cloned));
+        assert!(host.commands.same_queue(&cloned.commands));
+
+        let other = AgentHost::start_current("another-queue".into(), None).unwrap();
+        assert!(!host.same_instance(&other));
+        assert!(!host.commands.same_queue(&other.commands));
+
+        // Rebuilding the same Thread identity from its exported state creates a new owner
+        // incarnation with its own queue, never a second handle to the original queue.
+        let saved = host.export_state().await.unwrap();
+        let restored = AgentHost::restore_current(saved.into_current(), None).unwrap();
+        assert!(!host.same_instance(&restored));
+        assert!(!host.commands.same_queue(&restored.commands));
+        assert!(restored.same_instance(&restored.clone()));
+
+        host.close().await.unwrap();
+        other.close().await.unwrap();
+        restored.close().await.unwrap();
     }
 
     #[tokio::test]
@@ -1588,7 +1725,7 @@ mod idle_close_tests {
         assert!(futures::poll!(&mut close).is_pending());
 
         // Let the owner accept the idle close and exit before its caller resumes.
-        thread.user_commands.closed().await;
+        thread.commands.exited().cancelled().await;
         assert!(close.await.unwrap());
         assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closed);
     }

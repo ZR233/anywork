@@ -27,6 +27,74 @@ fn text(value: &str) -> ContextContent {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn current_between_steered_attempts_restores_original_context_and_consumes_new_input_once() {
+    use crate::context_preparation::user_ids;
+    let saved = crate::cancelled_live_usage::capture_between_steered_attempts().await;
+    // Exercise the persisted bytes, not only a live clone of the preparing owner.
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    let saved = ThreadCurrent::from_json(&bytes, &saved.thread_id).unwrap();
+    let previous_pricing = saved.state.usage_summary.pricing.actual.clone();
+    let (model, requests) = crate::support::ScriptedModel::new(&[]);
+    let restored = crate::support::restore_current(saved, Some(DynModelSession::new(model)))
+        .await
+        .unwrap();
+    assert_eq!(user_ids(&restored.snapshot().context), ["input:original"]);
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "capture/restore cannot admit pending work"
+    );
+    restored
+        .resume_current(
+            "restored-steer".into(),
+            ModelStepLimit::Limited(3.try_into().unwrap()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        user_ids(&requests.lock().unwrap()[0]),
+        ["input:original", "input:inserted"]
+    );
+    assert_eq!(
+        user_ids(&restored.snapshot().context),
+        ["input:original", "input:inserted"]
+    );
+    let effects = restored.effects().await.unwrap();
+    let consumed: Vec<_> = effects
+        .iter()
+        .flat_map(|effect| effect.inputs.iter())
+        .filter_map(|change| match change {
+            input::InputChange::Transition {
+                id,
+                state: input::InputState::Consumed { .. },
+                ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        consumed,
+        ["inserted"],
+        "an already-admitted original is not a new consumption"
+    );
+    let snapshot = restored.snapshot();
+    assert!(snapshot.inputs.is_empty());
+    assert_eq!(snapshot.usage_summary.totals.inference_count, 2);
+    assert_eq!(snapshot.usage_summary.totals.prompt_tokens, 4);
+    assert_eq!(snapshot.usage_summary.totals.completion_tokens, 2);
+    assert_eq!(snapshot.usage_summary.pricing.actual.known_calls, 1);
+    assert_eq!(
+        snapshot.usage_summary.pricing.actual.confirmed_costs,
+        previous_pricing.confirmed_costs
+    );
+    assert_eq!(snapshot.usage_summary.throughput.completion_tokens, 0);
+    assert_eq!(snapshot.usage_summary.throughput.response_millis, 0);
+    assert!(snapshot.continuation.is_none());
+    restored.close().await.unwrap();
+}
+
 fn call(id: &str) -> ModelToolCall {
     ModelToolCall {
         call_id: id.into(),
@@ -588,17 +656,56 @@ fn background_ack_keeps_original_message_identity_and_never_gets_second_tool_res
     result.delivered_context.clear();
     current.state.deliveries = vec![result.clone()].into();
     current.apply_saved_local_deliveries_once().unwrap();
-    let sequence = current.state.inbox[0].sequence;
+    let sequence = current
+        .state
+        .inbox
+        .first()
+        .expect("the resident inbox keeps its record")
+        .sequence;
     current.state.deliveries = vec![result].into();
     current.apply_saved_local_deliveries_once().unwrap();
     current.normalize_unpaired_old_calls_as_unknown().unwrap();
     assert_eq!(current.state.inbox.len(), 1);
-    assert_eq!(current.state.inbox[0].message.id, "original-result-message");
-    assert!(current.state.inbox[0].message.context.is_empty());
-    assert_eq!(current.state.inbox[0].sequence, sequence);
+    assert_eq!(
+        current
+            .state
+            .inbox
+            .first()
+            .expect("the resident inbox keeps its record")
+            .message
+            .id,
+        "original-result-message"
+    );
+    assert!(
+        current
+            .state
+            .inbox
+            .first()
+            .expect("the resident inbox keeps its record")
+            .message
+            .context
+            .is_empty()
+    );
+    assert_eq!(
+        current
+            .state
+            .inbox
+            .first()
+            .expect("the resident inbox keeps its record")
+            .sequence,
+        sequence
+    );
     assert_eq!(current.state.context.records.len(), 2);
     current.state.context.validate_complete().unwrap();
-    assert_eq!(current.state.inbox[0].sequence, sequence);
+    assert_eq!(
+        current
+            .state
+            .inbox
+            .first()
+            .expect("the resident inbox keeps its record")
+            .sequence,
+        sequence
+    );
 }
 
 #[derive(Debug, Clone)]
@@ -2254,7 +2361,8 @@ async fn recovery_contents_cover_all_locations_and_core_validates_only_direct_re
             state: input::InputState::Pending,
         }]
         .into();
-        current.state.inbox = vec![any_agent::thread::inbox::InboxRecord {
+        let mut inbox = any_agent::thread::inbox::InboxRecords::default();
+        assert!(inbox.insert(any_agent::thread::inbox::InboxRecord {
             sequence: 1,
             message: any_agent::thread::inbox::ThreadMessage {
                 id: "inbox".into(),
@@ -2263,8 +2371,8 @@ async fn recovery_contents_cover_all_locations_and_core_validates_only_direct_re
                 payload: OpaquePayload::text("inbox"),
                 context: contents("inbox"),
             },
-        }]
-        .into();
+        }));
+        current.state.inbox = inbox;
         let mut result = delivery("delivery", ToolDeliveryTarget::CallResult);
         result.output = any_agent::tool::ToolOutput::from_data(
             serde_json::Value::String("result".into()),

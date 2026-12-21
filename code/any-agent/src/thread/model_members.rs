@@ -49,12 +49,18 @@ pub(super) struct MemberCall {
     pub(super) turn_id: String,
     pub(super) attempt_id: String,
     pub(super) cancellation: CancellationToken,
+    pub(super) sampling_cancel: CancellationToken,
+    pub(super) steer_requested_at: Option<tokio::time::Instant>,
     seen: MemberRegistry,
     error: Option<Arc<ThreadError>>,
     pub(super) generation: u32,
 }
 
 impl MemberCall {
+    pub(super) fn has_error(&self) -> bool {
+        self.error.is_some()
+    }
+
     pub(super) fn retains_members(&self) -> bool {
         !self
             .seen
@@ -64,16 +70,32 @@ impl MemberCall {
             .is_empty()
     }
 
+    pub(super) fn retains_content_members(&self) -> bool {
+        let seen = self
+            .seen
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Connection recovery facts retain resources but do not expose model content.
+        !seen.started.is_empty() || !seen.completed.is_empty()
+    }
+
     pub(super) fn new(
         receiver: tokio::sync::mpsc::Receiver<ModelMemberAdmission>,
         input: &StepInput,
         seen: MemberRegistry,
     ) -> Self {
+        // Turn cancellation propagates through member refusal to request-only sampling.
+        // Steering must never cancel the member or Turn tokens.
+        let cancellation = input.cancellation.child_token();
+        let sampling_cancel = cancellation.child_token();
         Self {
             receiver,
             turn_id: input.turn_id.clone(),
             attempt_id: input.attempt_id.clone(),
-            cancellation: input.cancellation.clone(),
+            cancellation,
+            sampling_cancel,
+            steer_requested_at: None,
             seen,
             error: None,
             generation: 0,
