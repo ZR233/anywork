@@ -245,6 +245,7 @@ async fn two_submit_prompts_before_first_output_keep_input_identity_turn_and_his
             "each input must be consumed once, in order, in the same Turn: {consumed:?}"
         );
         let mut originals = Vec::new();
+        let mut turn_text_channels = Vec::new();
         let mut cursor = None;
         loop {
             let page = history
@@ -259,6 +260,20 @@ async fn two_submit_prompts_before_first_output_keep_input_identity_turn_and_his
                 .await?;
             for event in page.entries {
                 let envelope = decode_event_envelope(&event)?;
+                if event.turn_id.as_deref() == Some(turn_id.as_str())
+                    && envelope.item_type == "text"
+                    && event.entity_id.as_deref() != Some(first.input_id.as_str())
+                    && event.entity_id.as_deref() != Some(second.input_id.as_str())
+                {
+                    turn_text_channels.push((
+                        event.seq,
+                        envelope.data["channel"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        envelope.meta.model_recovery.is_some(),
+                    ));
+                }
                 let expected = if event.entity_id.as_deref() == Some(first.input_id.as_str()) {
                     Some("original studio request")
                 } else if event.entity_id.as_deref() == Some(second.input_id.as_str()) {
@@ -295,6 +310,12 @@ async fn two_submit_prompts_before_first_output_keep_input_identity_turn_and_his
                     "answer includes the replacement",
                 ],
             "History must contain the ordered inputs and one real final answer, no cancelled answer: {originals:?}"
+        );
+        ensure!(
+            turn_text_channels.len() == 1
+                && turn_text_channels[0].1 == "final"
+                && !turn_text_channels[0].2,
+            "preempted Turn must emit only the replacement final text and no cancelled recovery row: {turn_text_channels:?}"
         );
         history.close().await;
         feed.close().await;
