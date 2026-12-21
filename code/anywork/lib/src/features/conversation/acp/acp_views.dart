@@ -7,7 +7,6 @@ export 'views/acp_start_composer_view.dart';
 export 'views/acp_status_bar_view.dart';
 export 'widgets/acp_configuration_bar.dart';
 export 'widgets/acp_content_block_view.dart';
-export 'widgets/acp_message_actions.dart';
 export 'widgets/acp_permission_dock.dart';
 export 'widgets/acp_plan_card.dart';
 export 'widgets/acp_slash_command_menu.dart';

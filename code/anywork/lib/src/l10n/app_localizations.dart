@@ -12471,23 +12471,17 @@ abstract class AppLocalizations {
   /// **'Connecting to ACP service…'**
   String get acpSessionConnectingTitle;
 
-  /// No description provided for @acpSessionConnectingSubtitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Initializing protocol handshake and negotiating capabilities.'**
-  String get acpSessionConnectingSubtitle;
-
   /// No description provided for @acpSessionReadyEmptyTitle.
   ///
   /// In en, this message translates to:
   /// **'ACP session is ready'**
   String get acpSessionReadyEmptyTitle;
 
-  /// No description provided for @acpSessionReadyEmptySubtitle.
+  /// No description provided for @acpSessionReadyEmptyWithService.
   ///
   /// In en, this message translates to:
-  /// **'Send a message below or adjust server options in the toolbar.'**
-  String get acpSessionReadyEmptySubtitle;
+  /// **'{serviceName} is ready'**
+  String acpSessionReadyEmptyWithService(String serviceName);
 
   /// No description provided for @acpCapabilityImage.
   ///
@@ -12579,11 +12573,11 @@ abstract class AppLocalizations {
   /// **'Loaded history is incomplete; displayed messages cannot be assumed complete.'**
   String get acpNoticeIncompleteHistory;
 
-  /// No description provided for @acpNoticeLoadReplay.
+  /// No description provided for @acpReconnectAction.
   ///
   /// In en, this message translates to:
-  /// **'Replayed history from external session'**
-  String get acpNoticeLoadReplay;
+  /// **'Reconnect'**
+  String get acpReconnectAction;
 
   /// No description provided for @acpStatusConnecting.
   ///
@@ -12915,6 +12909,60 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 activity} other{{count} activities}}'**
   String acpProcessGroupRunningActivitiesMeta(int count);
 
+  /// No description provided for @acpProcessGroupPartRead.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Read 1 item} other{Read {count} items}}'**
+  String acpProcessGroupPartRead(int count);
+
+  /// No description provided for @acpProcessGroupPartEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Edited 1 item} other{Edited {count} items}}'**
+  String acpProcessGroupPartEdit(int count);
+
+  /// No description provided for @acpProcessGroupPartExecute.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Ran 1 command} other{Ran {count} commands}}'**
+  String acpProcessGroupPartExecute(int count);
+
+  /// No description provided for @acpProcessGroupPartSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 search} other{{count} searches}}'**
+  String acpProcessGroupPartSearch(int count);
+
+  /// No description provided for @acpProcessGroupPartOtherTools.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 tool} other{{count} tools}}'**
+  String acpProcessGroupPartOtherTools(int count);
+
+  /// No description provided for @acpProcessGroupFailedPill.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} failed'**
+  String acpProcessGroupFailedPill(int count);
+
+  /// No description provided for @acpToolRawPayloadToggle.
+  ///
+  /// In en, this message translates to:
+  /// **'Raw arguments & output'**
+  String get acpToolRawPayloadToggle;
+
+  /// No description provided for @acpLiveWaitingResponse.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for response'**
+  String get acpLiveWaitingResponse;
+
+  /// No description provided for @acpLiveStreamingResponse.
+  ///
+  /// In en, this message translates to:
+  /// **'Generating response'**
+  String get acpLiveStreamingResponse;
+
   /// No description provided for @acpToolKindRead.
   ///
   /// In en, this message translates to:
@@ -13017,17 +13065,35 @@ abstract class AppLocalizations {
   /// **'Context compaction · {status}'**
   String acpUpdateCompaction(String status);
 
-  /// No description provided for @acpUpdateGeneric.
+  /// No description provided for @acpCompactionStatusInProgress.
   ///
   /// In en, this message translates to:
-  /// **'Session status updated'**
-  String get acpUpdateGeneric;
+  /// **'In progress'**
+  String get acpCompactionStatusInProgress;
 
-  /// No description provided for @acpCommandsSummary.
+  /// No description provided for @acpCompactionStatusCompleted.
   ///
   /// In en, this message translates to:
-  /// **'Available commands ({count})'**
-  String acpCommandsSummary(int count);
+  /// **'Completed'**
+  String get acpCompactionStatusCompleted;
+
+  /// No description provided for @acpCompactionStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get acpCompactionStatusFailed;
+
+  /// No description provided for @acpCompactionStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled'**
+  String get acpCompactionStatusCancelled;
+
+  /// No description provided for @acpCompactionSummaryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Context summary'**
+  String get acpCompactionSummaryTitle;
 
   /// No description provided for @acpHistorySubtitle.
   ///

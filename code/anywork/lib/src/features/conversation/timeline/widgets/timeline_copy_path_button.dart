@@ -54,6 +54,8 @@ class _TimelineCopyPathButtonState extends State<TimelineCopyPathButton> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
           child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
             child: Padding(
               padding: EdgeInsets.all(widget.padding),
               child: Icon(

@@ -433,6 +433,8 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             expandable: expandable,
             meta: rowMeta,
             essentialMeta: essentialMeta,
+            trailing: summary.trailing,
+            trailingSemantics: summary.trailingSemantics,
           );
         case TimelineToolIconData(
           :final icon,
@@ -466,6 +468,8 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             expandable: expandable,
             meta: rowMeta,
             essentialMeta: essentialMeta,
+            trailing: summary.trailing,
+            trailingSemantics: summary.trailingSemantics,
           );
       }
     }

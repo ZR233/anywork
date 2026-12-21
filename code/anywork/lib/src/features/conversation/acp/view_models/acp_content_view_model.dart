@@ -588,7 +588,7 @@ bool hasConversationalAcpContent(List<AcpConversationContentItem> content) {
       case AcpConversationToolItem():
         return true;
       case AcpConversationUpdateItem(:final update):
-        if (update is AcpNoticeView || update is AcpCompactionUpdateView) {
+        if (isAcpTimelineUpdate(update)) {
           return true;
         }
     }
@@ -596,34 +596,93 @@ bool hasConversationalAcpContent(List<AcpConversationContentItem> content) {
   return false;
 }
 
-AcpUpdatePresentation mapAcpUpdatePresentation(
+/// Only updates that belong in the conversation reading stream (protocol
+/// notices and context compaction progress/summaries). Control-plane updates
+/// (`UsageUpdate`, `AvailableCommandsUpdate`, `SessionInfoUpdate`) are owned by
+/// the status bar, header, and composer.
+bool isAcpTimelineUpdate(AcpSessionUpdateView update) =>
+    update is AcpNoticeView ||
+    update is AcpCompactionUpdateView ||
+    update is AcpCompactionSummaryChunkView;
+
+List<AcpContentBlockPresentation> _coalesceAcpContentBlocks(
+  Iterable<AcpContentBlockView> rawBlocks, {
+  required String itemId,
+}) {
+  final blocks = <AcpContentBlockPresentation>[];
+  var text = StringBuffer();
+  var blockIndex = 0;
+
+  void flush() {
+    if (text.isEmpty) return;
+    blocks.add(AcpContentBlockPresentation.text(text: text.toString()));
+    text = StringBuffer();
+    blockIndex++;
+  }
+
+  for (final content in rawBlocks) {
+    if (content case AcpTextContentView(text: final value)) {
+      text.write(value);
+    } else {
+      flush();
+      blocks.add(
+        mapAcpContentBlock(content, fallbackKey: '$itemId:summary:$blockIndex'),
+      );
+      blockIndex++;
+    }
+  }
+  flush();
+  return blocks;
+}
+
+AcpUpdatePresentation? mapAcpUpdatePresentation(
   AcpSessionUpdateView update, {
-  bool superseded = false,
+  String itemId = 'update',
+  List<AcpContentBlockView> extraSummaryBlocks = const [],
 }) => switch (update) {
-  AcpNoticeView(:final title, :final description) =>
-    AcpUpdatePresentation.notice(title: title, description: description),
-  AcpUsageUpdateView(:final used, :final size, :final cost) =>
-    superseded
-        ? const AcpUpdatePresentation.superseded()
-        : AcpUpdatePresentation.usage(
-            usedFormatted: formatCompactBigIntTokens(used),
-            sizeFormatted: formatCompactBigIntTokens(size),
-            costLabel: cost == null ? null : '${cost.amount} ${cost.currency}',
-          ),
-  AcpCompactionUpdateView(:final status, :final error) =>
-    AcpUpdatePresentation.compaction(
-      statusLabel: status.other ?? status.kind.name,
-      errorMessage: error is AcpFieldValue<String> ? error.value : null,
-      inProgress: status.kind == AcpCompactionStatusKindView.inProgress,
+  AcpNoticeView(:final severity, :final title, :final description) =>
+    AcpUpdatePresentation.notice(
+      severity: switch (severity.kind) {
+        AcpNoticeSeverityKindView.warning => AcpNoticeSeverityKind.warning,
+        AcpNoticeSeverityKindView.error => AcpNoticeSeverityKind.error,
+        AcpNoticeSeverityKindView.info ||
+        AcpNoticeSeverityKindView.other => AcpNoticeSeverityKind.info,
+      },
+      title: title,
+      description: description,
     ),
-  AcpAvailableCommandsUpdateView(:final commands) =>
-    superseded || commands.isEmpty
-        ? const AcpUpdatePresentation.superseded()
-        : AcpUpdatePresentation.availableCommands(
-            commands: mapAcpSlashCommands(commands),
-          ),
-  AcpSessionInfoUpdateView() => const AcpUpdatePresentation.superseded(),
-  _ => const AcpUpdatePresentation.generic(),
+  AcpCompactionUpdateView(:final status, :final summary, :final error) => () {
+    final rawSummary = <AcpContentBlockView>[
+      if (summary case AcpFieldValue<List<AcpContentBlockView>>(:final value))
+        ...value,
+      ...extraSummaryBlocks,
+    ];
+    return AcpUpdatePresentation.compaction(
+      status: switch (status.kind) {
+        AcpCompactionStatusKindView.inProgress =>
+          AcpCompactionStatusKind.inProgress,
+        AcpCompactionStatusKindView.completed =>
+          AcpCompactionStatusKind.completed,
+        AcpCompactionStatusKindView.failed => AcpCompactionStatusKind.failed,
+        AcpCompactionStatusKindView.cancelled =>
+          AcpCompactionStatusKind.cancelled,
+        AcpCompactionStatusKindView.other => AcpCompactionStatusKind.other,
+      },
+      rawStatus: status.other,
+      summaryBlocks: rawSummary.isEmpty
+          ? const []
+          : _coalesceAcpContentBlocks(rawSummary, itemId: itemId),
+      errorMessage: error is AcpFieldValue<String> ? error.value : null,
+    );
+  }(),
+  AcpCompactionSummaryChunkView(:final content) =>
+    AcpUpdatePresentation.compactionSummary(
+      blocks: _coalesceAcpContentBlocks([
+        content,
+        ...extraSummaryBlocks,
+      ], itemId: itemId),
+    ),
+  _ => null,
 };
 
 AcpTimelineItemPresentation mapAcpTimelineItem({
@@ -632,6 +691,7 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
   int partIndex = 0,
   required AcpConversationContentItem item,
   required bool isLastAndRunning,
+  List<AcpContentBlockView> extraSummaryBlocks = const [],
 }) {
   final itemId = item is AcpConversationMessageItem && item.operationId != null
       ? '$threadId:composer:${item.targetInstance}:${item.operationId}'
@@ -706,7 +766,13 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
     AcpConversationUpdateItem(:final update) =>
       AcpTimelineItemPresentation.sessionUpdate(
         id: itemId,
-        update: mapAcpUpdatePresentation(update),
+        update:
+            mapAcpUpdatePresentation(
+              update,
+              itemId: itemId,
+              extraSummaryBlocks: extraSummaryBlocks,
+            ) ??
+            const AcpUpdatePresentation.notice(title: ''),
       ),
   };
 }

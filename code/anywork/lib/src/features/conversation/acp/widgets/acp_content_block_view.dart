@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:anywork_client/models.dart'
     show AcpSubmittedAttachment, AcpAttachmentDelivery;
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
@@ -364,25 +363,27 @@ class _AcpResourceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final uriText = Text(
-      uri,
-      style: context.text.labelSmall?.copyWith(
-        color: context.colors.onSurfaceVariant,
-        fontFamily: studioCodeFontFamily,
+    final uriText = Tooltip(
+      message: uri,
+      child: Text(
+        uri,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: context.text.labelSmall?.copyWith(
+          color: context.colors.onSurfaceVariant,
+          fontFamily: studioCodeFontFamily,
+        ),
       ),
     );
     return StudioPanel(
       backgroundColor: context.colors.surfaceContainerLow,
       borderColor: context.colors.outlineVariant,
       radius: StudioRadii.md,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Icon(icon, size: 18, color: context.colors.onSurfaceVariant),
-          ),
+          StudioIconBadge(icon: icon, size: 30),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -390,8 +391,9 @@ class _AcpResourceCard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Wrap(
-                  spacing: 8,
+                  spacing: 6,
                   runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
                       label,
@@ -399,46 +401,59 @@ class _AcpResourceCard extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    if (badgeText case final mime? when mime.isNotEmpty) ...[
-                      Text(mime, style: context.text.labelSmall),
-                    ],
+                    if (badgeText case final mime? when mime.isNotEmpty)
+                      StudioPill(label: mime, tone: StudioTone.neutral),
                   ],
                 ),
                 if (description case final desc?
                     when desc.trim().isNotEmpty) ...[
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 2),
                   Text(
                     desc,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: context.text.bodySmall?.copyWith(
                       color: context.colors.onSurfaceVariant,
                     ),
                   ),
                 ],
-                const SizedBox(height: 3),
+                const SizedBox(height: 2),
                 SelectionContainer.maybeOf(context) == null
                     ? SelectionArea(child: uriText)
                     : uriText,
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    IconButton(
-                      tooltip: context.l10n.acpContentCopyUri,
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () =>
-                          Clipboard.setData(ClipboardData(text: uri)),
-                      icon: const Icon(Icons.copy_rounded, size: 15),
-                    ),
-                    if (canOpen && onOpen != null)
-                      TextButton.icon(
-                        onPressed: onOpen,
-                        icon: const Icon(Icons.open_in_new_rounded, size: 15),
-                        label: Text(context.l10n.acpContentOpenLink),
-                      ),
-                  ],
-                ),
               ],
             ),
+          ),
+          const SizedBox(width: 6),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              StudioCopyIconButton(
+                text: uri,
+                tooltip: context.l10n.acpContentCopyUri,
+                iconSize: 15,
+                padding: const EdgeInsets.all(4),
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              ),
+              if (canOpen && onOpen != null)
+                SelectionContainer.disabled(
+                  child: IconButton(
+                    tooltip: context.l10n.acpContentOpenLink,
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 16,
+                    padding: const EdgeInsets.all(4),
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    onPressed: onOpen,
+                    icon: Icon(
+                      Icons.open_in_new_rounded,
+                      color: context.colors.primary,
+                    ),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -494,15 +509,19 @@ class _AcpEmbeddedTextResource extends StatelessWidget {
       children: [
         Expanded(child: disclosure),
         const SizedBox(width: 4),
-        IconButton(
-          key: ValueKey('acp-open-markdown:$uri'),
-          visualDensity: VisualDensity.compact,
-          iconSize: 17,
-          tooltip: context.l10n.openMarkdownInSidebar,
-          onPressed: () => onOpenMarkdown!(uri, text),
-          icon: Icon(
-            Icons.chrome_reader_mode_outlined,
-            color: context.colors.primary,
+        SelectionContainer.disabled(
+          child: IconButton(
+            key: ValueKey('acp-open-markdown:$uri'),
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            padding: const EdgeInsets.all(4),
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            tooltip: context.l10n.openMarkdownInSidebar,
+            onPressed: () => onOpenMarkdown!(uri, text),
+            icon: Icon(
+              Icons.chrome_reader_mode_outlined,
+              color: context.colors.primary,
+            ),
           ),
         ),
       ],

@@ -121,13 +121,18 @@ void main() {
       );
     });
 
-    Future<void> showPage(String threadId) async {
+    Future<void> showPage(String threadId, {bool settle = true}) async {
       await tester.pumpWidget(
         harness.scope(
           AcpWorkspaceConnector(key: ValueKey(threadId), threadId: threadId),
         ),
       );
-      await tester.pumpAndSettle();
+      if (settle) {
+        await tester.pumpAndSettle();
+      } else {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+      }
       expect(tester.takeException(), isNull);
     }
 
@@ -299,7 +304,7 @@ void main() {
     expect(prompt.target, same(harness.owner.state.target));
     expect(prompt.text, 'ACP 消息');
     admission.complete(run);
-    await tester.pumpAndSettle();
+    await flushUi();
     expect(draft.state.draft, isEmpty);
     expect(draft.state.submissionRevision, greaterThan(0));
     expect(harness.owner.state.activeRun, run);
@@ -312,7 +317,7 @@ void main() {
     expect(harness.owner.state.sendPending, isFalse);
     expect(harness.owner.state.configPending, isFalse);
     await tester.tap(find.byKey(ComposerConfigurationBar.moreKey));
-    await tester.pumpAndSettle();
+    await flushUi();
     expect(
       tester
           .widget<CheckboxMenuButton>(
@@ -332,7 +337,7 @@ void main() {
     );
     expect(prompts, hasLength(1));
     await tester.tap(find.byKey(ComposerConfigurationBar.moreKey));
-    await tester.pumpAndSettle();
+    await flushUi();
     debugPrint('ACP configuration locked while generation is active');
 
     const permissions = [
@@ -394,7 +399,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await flushUi();
       for (final option in permissions) {
         expect(find.text(option.name), findsOneWidget);
       }
@@ -406,7 +411,7 @@ void main() {
       );
       await tester.ensureVisible(button);
       await tester.tap(button);
-      await tester.pumpAndSettle();
+      await flushUi();
       final answer =
           harness.port.calls.last.$2 as AcpPermissionAnswerRequestView;
       expect(answer.permissionId, same(id));
@@ -438,9 +443,9 @@ void main() {
       ),
     );
     harness.entry(acpTextEntry(3, '流式回复'));
-    await tester.pumpAndSettle();
+    await flushUi();
     await tester.enterText(find.byType(TextField), '下一条草稿');
-    await tester.pumpAndSettle();
+    await flushUi();
     expect(find.text('流式回复'), findsOneWidget);
 
     // A -> B -> A replaces the real component subtree, allowing autoDispose
@@ -481,7 +486,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(harness.source.closeSignals, 0);
     expect(ownerB.state.activeRun, isNull);
-    await showPage('thread');
+    await showPage('thread', settle: false);
     final container = ProviderScope.containerOf(
       tester.element(find.byType(AcpConversationContentView)),
     );

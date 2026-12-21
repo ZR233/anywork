@@ -58,11 +58,20 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
     _window.update(history);
     final generation = _window.generation;
     final oldestId = _window.rows.firstOrNull?.id;
+    final header = ref.watch(acpTimelineHeaderViewModelProvider(threadId));
     final content = AcpConversationContentView(
       key: ValueKey((threadId, generation)),
       threadId: threadId,
-      header: ref.watch(acpTimelineHeaderViewModelProvider(threadId)),
+      header: header,
       rows: _window.rows,
+      onReconnect: header.canRecover
+          ? () => unawaited(
+              ref
+                  .read(anyworkClientProvider)
+                  .openAcpConversation(threadId)
+                  .then((_) {}, onError: (Object _) {}),
+            )
+          : null,
       onLoadEarlier: _window.hasEarlier
           ? () async {
               if (!mounted || widget.threadId != threadId) return;

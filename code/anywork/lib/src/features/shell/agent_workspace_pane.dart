@@ -72,9 +72,9 @@ class AgentWorkspacePane extends ConsumerWidget {
     final threadId = this.threadId;
     if (threadId == null) return const _StudioStartPage();
     return switch (ref.watch(conversationBackendViewModelProvider(threadId))) {
-      ConversationBackendKind.acp => AcpWorkspaceConnector(
+      ConversationBackendKind.acp => LatestScrollScope(
         key: ValueKey('acp-workspace-$threadId'),
-        threadId: threadId,
+        child: AcpWorkspaceConnector(threadId: threadId),
       ),
       ConversationBackendKind.loading => const Center(
         key: ValueKey('agent-workspace-loading'),

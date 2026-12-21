@@ -128,10 +128,12 @@ abstract class AcpTimelineHeaderViewState with _$AcpTimelineHeaderViewState {
   const factory AcpTimelineHeaderViewState({
     @Default(true) bool loading,
     @Default(false) bool ready,
+    @Default(false) bool running,
     @Default(false) bool disconnected,
     @Default(false) bool observationEnded,
+    @Default(false) bool canRecover,
     @Default(false) bool hasConversationalContent,
-    @Default(<AcpCapabilityKind>[]) List<AcpCapabilityKind> capabilities,
+    String? serviceName,
     @Default(<AcpSlashCommandPresentation>[])
     List<AcpSlashCommandPresentation> availableCommands,
     String? errorMessage,
@@ -202,33 +204,29 @@ abstract class AcpDecodedImagePresentation with _$AcpDecodedImagePresentation {
   }) = _AcpDecodedImagePresentation;
 }
 
+enum AcpNoticeSeverityKind { info, warning, error }
+
+enum AcpCompactionStatusKind { inProgress, completed, failed, cancelled, other }
+
 @freezed
 sealed class AcpUpdatePresentation with _$AcpUpdatePresentation {
   const factory AcpUpdatePresentation.notice({
+    @Default(AcpNoticeSeverityKind.info) AcpNoticeSeverityKind severity,
     required String title,
     String? description,
   }) = AcpNoticeUpdatePresentation;
 
-  const factory AcpUpdatePresentation.usage({
-    required String usedFormatted,
-    required String sizeFormatted,
-    String? costLabel,
-  }) = AcpUsageUpdatePresentation;
-
   const factory AcpUpdatePresentation.compaction({
-    required String statusLabel,
+    required AcpCompactionStatusKind status,
+    String? rawStatus,
+    @Default(<AcpContentBlockPresentation>[])
+    List<AcpContentBlockPresentation> summaryBlocks,
     String? errorMessage,
-    @Default(false) bool inProgress,
   }) = AcpCompactionUpdatePresentation;
 
-  const factory AcpUpdatePresentation.availableCommands({
-    required List<AcpSlashCommandPresentation> commands,
-  }) = AcpCommandsUpdatePresentation;
-
-  const factory AcpUpdatePresentation.superseded() =
-      AcpSupersededUpdatePresentation;
-
-  const factory AcpUpdatePresentation.generic() = AcpGenericUpdatePresentation;
+  const factory AcpUpdatePresentation.compactionSummary({
+    required List<AcpContentBlockPresentation> blocks,
+  }) = AcpCompactionSummaryUpdatePresentation;
 }
 
 @freezed

@@ -8,8 +8,9 @@ import '../../../../../../shared/studio_chrome.dart';
 import '../../../state/patch_presentation.dart';
 import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
-import '../../../widgets/timeline_patch_diff_view.dart';
 import '../../../widgets/timeline_copy_path_button.dart';
+import '../../../widgets/timeline_expandable_item.dart';
+import '../../../widgets/timeline_patch_diff_view.dart';
 import '../../support/structured_tool_adapter.dart';
 import '../../support/terminal_detail_body.dart';
 import '../../support/tool_detail_values.dart';
@@ -61,6 +62,27 @@ class AcpToolItem extends TimelineToolItemAdapter {
   final TimelineToolItemAdapter? Function(String toolName)? hostStyleLookup;
 
   static const String contractPrefix = 'acp.tool';
+
+  /// Pure static icon resolver for process group headers (avoids creating and
+  /// disposing a temporary [TimelineToolItemController] during build).
+  static IconData resolveHeaderIcon(
+    TimelineToolPresentation item, {
+    String? kind,
+  }) {
+    if (item.acpProgram != null || item.acpHostToolName == 'anywork_run_code') {
+      return Icons.code;
+    }
+    final trimmedKind = kind?.trim();
+    if (trimmedKind != null && trimmedKind.isNotEmpty) {
+      return acpToolKindIcon(trimmedKind);
+    }
+    final contract = item.presentationContract;
+    if (contract.startsWith('$contractPrefix.')) {
+      final suffix = contract.substring(contractPrefix.length + 1).trim();
+      if (suffix.isNotEmpty) return acpToolKindIcon(suffix);
+    }
+    return acpToolKindIcon(null);
+  }
 
   @override
   String get id => contractPrefix;
@@ -152,6 +174,16 @@ class AcpToolItem extends TimelineToolItemAdapter {
       meta = kindLabel;
     }
 
+    var additions = 0;
+    var deletions = 0;
+    for (final doc in scope?.diffs ?? const <TimelinePatchDocument>[]) {
+      for (final file in doc.files) {
+        additions += file.additions;
+        deletions += file.deletions;
+      }
+    }
+    final hasDiffStats = additions > 0 || deletions > 0;
+
     final cardKey =
         scope?.cardKey ??
         (item.toolCallId.trim().isNotEmpty
@@ -164,6 +196,12 @@ class AcpToolItem extends TimelineToolItemAdapter {
       meta: execution ? null : meta,
       essentialMeta: execution ? state : null,
       keepEssentialMetaExpanded: execution,
+      trailing: hasDiffStats
+          ? TimelineDiffStatBadge(additions: additions, deletions: deletions)
+          : null,
+      trailingSemantics: hasDiffStats
+          ? l10n.timelineDiffStatLabel(additions, deletions)
+          : null,
       active: active,
       isIssue: isIssue,
       cardKey: cardKey,
@@ -261,12 +299,27 @@ class AcpToolItem extends TimelineToolItemAdapter {
       return null;
     }
 
-    final metaStyle = buildContext.text.bodySmall?.copyWith(
-      color: buildContext.colors.onSurfaceVariant,
-      fontFamily: studioCodeFontFamily,
-    );
     final nestedCardColor = buildContext.colors.surfaceContainerLowest;
     final nestedBorder = Border.all(color: buildContext.colors.outlineVariant);
+    final isFailed = item.statusString == 'failed';
+    final hasPrimaryOutput = diffs.isNotEmpty || contentBlocks.isNotEmpty;
+    final foldRawPayload = hasPrimaryOutput && !isFailed;
+    final rawPayloadBlocks = <Widget>[
+      if (!execution && hasArguments)
+        StudioCodeBlock(
+          text: item.arguments,
+          language: l10n.timelineToolArguments,
+          horizontalScroll: false,
+          backgroundColor: nestedCardColor,
+        ),
+      if (!execution && hasOutput)
+        StudioCodeBlock(
+          text: item.output,
+          language: l10n.timelineToolOutput,
+          horizontalScroll: false,
+          backgroundColor: nestedCardColor,
+        ),
+    ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -287,22 +340,20 @@ class AcpToolItem extends TimelineToolItemAdapter {
             rawResult: result == null ? null : item.output,
           ),
         if (locations.isNotEmpty || terminals.isNotEmpty)
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
             children: [
               for (final location in locations)
-                _AcpToolMetaRow(
+                _AcpToolMetaChip(
                   icon: Icons.place_outlined,
                   text: location,
-                  style: metaStyle,
                   copyText: location,
                 ),
               for (final terminal in terminals)
-                _AcpToolMetaRow(
+                _AcpToolMetaChip(
                   icon: Icons.terminal_rounded,
                   text: l10n.acpToolTerminalPrefix(terminal),
-                  style: metaStyle,
                 ),
             ],
           ),
@@ -315,55 +366,69 @@ class AcpToolItem extends TimelineToolItemAdapter {
             border: nestedBorder,
           ),
         ...contentBlocks,
-        if (!execution && hasArguments)
-          StudioCodeBlock(
-            text: item.arguments,
-            language: l10n.timelineToolArguments,
-            horizontalScroll: false,
-            backgroundColor: nestedCardColor,
-          ),
-        if (!execution && hasOutput)
-          StudioCodeBlock(
-            text: item.output,
-            language: l10n.timelineToolOutput,
-            horizontalScroll: false,
-            backgroundColor: nestedCardColor,
-          ),
+        if (rawPayloadBlocks.isNotEmpty && foldRawPayload)
+          TimelineExpandableItem(
+            disclosureKey: ValueKey('acp-tool-raw-payload:${item.id}'),
+            titleBuilder: (_, expanded) => TimelineActivityRow(
+              icon: Icons.data_object_outlined,
+              label: l10n.acpToolRawPayloadToggle,
+              expanded: expanded,
+            ),
+            detailChildren: rawPayloadBlocks,
+          )
+        else
+          ...rawPayloadBlocks,
       ],
     );
   }
 }
 
-class _AcpToolMetaRow extends StatelessWidget {
-  const _AcpToolMetaRow({
+class _AcpToolMetaChip extends StatelessWidget {
+  const _AcpToolMetaChip({
     required this.icon,
     required this.text,
-    this.style,
     this.copyText,
   });
 
   final IconData icon;
   final String text;
-  final TextStyle? style;
   final String? copyText;
 
   @override
   Widget build(BuildContext context) {
     final copyValue = copyText;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 2),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 3),
-            child: Icon(icon, size: 13, color: context.colors.onSurfaceVariant),
-          ),
-          const SizedBox(width: 6),
-          Expanded(child: Text(text, style: style, softWrap: true)),
-          if (copyValue != null && copyValue.trim().isNotEmpty)
-            TimelineCopyPathButton(path: copyValue, padding: 2),
-        ],
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: context.colors.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(StudioRadii.sm),
+        border: Border.all(
+          color: context.colors.outlineVariant.withValues(alpha: 0.7),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Icon(icon, size: 13, color: context.colors.onSurfaceVariant),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                text,
+                softWrap: true,
+                style: context.text.labelSmall?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                  fontFamily: studioCodeFontFamily,
+                ),
+              ),
+            ),
+            if (copyValue != null && copyValue.trim().isNotEmpty) ...[
+              const SizedBox(width: 4),
+              TimelineCopyPathButton(path: copyValue, padding: 2),
+            ],
+          ],
+        ),
       ),
     );
   }

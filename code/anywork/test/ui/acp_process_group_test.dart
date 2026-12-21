@@ -385,13 +385,19 @@ void main() {
         ),
       );
       expect(find.byType(TimelineToolItemView), findsOneWidget);
-      expect(find.text('完整参数不可隐藏'), findsOneWidget);
-      expect(find.text('完整输出'), findsOneWidget);
       expect(
         find.byType(TimelinePatchDiffView),
         patch ? findsOneWidget : findsNothing,
       );
-      if (patch) expect(find.text('sample.txt'), findsOneWidget);
+      if (patch) {
+        expect(find.text('sample.txt'), findsOneWidget);
+        expect(find.text('原始参数与输出'), findsOneWidget);
+        expect(find.text('完整参数不可隐藏'), findsNothing);
+        await tester.tap(find.text('原始参数与输出'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('完整参数不可隐藏'), findsOneWidget);
+      expect(find.text('完整输出'), findsOneWidget);
     });
   }
 
@@ -444,8 +450,11 @@ void main() {
         ),
       );
       expect(find.byType(AcpToolCard), findsNothing);
-      expect(find.text('过程 · 3 项活动 · 1 个工具'), findsOneWidget);
-      expect(find.text('1 个工具失败'), findsNothing);
+      expect(find.text('编辑 1 项'), findsOneWidget);
+      expect(
+        find.text('1 项失败'),
+        status == AcpToolStatusKind.failed ? findsOneWidget : findsNothing,
+      );
       expect(find.byIcon(Icons.work_outline), findsOneWidget);
       expect(find.byIcon(Icons.error_outline), findsNothing);
 
@@ -629,9 +638,8 @@ void main() {
       items: const [
         AcpTimelineSessionUpdateItem(
           id: 'u1',
-          update: AcpUsageUpdatePresentation(
-            usedFormatted: '1,200',
-            sizeFormatted: '8,000',
+          update: AcpCompactionUpdatePresentation(
+            status: AcpCompactionStatusKind.completed,
           ),
         ),
       ],
@@ -692,7 +700,7 @@ void main() {
       ],
     );
     await tester.pumpAndSettle();
-    expect(find.text('过程 · 4 项活动 · 1 个工具'), findsOneWidget);
+    expect(find.text('编辑 1 项'), findsOneWidget);
     expect(find.text('追加通知'), findsOneWidget);
     source.value = sampleAcpProcessRow(id: 'different:process');
     await tester.pumpAndSettle();

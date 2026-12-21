@@ -96,12 +96,12 @@ void main() {
     final item = AcpTimelineItemPresentation.sessionUpdate(
       id: 'compaction-error',
       update: const AcpCompactionUpdatePresentation(
-        statusLabel: 'failed',
+        status: AcpCompactionStatusKind.failed,
         errorMessage: 'context limit exceeded',
-        inProgress: false,
       ),
     );
     await tester.pumpWidget(acpTestApp(AcpTimelineEntryView(item: item)));
+    expect(find.text('上下文压缩 · 失败'), findsOneWidget);
     expect(find.text('context limit exceeded'), findsNothing);
     await tester.tap(find.byType(TimelineActivityRow));
     await tester.pumpAndSettle();
@@ -109,4 +109,40 @@ void main() {
     expect(find.byType(TimelineToolDetailPanel), findsOneWidget);
     expect(find.text('context limit exceeded'), findsOneWidget);
   });
+
+  testWidgets(
+    'compaction summaries and notice severities render honestly without generic fallback',
+    (tester) async {
+      final compactionItem = AcpTimelineItemPresentation.sessionUpdate(
+        id: 'compaction-summary',
+        update: const AcpCompactionUpdatePresentation(
+          status: AcpCompactionStatusKind.completed,
+          summaryBlocks: [AcpTextBlockPresentation(text: '保留关键接口边界与重构决策。')],
+        ),
+      );
+      await tester.pumpWidget(
+        acpTestApp(AcpTimelineEntryView(item: compactionItem)),
+      );
+      expect(find.text('上下文压缩 · 已完成'), findsOneWidget);
+      expect(find.text('保留关键接口边界与重构决策。'), findsNothing);
+      await tester.tap(find.byType(TimelineActivityRow));
+      await tester.pumpAndSettle();
+      expect(find.text('保留关键接口边界与重构决策。'), findsOneWidget);
+
+      final warningNotice = AcpTimelineItemPresentation.sessionUpdate(
+        id: 'warn-notice',
+        update: const AcpNoticeUpdatePresentation(
+          severity: AcpNoticeSeverityKind.warning,
+          title: '连接波动',
+          description: '已自动恢复订阅',
+        ),
+      );
+      await tester.pumpWidget(
+        acpTestApp(AcpTimelineEntryView(item: warningNotice)),
+      );
+      expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+      expect(find.text('连接波动'), findsOneWidget);
+      expect(find.text('已自动恢复订阅'), findsOneWidget);
+    },
+  );
 }

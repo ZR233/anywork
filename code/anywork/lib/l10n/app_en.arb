@@ -3345,9 +3345,15 @@
   "acpBackendReadyBadge": "Enabled",
   "acpStartCreatingAction": "Starting…",
   "acpSessionConnectingTitle": "Connecting to ACP service…",
-  "acpSessionConnectingSubtitle": "Initializing protocol handshake and negotiating capabilities.",
   "acpSessionReadyEmptyTitle": "ACP session is ready",
-  "acpSessionReadyEmptySubtitle": "Send a message below or adjust server options in the toolbar.",
+  "acpSessionReadyEmptyWithService": "{serviceName} is ready",
+  "@acpSessionReadyEmptyWithService": {
+    "placeholders": {
+      "serviceName": {
+        "type": "String"
+      }
+    }
+  },
   "acpCapabilityImage": "Image input",
   "acpCapabilityAudio": "Audio input",
   "acpCapabilityEmbeddedContext": "Embedded context",
@@ -3363,7 +3369,7 @@
   "acpNoticeResumedWithoutHistory": "Resumed an external session without replaying prior messages; earlier history may exist on the peer.",
   "acpNoticeResidentWithoutObservation": "Attached to a resident session without prior stream history; earlier content is not assumed complete.",
   "acpNoticeIncompleteHistory": "Loaded history is incomplete; displayed messages cannot be assumed complete.",
-  "acpNoticeLoadReplay": "Replayed history from external session",
+  "acpReconnectAction": "Reconnect",
   "acpStatusConnecting": "Connecting",
   "acpStatusReady": "Ready",
   "acpStatusRunning": "Running",
@@ -3519,6 +3525,57 @@
       }
     }
   },
+  "acpProcessGroupPartRead": "{count, plural, =1{Read 1 item} other{Read {count} items}}",
+  "@acpProcessGroupPartRead": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupPartEdit": "{count, plural, =1{Edited 1 item} other{Edited {count} items}}",
+  "@acpProcessGroupPartEdit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupPartExecute": "{count, plural, =1{Ran 1 command} other{Ran {count} commands}}",
+  "@acpProcessGroupPartExecute": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupPartSearch": "{count, plural, =1{1 search} other{{count} searches}}",
+  "@acpProcessGroupPartSearch": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupPartOtherTools": "{count, plural, =1{1 tool} other{{count} tools}}",
+  "@acpProcessGroupPartOtherTools": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpProcessGroupFailedPill": "{count} failed",
+  "@acpProcessGroupFailedPill": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "acpToolRawPayloadToggle": "Raw arguments & output",
+  "acpLiveWaitingResponse": "Waiting for response",
+  "acpLiveStreamingResponse": "Generating response",
   "acpToolKindRead": "Read",
   "acpToolKindEdit": "Edit",
   "acpToolKindDelete": "Delete",
@@ -3560,15 +3617,11 @@
       }
     }
   },
-  "acpUpdateGeneric": "Session status updated",
-  "acpCommandsSummary": "Available commands ({count})",
-  "@acpCommandsSummary": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
+  "acpCompactionStatusInProgress": "In progress",
+  "acpCompactionStatusCompleted": "Completed",
+  "acpCompactionStatusFailed": "Failed",
+  "acpCompactionStatusCancelled": "Cancelled",
+  "acpCompactionSummaryTitle": "Context summary",
   "acpHistorySubtitle": "Browse peer sessions on this ACP service to load history or resume execution.",
   "acpMediaOpenLinkFailed": "Could not open link: {error}",
   "@acpMediaOpenLinkFailed": {

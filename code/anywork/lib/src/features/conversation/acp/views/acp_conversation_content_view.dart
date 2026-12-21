@@ -11,17 +11,18 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/latest_scroll.dart';
 import '../../../../shared/studio_chrome.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/widgets/attachment_display.dart';
 import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../../timeline/widgets/timeline_activity_row.dart';
 import '../../timeline/widgets/timeline_expandable_item.dart';
+import '../../timeline/widgets/timeline_prompt_bubble.dart';
 import '../../timeline/widgets/timeline_reasoning_view.dart';
 import '../state/acp_timeline_row.dart';
 import '../state/acp_view_state.dart';
 import '../widgets/acp_content_block_view.dart';
-import '../widgets/acp_message_actions.dart';
 import '../widgets/acp_tool_card.dart';
 
 typedef AcpFileDisplayWidgetBuilder = Widget Function(
@@ -29,6 +30,22 @@ typedef AcpFileDisplayWidgetBuilder = Widget Function(
   String displayId,
   Widget fallback,
 );
+
+/// Localizes ACP compaction statuses without leaking raw English enum names.
+String localizedAcpCompactionStatus(
+  AppLocalizations l10n,
+  AcpCompactionStatusKind status,
+  String? rawStatus,
+) => switch (status) {
+  AcpCompactionStatusKind.inProgress => l10n.acpCompactionStatusInProgress,
+  AcpCompactionStatusKind.completed => l10n.acpCompactionStatusCompleted,
+  AcpCompactionStatusKind.failed => l10n.acpCompactionStatusFailed,
+  AcpCompactionStatusKind.cancelled => l10n.acpCompactionStatusCancelled,
+  AcpCompactionStatusKind.other =>
+    rawStatus?.trim().isNotEmpty == true
+        ? rawStatus!.trim()
+        : l10n.timelineWaitUnknownStatus,
+};
 
 /// Pure conversation reading stream for ACP sessions.
 class AcpConversationContentView extends StatefulWidget {
@@ -39,6 +56,7 @@ class AcpConversationContentView extends StatefulWidget {
     required this.rows,
     required this.itemBuilder,
     this.onInsertSlashCommand,
+    this.onReconnect,
     this.onLoadEarlier,
     this.onReadEarlier,
     this.replaying = false,
@@ -49,6 +67,7 @@ class AcpConversationContentView extends StatefulWidget {
   final List<AcpTimelineRow> rows;
   final Widget Function(BuildContext context, AcpTimelineRow row) itemBuilder;
   final ValueChanged<String>? onInsertSlashCommand;
+  final VoidCallback? onReconnect;
   final Future<void> Function()? onLoadEarlier;
   final VoidCallback? onReadEarlier;
   final bool replaying;
@@ -64,14 +83,20 @@ class _AcpConversationContentViewState
   static const _agentId = 'agent';
   static const _olderPageThreshold = 0.15;
 
-  final _scrollController = ScrollController();
+  late ScrollController _scrollController;
+  final _latestScroll = GlobalKey<LatestScrollViewportState>();
   late InMemoryChatController _chatController;
   late Map<String, AcpTimelineRow> _rowsById;
+  late Map<String, int> _rowIndexById;
   var _readingTowardTop = false;
+  var _paused = false;
+  var _hasNewOutput = false;
+  var _pagingEarlier = false;
 
   @override
   void initState() {
     super.initState();
+    _scrollController = ScrollController();
     _chatController = InMemoryChatController(messages: _updateRows());
   }
 
@@ -80,10 +105,47 @@ class _AcpConversationContentViewState
     super.didUpdateWidget(oldWidget);
     if (oldWidget.threadId != widget.threadId) {
       _readingTowardTop = false;
+      _paused = false;
+      _hasNewOutput = false;
+      _pagingEarlier = false;
+      _scrollController.dispose();
+      _scrollController = ScrollController();
       _chatController.dispose();
       _chatController = InMemoryChatController(messages: _updateRows());
     } else if (!identical(oldWidget.rows, widget.rows)) {
+      final oldLastId = oldWidget.rows.lastOrNull?.id;
+      final newLast = widget.rows.lastOrNull;
+      final appendedUserMessage =
+          !widget.replaying &&
+          newLast != null &&
+          newLast.id != oldLastId &&
+          newLast is AcpTimelineMessageRow &&
+          newLast.item is AcpTimelineUserMessage;
       _syncMessages(_updateRows());
+      if (appendedUserMessage) {
+        _hasNewOutput = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            unawaited(_latestScroll.currentState?.requestLatest(force: true));
+          }
+        });
+      } else if (_paused &&
+          widget.rows.length >= oldWidget.rows.length &&
+          newLast != null) {
+        _hasNewOutput = true;
+      }
+    }
+  }
+
+  Future<void> _requestLoadEarlier() async {
+    final loadEarlier = widget.onLoadEarlier;
+    if (loadEarlier == null || _pagingEarlier) return;
+    _pagingEarlier = true;
+    try {
+      await loadEarlier();
+      await WidgetsBinding.instance.endOfFrame;
+    } finally {
+      if (mounted) _pagingEarlier = false;
     }
   }
 
@@ -95,7 +157,6 @@ class _AcpConversationContentViewState
     if (start < 0 ||
         start + count > messages.length ||
         !listEquals(existing, messages.sublist(start, start + count))) {
-      // An update such as a superseded notice can remove an interior row.
       unawaited(_chatController.setMessages(messages, animated: false));
       return;
     }
@@ -125,8 +186,7 @@ class _AcpConversationContentViewState
       _readingTowardTop = notification.direction == ScrollDirection.reverse;
       if (_readingTowardTop) widget.onReadEarlier?.call();
     }
-    final loadEarlier = widget.onLoadEarlier;
-    if (!_readingTowardTop || loadEarlier == null) return false;
+    if (!_readingTowardTop || widget.onLoadEarlier == null) return false;
     // Flyer 2.12 invokes its edge check on metrics changes. Deliver the same
     // demand when a drag or wheel crosses the edge with unchanged dimensions.
     final movingTowardTop = switch (notification) {
@@ -138,14 +198,13 @@ class _AcpConversationContentViewState
     final extent = metrics.maxScrollExtent - metrics.minScrollExtent;
     if (movingTowardTop &&
         metrics.extentAfter <= extent * _olderPageThreshold) {
-      unawaited(loadEarlier());
+      unawaited(_requestLoadEarlier());
     }
     return false;
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
-    final loadEarlier = widget.onLoadEarlier;
-    if (loadEarlier == null ||
+    if (widget.onLoadEarlier == null ||
         event is! PointerScrollEvent ||
         !_scrollController.hasClients) {
       return;
@@ -165,13 +224,16 @@ class _AcpConversationContentViewState
     // At the older edge Flutter clamps the wheel delta to zero and emits no
     // scroll notification. Let any nested scrollable consume the signal first.
     GestureBinding.instance.pointerSignalResolver.register(event, (event) {
-      unawaited(loadEarlier());
+      unawaited(_requestLoadEarlier());
       event.respond(allowPlatformDefault: false);
     });
   }
 
   List<Message> _updateRows() {
     _rowsById = {for (final row in widget.rows) row.id: row};
+    _rowIndexById = {
+      for (final (index, row) in widget.rows.indexed) row.id: index,
+    };
     // Flyer only needs row identity and sender for layout and send scrolling.
     // Streaming content updates the existing row without replacing its widget.
     return [
@@ -193,10 +255,28 @@ class _AcpConversationContentViewState
     super.dispose();
   }
 
-  List<Widget> _buildNotices(BuildContext context) {
+  List<Widget> _buildStickyRuntimeNotices(BuildContext context) {
     final l10n = context.l10n;
     final header = widget.header;
     final notices = <Widget>[];
+    final reconnectAction = header.canRecover && widget.onReconnect != null
+        ? FilledButton.tonal(
+            key: const ValueKey('acp-reconnect-button'),
+            onPressed: widget.onReconnect,
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: const Size(0, 32),
+            ),
+            child: Text(l10n.acpReconnectAction),
+          )
+        : null;
+    var actionAttached = false;
+    Widget? takeAction() {
+      if (actionAttached || reconnectAction == null) return null;
+      actionAttached = true;
+      return reconnectAction;
+    }
 
     if (header.errorMessage case final err?) {
       notices.add(
@@ -205,6 +285,8 @@ class _AcpConversationContentViewState
           title: l10n.acpNoticeErrorTitle,
           message: err,
           tone: StudioNoticeTone.danger,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          trailing: takeAction(),
         ),
       );
     }
@@ -214,6 +296,8 @@ class _AcpConversationContentViewState
           icon: Icons.link_off_rounded,
           message: l10n.acpNoticeDisconnected,
           tone: StudioNoticeTone.warning,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          trailing: takeAction(),
         ),
       );
     } else if (header.gapKind case final gap?) {
@@ -226,6 +310,8 @@ class _AcpConversationContentViewState
             AcpGapKind.encoding => l10n.acpNoticeGapEncoding,
           },
           tone: StudioNoticeTone.warning,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          trailing: takeAction(),
         ),
       );
     } else if (header.observationEnded &&
@@ -236,44 +322,107 @@ class _AcpConversationContentViewState
           icon: Icons.info_outline_rounded,
           message: l10n.acpNoticeObservationEnded,
           tone: StudioNoticeTone.neutral,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          trailing: takeAction(),
         ),
       );
     }
-    switch (header.historyKind) {
-      case AcpHistoryOriginKind.resumedWithoutHistory
-          when !header.loading && header.errorMessage == null:
-        notices.add(
-          StudioNotice(
-            icon: Icons.history_toggle_off_rounded,
-            message: l10n.acpNoticeResumedWithoutHistory,
-            tone: StudioNoticeTone.info,
-          ),
-        );
-      case AcpHistoryOriginKind.residentWithoutObservation:
-        notices.add(
-          StudioNotice(
-            icon: Icons.history_toggle_off_rounded,
-            message: l10n.acpNoticeResidentWithoutObservation,
-            tone: StudioNoticeTone.info,
-          ),
-        );
-      case AcpHistoryOriginKind.incomplete
-          when notices.isEmpty && !header.loading:
-        notices.add(
-          StudioNotice(
-            icon: Icons.warning_amber_rounded,
-            message: l10n.acpNoticeIncompleteHistory,
-            tone: StudioNoticeTone.warning,
-          ),
-        );
-      case AcpHistoryOriginKind.loadReplay:
-      case AcpHistoryOriginKind.newSession:
-      case AcpHistoryOriginKind.resumedWithoutHistory:
-      case AcpHistoryOriginKind.incomplete:
-      case null:
-        break;
-    }
     return notices;
+  }
+
+  Widget? _buildHistoryProvenanceStrip(
+    BuildContext context, {
+    required bool hasRuntimeNotices,
+  }) {
+    final l10n = context.l10n;
+    final header = widget.header;
+    final (IconData icon, String message, bool isWarning)? info = switch (header
+        .historyKind) {
+      AcpHistoryOriginKind.resumedWithoutHistory
+          when !header.loading && header.errorMessage == null =>
+        (
+          Icons.history_toggle_off_rounded,
+          l10n.acpNoticeResumedWithoutHistory,
+          false,
+        ),
+      AcpHistoryOriginKind.residentWithoutObservation => (
+        Icons.history_toggle_off_rounded,
+        l10n.acpNoticeResidentWithoutObservation,
+        false,
+      ),
+      AcpHistoryOriginKind.incomplete
+          when !hasRuntimeNotices && !header.loading =>
+        (Icons.warning_amber_rounded, l10n.acpNoticeIncompleteHistory, true),
+      _ => null,
+    };
+    if (info == null) return null;
+    final (icon, message, isWarning) = info;
+    final accent = isWarning
+        ? StudioTone.warning.foreground(context)
+        : context.colors.onSurfaceVariant;
+    final lineColor = context.colors.outlineVariant.withValues(alpha: 0.65);
+    return _CenteredReadingConstraint(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          children: [
+            Expanded(child: Divider(height: 1, color: lineColor)),
+            const SizedBox(width: 10),
+            Icon(icon, size: 14, color: accent),
+            const SizedBox(width: 6),
+            Flexible(
+              flex: 4,
+              child: Text(
+                message,
+                textAlign: TextAlign.center,
+                style: context.text.labelSmall?.copyWith(color: accent),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Divider(height: 1, color: lineColor)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget? _buildLiveRunningAnchor(BuildContext context) {
+    if (!widget.header.running || widget.rows.isEmpty) return null;
+    final last = widget.rows.last;
+    final tailAlreadyActive = switch (last) {
+      AcpTimelineProcessRow(:final active) => active,
+      AcpTimelineMessageRow(item: AcpTimelineThoughtItem(:final active)) =>
+        active,
+      AcpTimelineMessageRow(
+        item: AcpTimelineSessionUpdateItem(
+          update: AcpCompactionUpdatePresentation(:final status),
+        ),
+      ) =>
+        status == AcpCompactionStatusKind.inProgress,
+      _ => false,
+    };
+    if (tailAlreadyActive) return null;
+    final l10n = context.l10n;
+    final streamingText =
+        last is AcpTimelineMessageRow &&
+        last.item is AcpTimelineAssistantMessage;
+    return _CenteredReadingConstraint(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 2, bottom: 8),
+        child: TimelineActivityRow(
+          key: const ValueKey('acp-live-running-anchor'),
+          icon: streamingText ? Icons.edit_outlined : Icons.more_horiz_rounded,
+          indicatorStyle: streamingText
+              ? TimelineActivityIndicatorStyle.writing
+              : TimelineActivityIndicatorStyle.restingCat,
+          active: true,
+          label: streamingText
+              ? l10n.acpLiveStreamingResponse
+              : l10n.acpLiveWaitingResponse,
+          expandable: false,
+        ),
+      ),
+    );
   }
 
   @override
@@ -282,38 +431,75 @@ class _AcpConversationContentViewState
       header: widget.header,
       onInsertSlashCommand: widget.onInsertSlashCommand,
     );
-    final notices = _buildNotices(context);
-    final noticeColumn = notices.isEmpty
-        ? null
-        : _CenteredReadingConstraint(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              spacing: 8,
-              children: notices,
-            ),
-          );
+    final runtimeNotices = _buildStickyRuntimeNotices(context);
+    final provenanceStrip = _buildHistoryProvenanceStrip(
+      context,
+      hasRuntimeNotices: runtimeNotices.isNotEmpty,
+    );
+    final liveAnchor = _buildLiveRunningAnchor(context);
     final isEmpty = widget.rows.isEmpty;
+
     final topSliver = isEmpty
         ? SliverFillRemaining(
             hasScrollBody: false,
-            child: noticeColumn == null
-                ? Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Center(child: welcome),
-                  )
-                : Align(alignment: Alignment.topCenter, child: noticeColumn),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (provenanceStrip != null) ...[
+                    provenanceStrip,
+                    const SizedBox(height: 16),
+                  ],
+                  if (runtimeNotices.isEmpty) welcome,
+                ],
+              ),
+            ),
           )
-        : noticeColumn == null
+        : provenanceStrip == null
         ? null
         : SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.only(bottom: 16),
-              child: noticeColumn,
+              padding: const EdgeInsets.only(bottom: 12),
+              child: provenanceStrip,
             ),
           );
 
-    return LiveStatusMotionHost(
+    final Widget? bottomSliver;
+    if (!isEmpty &&
+        !widget.header.hasConversationalContent &&
+        runtimeNotices.isEmpty) {
+      bottomSliver = SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
+          child: Center(child: welcome),
+        ),
+      );
+    } else if (liveAnchor != null) {
+      bottomSliver = SliverToBoxAdapter(child: liveAnchor);
+    } else {
+      bottomSliver = null;
+    }
+
+    final viewport = LatestScrollViewport(
+      key: _latestScroll,
+      controller: _scrollController,
+      latestAtStart: true,
+      useScrollBehaviorScrollbar: true,
+      hasNewOutput: _hasNewOutput,
+      onPause: () {
+        if (!_paused && mounted) setState(() => _paused = true);
+      },
+      onResume: () async {
+        if (mounted && (_paused || _hasNewOutput)) {
+          setState(() {
+            _paused = false;
+            _hasNewOutput = false;
+          });
+        }
+        return true;
+      },
       child: SelectionArea(
         key: ValueKey(widget.threadId),
         child: Chat(
@@ -325,17 +511,7 @@ class _AcpConversationContentViewState
           builders: Builders(
             composerBuilder: (_) => const SizedBox.shrink(),
             emptyChatListBuilder: (_) => const SizedBox.shrink(),
-            scrollToBottomBuilder: (context, animation, onPressed) =>
-                ScrollToBottom(
-                  key: StudioDriverKeys.timelineReturnLatest,
-                  animation: animation,
-                  onPressed: onPressed,
-                  useComposerHeightForBottomOffset: false,
-                  icon: Tooltip(
-                    message: context.l10n.timelineJumpToLatest,
-                    child: const Icon(Icons.keyboard_arrow_down),
-                  ),
-                ),
+            scrollToBottomBuilder: (_, _, _) => const SizedBox.shrink(),
             chatAnimatedListBuilder: (_, _) => Listener(
               onPointerSignal: _onPointerSignal,
               child: NotificationListener<ScrollNotification>(
@@ -344,7 +520,9 @@ class _AcpConversationContentViewState
                   reversed: true,
                   itemBuilder: _buildItem,
                   scrollController: _scrollController,
-                  onEndReached: widget.onLoadEarlier,
+                  onEndReached: widget.onLoadEarlier == null
+                      ? null
+                      : _requestLoadEarlier,
                   paginationThreshold: _olderPageThreshold,
                   shouldScrollToEndWhenSendingMessage: !widget.replaying,
                   physics: const AlwaysScrollableScrollPhysics(),
@@ -352,25 +530,53 @@ class _AcpConversationContentViewState
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.manual,
                   topPadding: isEmpty ? 0 : 16,
-                  bottomPadding: 8,
+                  bottomPadding: 12,
                   topSliver: topSliver,
-                  bottomSliver:
-                      !isEmpty &&
-                          !widget.header.hasConversationalContent &&
-                          notices.isEmpty
-                      ? SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
-                            child: Center(child: welcome),
-                          ),
-                        )
-                      : null,
+                  bottomSliver: bottomSliver,
                 ),
               ),
             ),
           ),
         ),
       ),
+    );
+
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (runtimeNotices.isNotEmpty)
+          _CenteredReadingConstraint(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 10, bottom: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                spacing: 6,
+                children: runtimeNotices,
+              ),
+            ),
+          ),
+        Expanded(child: viewport),
+      ],
+    );
+
+    final hasWorkspaceScrollScope = LatestScrollScope.hasScope(context);
+    return LiveStatusMotionHost(
+      child: hasWorkspaceScrollScope
+          ? body
+          : LatestScrollScope(
+              child: Stack(
+                children: [
+                  Positioned.fill(child: body),
+                  const Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 8,
+                    child: ReturnToLatestButton(),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 
@@ -386,10 +592,16 @@ class _AcpConversationContentViewState
     if (isRemoved == true) return const SizedBox.shrink();
     final row = _rowsById[message.id];
     if (row == null) return const SizedBox.shrink();
-    return _CenteredReadingConstraint(
-      key: ValueKey(message.id),
-      child: widget.itemBuilder(context, row),
-    );
+    final rowIndex = _rowIndexById[row.id] ?? 0;
+    final startsNewTurn =
+        rowIndex > 0 &&
+        row is AcpTimelineMessageRow &&
+        row.item is AcpTimelineUserMessage;
+    Widget child = widget.itemBuilder(context, row);
+    if (startsNewTurn) {
+      child = Padding(padding: const EdgeInsets.only(top: 10), child: child);
+    }
+    return _CenteredReadingConstraint(key: ValueKey(message.id), child: child);
   }
 }
 
@@ -401,7 +613,7 @@ class _CenteredReadingConstraint extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 24),
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
@@ -420,33 +632,6 @@ class _EmptySessionState extends StatelessWidget {
 
   final AcpTimelineHeaderViewState header;
   final ValueChanged<String>? onInsertSlashCommand;
-
-  (IconData, String) _capabilityMeta(
-    AppLocalizations l10n,
-    AcpCapabilityKind capability,
-  ) => switch (capability) {
-    AcpCapabilityKind.image => (Icons.image_outlined, l10n.acpCapabilityImage),
-    AcpCapabilityKind.audio => (
-      Icons.graphic_eq_rounded,
-      l10n.acpCapabilityAudio,
-    ),
-    AcpCapabilityKind.embeddedContext => (
-      Icons.attach_file_rounded,
-      l10n.acpCapabilityEmbeddedContext,
-    ),
-    AcpCapabilityKind.loadSession => (
-      Icons.history_rounded,
-      l10n.acpCapabilityLoadSession,
-    ),
-    AcpCapabilityKind.resumeSession => (
-      Icons.play_circle_outline_rounded,
-      l10n.acpCapabilityResumeSession,
-    ),
-    AcpCapabilityKind.listSessions => (
-      Icons.list_alt_rounded,
-      l10n.acpCapabilityListSessions,
-    ),
-  };
 
   @override
   Widget build(BuildContext context) {
@@ -475,38 +660,16 @@ class _EmptySessionState extends StatelessWidget {
     }
 
     final commands = header.availableCommands.take(6).toList();
+    final serviceName = header.serviceName?.trim();
+    final title = serviceName != null && serviceName.isNotEmpty
+        ? l10n.acpSessionReadyEmptyWithService(serviceName)
+        : l10n.acpSessionReadyEmptyTitle;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        StudioEmptyState(
-          icon: Icons.hub_outlined,
-          title: l10n.acpSessionReadyEmptyTitle,
-          maxWidth: 460,
-        ),
-        if (header.capabilities.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final cap in header.capabilities)
-                  () {
-                    final (icon, label) = _capabilityMeta(l10n, cap);
-                    return StudioCompactChip(
-                      icon: icon,
-                      label: label,
-                      tooltip: label,
-                    );
-                  }(),
-              ],
-            ),
-          ),
-        ],
+        StudioEmptyState(icon: Icons.hub_outlined, title: title, maxWidth: 460),
         if (commands.isNotEmpty) ...[
-          const SizedBox(height: 14),
+          const SizedBox(height: 20),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
             child: Wrap(
@@ -515,23 +678,14 @@ class _EmptySessionState extends StatelessWidget {
               runSpacing: 8,
               children: [
                 for (final cmd in commands)
-                  Tooltip(
-                    message: [
-                      if (cmd.inputHint case final hint?) '/${cmd.name} $hint',
-                      if (cmd.description.isNotEmpty) cmd.description,
-                    ].join('\n'),
-                    child: ActionChip(
-                      key: ValueKey('acp-empty-cmd:${cmd.name}'),
-                      visualDensity: VisualDensity.compact,
-                      avatar: const Icon(Icons.terminal_rounded, size: 15),
-                      label: Text(
-                        '/${cmd.name}',
-                        style: context.text.labelMedium?.copyWith(
-                          fontFamily: studioCodeFontFamily,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      onPressed: onInsertSlashCommand == null
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minWidth: 220,
+                      maxWidth: 272,
+                    ),
+                    child: _SlashCommandQuickCard(
+                      command: cmd,
+                      onTap: onInsertSlashCommand == null
                           ? null
                           : () => onInsertSlashCommand!(cmd.name),
                     ),
@@ -541,6 +695,73 @@ class _EmptySessionState extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _SlashCommandQuickCard extends StatelessWidget {
+  const _SlashCommandQuickCard({required this.command, this.onTap});
+
+  final AcpSlashCommandPresentation command;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Material(
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(StudioRadii.md),
+        side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.65)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: ValueKey('acp-empty-cmd:${command.name}'),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.terminal_rounded, size: 14, color: colors.primary),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      '/${command.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.text.labelMedium?.copyWith(
+                        fontFamily: studioCodeFontFamily,
+                        fontWeight: FontWeight.w600,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  ),
+                  if (command.inputHint case final hint?
+                      when hint.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    StudioPill(label: hint, tone: StudioTone.neutral),
+                  ],
+                ],
+              ),
+              if (command.description.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  command.description,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -559,7 +780,7 @@ class AcpTimelineEntryView extends StatelessWidget {
     this.submittedImageBuilder,
     this.onOpenMarkdownResource,
     this.fileDisplayBuilder,
-    this.padding = const EdgeInsets.only(bottom: 14),
+    this.padding = const EdgeInsets.only(bottom: 12),
     this.workGroupMember = false,
     this.initiallyExpanded = false,
   });
@@ -578,11 +799,6 @@ class AcpTimelineEntryView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (item case AcpTimelineSessionUpdateItem(
-      update: AcpSupersededUpdatePresentation(),
-    )) {
-      return const SizedBox.shrink();
-    }
     final child = switch (item) {
       final AcpTimelineUserMessage user => _UserMessageBubble(
         item: user,
@@ -622,6 +838,10 @@ class AcpTimelineEntryView extends StatelessWidget {
       }(),
       final AcpTimelineSessionUpdateItem update => _SessionUpdateBlock(
         item: update,
+        isSafeLink: isSafeLink,
+        onOpenLink: onOpenLink,
+        imageBuilder: imageBuilder,
+        onOpenMarkdownResource: onOpenMarkdownResource,
       ),
     };
     return Padding(padding: padding, child: child);
@@ -685,7 +905,7 @@ String _plainCopyText(List<AcpContentBlockPresentation> blocks) {
   return buffer.toString();
 }
 
-class _UserMessageBubble extends StatelessWidget {
+class _UserMessageBubble extends StatefulWidget {
   const _UserMessageBubble({
     required this.item,
     this.isSafeLink,
@@ -703,8 +923,15 @@ class _UserMessageBubble extends StatelessWidget {
   final void Function(String uri, String text)? onOpenMarkdownResource;
 
   @override
+  State<_UserMessageBubble> createState() => _UserMessageBubbleState();
+}
+
+class _UserMessageBubbleState extends State<_UserMessageBubble> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
-    final bubbleColor = context.colors.surfaceContainerHigh;
+    final item = widget.item;
     final copyText = _plainCopyText(item.blocks);
     final images = <AttachmentImage>[];
     final files = <Widget>[];
@@ -714,8 +941,8 @@ class _UserMessageBubble extends StatelessWidget {
       final image = acpUserAttachmentImage(
         block,
         id: id,
-        userImageBuilder: userImageBuilder,
-        submittedImageBuilder: submittedImageBuilder,
+        userImageBuilder: widget.userImageBuilder,
+        submittedImageBuilder: widget.submittedImageBuilder,
       );
       if (image != null) {
         images.add(image);
@@ -732,9 +959,9 @@ class _UserMessageBubble extends StatelessWidget {
           AcpContentBlockView(
             id: id,
             block: block,
-            isSafeLink: isSafeLink ?? _defaultSafeLink,
-            onOpenLink: onOpenLink,
-            onOpenMarkdownResource: onOpenMarkdownResource,
+            isSafeLink: widget.isSafeLink ?? _defaultSafeLink,
+            onOpenLink: widget.onOpenLink,
+            onOpenMarkdownResource: widget.onOpenMarkdownResource,
           ),
         );
       }
@@ -750,58 +977,53 @@ class _UserMessageBubble extends StatelessWidget {
       );
     }
     return Align(
-      alignment: Alignment.centerRight,
+      alignment: AlignmentDirectional.centerEnd,
       child: ConstrainedBox(
         constraints: const BoxConstraints(
           maxWidth: StudioLayout.conversationPromptWidth,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: bubbleColor,
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  topRight: Radius.circular(6),
-                  bottomLeft: Radius.circular(16),
-                  bottomRight: Radius.circular(16),
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TimelinePromptBubble(
+                collapsible: true,
+                toggleKey: ValueKey('acp-user-bubble-toggle:${item.id}'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: body,
                 ),
               ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                child: AcpCollapsibleUserBubble(
-                  toggleKey: ValueKey('acp-user-bubble-toggle:${item.id}'),
-                  bubbleColor: bubbleColor,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: body,
+              if (copyText.trim().isNotEmpty) ...[
+                const SizedBox(height: 2),
+                StudioCopyIconButton(
+                  buttonKey: ValueKey('acp-copy-message:${item.id}'),
+                  text: copyText,
+                  tooltip: context.l10n.acpCopyMessage,
+                  copiedTooltip: context.l10n.timelineOutcomeCopied,
+                  iconSize: 14,
+                  padding: const EdgeInsets.all(4),
+                  constraints: const BoxConstraints(
+                    minWidth: 26,
+                    minHeight: 26,
                   ),
+                  idleOpacity: 0.38,
+                  revealed: _hovered,
                 ),
-              ),
-            ),
-            if (copyText.trim().isNotEmpty) ...[
-              const SizedBox(height: 2),
-              AcpCopyIconButton(
-                key: ValueKey('acp-copy-message:${item.id}'),
-                text: copyText,
-                tooltip: context.l10n.acpCopyMessage,
-                baseOpacity: 0.42,
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-class _AssistantProseBlock extends StatelessWidget {
+class _AssistantProseBlock extends StatefulWidget {
   const _AssistantProseBlock({
     required this.item,
     this.isSafeLink,
@@ -817,143 +1039,176 @@ class _AssistantProseBlock extends StatelessWidget {
   final void Function(String uri, String text)? onOpenMarkdownResource;
 
   @override
+  State<_AssistantProseBlock> createState() => _AssistantProseBlockState();
+}
+
+class _AssistantProseBlockState extends State<_AssistantProseBlock> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
+    final item = widget.item;
     final copyText = _plainCopyText(item.blocks);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (var i = 0; i < item.blocks.length; i++) ...[
-          if (i > 0) const SizedBox(height: 10),
-          AcpContentBlockView(
-            id: '${item.id}:$i',
-            block: item.blocks[i],
-            isSafeLink: isSafeLink ?? _defaultSafeLink,
-            onOpenLink: onOpenLink,
-            imageBuilder: imageBuilder,
-            onOpenMarkdownResource: onOpenMarkdownResource,
-          ),
-        ],
-        if (copyText.trim().isNotEmpty) ...[
-          const SizedBox(height: 4),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: AcpCopyIconButton(
-              key: ValueKey('acp-copy-message:${item.id}'),
-              text: copyText,
-              tooltip: context.l10n.acpCopyMessage,
-              baseOpacity: 0.5,
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < item.blocks.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            AcpContentBlockView(
+              id: '${item.id}:$i',
+              block: item.blocks[i],
+              isSafeLink: widget.isSafeLink ?? _defaultSafeLink,
+              onOpenLink: widget.onOpenLink,
+              imageBuilder: widget.imageBuilder,
+              onOpenMarkdownResource: widget.onOpenMarkdownResource,
             ),
-          ),
+          ],
+          if (copyText.trim().isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: StudioCopyIconButton(
+                buttonKey: ValueKey('acp-copy-message:${item.id}'),
+                text: copyText,
+                tooltip: context.l10n.acpCopyMessage,
+                copiedTooltip: context.l10n.timelineOutcomeCopied,
+                iconSize: 14,
+                padding: const EdgeInsets.all(4),
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                idleOpacity: 0.38,
+                revealed: _hovered,
+              ),
+            ),
+          ],
         ],
-      ],
+      ),
     );
   }
 }
 
 class _SessionUpdateBlock extends StatelessWidget {
-  const _SessionUpdateBlock({required this.item});
+  const _SessionUpdateBlock({
+    required this.item,
+    this.isSafeLink,
+    this.onOpenLink,
+    this.imageBuilder,
+    this.onOpenMarkdownResource,
+  });
 
   final AcpTimelineSessionUpdateItem item;
+  final bool Function(String url)? isSafeLink;
+  final ValueChanged<String>? onOpenLink;
+  final AcpImageWidgetBuilder? imageBuilder;
+  final void Function(String uri, String text)? onOpenMarkdownResource;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     return switch (item.update) {
-      AcpNoticeUpdatePresentation(:final title, :final description) =>
-        StudioNotice(
-          icon: Icons.info_outline_rounded,
-          title: description == null ? null : title,
-          message: description ?? title,
-          tone: StudioNoticeTone.info,
-        ),
-      AcpUsageUpdatePresentation(
-        :final usedFormatted,
-        :final sizeFormatted,
-        :final costLabel,
+      AcpNoticeUpdatePresentation(
+        :final severity,
+        :final title,
+        :final description,
       ) =>
-        TimelineActivityRow(
-          icon: Icons.data_usage_rounded,
-          label: l10n.acpUsageReadout(usedFormatted, sizeFormatted),
-          meta: costLabel,
-          expandable: false,
-        ),
+        () {
+          final (icon, tone) = switch (severity) {
+            AcpNoticeSeverityKind.info => (
+              Icons.info_outline_rounded,
+              StudioNoticeTone.info,
+            ),
+            AcpNoticeSeverityKind.warning => (
+              Icons.warning_amber_rounded,
+              StudioNoticeTone.warning,
+            ),
+            AcpNoticeSeverityKind.error => (
+              Icons.error_outline_rounded,
+              StudioNoticeTone.danger,
+            ),
+          };
+          return StudioNotice(
+            icon: icon,
+            title: description == null ? null : title,
+            message: description ?? title,
+            tone: tone,
+          );
+        }(),
       AcpCompactionUpdatePresentation(
-        :final statusLabel,
+        :final status,
+        :final rawStatus,
+        :final summaryBlocks,
         :final errorMessage,
-        :final inProgress,
       ) =>
+        () {
+          final inProgress = status == AcpCompactionStatusKind.inProgress;
+          final isIssue =
+              status == AcpCompactionStatusKind.failed || errorMessage != null;
+          final hasDetails = errorMessage != null || summaryBlocks.isNotEmpty;
+          final statusLabel = localizedAcpCompactionStatus(
+            l10n,
+            status,
+            rawStatus,
+          );
+          return TimelineExpandableItem(
+            enabled: hasDetails,
+            titleBuilder: (_, expanded) => TimelineActivityRow(
+              icon: Icons.compress_rounded,
+              indicatorStyle: TimelineActivityIndicatorStyle.compactingZip,
+              active: inProgress && !isIssue,
+              label: l10n.acpUpdateCompaction(statusLabel),
+              isIssue: isIssue,
+              expandable: hasDetails,
+              expanded: expanded,
+            ),
+            detailChildren: hasDetails
+                ? [
+                    if (errorMessage != null)
+                      Text(
+                        errorMessage,
+                        style: context.text.bodySmall?.copyWith(
+                          color: context.colors.error,
+                        ),
+                      ),
+                    for (var i = 0; i < summaryBlocks.length; i++)
+                      AcpContentBlockView(
+                        id: '${item.id}:summary:$i',
+                        block: summaryBlocks[i],
+                        isSafeLink: isSafeLink ?? _defaultSafeLink,
+                        onOpenLink: onOpenLink,
+                        imageBuilder: imageBuilder,
+                        onOpenMarkdownResource: onOpenMarkdownResource,
+                      ),
+                  ]
+                : null,
+          );
+        }(),
+      AcpCompactionSummaryUpdatePresentation(:final blocks) =>
         TimelineExpandableItem(
-          enabled: errorMessage != null,
+          enabled: blocks.isNotEmpty,
           titleBuilder: (_, expanded) => TimelineActivityRow(
             icon: Icons.compress_rounded,
-            indicatorStyle: TimelineActivityIndicatorStyle.compactingZip,
-            active: inProgress && errorMessage == null,
-            label: l10n.acpUpdateCompaction(statusLabel),
-            isIssue: errorMessage != null,
-            expandable: errorMessage != null,
+            label: l10n.acpCompactionSummaryTitle,
+            expandable: blocks.isNotEmpty,
             expanded: expanded,
           ),
-          detailChildren: errorMessage == null
+          detailChildren: blocks.isEmpty
               ? null
               : [
-                  Text(
-                    errorMessage,
-                    style: context.text.bodySmall?.copyWith(
-                      color: context.colors.error,
+                  for (var i = 0; i < blocks.length; i++)
+                    AcpContentBlockView(
+                      id: '${item.id}:summary:$i',
+                      block: blocks[i],
+                      isSafeLink: isSafeLink ?? _defaultSafeLink,
+                      onOpenLink: onOpenLink,
+                      imageBuilder: imageBuilder,
+                      onOpenMarkdownResource: onOpenMarkdownResource,
                     ),
-                  ),
                 ],
         ),
-      AcpCommandsUpdatePresentation(:final commands) =>
-        _AvailableCommandsActivityBlock(commands: commands),
-      AcpSupersededUpdatePresentation() => const SizedBox.shrink(),
-      AcpGenericUpdatePresentation() => TimelineActivityRow(
-        icon: Icons.sync_rounded,
-        label: l10n.acpUpdateGeneric,
-        expandable: false,
-      ),
     };
-  }
-}
-
-class _AvailableCommandsActivityBlock extends StatelessWidget {
-  const _AvailableCommandsActivityBlock({required this.commands});
-
-  final List<AcpSlashCommandPresentation> commands;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final preview = commands.take(4).map((cmd) => '/${cmd.name}').join(' · ');
-    final suffix = commands.length > 4 ? ' …' : '';
-    final label =
-        '${l10n.acpCommandsSummary(commands.length)} · $preview$suffix';
-
-    return TimelineExpandableItem(
-      childrenPadding: const EdgeInsetsDirectional.only(top: 4, bottom: 4),
-      titleBuilder: (context, expanded) => TimelineActivityRow(
-        icon: Icons.terminal_rounded,
-        label: label,
-        expanded: expanded,
-        expandable: true,
-      ),
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            for (final cmd in commands)
-              Text(
-                cmd.inputHint == null
-                    ? '/${cmd.name} — ${cmd.description}'
-                    : '/${cmd.name} (${cmd.inputHint}) — ${cmd.description}',
-                style: context.text.bodySmall,
-              ),
-          ],
-        ),
-      ],
-    );
   }
 }
 

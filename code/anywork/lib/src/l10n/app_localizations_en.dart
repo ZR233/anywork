@@ -6968,15 +6968,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpSessionConnectingTitle => 'Connecting to ACP service…';
 
   @override
-  String get acpSessionConnectingSubtitle =>
-      'Initializing protocol handshake and negotiating capabilities.';
-
-  @override
   String get acpSessionReadyEmptyTitle => 'ACP session is ready';
 
   @override
-  String get acpSessionReadyEmptySubtitle =>
-      'Send a message below or adjust server options in the toolbar.';
+  String acpSessionReadyEmptyWithService(String serviceName) {
+    return '$serviceName is ready';
+  }
 
   @override
   String get acpCapabilityImage => 'Image input';
@@ -7031,7 +7028,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Loaded history is incomplete; displayed messages cannot be assumed complete.';
 
   @override
-  String get acpNoticeLoadReplay => 'Replayed history from external session';
+  String get acpReconnectAction => 'Reconnect';
 
   @override
   String get acpStatusConnecting => 'Connecting';
@@ -7270,6 +7267,75 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String acpProcessGroupPartRead(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Read $count items',
+      one: 'Read 1 item',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String acpProcessGroupPartEdit(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Edited $count items',
+      one: 'Edited 1 item',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String acpProcessGroupPartExecute(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Ran $count commands',
+      one: 'Ran 1 command',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String acpProcessGroupPartSearch(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count searches',
+      one: '1 search',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String acpProcessGroupPartOtherTools(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count tools',
+      one: '1 tool',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String acpProcessGroupFailedPill(int count) {
+    return '$count failed';
+  }
+
+  @override
+  String get acpToolRawPayloadToggle => 'Raw arguments & output';
+
+  @override
+  String get acpLiveWaitingResponse => 'Waiting for response';
+
+  @override
+  String get acpLiveStreamingResponse => 'Generating response';
+
+  @override
   String get acpToolKindRead => 'Read';
 
   @override
@@ -7327,12 +7393,19 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get acpUpdateGeneric => 'Session status updated';
+  String get acpCompactionStatusInProgress => 'In progress';
 
   @override
-  String acpCommandsSummary(int count) {
-    return 'Available commands ($count)';
-  }
+  String get acpCompactionStatusCompleted => 'Completed';
+
+  @override
+  String get acpCompactionStatusFailed => 'Failed';
+
+  @override
+  String get acpCompactionStatusCancelled => 'Cancelled';
+
+  @override
+  String get acpCompactionSummaryTitle => 'Context summary';
 
   @override
   String get acpHistorySubtitle =>
