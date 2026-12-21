@@ -326,7 +326,13 @@ impl AgentHost {
         owner.publish_snapshot();
         // The inbox is not cloneable and only the Owner may close it. Passing it by value means
         // its Drop runs even when the spawned future is dropped before its first poll.
-        tokio::spawn(owner.run(command_inbox, handles_gone.clone()));
+        let owner_task = tokio::spawn(owner.run(command_inbox, handles_gone.clone()));
+        // Test-only: remember how this instance's Owner task may be interrupted. A production
+        // build spawns exactly the same task and never aborts it.
+        #[cfg(test)]
+        commands.control().install_owner(owner_task.abort_handle());
+        #[cfg(not(test))]
+        drop(owner_task);
         let lifetime = Arc::new(HandleLifetime {
             interrupt: interrupt.clone(),
             handles_gone,
