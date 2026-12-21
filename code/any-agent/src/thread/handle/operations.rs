@@ -28,14 +28,38 @@ impl AgentHost {
         self.commands.same_queue(&other.commands)
     }
 
-    /// Registers a domain reader at the same cut as its starting view and sequence.
-    pub fn subscribe_events(&self) -> super::super::LoopEventSubscription {
-        self.domain_events.subscribe()
+    /// Returns this owner incarnation's observation epoch (distinct from durable `saved_runtime_epoch`).
+    pub fn observation_epoch(&self) -> current::RuntimeEpoch {
+        self.observation.runtime_epoch()
     }
 
-    /// Registers an independent, bounded transport statistics reader.
+    /// Returns the `pl-bus` channel key identifying this owner incarnation.
+    pub fn execution_key(&self) -> super::super::ThreadExecutionKey {
+        self.observation.key().clone()
+    }
+
+    /// Registers a domain reader at the same cut as its starting view and sequence.
+    pub fn subscribe_events(&self) -> super::super::LoopEventSubscription {
+        self.observation.subscribe_events()
+    }
+
+    /// Registers an independent, bounded diagnostic transport telemetry reader.
     pub fn subscribe_api_stats(&self) -> super::super::ApiStatsSubscription {
-        self.api_stats.subscribe()
+        self.observation.subscribe_api_stats()
+    }
+
+    /// Reads the owner's current foreground `ApiLiveSample` synchronously.
+    pub fn latest_api_sample(&self) -> Option<Arc<super::super::ApiLiveSample>> {
+        self.observation.latest_api_sample()
+    }
+
+    /// Registers a `Latest` subscription on `API_LIVE_SAMPLE`.
+    /// Call this before [`Self::latest_api_sample`] to avoid missing a concurrent update or clear.
+    pub fn subscribe_api_sample(
+        &self,
+    ) -> Result<pl_bus::Subscription<super::super::ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed>
+    {
+        self.observation.subscribe_api_sample()
     }
 
     /// Releases immutable exports only after the independent history consumer accepted them.
@@ -88,7 +112,7 @@ impl AgentHost {
         response.await.map_err(|_| current::CurrentError::Closed)?
     }
 
-    /// Starts one owner with a fresh, exclusively owned model session.
+    /// Starts one owner with a fresh, exclusively owned model session and a private `pl-bus`.
     ///
     /// # Errors
     /// Rejects an empty Thread identity before spawning the owner.
@@ -100,11 +124,30 @@ impl AgentHost {
             InitialState::FreshCurrent(Box::new(current)),
             false,
             external::DriverMode::Native,
+            None,
         )
     }
 
-    /// Starts one fresh Current owner under a new runtime epoch. A resource-only owner may
-    /// install its model later; absence of a model does not make a new object a paused restore.
+    /// Starts one owner attached to a caller-owned shared `pl-bus`.
+    /// The owner will NOT call `bus.close()` on exit.
+    pub fn start_with_bus(
+        id: String,
+        model: DynModelSession,
+        bus: pl_bus::Bus,
+    ) -> Result<Self, ThreadError> {
+        let current = current::ThreadCurrent::new(id.clone(), current::RuntimeEpoch::new());
+        Self::spawn_owner(
+            id,
+            Some(model),
+            InitialState::FreshCurrent(Box::new(current)),
+            false,
+            external::DriverMode::Native,
+            Some(bus),
+        )
+    }
+
+    /// Starts one fresh Current owner under a new runtime epoch with a private `pl-bus`.
+    /// A resource-only owner may install its model later; absence of a model does not make a new object a paused restore.
     pub fn start_current(
         id: String,
         model: Option<DynModelSession>,
@@ -116,15 +159,53 @@ impl AgentHost {
             InitialState::FreshCurrent(Box::new(current)),
             true,
             external::DriverMode::Native,
+            None,
         )
         .map_err(|error| current::CurrentError::Owner(Arc::new(error)))
     }
 
-    /// Installs only logical current data under a fresh paused owner. No history is read, no old
-    /// terminal facts are synthesized, and no model/tool work starts. Pass `None` to open no session.
+    /// Starts one fresh Current owner attached to a caller-owned shared `pl-bus`.
+    /// The owner will NOT call `bus.close()` on exit.
+    pub fn start_current_with_bus(
+        id: String,
+        model: Option<DynModelSession>,
+        bus: pl_bus::Bus,
+    ) -> Result<Self, current::CurrentError> {
+        let current = current::ThreadCurrent::new(id.clone(), current::RuntimeEpoch::new());
+        Self::spawn_owner(
+            id,
+            model,
+            InitialState::FreshCurrent(Box::new(current)),
+            true,
+            external::DriverMode::Native,
+            Some(bus),
+        )
+        .map_err(|error| current::CurrentError::Owner(Arc::new(error)))
+    }
+
+    /// Installs only logical current data under a fresh paused owner with a private `pl-bus`.
+    /// No history is read, no old terminal facts are synthesized, and no model/tool work starts. Pass `None` to open no session.
     pub fn restore_current(
         current: current::ThreadCurrent,
         model: Option<DynModelSession>,
+    ) -> Result<Self, current::CurrentError> {
+        Self::restore_current_inner(current, model, None)
+    }
+
+    /// Installs only logical current data under a fresh paused owner attached to a caller-owned shared `pl-bus`.
+    /// The owner will NOT call `bus.close()` on exit.
+    pub fn restore_current_with_bus(
+        current: current::ThreadCurrent,
+        model: Option<DynModelSession>,
+        bus: pl_bus::Bus,
+    ) -> Result<Self, current::CurrentError> {
+        Self::restore_current_inner(current, model, Some(bus))
+    }
+
+    fn restore_current_inner(
+        current: current::ThreadCurrent,
+        model: Option<DynModelSession>,
+        bus: Option<pl_bus::Bus>,
     ) -> Result<Self, current::CurrentError> {
         let id = current.thread_id.clone();
         let saved_epoch = current.saved_runtime_epoch;
@@ -144,6 +225,7 @@ impl AgentHost {
             InitialState::RestoredCurrent(Box::new(current), continuation),
             true,
             external::DriverMode::Native,
+            bus,
         )
         .map_err(|error| current::CurrentError::Owner(Arc::new(error)))
     }
@@ -156,6 +238,21 @@ impl AgentHost {
             InitialState::FreshCurrent(Box::new(current)),
             true,
             external::DriverMode::External(Default::default()),
+            None,
+        )
+    }
+
+    /// Starts an external-driver owner attached to a caller-owned shared `pl-bus`.
+    /// The owner will NOT call `bus.close()` on exit.
+    pub fn start_external_with_bus(id: String, bus: pl_bus::Bus) -> Result<Self, ThreadError> {
+        let current = current::ThreadCurrent::new(id.clone(), current::RuntimeEpoch::new());
+        Self::spawn_owner(
+            id,
+            None,
+            InitialState::FreshCurrent(Box::new(current)),
+            true,
+            external::DriverMode::External(Default::default()),
+            Some(bus),
         )
     }
 
@@ -165,6 +262,7 @@ impl AgentHost {
         initial: InitialState,
         unique_attempt_ids: bool,
         driver_mode: external::DriverMode,
+        shared_bus: Option<pl_bus::Bus>,
     ) -> Result<Self, ThreadError> {
         if id.is_empty() {
             return Err(ThreadError::InvalidIdentity);
@@ -180,14 +278,16 @@ impl AgentHost {
         let event_bus = super::super::events::EventBatch::default();
         let initial_view = Arc::new(published.clone());
         let observation_epoch = current::RuntimeEpoch::new();
-        let domain_events = Arc::new(super::super::loop_events::LoopEventBus::new(
+        let (bus, owns_bus) = match shared_bus {
+            Some(bus) => (bus, false),
+            None => (pl_bus::Bus::new(), true),
+        };
+        let observation = Arc::new(super::super::observation_bus::OwnerObservationBus::new(
             &id,
             observation_epoch,
             Arc::clone(&initial_view),
-        ));
-        let api_stats = Arc::new(super::super::api_stats::ApiTelemetryBus::new(
-            &id,
-            observation_epoch,
+            bus,
+            owns_bus,
         ));
         let completed_tasks = Arc::new(std::sync::RwLock::new(
             super::super::task_access::CompletedTaskLedger::default(),
@@ -267,8 +367,7 @@ impl AgentHost {
             interrupt: interrupt.clone(),
             task_commands: commands.downgrade(),
             event_bus,
-            domain_events: Arc::clone(&domain_events),
-            api_stats: Arc::clone(&api_stats),
+            observation: Arc::clone(&observation),
             progress_tracker: Default::default(),
             completed_tasks,
             id,
@@ -346,9 +445,8 @@ impl AgentHost {
             current_dirty: current_dirty_rx,
             _lifetime: lifetime,
             commands,
-            domain_events,
+            observation,
             call_events,
-            api_stats,
             interrupt,
             snapshots,
             delivery: delivery_updates,

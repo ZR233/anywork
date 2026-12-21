@@ -183,7 +183,9 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
     // Hold the real MCP command boundary, not a parallel close model. Releasing it lets
     // the early MCP task advance only after session close has entered its shared run.
     let command_gate = owner.command_lock.lock().await;
-    let mut updates = factory.subscribe_thread_mcp(owner.thread_id.clone());
+    let mut updates = factory
+        .subscribe_thread_mcp(owner.thread_id.clone())
+        .expect("bus open");
     assert!(runtime.fence_exit_admission().await.is_empty());
     assert!(lifetime.cancellation.is_cancelled());
     let first = owner
@@ -524,7 +526,8 @@ mod refresh_tests {
         )?;
         let mut updates = fixture
             .factory
-            .subscribe_thread_mcp(owner.thread_id.clone());
+            .subscribe_thread_mcp(owner.thread_id.clone())
+            .expect("bus open");
         let generation = owner.read_snapshot().generation;
         let refresh = owner.update_snapshot(true);
         tokio::pin!(refresh);
@@ -1565,7 +1568,9 @@ mod refresh_tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             std::fs::write(&peer, gated_initialize(listener.local_addr()?.port()))?;
             a.start_watcher(factory.clone());
-            let mut projection = factory.subscribe_thread_mcp("a".into());
+            let mut projection = factory
+                .subscribe_thread_mcp("a".into())
+                .expect("bus open");
             let cancellation = CancellationToken::new();
             let reconnect = factory.reconnect_mcp_for_owner(&a, Some("fixture"), cancellation.clone());
             tokio::pin!(reconnect);

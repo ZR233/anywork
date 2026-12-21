@@ -1,13 +1,11 @@
-import 'dart:async';
-
 import 'package:anywork_client/models.dart' show ThreadRuntimeView;
 import 'package:anywork_client/statistics.dart';
 import 'package:anywork_client/statistics_ports.dart';
 
 /// Deterministic in-process per-agent statistics source for the Demo
-/// AppGraph. It answers the same port as the FRB adapter: a known demo agent
-/// publishes one saved Native terminal, every other identity is NotFound, and
-/// a read never activates anything. Cumulative usage reuses the demo fixture.
+/// AppGraph. It answers the same read-only query port as the FRB adapter; live
+/// observation is served by `DemoStudioTransport` through
+/// `StudioObservation.agentStatistics`.
 final class DemoAgentStatisticsPort implements AgentStatisticsPort {
   DemoAgentStatisticsPort({required this.readRuntime, DateTime? now})
     : _now = (now ?? DateTime.now()).toUtc(),
@@ -29,23 +27,38 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
   static double? fixtureOutputSpeed(AgentKey agent) =>
       agent.sessionId == agent.agentId ? _tokensPerSecond[agent.agentId] : null;
 
-  AgentStatisticsSnapshot? _snapshotOf(AgentKey agent) {
+  AgentStatisticsSnapshot? snapshotOf(AgentKey agent) =>
+      buildFixtureSnapshot(agent, readRuntime: readRuntime, now: _now, ownerEpoch: _ownerEpoch);
+
+  static AgentStatisticsSnapshot? buildFixtureSnapshot(
+    AgentKey agent, {
+    required ThreadRuntimeView? Function(String) readRuntime,
+    DateTime? now,
+    String ownerEpoch = 'demo-agent-statistics',
+  }) {
     final tokensPerSecond = fixtureOutputSpeed(agent);
     if (tokensPerSecond == null) return null;
     final runtime = readRuntime(agent.agentId);
     if (runtime == null) return null;
+    final at = (now ?? DateTime.now()).toUtc().millisecondsSinceEpoch ~/ 1000;
+    KnownCounter reported(int value) => KnownCounter(
+      known: value,
+      completeness: StatisticsCompleteness.complete,
+      covered: 1,
+      applicable: 1,
+    );
     return AgentStatisticsSnapshot(
       agent: agent,
-      ownerEpoch: _ownerEpoch,
+      ownerEpoch: ownerEpoch,
       revision: 1,
       committedRevision: 1,
-      updatedAt: _now.millisecondsSinceEpoch ~/ 1000,
+      updatedAt: at,
       lastCompleted: CompletedStatistics(
         recordId: 'demo:${agent.encoded}',
         source: StatisticsSource.nativeApi,
         unit: ObservationUnit.apiAttempt,
         outcome: ObservationOutcome.succeeded,
-        completedAt: _now.millisecondsSinceEpoch ~/ 1000,
+        completedAt: at,
         tokensPerSecond: tokensPerSecond,
         usage: const UsageCounters(),
         usageStatus: UsageReportStatus.reported,
@@ -54,16 +67,17 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
       totals: AgentUsageTotals(
         measured: runtime.hasUsage
             ? TokenCounters(
-                inputTokens: _reported(runtime.promptTokens),
-                outputTokens: _reported(runtime.completionTokens),
-                reasoningTokens: _reported(runtime.reasoningTokens),
+                inputTokens: reported(runtime.promptTokens),
+                outputTokens: reported(runtime.completionTokens),
+                reasoningTokens: reported(runtime.reasoningTokens),
               )
             : const TokenCounters(),
         nativeInferenceCalls: runtime.hasUsage
-            ? _reported(runtime.inferenceCount)
+            ? reported(runtime.inferenceCount)
             : const KnownCounter(),
         nativeCacheUsage: NativeCacheUsage(
           sampleCount: runtime.cacheUsage.sampleCount,
+          applicableCount: runtime.cacheUsage.sampleCount,
           inputTokens: runtime.cacheUsage.inputTokens,
           readTokens: runtime.cacheUsage.cacheReadTokens,
           incomplete: runtime.cacheUsage.hasIncompleteUsage,
@@ -74,23 +88,11 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
     );
   }
 
-  KnownCounter _reported(int value) =>
-      KnownCounter(known: value, completeness: StatisticsCompleteness.complete);
-
-  @override
-  Future<AgentStatisticsQueryResult<AgentStatisticsFeed>> openFeed(
-    AgentKey agent,
-  ) async {
-    final snapshot = _snapshotOf(agent);
-    if (snapshot == null) return AgentStatisticsNotFound(agent);
-    return AgentStatisticsFound(_DemoAgentStatisticsFeed(snapshot));
-  }
-
   @override
   Future<AgentStatisticsQueryResult<AgentStatisticsSnapshot>> readSnapshot(
     AgentKey agent,
   ) async {
-    final snapshot = _snapshotOf(agent);
+    final snapshot = snapshotOf(agent);
     if (snapshot == null) return AgentStatisticsNotFound(agent);
     return AgentStatisticsFound(snapshot);
   }
@@ -99,7 +101,7 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
   Future<AgentStatisticsQueryResult<CostSummary>> readCost(
     AgentKey agent,
   ) async {
-    final snapshot = _snapshotOf(agent);
+    final snapshot = snapshotOf(agent);
     if (snapshot == null) return AgentStatisticsNotFound(agent);
     return AgentStatisticsFound(snapshot.costs);
   }
@@ -109,32 +111,7 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
     AgentKey agent,
     HistoryQuery query,
   ) async {
-    if (_snapshotOf(agent) == null) return AgentStatisticsNotFound(agent);
+    if (snapshotOf(agent) == null) return AgentStatisticsNotFound(agent);
     return AgentStatisticsFound(AgentStatisticsPage(items: const []));
   }
-}
-
-/// One opened demo feed: the complete baseline once, then quiet until closed.
-final class _DemoAgentStatisticsFeed implements AgentStatisticsFeed {
-  _DemoAgentStatisticsFeed(this.snapshot);
-
-  final AgentStatisticsSnapshot snapshot;
-  final Completer<void> _sealed = Completer<void>();
-  bool _closeRequested = false;
-
-  @override
-  Stream<AgentStatisticsEvent> events() async* {
-    yield AgentStatisticsSnapshotEvent(snapshot);
-    await _sealed.future;
-  }
-
-  @override
-  void requestClose() {
-    if (_closeRequested) return;
-    _closeRequested = true;
-    _sealed.complete();
-  }
-
-  @override
-  Future<void> close() async => requestClose();
 }

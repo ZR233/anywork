@@ -185,7 +185,7 @@ impl Harness {
         scenario: Scenario,
         cleanup: CleanupBudget,
         on_text_performance: Option<OnTextPerformance>,
-        on_statistics_observation: Option<OnStatisticsObservation>,
+        statistics: Option<Arc<dyn AcpStatisticsPort>>,
     ) -> Self {
         let state = Arc::new(Mutex::new(PeerState::default()));
         let changed = Arc::new(Notify::new());
@@ -197,7 +197,7 @@ impl Harness {
             intent,
             cleanup,
             on_text_performance,
-            on_statistics_observation,
+            statistics,
             expected_server_version: scenario.expected_server_version.clone(),
             prepare: scenario.prepare.clone(),
         });
@@ -1514,7 +1514,7 @@ async fn invalid_protocol_is_rejected_before_preparation() {
         intent: Open::New,
         cleanup: CleanupBudget::new(Duration::from_secs(2)),
         on_text_performance: None,
-        on_statistics_observation: None,
+        statistics: None,
         expected_server_version: None,
         prepare: Some(Arc::new(|_| {
             panic!("invalid protocol must not invoke prepare")
@@ -2753,7 +2753,7 @@ async fn opened_ends_on_eof_close_or_driver_cancellation_before_ready() {
         intent: Open::New,
         cleanup: CleanupBudget::new(Duration::from_secs(1)),
         on_text_performance: None,
-        on_statistics_observation: None,
+        statistics: None,
         expected_server_version: None,
         prepare: None,
     });
@@ -2782,7 +2782,7 @@ async fn opened_preserves_real_sdk_io_failure() {
         intent: Open::New,
         cleanup: CleanupBudget::new(Duration::from_secs(1)),
         on_text_performance: None,
-        on_statistics_observation: None,
+        statistics: None,
         expected_server_version: None,
         prepare: None,
     });
@@ -4720,11 +4720,64 @@ async fn snapshot_retains_latest_usage_cost_speed_server_info_and_turns() {
 
 type StatisticsLog = Arc<Mutex<Vec<StatisticsObservation>>>;
 
-fn statistics_recorder() -> (OnStatisticsObservation, StatisticsLog) {
+#[derive(Debug)]
+struct StatisticsRecorder {
+    log: StatisticsLog,
+    reject_terminal: Option<AcpAdmissionError>,
+}
+
+impl AcpStatisticsPort for StatisticsRecorder {
+    fn prompt_started(&self, event: PromptStarted) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(StatisticsObservation::PromptStarted(event));
+    }
+
+    fn text_progress(&self, event: TimedTextPerformance) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(StatisticsObservation::TextProgress(event));
+    }
+
+    fn usage_update(&self, event: UsageObservation) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(StatisticsObservation::UsageUpdate(event));
+    }
+
+    fn prompt_completed(&self, event: Box<PromptCompleted>) -> Result<(), AcpAdmissionError> {
+        if let Some(error) = self.reject_terminal {
+            return Err(error);
+        }
+        self.log
+            .lock()
+            .unwrap()
+            .push(StatisticsObservation::PromptCompleted(event));
+        Ok(())
+    }
+
+    fn session_closed(&self, event: SessionClosed) -> Result<(), AcpAdmissionError> {
+        if let Some(error) = self.reject_terminal {
+            return Err(error);
+        }
+        self.log
+            .lock()
+            .unwrap()
+            .push(StatisticsObservation::SessionClosed(event));
+        Ok(())
+    }
+}
+
+fn statistics_recorder() -> (Arc<dyn AcpStatisticsPort>, StatisticsLog) {
     let log = Arc::new(Mutex::new(Vec::new()));
-    let sink = log.clone();
     (
-        Arc::new(move |observation| sink.lock().unwrap().push(observation)),
+        Arc::new(StatisticsRecorder {
+            log: log.clone(),
+            reject_terminal: None,
+        }),
         log,
     )
 }
@@ -4737,7 +4790,7 @@ async fn statistics_settled_waits_for_a_terminal_claimed_before_the_driver_finis
         intent: Open::New,
         cleanup: CleanupBudget::new(Duration::from_secs(2)),
         on_text_performance: None,
-        on_statistics_observation: Some(hook),
+        statistics: Some(hook),
         expected_server_version: None,
         prepare: None,
     });
@@ -4775,6 +4828,53 @@ async fn statistics_settled_waits_for_a_terminal_claimed_before_the_driver_finis
         .await
         .expect("the delivered claim settles the session");
     assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn statistics_rejection_settles_without_panicking() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn AcpStatisticsPort> = Arc::new(StatisticsRecorder {
+        log: log.clone(),
+        reject_terminal: Some(AcpAdmissionError::QueueFull),
+    });
+    let (session, _observer, driver) = channel(OpenRequest {
+        cwd: "/workspace/real-business".into(),
+        intent: Open::New,
+        cleanup: CleanupBudget::new(Duration::from_secs(2)),
+        on_text_performance: None,
+        statistics: Some(port),
+        expected_server_version: None,
+        prepare: None,
+    });
+    let completed = || {
+        StatisticsObservation::PromptCompleted(Box::new(PromptCompleted {
+            run: RunId {
+                instance: 1,
+                sequence: 1,
+            },
+            started_at: SystemTime::UNIX_EPOCH,
+            text: None,
+            completed_at: SystemTime::UNIX_EPOCH,
+            outcome: PromptOutcome::Succeeded,
+            model: None,
+            effort: None,
+            successful_prompt_window: None,
+            text_performance: None,
+            usage: None,
+            cost: None,
+        }))
+    };
+    let pending = {
+        let mut owner = lock(&driver.state);
+        let pending = owner.pending(completed).expect("a port is installed");
+        assert!(owner.finish_driver().is_none());
+        pending
+    };
+    pending.deliver();
+    tokio::time::timeout(Duration::from_secs(5), session.statistics_settled())
+        .await
+        .expect("rejected terminal still settles the session");
+    assert!(log.lock().unwrap().is_empty());
 }
 
 /// The hook runs after the command reply and the observer frame, so tests wait
@@ -5215,22 +5315,62 @@ async fn statistics_hook_runs_after_the_result_without_holding_the_session_lock(
     let seen: Seen = Default::default();
     let slot = session_slot.clone();
     let sink = seen.clone();
+    struct LockReentryPort {
+        slot: Arc<Mutex<Option<Session>>>,
+        sink: Seen,
+    }
+
+    impl std::fmt::Debug for LockReentryPort {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("LockReentryPort").finish_non_exhaustive()
+        }
+    }
+
+    impl LockReentryPort {
+        fn record(&self, observation: StatisticsObservation) {
+            std::thread::sleep(Duration::from_millis(20));
+            let session = self
+                .slot
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("session is installed before the first observation");
+            let snapshot = lock(&session.state).snapshot();
+            self.sink.lock().unwrap().push((
+                observation,
+                snapshot.active_run,
+                snapshot.last_completed.as_ref().map(|done| done.run),
+            ));
+        }
+    }
+
+    impl AcpStatisticsPort for LockReentryPort {
+        fn prompt_started(&self, event: PromptStarted) {
+            self.record(StatisticsObservation::PromptStarted(event));
+        }
+
+        fn text_progress(&self, event: TimedTextPerformance) {
+            self.record(StatisticsObservation::TextProgress(event));
+        }
+
+        fn usage_update(&self, event: UsageObservation) {
+            self.record(StatisticsObservation::UsageUpdate(event));
+        }
+
+        fn prompt_completed(&self, event: Box<PromptCompleted>) -> Result<(), AcpAdmissionError> {
+            self.record(StatisticsObservation::PromptCompleted(event));
+            Ok(())
+        }
+
+        fn session_closed(&self, event: SessionClosed) -> Result<(), AcpAdmissionError> {
+            self.record(StatisticsObservation::SessionClosed(event));
+            Ok(())
+        }
+    }
+
     // Blocks briefly and re-enters the session lock: both would stall the
-    // driver or deadlock if the hook ran under the lock.
-    let hook: OnStatisticsObservation = Arc::new(move |observation| {
-        std::thread::sleep(Duration::from_millis(20));
-        let session = slot
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("session is installed before the first observation");
-        let snapshot = lock(&session.state).snapshot();
-        sink.lock().unwrap().push((
-            observation,
-            snapshot.active_run,
-            snapshot.last_completed.as_ref().map(|done| done.run),
-        ));
-    });
+    // driver or deadlock if the port ran under the lock.
+    let hook: Arc<dyn AcpStatisticsPort> = Arc::new(LockReentryPort { slot, sink });
     let mut harness = Harness::with_hooks(
         Open::New,
         Scenario::default(),

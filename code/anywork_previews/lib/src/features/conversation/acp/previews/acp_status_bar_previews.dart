@@ -55,11 +55,25 @@ final _retainedCostDetail = previewAcpCosts('0.15');
 final _technicalSummary = ContextTechnicalSummary(
   input: const KnownCounter(
     known: 183400,
-    completeness: StatisticsCompleteness.partial,
+    completeness: StatisticsCompleteness.complete,
+    covered: 4,
+    applicable: 4,
   ),
   output: const KnownCounter(
     known: 24500,
     completeness: StatisticsCompleteness.complete,
+    covered: 4,
+    applicable: 4,
+  ),
+  reasoning: const KnownCounter(
+    applicable: 4,
+    reasons: [CoverageReason.providerUnreported],
+  ),
+  calls: const KnownCounter(
+    known: 4,
+    completeness: StatisticsCompleteness.complete,
+    covered: 4,
+    applicable: 4,
   ),
   costs: _retainedCostDetail,
 );

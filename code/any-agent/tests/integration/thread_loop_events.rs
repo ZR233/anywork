@@ -384,3 +384,86 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
     let _ = ModelMemberError::Closed;
     thread.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn shared_bus_survives_first_owner_close_and_reclaims_key_on_drop() {
+    let bus = pl_bus::Bus::new();
+    let first = any_agent::AgentHost::start_current_with_bus(
+        "shared-bus-first".into(),
+        None,
+        bus.clone(),
+    )
+    .unwrap();
+    let second = any_agent::AgentHost::start_current_with_bus(
+        "shared-bus-second".into(),
+        None,
+        bus.clone(),
+    )
+    .unwrap();
+    let first_key = first.execution_key();
+    let second_key = second.execution_key();
+    assert_ne!(first_key.runtime_epoch, second_key.runtime_epoch);
+
+    let first_sub = first.subscribe_events();
+    let mut second_sub = second.subscribe_events();
+    assert!(bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(first_key.clone())));
+    assert!(bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(second_key.clone())));
+
+    first.close().await.unwrap();
+    drop(first_sub);
+    assert!(!bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(first_key)));
+
+    // Second owner sharing the same Bus continues delivering events cleanly.
+    second
+        .send_message(ThreadMessage {
+            id: "after-first-close".into(),
+            source_id: "test".into(),
+            kind: Default::default(),
+            payload: OpaquePayload::text("still alive"),
+            context: vec![],
+        })
+        .await
+        .unwrap();
+    let batch = second_sub.receiver.recv().await.unwrap();
+    assert_eq!(batch.runtime_epoch, second_key.runtime_epoch);
+    assert!(batch.event_seq > second_sub.last_event_seq);
+
+    drop(second_sub);
+    assert!(!bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(second_key)));
+    second.close().await.unwrap();
+    bus.close();
+}
+
+#[tokio::test]
+async fn slow_subscriber_lags_past_ring_512_without_blocking_owner_or_fast_reader() {
+    let thread = crate::support::start_current("lag-isolation".into(), None)
+        .await
+        .unwrap();
+    let mut slow = thread.subscribe_events();
+    let mut fast = thread.subscribe_events();
+
+    for index in 0..560usize {
+        thread
+            .send_message(ThreadMessage {
+                id: format!("burst-{index}"),
+                source_id: "test".into(),
+                kind: Default::default(),
+                payload: OpaquePayload::text("x"),
+                context: vec![],
+            })
+            .await
+            .unwrap();
+        let batch = fast.receiver.recv().await.unwrap();
+        assert_eq!(batch.event_seq, fast.last_event_seq + 1);
+        fast.last_event_seq = batch.event_seq;
+    }
+
+    assert!(matches!(
+        slow.receiver.try_recv(),
+        Err(pl_bus::TryRecvError::Lagged { .. })
+    ));
+    let cold = thread.subscribe_events();
+    assert_eq!(cold.view.inbox.len(), 560);
+    assert!(thread.latest_api_sample().is_none());
+    thread.close().await.unwrap();
+}

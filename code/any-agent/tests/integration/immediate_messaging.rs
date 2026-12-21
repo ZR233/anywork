@@ -6787,10 +6787,10 @@ async fn reliable_inbox_stress() {
                             }
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                    Err(pl_bus::RecvError::Lagged { missed }) => {
                         evidence.lock().unwrap().lagged += missed;
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Err(pl_bus::RecvError::Closed) => break,
                 }
             }
         }

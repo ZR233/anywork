@@ -10,7 +10,9 @@ pub use cost::{
     CostAccumulator, CostGroupBy, CostQuery, CostQueryTotals, CostReducer, CostScope,
     SelectedCostDimension, SelectedCosts,
 };
-pub use usage::AgentUsageAccumulator;
+pub use usage::{
+    AgentUsageAccumulator, CacheCoverageAccumulator, PopulationCoverage, UsageContribution,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +35,7 @@ pub enum StatisticsCounter {
     CacheSamples,
     NativeInferenceCalls,
     ReasoningTokens,
+    TotalTokens,
     InternalApiCalls,
     NativeApiAttempts,
     AcpPrompts,
@@ -54,6 +57,7 @@ impl fmt::Display for StatisticsCounter {
             Self::CacheSamples => "cache samples",
             Self::NativeInferenceCalls => "Native inference calls",
             Self::ReasoningTokens => "reasoning tokens",
+            Self::TotalTokens => "total tokens",
             Self::InternalApiCalls => "internal api calls",
             Self::NativeApiAttempts => "native api attempts",
             Self::AcpPrompts => "acp prompts",
@@ -462,7 +466,8 @@ impl PerformanceAggregate {
 }
 
 impl KnownCounter {
-    /// Folds one reported value; `None` only lowers completeness and never adds a zero.
+    /// Folds one reported value; `None` increments applicable coverage with `ProviderUnreported`
+    /// and never adds a zero.
     ///
     /// # Errors
     ///
@@ -473,23 +478,33 @@ impl KnownCounter {
         value: Option<u64>,
         counter: StatisticsCounter,
     ) -> Result<(), StatisticsArithmeticError> {
+        let applicable = self
+            .applicable
+            .checked_add(1)
+            .ok_or_else(|| overflow(counter))?;
         match value {
             Some(value) => {
                 let known = self
                     .known
                     .checked_add(value)
                     .ok_or_else(|| overflow(counter))?;
+                let covered = self
+                    .covered
+                    .checked_add(1)
+                    .ok_or_else(|| overflow(counter))?;
                 self.known = known;
-                if self.completeness == Completeness::Unknown {
-                    self.completeness = if self.unreported {
-                        Completeness::Partial
-                    } else {
-                        Completeness::Complete
-                    };
-                }
+                self.covered = covered;
+                self.applicable = applicable;
+                self.completeness = if covered == applicable && self.reasons.is_empty() && !self.overflow {
+                    Completeness::Complete
+                } else {
+                    Completeness::Partial
+                };
             }
             None => {
-                self.unreported = true;
+                self.applicable = applicable;
+                self.reasons
+                    .insert(pl_model_types::usage::CoverageReason::ProviderUnreported);
                 if self.completeness == Completeness::Complete {
                     self.completeness = Completeness::Partial;
                 }
@@ -500,7 +515,7 @@ impl KnownCounter {
 }
 
 impl TokenCounters {
-    /// Folds the per-field counters of one usage report.
+    /// Folds the per-field counters of one usage report independently.
     ///
     /// # Errors
     ///
@@ -517,7 +532,9 @@ impl TokenCounters {
             StatisticsCounter::CacheWriteTokens,
         )?;
         self.reasoning_tokens
-            .record(usage.reasoning_tokens, StatisticsCounter::ReasoningTokens)
+            .record(usage.reasoning_tokens, StatisticsCounter::ReasoningTokens)?;
+        self.total_tokens
+            .record(usage.total_tokens, StatisticsCounter::TotalTokens)
     }
 }
 

@@ -56,6 +56,34 @@ pub(super) async fn apply_material_batch(
     };
     let mut changes = MaterialChanges::default();
     let mut cost_batch = cost_material::CostBatch::default();
+    let mut batch_gaps: Vec<gaps::GapFlushRow> = Vec::new();
+    let mut record_rejection_gap = |agent: Option<&CallAgentKey>, record_id: Option<&str>, message: &str| {
+        let lower = message.to_ascii_lowercase();
+        let reason = if lower.contains("conflict") || lower.contains("already attributed") || lower.contains("differs") {
+            crate::AdmissionGapReason::Conflict
+        } else if lower.contains("overflow") || lower.contains("exceeds") {
+            crate::AdmissionGapReason::Overflow
+        } else {
+            crate::AdmissionGapReason::Invalid
+        };
+        let (session_id, agent_id) = match agent {
+            Some(agent) => (agent.session_id.clone(), agent.agent_id.clone()),
+            None => (String::new(), String::new()),
+        };
+        let now = crate::unix_seconds();
+        batch_gaps.push(gaps::GapFlushRow {
+            session_id,
+            agent_id,
+            reason,
+            count_delta: 1,
+            first_at: now,
+            last_at: now,
+            record_ids: record_id
+                .filter(|id| !id.is_empty())
+                .map(|id| vec![id.to_owned()])
+                .unwrap_or_default(),
+        });
+    };
     for entry in pending {
         let thread_id = match &entry.mutation {
             #[cfg(test)]
@@ -95,7 +123,9 @@ pub(super) async fn apply_material_batch(
                     (&prepared, Some(&receipt))
                 }
                 Err(error) => {
-                    batch.failures.push((batch.completed, error.to_string()));
+                    let message = error.to_string();
+                    record_rejection_gap(agent, Some(event.record_id()), &message);
+                    batch.failures.push((batch.completed, message));
                     batch.completed += 1;
                     continue;
                 }
@@ -142,6 +172,7 @@ pub(super) async fn apply_material_batch(
                         .await?;
                 }
                 if let Some(message) = change.rejection {
+                    record_rejection_gap(agent, entry.mutation.record_id(), &message);
                     batch.failures.push((batch.completed, message));
                 }
                 if (change.performance || change.costs || change.new_billing || change.agent_ledger)
@@ -169,7 +200,10 @@ pub(super) async fn apply_material_batch(
                 batch.deferred = Some(failure);
                 break;
             }
-            Err(failure) => batch.failures.push((batch.completed, failure.message)),
+            Err(failure) => {
+                record_rejection_gap(agent, entry.mutation.record_id(), &failure.message);
+                batch.failures.push((batch.completed, failure.message));
+            }
         }
         batch.completed += 1;
     }
@@ -188,7 +222,22 @@ pub(super) async fn apply_material_batch(
             .increment(observation::Metric::PerformanceTrimSql);
         performance::trim(&tx).await?;
     }
-    tx.commit().await?;
+    let dirty_gaps = shared.progress().gap_records.take_dirty();
+    let mut all_gaps = dirty_gaps.clone();
+    all_gaps.extend(batch_gaps);
+    if !all_gaps.is_empty()
+        && let Err(error) = gaps::upsert_gaps(&tx, &all_gaps).await
+    {
+        shared.progress().gap_records.restore_dirty(dirty_gaps);
+        return Err(error);
+    }
+    if let Err(error) = tx.commit().await {
+        shared.progress().gap_records.restore_dirty(dirty_gaps);
+        return Err(error.into());
+    }
+    if !dirty_gaps.is_empty() {
+        shared.progress().gap_records.ack_flushed(&dirty_gaps);
+    }
     #[cfg(feature = "benchmarks")]
     shared
         .observation
@@ -343,7 +392,16 @@ async fn apply_billing(
     let identity = record.identity.as_ref();
     write_cost_assessments(db, "native", &record.call_id, 0, &terminal.costs).await?;
     let usage = match receipt {
-        Some(receipt) => native::add_thread_usage(db, &record.thread_id, receipt, identity).await?,
+        Some(receipt) => {
+            native::add_thread_usage(
+                db,
+                &record.thread_id,
+                receipt,
+                run_id.map(str::to_owned),
+                identity,
+            )
+            .await?
+        }
         None => None,
     };
     let mut changes = MaterialChanges {

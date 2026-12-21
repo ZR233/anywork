@@ -238,14 +238,17 @@ async fn fresh_session_generations_reach_the_subscription_with_measured_latency(
 
     let deadline = Instant::now() + timeout;
     let harness = harness(AcpCostSessionOrigin::Fresh).await;
-    let subscription = harness
-        .service
-        .open_agent_statistics_feed(harness.agent.clone())
-        .await?;
-    // feed 已建立：订阅必须先交付一帧基线。
+    let subscription = crate::studio::runtime::statistics::events::observe_agent_statistics(
+        &harness.service,
+        harness.agent.clone(),
+        harness.cancellation.clone(),
+        pl_lifecycle::CancellationToken::new(),
+    )
+    .await?;
+    // 观察已建立：订阅必须先交付一帧基线。
     match tokio::time::timeout(Duration::from_secs(15), subscription.next()).await {
-        Ok(Ok(Some(pl_studio_statistics::service::AgentStatisticsEvent::Snapshot(_)))) => {}
-        Ok(Ok(Some(pl_studio_statistics::service::AgentStatisticsEvent::Deleted { .. }))) => {
+        Ok(Ok(Some(crate::AgentStatisticsFrame::Snapshot { .. }))) => {}
+        Ok(Ok(Some(crate::AgentStatisticsFrame::Deleted { .. }))) => {
             bail!("the agent was deleted before the acceptance started")
         }
         _ => bail!("the statistics feed delivered no baseline snapshot"),
@@ -359,10 +362,7 @@ async fn fresh_session_generations_reach_the_subscription_with_measured_latency(
             Ok(Ok(Some(event))) => {
                 frames += 1;
                 frame_arrived = true;
-                if matches!(
-                    event,
-                    pl_studio_statistics::service::AgentStatisticsEvent::Deleted { .. }
-                ) {
+                if matches!(event, crate::AgentStatisticsFrame::Deleted { .. }) {
                     bail!("the agent was deleted during acceptance");
                 }
             }
@@ -378,6 +378,8 @@ async fn fresh_session_generations_reach_the_subscription_with_measured_latency(
                     HistoryQuery {
                         cursor: None,
                         limit: HISTORY_LIMIT,
+                        missing_only: false,
+                        field: None,
                     },
                 )
                 .await?;
@@ -437,7 +439,7 @@ async fn fresh_session_generations_reach_the_subscription_with_measured_latency(
     .await;
 
     // 清理并限时退出；`done.json.ack` 只在收束后写出。
-    subscription.close().await;
+    let _ = subscription.close().await;
     poller_cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(10), poller).await;
     harness.cancellation.cancel();
@@ -479,6 +481,8 @@ async fn verify(
             HistoryQuery {
                 cursor: None,
                 limit: HISTORY_LIMIT,
+                missing_only: false,
+                field: None,
             },
         )
         .await?;

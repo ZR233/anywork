@@ -2,23 +2,25 @@
 
 use pl_studio_runtime::{TokenSpeed, TokenSpeedSource};
 use pl_studio_statistics::{
-    ActiveStatistics, AgentId, AgentKey, AgentStatisticsPage, AgentStatisticsRecord,
-    AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics, Completeness, Evidence,
+    ActiveStatistics, AdmissionGapReason, AdmissionGapSummary, AgentId, AgentKey,
+    AgentStatisticsPage, AgentStatisticsRecord, AgentStatisticsSnapshot, AgentUsageTotals,
+    CompletedStatistics, Completeness, CoverageReason, CoverageReasons, Evidence, FieldDiagnostic,
     HistoryCursor, HistoryQuery, KnownCounter, ObservationUnit, Outcome, OutcomeCounts,
     RunCorrelation, SessionId, Source, StatisticsHealth, StatisticsPhase, StatisticsRecordKind,
-    TerminalObservation, TimingObservation, TokenCounters, UsageCounters,
+    TerminalObservation, TimingObservation, TokenCounters, UsageCounters, UsageField,
 };
 
 use super::super::types::agent::{
-    BridgeActiveStatistics, BridgeAgentKey, BridgeAgentStatisticsPage, BridgeAgentStatisticsRecord,
-    BridgeAgentStatisticsSnapshot, BridgeAgentUsageTotals, BridgeCompletedStatistics,
-    BridgeContextStatistics, BridgeHistoryCursor, BridgeKnownCounter, BridgeLiveRate,
-    BridgeNativeCacheUsage, BridgeOutcomeCounts, BridgeRunCorrelation,
+    BridgeActiveStatistics, BridgeAdmissionGapReason, BridgeAdmissionGapSummary, BridgeAgentKey,
+    BridgeAgentStatisticsPage, BridgeAgentStatisticsRecord, BridgeAgentStatisticsSnapshot,
+    BridgeAgentUsageTotals, BridgeCompletedStatistics, BridgeContextStatistics,
+    BridgeCoverageReason, BridgeFieldDiagnostic, BridgeHistoryCursor, BridgeKnownCounter,
+    BridgeLiveRate, BridgeNativeCacheUsage, BridgeOutcomeCounts, BridgeRunCorrelation,
     BridgeStatisticsCompleteness, BridgeStatisticsEvidence, BridgeStatisticsHealth,
     BridgeStatisticsOutcome, BridgeStatisticsPhase, BridgeStatisticsRecordKind,
     BridgeStatisticsSource, BridgeStatisticsUnit, BridgeTerminalObservation,
     BridgeTimingObservation, BridgeTokenCounters, BridgeTokenSpeedSnapshot, BridgeTokenSpeedSource,
-    BridgeUsageCounters,
+    BridgeUsageCounters, BridgeUsageField,
 };
 use crate::api::studio::types::BridgeError;
 
@@ -109,10 +111,90 @@ fn completeness(value: Completeness) -> BridgeStatisticsCompleteness {
     }
 }
 
+fn coverage_reason(value: CoverageReason) -> BridgeCoverageReason {
+    match value {
+        CoverageReason::ProviderUnreported => BridgeCoverageReason::ProviderUnreported,
+        CoverageReason::NotApplicable => BridgeCoverageReason::NotApplicable,
+        CoverageReason::NonTerminal => BridgeCoverageReason::NonTerminal,
+        CoverageReason::CancelledBeforeUsage => BridgeCoverageReason::CancelledBeforeUsage,
+        CoverageReason::Invalid => BridgeCoverageReason::Invalid,
+        CoverageReason::LegacyUnknown => BridgeCoverageReason::LegacyUnknown,
+        CoverageReason::LedgerAdmissionGap => BridgeCoverageReason::LedgerAdmissionGap,
+        CoverageReason::Overflow => BridgeCoverageReason::Overflow,
+    }
+}
+
+fn coverage_reasons(value: CoverageReasons) -> Vec<BridgeCoverageReason> {
+    value.iter().into_iter().map(coverage_reason).collect()
+}
+
+fn usage_field(value: UsageField) -> BridgeUsageField {
+    match value {
+        UsageField::Input => BridgeUsageField::Input,
+        UsageField::Output => BridgeUsageField::Output,
+        UsageField::CacheRead => BridgeUsageField::CacheRead,
+        UsageField::CacheWrite => BridgeUsageField::CacheWrite,
+        UsageField::Reasoning => BridgeUsageField::Reasoning,
+        UsageField::Total => BridgeUsageField::Total,
+        UsageField::InferenceCount => BridgeUsageField::InferenceCount,
+        UsageField::CachePair => BridgeUsageField::CachePair,
+        UsageField::ThroughputPair => BridgeUsageField::ThroughputPair,
+    }
+}
+
+fn usage_field_from_bridge(value: BridgeUsageField) -> UsageField {
+    match value {
+        BridgeUsageField::Input => UsageField::Input,
+        BridgeUsageField::Output => UsageField::Output,
+        BridgeUsageField::CacheRead => UsageField::CacheRead,
+        BridgeUsageField::CacheWrite => UsageField::CacheWrite,
+        BridgeUsageField::Reasoning => UsageField::Reasoning,
+        BridgeUsageField::Total => UsageField::Total,
+        BridgeUsageField::InferenceCount => UsageField::InferenceCount,
+        BridgeUsageField::CachePair => UsageField::CachePair,
+        BridgeUsageField::ThroughputPair => UsageField::ThroughputPair,
+    }
+}
+
+fn field_diagnostic(value: &FieldDiagnostic) -> BridgeFieldDiagnostic {
+    BridgeFieldDiagnostic {
+        field: usage_field(value.field),
+        reason: coverage_reason(value.reason),
+    }
+}
+
+fn admission_gap_reason(value: AdmissionGapReason) -> BridgeAdmissionGapReason {
+    match value {
+        AdmissionGapReason::QueueFull => BridgeAdmissionGapReason::QueueFull,
+        AdmissionGapReason::QueueBytes => BridgeAdmissionGapReason::QueueBytes,
+        AdmissionGapReason::WriterClosed => BridgeAdmissionGapReason::WriterClosed,
+        AdmissionGapReason::Unattributed => BridgeAdmissionGapReason::Unattributed,
+        AdmissionGapReason::Invalid => BridgeAdmissionGapReason::Invalid,
+        AdmissionGapReason::Conflict => BridgeAdmissionGapReason::Conflict,
+        AdmissionGapReason::Overflow => BridgeAdmissionGapReason::Overflow,
+        AdmissionGapReason::WriterPanic => BridgeAdmissionGapReason::WriterPanic,
+        AdmissionGapReason::PostLeaseRejected => BridgeAdmissionGapReason::PostLeaseRejected,
+    }
+}
+
+fn admission_gap_summary(value: &AdmissionGapSummary) -> BridgeAdmissionGapSummary {
+    BridgeAdmissionGapSummary {
+        reason: admission_gap_reason(value.reason),
+        count: value.count,
+        first_at: value.first_at,
+        last_at: value.last_at,
+        recent_record_ids: value.recent_record_ids.clone(),
+    }
+}
+
 fn known(value: &KnownCounter) -> BridgeKnownCounter {
     BridgeKnownCounter {
         known: value.known,
         completeness: completeness(value.completeness),
+        covered: value.covered,
+        applicable: value.applicable,
+        reasons: coverage_reasons(value.reasons),
+        overflow: value.overflow,
     }
 }
 
@@ -123,6 +205,7 @@ fn tokens(value: &TokenCounters) -> BridgeTokenCounters {
         cache_read_tokens: known(&value.cache_read_tokens),
         cache_write_tokens: known(&value.cache_write_tokens),
         reasoning_tokens: known(&value.reasoning_tokens),
+        total_tokens: known(&value.total_tokens),
     }
 }
 
@@ -146,6 +229,13 @@ fn totals(value: &AgentUsageTotals) -> BridgeAgentUsageTotals {
             input_tokens: value.native_cache_usage.input_tokens,
             read_tokens: value.native_cache_usage.read_tokens,
             incomplete: value.native_cache_usage.incomplete,
+            applicable_count: value.native_cache_usage.applicable_count,
+            non_terminal_count: value.native_cache_usage.non_terminal_count,
+            invalid_count: value.native_cache_usage.invalid_count,
+            unreported_count: value.native_cache_usage.unreported_count,
+            legacy_unknown_count: value.native_cache_usage.legacy_unknown_count,
+            overflow: value.native_cache_usage.overflow,
+            reasons: coverage_reasons(value.native_cache_usage.reasons),
         },
         acp_prompts: outcomes(&value.acp_prompts),
         known_internal_api_calls: known(&value.known_internal_api_calls),
@@ -226,6 +316,7 @@ fn terminal(value: &TerminalObservation) -> BridgeTerminalObservation {
         evidence: evidence(value.evidence),
         costs: (&value.costs).into(),
         acp_cost_scope: value.acp_cost_scope.as_ref().map(Into::into),
+        field_issues: value.field_issues.iter().map(field_diagnostic).collect(),
     }
 }
 
@@ -255,10 +346,15 @@ pub(in crate::api::studio::statistics) fn health(
         statistics_gap: value.statistics_gap,
         read_failed: value.read_failed,
         measurement_unavailable: value.measurement_unavailable,
+        admission_gaps: value
+            .admission_gaps
+            .iter()
+            .map(admission_gap_summary)
+            .collect(),
     }
 }
 
-pub(in crate::api::studio::statistics) fn bridge_agent_snapshot(
+pub(in crate::api::studio) fn bridge_agent_snapshot(
     value: &AgentStatisticsSnapshot,
 ) -> BridgeAgentStatisticsSnapshot {
     BridgeAgentStatisticsSnapshot {
@@ -287,6 +383,8 @@ pub(in crate::api::studio::statistics) fn bridge_agent_snapshot(
 pub(in crate::api::studio::statistics) fn history_query(
     cursor: Option<BridgeHistoryCursor>,
     limit: Option<u32>,
+    missing_only: bool,
+    field: Option<BridgeUsageField>,
 ) -> Result<HistoryQuery, BridgeError> {
     let cursor = match cursor {
         Some(cursor) => Some(HistoryCursor {
@@ -303,6 +401,8 @@ pub(in crate::api::studio::statistics) fn history_query(
     let query = HistoryQuery {
         cursor,
         limit: limit.unwrap_or(pl_studio_statistics::DEFAULT_HISTORY_LIMIT),
+        missing_only,
+        field: field.map(usage_field_from_bridge),
     };
     query
         .validate()

@@ -51,6 +51,9 @@ sealed class BridgeObservationFrame with _$BridgeObservationFrame {
 sealed class BridgeObservationRequest with _$BridgeObservationRequest {
   const BridgeObservationRequest._();
 
+  const factory BridgeObservationRequest.agentStatistics(
+    BridgeAgentKey field0,
+  ) = BridgeObservationRequest_AgentStatistics;
   const factory BridgeObservationRequest.tokenSpeed(BridgeAgentKey field0) =
       BridgeObservationRequest_TokenSpeed;
   const factory BridgeObservationRequest.recoveryState() =
@@ -126,6 +129,9 @@ class BridgeObservationStamp {
 sealed class BridgeObservationValue with _$BridgeObservationValue {
   const BridgeObservationValue._();
 
+  const factory BridgeObservationValue.agentStatistics(
+    BridgeAgentStatisticsSnapshot field0,
+  ) = BridgeObservationValue_AgentStatistics;
   const factory BridgeObservationValue.tokenSpeed(
     BridgeTokenSpeedSnapshot field0,
   ) = BridgeObservationValue_TokenSpeed;

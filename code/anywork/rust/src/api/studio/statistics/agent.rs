@@ -1,19 +1,15 @@
-//! Per-agent statistics read entrance. Queries delegate to the canonical statistics service of
-//! the active runtime; the latest-value feed is exposed as a managed pull observation.
+//! Per-agent statistics read-only query entrance. Live observation goes exclusively through
+//! `open_observation(BridgeObservationRequest::AgentStatistics(..))`.
 
-use super::convert::{
-    bridge_agent_history, bridge_agent_key, bridge_agent_snapshot, history_query, statistics_error,
-};
+use super::convert::{bridge_agent_history, bridge_agent_snapshot, history_query};
 use super::types::agent::{
-    BridgeAgentKey, BridgeAgentStatisticsFeedEvent, BridgeAgentStatisticsPage,
-    BridgeAgentStatisticsSnapshot, BridgeHistoryCursor,
+    BridgeAgentKey, BridgeAgentStatisticsPage, BridgeAgentStatisticsSnapshot, BridgeHistoryCursor,
+    BridgeUsageField,
 };
 use crate::api::studio::bridge_runtime::active_bridge;
-use crate::api::studio::observation::factory::BridgeObservationFactory;
 use crate::api::studio::types::BridgeError;
 use crate::api::studio::types::cost::BridgeCostSummary;
-use crate::pull_observation::{BridgePullObservation, PullObservationSource};
-use pl_studio_runtime::{AgentStatisticsEvent, AgentStatisticsFeed, StudioRuntime};
+use pl_studio_runtime::StudioRuntime;
 
 /// 按 Agent 的统计快照：已提交材料加可选的最新实时观测，同版本发布。
 ///
@@ -52,13 +48,17 @@ pub(crate) async fn query_agent_cost_on(
 }
 
 /// 按 Agent 的 keyset 历史页：最新在前，`cursor` 为上一页最后一条，`limit` 默认 64、上限 128。
+/// 可选 `missing_only` 与 `field` 直接在账本键序上筛选存在缺失/非法/非终态诊断的调用记录。
 pub async fn query_agent_statistics_history(
     agent: BridgeAgentKey,
     cursor: Option<BridgeHistoryCursor>,
     limit: Option<u32>,
+    missing_only: bool,
+    field: Option<BridgeUsageField>,
 ) -> Result<BridgeAgentStatisticsPage, BridgeError> {
     let bridge = active_bridge().await?;
-    query_agent_statistics_history_on(&bridge.studio, agent, cursor, limit).await
+    query_agent_statistics_history_on(&bridge.studio, agent, cursor, limit, missing_only, field)
+        .await
 }
 
 pub(crate) async fn query_agent_statistics_history_on(
@@ -66,8 +66,10 @@ pub(crate) async fn query_agent_statistics_history_on(
     agent: BridgeAgentKey,
     cursor: Option<BridgeHistoryCursor>,
     limit: Option<u32>,
+    missing_only: bool,
+    field: Option<BridgeUsageField>,
 ) -> Result<BridgeAgentStatisticsPage, BridgeError> {
-    let query = history_query(cursor, limit)?;
+    let query = history_query(cursor, limit, missing_only, field)?;
     let page = runtime
         .statistics()
         .query_agent_history(agent.try_into()?, query)
@@ -75,113 +77,14 @@ pub(crate) async fn query_agent_statistics_history_on(
     Ok(bridge_agent_history(&page))
 }
 
-/// 打开一个 Agent 的 latest-value 只读订阅：首帧是注册时同 revision 的完整基线，之后只推送
-/// 更新的快照；永久删除以 `Deleted` 结束。关闭订阅不取消 Agent、采集或其他订阅。
-pub async fn open_agent_statistics_feed(
-    agent: BridgeAgentKey,
-) -> Result<BridgeAgentStatisticsFeed, BridgeError> {
-    let bridge = active_bridge().await?;
-    open_agent_statistics_feed_on(&bridge.observation_factory, agent).await
-}
-
-pub(crate) async fn open_agent_statistics_feed_on(
-    factory: &BridgeObservationFactory,
-    agent: BridgeAgentKey,
-) -> Result<BridgeAgentStatisticsFeed, BridgeError> {
-    let key = agent.try_into()?;
-    factory.open_agent_statistics(key).await
-}
-
-impl BridgeObservationFactory {
-    pub(crate) async fn open_agent_statistics(
-        &self,
-        agent: pl_studio_statistics::AgentKey,
-    ) -> Result<BridgeAgentStatisticsFeed, BridgeError> {
-        let source = self.source.clone();
-        Ok(BridgeAgentStatisticsFeed {
-            inner: BridgePullObservation::open(
-                &self.scope,
-                "agentStatisticsFeeds",
-                "An agent statistics feed next read is already in flight",
-                move |_| async move {
-                    source
-                        .statistics()
-                        .open_agent_feed(agent)
-                        .await
-                        .map_err(Into::into)
-                },
-            )
-            .await?,
-        })
-    }
-}
-
-impl PullObservationSource for AgentStatisticsFeed {
-    type Frame = BridgeAgentStatisticsFeedEvent;
-
-    async fn next(&self) -> Result<Option<Self::Frame>, BridgeError> {
-        Ok(self
-            .next()
-            .await
-            .map_err(statistics_error)?
-            .map(|event| match event {
-                AgentStatisticsEvent::Snapshot(snapshot) => {
-                    BridgeAgentStatisticsFeedEvent::Snapshot {
-                        snapshot: Box::new(bridge_agent_snapshot(&snapshot)),
-                    }
-                }
-                AgentStatisticsEvent::Deleted { agent, revision } => {
-                    BridgeAgentStatisticsFeedEvent::Deleted {
-                        agent: bridge_agent_key(&agent),
-                        revision,
-                    }
-                }
-            }))
-    }
-
-    fn request_close(&self) {
-        self.request_close();
-    }
-
-    async fn close(&self) -> Result<(), BridgeError> {
-        self.close().await;
-        Ok(())
-    }
-}
-
-/// Managed opaque pull handle. The observation scope retains the original feed until close is
-/// confirmed, including an explicit deleted frame.
-pub struct BridgeAgentStatisticsFeed {
-    inner: BridgePullObservation<AgentStatisticsFeed>,
-}
-
-impl BridgeAgentStatisticsFeed {
-    /// 本订阅观察的 Agent。
-    pub fn agent(&self) -> BridgeAgentKey {
-        bridge_agent_key(self.inner.source().agent())
-    }
-
-    /// Pulls the next snapshot or explicit deletion event.
-    pub async fn next(&self) -> Result<Option<BridgeAgentStatisticsFeedEvent>, BridgeError> {
-        self.inner.next().await
-    }
-
-    /// Synchronously seals this feed before asynchronous close begins.
-    #[flutter_rust_bridge::frb(sync)]
-    pub fn request_close(&self) {
-        self.inner.request_close();
-    }
-
-    /// Seals admission, joins the in-flight read and releases this exact subscription.
-    pub async fn close(&self) -> Result<(), BridgeError> {
-        self.inner.close().await
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::studio::observation::factory::BridgeObservationFactory;
     use crate::api::studio::observation::factory::tests::Environment;
+    use crate::api::studio::observation::types::{
+        BridgeObservationFrame, BridgeObservationRequest, BridgeObservationValue,
+    };
     use crate::api::studio::statistics::types::agent::{
         BridgeStatisticsEvidence, BridgeStatisticsRecordKind, BridgeStatisticsSource,
         BridgeStatisticsUnit,
@@ -268,6 +171,8 @@ mod tests {
                     agent.clone(),
                     cursor.clone(),
                     Some(1),
+                    false,
+                    None,
                 )
                 .await?;
                 if page.items.is_empty() {
@@ -316,6 +221,8 @@ mod tests {
                     agent.clone(),
                     None,
                     Some(limit),
+                    false,
+                    None,
                 )
                 .await
                 .err()
@@ -329,15 +236,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_feed_starts_from_a_baseline_and_close_releases_only_this_subscription()
+    async fn agent_observation_starts_from_a_baseline_and_close_releases_only_this_subscription()
     -> Result<()> {
         let env = Environment::new().await?;
         let result = async {
             let scope = ScopeOwner::new("bridge", tokio::runtime::Handle::current());
             let factory = BridgeObservationFactory::new(env.runtime.clone(), scope.handle());
             let agent = root_agent(&env).await?;
-            let feed = open_agent_statistics_feed_on(&factory, agent.clone()).await?;
-            ensure!(feed.agent() == agent);
+            let observation = factory
+                .open_observation(BridgeObservationRequest::AgentStatistics(agent.clone()))
+                .await?;
             let queried = env
                 .runtime
                 .statistics()
@@ -345,46 +253,49 @@ mod tests {
                 .await?;
 
             // 首帧是注册时同 revision 的完整基线，而不是增量或空快照。
-            let first = tokio::time::timeout(Duration::from_secs(5), feed.inner.source().next())
+            let first = tokio::time::timeout(Duration::from_secs(5), observation.next())
                 .await
-                .context("the agent feed did not deliver its baseline")?
-                .context("agent statistics feed failed")?
-                .context("the agent feed closed before its baseline")?;
-            let AgentStatisticsEvent::Snapshot(snapshot) = first else {
-                anyhow::bail!("the first agent feed frame was not a snapshot");
+                .context("the agent observation did not deliver its baseline")?
+                .context("agent statistics observation failed")?;
+            let BridgeObservationFrame::Snapshot { stamp, value } = first else {
+                anyhow::bail!("the first agent observation frame was not a snapshot");
             };
-            ensure!(snapshot.agent == pl_studio_statistics::AgentKey::try_from(agent.clone())?);
-            ensure!(snapshot.totals == queried.totals);
+            let BridgeObservationValue::AgentStatistics(snapshot) = *value else {
+                anyhow::bail!("unexpected observation value variant");
+            };
+            let expected_key =
+                serde_json::json!(["statistics.agent.v1", agent.session_id, agent.agent_id])
+                    .to_string();
+            ensure!(stamp.resource_key == expected_key);
+            ensure!(snapshot.agent == agent);
+            ensure!(snapshot.totals.native_api_attempts.succeeded == queried.totals.native_api_attempts.succeeded);
             ensure!(snapshot.revision >= queried.revision);
 
             // 未知 Agent 不建立订阅；关闭的作用域拒绝新订阅。
-            let unknown = match open_agent_statistics_feed_on(
-                &factory,
-                BridgeAgentKey {
+            let unknown = match factory
+                .open_observation(BridgeObservationRequest::AgentStatistics(BridgeAgentKey {
                     session_id: agent.session_id.clone(),
                     agent_id: "unknown-agent".into(),
-                },
-            )
-            .await
+                }))
+                .await
             {
                 Err(error) => error,
-                Ok(_) => anyhow::bail!("an unknown agent received a statistics feed"),
+                Ok(_) => anyhow::bail!("an unknown agent received a statistics observation"),
             };
             ensure!(unknown.code == BridgeErrorCode::NotFound);
-            let other = open_agent_statistics_feed_on(&factory, agent.clone()).await?;
+            let other = factory
+                .open_observation(BridgeObservationRequest::AgentStatistics(agent.clone()))
+                .await?;
 
             // 关闭一个订阅不影响另一个订阅，也不停止业务运行时。
-            feed.request_close();
-            ensure!(feed.inner.source().next().await?.is_none());
-            feed.close().await?;
-            let still_open =
-                tokio::time::timeout(Duration::from_secs(5), other.inner.source().next())
-                    .await
-                    .context("the sibling subscription stopped with the closed one")?
-                    .context("sibling agent statistics feed failed")?;
+            observation.close().await?;
+            let still_open = tokio::time::timeout(Duration::from_secs(5), other.next())
+                .await
+                .context("the sibling subscription stopped with the closed one")?
+                .context("sibling agent statistics observation failed")?;
             ensure!(matches!(
                 still_open,
-                Some(AgentStatisticsEvent::Snapshot(_))
+                BridgeObservationFrame::Snapshot { .. }
             ));
             other.close().await?;
             ensure!(

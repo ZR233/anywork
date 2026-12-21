@@ -262,9 +262,12 @@ final class _TokenSpeedOverride implements ObservationTransport {
   Future<ObservationSource> open(
     ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
-  }) =>
-      (StudioObservation.of(request) == StudioObservation.tokenSpeed
-              ? statistics
-              : studio)
-          .open(request, resourceId: resourceId);
+  }) {
+    final topic = StudioObservation.of(request);
+    return (topic == StudioObservation.tokenSpeed ||
+                topic == StudioObservation.agentStatistics
+            ? statistics
+            : studio)
+        .open(request, resourceId: resourceId);
+  }
 }

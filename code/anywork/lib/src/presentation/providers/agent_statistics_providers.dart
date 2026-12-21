@@ -3,17 +3,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/app_graph.dart';
 import 'thread_directory_store.dart';
+import 'typed_observation.dart';
 
-/// The per-agent statistics read model owned by the AppGraph. Conversation
-/// features borrow it; none composes a second repository or reads the port.
+/// The per-agent statistics query repository owned by the AppGraph.
 final agentStatisticsRepositoryProvider = Provider<AgentStatisticsRepository>(
   (ref) => ref.watch(appGraphProvider).agentStatisticsRepository,
 );
 
 /// Identity of the session member behind [threadId], resolved by the
-/// directory owner from the committed row: `session_id` is the directory
-/// session and `agent_id` the member. A thread the directory does not know
-/// has no statistics identity yet, so nothing is subscribed for it.
+/// directory owner from the committed row.
 final agentKeyForThreadProvider = Provider.autoDispose
     .family<AgentKey?, String>((ref, threadId) {
       final row = ref.watch(threadMetadataStoreProvider(threadId)).frame?.row;
@@ -22,61 +20,12 @@ final agentKeyForThreadProvider = Provider.autoDispose
           : AgentKey(sessionId: row.sessionId, agentId: row.agentId);
     });
 
-/// Latest state of the current member's feed, or `null` while [threadId] has
-/// no directory identity.
-///
-/// The repository answers `connecting` until the first snapshot arrives and
-/// keeps the last snapshot through reconnecting, failure and closing.
-/// Observer demand is the only demand: when the last reader leaves, the
-/// observation is cancelled and the repository closes the feed without
-/// cancelling the agent or its collection.
+/// Latest state of the current member's statistics observation, backed by the
+/// shared `ObservationClient` / `ObservationRegistry` lease.
 final agentStatisticsStateProvider = Provider.autoDispose
     .family<AgentStatisticsState?, String>((ref, threadId) {
-      final demand = ref.watch(_agentStatisticsDemandProvider(threadId));
-      if (demand == null) return null;
-      // Every publication rebuilds this cheap projection only.
-      demand.onPublish = () {
-        if (ref.mounted) ref.invalidateSelf();
-      };
-      ref.onDispose(() => demand.onPublish = null);
-      return demand.state;
-    });
-
-/// One observed feed per thread. A member switch rebuilds this demand for
-/// the new key: the previous observation is cancelled before the new one is
-/// registered, and the repository drops the previous owner's late events.
-///
-/// The listener joins in the same synchronous transaction that captures the
-/// baseline, so no publication can slip between "read the value" and "listen
-/// for changes". Publications never rebuild this demand, which would churn
-/// the feed; only [agentStatisticsStateProvider] is rebuilt.
-final _agentStatisticsDemandProvider = Provider.autoDispose
-    .family<_AgentStatisticsDemand?, String>((ref, threadId) {
       final key = ref.watch(agentKeyForThreadProvider(threadId));
       if (key == null) return null;
-      final demand = _AgentStatisticsDemand();
-      final observation = ref
-          .watch(agentStatisticsRepositoryProvider)
-          .observe(key, demand.publish);
-      demand
-        ..observation = observation
-        ..newest ??= observation.initialState;
-      ref.onDispose(observation.cancel);
-      return demand;
+      final state = ref.watch(observe<AgentStatisticsSnapshot>(key));
+      return agentStatisticsStateFromObservation(key, state);
     });
-
-/// Newest state of one observed feed; Ref owns only the observation.
-final class _AgentStatisticsDemand {
-  late final AgentStatisticsObservation observation;
-  AgentStatisticsState? newest;
-
-  /// The state projection's rebuild request, set while it is mounted.
-  void Function()? onPublish;
-
-  AgentStatisticsState get state => newest!;
-
-  void publish(AgentStatisticsState state) {
-    newest = state;
-    onPublish?.call();
-  }
-}

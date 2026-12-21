@@ -737,7 +737,7 @@ async fn canonical_toml_document_faults_reject_storage_admission_without_rewriti
             let store = crate::StudioStore::prepare_database(&paths.database()).await?;
             store.product().close().await?;
             // The reopen below runs on an existing installation, which requires both databases.
-            CallsStore::prepare(&paths.calls_database())
+            CallsStore::prepare_with_bus(&paths.calls_database(), pl_bus::Bus::new())
                 .await?
                 .close()
                 .await?;
@@ -900,7 +900,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
         currency: "USD".into(),
         amount: 3.25,
     };
-    let calls = CallsStore::open(&paths.calls_database()).await?;
+    let calls = CallsStore::open_with_bus(&paths.calls_database(), pl_bus::Bus::new()).await?;
     calls.start().await;
     let mut processed = calls.subscribe_processed_ticket();
     seed_root_usage(&calls, "cold", 7, Some(frozen_cost.clone()))?;
@@ -970,7 +970,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
         assert_eq!(std::fs::read(path)?, *expected);
     }
     for _ in 0..2 {
-        let calls = CallsStore::open(&paths.calls_database()).await?;
+        let calls = CallsStore::open_with_bus(&paths.calls_database(), pl_bus::Bus::new()).await?;
         let rollups = calls.session_cost_rollups().await?;
         assert_eq!(rollups.len(), 1);
         assert_eq!(rollups[0].session_id, "cold");

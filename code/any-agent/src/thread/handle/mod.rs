@@ -20,8 +20,7 @@ pub struct AgentHost {
     _lifetime: Arc<HandleLifetime>,
     pub(in crate::thread) commands: command_queue::CommandSender,
     call_events: super::model_calls::CallEvents,
-    api_stats: Arc<super::api_stats::ApiTelemetryBus>,
-    domain_events: Arc<super::loop_events::LoopEventBus>,
+    observation: Arc<super::observation_bus::OwnerObservationBus>,
     interrupt: cancellation::InterruptHandle,
     pub(in crate::thread) snapshots: watch::Receiver<super::subscription::OwnerPublication>,
     /// Notification-only frontier of the facts another observer can see.

@@ -1,11 +1,13 @@
 //! Unified `ConversationFeed` port combining `TimelineDataLayer`, `LiveStatusDataLayer`,
-//! and `SessionMetaLayer` over one per-thread stream and explicit on-demand queries.
+//! and `SessionMetaLayer` over `pl_observation::ObservationGate` and explicit on-demand queries.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::Result;
-use tokio::sync::{mpsc, watch};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use pl_observation::{ObservationGate, PullSignal, PullStep, SignalClosed};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use any_agent::thread::UsageSummary;
 
@@ -25,15 +27,15 @@ pub type ResolveFeedResource = dyn for<'a> Fn(
     + Sync;
 
 use super::live_status_layer::LiveStatusCut;
-use super::meta_bus::MetaEventBus;
 use super::models::{
     ConversationEvent, LiveStatusPhase, LiveStatusSnapshot, SessionMetaSnapshot, TimelinePatch,
     WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef,
 };
+use super::presentation_source::ThreadPresentationSource;
 use super::session_detail::{SessionDetailKind, SessionDetailSnapshot, SessionDetailWindow};
 use super::timeline_layer::TimelineDataLayer;
 
-const FEED_CHANNEL_CAPACITY: usize = 512;
+const COMMITTED_PAGE_ROWS: usize = 256;
 
 fn session_meta_head(mut snapshot: SessionMetaSnapshot) -> SessionMetaSnapshot {
     if let Some(plan) = snapshot.plan.as_mut() {
@@ -135,6 +137,247 @@ impl SessionMetaLayer {
     }
 }
 
+struct ActiveSource {
+    source: ThreadPresentationSource,
+    committed: watch::Receiver<u64>,
+    live: watch::Receiver<Arc<LiveStatusCut>>,
+    meta: watch::Receiver<Option<Arc<SessionMetaSnapshot>>>,
+}
+
+impl ActiveSource {
+    fn attach(source: ThreadPresentationSource) -> Self {
+        let committed = source.history().subscribe_committed();
+        let live = source.subscribe_live();
+        let meta = source.subscribe_meta();
+        Self {
+            source,
+            committed,
+            live,
+            meta,
+        }
+    }
+}
+
+struct FeedSignal {
+    source_rx: watch::Receiver<Option<ThreadPresentationSource>>,
+    source_rx_closed: bool,
+    continue_rx: watch::Receiver<u64>,
+    attached: Option<ActiveSource>,
+}
+
+impl FeedSignal {
+    fn new(
+        source_rx: watch::Receiver<Option<ThreadPresentationSource>>,
+        continue_rx: watch::Receiver<u64>,
+        initial_source: Option<&ThreadPresentationSource>,
+    ) -> Self {
+        let attached = initial_source
+            .filter(|source| !source.is_closed())
+            .cloned()
+            .map(ActiveSource::attach);
+        Self {
+            source_rx,
+            source_rx_closed: false,
+            continue_rx,
+            attached,
+        }
+    }
+
+    fn sync_attachment(&mut self) {
+        let latest = if self.source_rx_closed {
+            None
+        } else {
+            self.source_rx.borrow_and_update().clone()
+        };
+        let keep = match (&self.attached, &latest) {
+            (Some(current), Some(candidate)) => {
+                !current.source.is_closed() && current.source.ptr_eq(candidate)
+            }
+            (Some(current), None) => self.source_rx_closed && !current.source.is_closed(),
+            _ => false,
+        };
+        if !keep {
+            self.attached = latest
+                .filter(|source| !source.is_closed())
+                .map(ActiveSource::attach);
+        }
+    }
+}
+
+impl PullSignal for FeedSignal {
+    async fn changed(&mut self) -> std::result::Result<(), SignalClosed> {
+        loop {
+            let source_rx_closed = self.source_rx_closed;
+            let source_rx = &mut self.source_rx;
+            let continue_rx = &mut self.continue_rx;
+            let (cancel, committed, live, meta) = match self.attached.as_mut() {
+                Some(active) => (
+                    Some(active.source.cancellation_token()),
+                    Some(&mut active.committed),
+                    Some(&mut active.live),
+                    Some(&mut active.meta),
+                ),
+                None => (None, None, None, None),
+            };
+            let mut source_watch_ended = false;
+
+            tokio::select! {
+                biased;
+                res = continue_rx.changed() => {
+                    if res.is_err() {
+                        return Err(SignalClosed);
+                    }
+                    return Ok(());
+                }
+                () = async {
+                    match cancel.as_ref() {
+                        Some(token) => token.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                } => return Ok(()),
+                res = source_rx.changed(), if !source_rx_closed => {
+                    if res.is_err() {
+                        source_watch_ended = true;
+                    } else {
+                        return Ok(());
+                    }
+                }
+                res = async {
+                    match committed {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if res.is_ok() {
+                        return Ok(());
+                    }
+                    std::future::pending::<()>().await
+                }
+                res = async {
+                    match live {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if res.is_ok() {
+                        return Ok(());
+                    }
+                    std::future::pending::<()>().await
+                }
+                res = async {
+                    match meta {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if res.is_ok() {
+                        return Ok(());
+                    }
+                    std::future::pending::<()>().await
+                }
+            }
+
+            if source_watch_ended {
+                self.source_rx_closed = true;
+            }
+        }
+    }
+
+    fn mark_current(&mut self) {
+        let _ = self.continue_rx.borrow_and_update();
+        self.sync_attachment();
+        if let Some(active) = self.attached.as_mut() {
+            let _ = active.committed.borrow_and_update();
+            let _ = active.live.borrow_and_update();
+            let _ = active.meta.borrow_and_update();
+        }
+    }
+}
+
+struct FeedReadState {
+    source_rx: watch::Receiver<Option<ThreadPresentationSource>>,
+    current: Option<ActiveSource>,
+    attached_on_open: bool,
+    last_live_rev: u64,
+    last_meta_rev: Option<u64>,
+    pending_through: Option<u64>,
+    drain_failed: bool,
+    /// Strictly bounded staging slot: at most initial 3 frames, or 1 history boundary pair +
+    /// 1 latest meta + 1 latest live status. Never accumulates per-frame backlog.
+    staged: VecDeque<ConversationEvent>,
+}
+
+impl FeedReadState {
+    fn stage_watches(&mut self, inner: &FeedInner) {
+        let Some(active) = self.current.as_ref() else {
+            return;
+        };
+        let meta_snapshot = active.meta.borrow().clone();
+        if let Some(snapshot) = meta_snapshot
+            && (!self.attached_on_open
+                || self.last_meta_rev.is_none_or(|rev| snapshot.revision > rev))
+        {
+            self.last_meta_rev = Some(snapshot.revision);
+            if let Some(updated) = inner.session_meta.update((*snapshot).clone()) {
+                self.staged
+                    .push_back(ConversationEvent::SessionMeta(session_meta_head(updated)));
+            }
+        }
+        // The transient projection can run ahead of the Current metadata projection.
+        // A busy frame for a new run must not be delivered beside an older actionable Stop.
+        let cut = active.live.borrow().clone();
+        if (!self.attached_on_open || cut.status.revision > self.last_live_rev)
+            && inner.session_meta.qualifies_live(&cut)
+        {
+            self.last_live_rev = cut.status.revision;
+            self.staged
+                .push_back(stage_live_status(inner, cut.status.clone()));
+        }
+        self.attached_on_open = true;
+    }
+
+    fn reset_attachment(&mut self, next: Option<ThreadPresentationSource>, inner: &FeedInner) {
+        self.current = next
+            .filter(|source| !source.is_closed())
+            .map(ActiveSource::attach);
+        self.attached_on_open = false;
+        self.last_live_rev = 0;
+        self.last_meta_rev = None;
+        self.pending_through = None;
+        if self.current.is_none()
+            && inner
+                .live_status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .phase
+                != LiveStatusPhase::Idle
+        {
+            self.staged
+                .push_back(stage_live_status(inner, LiveStatusSnapshot::default()));
+        }
+    }
+}
+
+enum DrainOutcome {
+    CaughtUp,
+    More { through: u64 },
+    Emitted { events: Vec<ConversationEvent>, through: u64 },
+    Closed,
+}
+
+enum FeedRead {
+    Reset(ConversationEvent),
+    PopStaged,
+    Drain {
+        outcome: Result<DrainOutcome>,
+        detach_to: Option<Option<ThreadPresentationSource>>,
+    },
+    CheckWatches {
+        attach: Option<ThreadPresentationSource>,
+    },
+    Idle,
+}
+
 struct FeedInner {
     resolve_resource: Arc<ResolveFeedResource>,
     thread_id: String,
@@ -142,10 +385,11 @@ struct FeedInner {
     timeline: tokio::sync::Mutex<TimelineDataLayer>,
     live_status: Mutex<LiveStatusSnapshot>,
     session_meta: SessionMetaLayer,
-    events_rx: tokio::sync::Mutex<mpsc::Receiver<ConversationEvent>>,
-    events_tx: mpsc::Sender<ConversationEvent>,
+    staged_reset: Mutex<Option<ConversationEvent>>,
+    continue_tx: watch::Sender<u64>,
+    next_lock: tokio::sync::Mutex<()>,
+    gate: ObservationGate<FeedSignal, FeedReadState>,
     cancel: CancellationToken,
-    tasks: TaskTracker,
 }
 
 impl Drop for FeedInner {
@@ -169,8 +413,20 @@ impl FeedInner {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn wake_pull(&self) {
+        self.continue_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    fn take_staged_reset(&self) -> Option<ConversationEvent> {
+        self.staged_reset
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
     fn request_close(&self) {
         self.cancel.cancel();
+        self.gate.request_close();
         if let Some(reader) = self.reader().as_ref() {
             reader.request_close();
         }
@@ -178,8 +434,13 @@ impl FeedInner {
 
     async fn close_inner(&self) {
         self.request_close();
-        self.tasks.close();
-        self.tasks.wait().await;
+        self.gate
+            .release(|state| {
+                state.current = None;
+                state.staged.clear();
+            })
+            .await;
+        let _ = self.take_staged_reset();
         let reader = self.reader().clone();
         if let Some(reader) = reader {
             reader.close().await;
@@ -223,8 +484,8 @@ fn stale_feed_error() -> anyhow::Error {
     .into()
 }
 
-/// Single conversation observation port replacing separate `HistoryReader`, `CurrentReader`,
-/// `CurrentWatch`, and `CurrentBodyWatch` handles.
+/// Single conversation observation port driven by `ObservationGate` over stamped watches and
+/// bounded `HistoryStore` cursors (no per-reader `mpsc` queue or background pump task).
 #[derive(Clone)]
 pub struct ConversationFeed {
     inner: Arc<FeedInner>,
@@ -239,65 +500,85 @@ impl std::fmt::Debug for ConversationFeed {
 }
 
 impl ConversationFeed {
-    /// Opens a feed at a SQLite cut and follows its writer across cold and live transitions.
+    /// Opens a feed at a SQLite cut and follows its presentation source across cold and live transitions.
     pub async fn open(
         thread_id: impl Into<String>,
         reader: HistoryReader,
-        mut bus_rx: watch::Receiver<Option<MetaEventBus>>,
+        mut source_rx: watch::Receiver<Option<ThreadPresentationSource>>,
         initial_meta: SessionMetaSnapshot,
         initial_limit: u32,
         resolve_resource: Arc<ResolveFeedResource>,
     ) -> Result<Self> {
         let thread_id = thread_id.into();
-        let initial_bus = bus_rx.borrow_and_update().clone();
-        let initial_bus_meta = initial_bus.as_ref().and_then(MetaEventBus::latest_meta);
-        let initial_meta_revision = initial_bus_meta.as_ref().map(|meta| meta.revision);
-        let initial_meta = initial_bus_meta
+        let initial_source = source_rx.borrow_and_update().clone();
+        let (continue_tx, continue_rx) = watch::channel(0u64);
+        // Register all watch receivers BEFORE reading the baseline cut so concurrent updates
+        // remain marked pending for the next pull.
+        let signal = FeedSignal::new(source_rx.clone(), continue_rx, initial_source.as_ref());
+
+        let initial_active = initial_source
+            .filter(|source| !source.is_closed())
+            .map(ActiveSource::attach);
+        let initial_source_meta = initial_active
+            .as_ref()
+            .and_then(|active| active.meta.borrow().clone());
+        let initial_meta_revision = initial_source_meta.as_ref().map(|meta| meta.revision);
+        let initial_meta = initial_source_meta
             .map(|m| (*m).clone())
             .unwrap_or(initial_meta);
-        let initial_live = initial_bus
+        let (initial_live, initial_live_rev) = match initial_active.as_ref() {
+            Some(active) => {
+                let cut = active.live.borrow().clone();
+                let rev = cut.status.revision;
+                let live = if live_matches_metadata(&cut, &initial_meta) {
+                    cut.status.clone()
+                } else {
+                    LiveStatusSnapshot::default()
+                };
+                (live, rev)
+            }
+            None => (LiveStatusSnapshot::default(), 0),
+        };
+        let initial_through = initial_active
             .as_ref()
-            .map(|bus| Arc::clone(&bus.subscribe_live().borrow()))
-            .filter(|cut| live_matches_metadata(cut, &initial_meta))
-            .map_or_else(LiveStatusSnapshot::default, |cut| cut.status.clone());
+            .map(|active| *active.committed.borrow());
 
         let mut tl = TimelineDataLayer::new();
         let reset_patch = tl.load_initial_page(&reader, initial_limit).await?;
 
-        let (events_tx, events_rx) = mpsc::channel(FEED_CHANNEL_CAPACITY);
-        let initial_events = vec![
-            ConversationEvent::Timeline(reset_patch),
-            ConversationEvent::SessionMeta(session_meta_head(initial_meta.clone())),
-            ConversationEvent::LiveStatus(initial_live.clone()),
-        ];
+        let mut staged = VecDeque::with_capacity(3);
+        staged.push_back(ConversationEvent::Timeline(reset_patch));
+        staged.push_back(ConversationEvent::SessionMeta(session_meta_head(
+            initial_meta.clone(),
+        )));
+        staged.push_back(ConversationEvent::LiveStatus(initial_live.clone()));
 
+        let read_state = FeedReadState {
+            source_rx,
+            attached_on_open: initial_active.is_some(),
+            current: initial_active,
+            last_live_rev: initial_live_rev,
+            last_meta_rev: initial_meta_revision,
+            pending_through: initial_through,
+            drain_failed: false,
+            staged,
+        };
+
+        let cancel = CancellationToken::new();
+        let gate = ObservationGate::open(signal, read_state, cancel.child_token());
         let inner = Arc::new(FeedInner {
             resolve_resource,
             thread_id,
             reader: Mutex::new(Some(reader)),
             timeline: tokio::sync::Mutex::new(tl),
-            live_status: Mutex::new(initial_live.clone()),
+            live_status: Mutex::new(initial_live),
             session_meta: SessionMetaLayer::new(initial_meta),
-            events_rx: tokio::sync::Mutex::new(events_rx),
-            events_tx,
-            cancel: CancellationToken::new(),
-            tasks: TaskTracker::new(),
+            staged_reset: Mutex::new(None),
+            continue_tx,
+            next_lock: tokio::sync::Mutex::new(()),
+            gate,
+            cancel,
         });
-
-        for event in initial_events {
-            if !send_event(&inner, event).await {
-                return Err(stale_feed_error());
-            }
-        }
-
-        let pump_inner = Arc::clone(&inner);
-        inner.tasks.spawn(run_feed_pump(
-            pump_inner,
-            bus_rx,
-            initial_bus,
-            initial_live.revision,
-            initial_meta_revision,
-        ));
 
         Ok(Self { inner })
     }
@@ -354,15 +635,160 @@ impl ConversationFeed {
     }
 
     pub async fn next_event(&self) -> Option<ConversationEvent> {
-        let mut rx = tokio::select! {
+        let _guard = tokio::select! {
             biased;
             () = self.inner.cancel.cancelled() => return None,
-            rx = self.inner.events_rx.lock() => rx,
+            guard = self.inner.next_lock.lock() => guard,
         };
-        tokio::select! {
-            biased;
-            () = self.inner.cancel.cancelled() => None,
-            event = rx.recv() => event,
+        enum ReadPlan {
+            Ready(FeedRead),
+            Drain {
+                through: u64,
+                detach_to: Option<Option<ThreadPresentationSource>>,
+            },
+        }
+        let inner = &self.inner;
+        let result = inner
+            .gate
+            .next_async(
+                stale_feed_error(),
+                |state| {
+                    let plan = if let Some(reset) = inner.take_staged_reset() {
+                        ReadPlan::Ready(FeedRead::Reset(reset))
+                    } else if !state.staged.is_empty() {
+                        ReadPlan::Ready(FeedRead::PopStaged)
+                    } else if state.drain_failed {
+                        ReadPlan::Ready(FeedRead::Idle)
+                    } else {
+                        let latest_source = state.source_rx.borrow().clone();
+                        match state.current.as_ref() {
+                            Some(active) => {
+                                let same = latest_source
+                                    .as_ref()
+                                    .is_some_and(|candidate| candidate.ptr_eq(&active.source));
+                                if active.source.is_closed() || !same {
+                                    let through = *active.committed.borrow();
+                                    let next = latest_source.filter(|candidate| {
+                                        !candidate.ptr_eq(&active.source)
+                                            && !candidate.is_closed()
+                                    });
+                                    ReadPlan::Drain {
+                                        through,
+                                        detach_to: Some(next),
+                                    }
+                                } else {
+                                    let through = state
+                                        .pending_through
+                                        .unwrap_or(0)
+                                        .max(*active.committed.borrow());
+                                    ReadPlan::Drain {
+                                        through,
+                                        detach_to: None,
+                                    }
+                                }
+                            }
+                            None => match latest_source.filter(|source| !source.is_closed()) {
+                                Some(source) => ReadPlan::Ready(FeedRead::CheckWatches {
+                                    attach: Some(source),
+                                }),
+                                None => ReadPlan::Ready(FeedRead::Idle),
+                            },
+                        }
+                    };
+                    let read_inner = Arc::clone(inner);
+                    async move {
+                        match plan {
+                            ReadPlan::Ready(ready) => Ok(ready),
+                            ReadPlan::Drain { through, detach_to } => {
+                                let outcome = drain_committed_page(&read_inner, through).await;
+                                Ok(FeedRead::Drain { outcome, detach_to })
+                            }
+                        }
+                    }
+                },
+                |state, read| match read {
+                    FeedRead::Reset(event) => {
+                        if !state.staged.is_empty() || state.pending_through.is_some() {
+                            inner.wake_pull();
+                        }
+                        PullStep::Deliver(event)
+                    }
+                    FeedRead::PopStaged => {
+                        let event = state
+                            .staged
+                            .pop_front()
+                            .expect("checked non-empty staged queue");
+                        if !state.staged.is_empty() || state.pending_through.is_some() {
+                            inner.wake_pull();
+                        }
+                        PullStep::Deliver(event)
+                    }
+                    FeedRead::Drain { outcome, detach_to } => match outcome {
+                        Ok(DrainOutcome::Closed) => PullStep::WaitAgain,
+                        Ok(DrainOutcome::Emitted { events, through }) => {
+                            state.pending_through = Some(through);
+                            state.staged.extend(events);
+                            if let Some(event) = state.staged.pop_front() {
+                                inner.wake_pull();
+                                PullStep::Deliver(event)
+                            } else {
+                                PullStep::WaitAgain
+                            }
+                        }
+                        Ok(DrainOutcome::More { through }) => {
+                            state.pending_through = Some(through);
+                            inner.wake_pull();
+                            PullStep::WaitAgain
+                        }
+                        Ok(DrainOutcome::CaughtUp) => {
+                            state.pending_through = None;
+                            if let Some(next) = detach_to {
+                                state.reset_attachment(next, inner);
+                                if let Some(active) = state.current.as_ref() {
+                                    state.pending_through = Some(*active.committed.borrow());
+                                    inner.wake_pull();
+                                }
+                            } else {
+                                state.stage_watches(inner);
+                            }
+                            if let Some(event) = state.staged.pop_front() {
+                                if !state.staged.is_empty() || state.pending_through.is_some() {
+                                    inner.wake_pull();
+                                }
+                                PullStep::Deliver(event)
+                            } else {
+                                PullStep::WaitAgain
+                            }
+                        }
+                        Err(error) => {
+                            state.drain_failed = true;
+                            state.pending_through = None;
+                            PullStep::Deliver(ConversationEvent::ResyncRequired {
+                                reason: format!(
+                                    "cannot read committed conversation history: {error:#}"
+                                ),
+                            })
+                        }
+                    },
+                    FeedRead::CheckWatches { attach } => {
+                        if let Some(source) = attach {
+                            state.reset_attachment(Some(source), inner);
+                            if let Some(active) = state.current.as_ref() {
+                                state.pending_through = Some(*active.committed.borrow());
+                                inner.wake_pull();
+                                return PullStep::WaitAgain;
+                            }
+                        }
+                        PullStep::WaitAgain
+                    }
+                    FeedRead::Idle => PullStep::WaitAgain,
+                },
+            )
+            .await;
+
+        match result {
+            Ok(event) => event,
+            Err(_) => None,
         }
     }
 
@@ -446,26 +872,18 @@ impl ConversationFeed {
 
     pub async fn reset_to_latest(&self, limit: u32) -> Result<TimelinePatch> {
         self.ensure_active()?;
-        // Keep the rebuilt cut and its first patch in the same ordering as live appends.
+        // Keep the rebuilt cut and its staged reset patch ordered without a bounded queue failure.
         let mut timeline = self.inner.lock_timeline().await?;
-        // The caller may be the only consumer. Fail before changing the cut
-        // when no slot is available for the corresponding reset event.
-        let permit = self
-            .inner
-            .events_tx
-            .try_reserve()
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => anyhow::Error::from(StudioError::new(
-                    StudioErrorCode::Busy,
-                    "conversation event queue is full",
-                    true,
-                )),
-                mpsc::error::TrySendError::Closed(_) => stale_feed_error(),
-            })?;
         let reader = self.history_reader()?;
         let patch = timeline.load_initial_page(&reader, limit).await?;
         self.ensure_active()?;
-        permit.send(ConversationEvent::Timeline(patch.clone()));
+        *self
+            .inner
+            .staged_reset
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(ConversationEvent::Timeline(patch.clone()));
+        self.inner.wake_pull();
         Ok(patch)
     }
 
@@ -483,14 +901,6 @@ impl ConversationFeed {
     }
 }
 
-async fn send_event(inner: &FeedInner, event: ConversationEvent) -> bool {
-    tokio::select! {
-        biased;
-        () = inner.cancel.cancelled() => false,
-        result = inner.events_tx.send(event) => result.is_ok(),
-    }
-}
-
 fn stage_live_status(inner: &FeedInner, mut snapshot: LiveStatusSnapshot) -> ConversationEvent {
     let mut current = inner
         .live_status
@@ -501,207 +911,57 @@ fn stage_live_status(inner: &FeedInner, mut snapshot: LiveStatusSnapshot) -> Con
     ConversationEvent::LiveStatus(snapshot)
 }
 
-async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
-    const PAGE_ROWS: usize = 256;
-
+async fn drain_committed_page(inner: &FeedInner, through: u64) -> Result<DrainOutcome> {
     let Some(reader) = inner.reader().clone() else {
-        return Ok(false);
+        return Ok(DrainOutcome::Closed);
     };
-    loop {
-        let Ok(timeline) = inner.lock_timeline().await else {
-            return Ok(false);
+    let Ok(timeline) = inner.lock_timeline().await else {
+        return Ok(DrainOutcome::Closed);
+    };
+    let after = timeline.cut_seq();
+    drop(timeline);
+    if after >= through {
+        return Ok(DrainOutcome::CaughtUp);
+    }
+    let records = reader
+        .committed_events_after(after, through, COMMITTED_PAGE_ROWS)
+        .await?;
+    anyhow::ensure!(
+        records
+            .first()
+            .is_some_and(|record| record.seq == after + 1),
+        "committed history is missing a row after sequence {after}"
+    );
+    let mut last_seq = after;
+    for record in records {
+        let input_id = match &record.source {
+            Some(crate::ChatSourceId::Input { input_id }) => Some(input_id.as_str()),
+            _ => None,
         };
-        let after = timeline.cut_seq();
-        drop(timeline);
-        if after >= through {
-            return Ok(true);
-        }
-        let records = reader
-            .committed_events_after(after, through, PAGE_ROWS)
-            .await?;
-        anyhow::ensure!(
-            records
-                .first()
-                .is_some_and(|record| record.seq == after + 1),
-            "committed history is missing a row after sequence {after}"
-        );
-        for record in records {
-            let input_id = match &record.source {
-                Some(crate::ChatSourceId::Input { input_id }) => Some(input_id.as_str()),
-                _ => None,
-            };
-            let recovery_covered =
-                super::timeline_layer::covers_model_recovery(&reader, &record).await?;
-            // A boundary emits one append and possibly an input acknowledgement.
-            // Reserve before taking the timeline lock. A reset may advance the cut
-            // during this wait, so discard already covered rows under the lock.
-            let count = if record.timeline_role == crate::history::HistoryTimelineRole::Boundary {
-                1 + usize::from(input_id.is_some())
-            } else {
-                0
-            };
-            let mut permits = tokio::select! {
-                biased;
-                () = inner.cancel.cancelled() => return Ok(false),
-                result = inner.events_tx.reserve_many(count) => match result {
-                    Ok(permits) => permits,
-                    Err(_) => return Ok(false),
-                }
-            };
-            let Ok(mut timeline) = inner.lock_timeline().await else {
-                return Ok(false);
-            };
-            if record.seq <= timeline.cut_seq() {
-                continue;
-            }
-            anyhow::ensure!(
-                record.seq == timeline.cut_seq() + 1,
-                "committed history has a gap before sequence {}",
-                record.seq
-            );
-            for event in timeline.on_history_record(&record, input_id, recovery_covered) {
-                permits
-                    .next()
-                    .expect("reserved every timeline event")
-                    .send(event);
-            }
-        }
-    }
-}
-
-async fn drain_or_report(inner: &FeedInner, through: u64) -> bool {
-    match drain_committed(inner, through).await {
-        Ok(active) => active,
-        Err(error) => {
-            let _ = send_event(
-                inner,
-                ConversationEvent::ResyncRequired {
-                    reason: format!("cannot read committed conversation history: {error:#}"),
-                },
-            )
-            .await;
-            false
-        }
-    }
-}
-
-async fn run_feed_pump(
-    inner: Arc<FeedInner>,
-    mut bus_rx: watch::Receiver<Option<MetaEventBus>>,
-    mut current_bus: Option<MetaEventBus>,
-    mut last_live_rev: u64,
-    mut last_meta_rev: Option<u64>,
-) {
-    let mut attached_on_open = current_bus.is_some();
-    let mut bus_watch_closed = false;
-    loop {
-        let Some(bus) = current_bus.take() else {
-            if bus_watch_closed {
-                return;
-            }
-            tokio::select! {
-                biased;
-                () = inner.cancel.cancelled() => return,
-                changed = bus_rx.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    current_bus = bus_rx.borrow_and_update().clone();
-                }
-            }
+        let recovery_covered =
+            super::timeline_layer::covers_model_recovery(&reader, &record).await?;
+        let Ok(mut timeline) = inner.lock_timeline().await else {
+            return Ok(DrainOutcome::Closed);
+        };
+        if record.seq <= timeline.cut_seq() {
+            last_seq = timeline.cut_seq();
             continue;
-        };
-
-        let mut committed = bus.history().subscribe_committed();
-        let mut live = bus.subscribe_live();
-        let mut meta = bus.subscribe_meta();
-        let through = *committed.borrow_and_update();
-        if !drain_or_report(&inner, through).await {
-            return;
         }
-        loop {
-            let snapshot = meta.borrow_and_update().clone();
-            if let Some(snapshot) = snapshot
-                && (!attached_on_open || last_meta_rev.is_none_or(|rev| snapshot.revision > rev))
-            {
-                last_meta_rev = Some(snapshot.revision);
-                if let Some(updated) = inner.session_meta.update((*snapshot).clone())
-                    && !send_event(
-                        &inner,
-                        ConversationEvent::SessionMeta(session_meta_head(updated)),
-                    )
-                    .await
-                {
-                    return;
-                }
-            }
-            // The transient actor can run ahead of the Current projection. A
-            // busy frame for a new run must not be delivered beside an older
-            // actionable Stop. Revisit a held frame when metadata catches up.
-            let cut = live.borrow_and_update().clone();
-            if (!attached_on_open || cut.status.revision > last_live_rev)
-                && inner.session_meta.qualifies_live(&cut)
-            {
-                last_live_rev = cut.status.revision;
-                if !send_event(&inner, stage_live_status(&inner, cut.status.clone())).await {
-                    return;
-                }
-            }
-            attached_on_open = true;
-
-            tokio::select! {
-                biased;
-                () = inner.cancel.cancelled() => return,
-                () = bus.closed() => {
-                    current_bus = bus_rx.borrow_and_update().clone()
-                        .filter(|candidate| !candidate.ptr_eq(&bus));
-                    break;
-                }
-                changed = bus_rx.changed(), if !bus_watch_closed => {
-                    if changed.is_err() {
-                        bus_watch_closed = true;
-                    } else {
-                        let next = bus_rx.borrow_and_update().clone();
-                        if !next.as_ref().is_some_and(|candidate| candidate.ptr_eq(&bus)) {
-                            current_bus = next;
-                            break;
-                        }
-                    }
-                }
-                _ = committed.changed() => {
-                    let through = *committed.borrow_and_update();
-                    if !drain_or_report(&inner, through).await {
-                        return;
-                    }
-                }
-                _ = live.changed() => {}
-                _ = meta.changed() => {}
-            }
+        anyhow::ensure!(
+            record.seq == timeline.cut_seq() + 1,
+            "committed history has a gap before sequence {}",
+            record.seq
+        );
+        let events = timeline.on_history_record(&record, input_id, recovery_covered);
+        last_seq = timeline.cut_seq();
+        if !events.is_empty() {
+            return Ok(DrainOutcome::Emitted { events, through });
         }
-        attached_on_open = false;
-        last_live_rev = 0;
-        last_meta_rev = None;
-        let through = *committed.borrow();
-        if !drain_or_report(&inner, through).await {
-            return;
-        }
-
-        let needs_idle = current_bus.is_none()
-            && inner
-                .live_status
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .phase
-                != LiveStatusPhase::Idle;
-        if needs_idle
-            && !send_event(
-                &inner,
-                stage_live_status(&inner, LiveStatusSnapshot::default()),
-            )
-            .await
-        {
-            return;
-        }
+    }
+    if last_seq < through {
+        Ok(DrainOutcome::More { through })
+    } else {
+        Ok(DrainOutcome::CaughtUp)
     }
 }
 
@@ -709,12 +969,21 @@ async fn run_feed_pump(
 mod tests {
     use super::*;
     use crate::history::{HistoryLimits, HistoryStore};
+    use any_agent::thread::{ActiveExecution, ExecutionPhase, ThreadSnapshot};
     use std::time::Duration;
+
+    fn snapshot_with_execution(id: &str, phase: ExecutionPhase) -> ThreadSnapshot {
+        let mut snapshot = ThreadSnapshot::default();
+        snapshot.execution = Some(ActiveExecution {
+            id: id.into(),
+            phase,
+            turn_id: Some(format!("turn-{id}")),
+        });
+        snapshot
+    }
 
     #[tokio::test]
     async fn new_live_execution_waits_for_its_own_stop_identity_in_the_feed() -> Result<()> {
-        use any_agent::thread::{ActiveExecution, CoreEvent, CoreLiveEvent, ExecutionPhase};
-
         let temp = tempfile::tempdir()?;
         let id = "stop-identity-feed";
         let store = HistoryStore::open(
@@ -723,7 +992,7 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
-        let bus = MetaEventBus::open(
+        let source = ThreadPresentationSource::open(
             store.clone(),
             any_agent::thread::current::RuntimeEpoch::new(),
         );
@@ -741,45 +1010,45 @@ mod tests {
             },
             "execution": {"id": "old", "phase": "running"}
         }))?);
-        bus.update_session_meta(meta.clone());
+        source.update_session_meta(meta.clone());
         let feed = crate::timeline::tests::open_test_feed(
             id,
             store.reader(),
-            Some(bus.clone()),
+            Some(source.clone()),
             meta.clone(),
             1,
         )
         .await?;
         let result = tokio::time::timeout(Duration::from_secs(4), async {
-            anyhow::ensure!(matches!(
-                feed.next_event().await,
-                Some(ConversationEvent::Timeline(_))
-            ), "the initial history frame must remain first");
-            anyhow::ensure!(matches!(
-                feed.next_event().await,
-                Some(ConversationEvent::SessionMeta(value))
-                    if value.runtime.as_ref()
-                        .and_then(|runtime| runtime.execution.as_ref())
-                        .is_some_and(|run| run.id() == "old")
-            ), "the initial control frame must identify the running execution");
-            anyhow::ensure!(matches!(
-                feed.next_event().await,
-                Some(ConversationEvent::LiveStatus(_))
-            ), "the initial live frame must follow its control identity");
-            let mut live = bus.subscribe_live();
-            bus.emit_core_event(CoreEvent::Live(CoreLiveEvent::RunActivity {
-                execution: Some(ActiveExecution {
-                    id: "new".into(),
-                    phase: ExecutionPhase::Running,
-                    turn_id: Some("new-turn".into()),
-                }),
-            }))
-            .await;
-            live.changed().await?;
+            anyhow::ensure!(
+                matches!(
+                    feed.next_event().await,
+                    Some(ConversationEvent::Timeline(_))
+                ),
+                "the initial history frame must remain first"
+            );
+            anyhow::ensure!(
+                matches!(
+                    feed.next_event().await,
+                    Some(ConversationEvent::SessionMeta(value))
+                        if value.runtime.as_ref()
+                            .and_then(|runtime| runtime.execution.as_ref())
+                            .is_some_and(|run| run.id() == "old")
+                ),
+                "the initial control frame must identify the running execution"
+            );
+            anyhow::ensure!(
+                matches!(
+                    feed.next_event().await,
+                    Some(ConversationEvent::LiveStatus(_))
+                ),
+                "the initial live frame must follow its control identity"
+            );
+            source.update_from_snapshot(&snapshot_with_execution("new", ExecutionPhase::Running));
             // Let the feed make real progress, but deliberately withhold the new
             // execution from the slower metadata publisher until after that cut.
             meta.revision = 2;
-            bus.update_session_meta(meta.clone());
+            source.update_session_meta(meta.clone());
             anyhow::ensure!(
                 matches!(feed.next_event().await, Some(ConversationEvent::SessionMeta(value))
                     if value.revision == 2),
@@ -792,7 +1061,7 @@ mod tests {
                 crate::AgentExecutionPhase::Running,
                 Some("new-turn".into()),
             ));
-            bus.update_session_meta(meta);
+            source.update_session_meta(meta);
             anyhow::ensure!(
                 matches!(feed.next_event().await, Some(ConversationEvent::SessionMeta(value))
                     if value.runtime.as_ref().and_then(|runtime| runtime.execution.as_ref()).is_some_and(|run| run.id() == "new")),
@@ -807,25 +1076,9 @@ mod tests {
         })
         .await;
         feed.close().await;
-        bus.close().await;
+        source.close();
         store.close().await?;
         result?
-    }
-
-    async fn emit_stop_test_execution(bus: &MetaEventBus, id: &str) -> Result<()> {
-        use any_agent::thread::{ActiveExecution, CoreEvent, CoreLiveEvent, ExecutionPhase};
-
-        let mut changes = bus.subscribe_live();
-        bus.emit_core_event(CoreEvent::Live(CoreLiveEvent::RunActivity {
-            execution: Some(ActiveExecution {
-                id: id.into(),
-                phase: ExecutionPhase::Running,
-                turn_id: Some(format!("turn-{id}")),
-            }),
-        }))
-        .await;
-        changes.changed().await?;
-        Ok(())
     }
 
     #[tokio::test]
@@ -838,7 +1091,7 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
-        let bus = MetaEventBus::open(
+        let source = ThreadPresentationSource::open(
             store.clone(),
             any_agent::thread::current::RuntimeEpoch::new(),
         );
@@ -846,7 +1099,7 @@ mod tests {
         let feed = crate::timeline::tests::open_test_feed(
             id,
             store.reader(),
-            Some(bus.clone()),
+            Some(source.clone()),
             meta.clone(),
             1,
         )
@@ -855,8 +1108,11 @@ mod tests {
             for _ in 0..3 {
                 anyhow::ensure!(feed.next_event().await.is_some());
             }
-            emit_stop_test_execution(&bus, "not-in-meta").await?;
-            bus.update_session_meta(SessionMetaSnapshot {
+            source.update_from_snapshot(&snapshot_with_execution(
+                "not-in-meta",
+                ExecutionPhase::Running,
+            ));
+            source.update_session_meta(SessionMetaSnapshot {
                 revision: 1,
                 ..meta
             });
@@ -868,14 +1124,12 @@ mod tests {
                 feed.live_status_snapshot().phase,
                 LiveStatusPhase::Idle
             ));
-            // Keep the publisher alive with no possible matching update, even during close.
             feed.close().await;
             anyhow::ensure!(feed.next_event().await.is_none());
             Ok::<_, anyhow::Error>(())
         })
         .await;
-        bus.close().await;
-        // Unblock a faulty pump so this test can report its deadline failure cleanly.
+        source.close();
         feed.close().await;
         store.close().await?;
         result?
@@ -892,11 +1146,11 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
-        let old = MetaEventBus::open(
+        let old = ThreadPresentationSource::open(
             store.clone(),
             any_agent::thread::current::RuntimeEpoch::new(),
         );
-        let new = MetaEventBus::open(
+        let new = ThreadPresentationSource::open(
             store.clone(),
             any_agent::thread::current::RuntimeEpoch::new(),
         );
@@ -914,7 +1168,7 @@ mod tests {
             "execution": {"id": "old", "phase": "running"}
         }))?);
         old.update_session_meta(meta.clone());
-        let (bus_tx, updates) = watch::channel(Some(old.clone()));
+        let (source_tx, updates) = watch::channel(Some(old.clone()));
         let feed = ConversationFeed::open(
             id,
             store.reader(),
@@ -928,57 +1182,95 @@ mod tests {
             for _ in 0..3 {
                 anyhow::ensure!(feed.next_event().await.is_some());
             }
-            emit_stop_test_execution(&old, "old").await?;
-            anyhow::ensure!(matches!(feed.next_event().await, Some(ConversationEvent::LiveStatus(
-                LiveStatusSnapshot { phase: LiveStatusPhase::Working { .. }, .. }
-            ))));
-            emit_stop_test_execution(&old, "unmatched-old").await?;
-            old.update_session_meta(SessionMetaSnapshot { revision: 51, ..meta.clone() });
+            old.update_from_snapshot(&snapshot_with_execution("old", ExecutionPhase::Running));
+            anyhow::ensure!(matches!(
+                feed.next_event().await,
+                Some(ConversationEvent::LiveStatus(LiveStatusSnapshot {
+                    phase: LiveStatusPhase::Working { .. },
+                    ..
+                }))
+            ));
+            old.update_from_snapshot(&snapshot_with_execution(
+                "unmatched-old",
+                ExecutionPhase::Running,
+            ));
+            old.update_session_meta(SessionMetaSnapshot {
+                revision: 51,
+                ..meta.clone()
+            });
             anyhow::ensure!(matches!(
                 feed.next_event().await,
                 Some(ConversationEvent::SessionMeta(value)) if value.revision == 51
             ));
 
-            // This new actor's revision starts at 1, below the old metadata watermark.
+            // This new source's revision starts at 1, below the old metadata watermark.
             let epoch = new.runtime_epoch().to_string();
             new.update_session_meta(SessionMetaSnapshot {
-                revision: 1, owner_epoch: epoch.clone(), runtime: None,
-                execution_present: false, ..meta.clone()
+                revision: 1,
+                owner_epoch: epoch.clone(),
+                runtime: None,
+                execution_present: false,
+                ..meta.clone()
             });
-            emit_stop_test_execution(&new, "new").await?;
-            bus_tx.send(Some(new.clone()))?;
-            anyhow::ensure!(matches!(feed.next_event().await,
+            new.update_from_snapshot(&snapshot_with_execution("new", ExecutionPhase::Running));
+            source_tx.send(Some(new.clone()))?;
+            anyhow::ensure!(matches!(
+                feed.next_event().await,
                 Some(ConversationEvent::SessionMeta(value))
-                    if value.owner_epoch == epoch && value.revision == 1));
+                    if value.owner_epoch == epoch && value.revision == 1
+            ));
 
-            // The retired actor can finish queued writes, but its observed output is retired.
-            emit_stop_test_execution(&old, "late-old").await?;
-            old.update_session_meta(SessionMetaSnapshot { revision: 99, ..meta.clone() });
+            // Retired source updates must never leak through.
+            old.update_from_snapshot(&snapshot_with_execution(
+                "late-old",
+                ExecutionPhase::Running,
+            ));
+            old.update_session_meta(SessionMetaSnapshot {
+                revision: 99,
+                ..meta.clone()
+            });
             meta.revision = 2;
             meta.owner_epoch = epoch.clone();
             meta.runtime.as_mut().unwrap().execution = Some(crate::AgentExecution::new(
-                "new", crate::AgentExecutionPhase::Running, Some("turn-new".into()),
+                "new",
+                crate::AgentExecutionPhase::Running,
+                Some("turn-new".into()),
             ));
             new.update_session_meta(meta);
-            anyhow::ensure!(matches!(feed.next_event().await,
-                Some(ConversationEvent::SessionMeta(value))
-                    if value.owner_epoch == epoch && value.revision == 2
-                        && value.runtime.as_ref().and_then(|r| r.execution.as_ref()).is_some_and(|execution| execution.id() == "new")
-            ), "the new canonical execution must pass the retired watermark");
-            anyhow::ensure!(matches!(feed.next_event().await, Some(ConversationEvent::LiveStatus(
-                LiveStatusSnapshot { phase: LiveStatusPhase::Working { .. }, .. }
-            ))), "the new actor's initially unmatched cut must not remain held");
+            anyhow::ensure!(
+                matches!(
+                    feed.next_event().await,
+                    Some(ConversationEvent::SessionMeta(value))
+                        if value.owner_epoch == epoch
+                            && value.revision == 2
+                            && value.runtime.as_ref()
+                                .and_then(|r| r.execution.as_ref())
+                                .is_some_and(|execution| execution.id() == "new")
+                ),
+                "the new canonical execution must pass the retired watermark"
+            );
+            anyhow::ensure!(
+                matches!(
+                    feed.next_event().await,
+                    Some(ConversationEvent::LiveStatus(LiveStatusSnapshot {
+                        phase: LiveStatusPhase::Working { .. },
+                        ..
+                    }))
+                ),
+                "the new source's initially unmatched cut must not remain held"
+            );
             Ok::<_, anyhow::Error>(())
-        }).await;
+        })
+        .await;
         feed.close().await;
-        old.close().await;
-        new.close().await;
+        old.close();
+        new.close();
         store.close().await?;
         result?
     }
 
     #[tokio::test]
-    async fn slow_feed_catches_up_to_committed_history_and_latest_metadata() -> Result<()> {
+    async fn slow_feed_skips_intermediate_meta_and_catches_up_to_committed_history() -> Result<()> {
         use crate::history::{HistoryEvent, HistoryEventKind, HistoryTimelineRole};
 
         let temp = tempfile::tempdir()?;
@@ -989,7 +1281,7 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
-        let bus = MetaEventBus::open(
+        let source = ThreadPresentationSource::open(
             store.clone(),
             any_agent::thread::current::RuntimeEpoch::new(),
         );
@@ -997,28 +1289,17 @@ mod tests {
         let feed = crate::timeline::tests::open_test_feed(
             id,
             store.reader(),
-            Some(bus.clone()),
+            Some(source.clone()),
             meta.clone(),
             64,
         )
         .await?;
-        while feed
-            .inner
-            .events_tx
-            .try_send(ConversationEvent::SessionMeta(meta.clone()))
-            .is_ok()
-        {}
-        meta.revision = 1;
-        bus.update_session_meta(meta.clone());
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while feed.session_meta_snapshot().revision != 1 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
+        for _ in 0..3 {
+            assert!(feed.next_event().await.is_some());
+        }
 
+        // Write 5000 committed hidden rows and 4096 metadata revisions without pulling.
         let mut through = 0;
-        // Direct writes represent producers such as SSH observation outside the Core bus.
         for batch in 0..20 {
             let events: Vec<_> = (0..250)
                 .map(|item| {
@@ -1034,91 +1315,61 @@ mod tests {
             store.flush().await?;
         }
         assert_eq!(through, 5000);
-        for revision in 2..=4096 {
+        for revision in 1..=4096 {
             meta.revision = revision;
-            bus.update_session_meta(meta.clone());
+            source.update_session_meta(meta.clone());
         }
+
         tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                match feed.next_event().await {
-                    Some(ConversationEvent::SessionMeta(latest))
-                        if latest.revision == meta.revision =>
-                    {
-                        break;
-                    }
-                    Some(ConversationEvent::ResyncRequired { reason }) => {
-                        anyhow::bail!("recoverable lag requested a client retry: {reason}");
-                    }
-                    Some(_) => {}
-                    None => anyhow::bail!("feed closed while reattaching"),
+            match feed.next_event().await {
+                Some(ConversationEvent::SessionMeta(latest)) => {
+                    assert_eq!(latest.revision, meta.revision);
                 }
+                other => anyhow::bail!("expected latest skipped metadata cut, got {other:?}"),
             }
-            while feed.inner.timeline.lock().await.cut_seq() != through {
-                tokio::task::yield_now().await;
-            }
+            assert_eq!(feed.inner.timeline.lock().await.cut_seq(), through);
             Ok::<_, anyhow::Error>(())
         })
         .await??;
         feed.close().await;
-        bus.close().await;
+        source.close();
         store.close().await?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn full_event_queue_without_a_consumer_does_not_block_close() -> Result<()> {
+    async fn reset_to_latest_delivers_without_bounded_queue_busy_error() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let store = HistoryStore::open(
             temp.path().join("history.sqlite"),
-            "full-feed",
+            "reset-feed",
             HistoryLimits::default(),
         )
         .await?;
-        let bus = MetaEventBus::open(
+        let source = ThreadPresentationSource::open(
             store.clone(),
             any_agent::thread::current::RuntimeEpoch::new(),
         );
-        let meta = SessionMetaLayer::empty("full-feed").snapshot();
+        let meta = SessionMetaLayer::empty("reset-feed").snapshot();
         let feed = crate::timeline::tests::open_test_feed(
-            "full-feed",
+            "reset-feed",
             store.reader(),
-            Some(bus.clone()),
+            Some(source.clone()),
             meta.clone(),
             64,
         )
         .await?;
-        // Fill the actual outgoing channel; no receiver ever drains it.
-        while feed
-            .inner
-            .events_tx
-            .try_send(ConversationEvent::SessionMeta(meta.clone()))
-            .is_ok()
-        {}
-        assert_eq!(feed.inner.events_tx.capacity(), 0);
-        let reset = tokio::time::timeout(Duration::from_secs(2), feed.reset_to_latest(64)).await?;
-        let error = reset.expect_err("reset cannot publish to a full queue");
-        let error = error
-            .downcast_ref::<StudioError>()
-            .expect("typed feed error");
-        assert_eq!(error.code, StudioErrorCode::Busy);
-        assert!(error.retryable);
         let mut updated = meta;
-        updated.revision = 7;
-        bus.update_session_meta(updated);
-        // Updating the exposed snapshot happens immediately before the pump awaits its send.
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while feed.session_meta_snapshot().revision != 7 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        tokio::time::timeout(Duration::from_secs(2), feed.close()).await?;
-        assert!(
-            tokio::time::timeout(Duration::from_secs(2), feed.next_event())
-                .await?
-                .is_none()
-        );
-        bus.close().await;
+        for rev in 1..=1000 {
+            updated.revision = rev;
+            source.update_session_meta(updated.clone());
+        }
+        let reset = tokio::time::timeout(Duration::from_secs(2), feed.reset_to_latest(64)).await??;
+        assert!(matches!(reset, TimelinePatch::Reset { .. }));
+        let next = tokio::time::timeout(Duration::from_secs(2), feed.next_event()).await?;
+        assert!(matches!(next, Some(ConversationEvent::Timeline(TimelinePatch::Reset { .. }))));
+        feed.close().await;
+        source.close();
         store.close().await?;
         Ok(())
     }
@@ -1143,19 +1394,100 @@ mod tests {
         for _ in 0..3 {
             assert!(feed.next_event().await.is_some());
         }
-        let mut first = std::pin::pin!(feed.next_event());
-        let mut second = std::pin::pin!(feed.next_event());
-        assert!(futures::poll!(&mut first).is_pending());
-        assert!(futures::poll!(&mut second).is_pending());
+        let first = tokio::spawn({
+            let feed = feed.clone();
+            async move { feed.next_event().await }
+        });
+        let second = tokio::spawn({
+            let feed = feed.clone();
+            async move { feed.next_event().await }
+        });
+        tokio::task::yield_now().await;
         tokio::time::timeout(Duration::from_secs(2), feed.close()).await?;
         assert!(
             tokio::time::timeout(Duration::from_secs(2), first)
-                .await?
+                .await??
                 .is_none()
         );
         assert!(
             tokio::time::timeout(Duration::from_secs(2), second)
-                .await?
+                .await??
+                .is_none()
+        );
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn source_close_emits_idle_and_keeps_feed_open_unlike_feed_close() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let id = "source-retire-vs-feed-close";
+        let store = HistoryStore::open(
+            &temp.path().join("history.sqlite"),
+            id,
+            HistoryLimits::default(),
+        )
+        .await?;
+        let source = ThreadPresentationSource::open(
+            store.clone(),
+            any_agent::thread::current::RuntimeEpoch::new(),
+        );
+        let mut meta = SessionMetaLayer::empty(id).snapshot();
+        meta.execution_present = true;
+        meta.runtime = Some(serde_json::from_value(serde_json::json!({
+            "threadId": id, "updatedAt": 0,
+            "usage": {
+                "diagnostics": crate::ThreadUsageDiagnostics::default(),
+                "modelId": "fixture", "latestContextTokens": 0, "promptTokens": 0,
+                "completionTokens": 0, "cachedPromptTokens": 0, "totalTokens": 0, "updatedAt": 0
+            },
+            "execution": {"id": "run-1", "phase": "running"}
+        }))?);
+        source.update_session_meta(meta.clone());
+        source.update_from_snapshot(&snapshot_with_execution("run-1", ExecutionPhase::Running));
+        let (source_tx, updates) = watch::channel(Some(source.clone()));
+        let feed = ConversationFeed::open(
+            id,
+            store.reader(),
+            updates,
+            meta,
+            16,
+            crate::timeline::tests::unavailable_resource(),
+        )
+        .await?;
+        for _ in 0..2 {
+            assert!(feed.next_event().await.is_some());
+        }
+        assert!(matches!(
+            feed.next_event().await,
+            Some(ConversationEvent::LiveStatus(LiveStatusSnapshot {
+                phase: LiveStatusPhase::Working { .. },
+                ..
+            }))
+        ));
+
+        // Retiring the source moves the feed back to Idle without terminating the feed.
+        source_tx.send(None)?;
+        source.close();
+        let idle = tokio::time::timeout(Duration::from_secs(2), feed.next_event()).await?;
+        assert!(matches!(
+            idle,
+            Some(ConversationEvent::LiveStatus(LiveStatusSnapshot {
+                phase: LiveStatusPhase::Idle,
+                ..
+            }))
+        ));
+
+        // Explicit feed close wakes and terminates waiting next_event() promptly with None.
+        let waiting = tokio::spawn({
+            let feed = feed.clone();
+            async move { feed.next_event().await }
+        });
+        tokio::task::yield_now().await;
+        tokio::time::timeout(Duration::from_secs(2), feed.close()).await?;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), waiting)
+                .await??
                 .is_none()
         );
         store.close().await?;

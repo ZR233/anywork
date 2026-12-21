@@ -77,6 +77,7 @@ impl HostMcp {
             caller,
             domain_closed,
             crate::config::test_instructions(),
+            pl_bus::Bus::new(),
         );
         match service
             .launch(is_root, frontend, workspace, workflow_plan, None, None)

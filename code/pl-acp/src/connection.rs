@@ -576,7 +576,7 @@ mod tests {
                     intent: session::Open::New,
                     cleanup: CleanupBudget::new(Duration::from_secs(2)),
                     on_text_performance: None,
-                    on_statistics_observation: None,
+                    statistics: None,
                     expected_server_version: None,
                     prepare: None,
                 })
@@ -663,7 +663,7 @@ mod tests {
                 intent: session::Open::Load("/b".into()),
                 cleanup: CleanupBudget::new(Duration::from_secs(2)),
                 on_text_performance: None,
-                on_statistics_observation: None,
+                statistics: None,
                 expected_server_version: None,
                 prepare: None,
             });
@@ -810,7 +810,7 @@ mod tests {
                 intent: session::Open::New,
                 cleanup: CleanupBudget::new(Duration::from_secs(1)),
                 on_text_performance: None,
-                on_statistics_observation: None,
+                statistics: None,
                 expected_server_version: None,
                 prepare: None,
             };

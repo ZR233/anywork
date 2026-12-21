@@ -1,9 +1,12 @@
 //! Owner-side commit wakes for the statistics projections.
 //!
-//! The statistics owner wakes observers through `pl-bus` after a commit or an admission instead
-//! of polling. A wake is a coalescible signal of one domain: it carries no facts, so a
-//! subscriber registers first and then reads the authoritative material of its own domain. A
-//! wake that arrives while a read is in flight stays unread and produces one more read.
+//! The statistics owner wakes observers through the injected shared `pl-bus` after a commit or
+//! an admission instead of polling. A wake is a coalescible signal of one domain: it carries no
+//! facts, so a subscriber registers first and then reads the authoritative material of its own
+//! domain. A wake that arrives while a read is in flight stays unread and produces one more read.
+//!
+//! `StatisticsWakeBus` never closes the shared `pl_bus::Bus`; the owning runtime closes it once
+//! all projections and execution owners have shut down.
 
 use pl_bus::{Bus, BusClosed, Signal, Subscription};
 
@@ -18,15 +21,15 @@ pub enum StatisticsWakeScope {
 
 pl_bus::channel_family!(STATISTICS_WAKE: StatisticsWakeScope => (), Signal);
 
-/// The statistics owner's wake bus. Cloning shares the same channels.
+/// The statistics owner's wake handle over the shared [`pl_bus::Bus`].
 #[derive(Clone)]
 pub(crate) struct StatisticsWakeBus {
     bus: Bus,
 }
 
 impl StatisticsWakeBus {
-    pub(crate) fn new() -> Self {
-        Self { bus: Bus::new() }
+    pub(crate) fn new(bus: Bus) -> Self {
+        Self { bus }
     }
 
     /// Registers a receiver before the caller reads its baseline.
@@ -41,10 +44,5 @@ impl StatisticsWakeBus {
     pub(crate) fn notify(&self, scope: StatisticsWakeScope) {
         // A closed bus has already woken its receivers; a wake is never a fact.
         let _ = self.bus.notify(STATISTICS_WAKE.at(scope));
-    }
-
-    /// Ends every registration; idempotent.
-    pub(crate) fn close(&self) {
-        self.bus.close();
     }
 }

@@ -19,7 +19,7 @@
 
 `ForkCachePolicy::Inherit` 保留来源的有效缓存作用域，多级分支无需回查父线程。`Independent` 使用新线程的作用域。Current 仅持久化与自身不同的 `inheritedCacheScope`。没有该字段的快照使用自己的稳定 Thread ID，原有会话无需重写。上下文准备和模型步骤从同一执行者读取冻结的作用域，具体线协议见[模型层](06-model.md)。
 
-原生会话有两个独立的观察出口。主循环在同一切面更新 `LoopEventBus` 的最新内存视图与单调序号。订阅时原子取得初始视图及游标。后续广播仅传递事件、提交序号与本批所需的调用归属，避免慢观察者固定旧视图。提交观察者用最新发布水位唤醒，按序从同一个 `EffectWindow` 读取正文，遇到已释放前缀显式报告缺口。模型适配器在实际传输时直接向 `ApiTelemetryBus` 发布观测。历史仍经 `EffectWindow`、`HistoryExport` 及可靠写入端口交接，模型适配器通过 `ApiCallEventSink` 投递已完成的调用，统计写入在独立任务中推进。独立的 `CurrentWriter` 按已发布业务版本增量保存消息和执行检查点。运行期主循环只读内存。
+原生会话的瞬态观察统一走共享注入的 `pl-bus::Bus`（独立 SDK 无 Studio 时自建并在所有者退出时关闭，注入时仅由组合根关闭）。主循环在短 `publication_gate` 内更新最新内存视图与单调 `event_seq`，并向 `THREAD_LIVE_EVENTS`（`Broadcast(512)`）发布批次；订阅时先登记再读取基线，原子避免漏帧或错代次。提交观察者用最新发布水位唤醒，按序从同一个 `EffectWindow` 读取正文，遇到已释放前缀显式报告缺口。模型适配器在实际传输时发布有界前台 `ApiLiveSample` 至 `API_LIVE_SAMPLE`（`Latest`），同时保留必要的窄传输诊断通道 `API_TRANSIENT_EVENTS`（`Broadcast(128)`）。历史仍经 `EffectWindow`、`HistoryExport` 及可靠写入端口交接，模型适配器通过窄类型化端口 `ApiCallEventSink::try_admit_receipt` 非阻塞投递已完成的调用（返回 `Result<ReceiptTicket, ReceiptAdmissionError>`，不接受任意同步业务回调），统计写入在独立任务中推进。独立的 `CurrentWriter` 按已发布业务版本增量保存消息和执行检查点。运行期主循环只读内存。
 
 每个 Native Thread 只有一个串行执行决策循环：一份确认状态、一份 `Enabled`／`Paused(reason)` 授权和一个 ActiveRun。主循环在 `tokio::select! { biased; ... }` 上严格执行优先级窗口：Tier 0（非阻塞取消与关闭令牌）→ Tier 1（`user_rx` 用户消息、打断继续、精确停止、交互/权限决议与手动压缩 `CompactContext`）→ 在途主步骤与同步往返准入（`primary` / `model_members` / `compaction_call`）→ Tier 2（`event_rx` 运行时控制事件、任务生命周期与邮箱消息）→ 低优先级工具实时进度（独立有界 `progress_rx` 通道，避免高频遥测背压关键控制）与复用 pinned 定时器。模型调用、上下文压缩（单一在途 `PrimaryIO`）与并发工具执行（`ToolTasks`）均在外部异步任务中运行，主循环处理事件与派发从不阻塞在外部 I/O 上。`last_attempt_usage` 上下文基线仅由已提交成功尝试（`AttemptStatus::Committed`）更新，失败尝试的计费通过结算通道独立入账而不污染压缩水位。
 
@@ -61,7 +61,7 @@ Stop 的取消请求和外部操作实际退出是两个事实；定向 Stop 先
 
 接纳单个成员不提前提交模型上下文、调用用量或 Turn 终态。最终模型回执与已接纳成员必须身份一致、载荷幂等；后续失败或取消保留已接纳事实，先收束生产者和完成交接，再结束调用。产品封口与 live 退出协调的唯一契约见 [26 §26.1](./26-timeline-content.md#261-两个完成点与唯一所有者)，Core 不包含展示分组或实时 UI 生命周期。
 
-模型所有者通过 `ApiCallEventSink` 非阻塞发布每次实际请求的终态回执。回执以 attempt、generation 与推理 ID 关联，计量和诊断归调用库唯一写入器，统计归属身份由 Studio 在成员执行装配前解析并绑定到该执行（见下文「统计身份与终态幂等」）。核心循环管理模型和辅助调用的身份、取消与生命周期，重试由模型层按原副作用和预算边界决定。模型适配器另用 `ApiTelemetrySink` 发布可合并的实时传输观测。参见 [06 §6.5](./06-model.md#65-协议与传输层transport)。
+模型所有者通过 `ApiCallEventSink::try_admit_receipt` 非阻塞发布每次实际请求的终态回执并返回 `Result<ReceiptTicket, ReceiptAdmissionError>`（调用方显式记录拒绝，禁止静默忽略）。回执以 attempt、generation 与推理 ID 关联，计量和诊断归调用库唯一写入器，统计归属身份由 Studio 在成员执行装配前解析并绑定到该执行（见下文「统计身份与终态幂等」）。核心循环管理模型和辅助调用的身份、取消与生命周期，重试由模型层按原副作用和预算边界决定。模型适配器另用 `ApiTelemetrySink` 发布可合并的实时有界 `ApiLiveSample` 传输观测。参见 [06 §6.5](./06-model.md#65-协议与传输层transport)。
 
 普通生成、标题、评审和压缩通过原 Thread owner 发出的调用端口交付同类逐次结算。端口在调用开始时绑定身份及可受理的尝试序列；正文成员与结算可共享原有交接基础设施，但结算具有独立的保存确认语义。Core 不解释供应商账单内容，原不透明载荷随同一有序 effect 交付。
 

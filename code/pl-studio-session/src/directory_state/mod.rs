@@ -5,7 +5,7 @@
 //! acp_titles 子模块。域内观察在提交状态和修订后收到通知。
 //!
 //! 公开的业务目录接口（宿主接线用；Runtime 侧的旧非公开 alias 由整合阶段清理）：
-//! - 装配：`StudioDirectoryState::new(StudioStorage, ThreadWriteBehindWriter, validate_lease)`；
+//! - 装配：`StudioDirectoryState::new(StudioStorage, ThreadWriteBehindWriter, pl_bus::Bus, validate_lease)`；
 //! - 读取：`read_project_directory`、`read_thread_directory`、`read_threads_window`、
 //!   `read_thread_metadata`、`query_threads`、
 //!   `read_agent_directory(_if_changed)`、`read_session_agents`、`read_child_interactions_state`；
@@ -117,6 +117,7 @@ impl StudioDirectoryState {
     pub fn new(
         store: StudioStorage,
         writer: ThreadWriteBehindWriter,
+        bus: pl_bus::Bus,
         validate_lease: fn(&pl_studio_storage::worktree_lease::WorktreeLease) -> anyhow::Result<()>,
     ) -> Self {
         // The catalog is already loaded. Register every persisted direct child before any
@@ -151,7 +152,7 @@ impl StudioDirectoryState {
             .filter(|record| project::is_public_project(store.paths(), record))
             .map(|record| record.id.as_str())
             .collect();
-        let directory_updates = pl_bus::Bus::new();
+        let directory_updates = bus;
         let thread_index = thread_directory::ThreadDirectoryIndex::new(
             sessions,
             agents,

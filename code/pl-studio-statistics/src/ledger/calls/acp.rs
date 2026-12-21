@@ -319,7 +319,7 @@ pub(super) async fn apply_terminal(
         return Ok(MaterialChanges::default());
     }
     write_cost_assessments(db, "acp", &fact.record_id, 0, &terminal.costs).await?;
-    let usage = vec![usage::UsageChange::terminal(None, &terminal)?];
+    let usage = vec![usage::UsageChange::terminal(None, &terminal, None)];
     let acp_cost = Some(cost_material::AcpCostChange::Prompt {
         before: None,
         after: Box::new(terminal.clone()),
@@ -422,7 +422,7 @@ pub(super) async fn apply_generation(
             update_acp_generation_observation(db, &fact.record_id, &fact.observation_json).await?;
             changes
                 .usage
-                .push(usage::UsageChange::terminal(Some(&previous), &observation)?);
+                .push(usage::UsageChange::terminal(Some(&previous), &observation, None));
         }
         None => {
             ensure!(
@@ -461,7 +461,7 @@ pub(super) async fn apply_generation(
             .await?;
             changes
                 .usage
-                .push(usage::UsageChange::terminal(None, &observation)?);
+                .push(usage::UsageChange::terminal(None, &observation, None));
         }
     }
 
@@ -550,7 +550,7 @@ pub(super) async fn apply_generation(
             delete_performance_sample(db, &fact.thread_id, &fact.parent_record_id).await?;
             changes
                 .usage
-                .push(usage::UsageChange::terminal(Some(&before), &after)?);
+                .push(usage::UsageChange::terminal(Some(&before), &after, None));
             changes.performance = true;
         }
     }

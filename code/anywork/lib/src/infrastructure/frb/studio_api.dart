@@ -3,7 +3,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
 
 import '../../domain/models/cost_ledger.dart';
 import 'statistics/frb_agent_statistics_converters.dart'
-    show agentKeyFromFrb, agentKeyToFrb, evidenceFromFrb, healthFromFrb;
+    show
+        agentKeyFromFrb,
+        agentKeyToFrb,
+        agentSnapshotFromFrb,
+        evidenceFromFrb,
+        healthFromFrb;
 import 'statistics/frb_billing_converters.dart';
 
 import 'dart:async';

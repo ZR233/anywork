@@ -153,7 +153,7 @@ impl ThreadMcpSlot {
 /// observation watermark must see one instant. Reading them separately could observe no owner
 /// together with a revision a concurrently indexed owner already published, and the resulting
 /// cold baseline would then share its revision with that owner's first frame.
-#[derive(Default)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct ThreadMcpIndex {
     state: Mutex<IndexState>,
     updates: pl_bus::Bus,
@@ -175,6 +175,13 @@ impl IndexState {
 }
 
 impl ThreadMcpIndex {
+    pub(super) fn new(updates: pl_bus::Bus) -> Self {
+        Self {
+            state: Mutex::new(IndexState::default()),
+            updates,
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, IndexState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -191,10 +198,11 @@ impl ThreadMcpIndex {
         state.observations.remove(thread_id);
     }
 
-    pub(super) fn subscribe(&self, thread_id: String) -> pl_bus::Subscription<(), pl_bus::Signal> {
-        self.updates
-            .subscribe(THREAD_MCP.at(thread_id))
-            .expect("MCP index does not explicitly close its bus")
+    pub(super) fn subscribe(
+        &self,
+        thread_id: String,
+    ) -> Option<pl_bus::Subscription<(), pl_bus::Signal>> {
+        self.updates.subscribe(THREAD_MCP.at(thread_id)).ok()
     }
 
     /// Atomically resolves the Thread's current owner and its observation watermark.

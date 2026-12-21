@@ -17,6 +17,7 @@ use super::super::{
 pub(super) struct RuntimeAssemblyParts {
     pub(super) store: StudioStore,
     pub(super) calls: pl_studio_statistics::ledger::calls::CallsStore,
+    pub(super) bus: pl_bus::Bus,
     pub(super) config_runtime: ConfigRuntime,
     /// 实例级 Thread Mode 注册表句柄；与配置 owner 共享同一注册表状态。
     pub(super) thread_modes: crate::mode::ThreadModeManager,
@@ -37,6 +38,7 @@ impl StudioRuntime {
         let RuntimeAssemblyParts {
             store,
             calls,
+            bus,
             config_runtime,
             thread_modes,
             builtin,
@@ -53,7 +55,8 @@ impl StudioRuntime {
         // 进程级共享 writer 先于所有 owner 构造：StudioDirectoryState 与
         // ThreadRepository 共用同一 write-behind 队列。
         let writer = ThreadWriteBehindWriter::new(store.product().clone());
-        let directory_state = StudioDirectoryState::new(store.clone(), writer.clone());
+        let directory_state =
+            StudioDirectoryState::new(store.clone(), writer.clone(), bus.clone());
         #[cfg(feature = "bot")]
         let bots = pl_studio_connectors::manager::ConnectorManager::new(
             crate::connectors::connector_assembly(store.product().paths(), &config_runtime),
@@ -62,8 +65,12 @@ impl StudioRuntime {
         // 唯一的统计服务持有全局性能/费用投影；runtime 与 session 服务只保留同一投影的句柄，
         // 不存在第二个 owner 或第二套 cache。calls 账本已在启动 prepare 阶段打开并验证。
         calls.start().await;
-        let statistics =
-            statistics::new_statistics_service(calls, directory_state.clone(), owner_epoch.clone());
+        let statistics = statistics::new_statistics_service(
+            calls,
+            directory_state.clone(),
+            owner_epoch.clone(),
+            bus.clone(),
+        );
         let mut ssh_manager = crate::worker_assets::ssh_manager(&helper_source);
         if let Some(config) = ssh_config {
             ssh_manager = ssh_manager.with_ssh_config(config);
@@ -92,7 +99,7 @@ impl StudioRuntime {
             local_executor.clone(),
         );
         let updater = StudioUpdateRuntime::new()?;
-        let lsp_state = LspStateRuntime::new();
+        let lsp_state = LspStateRuntime::new(bus.clone());
         // The instance owns the one canonical Mode manager; the configuration owner
         // publishes user Mode documents through the registry port.
         let mcp_connector = McpConnector::default().with_executor(local_executor.clone());
@@ -103,6 +110,7 @@ impl StudioRuntime {
             builtin.skills_dir().to_path_buf(),
             local_executor.clone(),
             skill_search,
+            bus.clone(),
         );
         let recovery = crate::studio::StudioRecoveryRegistry::new();
         let thread_factory = crate::studio::thread_factory::StudioThreadFactory::new(
@@ -126,6 +134,7 @@ impl StudioRuntime {
                 non_interactive,
                 instructions: builtin.instructions().clone(),
                 builtin_agents: builtin_agents.clone(),
+                bus: bus.clone(),
             },
         );
         let sessions = crate::session::SessionTable::new();
@@ -250,6 +259,7 @@ impl StudioRuntime {
                 run_export,
                 startup_recovery: None,
                 observations,
+                bus,
                 instance_lock: RuntimeLockOwner::new(None),
                 shutdown_progress: ShutdownProgressBus::new(),
                 runtime_state,

@@ -122,7 +122,7 @@ impl NativeObservation {
             channel,
             reconciliation_through: Arc::new(std::sync::atomic::AtomicU64::new(recovered_through)),
             observed_before_execution,
-            bus: std::sync::Mutex::new(None),
+            presentation: std::sync::Mutex::new(None),
         });
         let worker_thread = thread.clone();
         let worker_state = state.clone();
@@ -246,15 +246,15 @@ impl NativeObservation {
         }
     }
 
-    pub async fn close_bus(&self) {
-        let bus = self
+    pub fn close_presentation(&self) {
+        let presentation = self
             .state
-            .bus
+            .presentation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        if let Some(bus) = bus {
-            bus.close().await;
+        if let Some(presentation) = presentation {
+            presentation.close();
         }
     }
 

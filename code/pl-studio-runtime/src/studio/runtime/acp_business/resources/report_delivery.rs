@@ -130,7 +130,7 @@ mod tests {
                     expected_server_version: None,
                     prepare: None,
                     on_text_performance: None,
-                    on_statistics_observation: None,
+                    statistics: None,
                 })
                 .await
                 .unwrap();

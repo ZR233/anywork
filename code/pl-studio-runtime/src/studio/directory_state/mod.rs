@@ -35,9 +35,13 @@ impl Deref for StudioDirectoryState {
 }
 
 impl StudioDirectoryState {
-    pub(in crate::studio) fn new(store: StudioStore, writer: ThreadWriteBehindWriter) -> Self {
+    pub(in crate::studio) fn new(
+        store: StudioStore,
+        writer: ThreadWriteBehindWriter,
+        bus: pl_bus::Bus,
+    ) -> Self {
         Self {
-            inner: DirectoryState::new(store.product().clone(), writer, validate_lease),
+            inner: DirectoryState::new(store.product().clone(), writer, bus, validate_lease),
         }
     }
 

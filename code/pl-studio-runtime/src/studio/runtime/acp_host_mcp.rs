@@ -57,12 +57,14 @@ pub(crate) struct HostMcpLaunch {
     pub(crate) instructions: String,
     pub(crate) history: crate::history::HistoryStore,
     pub(crate) catalog: Arc<InstructionCatalog>,
+    pub(crate) bus: pl_bus::Bus,
 }
 
 pub(crate) struct HostMcpServices<'a> {
     pub(crate) config: &'a ConfigRuntime,
     pub(crate) store: &'a crate::studio::StudioStore,
     pub(crate) instructions: &'a Arc<InstructionCatalog>,
+    pub(crate) bus: pl_bus::Bus,
 }
 
 pub(crate) async fn prepare_open(
@@ -77,6 +79,7 @@ pub(crate) async fn prepare_open(
         config,
         store,
         instructions: catalog,
+        bus,
     } = services;
     let catalog = Arc::clone(catalog);
     let snapshot = config.read()?;
@@ -115,6 +118,7 @@ pub(crate) async fn prepare_open(
         let instructions = instructions.clone();
         let history = history.clone();
         let catalog = catalog.clone();
+        let bus = bus.clone();
         Box::pin(async move {
             let resources = resources.upgrade().ok_or(pl_acp::session::Error::Closed)?;
             let frontend = if capabilities.mcp_capabilities.http {
@@ -136,6 +140,7 @@ pub(crate) async fn prepare_open(
                     instructions,
                     history,
                     catalog,
+                    bus,
                 })
                 .await
                 .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))
@@ -224,6 +229,8 @@ pub(crate) struct HostMcp {
     interactions: Arc<InteractionCalls>,
     /// 本进程已安装的指令资源；Host 工具说明与委派偏好正文只从它渲染。
     instructions: Arc<InstructionCatalog>,
+    /// 进程级唯一共享观察总线；Program owner 借用克隆且不关闭它。
+    bus: pl_bus::Bus,
 }
 
 pub(super) struct HostProgram {
@@ -241,6 +248,7 @@ impl HostMcp {
         caller: crate::AgentId,
         domain_closed: CancellationToken,
         instructions: Arc<InstructionCatalog>,
+        bus: pl_bus::Bus,
     ) -> Self {
         Self {
             transport: HostTransport {
@@ -264,6 +272,7 @@ impl HostMcp {
             tools: Arc::new(BTreeMap::new()),
             interactions: Arc::new(InteractionCalls::default()),
             instructions,
+            bus,
         }
     }
 
@@ -294,8 +303,9 @@ impl HostMcp {
         Arc::get_mut(&mut self.interactions)
             .context("Host MCP interactions already published")?
             .workflow = workflow_plan.clone();
-        let program_owner = any_agent::thread::AgentHost::start_external(
+        let program_owner = any_agent::thread::AgentHost::start_external_with_bus(
             self.host.identity.thread_id.as_str().to_owned(),
+            self.bus.clone(),
         )?;
         self.program.owner = Some(program_owner.clone());
         if let Some(workspace) = &workspace {

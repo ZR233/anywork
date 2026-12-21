@@ -3,7 +3,7 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use pl_studio_runtime::{
-    McpScope, SessionCostsFrame, SessionId, StudioRuntime, TokenSpeedFrame,
+    AgentStatisticsFrame, McpScope, SessionCostsFrame, SessionId, StudioRuntime, TokenSpeedFrame,
     observation::{LatestObservation, LatestObservationFrame},
 };
 use tokio_util::sync::CancellationToken;
@@ -20,6 +20,7 @@ use crate::api::studio::{
         bridge_settings_config_state, bridge_skills_state, bridge_thread_mode_catalog,
         bridge_update_state,
     },
+    statistics::convert::bridge_agent_snapshot,
     types::{
         BridgeAgentProfilesStateSnapshot, BridgeChildInteractionsState, BridgeError,
         BridgeSessionAgentsState,
@@ -66,6 +67,33 @@ impl ObservationSource {
         shutdown: CancellationToken,
     ) -> Result<Self, BridgeError> {
         Ok(match request {
+            Request::AgentStatistics(key) => {
+                let observation = runtime
+                    .statistics()
+                    .observe_agent_statistics(key.try_into()?, shutdown)
+                    .await?;
+                let agent = observation.agent();
+                let key = resource_key(&[
+                    "statistics.agent.v1",
+                    agent.session_id.as_str(),
+                    agent.agent_id.as_str(),
+                ]);
+                let owner_epoch = runtime.owner_epoch().to_owned();
+                mapped_source!(observation, move |frame| Ok(match frame {
+                    AgentStatisticsFrame::Snapshot { stamp, value } => snapshot(
+                        key.clone(),
+                        stamp.owner_epoch,
+                        stamp.revision,
+                        Value::AgentStatistics(Box::new(bridge_agent_snapshot(&value))),
+                    ),
+                    AgentStatisticsFrame::Deleted { stamp, revision } => Frame::Deleted {
+                        resource_key: key.clone(),
+                        owner_epoch: stamp
+                            .map_or_else(|| owner_epoch.clone(), |stamp| stamp.owner_epoch),
+                        revision: Some(revision),
+                    },
+                }))
+            }
             Request::TokenSpeed(key) => {
                 let observation = runtime
                     .statistics()

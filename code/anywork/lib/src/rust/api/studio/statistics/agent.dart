@@ -13,8 +13,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types/agent.dart';
 
-// These functions are ignored because they are not marked as `pub`: `open_agent_statistics_feed_on`, `open_agent_statistics`, `query_agent_cost_on`, `query_agent_statistics_history_on`, `query_agent_statistics_on`
-// These functions are ignored (category: IgnoreBecauseNotAllowedOwner): `close`, `next`, `request_close`
+// These functions are ignored because they are not marked as `pub`: `query_agent_cost_on`, `query_agent_statistics_history_on`, `query_agent_statistics_on`
 
 /// 按 Agent 的统计快照：已提交材料加可选的最新实时观测，同版本发布。
 ///
@@ -33,36 +32,18 @@ Future<BridgeCostSummary> queryAgentCost({required BridgeAgentKey agent}) =>
     );
 
 /// 按 Agent 的 keyset 历史页：最新在前，`cursor` 为上一页最后一条，`limit` 默认 64、上限 128。
+/// 可选 `missing_only` 与 `field` 直接在账本键序上筛选存在缺失/非法/非终态诊断的调用记录。
 Future<BridgeAgentStatisticsPage> queryAgentStatisticsHistory({
   required BridgeAgentKey agent,
   BridgeHistoryCursor? cursor,
   int? limit,
+  required bool missingOnly,
+  BridgeUsageField? field,
 }) => RustLib.instance.api
     .crateApiStudioStatisticsAgentQueryAgentStatisticsHistory(
       agent: agent,
       cursor: cursor,
       limit: limit,
+      missingOnly: missingOnly,
+      field: field,
     );
-
-/// 打开一个 Agent 的 latest-value 只读订阅：首帧是注册时同 revision 的完整基线，之后只推送
-/// 更新的快照；永久删除以 `Deleted` 结束。关闭订阅不取消 Agent、采集或其他订阅。
-Future<BridgeAgentStatisticsFeed> openAgentStatisticsFeed({
-  required BridgeAgentKey agent,
-}) => RustLib.instance.api.crateApiStudioStatisticsAgentOpenAgentStatisticsFeed(
-  agent: agent,
-);
-
-// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeAgentStatisticsFeed>>
-abstract class BridgeAgentStatisticsFeed implements RustOpaqueInterface {
-  /// 本订阅观察的 Agent。
-  Future<BridgeAgentKey> agent();
-
-  /// Seals admission, joins the in-flight read and releases this exact subscription.
-  Future<void> close();
-
-  /// Pulls the next snapshot or explicit deletion event.
-  Future<BridgeAgentStatisticsFeedEvent?> next();
-
-  /// Synchronously seals this feed before asynchronous close begins.
-  void requestClose();
-}

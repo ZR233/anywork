@@ -1,47 +1,42 @@
 use pl_protocol::FirstOutputSource;
 use pl_studio_statistics::{
-    AgentUsageAccumulator, AgentUsageTotals, CompletedStatistics, Completeness, Evidence,
-    KnownCounter, LiveIgnoredReason, LiveObservation, LiveRateReducer, LiveSampleOutcome,
+    AgentUsageAccumulator, AgentUsageTotals, CompletedStatistics, Completeness, CoverageReason,
+    Evidence, KnownCounter, LiveIgnoredReason, LiveObservation, LiveRateReducer, LiveSampleOutcome,
     ObservationUnit, Outcome, PerformanceAggregate, PerformanceContribution, PerformancePopulation,
     RunCorrelation, Source, StatisticsArithmeticError, StatisticsCounter, StatisticsPhase,
-    TerminalObservation, ThroughputSample, TimingObservation, UsageCounters, UsageReportStatus,
-    performance_population, terminal_throughput_sample,
+    TerminalObservation, ThroughputSample, TimingObservation, UsageContribution, UsageCounters,
+    UsageReportStatus, performance_population, terminal_throughput_sample,
 };
 
 const INSTANCE: &str = "instance-a";
 
 #[test]
 fn replacing_effective_usage_moves_evidence_and_restores_completeness() {
-    let mut estimated = AgentUsageTotals::default();
-    estimated
-        .estimated
-        .output_tokens
-        .record(Some(21), StatisticsCounter::OutputTokens)
-        .unwrap();
-    estimated.acp_prompts.succeeded = 1;
-    estimated
-        .known_internal_api_calls
-        .record(None, StatisticsCounter::InternalApiCalls)
-        .unwrap();
+    let mut estimated_obs = terminal(
+        "est",
+        Source::AcpTextEstimate,
+        Evidence::Estimated,
+        Some(21),
+        None,
+        None,
+    );
+    estimated_obs.unit = ObservationUnit::AcpPrompt;
+    let estimated = UsageContribution::from_terminal(&estimated_obs, None);
 
-    let mut absent = AgentUsageTotals::default();
-    absent
-        .measured
-        .output_tokens
-        .record(None, StatisticsCounter::OutputTokens)
-        .unwrap();
+    let absent_obs = native("absent", None, None);
+    let absent = UsageContribution::from_terminal(&absent_obs, Some(true));
 
-    let mut measured = AgentUsageTotals::default();
-    measured
-        .measured
-        .output_tokens
-        .record(Some(0), StatisticsCounter::OutputTokens)
-        .unwrap();
-    measured.acp_prompts.succeeded = 1;
-    measured
-        .known_internal_api_calls
-        .record(Some(3), StatisticsCounter::InternalApiCalls)
-        .unwrap();
+    let mut measured_obs = terminal(
+        "meas",
+        Source::AcpProtocol,
+        Evidence::Measured,
+        Some(0),
+        None,
+        None,
+    );
+    measured_obs.unit = ObservationUnit::AcpPrompt;
+    measured_obs.call_count = Some(3);
+    let measured = UsageContribution::from_terminal(&measured_obs, None);
 
     let mut state = AgentUsageAccumulator::default();
     state.apply_change(None, Some(&estimated)).unwrap();
@@ -51,24 +46,41 @@ fn replacing_effective_usage_moves_evidence_and_restores_completeness() {
         .unwrap();
     let (result, overflowed) = state.snapshot();
     assert!(!overflowed);
-    assert_eq!(
-        result.measured.output_tokens,
-        KnownCounter::new(0, Completeness::Partial)
+    assert_eq!(result.measured.output_tokens.known, 0);
+    assert_eq!(result.measured.output_tokens.completeness, Completeness::Partial);
+    assert_eq!(result.measured.output_tokens.covered, 1);
+    assert_eq!(result.measured.output_tokens.applicable, 2);
+    assert!(
+        result
+            .measured
+            .output_tokens
+            .reasons
+            .contains(CoverageReason::ProviderUnreported)
     );
     assert_eq!(
         result.estimated.output_tokens.completeness,
         Completeness::Unknown
     );
     assert_eq!(result.acp_prompts.succeeded, 1);
+    assert_eq!(result.known_internal_api_calls.known, 3);
     assert_eq!(
-        result.known_internal_api_calls,
-        KnownCounter::new(3, Completeness::Complete)
+        result.known_internal_api_calls.completeness,
+        Completeness::Complete
     );
 
     let json = serde_json::to_string(&state).unwrap();
     let mut reopened: AgentUsageAccumulator = serde_json::from_str(&json).unwrap();
     reopened.apply_change(Some(&absent), None).unwrap();
-    assert_eq!(reopened.snapshot(), (measured, false));
+    let (after_absent, overflowed) = reopened.snapshot();
+    assert!(!overflowed);
+    assert_eq!(after_absent.measured.output_tokens.known, 0);
+    assert_eq!(
+        after_absent.measured.output_tokens.completeness,
+        Completeness::Complete
+    );
+    assert_eq!(after_absent.measured.output_tokens.covered, 1);
+    assert_eq!(after_absent.measured.output_tokens.applicable, 1);
+    assert_eq!(after_absent.known_internal_api_calls.known, 3);
     reopened.apply_change(Some(&measured), None).unwrap();
     assert_eq!(reopened.snapshot(), (AgentUsageTotals::default(), false));
 }
@@ -76,13 +88,8 @@ fn replacing_effective_usage_moves_evidence_and_restores_completeness() {
 #[test]
 fn overflowing_usage_becomes_representable_again_after_retraction() {
     let contribution = |value| {
-        let mut usage = AgentUsageTotals::default();
-        usage
-            .measured
-            .output_tokens
-            .record(Some(value), StatisticsCounter::OutputTokens)
-            .unwrap();
-        usage
+        let obs = native("overflow", Some(value), None);
+        UsageContribution::from_terminal(&obs, Some(true))
     };
     let full = contribution(u64::MAX);
     let extra = contribution(1);
@@ -91,16 +98,35 @@ fn overflowing_usage_becomes_representable_again_after_retraction() {
     state.apply_change(None, Some(&extra)).unwrap();
     let (snapshot, overflowed) = state.snapshot();
     assert!(overflowed);
-    assert_eq!(snapshot.measured.output_tokens, KnownCounter::default());
+    assert!(snapshot.measured.output_tokens.overflow);
+    assert_eq!(snapshot.measured.output_tokens.known, 0);
+    assert!(
+        snapshot
+            .measured
+            .output_tokens
+            .reasons
+            .contains(CoverageReason::Overflow)
+    );
+    assert_eq!(
+        snapshot.measured.output_tokens.completeness,
+        Completeness::Partial
+    );
     let serialized = serde_json::to_string(&state).unwrap();
     state = serde_json::from_str(&serialized).unwrap();
     state.apply_change(Some(&extra), None).unwrap();
-    assert_eq!(state.snapshot(), (full, false));
+    let (restored, overflowed) = state.snapshot();
+    assert!(!overflowed);
+    assert!(!restored.measured.output_tokens.overflow);
+    assert_eq!(restored.measured.output_tokens.known, u64::MAX);
+    assert_eq!(
+        restored.measured.output_tokens.completeness,
+        Completeness::Complete
+    );
     state.apply_change(Some(&full), None).unwrap();
     assert!(matches!(
         state.apply_change(Some(&extra), None),
         Err(StatisticsArithmeticError::Underflow {
-            counter: StatisticsCounter::OutputTokens
+            counter: StatisticsCounter::InputTokens | StatisticsCounter::OutputTokens
         })
     ));
     assert_eq!(state.snapshot(), (AgentUsageTotals::default(), false));
@@ -167,6 +193,7 @@ fn terminal(
         usage_status: UsageReportStatus::Reported,
         costs: Default::default(),
         acp_cost_scope: None,
+        field_issues: Vec::new(),
         evidence,
     }
 }
@@ -597,19 +624,39 @@ fn unknown_usage_stays_unknown_instead_of_becoming_zero() {
     failed.usage_status = UsageReportStatus::Missing;
     failed.outcome = Outcome::Failed;
     totals.record(&failed).unwrap();
+    assert_eq!(totals.measured.output_tokens.known, 0);
     assert_eq!(
-        totals.measured.output_tokens,
-        KnownCounter::new(0, Completeness::Unknown),
+        totals.measured.output_tokens.completeness,
+        Completeness::Unknown,
         "a missing report is unknown, not a known zero"
+    );
+    assert_eq!(totals.measured.output_tokens.covered, 0);
+    assert_eq!(totals.measured.output_tokens.applicable, 1);
+    assert!(
+        totals
+            .measured
+            .output_tokens
+            .reasons
+            .contains(CoverageReason::ProviderUnreported)
     );
     assert_eq!(totals.native_api_attempts.failed, 1);
 
     // A reported zero is a real zero.
     totals.record(&native("zero", Some(0), Some(10))).unwrap();
+    assert_eq!(totals.measured.output_tokens.known, 0);
     assert_eq!(
-        totals.measured.output_tokens,
-        KnownCounter::new(0, Completeness::Partial),
+        totals.measured.output_tokens.completeness,
+        Completeness::Partial,
         "one reported zero among missing reports is a known part"
+    );
+    assert_eq!(totals.measured.output_tokens.covered, 1);
+    assert_eq!(totals.measured.output_tokens.applicable, 2);
+    assert!(
+        totals
+            .measured
+            .output_tokens
+            .reasons
+            .contains(CoverageReason::ProviderUnreported)
     );
     assert_eq!(totals.native_api_attempts.succeeded, 1);
 

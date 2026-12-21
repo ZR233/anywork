@@ -58,45 +58,89 @@ const _snapshotJson = '''
     "measured": {
       "inputTokens": {
         "known": 1000,
-        "completeness": "complete"
+        "completeness": "complete",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "outputTokens": {
         "known": 120,
-        "completeness": "partial"
+        "completeness": "partial",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "cacheReadTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "cacheWriteTokens": {
         "known": 0,
-        "completeness": "complete"
+        "completeness": "complete",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "reasoningTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
+      },
+      "totalTokens": {
+        "known": 0,
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       }
     },
     "estimated": {
       "inputTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "outputTokens": {
         "known": 80,
-        "completeness": "partial"
+        "completeness": "partial",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "cacheReadTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "cacheWriteTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "reasoningTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
+      },
+      "totalTokens": {
+        "known": 0,
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       }
     },
     "nativeApiAttempts": {
@@ -111,11 +155,14 @@ const _snapshotJson = '''
       "cancelled": 1,
       "unknown": 0
     },
-    "nativeInferenceCalls": {"known": 4, "completeness": "complete"},
-    "nativeCacheUsage": {"sampleCount": 2, "inputTokens": 200, "readTokens": 50, "incomplete": true},
+    "nativeInferenceCalls": {"known": 4, "completeness": "complete", "covered": 0, "applicable": 0, "overflow": false},
+    "nativeCacheUsage": {"sampleCount": 2, "inputTokens": 200, "readTokens": 50, "incomplete": true, "applicableCount": 0, "nonTerminalCount": 0, "invalidCount": 0, "unreportedCount": 0, "legacyUnknownCount": 0, "overflow": false},
     "knownInternalApiCalls": {
       "known": 3,
-      "completeness": "partial"
+      "completeness": "partial",
+      "covered": 0,
+      "applicable": 0,
+      "overflow": false
     }
   },
   "health": {
@@ -217,45 +264,89 @@ const _emptySnapshotJson = '''
     "measured": {
       "inputTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "outputTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "cacheReadTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "cacheWriteTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "reasoningTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
+      },
+      "totalTokens": {
+        "known": 0,
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       }
     },
     "estimated": {
       "inputTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "outputTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "cacheReadTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "cacheWriteTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       },
       "reasoningTokens": {
         "known": 0,
-        "completeness": "unknown"
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
+      },
+      "totalTokens": {
+        "known": 0,
+        "completeness": "unknown",
+        "covered": 0,
+        "applicable": 0,
+        "overflow": false
       }
     },
     "nativeApiAttempts": {
@@ -270,11 +361,14 @@ const _emptySnapshotJson = '''
       "cancelled": 0,
       "unknown": 0
     },
-    "nativeInferenceCalls": {"known": 0, "completeness": "unknown"},
-    "nativeCacheUsage": {"sampleCount": 0, "inputTokens": 0, "readTokens": 0, "incomplete": false},
+    "nativeInferenceCalls": {"known": 0, "completeness": "unknown", "covered": 0, "applicable": 0, "overflow": false},
+    "nativeCacheUsage": {"sampleCount": 0, "inputTokens": 0, "readTokens": 0, "incomplete": false, "applicableCount": 0, "nonTerminalCount": 0, "invalidCount": 0, "unreportedCount": 0, "legacyUnknownCount": 0, "overflow": false},
     "knownInternalApiCalls": {
       "known": 0,
-      "completeness": "unknown"
+      "completeness": "unknown",
+      "covered": 0,
+      "applicable": 0,
+      "overflow": false
     }
   },
   "health": {

@@ -7,15 +7,58 @@
 use pl_model_types::model::{
     CostEvidence, CostKind, CostValue, Currency, Decimal, UsageCosts, decimal_string,
 };
+use pl_model_types::usage::{CoverageReason, UsageField};
 use pl_protocol::FirstOutputSource;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ledger")]
+use std::sync::Arc;
 
 use crate::agent::AgentKey;
 use crate::models::UsageReportStatus;
 
-/// One fact admitted through a bound statistics sink.
+/// Monotonic ticket assigned synchronously when a durable [`StatisticsFact`] is admitted.
 ///
-/// The bound `AgentKey` is known to the sink and never travels inside the fact.
+/// Admission does not mean the fact is already durable; the single `CallsWriter` advances the
+/// processed watermark after committing or explicitly rejecting the fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AdmissionTicket(pub u64);
+
+/// One durable statistics fact admitted through [`crate::service::StatisticsSink::try_submit_fact`].
+///
+/// Reuses existing normalized receipt/observation types without parallel DTOs.
+#[derive(Debug, Clone)]
+pub enum StatisticsFact {
+    /// Native physical sub-attempt receipt with optional export run correlation.
+    #[cfg(feature = "ledger")]
+    NativeReceipt {
+        receipt: any_agent::model::ApiCallEvent,
+        run_id: Option<Arc<str>>,
+    },
+    /// Normalized ACP prompt terminal observation.
+    AcpTerminal(Box<TerminalObservation>),
+    /// Verified AGY generation archive row.
+    AcpGeneration(Box<AcpGeneration>),
+    /// Cumulative remote session cost report.
+    AcpCost(AcpCostObservation),
+}
+
+impl StatisticsFact {
+    /// Validates structural invariants before entering the single writer queue.
+    pub fn validate(&self) -> Result<(), StatisticsAdmissionError> {
+        match self {
+            #[cfg(feature = "ledger")]
+            Self::NativeReceipt { .. } => Ok(()),
+            Self::AcpTerminal(observation) => observation.validate(),
+            Self::AcpGeneration(generation) => generation.validate(),
+            Self::AcpCost(observation) => observation.validate(),
+        }
+    }
+}
+
+/// One non-durable owner/live observation admitted through a bound statistics sink.
+///
+/// Durable facts go exclusively through [`StatisticsFact`] / `try_submit_fact`.
+/// The bound `AgentKey` is known to the sink and never travels inside the input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StatisticsInput {
@@ -23,14 +66,6 @@ pub enum StatisticsInput {
     Live(LiveObservation),
     /// Current context capacity and occupancy, including notifications between prompts.
     Context(ContextObservation),
-    /// Final state of one API attempt or ACP prompt; the durable billing fact. Boxed so the
-    /// high-frequency live samples do not pay for the terminal's size.
-    Terminal(Box<TerminalObservation>),
-    /// One verified generation of an ACP conversation archive; it may precede the prompt
-    /// terminal and never replaces it.
-    AcpGeneration(Box<AcpGeneration>),
-    /// Cumulative cost an ACP peer reported for a remote session.
-    AcpCost(AcpCostObservation),
     /// The bound execution finished: its live baseline ends and its admission closes.
     ExecutionEnded,
 }
@@ -184,6 +219,14 @@ pub(crate) fn validate_costs(costs: &UsageCosts) -> Result<(), StatisticsAdmissi
     Ok(())
 }
 
+/// One per-field diagnostic entry explaining why a field is missing, invalid, non-terminal, or legacy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldDiagnostic {
+    pub field: UsageField,
+    pub reason: CoverageReason,
+}
+
 /// Final state of one API attempt or ACP prompt, normalized from any source.
 ///
 /// `record_id` is the physical record identity (Native `inference_id`, ACP
@@ -219,6 +262,9 @@ pub struct TerminalObservation {
     pub costs: UsageCosts,
     /// Adapter-proven ACP coverage identity; missing positions cannot prove disjointness.
     pub acp_cost_scope: Option<AcpPromptCostScope>,
+    /// Derived missing/invalid/non-terminal/legacy field diagnostics (never raw API payloads).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_issues: Vec<FieldDiagnostic>,
 }
 
 impl TerminalObservation {
@@ -229,6 +275,141 @@ impl TerminalObservation {
             // A generation carries no cost evidence of its own; its prompt owns cost.
             ObservationUnit::AcpGeneration => CostCoverageUnit::AcpGeneration,
         }
+    }
+
+    /// Converts raw counters into `pl_model_types::model::ModelUsage` without repairing values.
+    pub const fn model_usage(&self) -> pl_model_types::model::ModelUsage {
+        pl_model_types::model::ModelUsage {
+            input_tokens: self.usage.input_tokens,
+            output_tokens: self.usage.output_tokens,
+            cache_read_tokens: self.usage.cache_read_tokens,
+            cache_write_tokens: self.usage.cache_write_tokens,
+            reasoning_tokens: self.usage.reasoning_tokens,
+            total_tokens: self.usage.total_tokens,
+        }
+    }
+
+    /// Derives bounded per-field diagnostics from normalized field reports (no raw payload).
+    pub fn derive_field_issues(&self, is_terminal: Option<bool>) -> Vec<FieldDiagnostic> {
+        use pl_model_types::usage::{
+            CachePairReport, FieldInvalidReason, FieldReport, UsageFieldMask, UsageOutcome,
+            normalize_field_reports,
+        };
+        if self.usage_status == UsageReportStatus::LegacyUnknown
+            || self.source == Source::LegacyUnknown
+        {
+            return [
+                UsageField::Input,
+                UsageField::Output,
+                UsageField::CacheRead,
+                UsageField::CacheWrite,
+                UsageField::Reasoning,
+                UsageField::Total,
+            ]
+            .into_iter()
+            .map(|field| FieldDiagnostic {
+                field,
+                reason: CoverageReason::LegacyUnknown,
+            })
+            .collect();
+        }
+        // Estimated ACP text samples carry only output estimates, not provider usage.
+        if self.evidence == Evidence::Estimated && self.source == Source::AcpTextEstimate {
+            return Vec::new();
+        }
+        // Unknown-evidence stripped ACP prompt (superseded by AGY generations) has no own usage.
+        if self.unit == ObservationUnit::AcpPrompt && self.evidence == Evidence::Unknown {
+            return Vec::new();
+        }
+        let outcome = match self.outcome {
+            Outcome::Succeeded => UsageOutcome::Succeeded,
+            Outcome::Failed => UsageOutcome::Failed,
+            Outcome::Cancelled => UsageOutcome::Cancelled,
+            Outcome::Unknown => UsageOutcome::Interrupted,
+        };
+        let reports = normalize_field_reports(
+            &self.model_usage(),
+            outcome,
+            is_terminal,
+            UsageFieldMask::ALL,
+        );
+        let mut issues = Vec::new();
+        let is_non_terminal = is_terminal == Some(false);
+        for (field, report) in [
+            (UsageField::Input, reports.input),
+            (UsageField::Output, reports.output),
+            (UsageField::CacheRead, reports.cache_read),
+            (UsageField::CacheWrite, reports.cache_write),
+            (UsageField::Reasoning, reports.reasoning),
+            (UsageField::Total, reports.total),
+        ] {
+            match report {
+                FieldReport::Reported(_) | FieldReport::Estimated(_) => {
+                    if is_non_terminal {
+                        issues.push(FieldDiagnostic {
+                            field,
+                            reason: CoverageReason::NonTerminal,
+                        });
+                    }
+                }
+                FieldReport::Unreported => {
+                    let reason = if self.outcome == Outcome::Cancelled {
+                        CoverageReason::CancelledBeforeUsage
+                    } else if is_non_terminal {
+                        CoverageReason::NonTerminal
+                    } else {
+                        CoverageReason::ProviderUnreported
+                    };
+                    issues.push(FieldDiagnostic { field, reason });
+                }
+                FieldReport::NotApplicable => {}
+                FieldReport::Invalid(FieldInvalidReason::Overflow) => {
+                    issues.push(FieldDiagnostic {
+                        field,
+                        reason: CoverageReason::Overflow,
+                    });
+                }
+                FieldReport::Invalid(FieldInvalidReason::Inconsistent) => {
+                    issues.push(FieldDiagnostic {
+                        field,
+                        reason: CoverageReason::Invalid,
+                    });
+                }
+            }
+        }
+        match reports.cache_pair {
+            CachePairReport::Valid { .. } => {}
+            CachePairReport::NonTerminal { .. } => {
+                issues.push(FieldDiagnostic {
+                    field: UsageField::CachePair,
+                    reason: CoverageReason::NonTerminal,
+                });
+            }
+            CachePairReport::Invalid(_) => {
+                issues.push(FieldDiagnostic {
+                    field: UsageField::CachePair,
+                    reason: CoverageReason::Invalid,
+                });
+            }
+            CachePairReport::Unreported => {
+                let reason = if self.outcome == Outcome::Cancelled {
+                    CoverageReason::CancelledBeforeUsage
+                } else {
+                    CoverageReason::ProviderUnreported
+                };
+                issues.push(FieldDiagnostic {
+                    field: UsageField::CachePair,
+                    reason,
+                });
+            }
+            CachePairReport::NotApplicable => {}
+        }
+        issues
+    }
+
+    /// Populates `self.field_issues` from normalized reports.
+    pub fn populate_field_issues(&mut self, is_terminal: Option<bool>) {
+        self.field_issues = self.derive_field_issues(is_terminal);
     }
 
     /// # Errors
@@ -452,6 +633,7 @@ impl AcpGeneration {
             // prompt keeps its own cost state.
             costs: UsageCosts::default(),
             acp_cost_scope: None,
+            field_issues: Vec::new(),
         })
     }
 }
@@ -638,6 +820,8 @@ pub enum StatisticsAdmissionError {
     QueueFull,
     #[error("statistics admission is closed")]
     Closed,
+    #[error("statistics fact cannot be attributed: {reason}")]
+    Unattributed { reason: &'static str },
     #[error("invalid statistics input: {reason}")]
     Invalid { reason: &'static str },
     #[error("conflicting statistics fact: {reason}")]
@@ -645,17 +829,14 @@ pub enum StatisticsAdmissionError {
 }
 
 impl StatisticsInput {
-    /// Checks the invariants every fact must hold before it is admitted to a queue.
+    /// Checks the invariants every non-durable input must hold before it is admitted.
     ///
     /// # Errors
     ///
-    /// Returns the [`StatisticsAdmissionError`] of the carried fact; `ExecutionEnded` is always valid.
+    /// Returns the [`StatisticsAdmissionError`] of the carried input; `ExecutionEnded` is always valid.
     pub fn validate(&self) -> Result<(), StatisticsAdmissionError> {
         match self {
             Self::Live(observation) => observation.validate(),
-            Self::Terminal(observation) => observation.validate(),
-            Self::AcpGeneration(generation) => generation.validate(),
-            Self::AcpCost(observation) => observation.validate(),
             Self::Context(_) | Self::ExecutionEnded => Ok(()),
         }
     }

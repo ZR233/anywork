@@ -395,7 +395,7 @@ mod tests {
             )?;
             calls
                 .native_call_sink_for_agent(root, thread, None, Some(identity))
-                .publish(native_call_fixture(name, 10, 0.25)?);
+                .try_admit_receipt(native_call_fixture(name, 10, 0.25)?)?;
             Ok(())
         };
         submit(

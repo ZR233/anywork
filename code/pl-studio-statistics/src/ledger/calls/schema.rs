@@ -1,4 +1,4 @@
-//! `calls.sqlite` 的当前 schema (14)、schema 13 → 14 保源迁移与启动维护。
+//! `calls.sqlite` 的当前 schema (15)、schema 13 → 14 → 15 保源迁移与启动维护。
 //!
 //! 早于 schema 13 的旧调用库（含旧 `model_calls` 导出链）已退役；遇到 `< 13` 版本时
 //! fail-closed 拒绝并完整保留磁盘原件。
@@ -320,6 +320,12 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                 );
             }
         }
+        if version >= 15 {
+            ensure!(
+                manager.has_table("statistics_admission_gaps").await?,
+                "current statistics_admission_gaps table is missing; existing data preserved"
+            );
+        }
         Ok(Some(version))
     } else {
         ensure!(
@@ -361,7 +367,9 @@ async fn checked_migrator(db: &DatabaseConnection, version: Option<i64>) -> Resu
                 retired.push(name);
             } else {
                 ensure!(
-                    applied == SCHEMA_13_MIGRATION || applied == DualCostLedger.name(),
+                    applied == SCHEMA_13_MIGRATION
+                        || applied == DualCostLedger.name()
+                        || applied == FieldCoverageLedger.name(),
                     "calls format conflicts with migration bookkeeping; existing data preserved"
                 );
             }
@@ -376,7 +384,8 @@ async fn checked_migrator(db: &DatabaseConnection, version: Option<i64>) -> Resu
     let names: Vec<_> = pending.iter().map(|step| step.name()).collect();
     let matches = match version {
         Some(CALLS_SCHEMA_VERSION) => names.is_empty(),
-        Some(13) => names == [DualCostLedger.name()],
+        Some(14) => names == [FieldCoverageLedger.name()],
+        Some(13) => names == [DualCostLedger.name(), FieldCoverageLedger.name()],
         None => !names.is_empty(),
         _ => false,
     };
@@ -421,6 +430,7 @@ impl MigratorTraitSelf for Migrator {
                 .collect(),
         };
         migrations.push(Box::new(DualCostLedger));
+        migrations.push(Box::new(FieldCoverageLedger));
         migrations
     }
 }
@@ -622,6 +632,29 @@ impl MigrationTrait for DualCostLedger {
     }
 }
 
+struct FieldCoverageLedger;
+
+impl MigrationName for FieldCoverageLedger {
+    fn name(&self) -> &str {
+        "m20261221_000013_calls_field_coverage"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for FieldCoverageLedger {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(gaps::CREATE_TABLE_SQL).await?;
+        db.execute_unprepared("UPDATE calls_meta SET schema_version=15 WHERE id=1;")
+            .await?;
+        Ok(())
+    }
+}
+
 async fn backfill_requested_service_tier(db: &impl ConnectionTrait) -> Result<()> {
     db.execute_raw(statement(
         "UPDATE performance_samples SET requested_service_tier='notApplicable' WHERE purpose=? AND requested_service_tier IS NULL",
@@ -714,6 +747,16 @@ async fn finish_summary_maintenance(db: &DatabaseConnection) -> Result<()> {
         )
         .await?;
     }
+    if revision < 6 {
+        // Schema 15 / maintenance 6: keyset-batched rebuild of `call_usage_totals` and
+        // `agent_statistics.usage_json` from raw `api_call_ledger` JSON, leaving raw rows,
+        // costs, and legacy summaries untouched. Atomic inside this IMMEDIATE transaction.
+        tx.execute_unprepared(gaps::CREATE_TABLE_SQL).await?;
+        if usage::rebuild_from_ledger(&tx).await? {
+            summary::advance_projection_revision(&tx).await?;
+        }
+        tx.execute_unprepared("PRAGMA user_version=6").await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -725,7 +768,7 @@ async fn summary_maintenance_revision(db: &impl ConnectionTrait) -> Result<i64> 
         .context("calls maintenance revision missing")?
         .try_get("", "user_version")?;
     ensure!(
-        (0..=5).contains(&revision),
+        (0..=6).contains(&revision),
         "unsupported calls maintenance revision {revision}"
     );
     Ok(revision)

@@ -47,7 +47,9 @@ impl SkillCatalogRuntime {
         runtime_cancellation: CancellationToken,
     ) -> crate::StudioResult<LatestObservation<crate::StudioSkillsStateSnapshot>> {
         validate_scope(&workspace_id, "workspace_id")?;
-        let signal = self.subscribe_state(workspace_id.clone());
+        let signal = crate::studio::runtime::latest_observation::OptionalBusSignal::from(
+            self.subscribe_state(workspace_id.clone()),
+        );
         let owner = self.clone();
         Ok(LatestObservation::open(
             signal,
@@ -69,10 +71,8 @@ impl SkillCatalogRuntime {
     pub(in crate::studio::runtime) fn subscribe_state(
         &self,
         workspace_id: String,
-    ) -> pl_bus::Subscription<(), pl_bus::Signal> {
-        self.updates
-            .subscribe(SKILLS.at(workspace_id))
-            .expect("the Skills owner does not explicitly close its bus")
+    ) -> Option<pl_bus::Subscription<(), pl_bus::Signal>> {
+        self.updates.subscribe(SKILLS.at(workspace_id)).ok()
     }
 }
 
@@ -99,6 +99,7 @@ impl SkillCatalogRuntime {
         system_skills_dir: PathBuf,
         executor: pl_remote_helper::Executor,
         search_options: pl_tool::skill::SkillSearchOptions,
+        bus: pl_bus::Bus,
     ) -> Self {
         let initialized_at = unix_seconds();
         tracing::debug!(include_default_user_dir = search_options.include_default_user_dir, additional_dirs = ?search_options.additional_dirs, "Skill search policy");
@@ -107,7 +108,7 @@ impl SkillCatalogRuntime {
             initialized_at,
             workspace_locks: pl_lifecycle::KeyedMutex::new(),
             states: Arc::new(RwLock::new(BTreeMap::new())),
-            updates: pl_bus::Bus::new(),
+            updates: bus,
             local_executor: Ok(executor),
             system_skills_dir: Some(Arc::new(system_skills_dir)),
             registry,
@@ -117,6 +118,7 @@ impl SkillCatalogRuntime {
     }
 }
 
+#[cfg(test)]
 impl Default for SkillCatalogRuntime {
     fn default() -> Self {
         let initialized_at = unix_seconds();

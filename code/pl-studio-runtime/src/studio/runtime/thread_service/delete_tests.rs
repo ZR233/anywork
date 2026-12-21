@@ -161,7 +161,6 @@ async fn host_execution_journal_preserves_artifacts_and_fences_delete_after_rest
 /// `Deleted` 结束、删除前绑定的租约与删除后的新绑定都拒绝输入，迟到写入不复活数据。
 #[tokio::test]
 async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() -> Result<()> {
-    use super::super::AgentStatisticsEvent;
     use pl_protocol::{AgentId, SessionId, ThreadId};
     use pl_studio_statistics::{
         AgentExecutionKey, AgentKey, Evidence, LiveObservation, StatisticsAdmissionError,
@@ -211,10 +210,13 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
     assert_eq!(before.agent, agent, "the member resolves before deletion");
     let lease = runtime.statistics_service().bind(execution("instance-1"));
     lease.try_submit(live("instance-1"))?;
-    let feed = runtime.statistics().open_agent_feed(agent.clone()).await?;
+    let feed = runtime
+        .statistics()
+        .observe_agent_statistics(agent.clone(), pl_lifecycle::CancellationToken::new())
+        .await?;
     assert!(matches!(
         feed.next().await?,
-        Some(AgentStatisticsEvent::Snapshot(_))
+        Some(crate::AgentStatisticsFrame::Snapshot { .. })
     ));
 
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
@@ -278,7 +280,7 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
     assert!(
         matches!(
             feed.next().await?,
-            Some(AgentStatisticsEvent::Deleted { agent: deleted, .. }) if deleted == agent
+            Some(crate::AgentStatisticsFrame::Deleted { .. })
         ),
         "the subscriber learns about the permanent deletion"
     );
@@ -1045,7 +1047,12 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
         .thread_persistence()
         .history_channel(&root.id);
     let unsaved_sequence = owner.snapshot().commit_sequence;
-    assert!(runtime.thread_observations.meta_bus(&root.id).is_some());
+    assert!(
+        runtime
+            .thread_observations
+            .presentation_source(&root.id)
+            .is_some()
+    );
 
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
@@ -1084,7 +1091,12 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
             .and_then(|session| session.observed_thread(&root.id))
             .is_none()
     );
-    assert!(runtime.thread_observations.meta_bus(&root.id).is_none());
+    assert!(
+        runtime
+            .thread_observations
+            .presentation_source(&root.id)
+            .is_none()
+    );
     assert!(
         runtime
             .store
@@ -3916,7 +3928,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
                     "archive-fixture",
                 )?),
             )
-            .publish(any_agent::model::ApiCallEvent {
+            .try_admit_receipt(any_agent::model::ApiCallEvent {
                 turn_id: None,
                 attempt_id: id.into(),
                 generation: 0,
@@ -3925,7 +3937,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
                     SETTLEMENT_VERSION,
                     serde_json::to_string(&receipt)?,
                 )?,
-            });
+            })?;
         let ticket = calls.admitted_ticket();
         assert!(
             ticket > admission,

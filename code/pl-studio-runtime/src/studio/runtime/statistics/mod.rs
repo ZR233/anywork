@@ -26,7 +26,7 @@ use pl_studio_statistics::ledger::calls::CallsStore;
 
 use pl_studio_statistics::service::AgentDirectory;
 pub use pl_studio_statistics::service::{
-    AgentStatisticsEvent, AgentStatisticsFeed, StatisticsQueryError,
+    AgentStatisticsEvent, AgentStatisticsWatch, StatisticsQueryError,
 };
 pub(crate) use pl_studio_statistics::service::{
     GlobalStatisticsProjection, ResolvedAgent, StatisticsService, StatisticsSink,
@@ -154,13 +154,19 @@ impl StudioStatisticsHandle<'_> {
             .map_err(studio_error_from_statistics)
     }
 
-    /// 打开一个 Agent 的 latest-value 只读订阅；首帧是注册时同 revision 的完整基线。
-    pub async fn open_agent_feed(self, agent: AgentKey) -> StudioResult<AgentStatisticsFeed> {
-        self.runtime
-            .statistics
-            .open_agent_statistics_feed(agent)
-            .await
-            .map_err(studio_error_from_statistics)
+    /// 打开一个 Agent 的完整统计观察；直接复用 `AgentStatisticsWatch` 与 `ObservationGate`。
+    pub async fn observe_agent_statistics(
+        self,
+        agent: AgentKey,
+        cancellation: CancellationToken,
+    ) -> StudioResult<events::AgentStatisticsObservation> {
+        events::observe_agent_statistics(
+            &self.runtime.statistics,
+            agent,
+            cancellation,
+            self.runtime.lifecycle.observations.readers_cancellation(),
+        )
+        .await
     }
 }
 
@@ -237,6 +243,7 @@ pub(crate) fn new_statistics_service(
     calls: CallsStore,
     directory_state: StudioDirectoryState,
     owner_epoch: String,
+    bus: pl_bus::Bus,
 ) -> StatisticsService {
     StatisticsService::with_owner(
         calls,
@@ -244,6 +251,7 @@ pub(crate) fn new_statistics_service(
         Arc::new(ProductDirectory {
             events: directory_state,
         }),
+        bus,
     )
 }
 
@@ -254,12 +262,15 @@ pub(crate) async fn open_statistics_service(
     owner_epoch: String,
 ) -> anyhow::Result<StatisticsService> {
     use pl_studio_storage::write_behind::ThreadWriteBehindWriter;
+    let bus = pl_bus::Bus::new();
     let directory_state = StudioDirectoryState::new(
         store.clone(),
         ThreadWriteBehindWriter::new(store.product().clone()),
+        bus.clone(),
     );
-    let calls = CallsStore::open(&store.product().paths().calls_database()).await?;
-    Ok(new_statistics_service(calls, directory_state, owner_epoch))
+    let calls = CallsStore::open_with_bus(&store.product().paths().calls_database(), bus.clone())
+        .await?;
+    Ok(new_statistics_service(calls, directory_state, owner_epoch, bus))
 }
 
 /// 全局性能投影的 Runtime 观察接线：`LatestObservation` 句柄保持在 Runtime 侧。
@@ -270,7 +281,9 @@ pub(crate) fn observe_global_model_performance(
     runtime_cancellation: CancellationToken,
 ) -> LatestObservation<StudioModelPerformanceSnapshot> {
     // 先登记按域唤醒，再由观察按需读取已发布投影；唤醒本身不承载事实。
-    let signal = StatisticsWakeSignal::from(global.subscribe_wake());
+    let signal = crate::studio::runtime::latest_observation::OptionalBusSignal::from(
+        global.subscribe_wake(),
+    );
     let owner = global.clone();
     LatestObservation::open(
         signal,
@@ -283,39 +296,6 @@ pub(crate) fn observe_global_model_performance(
         },
         |value| value.revision,
     )
-}
-
-/// 统计所有者的按域唤醒：已关闭的 owner 不再等待，直接结束本次观察。
-enum StatisticsWakeSignal {
-    Registered(pl_bus::Subscription<(), pl_bus::Signal>),
-    Closed,
-}
-
-impl From<Option<pl_bus::Subscription<(), pl_bus::Signal>>> for StatisticsWakeSignal {
-    fn from(registration: Option<pl_bus::Subscription<(), pl_bus::Signal>>) -> Self {
-        match registration {
-            Some(subscription) => Self::Registered(subscription),
-            None => Self::Closed,
-        }
-    }
-}
-
-impl pl_observation::PullSignal for StatisticsWakeSignal {
-    async fn changed(&mut self) -> Result<(), pl_observation::SignalClosed> {
-        match self {
-            Self::Registered(subscription) => subscription
-                .changed()
-                .await
-                .map_err(|_| pl_observation::SignalClosed),
-            Self::Closed => Err(pl_observation::SignalClosed),
-        }
-    }
-
-    fn mark_current(&mut self) {
-        if let Self::Registered(subscription) = self {
-            subscription.mark_current();
-        }
-    }
 }
 
 /// 协议 RunCapture 的账本适配：账本 owner 在 `pl-studio-statistics`，不能反向实现

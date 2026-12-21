@@ -30,7 +30,7 @@ use pl_studio_config::{
     ports::AgentDefinitionCatalog,
 };
 use pl_studio_runtime::{
-    AccountId, AgentKey, AgentStatisticsEvent, AgentStatisticsFeed, ChatTerminalOutcome,
+    AccountId, AgentKey, AgentStatisticsFrame, AgentStatisticsObservation, ChatTerminalOutcome,
     CommandDisposition, CommandEffectPoint, ConfigStore, CreateThreadRequest, Evidence,
     HistoryQuery, InteractionContent, InteractionPurpose, InteractionResolution, InteractionStatus,
     NewThreadModelRoute, ObservationUnit, RunBudget, SetThreadModelRouteRequest,
@@ -304,15 +304,18 @@ async fn exercise(
         .context("root identity")?;
     let statistics = runtime
         .statistics()
-        .open_agent_feed(AgentKey {
-            session_id: identity.session_id,
-            agent_id: identity.agent_id,
-        })
+        .observe_agent_statistics(
+            AgentKey {
+                session_id: identity.session_id,
+                agent_id: identity.agent_id,
+            },
+            pl_lifecycle::CancellationToken::new(),
+        )
         .await
         .ok()
         .context("open statistics")?;
     let result = switch_at_questions(runtime, &feed, &statistics, routes, marker).await;
-    statistics.close().await;
+    let _ = statistics.close().await;
     feed.close().await;
     let (turn, expected) = result?;
     runtime
@@ -326,7 +329,7 @@ async fn exercise(
 async fn switch_at_questions(
     runtime: &StudioRuntime,
     feed: &ConversationFeed,
-    statistics: &AgentStatisticsFeed,
+    statistics: &AgentStatisticsObservation,
     routes: &[NewThreadModelRoute],
     marker: String,
 ) -> Result<(String, Vec<String>)> {
@@ -456,7 +459,7 @@ async fn switch_at_questions(
 // Compare committed prefixes at each barrier, not wall-clock order or the selected route.
 async fn check_call(
     runtime: &StudioRuntime,
-    statistics: &AgentStatisticsFeed,
+    statistics: &AgentStatisticsObservation,
     turn: &str,
     route: &NewThreadModelRoute,
     seen: &mut HashSet<String>,
@@ -465,8 +468,9 @@ async fn check_call(
     // Calls and History are independent writers. Wait for a committed statistics
     // snapshot rather than assuming that the question also flushed the ledger.
     let totals = loop {
-        let Some(AgentStatisticsEvent::Snapshot(snapshot)) =
-            statistics.next().await.ok().context("read statistics")?
+        let Some(AgentStatisticsFrame::Snapshot {
+            value: snapshot, ..
+        }) = statistics.next().await.ok().context("read statistics")?
         else {
             bail!("statistics closed before call {n}");
         };

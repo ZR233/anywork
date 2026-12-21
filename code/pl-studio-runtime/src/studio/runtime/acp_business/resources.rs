@@ -414,14 +414,14 @@ impl AcpResources {
         self.session.get().context("ACP process is not initialized")
     }
 
-    /// 把唯一统计服务绑定到这次执行并交付协议 hook；适配器只能绑定一次，由首次装配持有。
+    /// 把唯一统计服务绑定到这次执行并交付协议统计端口；适配器只能绑定一次，由首次装配持有。
     pub(in crate::studio::runtime::acp_business) fn bind_statistics(
         &self,
         service: &crate::studio::runtime::statistics::StatisticsService,
         identity: &crate::AgentThreadIdentity,
         definition: &crate::config::AcpServiceDefinition,
         session_origin: AcpCostSessionOrigin,
-    ) -> Option<pl_acp::session::OnStatisticsObservation> {
+    ) -> Option<Arc<dyn pl_acp::session::AcpStatisticsPort>> {
         let adapter = AcpStatistics::bind(
             service,
             identity,
@@ -431,7 +431,7 @@ impl AcpResources {
             self.cancellation.clone(),
         );
         self.statistics.set(adapter).ok()?;
-        self.statistics.get().map(|adapter| adapter.hook())
+        self.statistics.get().map(|adapter| adapter.port())
     }
 
     pub(in crate::studio::runtime::acp_business::resources) fn statistics(
@@ -636,6 +636,7 @@ impl AcpResources {
             mut instructions,
             history,
             catalog,
+            bus,
         } = launch;
         let _preparation = self.host_preparation.lock().await;
         ensure!(
@@ -655,6 +656,7 @@ impl AcpResources {
                 caller,
                 self.cancellation.clone(),
                 catalog,
+                bus,
             )),
             frontend,
         };

@@ -13,7 +13,7 @@ Native 会话严格区分**实时纯内存区**与**持久化及冷启动区**�
 | 执行、上下文与瞬态观察 | 驻留 `Thread` 与最新状态快照 | 运行期在内存推进，模型传输遥测单独发布 |
 | 完整执行检查点与冷页面暂停信息 | 每会话 `context.sqlite` | 业务变更触发事务提交，准备新一代执行时读取 |
 | 不可变对话历史与资源引用 | 每会话 `history.sqlite` + 会话 `resources/` | 资源 Write-Ahead 落盘后再由后台写入器原子提交 SQLite，提交后开放查询 |
-| 实际模型调用、费用与性能样本 | 全局 Schema 14 `calls.sqlite`（Native 与 ACP 共用的终态账本） | 经绑定 Agent 身份的统计写端非阻塞受理，后台唯一 writer 记账 |
+| 实际模型调用、费用、准入缺口与性能样本 | 全局 Schema 15 `calls.sqlite`（Native 与 ACP 共用的终态账本，`PRAGMA user_version = 6`） | 经绑定 Agent 身份的 `StatisticsFact` / `try_submit_fact` 非阻塞受理，后台唯一 writer 记账并持久化有界准入缺口 |
 
 主循环、输入受理、工具执行与进度使用驻留状态。当前态保存、历史事务和调用账本各自确认提交。时间线观察者从 SQLite 按已提交序号读取和封组。依赖可靠执行意图的操作继续通过 Current 保存边界取得派发授权。
 
@@ -98,7 +98,7 @@ History 的唯一追加写入者在 `history_events` 中原子保存不可变事
 
 ## 15.3 传输与客户端边界
 
-`pl-studio-runtime` 的时间线数据处理层按提交序号读取 `history.sqlite`，并订阅 `MetaEventBus` 的最新瞬态快照，直接向FRB 交付贴近 Flyer Chat 的强类型 `TimelinePatch`、`LiveStatusSnapshot`、`SessionMetaSnapshot` 与折叠后的 `WorkGroupMember`。客户端不再维护双套 `CurrentReader`/`HistoryReader` 端口、第二套历史缓存或 UI 线程 JSON 二次解码逻辑（详见 [07](./07-streaming.md) 与 [26](./26-timeline-content.md)）。
+`pl-studio-runtime` 的时间线数据处理层按提交序号读取 `history.sqlite`，并通过 `ThreadPresentationSource` 与 `ObservationGate` 拉取最新瞬态快照，直接向 FRB 交付贴近 Flyer Chat 的强类型 `TimelinePatch`、`LiveStatusSnapshot`、`SessionMetaSnapshot` 与折叠后的 `WorkGroupMember`。客户端不再维护双套 `CurrentReader`/`HistoryReader` 端口、第二套历史缓存或 UI 线程 JSON 二次解码逻辑（详见 [07](./07-streaming.md) 与 [26](./26-timeline-content.md)）。
 
 ## 15.4 调用诊断与关闭边界
 

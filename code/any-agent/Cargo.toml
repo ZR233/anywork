@@ -9,6 +9,7 @@ imbl.workspace = true
 icu_segmenter.workspace = true
 unicode-normalization.workspace = true
 pl-agent-tool = { workspace = true, features = ["typed", "macros"] }
+pl-bus = { workspace = true }
 pl-model = { workspace = true }
 pl-model-types = { workspace = true }
 pl-protocol = { workspace = true }

@@ -2,8 +2,8 @@
 
 mod agent;
 
-pub(in crate::api::studio) use agent::bridge_agent_key;
-pub(super) use agent::{bridge_agent_history, bridge_agent_snapshot, health, history_query};
+pub(in crate::api::studio) use agent::{bridge_agent_key, bridge_agent_snapshot};
+pub(super) use agent::{bridge_agent_history, health, history_query};
 
 use super::types::{
     BridgeStatisticsDelivery, BridgeStatisticsEffortPage, BridgeStatisticsEffortSummary,

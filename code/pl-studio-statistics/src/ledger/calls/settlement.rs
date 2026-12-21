@@ -83,19 +83,46 @@ pub enum CallsWriteError {
 }
 
 impl CallsWriter {
+    #[cfg(test)]
     pub(super) fn record_admission_loss(&self, run_id: Option<&str>) {
+        self.record_admission_loss_detailed(
+            None,
+            run_id,
+            crate::AdmissionGapReason::PostLeaseRejected,
+            None,
+        );
+    }
+
+    /// Synchronously records a durable admission gap without awaiting SQL on the caller thread.
+    ///
+    /// Flushed lazily on the next writer batch commit and explicitly during shutdown drain.
+    pub(super) fn record_admission_loss_detailed(
+        &self,
+        agent: Option<&CallAgentKey>,
+        run_id: Option<&str>,
+        reason: crate::AdmissionGapReason,
+        record_id: Option<&str>,
+    ) {
         let exhausted = {
             let _queue = self
                 .queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut progress = self.progress();
+            if let Some(agent) = agent {
+                progress.agents.entry(agent.clone()).or_default().gap = true;
+            }
+            progress
+                .gap_records
+                .record(agent, reason, record_id, crate::unix_seconds());
             progress.losses.record(run_id, None);
             let error = progress.last_error.clone();
             progress.update_health(true, error)
         };
         publish_status(self);
         self.wake_observation_exhaustion(exhausted);
+        self.materials.send_modify(|_| {});
+        self.work_notify.notify_one();
     }
 }
 

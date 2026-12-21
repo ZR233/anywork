@@ -554,7 +554,7 @@ void main() {
     // Neither the runtime's Turn counters nor the full statistics feed
     // is the source of the narrow throughput projection.
     expect(throughput.read()?.tokensPerSecond, isNull);
-    expect(agentStatistics.openCalls, isEmpty);
+    expect(tokenSpeed.agentStatisticsOpenCount(agent), 0);
     expect(tokenSpeed.isOpen(agent), isTrue);
     void publishSpeed(double value, TokenSpeedSource source) => tokenSpeed.emit(
       agent,
@@ -689,7 +689,7 @@ void main() {
     expect(contextNotifications, 0);
 
     expect(transport.feeds, hasLength(timelineConnections));
-    expect(agentStatistics.openCalls, isEmpty);
+    expect(tokenSpeed.agentStatisticsOpenCount(agent), 0);
     expect(
       graph.client.conversations.existingSession('thread-main'),
       same(session),

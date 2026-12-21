@@ -98,12 +98,18 @@ impl SessionReadOwner {
     ) -> Result<ConversationFeed> {
         let thread_id = thread.id.as_str();
         let slot = self.observations.observation_slot(thread_id)?;
-        let mut bus_rx = slot.subscribe_bus();
-        let bus = self.observations.ready_bus(thread_id, &mut bus_rx).await?;
-        let (reader, initial_meta) = if let Some(bus) = bus {
+        let mut source_rx = slot.subscribe_source();
+        let source = self
+            .observations
+            .ready_source(thread_id, &mut source_rx)
+            .await?;
+        let (reader, initial_meta) = if let Some(source) = source {
             (
                 self.store.open_committed_history_reader(thread_id).await?,
-                (*bus.latest_meta().expect("published observation metadata")).clone(),
+                (*source
+                    .latest_meta()
+                    .expect("published observation metadata"))
+                .clone(),
             )
         } else {
             if prepare_saved_history {
@@ -122,7 +128,7 @@ impl SessionReadOwner {
             self.store.clone(),
             thread_id,
             reader,
-            bus_rx,
+            source_rx,
             initial_meta,
             initial_limit.max(1),
             self.domain.weak_table().clone(),
@@ -139,9 +145,16 @@ impl SessionReadOwner {
     ) -> Result<SessionMetaSnapshot> {
         let thread = self.canonical().read_authorized_thread(thread_id)?;
         let slot = self.observations.observation_slot(thread_id)?;
-        let mut bus_rx = slot.subscribe_bus();
-        if let Some(bus) = self.observations.ready_bus(thread_id, &mut bus_rx).await? {
-            return Ok((*bus.latest_meta().expect("published observation metadata")).clone());
+        let mut source_rx = slot.subscribe_source();
+        if let Some(source) = self
+            .observations
+            .ready_source(thread_id, &mut source_rx)
+            .await?
+        {
+            return Ok((*source
+                .latest_meta()
+                .expect("published observation metadata"))
+            .clone());
         }
         let reader = match self.store.open_history_reader(thread_id).await {
             Ok(reader) => Some(reader),
@@ -158,8 +171,15 @@ impl SessionReadOwner {
         if let Some(reader) = reader {
             reader.close().await;
         }
-        if let Some(bus) = self.observations.ready_bus(thread_id, &mut bus_rx).await? {
-            return Ok((*bus.latest_meta().expect("published observation metadata")).clone());
+        if let Some(source) = self
+            .observations
+            .ready_source(thread_id, &mut source_rx)
+            .await?
+        {
+            return Ok((*source
+                .latest_meta()
+                .expect("published observation metadata"))
+            .clone());
         }
         snapshot
     }

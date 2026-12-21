@@ -1,12 +1,14 @@
 //! 统一 durable ingress：把已转换的存储事实同步交给 `CallsStore` 现有 admission。
 //!
 //! 不新建第二个队列：受理、ticket、4096 条/64 MiB 预算、批写、重试与诊断全部沿用
-//! 唯一 writer。这里只把存储层的失败归为两种生产者可区分的结论：写入器已封闭（关闭）
-//! 或队列已满；事实本身的合法性在转换阶段已按合同校验过。
+//! 唯一 writer。Native 与 ACP 事实统一经过本模块进入同一队列。
+
+use std::sync::Arc;
 
 use crate::StatisticsAdmissionError;
-
-use crate::ledger::calls::{AcpCostFact, AcpGenerationFact, AcpTerminalFact, CallsStore};
+use crate::ledger::calls::{
+    AcpCostFact, AcpGenerationFact, AcpTerminalFact, CallIdentity, CallsStore,
+};
 
 pub(super) struct Ingress {
     calls: CallsStore,
@@ -15,6 +17,20 @@ pub(super) struct Ingress {
 impl Ingress {
     pub(super) fn new(calls: CallsStore) -> Self {
         Self { calls }
+    }
+
+    /// 受理一条原生物理子尝试回执；与 ACP 事实共用同一有界队列。
+    pub(super) fn native_receipt(
+        &self,
+        root_thread_id: &str,
+        thread_id: &str,
+        run_id: Option<Arc<str>>,
+        identity: Option<CallIdentity>,
+        receipt: any_agent::model::ApiCallEvent,
+    ) -> Result<u64, StatisticsAdmissionError> {
+        self.calls
+            .admit_native_receipt(root_thread_id, thread_id, run_id, identity, receipt)
+            .map_err(|error| self.classify(error))
     }
 
     /// 受理一个 ACP 终态；同一事实重放为 no-op，冲突由 writer 标记缺口而不覆盖。
@@ -43,8 +59,8 @@ impl Ingress {
 
     /// `stopping` 单调且在队列锁内设置：受理因停机失败后它一定为真；否则只能是队列满。
     fn classify(&self, error: anyhow::Error) -> StatisticsAdmissionError {
-        if self.calls.is_stopping() {
-            tracing::debug!(%error, "statistics admission rejected because the writer is stopping");
+        if self.calls.is_stopping() || error.to_string().contains("deleted") {
+            tracing::debug!(%error, "statistics admission rejected because the writer is stopping or agent deleted");
             StatisticsAdmissionError::Closed
         } else {
             tracing::warn!(%error, "statistics admission rejected");

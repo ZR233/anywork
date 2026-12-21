@@ -8,6 +8,7 @@ impl crate::thread::UsageSummary {
         self.diagnostics.legacy_incomplete
             || self.diagnostics.incomplete_calls != 0
             || self.diagnostics.counts_overflowed
+            || self.diagnostics.field_coverage.has_overflow()
     }
 
     /// Add one terminal invocation. The caller owns effect-sequence idempotence and validates
@@ -34,6 +35,11 @@ impl crate::thread::UsageSummary {
         terminal: Option<bool>,
     ) {
         let analysis = analyze_usage(usage);
+        let reports =
+            normalize_field_reports(usage, source.outcome, terminal, UsageFieldMask::ALL);
+        self.diagnostics
+            .field_coverage
+            .apply_reports(&reports, source.outcome, terminal);
         let mut issues = analysis.issues;
         let mut status = analysis.status;
         if terminal == Some(false) {
@@ -44,7 +50,6 @@ impl crate::thread::UsageSummary {
             if status == UsageStatus::Reported {
                 status = UsageStatus::Partial;
             }
-            self.cache.incomplete = true;
         }
         for (current, value, field) in [
             (
@@ -91,10 +96,13 @@ impl crate::thread::UsageSummary {
                 }
             }
         }
-        if let Some((input, read)) = analysis.cache_sample {
-            match (
-                self.cache.input_tokens.checked_add(input),
-                self.cache.read_tokens.checked_add(read),
+        match reports.cache_pair {
+            CachePairReport::Valid {
+                input_tokens,
+                read_tokens,
+            } => match (
+                self.cache.input_tokens.checked_add(input_tokens),
+                self.cache.read_tokens.checked_add(read_tokens),
                 self.cache.sample_count.checked_add(1),
             ) {
                 (Some(input), Some(read), Some(samples)) => {
@@ -106,9 +114,13 @@ impl crate::thread::UsageSummary {
                     self.cache.incomplete = true;
                     push_overflow(&mut issues, UsageField::CachePair);
                 }
+            },
+            CachePairReport::NotApplicable => {}
+            CachePairReport::NonTerminal { .. }
+            | CachePairReport::Unreported
+            | CachePairReport::Invalid(_) => {
+                self.cache.incomplete = true;
             }
-        } else {
-            self.cache.incomplete = true;
         }
         let mut observation = UsageObservation {
             source,
@@ -117,7 +129,7 @@ impl crate::thread::UsageSummary {
             issues,
         };
         if primary {
-            self.observe_context(analysis.context_tokens, &mut observation, throughput);
+            self.observe_context(reports.context_tokens, &mut observation, throughput);
         }
         self.diagnostics.record(observation);
     }
@@ -130,13 +142,14 @@ impl crate::thread::UsageSummary {
         throughput: Option<UsageThroughputSample>,
     ) {
         let analysis = analyze_usage(usage);
+        let reports = normalize_field_reports(usage, source.outcome, None, UsageFieldMask::ALL);
         let mut observation = UsageObservation {
             source,
             status: analysis.status,
             usage: usage.clone(),
             issues: analysis.issues,
         };
-        self.observe_context(analysis.context_tokens, &mut observation, throughput);
+        self.observe_context(reports.context_tokens, &mut observation, throughput);
     }
 
     fn observe_context(
@@ -145,9 +158,6 @@ impl crate::thread::UsageSummary {
         observation: &mut UsageObservation,
         throughput: Option<UsageThroughputSample>,
     ) {
-        if let Some(tokens) = context_tokens {
-            self.context.tokens = tokens;
-        }
         if let Some(sample) = throughput
             && observation.source.outcome == UsageOutcome::Succeeded
             && sample.output_tokens > 0
@@ -172,6 +182,12 @@ impl crate::thread::UsageSummary {
                 }
                 _ => push_overflow(&mut observation.issues, UsageField::ThroughputPair),
             }
+        }
+        // Gate context.tokens strictly on valid terminal readings; keep latest_call recording the
+        // actual latest primary call observation (with its truthful Partial/Invalid/Missing status
+        // and issues) so callers never mistake a stale reading for a fresh valid measurement.
+        if let Some(tokens) = context_tokens {
+            self.context.tokens = tokens;
         }
         self.context.latest_call = Some(observation.clone());
     }
@@ -344,5 +360,159 @@ mod dual_cost_tests {
         assert!(restored.standard.estimated_costs.is_empty());
         assert!(restored.actual.estimated_costs.is_empty());
         assert!(restored.standard.incomplete && restored.actual.incomplete);
+    }
+}
+
+#[cfg(test)]
+mod field_coverage_tests {
+    use super::*;
+    use crate::model::ModelUsage;
+    use crate::thread::UsageSummary;
+
+    fn source(call_id: &str, outcome: UsageOutcome, seq: u64) -> UsageSource {
+        UsageSource {
+            thread_id: "thread".into(),
+            call_id: call_id.into(),
+            turn_id: Some("turn".into()),
+            effect_sequence: seq,
+            observed_at: seq as i64,
+            purpose: None,
+            outcome,
+        }
+    }
+
+    #[test]
+    fn summary_tracks_per_field_coverage_and_isolates_missing_or_invalid_fields() {
+        let mut summary = UsageSummary::default();
+        summary.add_usage_sample(
+            &ModelUsage {
+                input_tokens: Some(100),
+                output_tokens: Some(20),
+                total_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                reasoning_tokens: Some(5),
+            },
+            source("c1", UsageOutcome::Succeeded, 1),
+            true,
+            None,
+            Some(true),
+        );
+        let cov = &summary.diagnostics.field_coverage;
+        assert_eq!(cov.input.completeness(false), Completeness::Complete);
+        assert_eq!(cov.input.known_u64(), (100, false));
+        assert_eq!(cov.output.completeness(false), Completeness::Complete);
+        assert_eq!(cov.reasoning.completeness(false), Completeness::Complete);
+        assert_eq!(cov.reasoning.known_u64(), (5, false));
+        assert_eq!(cov.cache_read.completeness(false), Completeness::Unknown);
+        assert_eq!(summary.cache.sample_count, 0);
+        assert!(summary.cache.incomplete);
+        assert_eq!(summary.context.tokens, 120);
+        assert_eq!(
+            summary
+                .context
+                .latest_call
+                .as_ref()
+                .map(|c| c.source.call_id.as_str()),
+            Some("c1")
+        );
+
+        // Non-terminal sample keeps lower-bound sum, MUST NOT update context.tokens or cache
+        // ratio, and records truthful Partial/NonTerminalSample on latest_call.
+        summary.add_usage_sample(
+            &ModelUsage {
+                input_tokens: Some(50),
+                output_tokens: Some(10),
+                total_tokens: Some(60),
+                cache_read_tokens: Some(40),
+                cache_write_tokens: None,
+                reasoning_tokens: Some(0),
+            },
+            source("c2", UsageOutcome::Succeeded, 2),
+            true,
+            None,
+            Some(false),
+        );
+        assert_eq!(summary.diagnostics.field_coverage.input.known_u64(), (150, false));
+        assert_eq!(
+            summary.diagnostics.field_coverage.input.completeness(false),
+            Completeness::Partial
+        );
+        assert_eq!(
+            summary.diagnostics.field_coverage.input.reasons(false).iter(),
+            vec![CoverageReason::NonTerminal]
+        );
+        assert_eq!(summary.cache.sample_count, 0);
+        assert_eq!(summary.context.tokens, 120);
+        let c2 = summary.context.latest_call.as_ref().unwrap();
+        assert_eq!(c2.source.call_id, "c2");
+        assert_eq!(c2.status, UsageStatus::Partial);
+        assert!(c2.issues.contains(&UsageIssue {
+            field: UsageField::Total,
+            reason: UsageIssueReason::NonTerminalSample,
+        }));
+
+        // Invalid total leaves input/output sums clean, MUST NOT overwrite context.tokens, and
+        // records truthful Invalid/Total Inconsistent on latest_call.
+        summary.add_usage_sample(
+            &ModelUsage {
+                input_tokens: Some(10),
+                output_tokens: Some(5),
+                total_tokens: Some(999),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                reasoning_tokens: None,
+            },
+            source("c3", UsageOutcome::Succeeded, 3),
+            true,
+            None,
+            Some(true),
+        );
+        assert_eq!(summary.diagnostics.field_coverage.input.known_u64(), (160, false));
+        assert_eq!(summary.diagnostics.field_coverage.total.invalid, 1);
+        assert_eq!(summary.context.tokens, 120);
+        let c3 = summary.context.latest_call.as_ref().unwrap();
+        assert_eq!(c3.source.call_id, "c3");
+        assert_eq!(c3.status, UsageStatus::Invalid);
+        assert!(c3.issues.contains(&UsageIssue {
+            field: UsageField::Total,
+            reason: UsageIssueReason::Inconsistent,
+        }));
+    }
+
+    #[test]
+    fn overflow_sets_has_incomplete_usage_without_saturation() {
+        let mut summary = UsageSummary::default();
+        summary.add_usage_sample(
+            &ModelUsage {
+                input_tokens: Some(u64::MAX),
+                output_tokens: Some(1),
+                ..Default::default()
+            },
+            source("c1", UsageOutcome::Succeeded, 1),
+            true,
+            None,
+            Some(true),
+        );
+        summary.add_usage_sample(
+            &ModelUsage {
+                input_tokens: Some(5),
+                output_tokens: Some(1),
+                ..Default::default()
+            },
+            source("c2", UsageOutcome::Succeeded, 2),
+            true,
+            None,
+            Some(true),
+        );
+        assert!(summary.has_incomplete_usage());
+        assert_eq!(
+            summary.diagnostics.field_coverage.input.sum,
+            u128::from(u64::MAX) + 5
+        );
+        assert_eq!(
+            summary.diagnostics.field_coverage.input.known_u64(),
+            (0, true)
+        );
     }
 }

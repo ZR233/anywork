@@ -275,6 +275,10 @@ final class _JsonReader {
   E enumeration<E extends Enum>(String key, List<E> values) =>
       _require(key, (value) => _enumeration(value, at(key), values));
 
+  /// An optional enum label; absent and `null` both yield `null`.
+  E? optionalEnumeration<E extends Enum>(String key, List<E> values) =>
+      _optional(key, (value) => _enumeration(value, at(key), values));
+
   /// A required nested object, decoded by [parse].
   T object<T>(String key, T Function(_JsonReader reader) parse) {
     final location = at(key);
@@ -294,6 +298,23 @@ final class _JsonReader {
       if (value is List) return value;
       throw _error(location, 'must be a JSON array, not ${_typeName(value)}');
     });
+    return List.unmodifiable([
+      for (var index = 0; index < items.length; index++)
+        _nested(items[index], '$location[$index]', parse),
+    ]);
+  }
+
+  /// An optional array of objects; absent and `null` both yield an empty list.
+  List<T> optionalObjectList<T>(
+    String key,
+    T Function(_JsonReader reader) parse,
+  ) {
+    final location = at(key);
+    final items = _optional(key, (value) {
+      if (value is List) return value;
+      throw _error(location, 'must be a JSON array, not ${_typeName(value)}');
+    });
+    if (items == null) return const [];
     return List.unmodifiable([
       for (var index = 0; index < items.length; index++)
         _nested(items[index], '$location[$index]', parse),

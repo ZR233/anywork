@@ -812,8 +812,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db_path = dir.path().join("data/studio.sqlite");
         let seed = StudioStore::prepare_database(&db_path).await?;
-        pl_studio_statistics::ledger::calls::CallsStore::prepare(
+        pl_studio_statistics::ledger::calls::CallsStore::prepare_with_bus(
             &seed.product().paths().calls_database(),
+            pl_bus::Bus::new(),
         )
         .await?
         .close()

@@ -3,9 +3,9 @@ use pl_studio_statistics::{
     AcpCostObservation, AcpCostSessionOrigin, AcpGeneration, AcpPromptCostScope, AcpRemoteSession,
     AgentExecutionKey, AgentId, AgentKey, CommittedCosts, CostAssessment, CostCompleteness,
     CostEvidence, CostGroupBy, CostGroupKey, CostQuery, CostReducer, CostScope, CostTotals,
-    CostValue, Currency, Decimal, Evidence, LiveObservation, Money, ObservationUnit, Outcome,
-    ReportedCostKind, RunCorrelation, SessionId, Source, StatisticsAdmissionError, StatisticsInput,
-    StatisticsPhase, TerminalObservation, ThreadId, UsageCosts, UsageCounters, UsageReportStatus,
+    CostValue, Currency, Decimal, Evidence, Money, ObservationUnit, Outcome,
+    ReportedCostKind, RunCorrelation, SessionId, Source, StatisticsAdmissionError, StatisticsFact,
+    TerminalObservation, ThreadId, UsageCosts, UsageCounters, UsageReportStatus,
     ZeroCostReason,
 };
 
@@ -93,6 +93,7 @@ fn terminal(id: &str, costs: UsageCosts) -> TerminalObservation {
         evidence: Evidence::Estimated,
         costs,
         acp_cost_scope: None,
+        field_issues: Vec::new(),
     }
 }
 
@@ -141,7 +142,7 @@ fn submit(
     terminal: TerminalObservation,
 ) -> bool {
     reducer
-        .apply(lease, StatisticsInput::Terminal(Box::new(terminal)))
+        .apply(lease, StatisticsFact::AcpTerminal(Box::new(terminal)))
         .unwrap()
 }
 
@@ -151,7 +152,7 @@ fn accept(
     report: AcpCostObservation,
 ) -> bool {
     reducer
-        .apply(lease, StatisticsInput::AcpCost(report))
+        .apply(lease, StatisticsFact::AcpCost(report))
         .unwrap()
 }
 
@@ -279,30 +280,8 @@ fn live_and_terminal_replays_do_not_advance_cost_ledger() {
     );
     assert!(submit(&mut reducer, &lease, original.clone()));
     let before = reducer.agent_snapshot(&lease.agent);
-    for source_sequence in 0..100 {
+    for _source_sequence in 0..100 {
         assert!(!submit(&mut reducer, &lease, original.clone()));
-        assert!(
-            !reducer
-                .apply(
-                    &lease,
-                    StatisticsInput::Live(LiveObservation {
-                        instance_id: lease.instance_id.clone(),
-                        run_id: "run".into(),
-                        turn_id: None,
-                        purpose: None,
-                        transport_attempt: 1,
-                        source_sequence,
-                        elapsed_ms: source_sequence,
-                        output_tokens: Some(source_sequence),
-                        context_used_tokens: None,
-                        context_size_tokens: None,
-                        phase: StatisticsPhase::Running,
-                        usage_status: UsageReportStatus::Partial,
-                        evidence: Evidence::Estimated,
-                    })
-                )
-                .unwrap()
-        );
     }
     assert_eq!(reducer.agent_snapshot(&lease.agent), before);
     assert_eq!(before.costs.standard.coverage.known_nonzero_records, 1);
@@ -310,7 +289,7 @@ fn live_and_terminal_replays_do_not_advance_cost_ledger() {
     let mut contradictory = original.clone();
     contradictory.costs.standard = estimate("USD", "0.9");
     assert!(matches!(
-        reducer.apply(&lease, StatisticsInput::Terminal(Box::new(contradictory))),
+        reducer.apply(&lease, StatisticsFact::AcpTerminal(Box::new(contradictory))),
         Err(StatisticsAdmissionError::Conflict { .. })
     ));
     assert_eq!(
@@ -377,7 +356,7 @@ fn a_generation_never_enters_cost_attribution() {
         !reducer
             .apply(
                 &lease,
-                StatisticsInput::AcpGeneration(Box::new(generation_input(
+                StatisticsFact::AcpGeneration(Box::new(generation_input(
                     &lease.agent,
                     "prompt",
                     0
@@ -496,20 +475,18 @@ fn acp_reconnect_streams_preserve_ownership_currency_ordering_and_classification
     ] {
         assert!(
             reducer
-                .apply(&first, StatisticsInput::AcpCost(input))
+                .apply(&first, StatisticsFact::AcpCost(input))
                 .is_err()
         );
     }
-    reducer
-        .apply(&first, StatisticsInput::ExecutionEnded)
-        .unwrap();
+    reducer.end_execution(&first);
     reducer.bind_execution(second.clone()).unwrap();
     assert!(reducer.bind_execution(first.clone()).is_err());
     assert!(
         reducer
             .apply(
                 &first,
-                StatisticsInput::AcpCost(report(&first, Standard, 8, "1.0"))
+                StatisticsFact::AcpCost(report(&first, Standard, 8, "1.0"))
             )
             .is_err()
     );
@@ -523,7 +500,7 @@ fn acp_reconnect_streams_preserve_ownership_currency_ordering_and_classification
         reducer
             .apply(
                 &stranger,
-                StatisticsInput::AcpCost(report(&stranger, Actual, 2, "9"))
+                StatisticsFact::AcpCost(report(&stranger, Actual, 2, "9"))
             )
             .is_err()
     );
@@ -737,7 +714,7 @@ fn cumulative_subtraction_cannot_round_a_scale_overflow() {
     over.coverage_scope = LocalInterval(AcpCostInterval { start: 1, end: 2 });
     assert!(
         reducer
-            .apply(&lease, StatisticsInput::AcpCost(over))
+            .apply(&lease, StatisticsFact::AcpCost(over))
             .is_err()
     );
     let snapshot = reducer.agent_snapshot(&lease.agent);
@@ -806,7 +783,7 @@ fn cumulative_confirmation_replaces_the_unconfirmed_bucket_and_same_rank_cannot_
     input.reported_amount = exact("0.36");
     assert!(
         reducer
-            .apply(&lease, StatisticsInput::AcpCost(input))
+            .apply(&lease, StatisticsFact::AcpCost(input))
             .is_err()
     );
     let after = reducer.agent_snapshot(&lease.agent);
@@ -850,7 +827,7 @@ fn a_second_owner_gap_is_also_visible_in_the_global_dimension() {
         reducer
             .apply(
                 &other,
-                StatisticsInput::AcpCost(report(&other, Actual, 2, "0.2"))
+                StatisticsFact::AcpCost(report(&other, Actual, 2, "0.2"))
             )
             .is_err()
     );

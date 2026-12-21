@@ -38,16 +38,21 @@ fn runtime_with_endpoint(endpoint: pl_model::protocol::ProtocolEndpoint) -> Mode
 
 #[tokio::test]
 async fn retry_publishes_each_api_call_without_waiting_for_a_consumer() {
-    use any_agent::model::{ApiCallEvent, Model};
+    use any_agent::model::{ApiCallEvent, Model, ReceiptAdmissionError, ReceiptTicket};
     use any_agent::thread::ApiCallEventSink;
 
     #[derive(Debug)]
     struct Sink(tokio::sync::mpsc::Sender<ApiCallEvent>);
     impl ApiCallEventSink for Sink {
-        fn publish(&self, event: ApiCallEvent) {
+        fn try_admit_receipt(
+            &self,
+            event: ApiCallEvent,
+        ) -> Result<ReceiptTicket, ReceiptAdmissionError> {
+            let ticket = ReceiptTicket(event.generation as u64);
             self.0
                 .try_send(event)
                 .expect("two unconsumed call events fit");
+            Ok(ticket)
         }
     }
 

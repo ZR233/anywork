@@ -53,7 +53,13 @@ export 'src/models/session_detail_models.dart';
 export 'src/statistics/agent/domain/agent_statistics_models.dart'
     show
         KnownCounter,
+        NativeCacheUsage,
         StatisticsCompleteness,
+        CoverageReason,
+        UsageField,
+        FieldDiagnostic,
+        AdmissionGapReason,
+        AdmissionGapSummary,
         CostSummary,
         CostTotals,
         CostCoverage,

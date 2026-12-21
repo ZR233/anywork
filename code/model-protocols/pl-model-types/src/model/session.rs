@@ -19,7 +19,7 @@ use crate::context::{
 
 mod call_port;
 mod current;
-pub use call_port::{ApiCallEventSink, ModelCallPort};
+pub use call_port::{ApiCallEventSink, ModelCallPort, ReceiptAdmissionError, ReceiptTicket};
 mod member;
 pub use current::{DraftPublisher, ModelCallExit, ModelDraft};
 pub use member::{

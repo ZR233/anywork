@@ -1,20 +1,23 @@
 //! 绑定到一次执行实例的写端：弱引用服务 + 可撤销租约；clone 共享同一执行租约。
 //!
-//! `try_submit` 同步非阻塞：Live 只写入本实例的最新值槽，终态/测量/费用只做字段搬运并
-//! 交回 `CallsStore` 的同步 admission（入队、分配 ticket），不在调用线程查 SQL、读日志、
-//! 等待 GUI 或序列化大正文。租约随 `ExecutionEnded`、永久删除、服务关闭或最后一个 sink
-//! clone 释放而结束；结束后全部输入返回 [`StatisticsAdmissionError::Closed`]。
+//! Durable facts go exclusively through [`StatisticsSink::try_submit_fact`] which returns
+//! [`AdmissionTicket`] synchronously without awaiting SQL, reading logs, waiting on observers,
+//! or executing arbitrary callbacks. Non-durable context/live/end notifications use
+//! [`StatisticsSink::try_submit`].
+//!
+//! `LiveForwarder` is completely removed: Native live samples are observed on demand via
+//! [`super::native::NativeLiveSource`] only while the agent has active observers.
 
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::{
-    AgentExecutionKey, LiveObservation, StatisticsAdmissionError, StatisticsGapKind,
-    StatisticsInput,
+    AdmissionTicket, AgentExecutionKey, LiveObservation, StatisticsAdmissionError,
+    StatisticsFact, StatisticsGapKind, StatisticsInput,
 };
 use pl_protocol::ThreadId;
 
 use super::ServiceInner;
-use super::native::LiveForwarder;
+use super::native::NativeLiveSource;
 
 /// 一次物化执行的租约；由服务登记，sink 只持有 `Arc`。
 pub(crate) struct Lease {
@@ -22,8 +25,8 @@ pub(crate) struct Lease {
     root_thread_id: ThreadId,
     pub(super) service: Weak<ServiceInner>,
     state: Mutex<LeaseState>,
-    /// Native 执行的低层 Live 转发任务；绑定时安装，执行结束/关闭时 join。
-    pub(super) forwarder: Mutex<Option<LiveForwarder>>,
+    /// Optional on-demand Native live sample source (no per-execution forwarding task).
+    pub(super) live_source: Mutex<Option<Arc<dyn NativeLiveSource>>>,
 }
 
 #[derive(Default)]
@@ -47,7 +50,7 @@ impl Lease {
             root_thread_id,
             service,
             state: Mutex::new(LeaseState::default()),
-            forwarder: Mutex::new(None),
+            live_source: Mutex::new(None),
         }
     }
 
@@ -63,6 +66,20 @@ impl Lease {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn live_source(&self) -> Option<Arc<dyn NativeLiveSource>> {
+        self.live_source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn set_live_source(&self, source: Option<Arc<dyn NativeLiveSource>>) {
+        *self
+            .live_source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = source;
     }
 
     /// 登记绑定期的固定拒绝原因（例如执行实例身份为空）。
@@ -100,7 +117,20 @@ impl StatisticsSink {
         Self { lease }
     }
 
-    /// 同步受理一条事实；成功只代表 admission，durability 由唯一 writer 推进。
+    /// Synchronously admit one durable statistics fact bound to this execution lease.
+    ///
+    /// Never awaits, never executes caller callbacks, never blocks on observers or SQL.
+    pub fn try_submit_fact(
+        &self,
+        fact: StatisticsFact,
+    ) -> Result<AdmissionTicket, StatisticsAdmissionError> {
+        let Some(service) = self.lease.service.upgrade() else {
+            return Err(StatisticsAdmissionError::Closed);
+        };
+        service.submit_fact(&self.lease, fact)
+    }
+
+    /// Synchronously submit one non-durable observation (`Live` / `Context` / `ExecutionEnded`).
     pub fn try_submit(&self, input: StatisticsInput) -> Result<(), StatisticsAdmissionError> {
         let Some(service) = self.lease.service.upgrade() else {
             return Err(StatisticsAdmissionError::Closed);
@@ -109,6 +139,9 @@ impl StatisticsSink {
     }
 
     /// 生产者自己发现的缺口（如 Live 订阅 Lagged、测量源不可用）；立即进入健康标记。
+    ///
+    /// `LiveGap` only resets the differential rate baseline and never enters
+    /// `statistics_admission_gaps` or cumulative `FieldCoverage`.
     pub fn mark_gap(&self, kind: StatisticsGapKind) {
         if let Some(service) = self.lease.service.upgrade() {
             service.producer_gap(&self.lease, kind);

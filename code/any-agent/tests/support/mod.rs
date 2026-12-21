@@ -125,7 +125,7 @@ impl ModelSession for ScriptedModel {
 pub fn drain_loop_events(
     subscription: &mut any_agent::thread::LoopEventSubscription,
 ) -> Vec<any_agent::thread::CoreEvent> {
-    use tokio::sync::broadcast::error::TryRecvError;
+    use pl_bus::TryRecvError;
     let mut events = Vec::new();
     loop {
         match subscription.receiver.try_recv() {
@@ -136,7 +136,7 @@ pub fn drain_loop_events(
                 events.extend(batch.events.iter().cloned());
             }
             Err(TryRecvError::Empty | TryRecvError::Closed) => return events,
-            Err(error @ TryRecvError::Lagged(_)) => panic!("{error}"),
+            Err(error @ TryRecvError::Lagged { .. }) => panic!("{error}"),
         }
     }
 }

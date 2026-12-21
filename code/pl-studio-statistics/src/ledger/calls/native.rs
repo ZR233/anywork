@@ -1,6 +1,7 @@
 use super::*;
 use any_agent::model::ApiCallEvent;
 use any_agent::thread::ApiCallEventSink;
+use pl_model_types::model::session::{ReceiptAdmissionError, ReceiptTicket};
 
 #[derive(Debug)]
 pub(super) struct NativeCall {
@@ -8,7 +9,7 @@ pub(super) struct NativeCall {
     pub(super) thread_id: Arc<str>,
     pub(super) run_id: Option<Arc<str>>,
     pub(super) identity: Option<CallIdentity>,
-    receipt: ApiCallEvent,
+    pub(super) receipt: ApiCallEvent,
 }
 
 #[derive(Clone)]
@@ -30,14 +31,15 @@ impl std::fmt::Debug for NativeCallSink {
 }
 
 impl NativeCallSink {
-    /// A terminal receipt was presented after its execution lease stopped admitting.
-    pub(crate) fn record_rejected_receipt(&self) {
-        self.writer.record_admission_loss(self.run_id.as_deref());
-    }
-}
-
-impl ApiCallEventSink for NativeCallSink {
-    fn publish(&self, receipt: ApiCallEvent) {
+    /// Synchronously admits one Native receipt into the single `CallsWriter` queue.
+    ///
+    /// Never awaits and never silently drops rejections: failures are recorded in the bounded
+    /// gap buffer and returned explicitly.
+    pub(crate) fn try_admit_native(
+        &self,
+        receipt: ApiCallEvent,
+    ) -> Result<u64, crate::StatisticsAdmissionError> {
+        let record_id = receipt.attempt_id.clone();
         let event = NativeCall {
             root_thread_id: self.root_thread_id.clone(),
             thread_id: self.thread_id.clone(),
@@ -45,9 +47,54 @@ impl ApiCallEventSink for NativeCallSink {
             identity: self.identity.clone(),
             receipt,
         };
-        let _ = self
-            .writer
-            .admit_mutation(CallMutation::Native(Box::new(event)));
+        self.writer
+            .admit_mutation(CallMutation::Native(Box::new(event)))
+            .map_err(|error| {
+                let reason = if self.writer.stopping.load(Ordering::Acquire) {
+                    crate::StatisticsAdmissionError::Closed
+                } else if error.to_string().contains("deleted") {
+                    crate::StatisticsAdmissionError::Closed
+                } else {
+                    crate::StatisticsAdmissionError::QueueFull
+                };
+                tracing::warn!(
+                    record_id,
+                    thread_id = %self.thread_id,
+                    %error,
+                    "native call receipt admission rejected"
+                );
+                reason
+            })
+    }
+
+    /// Records a receipt rejected because its execution lease stopped admitting.
+    #[cfg(test)]
+    pub(crate) fn record_rejected_receipt(&self, record_id: Option<&str>) {
+        self.writer.record_admission_loss_detailed(
+            self.identity.as_ref().map(|identity| &identity.agent),
+            self.run_id.as_deref(),
+            crate::AdmissionGapReason::PostLeaseRejected,
+            record_id,
+        );
+    }
+}
+
+impl ApiCallEventSink for NativeCallSink {
+    fn try_admit_receipt(
+        &self,
+        receipt: ApiCallEvent,
+    ) -> Result<ReceiptTicket, ReceiptAdmissionError> {
+        self.try_admit_native(receipt)
+            .map(ReceiptTicket)
+            .map_err(|error| match error {
+                crate::StatisticsAdmissionError::QueueFull => ReceiptAdmissionError::QueueFull,
+                crate::StatisticsAdmissionError::Closed => ReceiptAdmissionError::Closed,
+                crate::StatisticsAdmissionError::Unattributed { reason }
+                | crate::StatisticsAdmissionError::Invalid { reason }
+                | crate::StatisticsAdmissionError::Conflict { reason } => {
+                    ReceiptAdmissionError::Rejected { reason }
+                }
+            })
     }
 }
 
@@ -156,30 +203,25 @@ pub(super) async fn read_thread_usage(
     .map(Option::unwrap_or_default)
 }
 
+/// Folds one Native receipt into `call_usage_totals` and returns its exact single-receipt
+/// [`usage::UsageChange`] for `agent_statistics` (never re-folding the thread summary).
 pub(super) async fn add_thread_usage(
     tx: &DatabaseTransaction,
     thread_id: &str,
     receipt: &pl_model::runtime::ModelSubAttemptReceipt,
+    run_id: Option<String>,
     identity: Option<&CallIdentity>,
 ) -> Result<Option<usage::UsageChange>> {
     let row = tx
         .query_one_raw(statement(
-            "SELECT summary_json, session_id FROM call_usage_totals WHERE thread_id=?",
+            "SELECT summary_json FROM call_usage_totals WHERE thread_id=?",
             vec![thread_id.into()],
         ))
         .await?;
-    let (mut summary, attributed) = if let Some(row) = row {
-        (
-            serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?,
-            row.try_get::<Option<String>>("", "session_id")?.is_some(),
-        )
+    let mut summary = if let Some(row) = row {
+        serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?
     } else {
-        (any_agent::thread::UsageSummary::default(), false)
-    };
-    let before = if attributed && identity.is_some() {
-        Some(usage::thread_contribution(&summary)?)
-    } else {
-        None
+        any_agent::thread::UsageSummary::default()
     };
     fold_receipt(&mut summary, thread_id, receipt);
     tx.execute_raw(statement(
@@ -199,17 +241,10 @@ pub(super) async fn add_thread_usage(
         ],
     ))
     .await?;
-    identity
-        .map(|_| {
-            Ok(usage::UsageChange {
-                before,
-                after: Some(usage::thread_contribution(&summary)?),
-            })
-        })
-        .transpose()
+    Ok(identity.map(|_| usage::UsageChange::native_receipt(receipt, run_id)))
 }
 
-fn fold_receipt(
+pub(super) fn fold_receipt(
     summary: &mut any_agent::thread::UsageSummary,
     thread_id: &str,
     receipt: &pl_model::runtime::ModelSubAttemptReceipt,
@@ -258,6 +293,10 @@ fn fold_receipt(
 }
 
 impl NativeCall {
+    pub(super) fn record_id(&self) -> &str {
+        &self.receipt.attempt_id
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         self.receipt.payload.content().len()
     }

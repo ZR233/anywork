@@ -5,4 +5,4 @@ pub mod costs;
 pub mod feed;
 pub mod types;
 
-mod convert;
+pub(in crate::api::studio) mod convert;

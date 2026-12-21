@@ -50,10 +50,10 @@ use tracing::Instrument;
 mod acp;
 mod agent_read;
 mod event;
+mod gaps;
 pub mod identity;
 mod log;
 mod native;
-pub(crate) use native::NativeCallSink;
 #[cfg(feature = "benchmarks")]
 #[cfg(feature = "benchmarks")]
 pub mod observation;
@@ -77,7 +77,7 @@ pub(crate) use summary::{PurposeUsageProjection, SessionUsageProjection};
 use event::CallLogRecord;
 use log::{CallLog, LOG_CLEANUP_INTERVAL};
 
-pub(crate) const CALLS_SCHEMA_VERSION: i64 = 14;
+pub(crate) const CALLS_SCHEMA_VERSION: i64 = 15;
 pub const CALLS_READ_CONNECTIONS: usize = 2;
 /// `calls` 目录下日志段所在子目录名。
 const CALL_LOG_DIR_NAME: &str = "logs";
@@ -183,6 +183,7 @@ struct CallsWriterProgress {
     processed: u64,
     gap: bool,
     losses: CallsLosses,
+    gap_records: gaps::GapBuffer,
     last_error: Option<String>,
     status: u64,
     observation_sequence: u64,
@@ -504,18 +505,30 @@ impl CallsWriter {
         );
         let bytes = mutation.estimated_bytes();
         let stopping = self.stopping.load(Ordering::Acquire);
-        if stopping
-            || queue.len() as u64 + self.in_flight_mutations.load(Ordering::Acquire)
-                >= MAX_QUEUE_MUTATIONS as u64
-            || queue.bytes.saturating_add(bytes) as u64
-                + self.in_flight_bytes.load(Ordering::Acquire)
-                > MAX_QUEUE_BYTES as u64
-        {
+        let over_count = queue.len() as u64 + self.in_flight_mutations.load(Ordering::Acquire)
+            >= MAX_QUEUE_MUTATIONS as u64;
+        let over_bytes = queue.bytes.saturating_add(bytes) as u64
+            + self.in_flight_bytes.load(Ordering::Acquire)
+            > MAX_QUEUE_BYTES as u64;
+        if stopping || over_count || over_bytes {
+            let reason = if stopping {
+                crate::AdmissionGapReason::WriterClosed
+            } else if over_bytes && !over_count {
+                crate::AdmissionGapReason::QueueBytes
+            } else {
+                crate::AdmissionGapReason::QueueFull
+            };
             let exhausted = {
                 let mut progress = self.progress();
                 if let Some(agent) = mutation.agent() {
                     progress.agents.entry(agent.clone()).or_default().gap = true;
                 }
+                progress.gap_records.record(
+                    mutation.agent(),
+                    reason,
+                    mutation.record_id(),
+                    crate::unix_seconds(),
+                );
                 progress.losses.record(mutation.export_run_id(), None);
                 let error = progress.last_error.clone();
                 progress.update_health(true, error)
@@ -524,10 +537,11 @@ impl CallsWriter {
             publish_status(self);
             self.wake_observation_exhaustion(exhausted);
             self.materials.send_modify(|_| {});
-            bail!(if stopping {
-                "call writer is stopping"
-            } else {
-                "call writer queue is full"
+            self.work_notify.notify_one();
+            bail!(match reason {
+                crate::AdmissionGapReason::WriterClosed => "call writer is stopping",
+                crate::AdmissionGapReason::QueueBytes => "call writer queue byte budget exceeded",
+                _ => "call writer queue is full",
             });
         }
         let wake_session = mutation.cost_session().map(str::to_owned);
@@ -604,13 +618,27 @@ impl CallsStore {
         self.writer.record_admission_loss(None);
     }
 
-    pub async fn open(path: &Path) -> Result<Self> {
-        let store = Self::prepare(path).await?;
+    /// Opens the calls store with a caller-owned shared [`pl_bus::Bus`] and starts its writer.
+    pub async fn open_with_bus(path: &Path, bus: pl_bus::Bus) -> Result<Self> {
+        let store = Self::prepare_with_bus(path, bus).await?;
         store.start().await;
         Ok(store)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn open(path: &Path) -> Result<Self> {
+        Self::open_with_bus(path, pl_bus::Bus::new()).await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn prepare(path: &Path) -> Result<Self> {
+        Self::prepare_with_bus(path, pl_bus::Bus::new()).await
+    }
+
+    /// Prepares the calls store schema and read pools with a caller-owned shared [`pl_bus::Bus`].
+    ///
+    /// The store never closes the injected bus; the owning runtime closes it during shutdown.
+    pub async fn prepare_with_bus(path: &Path, bus: pl_bus::Bus) -> Result<Self> {
         schema::inspect_existing(path).await?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -680,7 +708,7 @@ impl CallsStore {
             materials: watch::channel(CallsMaterialProgress::default()).0,
             writer_health: watch::channel(()).0,
             queue_revision: watch::channel((0, 0)).0,
-            session_cost_signals: pl_bus::Bus::new(),
+            session_cost_signals: bus,
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             finished: tokio_util::sync::CancellationToken::new(),
@@ -825,6 +853,7 @@ impl CallsStore {
                 }
                 for agent in &agents {
                     cost_batch.remove_reports(&tx, agent).await?;
+                    gaps::delete_agent_gaps(&tx, agent).await?;
                 }
                 let mut changed_sessions = acp::delete_cost_state(&tx, &agents).await?;
                 changed_sessions
@@ -862,6 +891,7 @@ impl CallsStore {
                     );
                     for agent in &agents {
                         progress.agents.remove(agent);
+                        progress.gap_records.remove_agent(agent);
                     }
                     progress.invalidate_costs(touched_sessions.iter().copied())
                 };
@@ -990,7 +1020,7 @@ impl CallsStore {
                     },
                 };
                 let admitted_before = self.admitted_ticket();
-                sink.publish(ApiCallEvent {
+                sink.try_admit_receipt(ApiCallEvent {
                     turn_id: None,
                     attempt_id: attempt,
                     generation: 0,
@@ -999,7 +1029,8 @@ impl CallsStore {
                         SETTLEMENT_VERSION,
                         serde_json::to_string(&receipt)?,
                     )?,
-                });
+                })
+                .map_err(|error| anyhow::anyhow!("synthetic call was not admitted: {error:?}"))?;
                 ensure!(
                     self.admitted_ticket() > admitted_before,
                     "synthetic call was not admitted"
@@ -1173,6 +1204,36 @@ impl CallsStore {
         self.enqueue_best_effort(CallMutation::Records(records));
     }
 
+    /// 同步受理一条原生物理子尝试回执并交回 ticket；与 ACP 事实共用同一有界队列。
+    pub(crate) fn admit_native_receipt(
+        &self,
+        root_thread_id: &str,
+        thread_id: &str,
+        run_id: Option<Arc<str>>,
+        identity: Option<CallIdentity>,
+        receipt: any_agent::model::ApiCallEvent,
+    ) -> Result<u64> {
+        self.admit_mutation(CallMutation::Native(Box::new(native::NativeCall {
+            root_thread_id: Arc::from(root_thread_id),
+            thread_id: Arc::from(thread_id),
+            run_id,
+            identity,
+            receipt,
+        })))
+    }
+
+    /// Synchronously records a durable admission gap without awaiting SQL on the caller thread.
+    pub(crate) fn record_admission_gap(
+        &self,
+        agent: Option<&CallAgentKey>,
+        run_id: Option<&str>,
+        reason: crate::AdmissionGapReason,
+        record_id: Option<&str>,
+    ) {
+        self.writer
+            .record_admission_loss_detailed(agent, run_id, reason, record_id);
+    }
+
     /// 受理一个 ACP prompt 终态；受理只入队，durability 由 writer 提交后推进。
     pub(crate) fn admit_acp_terminal(&self, fact: AcpTerminalFact) -> Result<u64> {
         fact.validate()?;
@@ -1254,6 +1315,13 @@ impl CallsStore {
         agent: &CallAgentKey,
         thread_id: Option<&str>,
     ) -> Result<AgentMaterial> {
+        // Snapshot in-memory unacked gaps BEFORE starting the SQLite read snapshot so a concurrent
+        // `flush_pending_gaps` -> `ack_flushed` can never create a visibility hole.
+        let unacked_gaps = self
+            .writer
+            .progress()
+            .gap_records
+            .snapshot_unacked_for_agent(agent);
         let tx = self.reads.begin().await?;
         let exists = agent_read::exists(&tx, agent).await?;
         #[cfg(any(test, feature = "test-support"))]
@@ -1270,12 +1338,14 @@ impl CallsStore {
         } else {
             None
         };
+        let persisted_gaps = gaps::read_agent_gaps(&tx, agent).await?;
         let native_thread_usage = match thread_id {
             Some(thread) => Some(Arc::new(native::read_thread_usage(&tx, thread).await?)),
             None => None,
         };
         tx.commit().await?;
-        let (totals, usage_overflow) = totals.snapshot();
+        let admission_gaps = gaps::merge_gap_snapshots(persisted_gaps, unacked_gaps);
+        let (totals, usage_overflow) = totals.snapshot_with_gap(!admission_gaps.is_empty());
         Ok(AgentMaterial {
             exists,
             totals,
@@ -1285,6 +1355,7 @@ impl CallsStore {
             native_thread_usage,
             cost,
             completed,
+            admission_gaps,
         })
     }
 
@@ -1322,21 +1393,39 @@ impl CallsStore {
     }
 
     /// Keyset 历史页；同一读事务内归并账本与遗留估算。
+    #[cfg(test)]
     pub(crate) async fn read_agent_history(
         &self,
         agent: &CallAgentKey,
         cursor: Option<&crate::HistoryCursor>,
         limit: u32,
     ) -> Result<Vec<AgentHistoryRow>> {
+        Ok(self
+            .read_agent_history_filtered(agent, cursor, limit, false, None)
+            .await?
+            .0)
+    }
+
+    /// Keyset history page with optional `missing_only` and `field` diagnostic filters.
+    pub(crate) async fn read_agent_history_filtered(
+        &self,
+        agent: &CallAgentKey,
+        cursor: Option<&crate::HistoryCursor>,
+        limit: u32,
+        missing_only: bool,
+        field: Option<crate::UsageField>,
+    ) -> Result<(Vec<AgentHistoryRow>, bool)> {
         let tx = self.reads.begin().await?;
         #[cfg(any(test, feature = "test-support"))]
         if let Some(control) = self.take_read_control(ReadControlScope::History(agent.clone())) {
             agent_read::exists(&tx, agent).await?;
             Self::apply_read_control(control).await?;
         }
-        let rows = agent_read::read_agent_history(&tx, agent, cursor, limit).await?;
+        let result =
+            agent_read::read_agent_history_filtered(&tx, agent, cursor, limit, missing_only, field)
+                .await?;
         tx.commit().await?;
-        Ok(rows)
+        Ok(result)
     }
 
     /// 四张身份表中仍无归属的 thread，供启动期按目录映射回填。

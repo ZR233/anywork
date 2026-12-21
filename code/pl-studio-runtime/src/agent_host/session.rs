@@ -122,7 +122,7 @@ impl ComposedAgentSession {
         // 字节互不相同），经唯一统计服务绑定；订阅先于任何模型调用建立。
         let execution = statistics.isolated_execution(&id)?;
         let native = statistics
-            .bind_native_execution(execution.clone(), &thread, None)
+            .bind_native_execution_with_source(execution.clone(), Arc::new(thread.clone()), None)
             .map_err(|error| {
                 anyhow::Error::from(error).context("bind isolated Native statistics sink")
             })?;

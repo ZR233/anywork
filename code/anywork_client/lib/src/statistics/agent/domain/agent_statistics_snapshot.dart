@@ -169,6 +169,7 @@ final class StatisticsHealth {
     this.statisticsGap = false,
     this.readFailed = false,
     this.measurementUnavailable = false,
+    this.admissionGaps = const [],
   });
 
   factory StatisticsHealth.fromJson(Object? json) {
@@ -184,6 +185,10 @@ final class StatisticsHealth {
     statisticsGap: reader.boolean('statisticsGap'),
     readFailed: reader.boolean('readFailed'),
     measurementUnavailable: reader.boolean('measurementUnavailable'),
+    admissionGaps: reader.optionalObjectList(
+      'admissionGaps',
+      AdmissionGapSummary._read,
+    ),
   );
 
   /// Live samples were dropped or lagged; only the live rate baseline was lost.
@@ -202,12 +207,19 @@ final class StatisticsHealth {
   /// An optional AGY measurement was unavailable; the text estimate remains.
   final bool measurementUnavailable;
 
+  /// Bounded persisted admission/writer gap summaries (never includes [liveGap]).
+  final List<AdmissionGapSummary> admissionGaps;
+
+  bool get hasAdmissionGap => admissionGaps.isNotEmpty;
+
   Map<String, Object?> toJson() => {
     'liveGap': liveGap,
     'statisticsPending': statisticsPending,
     'statisticsGap': statisticsGap,
     'readFailed': readFailed,
     'measurementUnavailable': measurementUnavailable,
+    if (admissionGaps.isNotEmpty)
+      'admissionGaps': [for (final gap in admissionGaps) gap.toJson()],
   };
 
   @override
@@ -218,7 +230,8 @@ final class StatisticsHealth {
           statisticsPending == other.statisticsPending &&
           statisticsGap == other.statisticsGap &&
           readFailed == other.readFailed &&
-          measurementUnavailable == other.measurementUnavailable;
+          measurementUnavailable == other.measurementUnavailable &&
+          listEquals(admissionGaps, other.admissionGaps);
 
   @override
   int get hashCode => Object.hash(
@@ -227,6 +240,7 @@ final class StatisticsHealth {
     statisticsGap,
     readFailed,
     measurementUnavailable,
+    Object.hashAll(admissionGaps),
   );
 }
 
@@ -291,7 +305,12 @@ final class HistoryQuery {
 
   /// [limit] must be between 1 and [maxLimit]; an invalid value is a caller
   /// bug and throws an [ArgumentError] before any read starts.
-  HistoryQuery({this.cursor, this.limit = defaultLimit}) {
+  HistoryQuery({
+    this.cursor,
+    this.limit = defaultLimit,
+    this.missingOnly = false,
+    this.field,
+  }) {
     if (limit < 1 || limit > maxLimit) {
       throw RangeError.range(limit, 1, maxLimit, 'limit');
     }
@@ -315,6 +334,8 @@ final class HistoryQuery {
     return HistoryQuery(
       cursor: reader.optionalObject('cursor', HistoryCursor._read),
       limit: limit,
+      missingOnly: reader.optionalBoolean('missingOnly') ?? false,
+      field: reader.optionalEnumeration('field', UsageField.values),
     );
   }
 
@@ -322,16 +343,27 @@ final class HistoryQuery {
   /// record.
   final HistoryCursor? cursor;
   final int limit;
+  final bool missingOnly;
+  final UsageField? field;
 
-  Map<String, Object?> toJson() => {'cursor': cursor?.toJson(), 'limit': limit};
+  Map<String, Object?> toJson() => {
+    'cursor': cursor?.toJson(),
+    'limit': limit,
+    if (missingOnly) 'missingOnly': missingOnly,
+    if (field != null) 'field': field!.name,
+  };
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is HistoryQuery && cursor == other.cursor && limit == other.limit;
+      other is HistoryQuery &&
+          cursor == other.cursor &&
+          limit == other.limit &&
+          missingOnly == other.missingOnly &&
+          field == other.field;
 
   @override
-  int get hashCode => Object.hash(cursor, limit);
+  int get hashCode => Object.hash(cursor, limit, missingOnly, field);
 }
 
 /// One persisted history record of an agent.

@@ -971,7 +971,9 @@ impl StudioThreadFactory {
         runtime_cancellation: CancellationToken,
     ) -> crate::StudioResult<LatestObservation<crate::ThreadMcpStateSnapshot>> {
         validate_scope(&thread_id, "thread_id")?;
-        let signal = self.subscribe_thread_mcp(thread_id.clone());
+        let signal = crate::studio::runtime::latest_observation::OptionalBusSignal::from(
+            self.subscribe_thread_mcp(thread_id.clone()),
+        );
         let owner = self.clone();
         Ok(LatestObservation::open(
             signal,
@@ -1126,7 +1128,7 @@ impl StudioThreadFactory {
     pub(crate) fn subscribe_thread_mcp(
         &self,
         thread_id: String,
-    ) -> pl_bus::Subscription<(), pl_bus::Signal> {
+    ) -> Option<pl_bus::Subscription<(), pl_bus::Signal>> {
         self.mcp_index.subscribe(thread_id)
     }
 

@@ -125,8 +125,7 @@ pub(super) struct Owner {
     pub(super) driver: input::ExecutionDriver,
     pub(super) task_commands: command_queue::WeakCommandSender,
     pub(super) event_bus: events::EventBatch,
-    pub(super) api_stats: Arc<super::api_stats::ApiTelemetryBus>,
-    pub(super) domain_events: Arc<super::loop_events::LoopEventBus>,
+    pub(super) observation: Arc<super::observation_bus::OwnerObservationBus>,
     pub(super) progress_tracker: events::ModelProgressTracker,
     pub(super) completed_tasks: Arc<std::sync::RwLock<task_access::CompletedTaskLedger>>,
     pub(super) background:
@@ -569,8 +568,7 @@ impl Owner {
                     // holds. Later sends return their command to the sender for its own cleanup.
                     io.commands.close_and_reject();
                     self.handoff_final_current();
-                    self.domain_events.close();
-                    self.api_stats.close();
+                    self.observation.close();
                     return;
                 }
             }
@@ -1688,8 +1686,11 @@ impl Owner {
             .checked_add(1)
             .expect("Thread observation revision exhausted");
         let snapshot = Arc::new(snapshot);
-        self.domain_events
-            .publish(Arc::clone(&snapshot), self.event_bus.take_pending());
+        if live_measurement_withdrawn || snapshot.execution.is_none() {
+            self.observation.clear_active_api_sample();
+        }
+        self.observation
+            .publish_events(Arc::clone(&snapshot), self.event_bus.take_pending());
         self.publish
             .send_replace(super::subscription::OwnerPublication {
                 snapshot,

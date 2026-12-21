@@ -14,7 +14,7 @@ use crate::thread_projection::{
     project_active_turn, project_activity, project_interactions, project_runtime, saved_mode,
     status, storage_state,
 };
-use crate::timeline::{MetaEventBus, SessionMetaSnapshot};
+use crate::timeline::{SessionMetaSnapshot, ThreadPresentationSource};
 use any_agent::thread::{AgentHost, HistoryExport, ThreadSnapshot, UsageSummary};
 use anyhow::{Context, Result};
 use pl_studio_storage::thread_writer::{HistoryChannel, HistoryStatus};
@@ -76,7 +76,7 @@ pub(super) struct LiveOwner {
     meta_revision: u64,
     pub(super) channel: Arc<HistoryChannel>,
     thread: crate::Thread,
-    pub(super) bus: MetaEventBus,
+    pub(super) presentation: ThreadPresentationSource,
     slot: Arc<ObservationSlot>,
 }
 
@@ -166,13 +166,12 @@ impl LiveOwner {
         {
             exporter.bind_member_epoch(&id, runtime_epoch);
         }
-        let bus = MetaEventBus::open(history.clone(), runtime_epoch);
+        let presentation = ThreadPresentationSource::open(history.clone(), runtime_epoch);
         let prepared = async {
-            bus.observe_loop(handle.clone());
             *state
-                .bus
+                .presentation
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bus.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(presentation.clone());
             let runtime_epoch = handle.runtime_epoch();
             conversation
                 .initialize_projection(Arc::new({
@@ -215,7 +214,7 @@ impl LiveOwner {
                 meta_revision: 1,
                 channel,
                 thread,
-                bus: bus.clone(),
+                presentation: presentation.clone(),
                 slot,
             };
             Ok(owner)
@@ -224,7 +223,7 @@ impl LiveOwner {
         match prepared {
             Ok(owner) => Ok(owner),
             Err(error) => {
-                bus.close().await;
+                presentation.close();
                 match conversation
                     .close_current(handle, pl_studio_storage::ClosePurpose::Preserve)
                     .await
@@ -351,7 +350,7 @@ impl LiveOwner {
             }
             let recorded_at =
                 crate::history::milliseconds_from_seconds(pending.write.effect.committed_at)?;
-            self.bus.observe_effect(
+            self.presentation.observe_effect(
                 pending.write.effect.turn.as_ref(),
                 &pending.prepared.history_events,
                 recorded_at,
@@ -479,7 +478,7 @@ impl LiveOwner {
         if services.products.qualify_terminal_cut(snapshot)? == TerminalCut::Revoked {
             // A revoked token or resource is not an accepted cut.
             self.display_readiness = DisplayReadiness::Revoked;
-            self.slot.retire_bus(&self.bus);
+            self.slot.retire_source(&self.presentation);
         }
         Ok(())
     }
@@ -647,6 +646,7 @@ impl LiveOwner {
             self.observe_runtime(snapshot, display)?;
         }
         if owner_changed {
+            self.presentation.update_from_snapshot(snapshot);
             self.observe_activity(snapshot);
         }
         if self.update_storage(snapshot, display.history)
@@ -799,7 +799,7 @@ impl LiveOwner {
             title: Some(self.thread.title.clone()),
             parent_thread_id: self.thread.parent_thread_id.clone(),
             root_thread_id: self.thread.root_thread_id.clone(),
-            owner_epoch: self.bus.runtime_epoch().to_string(),
+            owner_epoch: self.presentation.runtime_epoch().to_string(),
             revision: self.meta_revision,
             active_turn,
             last_turn,
@@ -815,11 +815,11 @@ impl LiveOwner {
             mode,
             execution_present: snapshot.execution.is_some(),
         };
-        self.bus.update_session_meta(meta);
+        self.presentation.update_session_meta(meta);
         if self.display_readiness == DisplayReadiness::Pending {
             self.display_readiness = DisplayReadiness::Ready;
             // Expose the source only after its first real metadata frame is published.
-            self.slot.install_bus(self.bus.clone());
+            self.slot.install_source(self.presentation.clone());
         }
         Ok(())
     }
@@ -917,7 +917,7 @@ impl LiveOwner {
 
 impl Drop for LiveOwner {
     fn drop(&mut self) {
-        self.slot.retire_bus(&self.bus);
+        self.slot.retire_source(&self.presentation);
         // The execution's storage binding owns attachment through all retries and close joins.
         // Dropping a failed projection must not revoke that still-resident binding.
     }

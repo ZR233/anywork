@@ -38,6 +38,19 @@ impl CallMutation {
         }
     }
 
+    /// Physical record identifier for bounded admission-gap diagnostics (never payloads).
+    pub(super) fn record_id(&self) -> Option<&str> {
+        match self {
+            Self::Native(event) => Some(event.record_id()),
+            Self::Billing(record) => Some(record.call_id.as_str()),
+            Self::AcpTerminal(fact) => Some(fact.record_id.as_str()),
+            Self::AcpGeneration(fact) => Some(fact.record_id.as_str()),
+            Self::AcpCost(_) => None,
+            #[cfg(test)]
+            Self::Records(records) => records.first().map(|record| record.call_id.as_str()),
+        }
+    }
+
     pub(super) fn cost_session(&self) -> Option<&str> {
         self.agent()
             .map(|agent| agent.session_id.as_str())

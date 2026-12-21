@@ -20,6 +20,12 @@ pub(super) async fn supervise_writer(shared: Arc<CallsWriter>) {
                 if let Some(first) = progress.processed.checked_add(1) {
                     progress.losses.record(None, Some(first));
                 }
+                progress.gap_records.record(
+                    None,
+                    crate::AdmissionGapReason::WriterPanic,
+                    None,
+                    crate::unix_seconds(),
+                );
             }
             update_last_error(&shared, true, message);
         } else {
@@ -33,9 +39,24 @@ pub(super) async fn supervise_writer(shared: Arc<CallsWriter>) {
             break;
         }
     }
+    flush_pending_gaps(&shared).await;
     drop(diagnostics);
     if let Err(error) = diagnostic_worker.await {
         tracing::warn!(%error, "call diagnostics worker stopped");
+    }
+}
+
+async fn flush_pending_gaps(shared: &CallsWriter) {
+    let dirty = shared.progress().gap_records.take_dirty();
+    if dirty.is_empty() {
+        return;
+    }
+    match gaps::upsert_gaps(&shared.db, &dirty).await {
+        Ok(()) => shared.progress().gap_records.ack_flushed(&dirty),
+        Err(error) => {
+            tracing::warn!(%error, "failed to flush pending statistics admission gaps");
+            shared.progress().gap_records.restore_dirty(dirty);
+        }
     }
 }
 
@@ -49,6 +70,9 @@ async fn run_writer(
         let stopping = shared.stopping.load(Ordering::Acquire);
         let pressure = queue_pressure(&shared);
         if pressure.mutations == 0 {
+            if shared.progress().gap_records.has_dirty() {
+                flush_pending_gaps(&shared).await;
+            }
             if stopping {
                 return;
             }

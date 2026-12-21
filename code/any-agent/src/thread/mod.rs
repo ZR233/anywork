@@ -38,6 +38,11 @@ mod loop_events;
 pub use loop_events::{LoopEventBatch, LoopEventSubscription};
 mod observation;
 pub use observation::{AgentCommittedEvent, AgentSnapshot, CommittedEvents, EventReadError};
+mod observation_bus;
+pub use observation_bus::{
+    API_LIVE_SAMPLE, API_TRANSIENT_EVENTS, ApiLivePhase, ApiLiveSample, THREAD_LIVE_EVENTS,
+    ThreadExecutionKey,
+};
 pub mod observe;
 pub use observe::{
     DeliverySubscription, JoinCondition, Observation, ObservationQuery, ObservationReason,

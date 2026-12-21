@@ -33,16 +33,18 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use pl_acp::session::{
-    CostSnapshot, OnStatisticsObservation, PromptCompleted, PromptOutcome, PromptStarted,
-    PromptTextFingerprints, RunId, SessionClosed, StatisticsObservation, SuccessfulPromptWindow,
+    AcpAdmissionError, AcpStatisticsPort, CostSnapshot, PromptCompleted, PromptOutcome,
+    PromptStarted, PromptTextFingerprints, RunId, SessionClosed, SuccessfulPromptWindow,
     TimedTextPerformance, UsageObservation, UsageSnapshot,
 };
+#[cfg(test)]
+use pl_acp::session::StatisticsObservation;
 use pl_protocol::FirstOutputSource;
 use pl_studio_statistics::{
     AcpCostClassification, AcpCostCoverageScope, AcpCostObservation, AcpGeneration,
     AcpPromptCostScope, AcpRemoteSession, ContextObservation, CostEvidence, Currency, Evidence,
     LiveObservation, ObservationUnit, Outcome, ReportedCostKind, RunCorrelation, Source,
-    StatisticsAdmissionError, StatisticsGapKind, StatisticsInput, StatisticsPhase,
+    StatisticsAdmissionError, StatisticsFact, StatisticsGapKind, StatisticsInput, StatisticsPhase,
     TerminalObservation, TimingObservation, UsageCosts, UsageCounters, UsageReportStatus,
     acp_generation_record_id,
 };
@@ -131,11 +133,45 @@ impl AcpStatistics {
             cancellation,
         })
     }
+}
 
-    /// 交给 SDK 的 hook；克隆共享同一适配器，调用方只做非阻塞受理。
-    pub(super) fn hook(self: &Arc<Self>) -> OnStatisticsObservation {
-        let adapter = Arc::clone(self);
-        Arc::new(move |observation| adapter.observe(observation))
+impl std::fmt::Debug for AcpStatistics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcpStatistics")
+            .field("generation", &self.generation)
+            .field("account_id", &self.account_id)
+            .field("remote_session", &self.remote_session.get())
+            .field("settled", &self.settled.load(Ordering::Relaxed))
+            .finish()
+    }
+}
+
+impl AcpStatisticsPort for AcpStatistics {
+    fn prompt_started(&self, event: PromptStarted) {
+        self.started(&event);
+    }
+
+    fn text_progress(&self, event: TimedTextPerformance) {
+        self.text_progress(&event);
+    }
+
+    fn usage_update(&self, event: UsageObservation) {
+        self.usage_update(&event);
+    }
+
+    fn prompt_completed(&self, event: Box<PromptCompleted>) -> Result<(), AcpAdmissionError> {
+        self.completed(&event)
+    }
+
+    fn session_closed(&self, event: SessionClosed) -> Result<(), AcpAdmissionError> {
+        self.closed(&event)
+    }
+}
+
+impl AcpStatistics {
+    /// 交给 SDK 的窄类型化统计端口；无任意同步回调闭包。
+    pub(super) fn port(self: &Arc<Self>) -> Arc<dyn AcpStatisticsPort> {
+        Arc::clone(self) as Arc<dyn AcpStatisticsPort>
     }
 
     /// 远端会话已建立：之后的费用报告按它归属。
@@ -149,17 +185,23 @@ impl AcpStatistics {
         if let Err(error) = self.sink.try_submit(StatisticsInput::ExecutionEnded)
             && error != StatisticsAdmissionError::Closed
         {
+            tracing::warn!(%error, generation = %self.generation, "ACP execution end rejected");
             self.sink.mark_gap(gap_kind(error));
         }
     }
 
+    #[cfg(test)]
     fn observe(&self, observation: StatisticsObservation) {
         match observation {
             StatisticsObservation::PromptStarted(started) => self.started(&started),
             StatisticsObservation::TextProgress(progress) => self.text_progress(&progress),
             StatisticsObservation::UsageUpdate(update) => self.usage_update(&update),
-            StatisticsObservation::PromptCompleted(completed) => self.completed(&completed),
-            StatisticsObservation::SessionClosed(closed) => self.closed(&closed),
+            StatisticsObservation::PromptCompleted(completed) => {
+                let _ = self.completed(&completed);
+            }
+            StatisticsObservation::SessionClosed(closed) => {
+                let _ = self.closed(&closed);
+            }
         }
     }
 
@@ -272,15 +314,16 @@ impl AcpStatistics {
         }
     }
 
-    fn completed(&self, done: &PromptCompleted) {
+    fn completed(&self, done: &PromptCompleted) -> Result<(), AcpAdmissionError> {
         // 文本估算沿用每 4 个 Unicode 标量向上取整；协议从不报告 token 用量，所以估算
         // 只以 Estimated 入账，AGY 实测之后在同一 record 上成组替换。
         let output_tokens = done
             .text_performance
             .map(|text| pl_model::completion::estimate_text_tokens(text.characters));
         let response_millis = done.successful_prompt_window.map(window_millis);
+        let record_id = self.record_id(done.run);
         let terminal = TerminalObservation {
-            record_id: self.record_id(done.run),
+            record_id: record_id.clone(),
             unit: ObservationUnit::AcpPrompt,
             source: Source::AcpProtocol,
             outcome: match done.outcome {
@@ -316,11 +359,12 @@ impl AcpStatistics {
             },
             costs: self.terminal_costs(),
             acp_cost_scope: self.remote_scope(),
+            field_issues: Vec::new(),
         };
         self.forget_run(done.run);
         self.record_window(PromptWindow {
             run: done.run,
-            record_id: self.record_id(done.run),
+            record_id: record_id.clone(),
             started_at: done.started_at,
             finished_at: Some(done.completed_at),
             text: done.text,
@@ -331,15 +375,19 @@ impl AcpStatistics {
         self.activity.notify_one();
         if let Err(error) = self
             .sink
-            .try_submit(StatisticsInput::Terminal(Box::new(terminal)))
+            .try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal)))
         {
+            tracing::warn!(%error, record_id = %record_id, "ACP prompt terminal fact rejected");
             self.sink.mark_gap(gap_kind(error));
+            return Err(acp_admission_error(error));
         }
+        Ok(())
     }
 
-    fn closed(&self, closed: &SessionClosed) {
+    fn closed(&self, closed: &SessionClosed) -> Result<(), AcpAdmissionError> {
+        let record_id = self.record_id(closed.run);
         let terminal = TerminalObservation {
-            record_id: self.record_id(closed.run),
+            record_id: record_id.clone(),
             unit: ObservationUnit::AcpPrompt,
             source: Source::AcpProtocol,
             // 对端从未结算这条请求：本地发出过取消就是 Cancelled，否则无法判定，不是成功。
@@ -365,11 +413,12 @@ impl AcpStatistics {
             evidence: Evidence::Unknown,
             costs: self.terminal_costs(),
             acp_cost_scope: self.remote_scope(),
+            field_issues: Vec::new(),
         };
         self.forget_run(closed.run);
         self.record_window(PromptWindow {
             run: closed.run,
-            record_id: self.record_id(closed.run),
+            record_id: record_id.clone(),
             started_at: closed.started_at,
             finished_at: Some(closed.closed_at),
             text: closed.text,
@@ -380,10 +429,13 @@ impl AcpStatistics {
         self.activity.notify_one();
         if let Err(error) = self
             .sink
-            .try_submit(StatisticsInput::Terminal(Box::new(terminal)))
+            .try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal)))
         {
+            tracing::warn!(%error, record_id = %record_id, "ACP session close terminal fact rejected");
             self.sink.mark_gap(gap_kind(error));
+            return Err(acp_admission_error(error));
         }
+        Ok(())
     }
 
     fn cost(&self, cost: &CostSnapshot) {
@@ -418,7 +470,11 @@ impl AcpStatistics {
             source_sequence: self.next_sequence(),
             observed_at: cost.updated_at,
         };
-        if let Err(error) = self.sink.try_submit(StatisticsInput::AcpCost(observation)) {
+        if let Err(error) = self
+            .sink
+            .try_submit_fact(StatisticsFact::AcpCost(observation))
+        {
+            tracing::warn!(%error, remote_session = %remote_session_id, "ACP cost fact rejected");
             self.sink.mark_gap(gap_kind(error));
         }
     }
@@ -536,10 +592,12 @@ impl AcpStatistics {
             configured_model: window.model.clone(),
             effort: window.effort.clone(),
         };
+        let record_id_log = generation.record_id.clone();
         if let Err(error) = self
             .sink
-            .try_submit(StatisticsInput::AcpGeneration(Box::new(generation)))
+            .try_submit_fact(StatisticsFact::AcpGeneration(Box::new(generation)))
         {
+            tracing::warn!(%error, record_id = %record_id_log, "ACP generation fact rejected");
             self.sink.mark_gap(match error {
                 StatisticsAdmissionError::Conflict { .. } => StatisticsGapKind::Conflict,
                 // 执行已结束后迟到的明细只是没补上；不是账本丢失。
@@ -682,7 +740,18 @@ fn gap_kind(error: StatisticsAdmissionError) -> StatisticsGapKind {
         StatisticsAdmissionError::Conflict { .. } => StatisticsGapKind::Conflict,
         StatisticsAdmissionError::QueueFull
         | StatisticsAdmissionError::Closed
+        | StatisticsAdmissionError::Unattributed { .. }
         | StatisticsAdmissionError::Invalid { .. } => StatisticsGapKind::AdmissionFailed,
+    }
+}
+
+fn acp_admission_error(error: StatisticsAdmissionError) -> AcpAdmissionError {
+    match error {
+        StatisticsAdmissionError::QueueFull => AcpAdmissionError::QueueFull,
+        StatisticsAdmissionError::Closed => AcpAdmissionError::Closed,
+        StatisticsAdmissionError::Unattributed { reason }
+        | StatisticsAdmissionError::Invalid { reason }
+        | StatisticsAdmissionError::Conflict { reason } => AcpAdmissionError::Rejected { reason },
     }
 }
 
@@ -705,7 +774,8 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
     use super::*;
     use crate::StudioStore;
     use pl_studio_statistics::service::{
-        AgentDirectory, AgentStatisticsEvent, AgentStatisticsFeed, ResolvedAgent, StatisticsService,
+        AgentDirectory, AgentStatisticsEvent, AgentStatisticsWatch, ResolvedAgent,
+        StatisticsService,
     };
 
     pub(in crate::studio::runtime::acp_business::resources) const GENERATION: &str =
@@ -765,13 +835,16 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
                 root_thread_id: identity.thread_id.clone(),
             },
         });
-        let calls = pl_studio_statistics::ledger::calls::CallsStore::open(
+        let bus = pl_bus::Bus::new();
+        let calls = pl_studio_statistics::ledger::calls::CallsStore::open_with_bus(
             &store.product().paths().calls_database(),
+            bus.clone(),
         )
         .await
         .expect("calls database");
         calls.start().await;
-        let service = StatisticsService::with_owner(calls, "acp-statistics-test".into(), directory);
+        let service =
+            StatisticsService::with_owner(calls, "acp-statistics-test".into(), directory, bus);
         let cancellation = CancellationToken::new();
         let statistics = AcpStatistics::bind(
             &service,
@@ -971,27 +1044,27 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
         format!("acp:{GENERATION}:{sequence}")
     }
 
-    async fn next_snapshot(
-        subscription: &mut AgentStatisticsFeed,
-    ) -> Result<Arc<AgentStatisticsSnapshot>> {
-        match tokio::time::timeout(Duration::from_secs(10), subscription.next()).await?? {
-            Some(AgentStatisticsEvent::Snapshot(snapshot)) => Ok(snapshot),
-            Some(AgentStatisticsEvent::Deleted { .. }) => bail!("agent was deleted"),
-            None => bail!("subscription ended"),
-        }
-    }
-
-    /// 等到订阅给出满足条件的快照；Live 发布有节流，只能通过订阅观察。
+    /// 等到订阅给出满足条件的快照；Live 发布有节流，只能通过 watch 观察。
     pub(in crate::studio::runtime::acp_business::resources) async fn wait_for(
-        subscription: &mut AgentStatisticsFeed,
+        subscription: &mut AgentStatisticsWatch,
         ready: impl Fn(&AgentStatisticsSnapshot) -> bool,
     ) -> Result<Arc<AgentStatisticsSnapshot>> {
-        loop {
-            let snapshot = next_snapshot(subscription).await?;
-            if ready(&snapshot) {
-                return Ok(snapshot);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match subscription.mark_current() {
+                    AgentStatisticsEvent::Snapshot(snapshot) if ready(&snapshot) => {
+                        return Ok(snapshot);
+                    }
+                    AgentStatisticsEvent::Snapshot(_) => {}
+                    AgentStatisticsEvent::Deleted { .. } => bail!("agent was deleted"),
+                }
+                subscription
+                    .changed()
+                    .await
+                    .map_err(|_| anyhow::anyhow!("subscription ended"))?;
             }
-        }
+        })
+        .await?
     }
 }
 
@@ -1220,7 +1293,7 @@ mod tests {
         // 第二轮：订阅后观察实时速度与上下文；usage_update 不能清掉速率。
         let mut subscription = harness
             .service
-            .open_agent_statistics_feed(harness.agent.clone())
+            .subscribe_agent_watch(harness.agent.clone())
             .await?;
         harness.statistics.observe(started(2));
         harness.statistics.observe(progress(2, 160, 1_000));
@@ -1301,7 +1374,7 @@ mod tests {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
         let mut subscription = harness
             .service
-            .open_agent_statistics_feed(harness.agent.clone())
+            .subscribe_agent_watch(harness.agent.clone())
             .await?;
         // SDK 回调任务先于协议驱动任务报告占用：没有 start 就不附到任何 run，也不丢。
         harness
@@ -1377,7 +1450,7 @@ mod tests {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
         let mut subscription = harness
             .service
-            .open_agent_statistics_feed(harness.agent.clone())
+            .subscribe_agent_watch(harness.agent.clone())
             .await?;
         // 占用 → start → 进度连续到达、不等读端排空：start 的样本即使被合并，首条进度
         // 也带着这份占用，并沿用进度的 elapsed，不是 0。
@@ -1460,7 +1533,7 @@ mod tests {
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
         let mut subscription = harness
             .service
-            .open_agent_statistics_feed(harness.agent.clone())
+            .subscribe_agent_watch(harness.agent.clone())
             .await?;
         // run 1 已出终态：之后迟到的 start/占用不能把前台重新拉回 run 1。
         harness.statistics.observe(completed(

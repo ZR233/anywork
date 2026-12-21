@@ -7,7 +7,7 @@ use std::{
 
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 use pl_model::completion::InferenceBillingRecord;
-use tokio::sync::broadcast::error::RecvError;
+use pl_bus::RecvError;
 
 use super::Agent;
 use crate::{
@@ -297,7 +297,7 @@ impl TurnObserver {
                 live = self.live.receiver.recv(), if self.live_open && self.turn_id.is_some() => {
                     match live {
                         Ok(batch) => self.live(&batch),
-                        Err(RecvError::Lagged(_)) => {},
+                        Err(RecvError::Lagged { .. }) => {},
                         Err(RecvError::Closed) => self.live_open = false,
                     }
                     Ok(())

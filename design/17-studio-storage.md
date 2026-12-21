@@ -27,7 +27,7 @@ Native 追加历史使用 schema 29，由身份元数据 `history_store_meta` �
 | 会话 Current | 单会话 `context.sqlite` 的完整暂停恢复对象 | 内存 snapshot、Current State/body/collection |
 | 会话可靠历史 | 单会话 schema 29 `history.sqlite` 的原子事件与受控资源引用 | 内存页面、Current overlay、工作组视图折叠、传输 DTO、调用诊断 |
 | 独立产品业务 | `studio.sqlite` 中模型评价等各领域事实 | 不承担会话正文恢复 |
-| 调用账本与统计 | Schema 14 `calls.sqlite`，Native 与 ACP 共用的双维终态账本（精确 Decimal 字符串存储 `Standard`/`Actual` 评估结果）、按 Agent 身份聚合的双维费用摘要、性能样本与对端费用归属状态 | 滚动 JSONL 是独立诊断，按自己的保留期管理 |
+| 调用账本与统计 | Schema 15 `calls.sqlite`（`PRAGMA user_version = 6`），Native 与 ACP 共用的双维终态账本（精确 Decimal 字符串存储 `Standard`/`Actual` 评估结果）、字段级用量覆盖（`FieldCoverage`）、按 Agent 身份聚合的双维费用摘要、有界持久化准入缺口表 `statistics_admission_gaps`、性能样本与对端费用归属状态 | 滚动 JSONL 是独立诊断，按自己的保留期管理 |
 
 各载体结构版本及迁移完成记录由对应代码与官方迁移序列维护，不另建版本目录或平行迁移框架。数据库表、`context.sqlite`、History 协议与生产者载荷具有不同版本责任，不能因某个 schema 版本相同便假定其他载荷无需校验，也不能将职责不同的投影合并成第二个可写事实源。
 
@@ -46,6 +46,8 @@ Native 历史当前为 schema 29，Current JSON schema 为 4；`calls.sqlite` �
 Schema 14 的维护迁移 4 一次性构建 `agent_statistics` 和新的 `session_cost_rollups` 累计字段。智能体记录同一提交的用量、双维费用和修订，会话记录已提交双维费用及相应修订。删除旧物化表 `call_usage_summary`、旧会话摘要字段 `rollup_json` 和已被远端当前报告状态替代的 `acp_cost_state`。原始终态账本、计费评估、累计报告与金额变动、诊断旧表以及 Native 恢复所需的线程累计继续保留。终态与历史分析均按 `(kind, inference_id)` 识别记录。有效账号索引供账号分析先确定候选智能体，随后读取这些智能体的完整证据以决定覆盖。
 
 维护迁移 5 在同一账本增加可空 `agy_generation_index` 与 `acp_parent_record_id`，前者与账号、会话构成生成证据的部分唯一索引，后者关联原提示轮次。已有行不推断生成索引，原轮次证据保持不变。生成记录使用 `acpGeneration` 单位，不增加轮次费用覆盖计数。
+
+调用库 Schema 15（`CALLS_SCHEMA_VERSION = 15`，维护修订 `PRAGMA user_version = 6`，迁移 `m20261221_000013_calls_field_coverage`）在复用前置 `VACUUM INTO` 备份（`.v14.*.bak`）的单个 `IMMEDIATE` 事务内完成三项变更：（1）新增有界持久化表 `statistics_admission_gaps`（`PRIMARY KEY(session_id, agent_id, reason) WITHOUT ROWID`），仅保存 9 类持久化准入缺口原因（`queueFull`、`queueBytes`、`writerClosed`、`unattributed`、`invalid`、`conflict`、`overflow`、`writerPanic`、`postLeaseRejected`）、累计次数、首末时间与最多 16 条近期 `recent_record_ids_json`；`LiveGap`（广播滞后）不可表示且绝不写入该表，永久删除智能体时在同一事务内清除对应缺口行；（2）按主键游标每批 512 行从原始 `api_call_ledger` JSON 重建 `call_usage_totals` 与 `agent_statistics.usage_json` 的字段级覆盖计数（`FieldCoverage` / `CoverageReason`），原账本、`cost_json` 与归属记录保持不变；（3）对无原始账本行对应的孤立旧汇总保留其数值并标记 `LegacyUnknown`，绝不伪造为零或完整，也不与已存在原始行重复计数。有界内存、无限写入器停顿与不阻塞 Agent Loop 三者在数学上无法同时保证绝对零事实损失；本设计保证被拒绝或写入异常的持久事实被显式归因、有界持久化、跨重启保留，并绝不伪装为 `LiveGap` 或 `Complete`。
 
 远端归属记录保存报告基线和顺序守卫，`acp_cost_selections` 按远端会话保存当前选中的费用、覆盖诊断及可能阻止覆盖的提示词计数。一条终态只撤回该条旧贡献并加入新贡献，稳定范围的金额报告只更新报告贡献。连续扩大覆盖时，若旧规则没有阻断记录，匹配的提示词不能从旧范围内跨过旧右边界。以提示词起点在新增区间内的两个索引界限读取候选，仍检查其终点是否跨越新右边界；遇到无法证明局部等价的重叠、归属或覆盖变化时按涉及的远端重新选优。智能体和会话累计只保存金额与缺口计数。需要诊断时从远端选择记录读取详情。
 
@@ -448,7 +450,7 @@ SSH 传输承载远端 MCP、LSP 和工具通信，不属于可无序关闭的�
 
 调用统计数据库（`calls.sqlite`）的表列名、索引与查询投影在版本迁移事务内统一转换为 `account_id`、`account_display_name` 与 `model_id` 语义，原有的调用主键与全部历史费用事实完整保留。缺少配置模型证据的早期历史样本保持为未知（`legacyUnknown`），不使用实际发送模型名（`sentModel`）冒充配置模型。会话级及按用途/币种汇总的累计费用不重新计算、不清空。在线模型目录成功缓存保留同账号、同查询身份的降级回退能力，字段或归一化规则升级仅在显式版本边界转换；磁盘上的旧缓存文件与最后一次成功声明完整保留，严禁通过清空目录缓存或拒绝一切历史缓存的方式来实现术语改名。
 
-产品与调用数据库在以只读方式检查已有文件时各执行一次 `quick_check`。调用库对已应用旧 v8/v10 迁移的文件补齐摘要内容哈希与 ACP 请求服务等级。回填与 `PRAGMA user_version = 1` 在同一事务提交，之后的启动读取修订标记。调用库的格式版本仍由 `calls_meta.schema_version` 持有。
+产品与调用数据库在以只读方式检查已有文件时各执行一次 `quick_check`。调用库对已应用旧 v8/v10 迁移的文件补齐摘要内容哈希与 ACP 请求服务等级并在同一事务登记当时修订（`PRAGMA user_version = 1`），后续按版本序列推进至当前的 `CALLS_SCHEMA_VERSION = 15` 与维护修订 `PRAGMA user_version = 6`。调用库的格式版本仍由 `calls_meta.schema_version` 持有。
 
 ### v2 布局与截断前迁移边界（已退役）
 

@@ -826,7 +826,81 @@
   "contextModelCalls": "Model calls",
   "contextAcpInternalCalls": "Verified internal calls",
   "contextCacheHitRate": "Cache hit rate",
+  "contextTotalTokens": "Total",
   "contextPartial": "Partial",
+  "contextNotApplicable": "N/A",
+  "contextNoSamples": "No samples",
+  "contextCoverageRatio": "{covered}/{applicable}",
+  "@contextCoverageRatio": {
+    "placeholders": {
+      "covered": {
+        "type": "String"
+      },
+      "applicable": {
+        "type": "String"
+      }
+    }
+  },
+  "contextLiveGap": "Live rate interrupted",
+  "contextAdmissionGap": "Ledger gap ({count})",
+  "@contextAdmissionGap": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "contextAdmissionGapIds": "Recent IDs: {ids}",
+  "@contextAdmissionGapIds": {
+    "placeholders": {
+      "ids": {
+        "type": "String"
+      }
+    }
+  },
+  "coverageReasonProviderUnreported": "Unreported",
+  "coverageReasonNotApplicable": "N/A",
+  "coverageReasonNonTerminal": "Non-terminal",
+  "coverageReasonCancelledBeforeUsage": "Cancelled before usage",
+  "coverageReasonInvalid": "Invalid",
+  "coverageReasonLegacyUnknown": "Legacy unknown",
+  "coverageReasonLedgerAdmissionGap": "Ledger gap",
+  "coverageReasonOverflow": "Overflow",
+  "admissionGapQueueFull": "Queue full",
+  "admissionGapQueueBytes": "Queue bytes limit",
+  "admissionGapWriterClosed": "Writer closed",
+  "admissionGapUnattributed": "Unattributed",
+  "admissionGapInvalid": "Invalid record",
+  "admissionGapConflict": "Record conflict",
+  "admissionGapOverflow": "Counter overflow",
+  "admissionGapWriterPanic": "Writer panic",
+  "admissionGapPostLeaseRejected": "Rejected after lease",
+  "statsHistoryDiagnostics": "Call diagnostics",
+  "statsHistoryMissingOnly": "Issues only",
+  "statsHistoryAllFields": "All fields",
+  "statsHistoryLoadMore": "Load more",
+  "statsHistoryEmpty": "No matching calls",
+  "statsHistoryRecordId": "Record",
+  "statsHistoryOutcome": "Outcome",
+  "statsHistoryAccountModel": "Account / Model",
+  "statsHistoryPurpose": "Purpose",
+  "statsHistoryCompletedAt": "Completed",
+  "statsHistoryIssues": "Issues",
+  "statsFieldInput": "Input",
+  "statsFieldOutput": "Output",
+  "statsFieldCacheRead": "Cache read",
+  "statsFieldCacheWrite": "Cache write",
+  "statsFieldReasoning": "Reasoning",
+  "statsFieldTotal": "Total",
+  "statsFieldInferenceCount": "Calls",
+  "statsFieldCachePair": "Cache pair",
+  "statsFieldThroughputPair": "Throughput",
+  "statsOutcomeSucceeded": "Succeeded",
+  "statsOutcomeFailed": "Failed",
+  "statsOutcomeCancelled": "Cancelled",
+  "statsOutcomeUnknown": "Unknown",
+  "statsHistoryRecentGapIds": "Recent gap IDs",
+  "statsHistoryShowAll": "All calls",
   "statusContextLabel": "Context",
   "statusContextRemainingLabel": "To compact",
   "statusContextOverLimitValue": "{tokens} over",

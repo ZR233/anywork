@@ -1760,7 +1760,163 @@ class AppLocalizationsZh extends AppLocalizations {
   String get contextCacheHitRate => '缓存命中率';
 
   @override
+  String get contextTotalTokens => '总计';
+
+  @override
   String get contextPartial => '部分';
+
+  @override
+  String get contextNotApplicable => '不适用';
+
+  @override
+  String get contextNoSamples => '无样本';
+
+  @override
+  String contextCoverageRatio(String covered, String applicable) {
+    return '$covered/$applicable';
+  }
+
+  @override
+  String get contextLiveGap => '实时速率中断';
+
+  @override
+  String contextAdmissionGap(String count) {
+    return '账本缺口（$count）';
+  }
+
+  @override
+  String contextAdmissionGapIds(String ids) {
+    return '最近记录：$ids';
+  }
+
+  @override
+  String get coverageReasonProviderUnreported => '未报告';
+
+  @override
+  String get coverageReasonNotApplicable => '不适用';
+
+  @override
+  String get coverageReasonNonTerminal => '非终态';
+
+  @override
+  String get coverageReasonCancelledBeforeUsage => '取消前未回报';
+
+  @override
+  String get coverageReasonInvalid => '无效';
+
+  @override
+  String get coverageReasonLegacyUnknown => '历史未知';
+
+  @override
+  String get coverageReasonLedgerAdmissionGap => '账本缺口';
+
+  @override
+  String get coverageReasonOverflow => '溢出';
+
+  @override
+  String get admissionGapQueueFull => '队列已满';
+
+  @override
+  String get admissionGapQueueBytes => '队列字节上限';
+
+  @override
+  String get admissionGapWriterClosed => '写入器已关闭';
+
+  @override
+  String get admissionGapUnattributed => '无法归属';
+
+  @override
+  String get admissionGapInvalid => '记录无效';
+
+  @override
+  String get admissionGapConflict => '记录冲突';
+
+  @override
+  String get admissionGapOverflow => '计数溢出';
+
+  @override
+  String get admissionGapWriterPanic => '写入器异常';
+
+  @override
+  String get admissionGapPostLeaseRejected => '租约后拒收';
+
+  @override
+  String get statsHistoryDiagnostics => '调用诊断';
+
+  @override
+  String get statsHistoryMissingOnly => '仅看缺口';
+
+  @override
+  String get statsHistoryAllFields => '全部字段';
+
+  @override
+  String get statsHistoryLoadMore => '加载更多';
+
+  @override
+  String get statsHistoryEmpty => '无匹配调用';
+
+  @override
+  String get statsHistoryRecordId => '记录';
+
+  @override
+  String get statsHistoryOutcome => '结果';
+
+  @override
+  String get statsHistoryAccountModel => '账号 / 模型';
+
+  @override
+  String get statsHistoryPurpose => '用途';
+
+  @override
+  String get statsHistoryCompletedAt => '完成时间';
+
+  @override
+  String get statsHistoryIssues => '缺失 / 异常';
+
+  @override
+  String get statsFieldInput => '输入';
+
+  @override
+  String get statsFieldOutput => '输出';
+
+  @override
+  String get statsFieldCacheRead => '缓存读取';
+
+  @override
+  String get statsFieldCacheWrite => '缓存写入';
+
+  @override
+  String get statsFieldReasoning => '推理';
+
+  @override
+  String get statsFieldTotal => '总计';
+
+  @override
+  String get statsFieldInferenceCount => '调用次数';
+
+  @override
+  String get statsFieldCachePair => '缓存配对';
+
+  @override
+  String get statsFieldThroughputPair => '吞吐配对';
+
+  @override
+  String get statsOutcomeSucceeded => '成功';
+
+  @override
+  String get statsOutcomeFailed => '失败';
+
+  @override
+  String get statsOutcomeCancelled => '已取消';
+
+  @override
+  String get statsOutcomeUnknown => '未知';
+
+  @override
+  String get statsHistoryRecentGapIds => '最近缺口记录 ID';
+
+  @override
+  String get statsHistoryShowAll => '全部调用';
 
   @override
   String get statusContextLabel => '上下文';

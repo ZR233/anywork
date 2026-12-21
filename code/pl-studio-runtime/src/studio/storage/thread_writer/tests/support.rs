@@ -107,14 +107,17 @@ impl CloseFactoryFixture {
     }
 
     pub(crate) async fn install(&self, owner: &crate::session::SessionRuntime) -> Result<()> {
-        let calls = pl_studio_statistics::ledger::calls::CallsStore::open(
+        let bus = pl_bus::Bus::new();
+        let calls = pl_studio_statistics::ledger::calls::CallsStore::open_with_bus(
             &self.store.product().paths().calls_database(),
+            bus.clone(),
         )
         .await?;
         let statistics = crate::studio::runtime::statistics::new_statistics_service(
             calls,
             self.events.clone(),
             "close-fault-fixture".into(),
+            bus,
         );
         owner.set_agent_services(
             self.config.clone(),
@@ -135,9 +138,11 @@ impl CloseFactoryFixture {
 
 pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> {
     use crate::studio::thread_factory::{StudioThreadFactory, StudioThreadServices};
+    let bus = pl_bus::Bus::new();
     let writer =
         pl_studio_storage::write_behind::ThreadWriteBehindWriter::new(store.product().clone());
-    let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
+    let events =
+        crate::studio::StudioDirectoryState::new(store.clone(), writer.clone(), bus.clone());
     let thread_modes = crate::mode::ThreadModeManager::default();
     let mode_registry = crate::config::test_thread_mode_registry(thread_modes.clone());
     let config = crate::config::ConfigRuntime::initialize_current_for_test(
@@ -171,6 +176,7 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
             store.product().paths().home().join("isolated-test-skills"),
             pl_remote_helper::Executor::local()?,
             Default::default(),
+            bus.clone(),
         ),
         thread_modes,
         ssh_manager: Arc::new(crate::worker_assets::ssh_manager(&source)),
@@ -180,6 +186,7 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         bot_tools: None,
         run_export: None,
         non_interactive: false,
+        bus,
     });
     Ok(CloseFactoryFixture {
         factory,

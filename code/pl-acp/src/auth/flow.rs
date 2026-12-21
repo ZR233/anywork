@@ -199,7 +199,7 @@ impl Session<'_> {
             intent: Open::New,
             cleanup: self.cleanup.clone(),
             on_text_performance: None,
-            on_statistics_observation: None,
+            statistics: None,
             expected_server_version: None,
             prepare: None,
         });

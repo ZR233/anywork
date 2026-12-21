@@ -12,7 +12,7 @@ use pl_model_types::model::{CostKind, Currency};
 use crate::input::ObservationUnit;
 use crate::{
     AcpCostGap, AcpCostObservation, AcpCostStreamSnapshot, AcpRemoteSession, AgentExecutionKey,
-    AgentKey, ReportedCostKind, StatisticsAdmissionError, StatisticsInput, TerminalObservation,
+    AgentKey, ReportedCostKind, StatisticsAdmissionError, StatisticsFact, TerminalObservation,
 };
 
 pub use aggregate::{
@@ -123,10 +123,17 @@ impl CostReducer {
         Ok(())
     }
 
-    /// Applies one fact under the admitting lease. The result is true if published material
-    /// changed. Live/context and identical terminal replays are no-ops. A same-value ACP
-    /// report can advance the ordering guard without advancing the publication revision:
-    /// the writer must still retain accepted ordering information for restart/replay.
+    /// Ends the active execution lease on this cost reducer without fabricating a durable fact.
+    pub fn end_execution(&mut self, execution: &AgentExecutionKey) {
+        if self.is_current(execution) {
+            self.active.remove(&execution.agent);
+        }
+    }
+
+    /// Applies one durable fact under the admitting lease. The result is true if published material
+    /// changed. Identical terminal replays are no-ops. A same-value ACP report can advance the
+    /// ordering guard without advancing the publication revision: the writer must still retain
+    /// accepted ordering information for restart/replay.
     ///
     /// # Errors
     ///
@@ -135,29 +142,21 @@ impl CostReducer {
     pub fn apply(
         &mut self,
         execution: &AgentExecutionKey,
-        input: StatisticsInput,
+        fact: StatisticsFact,
     ) -> Result<bool, StatisticsAdmissionError> {
-        input.validate()?;
+        fact.validate()?;
         let revision = self.revision;
-        match input {
-            StatisticsInput::Live(_) | StatisticsInput::Context(_) => return Ok(false),
-            StatisticsInput::ExecutionEnded => {
-                if self.is_current(execution) {
-                    self.active.remove(&execution.agent);
-                }
-                return Ok(false);
-            }
-            _ => {}
-        }
         let next = revision
             .checked_add(1)
             .ok_or_else(|| invalid("cost revision overflow"))?;
-        let (changed, result) = match input {
-            StatisticsInput::Terminal(terminal) => self.record_terminal(execution, *terminal),
-            StatisticsInput::AcpCost(report) => {
+        let (changed, result) = match fact {
+            StatisticsFact::AcpTerminal(terminal) => self.record_terminal(execution, *terminal),
+            StatisticsFact::AcpCost(report) => {
                 self.record_report(execution, report, self.is_current(execution))
             }
-            _ => return Ok(false),
+            StatisticsFact::AcpGeneration(_) => return Ok(false),
+            #[cfg(feature = "ledger")]
+            StatisticsFact::NativeReceipt { .. } => return Ok(false),
         };
         if changed {
             self.revision = next;

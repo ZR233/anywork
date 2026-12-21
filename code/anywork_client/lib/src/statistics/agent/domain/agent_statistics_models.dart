@@ -167,11 +167,135 @@ enum StatisticsRecordKind {
 /// How much of a value is actually known; [partial] always means "a known part".
 enum StatisticsCompleteness { complete, partial, unknown }
 
-/// A counter that distinguishes "known to be zero" from "never reported".
+/// Finite reason explaining why a usage field or cache pair is not [StatisticsCompleteness.complete].
+enum CoverageReason {
+  providerUnreported,
+  notApplicable,
+  nonTerminal,
+  cancelledBeforeUsage,
+  invalid,
+  legacyUnknown,
+  ledgerAdmissionGap,
+  overflow,
+}
+
+/// Identifies a usage field in diagnostics and filtered history queries.
+enum UsageField {
+  input,
+  output,
+  cacheRead,
+  cacheWrite,
+  reasoning,
+  total,
+  inferenceCount,
+  cachePair,
+  throughputPair,
+}
+
+/// One per-field diagnostic entry explaining why a field is missing, invalid, non-terminal, or legacy.
+final class FieldDiagnostic {
+  const FieldDiagnostic({required this.field, required this.reason});
+
+  static FieldDiagnostic _read(_JsonReader reader) => FieldDiagnostic(
+    field: reader.enumeration('field', UsageField.values),
+    reason: reader.enumeration('reason', CoverageReason.values),
+  );
+
+  final UsageField field;
+  final CoverageReason reason;
+
+  Map<String, Object?> toJson() => {'field': field.name, 'reason': reason.name};
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FieldDiagnostic &&
+          field == other.field &&
+          reason == other.reason;
+
+  @override
+  int get hashCode => Object.hash(field, reason);
+}
+
+/// Durable admission-gap reason persisted in `statistics_admission_gaps` (never `liveGap`).
+enum AdmissionGapReason {
+  queueFull,
+  queueBytes,
+  writerClosed,
+  unattributed,
+  invalid,
+  conflict,
+  overflow,
+  writerPanic,
+  postLeaseRejected,
+}
+
+/// Bounded durable admission-gap summary for one `(agent, reason)` pair.
+final class AdmissionGapSummary {
+  const AdmissionGapSummary({
+    required this.reason,
+    required this.count,
+    required this.firstAt,
+    required this.lastAt,
+    this.recentRecordIds = const [],
+  });
+
+  static AdmissionGapSummary _read(_JsonReader reader) => AdmissionGapSummary(
+    reason: reader.enumeration('reason', AdmissionGapReason.values),
+    count: reader.unsigned('count'),
+    firstAt: reader.integer('firstAt'),
+    lastAt: reader.integer('lastAt'),
+    recentRecordIds:
+        reader.optionalArray(
+          'recentRecordIds',
+          (value, path) => _JsonReader._text(value, path),
+        ) ??
+        const [],
+  );
+
+  final AdmissionGapReason reason;
+  final int count;
+  final int firstAt;
+  final int lastAt;
+  final List<String> recentRecordIds;
+
+  Map<String, Object?> toJson() => {
+    'reason': reason.name,
+    'count': count,
+    'firstAt': firstAt,
+    'lastAt': lastAt,
+    if (recentRecordIds.isNotEmpty) 'recentRecordIds': recentRecordIds,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AdmissionGapSummary &&
+          reason == other.reason &&
+          count == other.count &&
+          firstAt == other.firstAt &&
+          lastAt == other.lastAt &&
+          listEquals(recentRecordIds, other.recentRecordIds);
+
+  @override
+  int get hashCode => Object.hash(
+    reason,
+    count,
+    firstAt,
+    lastAt,
+    Object.hashAll(recentRecordIds),
+  );
+}
+
+/// A counter that distinguishes "known to be zero" from "never reported" with per-field coverage.
 final class KnownCounter {
   const KnownCounter({
     this.known = 0,
     this.completeness = StatisticsCompleteness.unknown,
+    this.covered = 0,
+    this.applicable = 0,
+    this.reasons = const [],
+    this.overflow = false,
   });
 
   factory KnownCounter.fromJson(Object? json) {
@@ -187,21 +311,44 @@ final class KnownCounter {
       'completeness',
       StatisticsCompleteness.values,
     ),
+    covered: reader.optionalUnsigned('covered') ?? 0,
+    applicable: reader.optionalUnsigned('applicable') ?? 0,
+    reasons:
+        reader.optionalArray(
+          'reasons',
+          (value, path) =>
+              _JsonReader._enumeration(value, path, CoverageReason.values),
+        ) ??
+        const [],
+    overflow: reader.optionalBoolean('overflow') ?? false,
   );
 
-  /// Sum of the reported values; meaningful only when [isKnown].
+  /// Sum of the reported values; meaningful only when [isKnown] and ![overflow].
   final int known;
 
   final StatisticsCompleteness completeness;
+  final int covered;
+  final int applicable;
+  final List<CoverageReason> reasons;
+  final bool overflow;
 
   bool get isKnown => completeness != StatisticsCompleteness.unknown;
 
-  /// The reported sum, or `null` when nothing was ever reported.
-  int? get knownOrNull => isKnown ? known : null;
+  bool get isNotApplicable =>
+      completeness == StatisticsCompleteness.unknown &&
+      applicable == 0 &&
+      reasons.contains(CoverageReason.notApplicable);
+
+  /// The reported sum, or `null` when nothing was ever reported or overflowed.
+  int? get knownOrNull => isKnown && !overflow ? known : null;
 
   Map<String, Object?> toJson() => {
     'known': known,
     'completeness': completeness.name,
+    'covered': covered,
+    'applicable': applicable,
+    if (reasons.isNotEmpty) 'reasons': [for (final r in reasons) r.name],
+    'overflow': overflow,
   };
 
   @override
@@ -209,10 +356,21 @@ final class KnownCounter {
       identical(this, other) ||
       other is KnownCounter &&
           known == other.known &&
-          completeness == other.completeness;
+          completeness == other.completeness &&
+          covered == other.covered &&
+          applicable == other.applicable &&
+          listEquals(reasons, other.reasons) &&
+          overflow == other.overflow;
 
   @override
-  int get hashCode => Object.hash(known, completeness);
+  int get hashCode => Object.hash(
+    known,
+    completeness,
+    covered,
+    applicable,
+    Object.hashAll(reasons),
+    overflow,
+  );
 }
 
 /// Known token counters of one evidence population.
@@ -223,6 +381,7 @@ final class TokenCounters {
     this.cacheReadTokens = const KnownCounter(),
     this.cacheWriteTokens = const KnownCounter(),
     this.reasoningTokens = const KnownCounter(),
+    this.totalTokens = const KnownCounter(),
   });
 
   factory TokenCounters.fromJson(Object? json) {
@@ -238,6 +397,9 @@ final class TokenCounters {
     cacheReadTokens: reader.object('cacheReadTokens', KnownCounter._read),
     cacheWriteTokens: reader.object('cacheWriteTokens', KnownCounter._read),
     reasoningTokens: reader.object('reasoningTokens', KnownCounter._read),
+    totalTokens:
+        reader.optionalObject('totalTokens', KnownCounter._read) ??
+        const KnownCounter(),
   );
 
   final KnownCounter inputTokens;
@@ -245,6 +407,7 @@ final class TokenCounters {
   final KnownCounter cacheReadTokens;
   final KnownCounter cacheWriteTokens;
   final KnownCounter reasoningTokens;
+  final KnownCounter totalTokens;
 
   Map<String, Object?> toJson() => {
     'inputTokens': inputTokens.toJson(),
@@ -252,6 +415,7 @@ final class TokenCounters {
     'cacheReadTokens': cacheReadTokens.toJson(),
     'cacheWriteTokens': cacheWriteTokens.toJson(),
     'reasoningTokens': reasoningTokens.toJson(),
+    'totalTokens': totalTokens.toJson(),
   };
 
   @override
@@ -262,7 +426,8 @@ final class TokenCounters {
           outputTokens == other.outputTokens &&
           cacheReadTokens == other.cacheReadTokens &&
           cacheWriteTokens == other.cacheWriteTokens &&
-          reasoningTokens == other.reasoningTokens;
+          reasoningTokens == other.reasoningTokens &&
+          totalTokens == other.totalTokens;
 
   @override
   int get hashCode => Object.hash(
@@ -271,6 +436,7 @@ final class TokenCounters {
     cacheReadTokens,
     cacheWriteTokens,
     reasoningTokens,
+    totalTokens,
   );
 }
 
@@ -322,13 +488,20 @@ final class OutcomeCounts {
   int get hashCode => Object.hash(succeeded, failed, cancelled, unknown);
 }
 
-/// Cache samples whose input and read counters were reported together.
+/// Cache samples whose valid final input and read counters were reported together.
 final class NativeCacheUsage {
   const NativeCacheUsage({
     this.sampleCount = 0,
     this.inputTokens = 0,
     this.readTokens = 0,
     this.incomplete = false,
+    this.applicableCount = 0,
+    this.nonTerminalCount = 0,
+    this.invalidCount = 0,
+    this.unreportedCount = 0,
+    this.legacyUnknownCount = 0,
+    this.overflow = false,
+    this.reasons = const [],
   });
 
   static NativeCacheUsage _read(_JsonReader reader) => NativeCacheUsage(
@@ -336,20 +509,51 @@ final class NativeCacheUsage {
     inputTokens: reader.unsigned('inputTokens'),
     readTokens: reader.unsigned('readTokens'),
     incomplete: reader.boolean('incomplete'),
+    applicableCount: reader.optionalUnsigned('applicableCount') ?? 0,
+    nonTerminalCount: reader.optionalUnsigned('nonTerminalCount') ?? 0,
+    invalidCount: reader.optionalUnsigned('invalidCount') ?? 0,
+    unreportedCount: reader.optionalUnsigned('unreportedCount') ?? 0,
+    legacyUnknownCount: reader.optionalUnsigned('legacyUnknownCount') ?? 0,
+    overflow: reader.optionalBoolean('overflow') ?? false,
+    reasons:
+        reader.optionalArray(
+          'reasons',
+          (value, path) =>
+              _JsonReader._enumeration(value, path, CoverageReason.values),
+        ) ??
+        const [],
   );
 
   final int sampleCount;
   final int inputTokens;
   final int readTokens;
   final bool incomplete;
+  final int applicableCount;
+  final int nonTerminalCount;
+  final int invalidCount;
+  final int unreportedCount;
+  final int legacyUnknownCount;
+  final bool overflow;
+  final List<CoverageReason> reasons;
 
-  double? get hitRate => inputTokens == 0 ? null : readTokens / inputTokens;
+  /// Trusted hit ratio, never exceeding `1.0` and `null` when unavailable or invalid.
+  double? get hitRate =>
+      overflow || inputTokens == 0 || readTokens > inputTokens
+      ? null
+      : readTokens / inputTokens;
 
   Map<String, Object?> toJson() => {
     'sampleCount': sampleCount,
     'inputTokens': inputTokens,
     'readTokens': readTokens,
     'incomplete': incomplete,
+    'applicableCount': applicableCount,
+    'nonTerminalCount': nonTerminalCount,
+    'invalidCount': invalidCount,
+    'unreportedCount': unreportedCount,
+    'legacyUnknownCount': legacyUnknownCount,
+    'overflow': overflow,
+    if (reasons.isNotEmpty) 'reasons': [for (final r in reasons) r.name],
   };
 
   @override
@@ -359,11 +563,29 @@ final class NativeCacheUsage {
           sampleCount == other.sampleCount &&
           inputTokens == other.inputTokens &&
           readTokens == other.readTokens &&
-          incomplete == other.incomplete;
+          incomplete == other.incomplete &&
+          applicableCount == other.applicableCount &&
+          nonTerminalCount == other.nonTerminalCount &&
+          invalidCount == other.invalidCount &&
+          unreportedCount == other.unreportedCount &&
+          legacyUnknownCount == other.legacyUnknownCount &&
+          overflow == other.overflow &&
+          listEquals(reasons, other.reasons);
 
   @override
-  int get hashCode =>
-      Object.hash(sampleCount, inputTokens, readTokens, incomplete);
+  int get hashCode => Object.hash(
+    sampleCount,
+    inputTokens,
+    readTokens,
+    incomplete,
+    applicableCount,
+    nonTerminalCount,
+    invalidCount,
+    unreportedCount,
+    legacyUnknownCount,
+    overflow,
+    Object.hashAll(reasons),
+  );
 }
 
 /// Known usage of one agent.
@@ -644,6 +866,7 @@ final class TerminalObservation {
     this.callCount,
     required this.costs,
     this.acpCostScope,
+    this.fieldIssues = const [],
   });
 
   factory TerminalObservation.fromJson(Object? json) {
@@ -678,6 +901,10 @@ final class TerminalObservation {
       'acpCostScope',
       AcpPromptCostScope._read,
     ),
+    fieldIssues: reader.optionalObjectList(
+      'fieldIssues',
+      FieldDiagnostic._read,
+    ),
   );
 
   final String recordId;
@@ -707,6 +934,7 @@ final class TerminalObservation {
 
   final UsageCosts costs;
   final AcpPromptCostScope? acpCostScope;
+  final List<FieldDiagnostic> fieldIssues;
 
   Map<String, Object?> toJson() => {
     'recordId': recordId,
@@ -730,6 +958,8 @@ final class TerminalObservation {
     'evidence': evidence.name,
     'costs': costs.toJson(),
     'acpCostScope': acpCostScope?.toJson(),
+    if (fieldIssues.isNotEmpty)
+      'fieldIssues': [for (final issue in fieldIssues) issue.toJson()],
   };
 
   @override
@@ -756,7 +986,8 @@ final class TerminalObservation {
           usageStatus == other.usageStatus &&
           evidence == other.evidence &&
           costs == other.costs &&
-          acpCostScope == other.acpCostScope;
+          acpCostScope == other.acpCostScope &&
+          listEquals(fieldIssues, other.fieldIssues);
 
   @override
   int get hashCode => Object.hashAll([
@@ -781,6 +1012,7 @@ final class TerminalObservation {
     evidence,
     costs,
     acpCostScope,
+    Object.hashAll(fieldIssues),
   ]);
 }
 
