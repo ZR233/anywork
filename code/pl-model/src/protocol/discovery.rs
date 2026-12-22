@@ -329,7 +329,7 @@ impl ModelCatalogQuery {
             }
         }
         let etag = if page_count == 1 { page1_etag } else { None };
-        let models = models(
+        let mut models = models(
             all_records,
             &self.discovery,
             self.adapter.discovery,
@@ -340,11 +340,26 @@ impl ModelCatalogQuery {
             },
             &self.defaults,
         )?;
+        if self.subscription {
+            bind_subscription_transport(&mut models, &self.discovery.transport);
+        }
         Ok(ModelCatalogQueryResult::Updated {
             identity: self.identity.clone(),
             etag,
             models,
         })
+    }
+}
+
+/// A SIWC subscription reaches models only through the public Responses endpoint, so every
+/// observed member must bind that transport even when its slug matches a bundled definition
+/// declared for another protocol or connection mode.
+fn bind_subscription_transport(
+    models: &mut [ModelDefinition],
+    transport: &crate::model::ModelTransportProfile,
+) {
+    for model in models {
+        model.extra.binding.set_transport(transport.clone());
     }
 }
 
@@ -431,5 +446,28 @@ fn discovery_transport_id(profile: &crate::model::ModelTransportProfile) -> &'st
             [crate::protocol::ConnectionMode::Http],
         ) => "gemini-generate-content-http",
         _ => "unsupported",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bind_subscription_transport;
+    use crate::model::ModelTransportProfile;
+    use crate::model::ModelDefinition;
+
+    #[test]
+    fn subscription_observation_binds_the_responses_transport() {
+        // A slug that also exists as a bundled Chat Completions definition must still be bound
+        // to Responses once it is observed through a SIWC subscription catalog.
+        let mut models = vec![ModelDefinition::compatible("gpt-image-2")];
+        models[0]
+            .extra
+            .binding
+            .set_transport(ModelTransportProfile::chat_completions_http());
+        bind_subscription_transport(&mut models, &ModelTransportProfile::responses_http());
+        assert_eq!(
+            models[0].extra.binding.transport,
+            ModelTransportProfile::responses_http()
+        );
     }
 }
