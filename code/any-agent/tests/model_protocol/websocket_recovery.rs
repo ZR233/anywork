@@ -222,7 +222,7 @@ async fn billed_retry_fixture() -> FixtureServer {
 
 #[tokio::test]
 async fn native_websocket_retry_publishes_two_attempts_for_one_domain_request() {
-    use any_agent::thread::{AttemptOutcome, CoreEvent};
+    use any_agent::thread::AttemptOutcome;
 
     let fixture = billed_retry_fixture().await;
     let thread = thread(&fixture).await;
@@ -247,13 +247,6 @@ async fn native_websocket_retry_publishes_two_attempts_for_one_domain_request() 
         if batch.commit_updated || batch.is_resync_required() {
             saw_commit_signal = true;
         }
-        assert!(
-            batch
-                .events
-                .iter()
-                .all(|event| matches!(event, CoreEvent::Live(_))),
-            "lossy domain ring must not retain full Durable commits"
-        );
     }
     assert!(
         saw_commit_signal,

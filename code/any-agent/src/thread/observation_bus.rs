@@ -3,10 +3,11 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::ThreadSnapshot;
 use super::api_stats::{ApiAttemptOutcome, ApiFirstOutput};
 use super::current::RuntimeEpoch;
+use super::events::{ModelProgressTracker, PendingEvents};
 use super::loop_events::{LoopEventBatch, LoopEventSubscription};
-use super::{CoreEvent, ThreadSnapshot};
 use crate::model::ApiStatsObservation;
 
 fn unlock_poisoned<T>(poisoned: PoisonError<T>) -> T {
@@ -108,6 +109,7 @@ struct ForegroundSlot {
 #[derive(Debug)]
 struct PublicationState {
     view: Arc<ThreadSnapshot>,
+    tracker: Option<ModelProgressTracker>,
     event_seq: u64,
     api_seq: u64,
     api_live_revision: u64,
@@ -171,6 +173,7 @@ impl OwnerObservation {
             key: ThreadExecutionKey::new(Arc::from(thread_id), runtime_epoch),
             publication_gate: Mutex::new(PublicationState {
                 view: initial_view,
+                tracker: None,
                 event_seq: 0,
                 api_seq: 0,
                 api_live_revision: 0,
@@ -214,7 +217,7 @@ impl OwnerObservation {
 
     /// Registers on `THREAD_LIVE_EVENTS` before cloning the baseline snapshot and `event_seq`.
     /// Any batch with `event_seq <= last_event_seq` is already reflected in `view`; any batch
-    /// with `event_seq > last_event_seq` is guaranteed to arrive on `receiver` in ascending order.
+    /// with `event_seq > last_event_seq` is ordered on the bounded receiver or covered by a reset.
     pub(super) fn subscribe_events(self: &Arc<Self>) -> LoopEventSubscription {
         let key = THREAD_LIVE_EVENTS.at(self.key.clone());
         let state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
@@ -234,34 +237,51 @@ impl OwnerObservation {
         }
     }
 
-    /// Advances `event_seq`, replaces the baseline snapshot under `publication_gate`, publishes
-    /// to `THREAD_LIVE_EVENTS` only when subscribed, and drops the old snapshot outside the lock.
-    pub(super) fn publish_events(&self, view: Arc<ThreadSnapshot>, events: Vec<CoreEvent>) {
+    /// Only the serial Owner publishes. While projecting outside the gate a
+    /// new subscriber still gets the previous view and will receive this delta.
+    pub(super) fn publish_events(&self, view: Arc<ThreadSnapshot>, pending: PendingEvents) {
         let key = THREAD_LIVE_EVENTS.at(self.key.clone());
-        let old_view;
-        let mut published = false;
-        {
-            let mut state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
-            state.event_seq = state
-                .event_seq
-                .checked_add(1)
-                .expect("loop event sequence exhausted");
-            let event_seq = state.event_seq;
-            old_view = std::mem::replace(&mut state.view, Arc::clone(&view));
-            if !state.closed && self.bus.has_subscribers(&key) {
-                let batch = LoopEventBatch::new(
-                    Arc::clone(&self.key.thread_id),
-                    self.key.runtime_epoch,
-                    event_seq,
-                    &state.view,
-                    events,
-                );
-                let _ = self.bus.publish(key, batch);
-                published = true;
-            }
+        let mut state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
+        let event_seq = state
+            .event_seq
+            .checked_add(1)
+            .expect("loop event sequence exhausted");
+        let tracker = state.tracker.take();
+        if state.closed || !self.bus.has_subscribers(&key) {
+            state.event_seq = event_seq;
+            let old = std::mem::replace(&mut state.view, view);
+            drop(state);
+            drop((old, tracker));
+            return;
         }
-        drop(old_view);
-        if published {
+        let previous = Arc::clone(&state.view);
+        drop(state);
+
+        let mut tracker = tracker.unwrap_or_else(|| ModelProgressTracker::from_view(&previous));
+        let commit = pending.commit;
+        let events = pending.project(&view, &mut tracker);
+        let batch = LoopEventBatch::new(
+            Arc::clone(&self.key.thread_id),
+            self.key.runtime_epoch,
+            event_seq,
+            &view,
+            events,
+            commit,
+        );
+
+        let mut state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
+        debug_assert_eq!(state.event_seq + 1, event_seq);
+        state.view = view;
+        state.event_seq = event_seq;
+        state.tracker = Some(tracker);
+        let delivered = !state.closed
+            && matches!(
+                self.bus.publish(key, batch),
+                Ok(pl_bus::PublishOutcome::Delivered { .. })
+            );
+        drop(state);
+        drop(previous);
+        if delivered {
             self.metrics.record_batch();
         }
     }
@@ -600,7 +620,7 @@ mod tests {
             commit_sequence: 1,
             ..Default::default()
         });
-        owner.publish_events(Arc::clone(&previous), vec![]);
+        owner.publish_events(Arc::clone(&previous), PendingEvents::default());
         let mut subscription = owner.subscribe_events();
         assert_eq!(subscription.last_event_seq, 1);
         assert!(Arc::ptr_eq(&subscription.view, &previous));
@@ -609,17 +629,81 @@ mod tests {
             commit_sequence: 2,
             ..Default::default()
         });
-        owner.publish_events(Arc::clone(&updated), vec![]);
+        owner.publish_events(Arc::clone(&updated), PendingEvents::default());
         let next = subscription.receiver.try_recv().unwrap();
         assert_eq!(next.event_seq, subscription.last_event_seq + 1);
         assert_eq!(next.runtime_epoch, subscription.runtime_epoch);
         assert_eq!(next.commit_sequence, updated.commit_sequence);
         let released = Arc::downgrade(&updated);
         drop(updated);
-        owner.publish_events(Arc::default(), vec![]);
+        owner.publish_events(Arc::default(), PendingEvents::default());
         assert!(
             released.upgrade().is_none(),
             "a retained frame pinned the old view"
+        );
+    }
+
+    #[tokio::test]
+    async fn first_observer_and_reset_resume_after_the_exact_visible_prefix() {
+        use crate::model::{
+            ActiveModelProgress, AggregateChannel, ModelProgress, ObservedPart,
+            ObservedPartIdentity,
+        };
+        use crate::thread::{CoreLiveEvent, LiveUpdate};
+
+        let owner = Arc::new(OwnerObservation::new(
+            "prefix",
+            RuntimeEpoch::new(),
+            Arc::default(),
+            Bus::new(),
+            true,
+        ));
+        let publish = |version, part: &ObservedPart| {
+            let view = ThreadSnapshot {
+                model_progress: Some(ActiveModelProgress {
+                    attempt_id: "attempt".into(),
+                    progress: ModelProgress::new(version, vec![part.clone()]),
+                }),
+                ..Default::default()
+            };
+            owner.publish_events(Arc::new(view), PendingEvents::default());
+        };
+        let text = ObservedPart::new(ObservedPartIdentity::Aggregate {
+            channel: AggregateChannel::Text,
+        })
+        .appended("ABC");
+        publish(1, &text);
+        let mut reader = owner.subscribe_events();
+        let next = text.appended("D");
+        publish(2, &next);
+        let Some(LiveUpdate::Delta(batch)) = reader.next_update().await else {
+            panic!("expected first delta after attachment");
+        };
+        assert!(
+            matches!(batch.events.as_slice(), [CoreLiveEvent::TextStreamDelta {
+            text, replace: false, ..
+        }] if text == "D")
+        );
+
+        let big = next.appended(&"x".repeat(crate::thread::MAX_LOOP_EVENT_BATCH_BYTES));
+        publish(3, &big);
+        assert!(matches!(
+            reader.next_update().await,
+            Some(LiveUpdate::Reset)
+        ));
+        assert!(reader.live_baseline().iter().any(|event| matches!(event,
+            CoreLiveEvent::TextStreamDelta { text, .. } if *text == big.text())));
+        // Re-publishing unchanged progress must not duplicate the prefix.
+        publish(3, &big);
+        publish(4, &big.appended("E"));
+        assert!(
+            matches!(reader.next_update().await, Some(LiveUpdate::Delta(batch)) if batch.events.is_empty())
+        );
+        assert!(
+            matches!(reader.next_update().await, Some(LiveUpdate::Delta(batch))
+            if matches!(batch.events.as_slice(), [CoreLiveEvent::TextStreamDelta {
+                text, replace: false, ..
+            }] if text == "E"))
         );
     }
 
@@ -648,7 +732,7 @@ mod tests {
         let mut b_sub = owner_b.subscribe_events();
 
         // Buffer one frame on A's slow subscriber while a_wait stays empty/pending.
-        owner_a.publish_events(Arc::clone(&view), vec![]);
+        owner_a.publish_events(Arc::clone(&view), PendingEvents::default());
         assert_eq!(a_wait.receiver.recv().await.unwrap().event_seq, 1);
         a_sig.mark_current();
 
@@ -684,7 +768,7 @@ mod tests {
         assert!(!post_close.resync());
 
         // Owner B on the same shared Bus continues unaffected.
-        owner_b.publish_events(Arc::clone(&view), vec![]);
+        owner_b.publish_events(Arc::clone(&view), PendingEvents::default());
         assert_eq!(b_sub.receiver.recv().await.unwrap().event_seq, 1);
         owner_b.close();
         shared.close();
@@ -706,7 +790,7 @@ mod tests {
         let mut domain_slow = owner.subscribe_events().receiver;
 
         for step in 0..600u64 {
-            owner.publish_events(Arc::clone(&view), vec![]);
+            owner.publish_events(Arc::clone(&view), PendingEvents::default());
             let batch = domain_fast.try_recv().unwrap();
             assert_eq!(batch.event_seq, step + 1);
         }
@@ -733,14 +817,14 @@ mod tests {
             false,
         ));
 
-        owner.publish_events(Arc::clone(&view), vec![]);
+        owner.publish_events(Arc::clone(&view), PendingEvents::default());
         assert_eq!(owner.metrics().snapshot().0, 0);
         assert!(!bus.has_subscribers(&THREAD_LIVE_EVENTS.at(owner.key().clone())));
 
         for count in [1usize, 10, 100] {
             let mut subs: Vec<_> = (0..count).map(|_| owner.subscribe_events()).collect();
             let before = subs[0].last_event_seq;
-            owner.publish_events(Arc::clone(&view), vec![]);
+            owner.publish_events(Arc::clone(&view), PendingEvents::default());
             for sub in &mut subs {
                 let batch = sub.receiver.recv().await.unwrap();
                 assert_eq!(batch.event_seq, before + 1);
@@ -880,15 +964,14 @@ mod tests {
                 commit_sequence: 3,
                 ..Default::default()
             },
-            vec![CoreEvent::Live(
-                super::super::CoreLiveEvent::TextStreamDelta {
-                    attempt_id: "a".into(),
-                    item_id: "i".into(),
-                    generation: 0,
-                    text: big.clone(),
-                    replace: false,
-                },
-            )],
+            vec![super::super::CoreLiveEvent::TextStreamDelta {
+                attempt_id: "a".into(),
+                item_id: "i".into(),
+                generation: 0,
+                text: big.clone(),
+                replace: false,
+            }],
+            None,
         );
         assert!(batch.is_resync_required());
         assert!(batch.events.is_empty());
@@ -904,22 +987,21 @@ mod tests {
                 commit_sequence: 4,
                 ..Default::default()
             },
-            vec![CoreEvent::Live(
-                super::super::CoreLiveEvent::ModelRecovery {
-                    attempt_id: "a".into(),
-                    status: crate::model::ModelRecoveryStatus {
-                        phase: crate::model::ModelRecoveryPhase::Retrying,
-                        retry: 1,
-                        max_retries: 3,
-                        message: Some(big),
-                        transport: None,
-                        fallback_transport: None,
-                        reason_kind: None,
-                        started_at_ms: None,
-                        retry_after_ms: None,
-                    },
+            vec![super::super::CoreLiveEvent::ModelRecovery {
+                attempt_id: "a".into(),
+                status: crate::model::ModelRecoveryStatus {
+                    phase: crate::model::ModelRecoveryPhase::Retrying,
+                    retry: 1,
+                    max_retries: 3,
+                    message: Some(big),
+                    transport: None,
+                    fallback_transport: None,
+                    reason_kind: None,
+                    started_at_ms: None,
+                    retry_after_ms: None,
                 },
-            )],
+            }],
+            None,
         );
         assert!(recovery_batch.is_resync_required());
         assert!(recovery_batch.events.is_empty());
@@ -963,7 +1045,8 @@ mod tests {
                 commit_sequence: 5,
                 ..Default::default()
             },
-            vec![CoreEvent::Durable(Arc::new(effect))],
+            vec![],
+            Some((&effect).into()),
         );
         assert!(durable_batch.events.is_empty());
         assert!(durable_batch.commit_updated);
@@ -990,7 +1073,7 @@ mod tests {
                         commit_sequence: commit,
                         ..Default::default()
                     }),
-                    vec![],
+                    PendingEvents::default(),
                 );
             }
         });
@@ -1028,7 +1111,7 @@ mod tests {
         ));
         let mut first_sub = first.subscribe_events();
         let mut second_sub = second.subscribe_events();
-        first.publish_events(Arc::default(), vec![]);
+        first.publish_events(Arc::default(), PendingEvents::default());
         assert_eq!(
             first_sub.receiver.try_recv().unwrap().runtime_epoch,
             first.runtime_epoch()

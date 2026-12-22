@@ -926,14 +926,7 @@ impl Owner {
             Some(input.attempt_id.clone())
         };
         self.current_snapshot_missing = false;
-        if let Some((attempt_id, receiver)) = &self.model_progress {
-            let progress = receiver.borrow().clone();
-            self.progress_tracker
-                .observe(attempt_id, &progress, &self.event_bus);
-        }
-        self.progress_tracker
-            .finish_attempt(&input.attempt_id, &self.event_bus);
-        self.model_progress = None;
+        self.finish_model_progress();
         self.observation.clear_foreground(&input.attempt_id);
         let published = self.publish();
         published?;
@@ -957,9 +950,7 @@ impl Owner {
             run.current_step_inputs.clear();
         }
         self.finish_operation_output(attempt_id);
-        self.progress_tracker
-            .finish_attempt(attempt_id, &self.event_bus);
-        self.model_progress = None;
+        self.finish_model_progress();
         self.observation.clear_foreground(attempt_id);
         self.model_members = None;
         self.state.model_execution = None;

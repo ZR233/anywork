@@ -6,7 +6,6 @@ use std::{
 };
 
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
-use pl_bus::RecvError;
 use pl_model::completion::InferenceBillingRecord;
 
 use super::Agent;
@@ -14,9 +13,10 @@ use crate::{
     context::ContextContent,
     model::{ModelConnectionEvent, ModelError},
     thread::{
-        AgentCommittedEvent, AttemptOutcome, CommittedEvents, ContextCompactionEvent, CoreEvent,
-        CoreLiveEvent, EventReadError, LoopEventSubscription, ModelStepLimit, ThreadError,
-        ThreadLifecycle, ThreadSnapshot, ThreadSubscription, ToolDelivery, TurnRecord, TurnState,
+        AgentCommittedEvent, AttemptOutcome, CommittedEvents, ContextCompactionEvent,
+        CoreLiveEvent, EventReadError, LiveUpdate, LoopEventSubscription, ModelStepLimit,
+        ThreadError, ThreadLifecycle, ThreadSnapshot, ThreadSubscription, ToolDelivery, TurnRecord,
+        TurnState,
         input::{
             InputChange, InputDriverOptions, InputExecution, InputInstallation, InputRecord,
             InputState,
@@ -135,7 +135,7 @@ impl<'a> Prompt<'a> {
             blocked: None,
             live,
             live_open: true,
-            live_attempt_id: None,
+            live_source: None,
             live_items: BTreeSet::new(),
             input_id: accepted.input.id.clone(),
             items: VecDeque::from([TurnStreamItem::InputAccepted(accepted)]),
@@ -211,7 +211,7 @@ struct TurnObserver {
     blocked: Option<(u64, TurnStreamError)>,
     live: LoopEventSubscription,
     live_open: bool,
-    live_attempt_id: Option<String>,
+    live_source: Option<(String, u32)>,
     live_items: BTreeSet<String>,
     input_id: String,
     items: VecDeque<TurnStreamItem>,
@@ -298,22 +298,11 @@ impl TurnObserver {
                     }
                     Ok(())
                 },
-                live = self.live.receiver.recv(), if self.live_open && self.turn_id.is_some() => {
-                    match live {
-                        Ok(batch) => {
-                            if batch.runtime_epoch != self.live.runtime_epoch
-                                || batch.is_resync_required()
-                            {
-                                self.resync_live();
-                            } else if batch.event_seq > self.live.last_event_seq {
-                                self.live.last_event_seq = batch.event_seq;
-                                self.live(&batch);
-                            }
-                        }
-                        Err(RecvError::Lagged { .. }) => {
-                            self.resync_live();
-                        }
-                        Err(RecvError::Closed) => self.live_open = false,
+                update = self.live.next_update(), if self.live_open && self.turn_id.is_some() => {
+                    match update {
+                        Some(LiveUpdate::Delta(batch)) => self.live(&batch),
+                        Some(LiveUpdate::Reset) => self.restore_live_text(),
+                        None => self.live_open = false,
                     }
                     Ok(())
                 }
@@ -459,7 +448,7 @@ impl TurnObserver {
     }
 
     fn clear_live_items(&mut self) {
-        self.live_attempt_id = None;
+        self.live_source = None;
         for item_id in std::mem::take(&mut self.live_items) {
             self.items.push_back(TurnStreamItem::TextReplaced {
                 item_id,
@@ -468,12 +457,7 @@ impl TurnObserver {
         }
     }
 
-    fn resync_live(&mut self) {
-        if !self.live.resync() {
-            self.live_open = false;
-            self.clear_live_items();
-            return;
-        }
+    fn restore_live_text(&mut self) {
         let Some(turn_id) = self.turn_id.as_deref() else {
             return;
         };
@@ -506,7 +490,11 @@ impl TurnObserver {
                 next_items.insert(item_id, text);
             }
         }
-        let attempt_changed = self.live_attempt_id.as_deref() != Some(model.attempt_id.as_str());
+        let source = (
+            model.attempt_id.clone(),
+            model.progress.observation().generation,
+        );
+        let attempt_changed = self.live_source.as_ref() != Some(&source);
         for old_item in std::mem::take(&mut self.live_items) {
             if attempt_changed || !next_items.contains_key(&old_item) {
                 self.items.push_back(TurnStreamItem::TextReplaced {
@@ -516,10 +504,10 @@ impl TurnObserver {
             }
         }
         if next_items.is_empty() {
-            self.live_attempt_id = None;
+            self.live_source = None;
             return;
         }
-        self.live_attempt_id = Some(model.attempt_id.clone());
+        self.live_source = Some(source);
         for (item_id, text) in next_items {
             self.live_items.insert(item_id.clone());
             self.items
@@ -532,20 +520,24 @@ impl TurnObserver {
             return;
         };
         for event in &batch.events {
-            let CoreEvent::Live(CoreLiveEvent::TextStreamDelta {
+            let CoreLiveEvent::TextStreamDelta {
                 attempt_id,
                 item_id,
                 text,
                 replace,
-                ..
-            }) = event
+                generation,
+            } = event
             else {
                 continue;
             };
             if batch.turn_for_attempt(attempt_id) == Some(turn_id.as_str()) {
-                if self.live_attempt_id.as_deref() != Some(attempt_id.as_str()) {
+                if self
+                    .live_source
+                    .as_ref()
+                    .is_none_or(|(id, gen_id)| id != attempt_id || gen_id != generation)
+                {
                     self.clear_live_items();
-                    self.live_attempt_id = Some(attempt_id.clone());
+                    self.live_source = Some((attempt_id.clone(), *generation));
                 }
                 self.live_items.insert(item_id.clone());
                 self.items.push_back(if *replace {
@@ -625,7 +617,7 @@ mod input_wait_tests {
             blocked: None,
             live: host.subscribe_events(),
             live_open: true,
-            live_attempt_id: Some("attempt-1".into()),
+            live_source: Some(("attempt-1".into(), 0)),
             live_items: BTreeSet::from(["item-old".into()]),
             input_id: "input-1".into(),
             items: VecDeque::new(),
@@ -639,7 +631,8 @@ mod input_wait_tests {
         };
 
         // Case 1: authoritative cut has no active model progress (e.g., entered tool phase).
-        observer.resync_live();
+        assert!(observer.live.resync());
+        observer.restore_live_text();
         match observer.items.pop_front() {
             Some(TurnStreamItem::TextReplaced { item_id, text }) => {
                 assert_eq!(item_id, "item-old");
@@ -648,10 +641,10 @@ mod input_wait_tests {
             other => panic!("expected empty TextReplaced reset, got {other:?}"),
         }
         assert!(observer.live_items.is_empty());
-        assert!(observer.live_attempt_id.is_none());
+        assert!(observer.live_source.is_none());
 
         // Case 2: switched attempt replaces cleanly and clears stale item from previous attempt.
-        observer.live_attempt_id = Some("attempt-1".into());
+        observer.live_source = Some(("attempt-1".into(), 0));
         observer.live_items.insert("item-old".into());
         let mut next_view = (*observer.live.view).clone();
         next_view.attempts = Arc::from([RequestAttempt {
@@ -680,13 +673,14 @@ mod input_wait_tests {
             observer.live.runtime_epoch,
             observer.live.last_event_seq + 1,
             &next_view,
-            vec![CoreEvent::Live(CoreLiveEvent::TextStreamDelta {
+            vec![CoreLiveEvent::TextStreamDelta {
                 attempt_id: "attempt-2".into(),
                 item_id: "item-new".into(),
                 generation: 0,
                 text: "fresh attempt text".into(),
                 replace: true,
-            })],
+            }],
+            None,
         );
         observer.live(&fresh_live);
         match observer.items.pop_front() {

@@ -1,4 +1,4 @@
-//! Contracts for the single-loop Thread owner and single ordered CoreEvent exit.
+//! Contracts for the single-loop Thread owner and single ordered CoreLiveEvent exit.
 use crate::support;
 
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use any_agent::{
     },
     thread::{
         AttemptOutcome, ModelStepLimit, TurnOutcome, TurnState,
-        events::{CoreEvent, CoreLiveEvent},
+        events::CoreLiveEvent,
         inbox::ThreadMessage,
         interactions::{InteractionRequest, InteractionResolution, InteractionResponse},
     },
@@ -190,13 +190,7 @@ async fn fair_event_loop_settles_concurrent_commands_under_event_backlog() {
         result.unwrap();
     }
 
-    let live_events = support::drain_loop_events(&mut subscription);
-    assert!(
-        live_events
-            .iter()
-            .all(|event| matches!(event, CoreEvent::Live(_))),
-        "lossy domain ring must not retain full Durable commits"
-    );
+    let _ = support::drain_loop_events(&mut subscription);
     let durable = thread.effects().await.unwrap();
     assert!(
         durable.iter().any(|commit| commit
@@ -299,44 +293,33 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
     assert_eq!(completion.outcome, TurnOutcome::Completed);
 
     let events = support::drain_loop_events(&mut subscription);
-    assert!(
-        events
-            .iter()
-            .all(|event| matches!(event, CoreEvent::Live(_))),
-        "lossy domain ring must not retain full Durable commits"
-    );
     let run_started_pos = events
         .iter()
-        .position(|e| {
-            matches!(
-                e,
-                CoreEvent::Live(CoreLiveEvent::RunActivity { execution: Some(_) })
-            )
-        })
+        .position(|e| matches!(e, CoreLiveEvent::RunActivity { execution: Some(_) }))
         .expect("RunActivity(Some) emitted");
     let reasoning_pos = events
         .iter()
-        .position(|e| matches!(e, CoreEvent::Live(CoreLiveEvent::ReasoningDelta { .. })))
+        .position(|e| matches!(e, CoreLiveEvent::ReasoningDelta { .. }))
         .expect("ReasoningDelta emitted");
     let text_start_pos = events
         .iter()
-        .position(|e| matches!(e, CoreEvent::Live(CoreLiveEvent::TextStreamStarted { .. })))
+        .position(|e| matches!(e, CoreLiveEvent::TextStreamStarted { .. }))
         .expect("TextStreamStarted emitted");
     let text_delta_pos = events
         .iter()
-        .position(|e| matches!(e, CoreEvent::Live(CoreLiveEvent::TextStreamDelta { .. })))
+        .position(|e| matches!(e, CoreLiveEvent::TextStreamDelta { .. }))
         .expect("TextStreamDelta emitted");
     let text_end_pos = events
         .iter()
-        .position(|e| matches!(e, CoreEvent::Live(CoreLiveEvent::TextStreamEnded { .. })))
+        .position(|e| matches!(e, CoreLiveEvent::TextStreamEnded { .. }))
         .expect("TextStreamEnded emitted");
     let tool_progress_pos = events
         .iter()
-        .position(|e| matches!(e, CoreEvent::Live(CoreLiveEvent::ToolProgress { .. })))
+        .position(|e| matches!(e, CoreLiveEvent::ToolProgress { .. }))
         .expect("ToolProgress emitted");
-    let CoreEvent::Live(CoreLiveEvent::RunActivity {
+    let CoreLiveEvent::RunActivity {
         execution: Some(started),
-    }) = &events[run_started_pos]
+    } = &events[run_started_pos]
     else {
         unreachable!("matched the start event")
     };
@@ -345,7 +328,7 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
         .rposition(|event| {
             matches!(
                 event,
-                CoreEvent::Live(CoreLiveEvent::ExecutionEnded { execution_id })
+                CoreLiveEvent::ExecutionEnded { execution_id }
                     if execution_id == &started.id
             )
         })
@@ -451,7 +434,7 @@ async fn shared_bus_survives_first_owner_close_and_reclaims_key_on_drop() {
 }
 
 #[tokio::test]
-async fn slow_subscriber_lags_past_ring_512_without_blocking_owner_or_fast_reader() {
+async fn slow_subscriber_recovers_past_ring_capacity_without_blocking_owner_or_fast_reader() {
     let thread = crate::support::start_current("lag-isolation".into(), None)
         .await
         .unwrap();
@@ -475,10 +458,9 @@ async fn slow_subscriber_lags_past_ring_512_without_blocking_owner_or_fast_reade
     }
 
     assert!(matches!(
-        slow.receiver.try_recv(),
-        Err(pl_bus::TryRecvError::Lagged { .. })
+        slow.next_update().await,
+        Some(any_agent::thread::LiveUpdate::Reset)
     ));
-    assert!(slow.resync());
     assert_eq!(slow.view.inbox.len(), 560);
     assert!(thread.api_live_cut().sample.is_none());
     thread.close().await.unwrap();

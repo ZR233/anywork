@@ -33,7 +33,8 @@ pub mod interactions;
 pub mod journal;
 mod loop_events;
 pub use loop_events::{
-    LOOP_EVENT_RING_CAPACITY, LoopEventBatch, LoopEventSubscription, MAX_LOOP_EVENT_BATCH_BYTES,
+    LOOP_EVENT_RING_CAPACITY, LiveUpdate, LoopEventBatch, LoopEventSubscription,
+    MAX_LOOP_EVENT_BATCH_BYTES,
 };
 mod observation;
 pub use observation::{AgentCommittedEvent, AgentSnapshot, CommittedEvents, EventReadError};
@@ -64,7 +65,7 @@ pub use task_access::{NestedToolDeclaration, ProcessObservation, ProcessWait, Ta
 mod nested;
 mod turn;
 pub(crate) mod usage;
-pub use events::{CoreEvent, CoreLiveEvent};
+pub use events::CoreLiveEvent;
 pub use journal::{ContextCompactionEvent, ContextCompactionOutcome, ThreadEffectBatch};
 use owner::{Owner, PendingCall};
 pub use subscription::ThreadSubscription;

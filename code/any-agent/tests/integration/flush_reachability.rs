@@ -552,7 +552,7 @@ impl ModelSession for WaitThenReply {
 
 #[tokio::test]
 async fn join_keeps_storage_wait_visible_until_recovery_or_stop() {
-    use any_agent::thread::{CoreEvent, CoreLiveEvent, ExecutionPhase, input::InputDriverOptions};
+    use any_agent::thread::{CoreLiveEvent, ExecutionPhase, input::InputDriverOptions};
 
     for stop in [false, true] {
         let (store, link) = Store::attach();
@@ -581,8 +581,8 @@ async fn join_keeps_storage_wait_visible_until_recovery_or_stop() {
                     .await
             })
         };
-        let next_phase = |event: &CoreEvent| match event {
-            CoreEvent::Live(CoreLiveEvent::RunActivity { execution }) => {
+        let next_phase = |event: &CoreLiveEvent| match event {
+            CoreLiveEvent::RunActivity { execution } => {
                 execution.as_ref().map(|execution| execution.phase)
             }
             _ => None,

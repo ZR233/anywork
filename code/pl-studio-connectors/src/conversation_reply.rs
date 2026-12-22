@@ -1,5 +1,5 @@
 //! Maps Core live previews and committed steps onto a platform reply.
-use any_agent::thread::{CoreEvent, CoreLiveEvent, LoopEventSubscription};
+use any_agent::thread::{CoreLiveEvent, LiveUpdate, LoopEventSubscription};
 use anyhow::Result;
 use std::{collections::BTreeMap, future::Future, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -31,154 +31,121 @@ async fn observe_previews(
     stream: &mut impl ReplyStream,
     completed: &CancellationToken,
 ) {
-    let mut segments = BTreeMap::<String, String>::new();
-    let mut attempt = String::new();
-    let mut dirty = false;
-    let mut displayed = false;
+    let mut preview = Preview::default();
     let mut ticks = tokio::time::interval(Duration::from_millis(200));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             biased;
             () = completed.cancelled() => return,
-            _ = ticks.tick(), if dirty => {
-                dirty = false;
-                let preview = segments.values().map(String::as_str).collect::<Vec<_>>().join("\n");
-                if let Err(error) = stream.update_preview(&preview).await {
-                    tracing::debug!(%error, "connector preview update failed");
-                } else {
-                    displayed = true;
+            _ = ticks.tick(), if preview.dirty => preview.flush(stream).await,
+            update = events.next_update() => match update {
+                Some(LiveUpdate::Reset) => preview.restore(&events, stream).await,
+                Some(LiveUpdate::Delta(batch)) => {
+                    let foreground = batch.events.iter().filter(|event| batch.is_current_live_source(event));
+                    preview.apply(batch.commit_has_tool_calls, foreground, stream).await;
                 }
-            }
-            item = events.receiver.recv() => {
-                let batch = match item {
-                    Ok(batch) => batch,
-                    // `resync()` returns false once the Owner is closed; on `Lagged` it
-                    // atomically re-registers and refreshes the authoritative baseline cut.
-                    Err(_) => {
-                        if !apply_resync(&mut events, stream, &mut segments, &mut attempt, &mut dirty, &mut displayed).await {
-                            return;
-                        }
-                        continue;
-                    }
-                };
-                if batch.commit_has_tool_calls {
-                    segments.clear();
-                    dirty = false;
-                    displayed = false;
-                    if let Err(error) = stream.reset_preview().await {
-                        tracing::debug!(%error, "connector preview reset failed");
-                    }
-                }
-                if batch.is_resync_required() || batch.runtime_epoch != events.runtime_epoch {
-                    if !apply_resync(&mut events, stream, &mut segments, &mut attempt, &mut dirty, &mut displayed).await {
-                        return;
-                    }
-                    continue;
-                }
-                if batch.event_seq <= events.last_event_seq {
-                    continue;
-                }
-                events.last_event_seq = batch.event_seq;
-                for event in &batch.events {
-                    if completed.is_cancelled() {
-                        return;
-                    }
-                    if let CoreEvent::Live(CoreLiveEvent::TextStreamDelta {
-                        attempt_id,
-                        item_id,
-                        text,
-                        replace,
-                        ..
-                    }) = event
-                    {
-                        if attempt != *attempt_id {
-                            segments.clear();
-                            attempt.clone_from(attempt_id);
-                        }
-                        let current = segments.entry(item_id.clone()).or_default();
-                        if *replace {
-                            current.clear();
-                        }
-                        current.push_str(text);
-                        dirty = true;
-                    }
-                }
+                None => return,
             }
         }
     }
 }
 
-/// Rebuilds preview state from the authoritative Owner cut after `Lagged`, `resync_required`,
-/// or epoch mismatch. Returns `false` if the Owner has closed.
-///
-/// Clears any already-displayed external preview when the authoritative cut has no active model
-/// text (for example after entering a tool phase and missing the durable tool-call reset), and
-/// replaces immediately when recovering across an attempt change or over previously shown text.
-async fn apply_resync(
-    events: &mut LoopEventSubscription,
-    stream: &mut impl ReplyStream,
-    segments: &mut BTreeMap<String, String>,
-    attempt: &mut String,
-    dirty: &mut bool,
-    displayed: &mut bool,
-) -> bool {
-    if !events.resync() {
-        return false;
-    }
-    let previous_attempt = attempt.clone();
-    rebuild_preview(events, segments, attempt, dirty);
-    if segments.is_empty() {
-        if *displayed {
-            *displayed = false;
-            if let Err(error) = stream.reset_preview().await {
-                tracing::debug!(%error, "connector preview reset failed after resync");
-            }
+#[derive(Default)]
+struct Preview {
+    segments: BTreeMap<String, String>,
+    source: Option<(String, u32)>,
+    dirty: bool,
+    displayed: bool,
+}
+
+impl Preview {
+    async fn apply<'a>(
+        &mut self,
+        committed_tools: bool,
+        events: impl IntoIterator<Item = &'a CoreLiveEvent>,
+        stream: &mut impl ReplyStream,
+    ) {
+        // The final model delta precedes the tool commit in the same publication.
+        // The commit wins, including over a queued platform refresh.
+        if committed_tools {
+            self.clear();
+            self.reset(stream).await;
+            return;
         }
-    } else if *displayed || (!previous_attempt.is_empty() && *attempt != previous_attempt) {
-        *dirty = false;
-        let preview = segments
+        for event in events {
+            self.accept(event);
+        }
+    }
+
+    async fn restore(&mut self, events: &LoopEventSubscription, stream: &mut impl ReplyStream) {
+        let previous = self.source.take();
+        self.clear();
+        for event in events.live_baseline() {
+            self.accept(&event);
+        }
+        if self.segments.is_empty() {
+            if self.displayed {
+                self.reset(stream).await;
+            }
+        } else if self.displayed || (previous.is_some() && previous != self.source) {
+            self.flush(stream).await;
+        }
+    }
+
+    fn accept(&mut self, event: &CoreLiveEvent) {
+        let CoreLiveEvent::TextStreamDelta {
+            attempt_id,
+            generation,
+            item_id,
+            text,
+            replace,
+        } = event
+        else {
+            return;
+        };
+        if self
+            .source
+            .as_ref()
+            .is_none_or(|(id, gen_id)| id != attempt_id || gen_id != generation)
+        {
+            self.segments.clear();
+            self.source = Some((attempt_id.clone(), *generation));
+        }
+        let current = self.segments.entry(item_id.clone()).or_default();
+        if *replace {
+            current.clear();
+        }
+        current.push_str(text);
+        self.dirty = true;
+    }
+
+    fn clear(&mut self) {
+        self.segments.clear();
+        self.source = None;
+        self.dirty = false;
+    }
+
+    async fn reset(&mut self, stream: &mut impl ReplyStream) {
+        if let Err(error) = stream.reset_preview().await {
+            tracing::debug!(%error, "connector preview reset failed");
+        } else {
+            self.displayed = false;
+        }
+    }
+
+    async fn flush(&mut self, stream: &mut impl ReplyStream) {
+        self.dirty = false;
+        let preview = self
+            .segments
             .values()
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join("\n");
         if let Err(error) = stream.update_preview(&preview).await {
-            tracing::debug!(%error, "connector preview replace failed after resync");
+            tracing::debug!(%error, "connector preview update failed");
         } else {
-            *displayed = true;
-        }
-    }
-    true
-}
-
-fn rebuild_preview(
-    events: &LoopEventSubscription,
-    segments: &mut BTreeMap<String, String>,
-    attempt: &mut String,
-    dirty: &mut bool,
-) {
-    segments.clear();
-    attempt.clear();
-    *dirty = false;
-    for event in events.live_baseline() {
-        if let CoreLiveEvent::TextStreamDelta {
-            attempt_id,
-            item_id,
-            text,
-            replace,
-            ..
-        } = event
-        {
-            if *attempt != attempt_id {
-                segments.clear();
-                *attempt = attempt_id;
-            }
-            let current = segments.entry(item_id).or_default();
-            if replace {
-                current.clear();
-            }
-            current.push_str(&text);
-            *dirty = true;
+            self.displayed = true;
         }
     }
 }
@@ -275,6 +242,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_replaces_the_same_item_and_tool_commit_discards_its_tail() {
+        let delta = |generation, text: &str| CoreLiveEvent::TextStreamDelta {
+            attempt_id: "attempt".into(),
+            item_id: "same-item".into(),
+            generation,
+            text: text.to_owned(),
+            replace: false,
+        };
+        let mut stream = RecordingStream::default();
+        let mut preview = Preview::default();
+        preview
+            .apply(false, &[delta(0, "old"), delta(1, "fresh")], &mut stream)
+            .await;
+        preview.flush(&mut stream).await;
+        assert_eq!(stream.updates, ["fresh"]);
+        preview
+            .apply(false, &[delta(1, "pending")], &mut stream)
+            .await;
+        preview.apply(true, &[delta(1, "tail")], &mut stream).await;
+        assert_eq!(stream.resets, 1);
+        assert!(!preview.dirty);
+        assert!(preview.segments.is_empty());
+        assert!(stream.updates.is_empty());
+    }
+
+    #[tokio::test]
     async fn resync_with_empty_cut_resets_previously_displayed_preview() -> Result<()> {
         let (tx, _rx) = mpsc::unbounded_channel();
         let host = AgentHost::start_current(
@@ -286,54 +279,29 @@ mod tests {
         )?;
         let mut events = host.subscribe_events();
         let mut stream = RecordingStream::default();
-        let mut segments = BTreeMap::from([("item-1".to_owned(), "stale preview".to_owned())]);
-        let mut attempt = "att-1".to_owned();
-        let mut dirty = false;
-        let mut displayed = true;
+        let mut preview = Preview {
+            segments: BTreeMap::from([("item-1".to_owned(), "stale preview".to_owned())]),
+            source: Some(("att-1".into(), 0)),
+            displayed: true,
+            dirty: true,
+        };
         stream.update_preview("stale preview").await?;
 
-        // Authoritative Owner cut has no active model progress (e.g., entered tool phase).
-        let alive = apply_resync(
-            &mut events,
-            &mut stream,
-            &mut segments,
-            &mut attempt,
-            &mut dirty,
-            &mut displayed,
-        )
-        .await;
-        assert!(alive);
-        assert!(segments.is_empty());
-        assert!(attempt.is_empty());
-        assert!(!dirty);
-        assert!(!displayed);
+        assert!(events.resync());
+        preview.restore(&events, &mut stream).await;
+        assert!(preview.segments.is_empty());
+        assert!(preview.source.is_none());
+        assert!(!preview.dirty);
+        assert!(!preview.displayed);
         assert_eq!(stream.resets, 1);
         assert!(stream.updates.is_empty());
 
-        // Calling resync again with nothing displayed must NOT spam redundant resets.
-        let alive = apply_resync(
-            &mut events,
-            &mut stream,
-            &mut segments,
-            &mut attempt,
-            &mut dirty,
-            &mut displayed,
-        )
-        .await;
-        assert!(alive);
+        assert!(events.resync());
+        preview.restore(&events, &mut stream).await;
         assert_eq!(stream.resets, 1);
 
         host.close().await?;
-        let alive = apply_resync(
-            &mut events,
-            &mut stream,
-            &mut segments,
-            &mut attempt,
-            &mut dirty,
-            &mut displayed,
-        )
-        .await;
-        assert!(!alive);
+        assert!(events.next_update().await.is_none());
         Ok(())
     }
 
@@ -349,27 +317,21 @@ mod tests {
         )?;
         let mut events = host.subscribe_events();
         let mut stream = RecordingStream::default();
-        let mut segments = BTreeMap::from([("item-1".to_owned(), "old-att-1".to_owned())]);
-        let mut attempt = "att-1".to_owned();
-        let mut dirty = false;
+        let mut preview = Preview {
+            segments: BTreeMap::from([("item-1".to_owned(), "old-att-1".to_owned())]),
+            source: Some(("att-1".into(), 0)),
+            displayed: true,
+            dirty: true,
+        };
         stream.update_preview("old-att-1").await?;
 
-        // Simulate authoritative Owner cut moving to attempt 2 with new text.
         events.view = Arc::new(text_progress_snapshot("att-2", "fresh-att-2"));
-        let previous_attempt = attempt.clone();
-        rebuild_preview(&events, &mut segments, &mut attempt, &mut dirty);
-        assert_eq!(attempt, "att-2");
-        assert_ne!(attempt, previous_attempt);
+        preview.restore(&events, &mut stream).await;
+        assert_eq!(preview.source, Some(("att-2".into(), 0)));
         assert_eq!(
-            segments.values().cloned().collect::<Vec<_>>(),
+            preview.segments.values().collect::<Vec<_>>(),
             vec!["fresh-att-2"]
         );
-        let preview = segments
-            .values()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n");
-        stream.update_preview(&preview).await?;
         assert_eq!(
             stream.updates.last().map(String::as_str),
             Some("fresh-att-2")

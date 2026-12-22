@@ -124,7 +124,7 @@ impl ModelSession for ScriptedModel {
 
 pub fn drain_loop_events(
     subscription: &mut any_agent::thread::LoopEventSubscription,
-) -> Vec<any_agent::thread::CoreEvent> {
+) -> Vec<any_agent::thread::CoreLiveEvent> {
     use pl_bus::TryRecvError;
     let mut events = Vec::new();
     loop {
