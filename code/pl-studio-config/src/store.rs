@@ -557,7 +557,7 @@ mod tests {
         config.ui.compact_timeline = true;
         store.save(&config)?;
         let path = store.paths().config_file();
-        let empty: toml::Value = toml::from_str(&std::fs::read_to_string(&path)?)?;
+        let empty: toml::Value = toml::from_str(&std::fs::read_to_string(path)?)?;
         assert!(
             empty["ui"]
                 .get("chat_gpt_plan_acknowledged_users")
@@ -568,7 +568,7 @@ mod tests {
         let keys = vec!["a1".repeat(32), "b2".repeat(32)];
         config.ui.chat_gpt_plan_acknowledged_users = keys.clone();
         store.save(&config)?;
-        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path)?)?;
+        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(path)?)?;
         assert_eq!(
             saved["ui"]["chat_gpt_plan_acknowledged_users"],
             toml::Value::Array(keys.iter().cloned().map(toml::Value::String).collect())

@@ -1,11 +1,7 @@
-import 'dart:async';
-
 import 'package:anywork_client/models.dart'
     show UsageCostGroupBy, StudioAgentView;
-import 'package:anywork_client/accounts.dart' show ChatGptConnectionState;
 
 import '../../../../domain/models/cost_ledger.dart';
-import '../../../../platform/chatgpt_usage_launcher.dart';
 import '../../../../presentation/providers/account_domains.dart';
 import '../../../../presentation/providers/project_store.dart';
 import '../../../../presentation/providers/cost_ledger_provider.dart';
@@ -24,9 +20,14 @@ import '../views/statistics_view.dart';
 /// already built while that projection is unchanged, so a publication that
 /// touches one partition never rebuilds another panel or an unchanged row.
 class StatisticsConnector extends ConsumerStatefulWidget {
-  const StatisticsConnector({required this.visible, super.key});
+  const StatisticsConnector({
+    required this.visible,
+    this.onManageChatGptUsage,
+    super.key,
+  });
 
   final bool visible;
+  final VoidCallback? onManageChatGptUsage;
 
   @override
   ConsumerState<StatisticsConnector> createState() =>
@@ -106,22 +107,13 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
     // These are display projections only. Do not acquire unrelated directory
     // demands while the costs pane is hidden.
     final displayGroup = ledger?.value == null ? _lastGroupBy : _groupBy;
-    final accounts = showsCosts ? ref.watch(accountsStateProvider) : null;
     final accountNames =
-        accounts != null && displayGroup == UsageCostGroupBy.account
+        ledger != null && displayGroup == UsageCostGroupBy.account
         ? {
-            for (final account in accounts.accounts)
+            for (final account in ref.watch(accountsStateProvider).accounts)
               account.identity.accountId: account.name,
           }
         : const <String, String>{};
-    final hasChatGptPlan =
-        accounts != null &&
-        !accounts.stale &&
-        accounts.accounts.any(
-          (account) =>
-              account.chatgptConnection ==
-              ChatGptConnectionState.connectedWithSubscription,
-        );
     final showAgents = ledger != null && displayGroup == UsageCostGroupBy.agent;
     if (showAgents) ref.watch(agentDirectoryDemandProvider);
     final agents = showAgents
@@ -148,9 +140,7 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
                 projection: ledger.value ?? _lastProjection,
                 snapshotGroupBy: ledger.value == null ? _lastGroupBy : _groupBy,
                 accountNames: accountNames,
-                onManageChatGptUsage: hasChatGptPlan
-                    ? () => unawaited(openChatGptUsage(context, ref))
-                    : null,
+                onManageChatGptUsage: widget.onManageChatGptUsage,
                 agents: agents,
                 loading: ledger.isLoading,
                 error: ledger.hasError,

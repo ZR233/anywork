@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:anywork_client/accounts.dart' show ChatGptConnectionState;
 import 'package:anywork_client/studio_client.dart'
     show DeepSeekWebFetchEnabledCommand, DeepSeekWebSearchEnabledCommand;
 import 'package:material_ui/material_ui.dart';
@@ -5,6 +8,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/theme/studio_tokens.dart';
 import '../../app/routing/app_route.dart';
+import '../../platform/chatgpt_usage_launcher.dart';
+import '../../presentation/providers/account_domains.dart';
 import '../../presentation/providers/client_provider.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../shared/studio_driver_keys.dart';
@@ -21,7 +26,10 @@ import 'settings_section.dart';
 import 'settings_security_tab.dart';
 import 'settings_skills_tab.dart';
 import 'settings_ssh_tab.dart';
+import 'statistics/state/statistics_view_state.dart' show StatisticsSection;
 import 'statistics/statistics.dart';
+import 'statistics/view_models/statistics_view_model.dart'
+    show statisticsViewModelProvider;
 import 'settings_views.dart';
 import 'bots/bots.dart';
 
@@ -209,6 +217,43 @@ class _ProvidersSettingsTab extends ConsumerWidget {
   }
 }
 
+class _StatisticsSettingsTab extends ConsumerWidget {
+  const _StatisticsSettingsTab({required this.visible});
+
+  final bool visible;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final showsCosts =
+        visible &&
+        ref.watch(
+          statisticsViewModelProvider.select(
+            (state) => state.section == StatisticsSection.costs,
+          ),
+        );
+    // The cost ledger describes recorded costs, not current plan access.
+    final hasChatGptPlan =
+        showsCosts &&
+        ref.watch(
+          accountsStateProvider.select(
+            (state) =>
+                !state.stale &&
+                state.accounts.any(
+                  (account) =>
+                      account.chatgptConnection ==
+                      ChatGptConnectionState.connectedWithSubscription,
+                ),
+          ),
+        );
+    return StatisticsConnector(
+      visible: visible,
+      onManageChatGptUsage: hasChatGptPlan
+          ? () => unawaited(openChatGptUsage(context, ref))
+          : null,
+    );
+  }
+}
+
 class _InstructionsSettingsTab extends ConsumerWidget {
   const _InstructionsSettingsTab();
 
@@ -325,7 +370,7 @@ class _SettingsScaffold extends ConsumerWidget {
       McpTab(tabIndex: SettingsSection.mcp.index),
       LspTab(tabIndex: SettingsSection.lsp.index),
       const SshTab(),
-      StatisticsConnector(
+      _StatisticsSettingsTab(
         visible: visibleTab == SettingsSection.statistics.index,
       ),
       const SecurityTab(),
