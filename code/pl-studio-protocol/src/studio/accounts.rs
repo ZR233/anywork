@@ -42,6 +42,8 @@ pub struct AccountSummary {
     pub display_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chatgpt_account: Option<crate::ChatGptAccountInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatgpt_connection: Option<crate::ChatGptConnectionState>,
     pub is_default: bool,
     pub billing_kind: Option<crate::BillingKind>,
 

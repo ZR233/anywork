@@ -24,6 +24,8 @@ pub struct ModelRuntime {
     pub(super) account_id: String,
     pub(super) endpoint: ProtocolEndpoint,
     pub(super) http_client: reqwest::Client,
+    #[cfg(test)]
+    pub(super) http_fixture_origin: Option<reqwest::Url>,
     pub(super) model: ModelDefinition,
     pub(super) codec: &'static dyn WireCodec,
     pub(super) error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
@@ -47,6 +49,18 @@ impl ModelRuntime {
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
         files: &dyn pl_model_wire::files::ProtocolFiles,
     ) -> Result<Self> {
+        let compaction_mode = if route.endpoint.chatgpt_subscription().is_some() {
+            use crate::config::{RemoteCompactionPolicy, ResolvedCompactionMode};
+            if route.remote_compaction_policy == RemoteCompactionPolicy::Enabled {
+                return Err(PureError::ConfigError(
+                    "ChatGPT does not support native remote compaction; choose Auto or Disabled"
+                        .into(),
+                ));
+            }
+            ResolvedCompactionMode::TextSummary
+        } else {
+            route.compaction_mode
+        };
         pl_model_wire::service_tiers::validate(&route.model, route.service_tier.as_deref())?;
         let runtime = Self::bind_with_files(
             route.account_id.as_str(),
@@ -61,7 +75,7 @@ impl ModelRuntime {
             context: route.context,
             service_tier: route.service_tier,
             remote_compaction_policy: route.remote_compaction_policy,
-            compaction_mode: route.compaction_mode,
+            compaction_mode,
             ..runtime
         })
     }
@@ -98,6 +112,8 @@ impl ModelRuntime {
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
         files: &dyn pl_model_wire::files::ProtocolFiles,
     ) -> Result<Self> {
+        validate_chatgpt_service_capabilities(&endpoint)?;
+        endpoint.validate_chatgpt_binding(&model)?;
         let files = files.bind(&endpoint, &model)?;
         Self::bind_inner(account_id, endpoint, model, codec, error_policy, files)
     }
@@ -125,7 +141,14 @@ impl ModelRuntime {
                 "account id cannot be empty".to_string(),
             ));
         }
-        let http_client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        let builder = if endpoint.chatgpt_subscription().is_some() {
+            // SIWC credentials are restricted to the official resource, without system proxies.
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        let http_client = builder
             .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(super::transport_policy::HTTP_CONNECT_TIMEOUT)
@@ -143,11 +166,14 @@ impl ModelRuntime {
             compaction_mode: crate::config::resolve_compaction_mode(
                 crate::config::RemoteCompactionPolicy::Auto,
                 model.extra.binding.transport.protocol,
-                endpoint.service_capabilities.remote_compaction,
+                endpoint.chatgpt_subscription().is_none()
+                    && endpoint.service_capabilities.remote_compaction,
             ),
             account_id: account_id.clone(),
             endpoint,
             http_client,
+            #[cfg(test)]
+            http_fixture_origin: None,
             files: Arc::new(files),
             location_resolver: None,
             run_budget: None,
@@ -271,7 +297,8 @@ impl ModelRuntime {
     /// Returns a real remote compaction capability only when the endpoint declares support.
     pub fn compaction(&self) -> Option<RemoteCompaction<'_>> {
         let runtime = self;
-        (runtime.compaction_mode == crate::config::ResolvedCompactionMode::NativeRemoteV2
+        (runtime.endpoint.chatgpt_subscription().is_none()
+            && runtime.compaction_mode == crate::config::ResolvedCompactionMode::NativeRemoteV2
             && runtime.model().extra.binding.transport.protocol == WireApi::Responses
             && runtime
                 .model()
@@ -282,6 +309,34 @@ impl ModelRuntime {
                 .contains(&crate::protocol::ConnectionMode::Http))
         .then_some(RemoteCompaction { runtime })
     }
+}
+
+pub(super) fn validate_chatgpt_service_capabilities(endpoint: &ProtocolEndpoint) -> Result<()> {
+    if endpoint.chatgpt_subscription().is_some() {
+        let capabilities = &endpoint.service_capabilities;
+        for (enabled, capability) in [
+            (
+                capabilities.files != crate::protocol::FileUploadCapability::NONE,
+                "files",
+            ),
+            (capabilities.image_generation.is_some(), "image_generation"),
+            (
+                capabilities.responses_tools.programmatic_tool_calling,
+                "programmatic_tool_calling",
+            ),
+            (
+                capabilities.web_search.standalone.is_some(),
+                "standalone web search",
+            ),
+        ] {
+            if enabled {
+                return Err(PureError::ConfigError(format!(
+                    "ChatGPT subscription does not support {capability}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Native compaction capability exposed only by endpoints that declare support.
@@ -381,5 +436,98 @@ impl RemoteCompaction<'_> {
             &mut super::invocation::InvocationReport::default(),
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::super::invocation::chatgpt_tests::fixture_for;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn only_subscription_http_client_bypasses_system_proxy() {
+        const PROBE_ORIGIN: &str = "ANYWORK_TEST_MODEL_PROXY_PROBE_ORIGIN";
+        if let Ok(url) = std::env::var(PROBE_ORIGIN) {
+            for (subscription, expected) in [(false, "proxy"), (true, "origin")] {
+                let (_temp, runtime) = fixture_for(subscription);
+                // Exercise the actual client retained by each binding, against a
+                // loopback origin. No subscription credential or public request is used.
+                let result = runtime
+                    .http_client
+                    .get(&url)
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap();
+                assert_eq!(result, expected, "subscription={subscription}");
+            }
+            return;
+        }
+
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+        // Give only this subprocess the proxy environment; never mutate the parallel test runner.
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "runtime::client::proxy_tests::only_subscription_http_client_bypasses_system_proxy",
+            ])
+            .env(
+                PROBE_ORIGIN,
+                format!("http://{}", origin.local_addr().unwrap()),
+            )
+            .env_remove("REQUEST_METHOD")
+            .env("NO_PROXY", "unrelated.invalid")
+            .env("HTTP_PROXY", &proxy_url)
+            .env("HTTPS_PROXY", &proxy_url)
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(20), async {
+            // Cancel both listeners if the child exits early; the child checks both response
+            // bodies, so success also proves that each listener answered the expected route.
+            let mut child = std::pin::pin!(child.output());
+            tokio::select! {
+                output = &mut child => output,
+                () = async {
+                    tokio::join!(respond_once(origin, "origin"), respond_once(proxy, "proxy"));
+                } => child.await,
+            }
+        })
+        .await
+        .expect("isolated proxy regression timed out")
+        .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "isolated proxy regression failed: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    async fn respond_once(listener: TcpListener, body: &str) {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        loop {
+            let mut line = String::new();
+            assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        );
+        socket
+            .get_mut()
+            .write_all(response.as_bytes())
+            .await
+            .unwrap();
     }
 }

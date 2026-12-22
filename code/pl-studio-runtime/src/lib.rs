@@ -142,8 +142,6 @@ pub use pl_model::model::{
 };
 pub use pl_model::runtime::{ModelRecoveryStopReason, PromptPrefixChangedReason};
 pub use pl_model_auth::chatgpt::ChatGptAccountInfo;
-#[cfg(test)]
-pub(crate) use pl_model_auth::chatgpt::CodexAccountInfo;
 pub use pl_protocol::{
     AgentBackendKind, AgentId, AgentThreadIdentity, AgentWorkspaceAssignmentSnapshot,
     AgentWorkspaceMode, DelegationMode, DelegationPreference, DelegationSettings,

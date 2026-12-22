@@ -11,10 +11,7 @@ pub static ADAPTER: Adapter = Adapter {
     error_policy: &crate::error::MiniMaxErrorPolicy,
     api_key_header: ApiKeyHeaderScheme::AuthorizationBearer,
     responses_instruction_role: InstructionWireRole::System,
-    discovery: DiscoveryPolicy {
-        send_client_version: false,
-        ..DiscoveryPolicy::COMPATIBLE
-    },
+    discovery: DiscoveryPolicy::COMPATIBLE,
     discovery_query_params: &[],
     discovery_page_token_param: None,
     files: &crate::media::MiniMaxFiles,

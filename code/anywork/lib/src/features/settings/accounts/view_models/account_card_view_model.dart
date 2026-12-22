@@ -92,7 +92,9 @@ class AccountCardViewModel extends _$AccountCardViewModel {
 
   int? _queryRevision(AccountSummary? account) =>
       _key.kind == AccountKind.native
-      ? account?.usageQueryRevision
+      ? (account?.chatgptConnection == null
+            ? account?.usageQueryRevision
+            : null)
       : (_canQueryAcpUsage(account) ? account?.acpConnectionRevision : null);
 
   void setStrings(AccountStrings strings) {
@@ -455,9 +457,10 @@ class AccountCardViewModel extends _$AccountCardViewModel {
           ? AccountRowContent.native(
               billing: displayBilling(account.billingKind),
               displayEndpoint: account.displayEndpoint,
-              accountLabel:
-                  account.chatgptAccount?.email ??
-                  account.chatgptAccount?.codex?.accountId,
+              accountLabel: account.chatgptAccount?.email,
+              chatGptConnection: displayChatGptConnection(
+                account.chatgptConnection,
+              ),
               usage: projectUsage(
                 account,
                 _usage.state.value,

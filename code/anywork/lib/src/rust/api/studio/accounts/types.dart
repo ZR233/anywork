@@ -282,6 +282,7 @@ class BridgeAccountSummary {
   final String? brandKey;
   final String? displayEndpoint;
   final BridgeChatGptAccountInfo? chatgptAccount;
+  final BridgeChatGptConnectionState? chatgptConnection;
   final bool isDefault;
   final BridgeBillingKind? billingKind;
   final BridgeBillingPolicy? billingPolicy;
@@ -304,6 +305,7 @@ class BridgeAccountSummary {
     this.brandKey,
     this.displayEndpoint,
     this.chatgptAccount,
+    this.chatgptConnection,
     required this.isDefault,
     this.billingKind,
     this.billingPolicy,
@@ -324,6 +326,7 @@ class BridgeAccountSummary {
       brandKey.hashCode ^
       displayEndpoint.hashCode ^
       chatgptAccount.hashCode ^
+      chatgptConnection.hashCode ^
       isDefault.hashCode ^
       billingKind.hashCode ^
       billingPolicy.hashCode ^
@@ -346,6 +349,7 @@ class BridgeAccountSummary {
           brandKey == other.brandKey &&
           displayEndpoint == other.displayEndpoint &&
           chatgptAccount == other.chatgptAccount &&
+          chatgptConnection == other.chatgptConnection &&
           isDefault == other.isDefault &&
           billingKind == other.billingKind &&
           billingPolicy == other.billingPolicy &&

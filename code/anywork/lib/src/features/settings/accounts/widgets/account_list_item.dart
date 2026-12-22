@@ -10,6 +10,8 @@ import 'account_usage_view.dart';
 import 'account_usage_refresh_frame.dart';
 import 'acp_upgrade_banner.dart';
 
+import 'chatgpt_connection_labels.dart';
+
 class AccountListItem extends StatelessWidget {
   const AccountListItem({
     required this.value,
@@ -42,6 +44,11 @@ class AccountListItem extends StatelessWidget {
         acpContent?.upgrade?.phase == AcpUpgradePhase.updateAvailable;
 
     final subtitle = switch (value.content) {
+      NativeAccountRowContent(
+        :final accountLabel,
+        chatGptConnection: Object(),
+      ) =>
+        accountLabel,
       NativeAccountRowContent(:final accountLabel, :final displayEndpoint) =>
         accountLabel ?? displayEndpoint,
       AcpAccountRowContent(:final sourceLabel, :final versionLabel) => [
@@ -68,6 +75,13 @@ class AccountListItem extends StatelessWidget {
             indicator: scheme.onSurfaceVariant,
           )
         : switch (value.content) {
+            NativeAccountRowContent(:final chatGptConnection?) =>
+              AccountStatusBadge(
+                label: chatGptConnectionLabel(l10n, chatGptConnection),
+                background: scheme.surfaceContainerHighest,
+                indicator: scheme.onSurfaceVariant,
+                labelLayout: AccountStatusLabelLayout.singleLine,
+              ),
             NativeAccountRowContent(:final billing) => AccountBillingBadge(
               billing: billing,
               labelLayout: AccountStatusLabelLayout.singleLine,

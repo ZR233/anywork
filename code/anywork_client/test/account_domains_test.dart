@@ -261,14 +261,38 @@ final class _Port
     PatchAccountCommand command, {
     required OperationId operationId,
   }) => patch!(revision, command, operationId);
+  ({bool confirmLegacyRebind, bool requestPlanConsent})? loginOptions;
+  String? discardedRegistration;
+  String? signedOutAccount;
+  ChatGptSignOutResult signOutResult = ChatGptSignOutResult.remoteConfirmed;
+
   @override
   Future<ChatGptLoginCommandReply> startChatGptLogin({
     required String loginId,
     required String editorId,
     required String accountId,
-  }) =>
-      startChatGptLoginReply?.call(loginId, editorId, accountId) ??
-      Future.error(UnsupportedError('ChatGPT login is unused in this test'));
+    required bool confirmLegacyRebind,
+    required bool requestPlanConsent,
+  }) {
+    loginOptions = (
+      confirmLegacyRebind: confirmLegacyRebind,
+      requestPlanConsent: requestPlanConsent,
+    );
+    return startChatGptLoginReply?.call(loginId, editorId, accountId) ??
+        Future.error(UnsupportedError('ChatGPT login is unused in this test'));
+  }
+
+  @override
+  Future<void> discardChatGptPendingRegistration(String accountId) async {
+    discardedRegistration = accountId;
+  }
+
+  @override
+  Future<ChatGptSignOutResult> signOutChatGpt(String accountId) async {
+    signedOutAccount = accountId;
+    return signOutResult;
+  }
+
   @override
   Future<ChatGptLoginCommandReply> cancelChatGptLogin({
     required String loginId,
@@ -2714,6 +2738,23 @@ void main() {
     },
   );
 
+  test(
+    'ChatGPT account commands preserve the target and sign-out receipt',
+    () async {
+      final fixture = _Fixture();
+      addTearDown(fixture.close);
+      final accounts = fixture.resources.accounts;
+      await accounts.discardChatGptPendingRegistration('pending');
+      expect(fixture.port.discardedRegistration, 'pending');
+      for (final expected in ChatGptSignOutResult.values) {
+        fixture.port.signOutResult = expected;
+        expect(await accounts.signOutChatGpt('saved'), expected);
+        expect(fixture.port.signedOutAccount, 'saved');
+        expect(fixture.port.discardedRegistration, 'pending');
+      }
+    },
+  );
+
   test('ChatGPT login replies use the stamped account frame reducer', () async {
     final fixture = _Fixture();
     addTearDown(fixture.close);
@@ -2735,6 +2776,7 @@ void main() {
             accountId: accountId,
             revision: revision,
             phase: phase,
+            pendingIssuedClientId: 'issued-registration',
           ),
         );
     fixture.port.startChatGptLoginReply =
@@ -2757,7 +2799,14 @@ void main() {
       loginId: loginId,
       editorId: editorId,
       accountId: accountId,
+      confirmLegacyRebind: true,
+      requestPlanConsent: true,
     );
+    expect(fixture.port.loginOptions, (
+      confirmLegacyRebind: true,
+      requestPlanConsent: true,
+    ));
+    expect(started.pendingIssuedClientId, 'issued-registration');
     expect(started.phase, ChatGptLoginPhase.awaitingBrowser);
     final startedResource = fixture.resources.accounts
         .chatGptLogin(loginId)

@@ -11,7 +11,6 @@ pub const CATALOG: DiscoveryPolicy = DiscoveryPolicy {
     responses_effort: false,
     media_send_order: MediaSendOrder::DataUrlOnly,
     unknown_input: &[ModelModality::Text],
-    send_client_version: false,
 };
 
 pub static ADAPTER: Adapter = Adapter {

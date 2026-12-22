@@ -15,17 +15,27 @@ pub enum BridgeAccountAuthenticationMethod {
 pub struct BridgeChatGptAccountInfo {
     pub issuer: String,
     pub subject: String,
-    pub client_id: String,
+    pub issued_client_id: String,
     pub email: Option<String>,
-    pub plan_usage_enabled: bool,
-    pub codex: Option<BridgeCodexAccountInfo>,
+    pub granted_scopes: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BridgeCodexAccountInfo {
-    pub account_id: String,
-    pub plan_type: Option<String>,
+pub enum BridgeChatGptConnectionState {
+    Unregistered,
+    PendingVerification,
+    ConnectedWithoutSubscription,
+    ConnectedWithSubscription,
+    ReauthorizationRequired,
+    SignedOut,
+    NeedsMigration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeChatGptSignOutResult {
+    RemoteConfirmed,
+    LocalOnly,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -60,7 +70,8 @@ pub enum BridgeChatGptLoginFailureCode {
     AuthorizationDenied,
     InvalidCallback,
     InvalidIdentity,
-    MissingPlanPermission,
+    InvalidClient,
+    BrowserUnavailable,
     Expired,
     Storage,
     TaskFailed,
@@ -79,7 +90,7 @@ pub struct BridgeChatGptLoginSnapshot {
     pub account_id: String,
     pub revision: u64,
     pub phase: BridgeChatGptLoginPhase,
-    pub authorization_url: Option<String>,
+    pub pending_issued_client_id: Option<String>,
     pub expires_at: Option<i64>,
     pub account: Option<BridgeChatGptAccountInfo>,
     pub failure: Option<BridgeChatGptLoginFailure>,
@@ -98,7 +109,6 @@ impl std::fmt::Debug for BridgeChatGptLoginSnapshot {
             .field("login_id", &self.login_id)
             .field("phase", &self.phase)
             .field("revision", &self.revision)
-            .field("authorization_available", &self.authorization_url.is_some())
             .field("failure", &self.failure)
             .finish_non_exhaustive()
     }

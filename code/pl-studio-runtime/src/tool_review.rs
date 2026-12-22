@@ -54,7 +54,7 @@ fn review_completion(
         .reasoning(reasoning);
     // These are internal policy defaults, not explicit user request parameters.
     // SIWC does not support either control; strict decision parsing stays fail-closed.
-    let builder = if endpoint.authorization.is_some() {
+    let builder = if endpoint.chatgpt_subscription().is_some() {
         builder
     } else {
         builder.temperature(Some(0.0)).max_tokens(512)
@@ -150,47 +150,11 @@ fn parse_reviewer_decision(content: &str) -> Result<ToolApprovalDecision, Review
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ChatGptAccountInfo;
-    use pl_model_auth::chatgpt::{
-        ChatGptAuthError, ChatGptCredentialRecord, ChatGptCredentialStorage, ChatGptSession,
-    };
-
-    struct NoCredentialIo;
-
-    impl ChatGptCredentialStorage for NoCredentialIo {
-        fn load(&self) -> Result<ChatGptCredentialRecord, ChatGptAuthError> {
-            panic!("building an internal review request must not load credentials");
-        }
-
-        fn persist(&self, _: &str, _: &ChatGptCredentialRecord) -> Result<(), ChatGptAuthError> {
-            panic!("building an internal review request must not persist credentials");
-        }
-    }
+    use pl_model::protocol::chatgpt::ChatGptSubscription;
 
     #[test]
     fn review_defaults_follow_authentication_without_changing_the_decision_request()
     -> anyhow::Result<()> {
-        let temp = tempfile::tempdir()?;
-        let record = ChatGptCredentialRecord {
-            schema_version: 1,
-            registration_id: "review-fixture-registration".into(),
-            account: ChatGptAccountInfo {
-                issuer: "https://auth.openai.com".into(),
-                subject: "review-fixture-subject".into(),
-                client_id: "review-fixture-client".into(),
-                email: None,
-                plan_usage_enabled: true,
-                codex: None,
-            },
-            ext_agent_host_id: "urn:uuid:00000000-0000-4000-8000-000000000001".into(),
-            access_token: "synthetic-review-access".into(),
-            refresh_token: "synthetic-review-refresh".into(),
-            id_token: "synthetic-review-id".into(),
-            scopes: vec!["chatgpt.tokens.use.direct".into()],
-            expires_at: 1,
-            earliest_refresh_at: None,
-            refresh_in_flight: false,
-        };
         let mut endpoint = pl_model::protocol::providers::openai::endpoint(None);
         let reasoning = Some(ReasoningConfig {
             effort: Some("low".into()),
@@ -214,12 +178,11 @@ mod tests {
         );
         assert_eq!(api.temperature, Some(0.0));
         assert_eq!(api.max_tokens, Some(512));
-        endpoint.authorization = Some(pl_model::protocol::EndpointAuthorization::new(
-            ChatGptSession::new(
-                &record,
-                Arc::new(NoCredentialIo),
-                temp.path().join("unused-review-credential-lock"),
-            )?,
+        endpoint.service_capabilities.chatgpt_subscription = Some(ChatGptSubscription::new(
+            "review-fixture-registration".into(),
+            "review-fixture-generation".into(),
+            Default::default(),
+            false,
         ));
         let subscription = review_completion(&endpoint, reasoning, message, &prompt);
         assert!(subscription.temperature.is_none());
@@ -238,7 +201,6 @@ mod tests {
             api.system_prompt.as_ref().map(|value| value.content()),
         );
         assert!(subscription.tools.is_empty());
-        assert!(!temp.path().join("unused-review-credential-lock").exists());
         Ok(())
     }
 

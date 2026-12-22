@@ -53,6 +53,8 @@ frb.SettingsFieldInput _settingsFieldInputFromDomain(
     frb.SettingsFieldInput.threadPinned(id: id, value: value),
   ProjectPinnedCommand(:final id, :final value) =>
     frb.SettingsFieldInput.projectPinned(id: id, value: value),
+  ChatGptPlanAcknowledgedCommand(:final userKey) =>
+    frb.SettingsFieldInput.chatGptPlanAcknowledged(userKey: userKey),
   WebSearchModeCommand(:final value) => frb.SettingsFieldInput.webSearchMode(
     value: value,
   ),
@@ -285,5 +287,6 @@ GeneralSettingsView _generalSettingsFromFrb(
     sidebarWidth: value.sidebarWidth ?? 336,
     pinnedThreadIds: value.pinnedThreadIds,
     pinnedProjectIds: value.pinnedProjectIds,
+    chatGptPlanAcknowledgedUsers: value.chatGptPlanAcknowledgedUsers,
   );
 }

@@ -44,13 +44,9 @@ impl From<p::ChatGptAccountInfo> for BridgeChatGptAccountInfo {
         Self {
             issuer: value.issuer,
             subject: value.subject,
-            client_id: value.client_id,
+            issued_client_id: value.issued_client_id,
             email: value.email,
-            plan_usage_enabled: value.plan_usage_enabled,
-            codex: value.codex.map(|codex| BridgeCodexAccountInfo {
-                account_id: codex.account_id,
-                plan_type: codex.plan_type,
-            }),
+            granted_scopes: value.granted_scopes,
         }
     }
 }
@@ -71,7 +67,7 @@ pub(crate) fn bridge_chatgpt_login_snapshot(
             p::ChatGptLoginPhase::Cancelled => BridgeChatGptLoginPhase::Cancelled,
             p::ChatGptLoginPhase::Failed => BridgeChatGptLoginPhase::Failed,
         },
-        authorization_url: value.authorization_url,
+        pending_issued_client_id: value.pending_issued_client_id,
         expires_at: value.expires_at,
         account: value.account.map(Into::into),
         failure: value.failure.map(|failure| BridgeChatGptLoginFailure {
@@ -86,8 +82,11 @@ pub(crate) fn bridge_chatgpt_login_snapshot(
                 p::ChatGptLoginFailureCode::InvalidIdentity => {
                     BridgeChatGptLoginFailureCode::InvalidIdentity
                 }
-                p::ChatGptLoginFailureCode::MissingPlanPermission => {
-                    BridgeChatGptLoginFailureCode::MissingPlanPermission
+                p::ChatGptLoginFailureCode::InvalidClient => {
+                    BridgeChatGptLoginFailureCode::InvalidClient
+                }
+                p::ChatGptLoginFailureCode::BrowserUnavailable => {
+                    BridgeChatGptLoginFailureCode::BrowserUnavailable
                 }
                 p::ChatGptLoginFailureCode::Expired => BridgeChatGptLoginFailureCode::Expired,
                 p::ChatGptLoginFailureCode::Storage => BridgeChatGptLoginFailureCode::Storage,
@@ -95,5 +94,29 @@ pub(crate) fn bridge_chatgpt_login_snapshot(
             },
             retryable: failure.retryable,
         }),
+    }
+}
+
+impl From<p::ChatGptConnectionState> for BridgeChatGptConnectionState {
+    fn from(state: p::ChatGptConnectionState) -> Self {
+        use p::ChatGptConnectionState as State;
+        match state {
+            State::Unregistered => Self::Unregistered,
+            State::PendingVerification => Self::PendingVerification,
+            State::ConnectedWithoutSubscription => Self::ConnectedWithoutSubscription,
+            State::ConnectedWithSubscription => Self::ConnectedWithSubscription,
+            State::ReauthorizationRequired => Self::ReauthorizationRequired,
+            State::SignedOut => Self::SignedOut,
+            State::NeedsMigration => Self::NeedsMigration,
+        }
+    }
+}
+
+impl From<p::ChatGptSignOutResult> for BridgeChatGptSignOutResult {
+    fn from(result: p::ChatGptSignOutResult) -> Self {
+        match result {
+            p::ChatGptSignOutResult::RemoteConfirmed => Self::RemoteConfirmed,
+            p::ChatGptSignOutResult::LocalOnly => Self::LocalOnly,
+        }
     }
 }

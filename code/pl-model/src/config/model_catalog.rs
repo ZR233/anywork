@@ -35,6 +35,12 @@ impl AgentModelConfig {
 
 fn reconcile_account(account: &mut AccountConfig) -> Result<()> {
     account.clear_resolved_catalog();
+    // SIWC membership must always be filtered against the current authenticated registration.
+    // Its ordered overlay already merges the same account's local definitions.
+    if account.uses_chatgpt_subscription() {
+        account.effective_catalog(None)?;
+        return Ok(());
+    }
     let mut local = account.clone();
     local.clear_model_catalog_overlay();
     // The account's own declaration base: bundled members overlaid by its explicit models.

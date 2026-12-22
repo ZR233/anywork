@@ -3,6 +3,7 @@ import 'package:anywork_client/models.dart'
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
+import '../../../../shared/widgets/account_brand.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
 import '../widgets/account_models_view.dart';
@@ -10,6 +11,7 @@ import '../widgets/account_editor_fields.dart';
 import '../widgets/account_gemini_connection.dart';
 import '../widgets/account_sections.dart';
 import '../widgets/account_template_selector.dart';
+import '../widgets/chatgpt_connection_labels.dart';
 
 class NativeAccountEditorView extends StatelessWidget {
   const NativeAccountEditorView({
@@ -36,7 +38,9 @@ class NativeAccountEditorView extends StatelessWidget {
     this.onAuthenticationChanged,
     this.onStartChatGptLogin,
     this.onCancelChatGptLogin,
-    this.onOpenChatGptAuthorization,
+    this.onRequestChatGptPlanConsent,
+    this.onDiscardChatGptPendingRegistration,
+    this.onSignOutChatGpt,
     this.onOpenChatGptUsage,
     super.key,
   });
@@ -66,12 +70,19 @@ class NativeAccountEditorView extends StatelessWidget {
   final ValueChanged<AccountAuthenticationMethod>? onAuthenticationChanged;
   final VoidCallback? onStartChatGptLogin;
   final VoidCallback? onCancelChatGptLogin;
-  final VoidCallback? onOpenChatGptAuthorization;
+  final VoidCallback? onRequestChatGptPlanConsent;
+  final VoidCallback? onDiscardChatGptPendingRegistration;
+  final VoidCallback? onSignOutChatGpt;
   final VoidCallback? onOpenChatGptUsage;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final offersChatGpt =
+        value.isOpenAiTemplate || value.savedChatGptConnection != null;
+    final usesChatGpt =
+        offersChatGpt &&
+        value.authentication == AccountAuthenticationMethod.chatGpt;
     final templateSection =
         templateSelector ??
         AccountTemplateSelector(
@@ -100,7 +111,7 @@ class NativeAccountEditorView extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (value.isOpenAiTemplate) ...[
+              if (offersChatGpt) ...[
                 SegmentedButton<AccountAuthenticationMethod>(
                   segments: [
                     ButtonSegment(
@@ -114,21 +125,23 @@ class NativeAccountEditorView extends StatelessWidget {
                   ],
                   selected: {value.authentication},
                   onSelectionChanged:
-                      value.saving || onAuthenticationChanged == null
+                      value.saving ||
+                          value.chatGptCommandPending ||
+                          onAuthenticationChanged == null
                       ? null
                       : (selection) =>
                             onAuthenticationChanged!(selection.single),
                 ),
                 const SizedBox(height: 20),
               ],
-              if (value.isOpenAiTemplate &&
-                  value.authentication ==
-                      AccountAuthenticationMethod.chatGpt) ...[
+              if (usesChatGpt) ...[
                 _ChatGptConnection(
                   value: value,
                   onStart: onStartChatGptLogin,
                   onCancel: onCancelChatGptLogin,
-                  onOpenAuthorization: onOpenChatGptAuthorization,
+                  onRequestPlanConsent: onRequestChatGptPlanConsent,
+                  onDiscardPending: onDiscardChatGptPendingRegistration,
+                  onSignOut: onSignOutChatGpt,
                   onOpenUsage: onOpenChatGptUsage,
                 ),
                 const SizedBox(height: 20),
@@ -146,14 +159,14 @@ class NativeAccountEditorView extends StatelessWidget {
               AccountNativeConnectionFields(
                 value: value,
                 onChanged: onFieldChanged,
-                hideApiCredentials:
-                    value.isOpenAiTemplate &&
-                    value.authentication == AccountAuthenticationMethod.chatGpt,
-                billingControl: AccountBillingControl(
-                  value: value.billing,
-                  onChanged: onBillingChanged,
-                  onReset: onResetBilling,
-                ),
+                hideApiCredentials: usesChatGpt,
+                billingControl: usesChatGpt
+                    ? null
+                    : AccountBillingControl(
+                        value: value.billing,
+                        onChanged: onBillingChanged,
+                        onReset: onResetBilling,
+                      ),
                 onRemoteCompactionPolicyChanged:
                     onRemoteCompactionPolicyChanged,
               ),
@@ -263,14 +276,18 @@ class _ChatGptConnection extends StatelessWidget {
     required this.value,
     required this.onStart,
     required this.onCancel,
-    required this.onOpenAuthorization,
+    required this.onRequestPlanConsent,
+    required this.onDiscardPending,
+    required this.onSignOut,
     required this.onOpenUsage,
   });
 
   final NativeAccountEditorPresentation value;
   final VoidCallback? onStart;
   final VoidCallback? onCancel;
-  final VoidCallback? onOpenAuthorization;
+  final VoidCallback? onRequestPlanConsent;
+  final VoidCallback? onDiscardPending;
+  final VoidCallback? onSignOut;
   final VoidCallback? onOpenUsage;
 
   @override
@@ -278,87 +295,111 @@ class _ChatGptConnection extends StatelessWidget {
     final l10n = AppLocalizations.of(context);
     final login = value.chatGptLogin;
     final phase = login?.phase;
-    final waiting = phase == ChatGptLoginPhase.awaitingBrowser;
-    final busy =
+    final inLogin =
         phase == ChatGptLoginPhase.preparing ||
+        phase == ChatGptLoginPhase.awaitingBrowser ||
         phase == ChatGptLoginPhase.exchangingCode;
-    final savedConnection = login == null && value.savedChatGptAccount != null;
-    final succeeded = phase == ChatGptLoginPhase.succeeded || savedConnection;
-    final hasPermission =
-        login?.account?.planUsageEnabled ??
-        value.savedChatGptAccount?.planUsageEnabled ??
-        false;
-    final status = switch (phase) {
+    final verified = phase == ChatGptLoginPhase.succeeded;
+    final saved = value.savedChatGptConnection;
+    final pending =
+        saved == ChatGptConnectionState.pendingVerification ||
+        login?.hasPendingRegistration == true;
+    final connection = verified
+        ? (login!.hasSubscriptionPermission
+              ? ChatGptConnectionState.connectedWithSubscription
+              : ChatGptConnectionState.connectedWithoutSubscription)
+        : saved != null && saved != ChatGptConnectionState.unregistered
+        ? saved
+        : pending
+        ? ChatGptConnectionState.pendingVerification
+        : ChatGptConnectionState.unregistered;
+    final notice = switch (phase) {
       ChatGptLoginPhase.preparing => l10n.accountsChatGptPreparing,
       ChatGptLoginPhase.awaitingBrowser => l10n.accountsChatGptWaitingBrowser,
       ChatGptLoginPhase.exchangingCode => l10n.accountsChatGptChecking,
-      ChatGptLoginPhase.succeeded when hasPermission =>
-        l10n.accountsChatGptConnected,
-      ChatGptLoginPhase.succeeded => l10n.accountsChatGptPermissionMissing,
+      ChatGptLoginPhase.succeeded => l10n.accountsChatGptVerified,
       ChatGptLoginPhase.cancelled => l10n.accountsChatGptCancelled,
       ChatGptLoginPhase.failed => switch (login?.failure) {
-        ChatGptLoginFailureCode.missingPlanPermission =>
-          l10n.accountsChatGptPermissionMissing,
         ChatGptLoginFailureCode.authorizationDenied =>
           l10n.accountsChatGptAuthorizationDenied,
+        ChatGptLoginFailureCode.invalidClient =>
+          l10n.accountsChatGptInvalidClient,
+        ChatGptLoginFailureCode.browserUnavailable =>
+          l10n.accountsChatGptBrowserUnavailable,
         ChatGptLoginFailureCode.expired => l10n.accountsChatGptExpired,
         _ => l10n.accountsChatGptFailed,
       },
-      null when savedConnection => l10n.accountsChatGptConnected,
-      null => l10n.accountsChatGptNotConnected,
+      null => null,
     };
-    final email = login?.account?.email ?? value.savedChatGptAccount?.email;
-    final plan =
-        login?.account?.planType ?? value.savedChatGptAccount?.planType;
+    final email = verified ? login?.email : value.savedChatGptEmail;
+    final canAct = !value.saving && !value.chatGptCommandPending && !inLogin;
+    final startLabel = switch (connection) {
+      ChatGptConnectionState.needsMigration => l10n.accountsChatGptMigrate,
+      ChatGptConnectionState.pendingVerification =>
+        l10n.accountsChatGptRetryVerification,
+      ChatGptConnectionState.reauthorizationRequired ||
+      ChatGptConnectionState.connectedWithSubscription ||
+      ChatGptConnectionState.connectedWithoutSubscription =>
+        l10n.accountsChatGptReauthorize,
+      _ => l10n.accountsChatGptLogin,
+    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (busy) ...[
-              const SizedBox.square(
-                dimension: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-              const SizedBox(width: 10),
-            ],
-            Expanded(child: Text(status)),
-          ],
-        ),
-        if (succeeded && email != null && email.isNotEmpty) ...[
-          const SizedBox(height: 4),
+        Text(chatGptConnectionLabel(l10n, connection)),
+        if (pending &&
+            !verified &&
+            !inLogin &&
+            connection != ChatGptConnectionState.pendingVerification)
+          Text(l10n.accountsChatGptPending),
+        if (email != null && email.isNotEmpty)
           Text(email, style: Theme.of(context).textTheme.bodySmall),
-        ],
-        if (succeeded && plan != null) Text('ChatGPT $plan'),
+        if (notice != null) ...[const SizedBox(height: 4), Text(notice)],
         const SizedBox(height: 12),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
-            if (waiting)
-              OutlinedButton.icon(
-                onPressed: onOpenAuthorization,
-                icon: const Icon(Icons.open_in_new),
-                label: Text(l10n.accountsChatGptOpenBrowser),
-              ),
-            if (value.chatGptLogin == null ||
-                phase == ChatGptLoginPhase.cancelled ||
-                phase == ChatGptLoginPhase.failed ||
-                (succeeded && !hasPermission))
-              FilledButton.icon(
-                key: const ValueKey('chatgpt-login-start'),
-                onPressed: onStart,
-                icon: const Icon(Icons.login),
-                label: Text(l10n.accountsChatGptLogin),
-              ),
-            if (busy || waiting)
+            if (inLogin)
               OutlinedButton(
                 key: const ValueKey('chatgpt-login-cancel'),
                 onPressed: onCancel,
                 child: Text(l10n.accountsChatGptCancel),
               ),
-            if (succeeded)
+            if (!inLogin &&
+                !verified &&
+                login?.failure != ChatGptLoginFailureCode.invalidClient)
+              OutlinedButton.icon(
+                key: const ValueKey('chatgpt-login-start'),
+                onPressed: canAct ? onStart : null,
+                icon: const AccountBrandMark(
+                  fallbackName: 'ChatGPT',
+                  iconKey: 'openai',
+                  size: 18,
+                ),
+                label: Text(startLabel),
+              ),
+            if (!inLogin &&
+                !verified &&
+                canRequestChatGptPlanConsent(saved, login?.failure))
+              FilledButton(
+                key: const ValueKey('chatgpt-plan-consent'),
+                onPressed: canAct ? onRequestPlanConsent : null,
+                child: Text(l10n.accountsChatGptEnablePlanUsage),
+              ),
+            if (!inLogin && !verified && pending)
+              TextButton(
+                key: const ValueKey('chatgpt-discard-registration'),
+                onPressed: canAct ? onDiscardPending : null,
+                child: Text(l10n.accountsChatGptDiscardRegistration),
+              ),
+            if (!inLogin && !verified && canSignOutChatGpt(saved))
+              TextButton(
+                key: const ValueKey('chatgpt-sign-out'),
+                onPressed: canAct ? onSignOut : null,
+                child: Text(l10n.accountsChatGptSignOut),
+              ),
+            if (saved != null || verified)
               TextButton.icon(
                 onPressed: onOpenUsage,
                 icon: const Icon(Icons.open_in_new),

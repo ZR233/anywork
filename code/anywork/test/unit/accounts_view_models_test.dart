@@ -30,7 +30,8 @@ import 'package:anywork_client/accounts.dart'
         AccountAuthenticationMethod,
         ChatGptAccountInfo,
         ChatGptLoginPhase,
-        ChatGptLoginSnapshot;
+        ChatGptLoginSnapshot,
+        ChatGptSignOutResult;
 import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/model_directory.dart';
@@ -341,12 +342,23 @@ class VmAccounts implements AccountsRepository {
     required String loginId,
     required String editorId,
     required String accountId,
+    bool confirmLegacyRebind = false,
+    bool requestPlanConsent = false,
   }) async {
     chatGptLoginCallOrder.add('start');
     final snapshot = await loginStart!(loginId, editorId, accountId);
     publishChatGptLogin(snapshot);
     return snapshot;
   }
+
+  @override
+  Future<void> discardChatGptPendingRegistration(String accountId) =>
+      throw UnsupportedError('No pending ChatGPT registration');
+
+  @override
+  Future<account_domain.ChatGptSignOutResult> signOutChatGpt(
+    String accountId,
+  ) => throw UnsupportedError('No saved ChatGPT registration');
 
   @override
   Future<account_domain.ChatGptLoginSnapshot> cancelChatGptLogin({
@@ -1205,7 +1217,6 @@ void main() {
       int revision,
       account_domain.ChatGptLoginPhase phase, {
       account_domain.ChatGptAccountInfo? account,
-      String? authorizationUrl,
     }) => account_domain.ChatGptLoginSnapshot(
       loginId: loginId,
       editorId: editor,
@@ -1213,7 +1224,6 @@ void main() {
       revision: revision,
       phase: phase,
       account: account,
-      authorizationUrl: authorizationUrl,
     );
     h.accounts.loginStart = (loginId, receivedEditor, accountId) async {
       expect(accountId, key.target.id);
@@ -1229,8 +1239,8 @@ void main() {
           account: const account_domain.ChatGptAccountInfo(
             issuer: 'https://auth.openai.com',
             subject: 'obsolete',
-            clientId: 'issued-client',
-            planUsageEnabled: true,
+            issuedClientId: 'issued-client',
+            grantedScopes: ['openid'],
           ),
         ),
       );
@@ -1240,7 +1250,6 @@ void main() {
         editorId,
         3,
         account_domain.ChatGptLoginPhase.awaitingBrowser,
-        authorizationUrl: 'https://auth.openai.com/oauth/authorize?state=x',
       );
     };
     await owner.startChatGptLogin();
@@ -1251,10 +1260,9 @@ void main() {
     // Re-selecting the active method must preserve the in-flight login.
     owner.changeAuthentication(AccountAuthenticationMethod.chatGpt);
     expect(
-      owner.claimAuthorizationUrlForAutomaticOpen(),
-      'https://auth.openai.com/oauth/authorize?state=x',
+      h.editorState(key).native!.chatGptLogin?.phase,
+      ChatGptLoginPhase.awaitingBrowser,
     );
-    expect(owner.claimAuthorizationUrlForAutomaticOpen(), isNull);
 
     final loginId = h.accounts.chatGptLoginTargets.single.$1;
     h.accounts.publishChatGptLogin(
@@ -1266,9 +1274,9 @@ void main() {
         account: const account_domain.ChatGptAccountInfo(
           issuer: 'https://auth.openai.com',
           subject: 'account-subject',
-          clientId: 'issued-client',
+          issuedClientId: 'issued-client',
           email: 'person@example.test',
-          planUsageEnabled: true,
+          grantedScopes: ['openid'],
         ),
       ),
     );

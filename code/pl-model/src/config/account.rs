@@ -15,7 +15,6 @@ use crate::model::{ModelDefinition, ModelMetadataField, observation};
 use crate::protocol::{
     ApplyPatchToolType, BearerKeyGuard, ConnectionMode, EndpointAuthorization,
     ImageGenerationCapabilities, ProtocolEndpoint, ProtocolServiceCapabilities, ToolWirePolicy,
-    WireApi,
     providers::minimax::{self, AccountKind as MiniMaxAccountKind},
 };
 use pl_model_auth::chatgpt::ChatGptAccountInfo;
@@ -167,6 +166,9 @@ pub struct AccountConfig {
     pub authentication: AccountAuthenticationMethod,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chatgpt_account: Option<ChatGptAccountInfo>,
+    /// Legacy connection retained for references until an explicit SIWC reauthorization.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chatgpt_needs_migration: bool,
     /// Rust-only pending/loaded protected record. Never serialized into configuration.
     #[serde(skip)]
     pub chatgpt_credentials: Option<pl_model_auth::chatgpt::ChatGptCredentialRecord>,
@@ -204,11 +206,29 @@ pub struct AccountConfig {
     /// Successful endpoint observation, never persisted as desired user configuration.
     #[serde(skip)]
     model_catalog_overlay: Option<Vec<ModelDefinition>>,
+    #[serde(skip)]
+    chatgpt_catalog_state: Option<ChatGptCatalogState>,
+    #[serde(skip)]
+    chatgpt_availability: crate::protocol::chatgpt::ChatGptAvailability,
     /// 精确 model_id 的显式启用覆盖；缺项使用目录默认值，撤下成员仍保留意图。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     model_enabled_overrides: BTreeMap<String, bool>,
     #[serde(skip)]
     resolved_catalog: Option<Vec<AccountModelEntry>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum ChatGptCatalogState {
+    Staged(String),
+    Published(String),
+}
+
+impl ChatGptCatalogState {
+    fn identity(&self) -> &str {
+        match self {
+            Self::Staged(identity) | Self::Published(identity) => identity,
+        }
+    }
 }
 
 fn default_enabled() -> bool {
@@ -288,6 +308,7 @@ impl AccountConfig {
             enabled: true,
             authentication: Default::default(),
             chatgpt_account: None,
+            chatgpt_needs_migration: false,
             chatgpt_credentials: None,
             chatgpt_session: None,
             delegated_authorization: info.authorization,
@@ -305,6 +326,8 @@ impl AccountConfig {
             capabilities: AccountCapabilitySelection::Explicit(service_capabilities),
             catalog,
             model_catalog_overlay: None,
+            chatgpt_catalog_state: None,
+            chatgpt_availability: Default::default(),
             model_enabled_overrides: BTreeMap::new(),
             resolved_catalog: None,
         }
@@ -332,30 +355,159 @@ impl AccountConfig {
         &self,
         registry: crate::protocol::ProtocolRegistry<'_>,
     ) -> Result<ProtocolServiceCapabilities> {
+        self.validate_authentication_binding()?;
         let mut capabilities = self.resolve_service_capabilities(registry)?;
-        if self.authentication == AccountAuthenticationMethod::ChatGpt {
-            let identity = self
-                .chatgpt_account
-                .as_ref()
-                .ok_or_else(|| PureError::ConfigError("ChatGPT identity is missing".into()))?;
-            pl_model_auth::chatgpt::ChatGptSession::validate_account_resource(
-                identity,
-                &self.base_url,
-            )
-            .map_err(|error| PureError::ConfigError(error.to_string()))?;
+        capabilities.chatgpt_subscription = None;
+        if self.uses_chatgpt_subscription() {
             capabilities.files = Default::default();
             capabilities.image_generation = None;
             capabilities.web_search.standalone = None;
-            if matches!(
-                self.capabilities,
-                super::AccountCapabilitySelection::TemplateDefaults
-            ) {
-                capabilities.remote_compaction = identity.codex.is_some();
-            }
+            capabilities.remote_compaction = false;
             capabilities.responses_tools.programmatic_tool_calling = false;
+            capabilities.bearer_key_guard = None;
         }
         validate_image_generation_declaration(capabilities.image_generation.as_ref())?;
         Ok(capabilities)
+    }
+
+    /// Authentication, never billing, endpoint or model spelling, selects this policy.
+    pub fn uses_chatgpt_subscription(&self) -> bool {
+        self.authentication == AccountAuthenticationMethod::ChatGpt
+    }
+
+    pub fn validate_remote_compaction_policy(&self, policy: RemoteCompactionPolicy) -> Result<()> {
+        if self.uses_chatgpt_subscription() && policy == RemoteCompactionPolicy::Enabled {
+            return Err(PureError::ConfigError(
+                "ChatGPT does not support native remote compaction; choose Auto or Disabled".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_authentication_binding(&self) -> Result<()> {
+        if !self.uses_chatgpt_subscription() {
+            if self.chatgpt_account.is_some()
+                || self.chatgpt_session.is_some()
+                || self.chatgpt_credentials.is_some()
+                || self.chatgpt_needs_migration
+            {
+                return Err(PureError::ConfigError(
+                    "API account contains ChatGPT authentication".into(),
+                ));
+            }
+            return Ok(());
+        }
+        self.validate_remote_compaction_policy(self.remote_compaction_policy)?;
+        if self.template.as_ref().map(|id| id.as_str()) != Some("openai")
+            || self.protocol != crate::protocol::providers::openai::ID
+            || self.base_url != pl_model_auth::chatgpt::CHATGPT_RESOURCE
+            || self.bearer_token.is_some()
+            || self.bearer_token_env.is_some()
+            || self.delegated_authorization.is_some()
+            || (self.chatgpt_needs_migration
+                && (self.chatgpt_session.is_some() || self.chatgpt_credentials.is_some()))
+        {
+            return Err(PureError::ConfigError(
+                "invalid ChatGPT account binding".into(),
+            ));
+        }
+        // Inactive legacy model declarations are only retained intent. Validate these
+        // request overrides when the SIWC binding is made active, not during migration.
+        if self.chatgpt_needs_migration || !self.enabled {
+            return Ok(());
+        }
+        if let Some(headers) = &self.http_headers {
+            crate::protocol::chatgpt::validate_headers(headers)?;
+        }
+        let registered = self.subscription_registration().is_ok();
+        for model in self.editable_models()? {
+            crate::protocol::chatgpt::validate_headers(&model.extra.binding.request.headers)?;
+            if registered
+                && model
+                    .extra
+                    .binding
+                    .request
+                    .api_model
+                    .as_deref()
+                    .is_some_and(|id| id != model.base.slug)
+            {
+                return Err(PureError::ConfigError(
+                    "ChatGPT model overrides must keep the official catalog slug".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn subscription_registration(
+        &self,
+    ) -> Result<(&ChatGptAccountInfo, &pl_model_auth::chatgpt::ChatGptSession)> {
+        if self.chatgpt_needs_migration {
+            return Err(PureError::PermissionDenied(
+                "ChatGPT account is unavailable: this connection needs migration; sign in with ChatGPT again"
+                    .into(),
+            ));
+        }
+        if !self.enabled {
+            return Err(PureError::PermissionDenied(
+                "ChatGPT account is unavailable: this connection is disabled".into(),
+            ));
+        }
+        let identity = self.chatgpt_account.as_ref().ok_or_else(|| {
+            PureError::ConfigError("Sign in with ChatGPT to register this account".into())
+        })?;
+        if !identity.plan_usage_enabled() {
+            return Err(PureError::ConfigError(
+                "ChatGPT plan usage is not authorized".into(),
+            ));
+        }
+        let session = self.chatgpt_session.as_ref().ok_or_else(|| {
+            PureError::ConfigError("ChatGPT credentials are unavailable; sign in again".into())
+        })?;
+        if let Some(record) = &self.chatgpt_credentials
+            && (record.state != pl_model_auth::chatgpt::ChatGptCredentialState::Connected
+                || record.credential_generation != session.registration_id()
+                || record.account.as_ref().is_none_or(|account| {
+                    !account.plan_usage_enabled()
+                        || account.issuer != identity.issuer
+                        || account.issued_client_id != identity.issued_client_id
+                        || account.subject != identity.subject
+                }))
+        {
+            return Err(PureError::ConfigError(
+                "ChatGPT credential registration is not active".into(),
+            ));
+        }
+        Ok((identity, session))
+    }
+
+    fn current_subscription_overlay(&self) -> Option<&[ModelDefinition]> {
+        let (registered, session) = self.subscription_registration().ok()?;
+        let state = self.chatgpt_catalog_state.as_ref()?;
+        if matches!(state, ChatGptCatalogState::Published(_))
+            && !self
+                .chatgpt_availability
+                .has_catalog(&registered.issued_client_id, session.registration_id())
+        {
+            return None;
+        }
+        let key = crate::protocol::discovery::subscription_catalog_identity(self).ok()?;
+        (state.identity() == key.as_str())
+            .then_some(self.model_catalog_overlay.as_deref())
+            .flatten()
+    }
+
+    pub(super) fn validate_catalog_committed_for_binding(&self) -> Result<()> {
+        if matches!(
+            self.chatgpt_catalog_state,
+            Some(ChatGptCatalogState::Staged(_))
+        ) {
+            return Err(PureError::PermissionDenied(
+                "ChatGPT model catalog is not available for binding until publication commits"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     fn resolve_service_capabilities(
@@ -483,7 +635,9 @@ impl AccountConfig {
         &self,
         registry: crate::protocol::ProtocolRegistry<'_>,
     ) -> Result<Vec<AccountModelEntry>> {
-        if let Some(catalog) = &self.resolved_catalog {
+        if !self.uses_chatgpt_subscription()
+            && let Some(catalog) = &self.resolved_catalog
+        {
             let mut entries = catalog.clone();
             self.resolve_entries_billing(&mut entries)?;
             return Ok(entries);
@@ -491,7 +645,7 @@ impl AccountConfig {
         let mut entries = apply_connection_overrides(
             self.catalog_membership(registry)?,
             self.connection_overrides(),
-            self.discovery_profile()?.is_some(),
+            self.has_dynamic_model_membership()?,
             self.model_overrides(),
         )?;
         self.resolve_entries_context(&mut entries)?;
@@ -562,8 +716,8 @@ impl AccountConfig {
     ) -> Result<T> {
         let uncached;
         let catalog = match &self.resolved_catalog {
-            Some(catalog) => catalog,
-            None => {
+            Some(catalog) if !self.uses_chatgpt_subscription() => catalog,
+            _ => {
                 uncached = self.catalog_with_defaults(crate::protocol::builtin_protocols())?;
                 &uncached
             }
@@ -612,7 +766,7 @@ impl AccountConfig {
     /// # Errors
     /// 引用未知模板时返回配置定义错误。
     pub fn inferred_billing_kind(&self) -> Result<crate::config::BillingKind> {
-        if self.authentication == AccountAuthenticationMethod::ChatGpt {
+        if self.uses_chatgpt_subscription() {
             return Ok(crate::config::BillingKind::Subscription);
         }
         let Some(template_id) = self.template_id() else {
@@ -644,6 +798,11 @@ impl AccountConfig {
 
     /// Template inference is separate from explicit account intent and may change with endpoint.
     pub fn inferred_billing_policy(&self) -> Result<crate::model::BillingPolicy> {
+        if self.uses_chatgpt_subscription() {
+            return Ok(crate::model::BillingPolicy::Subscription {
+                overage: crate::model::OveragePolicy::Unknown,
+            });
+        }
         Ok(super::legacy_billing_policy(
             self.inferred_billing_kind()?,
             true,
@@ -653,6 +812,9 @@ impl AccountConfig {
 
     /// The sole effective actual-billing policy. Explicit Unknown remains an override.
     pub fn billing_policy(&self) -> Result<crate::model::BillingPolicy> {
+        if self.uses_chatgpt_subscription() {
+            return self.inferred_billing_policy();
+        }
         self.billing_policy
             .clone()
             .map(Ok)
@@ -729,6 +891,15 @@ impl AccountConfig {
         &self,
         registry: crate::protocol::ProtocolRegistry<'_>,
     ) -> Result<Vec<AccountModelEntry>> {
+        let subscription = self.uses_chatgpt_subscription();
+        let overlay = if subscription {
+            let Some(models) = self.current_subscription_overlay() else {
+                return Ok(Vec::new());
+            };
+            Some(models)
+        } else {
+            self.model_catalog_overlay.as_deref()
+        };
         let (defaults, additional) = match &self.catalog {
             AccountModelCatalogConfig::Bundled {
                 catalog,
@@ -774,8 +945,8 @@ impl AccountConfig {
                 .parameters
                 .retain(|parameter| parameter.name != "service_tier");
         }
-        let Some(overlay) = &self.model_catalog_overlay else {
-            return Ok(self.restrict_authentication_transport(local.into_values().collect()));
+        let Some(overlay) = overlay else {
+            return Ok(local.into_values().collect());
         };
         let online_priorities: HashMap<_, _> = overlay
             .iter()
@@ -785,6 +956,7 @@ impl AccountConfig {
             })
             .collect();
         let mut entries = local.clone();
+        let mut subscription_entries = Vec::new();
         let policy = registry.resolve(&self.protocol)?.discovery;
         for observed in overlay {
             let declared = local.get(&observed.base.slug);
@@ -833,9 +1005,33 @@ impl AccountConfig {
             };
             let mut entry = AccountModelEntry::new(model, origin);
             entry.reference_usd_per_mtok = declared.and_then(|entry| entry.reference_usd_per_mtok);
-            entries.insert(entry.model.base.slug.clone(), entry);
+            if subscription {
+                entry
+                    .model
+                    .extra
+                    .binding
+                    .set_transport(crate::model::ModelTransportProfile::responses_http());
+                // Never advertise an override that broadens a SIWC service capability.
+                entry
+                    .model
+                    .extra
+                    .capabilities
+                    .tools
+                    .programmatic_tool_calling = false;
+                if let crate::model::ModelProtocolOptions::Responses(options) =
+                    &mut entry.model.extra.binding.request.protocol
+                {
+                    options.programmatic_tool_calling = false;
+                }
+                subscription_entries.push(entry);
+            } else {
+                entries.insert(entry.model.base.slug.clone(), entry);
+            }
         }
-        let mut entries = self.restrict_authentication_transport(entries.into_values().collect());
+        if subscription {
+            return Ok(subscription_entries);
+        }
+        let mut entries: Vec<_> = entries.into_values().collect();
         if !online_priorities.is_empty() {
             // Stable sorting preserves the existing model ID order within ties and unranked rows.
             entries.sort_by_key(|entry| {
@@ -846,47 +1042,98 @@ impl AccountConfig {
         Ok(entries)
     }
 
-    fn restrict_authentication_transport(
-        &self,
-        mut entries: Vec<AccountModelEntry>,
-    ) -> Vec<AccountModelEntry> {
-        if self.authentication == AccountAuthenticationMethod::ChatGpt {
-            entries
-                .retain(|entry| entry.model.extra.binding.transport.protocol == WireApi::Responses);
-            for entry in &mut entries {
-                entry
-                    .model
-                    .extra
-                    .binding
-                    .transport
-                    .supported_connection_modes = vec![ConnectionMode::Http];
-                entry.model.extra.binding.transport.default_connection_mode = ConnectionMode::Http;
-            }
-        }
-        entries
-    }
-
     /// Publish a successful online inventory without changing user enablement intent.
     /// The host owns query identity/generation checks and durable publication ordering.
     /// # Errors
     /// Explicit/unsupported catalogs or any invalid declaration reject the whole observation.
-    pub fn set_model_catalog_overlay(&mut self, mut models: Vec<ModelDefinition>) -> Result<()> {
-        let Some(discovery) = self.discovery_profile()? else {
-            return Err(PureError::Protocol(
-                "model catalog observation is unsupported".into(),
+    pub fn set_model_catalog_overlay(&mut self, models: Vec<ModelDefinition>) -> Result<()> {
+        if self.uses_chatgpt_subscription() {
+            return Err(PureError::ConfigError(
+                "ChatGPT catalog publication requires its official query identity".into(),
             ));
+        }
+        self.install_catalog_overlay(models, None)
+    }
+
+    /// Stage an official observation for this account's current credential registration.
+    ///
+    /// The candidate is visible to declaration validation on this account only. Dropping a
+    /// failed candidate has no effect on live bindings. After validation and durable persistence,
+    /// the owner must call [`Self::commit_chatgpt_catalog_overlay`] before exposing it to callers.
+    pub fn set_chatgpt_catalog_overlay(
+        &mut self,
+        identity: &str,
+        models: Vec<ModelDefinition>,
+    ) -> Result<()> {
+        self.validate_chatgpt_catalog_overlay(identity, &models)?;
+        self.install_catalog_overlay(models, Some(ChatGptCatalogState::Staged(identity.into())))
+    }
+
+    /// Check a cached observation without publishing or affecting existing runtime bindings.
+    pub fn validate_chatgpt_catalog_overlay(
+        &self,
+        identity: &str,
+        models: &[ModelDefinition],
+    ) -> Result<()> {
+        self.validate_chatgpt_catalog_identity(identity)?;
+        self.validate_catalog_observation(models)
+    }
+
+    fn validate_chatgpt_catalog_identity(&self, identity: &str) -> Result<()> {
+        let current = crate::protocol::discovery::subscription_catalog_identity(self)
+            .map_err(|_| PureError::ConfigError("no active ChatGPT catalog identity".into()))?;
+        if !self.uses_chatgpt_subscription() || current != identity {
+            return Err(PureError::ConfigError(
+                "ChatGPT catalog observation belongs to a different registration".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Commit a staged official observation to existing and future bindings.
+    ///
+    /// The account owner serializes verification, persistence and publication of observations.
+    /// Call this only after the candidate observation has been durably accepted; a config clone
+    /// shares the runtime admission handle even though its staged declaration is independent.
+    /// A missing/already committed candidate is a no-op, not permission to restore a stale cache.
+    pub fn commit_chatgpt_catalog_overlay(&mut self) -> Result<()> {
+        let Some(ChatGptCatalogState::Staged(identity)) = &self.chatgpt_catalog_state else {
+            return Ok(());
         };
-        crate::model::validate_inventory(&models)
-            .map_err(|_| PureError::Protocol("invalid model catalog observation".into()))?;
-        if models.iter().any(|model| {
-            !crate::protocol::discovery::valid_discovery_transport(
-                &model.extra.binding.transport,
-                &discovery.transport,
-            )
-        }) {
-            return Err(PureError::Protocol(
-                "invalid model catalog observation profile".into(),
-            ));
+        self.validate_authentication_binding()?;
+        self.validate_chatgpt_catalog_identity(identity)?;
+        let (registered, session) = self.subscription_registration()?;
+        let models = self.model_catalog_overlay.as_deref().ok_or_else(|| {
+            PureError::Protocol("missing staged ChatGPT catalog observation".into())
+        })?;
+        let admitted = models
+            .iter()
+            .map(|model| {
+                (
+                    model.base.slug.clone(),
+                    model.extra.capabilities.supports_web_search()
+                        && model.observation.as_ref().is_some_and(|obs| {
+                            obs.fields.contains_key(&ModelMetadataField::WebSearch)
+                        }),
+                )
+            })
+            .collect();
+        self.chatgpt_availability.publish_catalog(
+            registered.issued_client_id.clone(),
+            session.registration_id().into(),
+            admitted,
+        )?;
+        self.chatgpt_catalog_state = Some(ChatGptCatalogState::Published(identity.clone()));
+        Ok(())
+    }
+
+    fn install_catalog_overlay(
+        &mut self,
+        mut models: Vec<ModelDefinition>,
+        chatgpt_state: Option<ChatGptCatalogState>,
+    ) -> Result<()> {
+        if chatgpt_state.is_none() {
+            self.validate_catalog_observation(&models)?;
         }
         // System prompt templates come from local declarations. Old caches can still decode
         // their observation marker, which must be discarded along with the template.
@@ -902,16 +1149,49 @@ impl AccountConfig {
             }
         }
         self.resolved_catalog = None;
+        self.chatgpt_catalog_state = chatgpt_state;
         self.model_catalog_overlay = Some(models);
         Ok(())
     }
 
+    fn validate_catalog_observation(&self, models: &[ModelDefinition]) -> Result<()> {
+        let Some(discovery) = self.discovery_profile()? else {
+            return Err(PureError::Protocol(
+                "model catalog observation is unsupported".into(),
+            ));
+        };
+        crate::model::validate_inventory(models)
+            .map_err(|_| PureError::Protocol("invalid model catalog observation".into()))?;
+        if models.iter().any(|model| {
+            !crate::protocol::discovery::valid_discovery_transport(
+                &model.extra.binding.transport,
+                &discovery.transport,
+            )
+        }) {
+            return Err(PureError::Protocol(
+                "invalid model catalog observation profile".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn has_model_catalog_overlay(&self) -> bool {
-        self.model_catalog_overlay.is_some()
+        if self.uses_chatgpt_subscription() {
+            self.current_subscription_overlay().is_some()
+        } else {
+            self.model_catalog_overlay.is_some()
+        }
     }
 
     /// Pure capability check, independent of credential resolution or network availability.
     pub fn discovery_profile(&self) -> Result<Option<super::ModelCatalogDiscovery>> {
+        if self.uses_chatgpt_subscription() {
+            return Ok(
+                (!self.chatgpt_needs_migration).then(|| super::ModelCatalogDiscovery {
+                    transport: crate::model::ModelTransportProfile::responses_http(),
+                }),
+            );
+        }
         match &self.catalog {
             AccountModelCatalogConfig::Bundled { catalog, .. } => {
                 Ok(builtin_model_catalog(catalog)?.discovery)
@@ -922,10 +1202,17 @@ impl AccountConfig {
         }
     }
 
+    /// Whether a saved model reference can outlive current catalog membership.
+    /// Disabling SIWC discovery until reauthorization does not remove that saved intent.
+    pub(super) fn has_dynamic_model_membership(&self) -> Result<bool> {
+        Ok(self.uses_chatgpt_subscription() || self.discovery_profile()?.is_some())
+    }
+
     /// Clear an old-identity observation when changing an endpoint; the host may then attach
     /// that identity's cache. This does not delete a cache or mutate desired configuration.
     pub fn clear_model_catalog_overlay(&mut self) {
         self.model_catalog_overlay = None;
+        self.chatgpt_catalog_state = None;
         self.resolved_catalog = None;
     }
 
@@ -1228,15 +1515,7 @@ impl AccountConfig {
         &self,
         registry: crate::protocol::ProtocolRegistry<'_>,
     ) -> Result<ProtocolEndpoint> {
-        if self.authentication == AccountAuthenticationMethod::ChatGpt {
-            pl_model_auth::chatgpt::ChatGptSession::validate_account_resource(
-                self.chatgpt_account
-                    .as_ref()
-                    .ok_or_else(|| PureError::ConfigError("ChatGPT identity is missing".into()))?,
-                &self.base_url,
-            )
-            .map_err(|error| PureError::ConfigError(error.to_string()))?;
-        }
+        self.validate_authentication_binding()?;
         let adapter = registry.resolve(&self.protocol)?;
         let mut endpoint = ProtocolEndpoint {
             protocol: self.protocol.clone(),
@@ -1251,11 +1530,26 @@ impl AccountConfig {
             apply_patch_tool_type: self.apply_patch_tool_type,
             service_capabilities: self.service_capabilities_with_registry(registry)?,
         };
-        let authorization = self
-            .chatgpt_session
-            .clone()
-            .map(EndpointAuthorization::new)
-            .or_else(|| self.delegated_authorization.clone());
+        if self.uses_chatgpt_subscription() {
+            let (identity, session) = self.subscription_registration()?;
+            let hosted_search = endpoint.service_capabilities.web_search.hosted_responses
+                || matches!(
+                    self.capabilities,
+                    AccountCapabilitySelection::TemplateDefaults
+                );
+            endpoint.service_capabilities.web_search.hosted_responses = hosted_search;
+            endpoint.service_capabilities.chatgpt_subscription =
+                Some(crate::protocol::chatgpt::ChatGptSubscription::new(
+                    identity.issued_client_id.clone(),
+                    session.registration_id().into(),
+                    self.chatgpt_availability.clone(),
+                    hosted_search,
+                ));
+            endpoint.authorization = Some(EndpointAuthorization::new(session.clone()));
+            endpoint.catalog_identity_headers()?;
+            return Ok(endpoint);
+        }
+        let authorization = self.delegated_authorization.clone();
         let guard = self
             .minimax_template()
             .map(|(_, kind)| kind.bearer_key_guard());
@@ -1282,7 +1576,7 @@ impl AccountConfig {
 
     /// 解析运行时凭证；配置中的显式 secret 优先于环境变量。
     pub fn resolved_bearer_token(&self) -> Option<String> {
-        if self.authentication == AccountAuthenticationMethod::ChatGpt {
+        if self.uses_chatgpt_subscription() {
             return None;
         }
         self.bearer_token
@@ -1302,32 +1596,7 @@ impl AccountConfig {
     }
 
     fn validate_structure(&self, account_id: &AccountId, strict_availability: bool) -> Result<()> {
-        if self.authentication == AccountAuthenticationMethod::ChatGpt {
-            if self.template.as_ref().map(|id| id.as_str()) != Some("openai")
-                || self.protocol != crate::protocol::providers::openai::ID
-                || self.chatgpt_account.is_none()
-                || self.bearer_token.is_some()
-                || self.bearer_token_env.is_some()
-            {
-                return Err(PureError::ConfigError(
-                    "invalid ChatGPT account configuration".into(),
-                ));
-            }
-            pl_model_auth::chatgpt::ChatGptSession::validate_account_resource(
-                self.chatgpt_account
-                    .as_ref()
-                    .ok_or_else(|| PureError::ConfigError("ChatGPT identity is missing".into()))?,
-                &self.base_url,
-            )
-            .map_err(|error| PureError::ConfigError(error.to_string()))?;
-        } else if self.chatgpt_account.is_some()
-            || self.chatgpt_session.is_some()
-            || self.chatgpt_credentials.is_some()
-        {
-            return Err(PureError::ConfigError(
-                "API account contains ChatGPT authentication".into(),
-            ));
-        }
+        self.validate_authentication_binding()?;
         if self.name.trim().is_empty() {
             return Err(PureError::ConfigError(format!(
                 "account {account_id} has empty name"
@@ -1349,16 +1618,21 @@ impl AccountConfig {
             )));
         }
         self.validate_template_binding(account_id)?;
+        // SIWC's catalog contains only currently authorized members. Even on a strict
+        // validation pass, withdrawn overrides are harmless; the routes themselves
+        // must still resolve before they can be used.
+        let allow_unavailable = self.uses_chatgpt_subscription()
+            || (!strict_availability && self.has_dynamic_model_membership()?);
         let models = apply_connection_overrides(
             self.catalog_membership(crate::protocol::builtin_protocols())?,
             self.connection_overrides(),
-            !strict_availability && self.discovery_profile()?.is_some(),
+            allow_unavailable,
             self.model_overrides(),
         )?
         .into_iter()
         .map(|entry| entry.model)
         .collect::<Vec<_>>();
-        if models.is_empty() && strict_availability {
+        if models.is_empty() && strict_availability && !self.uses_chatgpt_subscription() {
             return Err(PureError::ConfigError(format!(
                 "account {account_id} must define at least one model"
             )));
@@ -1389,9 +1663,7 @@ impl AccountConfig {
                     "account {account_id} model {model_id} auto compact limit must be a positive integer"
                 )));
             }
-            if !model_ids.contains(model_id.as_str())
-                && (strict_availability || self.discovery_profile()?.is_none())
-            {
+            if !allow_unavailable && !model_ids.contains(model_id.as_str()) {
                 return Err(PureError::ConfigError(format!(
                     "account {account_id} auto compact override references unknown model: {model_id}"
                 )));
@@ -1404,9 +1676,7 @@ impl AccountConfig {
                 )));
             }
             // 在线目录撤下的成员保留启用覆盖属于合法 desired 状态，不视为配置损坏。
-            if !model_ids.contains(model_id.as_str())
-                && (strict_availability || self.discovery_profile()?.is_none())
-            {
+            if !allow_unavailable && !model_ids.contains(model_id.as_str()) {
                 return Err(PureError::ConfigError(format!(
                     "account {account_id} model enablement override references unknown model: {model_id}"
                 )));

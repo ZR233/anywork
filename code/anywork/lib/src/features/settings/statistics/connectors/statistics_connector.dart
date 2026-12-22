@@ -20,9 +20,14 @@ import '../views/statistics_view.dart';
 /// already built while that projection is unchanged, so a publication that
 /// touches one partition never rebuilds another panel or an unchanged row.
 class StatisticsConnector extends ConsumerStatefulWidget {
-  const StatisticsConnector({required this.visible, super.key});
+  const StatisticsConnector({
+    required this.visible,
+    this.onManageChatGptUsage,
+    super.key,
+  });
 
   final bool visible;
+  final VoidCallback? onManageChatGptUsage;
 
   @override
   ConsumerState<StatisticsConnector> createState() =>
@@ -135,6 +140,7 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
                 projection: ledger.value ?? _lastProjection,
                 snapshotGroupBy: ledger.value == null ? _lastGroupBy : _groupBy,
                 accountNames: accountNames,
+                onManageChatGptUsage: widget.onManageChatGptUsage,
                 agents: agents,
                 loading: ledger.isLoading,
                 error: ledger.hasError,

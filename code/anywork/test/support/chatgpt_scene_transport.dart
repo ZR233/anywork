@@ -1,13 +1,10 @@
 import 'test_app_lifecycle.dart';
 import 'test_resource_owners.dart';
 
-import 'dart:async';
-
 import 'fake_studio/studio_demo_api.dart';
 
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/accounts_ports.dart';
-import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/studio_client.dart';
 
 import '../../../anywork_client/test/support/accounts_test_runtime.dart';
@@ -19,17 +16,21 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
   final _observers = <AccountObservationTarget, Set<TestAccountObservation>>{};
   final logins = <String, ChatGptLoginSnapshot>{};
   final authenticated = <String, ChatGptAccountInfo>{};
+  final connections = <String, ChatGptConnectionState>{};
+  final pending = <String, String>{};
+  final discardedRegistrations = <String>[];
+  final signOuts = <String>[];
+  final loginOptions =
+      <({bool confirmLegacyRebind, bool requestPlanConsent})>[];
+  ChatGptSignOutResult signOutResult = ChatGptSignOutResult.remoteConfirmed;
   String? _epoch;
   int starts = 0;
   int creates = 0;
   int cancels = 0;
   int queries = 0;
-  int _usageRevision = 0;
-  AccountUsageObservation? usage;
-  List<AccountUsageObservation> _baseUsage = const [];
-  Completer<AccountUsageFrame>? pendingUsage;
   CreateAccountCommand? created;
   PatchAccountCommand? patched;
+  bool failNextPatch = false;
 
   static AccountCatalogView _catalog() {
     const catalog = demoAccountCatalogFixture;
@@ -62,42 +63,46 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
   static const accountInfo = ChatGptAccountInfo(
     issuer: 'https://auth.openai.com',
     subject: 'subject-test',
-    clientId: 'app_EMoamEEZ73f0CkXaXp7hrann',
+    issuedClientId: 'issued-client-test',
     email: 'subscriber@example.test',
-    planUsageEnabled: true,
-    codex: CodexAccountInfo(accountId: 'workspace-test', planType: 'plus'),
+    grantedScopes: ['openid', 'chatgpt.tokens.use.direct'],
   );
 
   ResourceStamp stamp(String key, int revision) =>
       ResourceStamp(resourceKey: key, ownerEpoch: _epoch!, revision: revision);
 
-  // The complete feed has one clock, including the Demo's unrelated accounts.
-  AccountUsageFrame _usageFrame() => AccountUsageFrame(
-    stamp('account-usage', _usageRevision),
-    [..._baseUsage.where((value) => value.identity != usage?.identity), ?usage],
+  static const accountWithoutPlan = ChatGptAccountInfo(
+    issuer: 'https://auth.openai.com',
+    subject: 'subject-test',
+    issuedClientId: 'issued-client-test',
+    email: 'subscriber@example.test',
+    grantedScopes: ['openid'],
   );
 
   AccountDomainFrame _enrich(AccountDomainFrame frame) => switch (frame) {
     AccountSummariesFrame(:final accounts) => AccountSummariesFrame(
       frame.stamp,
       accounts.map((account) {
-        final info = authenticated[account.identity.accountId];
-        if (info == null) return account;
+        final id = account.identity.accountId;
+        final connection = connections[id];
+        if (connection == null) return account;
         return AccountSummary(
           identity: account.identity,
           name: account.name,
           brandKey: account.brandKey,
           displayEndpoint: account.displayEndpoint,
-          chatgptAccount: info,
+          chatgptAccount: authenticated[id],
+          chatgptConnection: connection,
           isDefault: account.isDefault,
           billingPolicy: BillingPolicy.subscription(OveragePolicy.unknown()),
-          credentialReady: true,
+          credentialReady:
+              connection == ChatGptConnectionState.connectedWithSubscription,
           usageQueryRevision: account.usageQueryRevision,
           capabilities: const AccountCapabilities(
             setDefault: true,
             edit: true,
             remove: true,
-            queryUsage: true,
+            queryUsage: false,
             syncModels: true,
             editModels: true,
             acpAuth: false,
@@ -107,7 +112,7 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
     ),
     AccountDetailFrame(:final identity, :final account)
         when account is NativeAccountDetails &&
-            authenticated.containsKey(identity.accountId) =>
+            connections.containsKey(identity.accountId) =>
       AccountDetailFrame(
         frame.stamp,
         identity,
@@ -116,9 +121,10 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
           name: account.name,
           authentication: AccountAuthenticationMethod.chatGpt,
           chatgptAccount: authenticated[identity.accountId],
+          chatgptConnection: connections[identity.accountId],
           protocol: account.protocol,
           templateId: account.templateId,
-          baseUrl: 'https://chatgpt.com/backend-api/codex',
+          baseUrl: account.baseUrl,
           hasBearerToken: false,
           credentialRequired: false,
           usageQueryRevision: account.usageQueryRevision,
@@ -139,10 +145,6 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
     }
     final original = await super.readAccountDomain(target);
     _epoch = original.stamp.ownerEpoch;
-    if (target is AccountUsageTarget) {
-      _baseUsage = (original as AccountUsageFrame).accounts;
-      return _usageFrame();
-    }
     return _enrich(original);
   }
 
@@ -173,15 +175,19 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
     ChatGptLoginPhase phase, {
     int? revision,
     ChatGptLoginFailure? failure,
+    bool issued = false,
+    ChatGptAccountInfo account = accountInfo,
   }) {
     final before = logins[loginId]!;
+    if (issued) pending[before.accountId] = accountInfo.issuedClientId;
     final snapshot = ChatGptLoginSnapshot(
       loginId: loginId,
       editorId: before.editorId,
       accountId: before.accountId,
       revision: revision ?? before.revision + 1,
       phase: phase,
-      account: phase == ChatGptLoginPhase.succeeded ? accountInfo : null,
+      account: phase == ChatGptLoginPhase.succeeded ? account : null,
+      pendingIssuedClientId: pending[before.accountId],
       failure: failure,
     );
     logins[loginId] = snapshot;
@@ -198,14 +204,21 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
     required String loginId,
     required String editorId,
     required String accountId,
+    required bool confirmLegacyRebind,
+    required bool requestPlanConsent,
   }) async {
     starts++;
+    loginOptions.add((
+      confirmLegacyRebind: confirmLegacyRebind,
+      requestPlanConsent: requestPlanConsent,
+    ));
     logins[loginId] = ChatGptLoginSnapshot(
       loginId: loginId,
       editorId: editorId,
       accountId: accountId,
       revision: 1,
       phase: ChatGptLoginPhase.awaitingBrowser,
+      pendingIssuedClientId: pending[accountId],
     );
     return ChatGptLoginCommandReply(
       stamp: stamp('chatgpt-login:$loginId', 1),
@@ -226,6 +239,42 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
       stamp: stamp('chatgpt-login:$loginId', snapshot.revision),
       snapshot: snapshot,
     );
+  }
+
+  Future<void> setConnection(
+    String accountId,
+    ChatGptConnectionState state,
+  ) async {
+    connections[accountId] = state;
+    advanceAccountSettingsRevision();
+    emit(await readAccountDomain(const AccountSummariesTarget()));
+    final identity = NativeAccountIdentity(accountId);
+    emit(await readAccountDomain(AccountDetailTarget(identity)));
+  }
+
+  @override
+  Future<void> discardChatGptPendingRegistration(String accountId) async {
+    discardedRegistrations.add(accountId);
+    pending.remove(accountId);
+    if (connections[accountId] == ChatGptConnectionState.pendingVerification) {
+      await setConnection(accountId, ChatGptConnectionState.unregistered);
+    }
+  }
+
+  @override
+  Future<ChatGptSignOutResult> signOutChatGpt(String accountId) async {
+    signOuts.add(accountId);
+    await setConnection(accountId, ChatGptConnectionState.signedOut);
+    return signOutResult;
+  }
+
+  void _saveLogin(String accountId, SelectChatGptAuthentication intent) {
+    final account = logins[intent.loginId]!.account!;
+    authenticated[accountId] = account;
+    connections[accountId] = account.hasSubscriptionPermission
+        ? ChatGptConnectionState.connectedWithSubscription
+        : ChatGptConnectionState.connectedWithoutSubscription;
+    pending.remove(accountId);
   }
 
   Future<SettingsCommandReply> _committed(SettingsCommandReply reply) async {
@@ -253,6 +302,14 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
   }
 
   @override
+  Future<SettingsCommandReply> applySettingsField(
+    SettingsFieldCommand command, {
+    required OperationId operationId,
+  }) async => _committed(
+    await super.applySettingsField(command, operationId: operationId),
+  );
+
+  @override
   Future<SettingsCommandReply> createAccount(
     int revision,
     CreateAccountCommand command, {
@@ -260,8 +317,8 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
   }) async {
     creates++;
     created = command;
-    if (command.authentication is SelectChatGptAuthentication) {
-      authenticated[command.identity.accountId] = accountInfo;
+    if (command.authentication case final SelectChatGptAuthentication intent) {
+      _saveLogin(command.identity.accountId, intent);
     }
     return _committed(
       await super.createAccount(revision, command, operationId: operationId),
@@ -274,10 +331,22 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
     PatchAccountCommand command, {
     required OperationId operationId,
   }) async {
+    if (failNextPatch) {
+      failNextPatch = false;
+      throw const StudioFailure(
+        code: StudioFailureCode.permissionDenied,
+        message: 'Could not save credentials',
+        retryable: true,
+        correlationId: 'chatgpt-test-storage-failure',
+      );
+    }
     patched = command;
     if (command.authentication is SelectApiKeyAuthentication) {
       authenticated.remove(command.identity.accountId);
-      if (usage?.identity == command.identity) usage = null;
+      connections.remove(command.identity.accountId);
+    } else if (command.authentication
+        case final SelectChatGptAuthentication intent) {
+      _saveLogin(command.identity.accountId, intent);
     }
     return _committed(
       await super.patchAccount(revision, command, operationId: operationId),
@@ -303,75 +372,9 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
   Future<AccountUsageFrame> queryAccountUsage(
     NativeAccountIdentity identity,
   ) async {
-    if (!authenticated.containsKey(identity.accountId)) {
-      final frame = await super.queryAccountUsage(identity);
-      _baseUsage = frame.accounts;
-      _usageRevision++;
-      final current = _usageFrame();
-      emit(current);
-      return current;
-    }
-    queries++;
-    final summaries = await readAccountDomain(
-      const AccountSummariesTarget(),
-    ) as AccountSummariesFrame;
-    final account = summaries.accounts.singleWhere(
-      (account) => account.identity == identity,
-    );
-    usage = AccountUsageObservation(
-      identity: identity,
-      queryRevision: account.usageQueryRevision!,
-      revision: ++_usageRevision,
-      phase: AccountUsagePhase.querying,
-    );
-    emit(_usageFrame());
-    pendingUsage = Completer<AccountUsageFrame>();
-    return pendingUsage!.future;
-  }
-
-  void completeUsage({bool fail = false, bool empty = false}) {
-    final before = usage!;
-    usage = AccountUsageObservation(
-      identity: before.identity,
-      queryRevision: before.queryRevision,
-      revision: ++_usageRevision,
-      phase: fail ? AccountUsagePhase.failed : AccountUsagePhase.succeeded,
-      failure: fail
-          ? const AccountUsageFailure(
-              code: AccountUsageFailureCode.query,
-              retryable: true,
-            )
-          : null,
-      lastGood: fail
-          ? null
-          : AccountUsageSuccess(
-              checkedAt: 1800000000,
-              value: AccountSubscription(
-                level: 'plus',
-                quotas: empty
-                    ? []
-                    : [
-                        AccountQuota(
-                          window: const AccountQuotaWindow(
-                            AccountQuotaWindowKind.fiveHour,
-                          ),
-                          percentage: 23,
-                          resetAt: 1800005000,
-                        ),
-                        AccountQuota(
-                          window: const AccountQuotaWindow(
-                            AccountQuotaWindowKind.weekly,
-                          ),
-                          percentage: 95,
-                          resetAt: 1800600000,
-                        ),
-                      ],
-              ),
-            ),
-    );
-    final frame = _usageFrame();
+    if (connections.containsKey(identity.accountId)) queries++;
+    final frame = await super.queryAccountUsage(identity);
     emit(frame);
-    pendingUsage!.complete(frame);
-    pendingUsage = null;
+    return frame;
   }
 }

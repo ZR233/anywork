@@ -11,6 +11,9 @@ impl ModelRuntime {
         request: &mut CompletionRequest,
         context: &ModelInvocationContext,
     ) -> std::result::Result<(), (CompletionFailure, bool)> {
+        crate::runtime::client::validate_chatgpt_service_capabilities(&self.endpoint)
+            .and_then(|()| self.endpoint.validate_chatgpt_binding(&self.model))
+            .map_err(|error| (error.into(), false))?;
         self.endpoint
             .validate_bound_headers(&self.model.extra.binding.request.headers)
             .map_err(|error| (error.into(), true))?;

@@ -80,6 +80,35 @@ enum AccountConnection { automatic, http, webSocket }
 
 enum AccountAuthenticationMethod { apiKey, chatGpt }
 
+/// Presentation-only counterpart of the SDK connection state.
+enum ChatGptConnectionState {
+  unregistered,
+  pendingVerification,
+  connectedWithoutSubscription,
+  connectedWithSubscription,
+  reauthorizationRequired,
+  signedOut,
+  needsMigration,
+}
+
+bool canSignOutChatGpt(ChatGptConnectionState? connection) =>
+    switch (connection) {
+      ChatGptConnectionState.connectedWithSubscription ||
+      ChatGptConnectionState.connectedWithoutSubscription ||
+      ChatGptConnectionState.reauthorizationRequired => true,
+      _ => false,
+    };
+
+bool canRequestChatGptPlanConsent(
+  ChatGptConnectionState? saved,
+  ChatGptLoginFailureCode? failure,
+) =>
+    saved == ChatGptConnectionState.connectedWithoutSubscription ||
+    (failure == ChatGptLoginFailureCode.authorizationDenied &&
+        (saved == null ||
+            saved == ChatGptConnectionState.unregistered ||
+            saved == ChatGptConnectionState.pendingVerification));
+
 enum ChatGptLoginPhase {
   preparing,
   awaitingBrowser,
@@ -91,7 +120,8 @@ enum ChatGptLoginPhase {
 
 enum ChatGptLoginFailureCode {
   authorizationDenied,
-  missingPlanPermission,
+  invalidClient,
+  browserUnavailable,
   expired,
   other,
 }
@@ -147,46 +177,37 @@ enum AcpPresentationPhase {
 
 enum AccountLeaveChoice { save, discard, cancel }
 
-final class ChatGptAccountInfo {
-  const ChatGptAccountInfo({
-    this.email,
-    this.workspaceId,
-    this.planType,
-    required this.planUsageEnabled,
-  });
-  final String? email;
-  final String? workspaceId;
-  final String? planType;
-  final bool planUsageEnabled;
-
-  @override
-  bool operator ==(Object other) =>
-      other is ChatGptAccountInfo &&
-      email == other.email &&
-      workspaceId == other.workspaceId &&
-      planType == other.planType &&
-      planUsageEnabled == other.planUsageEnabled;
-
-  @override
-  int get hashCode =>
-      Object.hash(email, workspaceId, planType, planUsageEnabled);
-}
-
 final class ChatGptLoginSnapshot {
-  const ChatGptLoginSnapshot({required this.phase, this.account, this.failure});
+  const ChatGptLoginSnapshot({
+    required this.phase,
+    this.email,
+    this.hasSubscriptionPermission = false,
+    this.hasPendingRegistration = false,
+    this.failure,
+  });
   final ChatGptLoginPhase phase;
-  final ChatGptAccountInfo? account;
+  final String? email;
+  final bool hasSubscriptionPermission;
+  final bool hasPendingRegistration;
   final ChatGptLoginFailureCode? failure;
 
   @override
   bool operator ==(Object other) =>
       other is ChatGptLoginSnapshot &&
       phase == other.phase &&
-      account == other.account &&
+      email == other.email &&
+      hasSubscriptionPermission == other.hasSubscriptionPermission &&
+      hasPendingRegistration == other.hasPendingRegistration &&
       failure == other.failure;
 
   @override
-  int get hashCode => Object.hash(phase, account, failure);
+  int get hashCode => Object.hash(
+    phase,
+    email,
+    hasSubscriptionPermission,
+    hasPendingRegistration,
+    failure,
+  );
 }
 
 @freezed
@@ -328,6 +349,7 @@ sealed class AccountRowContent with _$AccountRowContent {
     required AccountUsagePresentation usage,
     String? displayEndpoint,
     String? accountLabel,
+    ChatGptConnectionState? chatGptConnection,
   }) = NativeAccountRowContent;
   const factory AccountRowContent.acp({
     required String status,
@@ -542,6 +564,7 @@ abstract class NativeAccountDetailsPresentation
     required AccountUsagePresentation usage,
     @Default(<AccountDisplayFact>[]) List<AccountDisplayFact> advanced,
     String? identityLabel,
+    ChatGptConnectionState? chatGptConnection,
   }) = _NativeAccountDetailsPresentation;
 }
 
@@ -703,7 +726,9 @@ abstract class NativeAccountEditorPresentation
     AccountAuthenticationMethod authentication,
     @Default(false) bool isOpenAiTemplate,
     ChatGptLoginSnapshot? chatGptLogin,
-    ChatGptAccountInfo? savedChatGptAccount,
+    ChatGptConnectionState? savedChatGptConnection,
+    String? savedChatGptEmail,
+    @Default(false) bool chatGptCommandPending,
     required String protocolLabel,
     AccountGeminiConnectionPresentation? geminiConnection,
     @Default(false) bool canChangeTemplate,

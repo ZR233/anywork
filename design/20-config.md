@@ -107,6 +107,8 @@ Antigravity 是普通定义的内置启动模板，其受管安装、固定发�
 
 界面语言由 `[ui].language` 唯一持久化，取值为 `system | zh | en`，默认及缺失字段均为 `system`。`system` 表示跟随宿主系统语言，`zh` 与 `en` 表示显式选择中文或英文；未知值作为配置错误处理，不静默改写。语言偏好通过携带设置修订号的类型化命令更新，并在权威设置快照的 `general.language` 中发布；它只影响界面本地化，不改变模型指令、消息或会话内容。该字段为具有默认值的增量配置；28 → 29 移除旧技能目录配置时保留已发布的显式语言值，缺失字段继续采用 `system`，不重置其他用户配置。
 
+`[ui].chat_gpt_plan_acknowledged_users`（默认空，空列表不写入 TOML）记录已经看过「首次启用 ChatGPT plan」确认的用户，由设置字段命令 `ChatGptPlanAcknowledged` 追加：键是已验证 `issuer + subject` 的 SHA-256 小写十六进制摘要，不含邮箱、授权范围或令牌；仅追加、重复提交无变化（`NoChange`）、上限 64 条，非法键与超额都返回配置错误且不静默改写。该偏好只是界面已提示过的事实，不复制授权 scope 或会话权限。
+
 ### 20.2.1 账号与模型启用、计费类别及分发默认设置
 
 - **Native 账号启用（`enabled`）**：位于单个账号配置，省略为 `true`，`false` 禁止使用该账号执行模型请求但保留配置、凭据与选择。设置写入复用账号配置的原所有者和修订校验，仅提交账号启用意图，不批量改写单模型覆盖。保存后账号观察和有效模型选择资格均更新；现有会话的下一次模型调用也受此约束（见 [模型选择资格](./06-model.md#模型启用状态与统一选择资格)）。ACP 沿用独立的连接准入规则。
@@ -398,35 +400,50 @@ Studio home 的 `lsp/host/<server-id>.toml` 是本地默认配置，格式相同
 
 ## 20.18 OpenAI API 与 ChatGPT 订阅认证
 
-本节定义原生 OpenAI 账号的认证契约。新登录采用 [Codex 的 ChatGPT 认证与额度流程](https://learn.chatgpt.com/docs/app-server)，在既有 OAuth/OIDC 和模型协议边界内接入，不启动另一个 Codex 服务，不读取操作者的 Codex 凭据文件。协议参考 [Pi 的 Codex OAuth](https://github.com/earendil-works/pi/blob/c9f4c7b9fcd0f3e6b5bbc35c7c9b6cda35580eb8/packages/ai/src/auth/oauth/openai-codex.ts) 和 [CPA 的 Codex OAuth](https://github.com/router-for-me/CLIProxyAPI/blob/7cad1cb7df48c6c5ffb7ff0b34ef8198806115bc/internal/auth/codex/openai_auth.go)。授权、额度与推理的线上可用性分别以实际证据判定。
+本节定义原生 OpenAI 账号的认证契约。`chatGpt` 订阅登录唯一采用 OpenAI 面向开源第三方客户端公开的 [Sign in with ChatGPT 开源客户端协议（SIWC）](https://developers.openai.com/siwc/token-sharing-open-source)，在既有 OAuth/OIDC 和模型协议边界内接入：不启动另一个 Codex 服务，不读取操作者的 Codex 凭据文件，也不保留 Codex 专用订阅登录作为降级路径。开源、本地及符合官方条件的自托管场景属于支持范围；商业托管或公共多租户需另行取得官方许可。授权、资格与推理的线上可用性分别以实际证据判定。
 
-### 认证、注册与保存
+### 注册、身份与保存
 
 - 账号显式保存 `authentication`，取值为 `apiKey` 或 `chatGpt`，与计费类别正交。旧配置通过版本迁移成为 `apiKey`，保留账号 ID、路由、模型覆盖、端点与原凭据关联，不从订阅计费标记或 URL 猜认证方式。
-- `chatGpt` 只适用于 `openai` 模板及已验证凭据对应的官方资源。新 Codex 连接绑定 `https://chatgpt.com/backend-api/codex`；已有 SIWC 注册继续绑定 `https://api.openai.com/v1` 和自身 issued client ID，不混用令牌。API 方式继续支持自定义端点和环境变量凭据；切换订阅后不会向自定义端点发送 OAuth 令牌。默认计费类别为 `subscription`，保留用户显式选择，不代表额度充足。
-- 账号保留经验证的 issuer、subject、client ID、可选 email，以及 Codex workspace account ID 和可选套餐；列表和详情只发布这些无令牌的身份。email 仅用于显示，不是注册或工作区的唯一键。Codex 重新登录必须维持 issuer、subject 和 workspace，套餐可以变化；换一个身份应创建独立账号。原 SIWC 账号显式重新登录并保存后才转换为同 subject 的 Codex 连接，失败或丢弃保留原连接。
+- `chatGpt` 只适用于 `openai` 模板，且只绑定官方资源 `https://api.openai.com/v1` 与自身 issued client ID；不接受自定义 base URL，也不允许自定义 Authorization 或账户头覆盖。API Key 方式继续支持自定义端点和环境变量凭据；切换订阅后不会向自定义端点发送订阅令牌。默认计费类别为 `subscription`，保留用户显式选择，不代表额度充足。
+- 注册（registration）、账号（Account ID）与 Host 身份分开。账号保留经验证的 issuer、subject、issued client ID、可选 email、granted scopes 与订阅权限状态，列表和详情只发布这些无令牌的身份与状态。issued client ID 是服务端的注册身份，不能用本地 UUID 或 email 替代；本地 `registration_id` 实际是凭据所有权代次，与 issued client ID 不是同一概念。一个 issued client ID 对应一个用户或工作区，不按 email 或 subject 合并不同注册，同一 ID 可在同一用户或工作区的多个合法 Host 使用；工作区切换必须新建或明确选用不同注册。身份改变须新建账号或走一次性旧连接迁移的人工确认，禁止无提示覆盖已保存连接。
+- Host ID 复用 `<Studio home>/data/chatgpt-host.toml` 的稳定 `urn:uuid:<v4>`：同一安装或主目录在重启、换账号、登出后都不变，也不被旧凭据文件携带的值覆盖或在布局迁移时重新生成。
 - 开始登录不会创建账号或更改已保存连接。新增／编辑意图分别为 `keep`、`apiKey` 和携带成功 `loginId` 的 `chatGpt`；只有设置 CAS 和凭据事务成功才成为 canonical。登录结果绑定 `loginId + editorId + accountId`，不得跨账号或编辑意图认领。丢弃、切换认证、替换模板和关闭编辑意图使旧结果失效；失败保存保留原连接和明确结果，不盲目重发。
-- API 密钥与 OAuth 凭据分别解码。选择 API 不得把 `preserve` 解释为沿用 OAuth 令牌；选择订阅不读取旧 API Key。同一草稿往返保留原 API 地址，已保存订阅切回 API 时采用模板的当前默认 API 地址，不能沿用 Codex 资源。显示名变化不改变身份和凭据关联。
+- API 密钥与 OAuth 凭据分别解码。选择 API 不得把 `preserve` 解释为沿用 OAuth 令牌；选择订阅不读取旧 API Key。同一草稿往返保留原 API 地址，已保存订阅切回 API 时采用模板的当前默认 API 地址，不复用订阅资源。显示名变化不改变身份和凭据关联。
 
 ### 授权操作与生命周期
 
-- Studio 持有登录操作、保存资格和关闭责任；独立的 `pl-model-auth` 持有 OAuth/OIDC 交换、身份校验与凭据刷新会话。`pl-model-openai` 通过已绑定的凭据读取当前令牌，负责 Codex 请求与配额查询。类型化命令开始和取消，按 `loginId` 定位的领域观察发布权威状态，Flutter 不建立第二份认证事实源。
-- 登录依次为准备、等待浏览器、交换和成功；拒绝、失败、取消为明确终态。每个编辑意图至多一个活跃登录，总计最多 16 个。等待浏览器没有人为固定期限，回调、取消、配置撤代和应用关闭驱动收束；成功结果的保存资格受实际 access token 到期时间约束。取消等待自身 listener 和网络请求汇合，不宣称撤销远端授权。关闭拒绝新登录并汇合所有操作；取消等待者不会丢失 worker 的汇合责任。
-- 新登录使用 Codex 的公开 native client ID、`/oauth/authorize` 和 `/oauth/token`，请求 `openid profile email offline_access`、`id_token_add_organizations=true`、`codex_cli_simplified_flow=true`、`originator=anywork`。本地稳定 `urn:uuid:…` host ID 仍作为凭据归属元数据保存，Codex 授权不发送它。
-- 先绑定 `127.0.0.1:1455`，不可用时绑定 `1457`，再生成官方 HTTPS 授权链接；回调为 `http://localhost:<实际端口>/auth/callback`，与交换参数完全一致。每次生成全新 state、OIDC nonce 和 S256 PKCE。无效或不匹配的回调不得触发交换或完成另一操作。
-- 成熟 OIDC/JWKS 组件校验 ID token 的签名、issuer、client ID audience、有效期、nonce 和存在时的 access-token hash。Codex 必须含非空的已签名 workspace account ID，不要求 SIWC 专属 `chatgpt.tokens.use.direct` scope；已有 SIWC 注册仍校验自身 grant 和刷新语义。两者都不自动改成 API 或借用别的账号。
-- 交换／刷新禁止自动重试和重定向，共享单次 30 秒网络预算及 1 MiB 响应上限。一次性 code 或轮换 refresh 的响应丢失不得解释为未提交或自动重放。诊断不包含完整回调、授权 URL、code、state、nonce 或令牌，Dart 不转发 `id_token_hint`。
+- Studio 持有登录操作、保存资格和关闭责任；独立的 `pl-model-auth` 持有 OAuth/OIDC 交换、身份校验与凭据刷新会话，`pl-model-openai` 通过已绑定的凭据读取当前令牌，负责订阅请求契约与专属错误分类，不再提供订阅额度查询。类型化命令开始和取消，按 `loginId` 定位的领域观察发布权威状态，Flutter 不建立第二份认证事实源。
+- 登录依次为准备、等待浏览器、交换和成功；拒绝、失败、取消为明确终态。每个编辑意图至多一个活跃登录，总计最多 16 个。等待浏览器受单次授权尝试的 10 分钟期限约束，回调、超时、取消、配置撤代和应用关闭共同驱动收束，过期后不再交换一次性 code 并释放 listener；成功结果的保存资格受实际 access token 到期时间约束。取消等待自身 listener 和网络请求汇合，不宣称撤销远端授权。关闭拒绝新登录并汇合所有操作；取消等待者不会丢失 worker 的汇合责任。
+- 首次注册或用户明确添加不同账号／工作区时，打开系统浏览器访问 `https://auth.openai.com/api/accounts/authorize`，携带 `client_id=dynamic_agent_client`、`agent_name_hint=anywork`（仅首次注册）、`ext_agent_host_id=<当前运行环境 host ID>`、`response_type=code`、`scope=openid profile email offline_access resource.invoke chatgpt.tokens.use.direct` 与 `resource=https://api.openai.com/v1`。每次生成全新的 state、OIDC nonce 和 S256 PKCE；先绑定 `127.0.0.1:0` 取得随机端口再打开浏览器，回调固定为 `http://127.0.0.1:<端口>/auth/callback`（只有端口可变，不得使用 localhost），同一次交换使用精确相同的 URI。
+- 回调保留请求大小检查、重复 query 字段拒绝、路径／方法／state 校验与唯一所有者。过期的 attempt 不得改变状态；取消或超时关闭 listener 并释放 socket，不以固定端口冲突作为登录失败。新注册的回调必须返回非空且不等于 `dynamic_agent_client` 的 issued client ID，并在交换一次性 code 之前先持久化为待验证注册（不成为 active）；`error=access_denied` 在验证 state 后不发起交换；code 过期或 `invalid_grant` 只丢弃 code，可用本次已发放的 ID 再次发起授权而不重复注册，未完成的注册提供显式的重试与放弃入口。
+- 交换使用 `POST https://auth.openai.com/api/accounts/oauth/token`，表单包含 `grant_type=authorization_code`、issued client ID、code、code_verifier、redirect_uri 与 resource，公开客户端不使用 secret；禁止自动重复一次性交换，也不跨重定向携带凭据。交换与刷新共享单次 30 秒网络预算与 1 MiB 响应上限，禁止自动重试与重定向；诊断不包含完整回调、授权 URL、code、state、nonce 或令牌，Dart 不转发 `id_token_hint`。
+- 成熟 OIDC/JWKS 组件校验 ID token 的签名、issuer、issued client audience、有效期、nonce、非空 subject 与存在时的 access-token hash；回调 scope 不代表 grant，以令牌响应的 scopes 为准。身份有效但缺少 `chatgpt.tokens.use.direct` 时保存身份并禁用订阅推理；缺少 `offline_access` 导致没有 refresh token 时不得伪造刷新或把身份判为无效，仅在访问令牌实际有效期内使用，到期需重新登录。授权被拒绝则不创建可用会话。
+- 对已有注册重新授权时复用原 issued client ID、当前 host ID 与新的 state/nonce/PKCE，省略 `agent_name_hint`，可用仍有效的 ID token 作为 `id_token_hint`、已验证 email 作为 `login_hint`；回调缺少 client ID 可使用待验证注册的旧 ID，带有则必须相等，并校验 issuer、subject 与 issued ID 一致才替换；失败或取消不覆盖 active。只有用户主动开启此前被拒绝的 plan usage 才再次申请完整 scopes，普通重新登录不强制 consent。
 
-### 凭据、刷新与执行
+### SIWC 请求头与身份标记
 
-- access、refresh、ID token、granted scopes 和到期信息只存于 Rust 受保护记录，复用系统凭据库与 `account:<id>` 关联，不写入配置、数据库、DTO 或日志。耐久保存和进程凭据租约必须可区分，不能把 lease 回读当持久化成功。
-- 每次请求由所选账号的共享凭据所有者解析有效 token，临近到期时串行刷新。轮换记录整体耐久提交并回读后才发布新 token，遵循 `earliest_refresh_at`；不确定刷新保留在途标记并要求重新登录，不跨重启重放旧 refresh。账号替换／删除撤销旧所有者，迟到刷新不得覆盖新连接；跨进程使用同一锁和严格回读。
-- 同一账号重叠的令牌解析由凭据所有者合并执行。取消某个回合仅撤销该回合的等待，不中断已启动的轮换。文件锁与凭据存储操作不占用异步执行线程；独立请求仍严格回读，不依赖进程内缓存判断账号是否已替换。
-- 订阅继续走唯一模型运行时。Codex 使用绑定资源的 `/responses` HTTP 流及 `/models?client_version=…`，Authorization 与 `chatgpt-account-id` 都来自同一账号，自定义头不能覆盖。已有 SIWC 使用自身 `/v1/responses` 与目录。工具和请求限制见 [6.4](./06-model.md#chatgpt-订阅的-responses-http-方言)，不推定 Files、Images、独立搜索或其他传输能力。目录成功不证明推理成功。
-- Codex 额度由该共享会话执行一次 `GET https://chatgpt.com/backend-api/wham/usage`，携带同一 bearer 和 workspace ID，复用刷新、查询去重和撤代规则。可选响应 account ID 不符则拒绝。保留主／次窗口、附加额度组、已用百分比、窗口长度、实际 reset 时间及套餐；空窗口显示未报告限额，不解释为无限额度。HTTP、认证或解析失败可见，不自动登录或重发。已有 SIWC 没有该额度能力，可通过官方重新登录转换。
-- 用量发布已有共享 `subscription` 形态，列表与详情复用额度进度和重置组件。当前 Runtime、FRB、Client 的 `zhipuCodingPlan` 命名替换为 `subscription`；历史存档仍只在原迁移边界解码。百分比不伪造货币余额，用户仍可在 [ChatGPT 用量设置](https://chatgpt.com/settings/usage) 管理套餐。
-- 用量缓存的私有查询身份包含保存的 OAuth 注册代次，不包含访问令牌或刷新令牌。重启与正常刷新保留同一归属；显式重新登录撤代，不能沿用旧授权的额度事实。
+- ChatGPT 账号的 `http_headers` 与模型级 `headers` 使用同一个大小写无关的校验器，配置入口与最终 HTTP 请求双层调用：`User-Agent`、`Authorization`、`Host`、OpenAI account/organization/project、转发身份，以及 `originator`、`client_version`、`x-codex-*`、`x-openai-internal-*` 等未由公开规范确认的私有身份或路由标记（含大小写、下划线与重复变体）一律拒绝。不通过自定义 `User-Agent`、`originator=anywork` 或目录 `client_version` 查询参数表达产品身份，也不复制其他客户端的 client ID、私有头或私有后端。
+- 目录请求只允许应用提供的单一 `Authorization: Bearer …` 与可选 `If-None-Match`；推理请求只允许单一 Bearer、`Content-Type: application/json` 与 `Accept: text/event-stream`。HTTP 库自动生成的标准传输头不属于应用层声明。目录保持 `GET https://api.openai.com/v1/models`，不带 `client_version` 查询参数，也不按版本自动探测或回退。
+- **启用**的 ChatGPT 账号（含尚未完成注册的）在配置入口即按上述规则拒绝自定义头；`chatgpt_needs_migration` 或禁用账号保留的旧别名声明属惰性意图，不阻止配置加载，重新启用或保存为启用连接时由同一校验器拒绝。API Key 账号与其他 provider 的自定义头能力不变。
 
+### 凭据、刷新、退出与执行
+
+- access、refresh、ID token、granted scopes 和到期信息只存于 Rust 受保护记录，复用系统凭据库与 `account:<id>` 关联，不写入配置、数据库、DTO 或日志。耐久保存和进程凭据租约必须可区分，不能把 lease 回读当持久化成功。API 凭据与订阅凭据不得混用，禁止自动降为收费 API Key 或尝试 Codex 专用端点。
+- 每次请求由所选账号的共享凭据所有者解析有效 token，临近到期时串行刷新。刷新使用同一订阅令牌端点，表单为 `grant_type=refresh_token`、issued client ID、保存的 refresh token 与 resource，不传 scope；成功后整体替换 access token、旋转后的 refresh token、scope 与到期信息，响应携带有效 ID token 时按同一规则校验签名、issuer、audience、有效期与 subject（不要求原 nonce），否则保留原已验证 ID token。刷新响应省略 scope 表示沿用原 grant；显式返回则以新值为准，direct 权限消失时立即禁用调用。
+- 轮换记录整体耐久提交并回读后才发布新 token，遵循 `earliest_refresh_at`。明确未发出请求的暂时失败可释放在途标记后退避；明确无效（`invalid_grant`、`invalid_refresh_token`、`token_expired` 等）清除失效 token、保留 issued 注册映射并要求重新授权；`invalid_client` 属于配置错误，不循环登录；服务端 5xx 或网络中断导致无法确认轮换结果时维持在途标记并报告需恢复或重新登录，不盲目重放。不能把所有错误一律归为令牌失效，更不因未知结果清空已验证注册。
+- 同一账号重叠的令牌解析由凭据所有者合并执行。取消某个回合仅撤销该回合的等待，不中断已启动的轮换；文件锁与凭据存储操作不占用异步执行线程；跨进程使用同一锁与严格回读，不依赖进程内缓存判断账号是否已替换。账号替换或删除撤销旧所有者，迟到刷新不得覆盖新连接。
+- 退出登录先停止所选所有者接受新请求、取消并结算相关在途推理、隔离迟到刷新，再由同一所有者读取当前 refresh token，调用 discovery 的 `revocation_endpoint`（校验 HTTPS、官方 issuer 与允许主机，表单含 `token_type_hint=refresh_token` 与 issued client ID）；空 HTTP 200（包括已失效的 token）即确认成功，暂时网络或 5xx 有界退避。远端未确认时仍结束本地使用并明确提示用户在 ChatGPT settings 中中断连接；清除 token 与 ID hint、保留注册和 Host ID，其他注册不受影响；删除账号才按用户明确操作清除本地映射。切换回 API Key 不沿用订阅凭据。
+- 退出意图本身持久化在唯一的受保护凭据记录上：在同一代际下先原子写入并回读 `SigningOut`，此时推理、目录与刷新都被栅栏拒绝，只有登出 worker 能读取 refresh token；收到空 200 记为 `SignedOutRemoteConfirmed`，有界尝试耗尽或无法确认记为 `SignedOut`（本地已清除、远端未确认），终态保留 issued client 映射、Host ID 与账号身份。并发刷新若已确认拿到 replacement，先在同一代际下持久化该 replacement 供撤销，永不发布给推理。可写配置加载把中断的 `SigningOut` 收尾为未确认退出，只读加载不改写存储，也不向 UI 或 FRB 投影待撤销令牌。
+- 订阅继续走唯一模型运行时：推理只发往 `https://api.openai.com/v1/responses`，目录只发往 `https://api.openai.com/v1/models`，Bearer 均为所选账号自身令牌；工具、参数、禁用字段与终态限制见 [6.4](./06-model.md#chatgpt-订阅的-responses-请求契约)，不推定 Files、Images、独立搜索或其他传输能力，目录成功不证明推理成功。
+- 当前官方订阅接入没有已验证的额度窗口查询：不请求 `backend-api/wham/usage`，不展示剩余百分比、重置时间或套餐推断，只展示真实连接状态、订阅权限、最近错误与限额原因，并提供官方「Manage usage」入口 `https://chatgpt.com/settings/usage`。用量发布沿用已有共享 `subscription` 形态，Runtime、FRB 与 Client 的 `zhipuCodingPlan` 命名替换为 `subscription`，历史存档只在原迁移边界解码。订阅成本缺少服务端凭证时标记为未知或未报告，不伪造扣款或一概为零；API 等效标准参考价与历史成本保持原样。
+- 目录与用量缓存的私有查询身份包含注册身份与凭据代次，不包含访问令牌或刷新令牌。换账号或注册变更清理对应身份，同一注册内的正常刷新不串用资格缓存；权限失效、退出或注册变更不得使用旧快照。
+
+### 配置迁移与旧连接退出
+
+- 配置 schema 升至 38，在既有版本化迁移链中新增一步，正常运行时代码不兼容两种认证 wire。API Key 与其他 provider 账号的 ID、路由、端点与凭据数据不变；旧 SIWC 注册保留 issuer、subject、issued client ID、原受保护凭据关联与令牌／到期信息，重新登录复用原 issued client ID，绝不转换成 Codex 连接。
+- 旧 Codex 订阅连接（按正式旧 schema 的固定客户端 ID 与 codex 元数据识别，不按 URL 或计费标记猜测）迁移为 `chatGpt` 且需重新授权的状态，保留账号 ID、显示名、已知身份提示、模型覆盖以及会话、统计和路由引用，停用网络推理、目录与额度查询；旧 token 不能用于公共 API，按现有受保护事务作废清理，此后也不得再视为订阅凭据。旧 Codex 工作区与新 issued client ID 之间没有可证明的自动等价关系，重新登录必须由用户明确选用工作区并确认重新绑定；无法完成时保留未迁移账号且不发请求。提交成功前旧配置与会话保持安全，失败或取消不留下可执行的临时账号，旧所有者被撤销且迟到刷新不能覆盖新代次。
+- 旧字段与旧常量只允许出现在迁移解码、历史诊断与测试夹具中。旧目录与额度缓存失效，用户主动配置的模型覆盖保留但不可用模型不参与选取；旧原生 checkpoint 依 [06 §6.7](./06-model.md#67-模型目录启用资格与远程压缩) 处理，不能把 Codex 加密 checkpoint 直接传给订阅请求。
 ### 凭据代际与可恢复提交
 
 配置／凭据协调器延伸现有的受保护备份、原子写入与版本化恢复设施，不引入另一套通用事务框架。认证变更必须区分保留、显式替换和删除，不能只根据候选记录与系统记录是否相同来猜用户意图。
@@ -437,7 +454,7 @@ Studio home 的 `lsp/host/<server-id>.toml` 是本地默认配置，格式相同
 - `staged` 阶段只准备受保护快照、配置材料和恢复记录，不修改 canonical 关联；所有受影响账号的共享待恢复标记都已耐久发布后，才能推进为 `prepared` 并修改凭据及配置。标记未解除时，其他配置所有者的写入及 OAuth 刷新拒绝准入；不能在崩溃后继续使用备份所对应的一次性刷新材料。
 - 配置替换、凭据完整写入及回读均确认后，耐久记录 `committed`，随后才允许发布成功与认领登录。写入函数返回错误不等于 rename 未发生；在 `prepared` 失败时，按已核验的旧配置和受保护旧凭据恢复两侧，完整验证后记录 `rolledBack`，不能只回滚其中一侧。恢复失败保留记录、材料与共享标记，明确报告需要恢复，不宣称已回滚或已保存。
 - 启动和显式重载在发布配置、装配凭据与允许新提交前，先收束本数据根的在途凭据事务。`staged` 仅清理本事务准备物，`prepared` 恢复旧状态，终态只完成自身清理；对不符合已记录原件／候选摘要的外部修改保持失败关闭并保留现场。其他数据根遇到同关联的待恢复标记时拒绝使用，不擅自接管其恢复。
-- 终态先耐久记录，再解除共享标记，最后清理本事务专属快照与文件；中断后不得重放终态的旧凭据快照、撤销后续合法刷新或新注册。仅删除本事务已确认拥有的关联，不清理其他账号、未知条目或 Codex 数据。
+- 终态先耐久记录，再解除共享标记，最后清理本事务专属快照与文件；中断后不得重放终态的旧凭据快照、撤销后续合法刷新或新注册。仅删除本事务已确认拥有的关联，不清理其他账号、未知条目或旧连接的遗留数据。
 
 Windows Credential Manager 的单项载荷上限为 2560 字节。超过限制的账号记录和事务快照通过当前用户的官方 DPAPI（`CRYPTPROTECT_UI_FORBIDDEN`，不使用 machine scope）保护，密文原子保存于系统用户 local-data 的 `anywork/credential-payloads/<关联键 SHA-256>.bin`，凭据库中只存版本化引用。关联键作为附加 entropy，跨账号替换密文不能解密；仅持有密文文件不构成有效凭据。既有小载荷仍从原凭据项读取，首次需要时转为受保护引用；已转入的关联保持同一拥有路径，通过现有账号锁、事务快照与待恢复标记约束替换。删除须先确认凭据引用消失，再删除自己拥有的密文；失败保留关联身份供恢复重试，不扫描或删除未知材料。载荷明文不写入文件，损坏、丢失、解密失败与不可访问不能降级为临时 lease。
 

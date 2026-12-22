@@ -918,7 +918,15 @@ class DemoStudioTransport extends StudioTransport
       for (final account in before.accounts)
         account.id == current.id ? committed : account,
     ];
-    return _demoSettingsReply(operationId, before);
+    return _demoSettingsReply(
+      operationId,
+      before,
+      // The scene transport models verified credential changes outside this
+      // demo settings snapshot. A credential-only save still advances CAS.
+      changed: command.authentication is SelectChatGptAuthentication
+          ? true
+          : null,
+    );
   }
 
   @override
@@ -1268,6 +1276,14 @@ class DemoStudioTransport extends StudioTransport
   InstructionsSettingsView _instructions = const InstructionsSettingsView();
   SkillsSettingsView _skills = const SkillsSettingsView();
   GeneralSettingsView _general = const GeneralSettingsView();
+
+  /// Seeds the persistent settings fixture before a fresh Client starts.
+  void restoreChatGptPlanAcknowledgements(List<String> users) {
+    _general = _general.copyWith(
+      chatGptPlanAcknowledgedUsers: List.unmodifiable(users),
+    );
+  }
+
   DelegationSettingsView _delegation = const DelegationSettingsView();
   WebSearchSettingsView _webSearch = const WebSearchSettingsView(
     effectiveMode: 'disabled',
@@ -1287,6 +1303,13 @@ class DemoStudioTransport extends StudioTransport
   int _turnSequence = 0;
   int _threadSequence = 0;
   int _settingsRevision = 1;
+
+  /// Keep fixture-only account projection changes and subsequent CAS writes on
+  /// the demo transport's shared settings clock.
+  void advanceAccountSettingsRevision() {
+    _settingsRevision++;
+  }
+
   int _skillsRevision = 1;
   int _accountUsageRevision = 1;
   List<AcpAccountSettingsView> _acpAccounts = const [];
@@ -2541,9 +2564,19 @@ class DemoStudioTransport extends StudioTransport
     required String loginId,
     required String editorId,
     required String accountId,
+    required bool confirmLegacyRebind,
+    required bool requestPlanConsent,
   }) => Future.error(
     UnsupportedError('ChatGPT login is unavailable in demo mode'),
   );
+
+  @override
+  Future<void> discardChatGptPendingRegistration(String accountId) =>
+      throw UnsupportedError('No pending ChatGPT registration');
+
+  @override
+  Future<ChatGptSignOutResult> signOutChatGpt(String accountId) =>
+      throw UnsupportedError('No saved ChatGPT registration');
 
   @override
   Future<ChatGptLoginCommandReply> cancelChatGptLogin({
@@ -3800,7 +3833,8 @@ class DemoStudioTransport extends StudioTransport
         GeneralLanguageCommand() ||
         GeneralSidebarWidthCommand() ||
         ThreadPinnedCommand() ||
-        ProjectPinnedCommand() => EffectPoint.immediate,
+        ProjectPinnedCommand() ||
+        ChatGptPlanAcknowledgedCommand() => EffectPoint.immediate,
         _ => EffectPoint.futureSession,
       };
 
@@ -3874,6 +3908,7 @@ class DemoStudioTransport extends StudioTransport
       s.general.sidebarWidth,
       s.general.pinnedThreadIds,
       s.general.pinnedProjectIds,
+      s.general.chatGptPlanAcknowledgedUsers,
     ],
     [
       s.webSearch.configuredMode,
@@ -4299,6 +4334,13 @@ class DemoStudioTransport extends StudioTransport
           items.remove(id);
         }
         _general = _general.copyWith(pinnedProjectIds: items.toList()..sort());
+      case ChatGptPlanAcknowledgedCommand(:final userKey):
+        _general = _general.copyWith(
+          chatGptPlanAcknowledgedUsers: {
+            ..._general.chatGptPlanAcknowledgedUsers,
+            userKey,
+          }.toList()..sort(),
+        );
       case WebSearchModeCommand(:final value):
         _webSearch = _webSearch.withConfiguredValues(
           configuredMode: value,

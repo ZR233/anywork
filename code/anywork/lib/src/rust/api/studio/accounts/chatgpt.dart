@@ -15,10 +15,14 @@ Future<BridgeChatGptLoginCommandReply> startChatgptLogin({
   required String loginId,
   required String editorId,
   required String accountId,
+  required bool confirmLegacyRebind,
+  required bool requestPlanConsent,
 }) => RustLib.instance.api.crateApiStudioAccountsChatgptStartChatgptLogin(
   loginId: loginId,
   editorId: editorId,
   accountId: accountId,
+  confirmLegacyRebind: confirmLegacyRebind,
+  requestPlanConsent: requestPlanConsent,
 );
 
 /// Cancels and joins this attempt, including a completed but unsaved grant.
@@ -29,5 +33,17 @@ Future<BridgeChatGptLoginCommandReply> cancelChatgptLogin({
 }) => RustLib.instance.api.crateApiStudioAccountsChatgptCancelChatgptLogin(
   loginId: loginId,
   editorId: editorId,
+  accountId: accountId,
+);
+
+Future<void> discardChatgptPendingRegistration({required String accountId}) =>
+    RustLib.instance.api
+        .crateApiStudioAccountsChatgptDiscardChatgptPendingRegistration(
+          accountId: accountId,
+        );
+
+Future<BridgeChatGptSignOutResult> signOutChatgpt({
+  required String accountId,
+}) => RustLib.instance.api.crateApiStudioAccountsChatgptSignOutChatgpt(
   accountId: accountId,
 );

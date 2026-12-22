@@ -412,8 +412,10 @@ impl ConfigRuntime {
             1,
             store.cached_model_migration(),
         )?;
-        let config = effective_runtime_config(&desired, &observations)?;
+        let mut config = effective_runtime_config(&desired, &observations, None)?;
         config.validate_declarations(|| store.agents().child_ids())?;
+        // The startup overlays came from durable snapshots; no routes have been handed out.
+        commit_staged_catalogs(&mut config)?;
         // canonical Agent Profiles 资源：启动装载一次扫描，之后查询/订阅只读缓存。
         let acp = super::AcpDefinitionsResource::new(
             store.paths().acp_dir(),
@@ -711,6 +713,45 @@ impl ConfigRuntime {
         self.store.document.chatgpt_host_id()
     }
 
+    pub fn chatgpt_login_state(
+        &self,
+        account_id: &str,
+        generation: &str,
+    ) -> Result<pl_model_auth::chatgpt::ChatGptCredentialState> {
+        self.store
+            .document
+            .chatgpt_login_state(account_id, generation)
+    }
+
+    pub fn load_chatgpt_pending_registration(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<pl_model_auth::chatgpt::ChatGptCredentialRecord>> {
+        self.store
+            .document
+            .load_chatgpt_pending_registration(account_id)
+    }
+
+    pub fn save_chatgpt_pending_registration(
+        &self,
+        account_id: &str,
+        record: &pl_model_auth::chatgpt::ChatGptCredentialRecord,
+    ) -> Result<()> {
+        self.store
+            .document
+            .save_chatgpt_pending_registration(account_id, record)
+    }
+
+    pub fn discard_chatgpt_pending_registration(
+        &self,
+        account_id: &str,
+        expected_generation: &str,
+    ) -> Result<()> {
+        self.store
+            .document
+            .discard_chatgpt_pending_registration(account_id, expected_generation)
+    }
+
     pub fn chatgpt_session(
         &self,
         id: &str,
@@ -778,7 +819,7 @@ impl ConfigRuntime {
             before.snapshot.revision.saturating_add(1),
             self.store.cached_model_migration(),
         )?;
-        let effective = effective_runtime_config(&next_config, &next_observations)?;
+        let effective = effective_runtime_config(&next_config, &next_observations, Some(&before))?;
         effective.validate_declarations(|| self.store.agents().child_ids())?;
         validate_changed_selections(&before.desired, &effective)?;
 
@@ -812,7 +853,7 @@ impl ConfigRuntime {
             before.snapshot.revision.saturating_add(1),
             self.store.cached_model_migration(),
         )?;
-        let config = effective_runtime_config(&desired, &next_observations)?;
+        let config = effective_runtime_config(&desired, &next_observations, Some(&before))?;
         config.validate_declarations(|| self.store.agents().child_ids())?;
         let profiles =
             super::AgentProfileCatalog::load_validated(self.store.paths(), self.store.agents())?;
@@ -855,26 +896,27 @@ impl ConfigRuntime {
         } = before;
         let PreparedConfig {
             desired,
-            effective: config,
+            effective: mut config,
             observations: next_observations,
         } = prepared;
         let catalogs = statuses(&next_observations);
-        let catalog_changed = matches!(&commit, ConfigCommit::Reload(_))
-            || catalogs != current_catalog.catalogs
-            || config.models.accounts != current.config.models.accounts;
-        let refresh_mcp = matches!(&commit, ConfigCommit::Reload(_))
-            || current.config.models.accounts != config.models.accounts;
+        let reload = matches!(&commit, ConfigCommit::Reload(_));
         // File and credential work completes before runtime state, leases or observers change.
         let (acp, validated_profiles) = match commit {
             ConfigCommit::Update(intents) => {
                 self.store.document.commit(&previous, &desired, &intents)?;
-                if desired == previous && !catalog_changed {
-                    return Ok(current);
-                }
                 (current.acp.clone(), None)
             }
             ConfigCommit::Reload(profiles) => (self.acp.reload(), Some(profiles)),
         };
+        let mut state = self.state.write().map_err(|_| config_runtime_poisoned())?;
+        commit_staged_catalogs(&mut config)?;
+        let accounts_changed = config.models.accounts != current.config.models.accounts;
+        let catalog_changed = reload || catalogs != current_catalog.catalogs || accounts_changed;
+        let refresh_mcp = reload || accounts_changed;
+        if !reload && desired == previous && !catalog_changed {
+            return Ok(current);
+        }
         let now = unix_seconds();
         let next = ConfigRuntimeSnapshot {
             revision: current.revision.saturating_add(1),
@@ -896,7 +938,6 @@ impl ConfigRuntime {
             catalogs,
         };
         let catalog_revision = catalog.revision;
-        let mut state = self.state.write().map_err(|_| config_runtime_poisoned())?;
         revoke_replaced_chatgpt_sessions(&previous, &desired);
         invalidate_observations(&observations, &next_observations);
         update_account_projection_revisions(&mut state, &next, &catalog);
@@ -960,7 +1001,7 @@ fn revoke_replaced_chatgpt_sessions(previous: &StudioConfig, next: &StudioConfig
                 .get(id)
                 .and_then(|account| account.chatgpt_session.as_ref());
             if retained != Some(session) {
-                session.revoke();
+                session.revoke_local();
             }
         }
     }
@@ -1112,10 +1153,29 @@ fn reconcile_model_catalog(
 fn effective_runtime_config(
     desired: &StudioConfig,
     observations: &BTreeMap<AccountId, Observation>,
+    before: Option<&ConfigBeforeCommit>,
 ) -> Result<StudioConfig> {
-    let mut config = pl_studio_config::model_catalog::effective(desired, observations)?;
+    let mut config = crate::model_catalog::stage_effective(desired, observations, |id| {
+        let before = before?;
+        let previous = before.observations.get(id)?;
+        let next = observations.get(id)?;
+        if previous.generation != next.generation
+            || previous.identity != next.identity
+            || before.desired.models.accounts.get(id) != desired.models.accounts.get(id)
+        {
+            return None;
+        }
+        before.snapshot.config.models.accounts.get(id)
+    })?;
     config.runtime.enforce_fixed_permission_mode();
     Ok(config)
+}
+
+fn commit_staged_catalogs(config: &mut StudioConfig) -> Result<()> {
+    for account in config.models.accounts.values_mut() {
+        account.commit_chatgpt_catalog_overlay()?;
+    }
+    Ok(())
 }
 
 fn invalidate_observations(
@@ -1133,15 +1193,36 @@ fn invalidate_observations(
 }
 
 fn validate_changed_selections(old: &StudioConfig, next: &StudioConfig) -> Result<()> {
+    use pl_model::config::{AgentRoleId, ModelRouteAvailability, ModelRouteConfig};
+
+    let validate_route = |role: AgentRoleId, route: &ModelRouteConfig| -> Result<()> {
+        if next
+            .models
+            .accounts
+            .get(&route.account_id)
+            .is_some_and(AccountConfig::uses_chatgpt_subscription)
+        {
+            // Validate selection against the staged declarations without constructing a
+            // runtime binding (which may only be created after durable publication).
+            if next.models.route_availability(route)? != ModelRouteAvailability::Available {
+                return Err(PureError::ConfigError(format!(
+                    "role {role} selects an unavailable ChatGPT model: {}.{}",
+                    route.account_id, route.model_id
+                )));
+            }
+        } else {
+            next.models.resolve_route(role, route)?;
+        }
+        Ok(())
+    };
     for (role, route) in &next.models.routes {
         if old.models.routes.get(role) != Some(route) {
-            next.models.resolve_route(role.clone(), route)?;
+            validate_route(role.clone(), route)?;
         }
     }
     for (mode, route) in &next.mode_model_routes {
         if old.mode_model_routes.get(mode) != Some(route) {
-            next.models
-                .resolve_route(super::root_agent_route_id(), route)?;
+            validate_route(super::root_agent_route_id(), route)?;
         }
     }
     for (id, account) in &next.models.accounts {

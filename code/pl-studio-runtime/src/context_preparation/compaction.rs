@@ -1,6 +1,6 @@
 //! Model-bound context preparation and compaction admission.
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use any_agent::{
     model::{ModelError, ModelFailureKind},
@@ -20,6 +20,11 @@ use pl_model::{
 };
 
 use crate::instruction::{InstructionCatalog, StandalonePurpose};
+use crate::session::NativeResources;
+
+use super::checkpoint_recovery::{
+    contains_checkpoint, missing_pair, preserve_with_advice, retained_pair,
+};
 
 use super::facts::{RESIDENT_SOURCE, current_facts, is_tool_sdk_source, resident_fact};
 use super::instructions::{InstructionBinding, instruction_binding, restore_current_instructions};
@@ -44,15 +49,28 @@ fn policy(instructions: &InstructionCatalog) -> ThreadCompactionOptions {
 /// so clearing that set is the only way to empty the current Skill collection.
 const SKILL_VIEW_FORMAT: &str = "pl.tool.skill-view";
 
-/// Binds the policy to the same frozen route as the main model session.
+#[cfg(test)]
 pub(crate) fn preparer(
     route: &ResolvedModelRoute,
     model: ThreadModel,
     modes: Option<crate::mode::ThreadModeManager>,
     instructions: Arc<InstructionCatalog>,
 ) -> ContextPreparer {
+    preparer_with_history(route, model, modes, instructions, Weak::new())
+}
+
+/// Binds the policy to the same frozen route as the main model session.
+pub(crate) fn preparer_with_history(
+    route: &ResolvedModelRoute,
+    model: ThreadModel,
+    modes: Option<crate::mode::ThreadModeManager>,
+    instructions: Arc<InstructionCatalog>,
+    checkpoint_history: Weak<NativeResources>,
+) -> ContextPreparer {
     let instruction_binding = instruction_binding(route, &model);
     ContextPreparer::new(StudioCompaction {
+        recover_native_checkpoint: route.endpoint.chatgpt_subscription().is_some(),
+        checkpoint_history,
         model,
         modes,
         reasoning_effort: route
@@ -75,6 +93,8 @@ pub(crate) fn preparer(
 }
 
 struct StudioCompaction {
+    recover_native_checkpoint: bool,
+    checkpoint_history: Weak<NativeResources>,
     model: ThreadModel,
     modes: Option<crate::mode::ThreadModeManager>,
     reasoning_effort: Option<String>,
@@ -260,7 +280,23 @@ impl StudioCompaction {
             super::capabilities::refresh(&request, &mut facts).await;
         }
         inputs.include_keys(&frozen, &[LATEST_RECEIPT]);
-        let keep = if request.compaction_applied
+        let recovery =
+            if self.recover_native_checkpoint && contains_checkpoint(&request.committed_context) {
+                if request.compaction_applied {
+                    return Err(missing_pair());
+                }
+                Some(
+                    retained_pair(&self.checkpoint_history, &request.committed_context)
+                        .await
+                        .ok_or_else(missing_pair)?,
+                )
+            } else {
+                None
+            };
+        let keep = if recovery.is_some() {
+            // The normal estimator encodes the checkpoint, which SIWC forbids.
+            false
+        } else if request.compaction_applied
             || request
                 .committed_context
                 .records
@@ -335,11 +371,17 @@ impl StudioCompaction {
             });
         model_request.attempt_id = call.inference_id.clone();
         model_request.stream = Some(members);
-        match self
-            .model
-            .compact(model_request, self.options.clone())
-            .await
-        {
+        let result = if let Some((before, after)) = recovery {
+            self.model
+                .compact_from_retained_context(model_request, self.options.clone(), &before, &after)
+                .await
+                .map_err(preserve_with_advice)
+        } else {
+            self.model
+                .compact(model_request, self.options.clone())
+                .await
+        };
+        match result {
             Ok(result) => {
                 let mut receipt = call.receipt(CompactionAccounting {
                     binding: result.binding,

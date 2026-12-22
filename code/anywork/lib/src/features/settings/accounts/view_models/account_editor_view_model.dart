@@ -4,7 +4,7 @@ import 'dart:math';
 import 'package:anywork_client/accounts.dart'
     hide
         AccountAuthenticationMethod,
-        ChatGptAccountInfo,
+        ChatGptConnectionState,
         ChatGptLoginFailureCode,
         ChatGptLoginPhase,
         ChatGptLoginSnapshot;
@@ -12,7 +12,7 @@ import 'package:anywork_client/accounts.dart'
     as account_domain
     show
         AccountAuthenticationMethod,
-        ChatGptAccountInfo,
+        ChatGptConnectionState,
         ChatGptLoginFailureCode,
         ChatGptLoginPhase,
         ChatGptLoginSnapshot,
@@ -112,9 +112,29 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
   _chatGptLoginValue;
   Observation? _chatGptLoginWatch;
   account_domain.ChatGptLoginSnapshot? _chatGptLoginSnapshot;
+  ({String issuer, String subject})? _submittedChatGptPlanUser;
   Future<void>? _chatGptLoginStart;
   String? _authenticationError;
-  String? _autoOpenedChatGptLoginId;
+  bool _chatGptAccountCommandPending = false;
+
+  /// Intersects the submitted login with the account owner's committed result.
+  /// The saved connection, not the OAuth callback alone, establishes access.
+  ({String issuer, String subject})? readCommittedChatGptPlanUser() {
+    final submitted = _submittedChatGptPlanUser;
+    if (submitted == null) return null;
+    final state = _accounts.state.value;
+    if (!state.loaded || state.stale) return null;
+    final saved = state.account(domainIdentity(_key.target));
+    final info = saved?.chatgptAccount;
+    return saved?.chatgptConnection ==
+                account_domain
+                    .ChatGptConnectionState
+                    .connectedWithSubscription &&
+            info?.issuer == submitted.issuer &&
+            info?.subject == submitted.subject
+        ? submitted
+        : null;
+  }
 
   @override
   FutureOr<AccountEditorViewState> build(AccountEditorKey key) {
@@ -364,8 +384,9 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
     final draft = _raw;
     if (draft == null ||
         _finished ||
+        _chatGptAccountCommandPending ||
         draft.authentication == authentication ||
-        draft.templateId != 'openai') {
+        !_offersChatGpt(draft)) {
       return;
     }
     final loginId = draft.loginId;
@@ -384,28 +405,16 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
     _publish();
   }
 
-  String? readChatGptAuthorizationUrl() =>
-      _currentChatGptLogin?.authorizationUrl;
+  AccountSummary? get _savedAccount =>
+      _accounts.state.value.account(domainIdentity(_key.target));
 
-  String? claimAuthorizationUrlForAutomaticOpen() {
-    final login = _currentChatGptLogin;
-    if (login == null ||
-        login.phase != account_domain.ChatGptLoginPhase.awaitingBrowser) {
-      return null;
-    }
-    final url = login.authorizationUrl;
-    if (url == null || _autoOpenedChatGptLoginId == login.loginId) return null;
-    _autoOpenedChatGptLoginId = login.loginId;
-    return url;
-  }
+  ChatGptConnectionState? get _savedChatGptConnection =>
+      displayChatGptConnection(_savedAccount?.chatgptConnection);
 
-  bool get _isChatGptLoginActive {
-    final phase = _currentChatGptLogin?.phase;
-    return phase != null &&
-        phase != account_domain.ChatGptLoginPhase.succeeded &&
-        phase != account_domain.ChatGptLoginPhase.cancelled &&
-        phase != account_domain.ChatGptLoginPhase.failed;
-  }
+  bool _offersChatGpt(NativeAccountDraft draft) =>
+      draft.templateId == 'openai' || _savedChatGptConnection != null;
+
+  bool get _isChatGptLoginActive => _currentChatGptLogin?.isTerminal == false;
 
   account_domain.ChatGptLoginSnapshot? get _currentChatGptLogin {
     final draft = _raw;
@@ -420,18 +429,32 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
     return snapshot;
   }
 
-  Future<void> startChatGptLogin() async {
+  Future<void> startChatGptLogin({
+    bool confirmLegacyRebind = false,
+    bool requestPlanConsent = false,
+  }) async {
     final draft = _raw;
     if (draft == null ||
         _finished ||
         _saving ||
-        draft.templateId != 'openai' ||
+        _stale ||
+        _unknownResult ||
+        _chatGptAccountCommandPending ||
+        ((_savedChatGptConnection == ChatGptConnectionState.needsMigration) !=
+            confirmLegacyRebind) ||
+        (requestPlanConsent &&
+            !canRequestChatGptPlanConsent(
+              _savedChatGptConnection,
+              _chatGptLoginPresentation(_currentChatGptLogin)?.failure,
+            )) ||
+        !_offersChatGpt(draft) ||
         draft.authentication !=
             account_domain.AccountAuthenticationMethod.chatGpt) {
       return;
     }
     final current = _currentChatGptLogin;
     if (_chatGptLoginStart != null ||
+        current?.phase == account_domain.ChatGptLoginPhase.succeeded ||
         (current != null && !current.isTerminal)) {
       return;
     }
@@ -460,17 +483,20 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
       });
       _acceptChatGptLoginObservation(loginId);
       _revision++;
-      _publish();
       final pending = _accounts.startChatGptLogin(
         loginId: loginId,
         editorId: _key.editorId,
         accountId: _key.target.id,
+        confirmLegacyRebind: confirmLegacyRebind,
+        requestPlanConsent: requestPlanConsent,
       );
       _chatGptLoginStart = pending.then<void>(
         (_) {},
         onError: (Object _, StackTrace _) {},
       );
+      _publish();
       await pending;
+      if (!ref.mounted || _finished || _raw?.loginId != loginId) return;
       _acceptChatGptLoginObservation(loginId);
       _chatGptLoginDemand ??= _accounts.observeChatGptLogin(loginId);
     } catch (error) {
@@ -480,12 +506,16 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
       }
     } finally {
       _chatGptLoginStart = null;
+      _publish();
     }
   }
 
   Future<void> cancelChatGptLogin() async {
     final loginId = _raw?.loginId;
-    if (loginId == null || !_isChatGptLoginActive) return;
+    if (loginId == null ||
+        (!_isChatGptLoginActive && _chatGptLoginStart == null)) {
+      return;
+    }
     await _cancelChatGptLogin(loginId);
   }
 
@@ -509,16 +539,66 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
     }
   }
 
-  void authorizationOpenFailed() {
-    if (_finished) return;
-    _authenticationError = _strings['chatGptOpenLinkFailed'];
-    _publish();
+  Future<void> discardChatGptPendingRegistration() async {
+    final login = _currentChatGptLogin;
+    if (login?.phase == account_domain.ChatGptLoginPhase.succeeded ||
+        (login?.pendingIssuedClientId == null &&
+            _savedChatGptConnection !=
+                ChatGptConnectionState.pendingVerification)) {
+      return;
+    }
+    await _runChatGptAccountCommand(() async {
+      await _accounts.discardChatGptPendingRegistration(_key.target.id);
+      if (!ref.mounted || _finished) return;
+      final draft = _raw!;
+      _raw = draft.withAuthentication(draft.authentication);
+      _releaseChatGptLogin();
+      _revision++;
+    });
   }
 
-  void usageOpenFailed() {
-    if (_finished) return;
-    _authenticationError = _strings['chatGptOpenUsageFailed'];
+  Future<ChatGptSignOutResult?> signOutChatGpt() async {
+    if (_currentChatGptLogin?.phase ==
+            account_domain.ChatGptLoginPhase.succeeded ||
+        !canSignOutChatGpt(_savedChatGptConnection)) {
+      return null;
+    }
+    return _runChatGptAccountCommand(() async {
+      final receipt = await _accounts.signOutChatGpt(_key.target.id);
+      if (ref.mounted && !_finished && _raw?.loginId != null) {
+        final draft = _raw!;
+        _raw = draft.withAuthentication(draft.authentication);
+        _releaseChatGptLogin();
+        _revision++;
+      }
+      return receipt;
+    });
+  }
+
+  Future<T?> _runChatGptAccountCommand<T>(Future<T> Function() command) async {
+    if (_finished ||
+        _saving ||
+        _stale ||
+        _unknownResult ||
+        _chatGptAccountCommandPending ||
+        _chatGptLoginStart != null ||
+        _isChatGptLoginActive ||
+        _raw?.authentication !=
+            account_domain.AccountAuthenticationMethod.chatGpt) {
+      return null;
+    }
+    _chatGptAccountCommandPending = true;
+    _authenticationError = null;
     _publish();
+    try {
+      return await command();
+    } catch (error) {
+      _authenticationError = safeAccountError(error, _strings);
+      return null;
+    } finally {
+      _chatGptAccountCommandPending = false;
+      _publish();
+    }
   }
 
   void _releaseChatGptLogin({bool releaseIntent = true}) {
@@ -940,6 +1020,13 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
     if (!_derive().canSave || _saving || _finished) return false;
     final revision = _revision;
     final raw = _raw;
+    final chatGptLogin = _currentChatGptLogin;
+    final chatGptAccount =
+        raw?.loginId != null &&
+            raw?.loginId == chatGptLogin?.loginId &&
+            chatGptLogin?.phase == account_domain.ChatGptLoginPhase.succeeded
+        ? chatGptLogin?.account
+        : null;
     final baseline = _baseline;
     final acpName = _acpName;
     final acpKey = _acpKey;
@@ -972,6 +1059,16 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                   draft: stamp,
                 );
           if (!await _accept(result)) return false;
+          if (raw.loginId != null ||
+              raw.authentication ==
+                  account_domain.AccountAuthenticationMethod.apiKey) {
+            _submittedChatGptPlanUser = chatGptAccount == null
+                ? null
+                : (
+                    issuer: chatGptAccount.issuer,
+                    subject: chatGptAccount.subject,
+                  );
+          }
           _created = true;
           final savedRows = [for (final row in raw.rows) row.saved()];
           // Mark only declaration identity, never replace newer field contents.
@@ -1182,13 +1279,13 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
   /// UI supplies only the user's choice. A permission result never retires the
   /// form: the actual route-entry disposal or template commit calls finish.
   bool hasUnconfirmedSave() => _unknownResult;
-  bool leaveBlocked() => _saving;
+  bool leaveBlocked() => _saving || _chatGptAccountCommandPending;
   Object leaveToken() => (_revision, _baselineInvalidated);
   bool matchesLeaveToken(Object token) =>
       ref.mounted && !_finished && token == leaveToken();
 
   Future<bool> requestLeave(AccountLeaveChoice choice) async {
-    if (_saving || _finished || choice == AccountLeaveChoice.cancel) {
+    if (leaveBlocked() || _finished || choice == AccountLeaveChoice.cancel) {
       return false;
     }
     if (choice == AccountLeaveChoice.save) {
@@ -1276,7 +1373,7 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
         draft?.loginId == null;
     final chatGptLoginReady =
         login?.phase == account_domain.ChatGptLoginPhase.succeeded &&
-        login?.account?.planUsageEnabled == true;
+        login?.account != null;
     final authenticationReady = draft == null
         ? true
         : draft.authentication ==
@@ -1306,6 +1403,7 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
         (draft?.templateId == null || catalog.revision.isNotEmpty) &&
         ((_key.creating && !_created) || _dirty) &&
         !_saving &&
+        !_chatGptAccountCommandPending &&
         !_unknownResult &&
         !_stale &&
         !unknownTemplate &&
@@ -1405,13 +1503,12 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                   : AccountAuthenticationMethod.apiKey,
               isOpenAiTemplate: draft.templateId == 'openai',
               chatGptLogin: _chatGptLoginPresentation(login),
-              savedChatGptAccount: _chatGptAccountPresentation(
-                _initialNative?.chatgptAccount ??
-                    (_details?.value.value is NativeAccountDetails
-                        ? (_details!.value.value as NativeAccountDetails)
-                              .chatgptAccount
-                        : null),
+              savedChatGptConnection: displayChatGptConnection(
+                summary?.chatgptConnection,
               ),
+              savedChatGptEmail: summary?.chatgptAccount?.email,
+              chatGptCommandPending:
+                  _chatGptAccountCommandPending || _chatGptLoginStart != null,
               protocolLabel: draft.protocol,
               geminiConnection: projectGeminiConnection(
                 protocol: draft.protocol,
@@ -1590,17 +1687,6 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
   }
 }
 
-ChatGptAccountInfo? _chatGptAccountPresentation(
-  account_domain.ChatGptAccountInfo? account,
-) => account == null
-    ? null
-    : ChatGptAccountInfo(
-        email: account.email,
-        planUsageEnabled: account.planUsageEnabled,
-        workspaceId: account.codex?.accountId,
-        planType: account.codex?.planType,
-      );
-
 ChatGptLoginSnapshot? _chatGptLoginPresentation(
   account_domain.ChatGptLoginSnapshot? snapshot,
 ) => snapshot == null
@@ -1619,12 +1705,17 @@ ChatGptLoginSnapshot? _chatGptLoginPresentation(
             ChatGptLoginPhase.cancelled,
           account_domain.ChatGptLoginPhase.failed => ChatGptLoginPhase.failed,
         },
-        account: _chatGptAccountPresentation(snapshot.account),
+        email: snapshot.account?.email,
+        hasSubscriptionPermission:
+            snapshot.account?.hasSubscriptionPermission ?? false,
+        hasPendingRegistration: snapshot.pendingIssuedClientId != null,
         failure: switch (snapshot.failure?.code) {
           account_domain.ChatGptLoginFailureCode.authorizationDenied =>
             ChatGptLoginFailureCode.authorizationDenied,
-          account_domain.ChatGptLoginFailureCode.missingPlanPermission =>
-            ChatGptLoginFailureCode.missingPlanPermission,
+          account_domain.ChatGptLoginFailureCode.invalidClient =>
+            ChatGptLoginFailureCode.invalidClient,
+          account_domain.ChatGptLoginFailureCode.browserUnavailable =>
+            ChatGptLoginFailureCode.browserUnavailable,
           account_domain.ChatGptLoginFailureCode.expired =>
             ChatGptLoginFailureCode.expired,
           null => null,

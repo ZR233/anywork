@@ -19,7 +19,6 @@ import 'package:anywork/src/features/settings/accounts/widgets/account_template_
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/accounts.dart' as domain;
-import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
@@ -41,7 +40,9 @@ void main() {
     throw StateError('Supply ANYWORK_CHATGPT_ACCEPTANCE=login or restart');
   }
 
-  testWidgets('real Codex login, usage and persisted restart', (tester) async {
+  testWidgets('real ChatGPT login, subscription access and persisted restart', (
+    tester,
+  ) async {
     final graph = createProductionAppGraph();
     final container = ProviderContainer(
       overrides: [
@@ -158,7 +159,7 @@ void main() {
     domain.NativeAccountIdentity identity;
     if (phase == 'restart') {
       final saved = graph.accounts.state.value.accounts
-          .where((account) => account.chatgptAccount?.codex != null)
+          .where((account) => account.chatgptAccount != null)
           .single;
       identity = saved.identity as domain.NativeAccountIdentity;
     } else {
@@ -221,11 +222,8 @@ void main() {
             StateError('ChatGPT authorization failed: ${login.failure}'),
           );
         } else if (login.phase == ChatGptLoginPhase.succeeded) {
-          if (login.account?.email case final email?) {
+          if (login.email case final email?) {
             sensitive.add(email);
-          }
-          if (login.account?.workspaceId case final workspace?) {
-            sensitive.add(workspace);
           }
           authorized.complete();
         }
@@ -258,10 +256,7 @@ void main() {
           return;
         }
         final draft = editor.value?.native;
-        if (graph.accounts.state.value
-                    .account(identity)
-                    ?.chatgptAccount
-                    ?.codex !=
+        if (graph.accounts.state.value.account(identity)?.chatgptAccount !=
                 null &&
             draft != null &&
             !draft.saving &&
@@ -296,9 +291,14 @@ void main() {
 
     final saved = graph.accounts.state.value.account(identity)!;
     final account = saved.chatgptAccount!;
-    expect(account.codex, isNotNull);
+    expect(account.issuedClientId, isNotEmpty);
+    expect(
+      saved.chatgptConnection,
+      domain.ChatGptConnectionState.connectedWithSubscription,
+      reason: 'Authorize ChatGPT plan usage to verify the live model catalog.',
+    );
     if (account.email case final email?) sensitive.add(email);
-    sensitive.add(account.codex!.accountId);
+    sensitive.add(account.issuedClientId);
     router.go(
       AccountDetailsRoute(
         kind: AccountKind.native,
@@ -310,131 +310,15 @@ void main() {
       (resource) => resource.loaded,
     );
     await tester.pumpAndSettle();
-    final accountUsage = graph.accountUsage.state;
-    final identityFailures = graph.accountUsage.queryFailures;
-    final failuresBeforeWait = identityFailures.value;
-    if (accountUsage.value.value?[identity]?.phase ==
-        AccountUsagePhase.querying) {
-      final initialDone = Completer<void>();
-      final initialUsage = accountUsage.watchLatest((resource) {
-        if (initialDone.isCompleted) return;
-        if (resource.failure case final error?) {
-          initialDone.completeError(error);
-        } else if (resource.value?[identity]?.phase !=
-            AccountUsagePhase.querying) {
-          initialDone.complete();
-        }
-      });
-      final initialFailure = identityFailures.watchLatest((failures) {
-        if (!initialDone.isCompleted &&
-            !identical(failures, failuresBeforeWait) &&
-            failures.containsKey(identity)) {
-          initialDone.completeError(
-            StateError('The initial ChatGPT quota query failed'),
-          );
-        }
-      });
-      try {
-        await initialDone.future;
-      } finally {
-        initialUsage.observation.cancel();
-        initialFailure.observation.cancel();
-      }
-    }
-    final beforeUsage = accountUsage.value.value?[identity];
-    if (beforeUsage?.phase == AccountUsagePhase.querying) {
-      throw StateError('A prior ChatGPT quota query is still active');
-    }
-    final previousOperationId = beforeUsage?.operationId;
-    final beforeUsageRevision = beforeUsage?.revision ?? -1;
-    final beforeQueryRevision =
-        graph.accounts.state.value.account(identity)?.usageQueryRevision ??
-        beforeUsage?.queryRevision;
-    if (beforeQueryRevision == null) {
-      throw StateError('ChatGPT account has no usage query identity');
-    }
-    final failuresBeforeRefresh = identityFailures.value;
-    final refreshed = Completer<(String, int)>();
-    void failRefresh(Object error) {
-      if (!refreshed.isCompleted) refreshed.completeError(error);
-    }
-
-    void inspectRefresh(
-      domain.AccountResource<
-        Map<domain.NativeAccountIdentity, AccountUsageObservation>
-      >
-      resource,
-    ) {
-      if (refreshed.isCompleted) return;
-      if (resource.failure case final error?) {
-        failRefresh(error);
-        return;
-      }
-      final usage = resource.value?[identity];
-      if (usage == null ||
-          usage.revision <= beforeUsageRevision ||
-          usage.queryRevision != beforeQueryRevision ||
-          usage.operationId == null ||
-          usage.operationId == previousOperationId) {
-        return;
-      }
-      if (usage.phase == AccountUsagePhase.failed ||
-          usage.phase == AccountUsagePhase.missingCredential ||
-          usage.phase == AccountUsagePhase.unsupported) {
-        failRefresh(StateError('ChatGPT quota failed: ${usage.failure?.code}'));
-        return;
-      }
-      if (usage.phase == AccountUsagePhase.succeeded &&
-          usage.lastGood != null) {
-        refreshed.complete((usage.operationId!, usage.revision));
-      }
-    }
-
-    final usageWatch = accountUsage.watchLatest(inspectRefresh);
-    final failureWatch = identityFailures.watchLatest((failures) {
-      if (!identical(failures, failuresBeforeRefresh) &&
-          failures.containsKey(identity)) {
-        failRefresh(StateError('ChatGPT usage transport query failed'));
-      }
-    });
-    final refreshEvidence = refreshed.future;
-    try {
-      // The latest-value feed may coalesce Querying. A terminal retains the
-      // new operation ID, so an old success cannot satisfy this refresh.
-      final evidence = await Future.wait([
-        refreshEvidence.then<Object>((value) => value),
-        tapKey('account-usage-check').then<Object>((_) => 'clicked'),
-      ], eagerError: true);
-      final (operationId, terminalRevision) = evidence.first as (String, int);
-      expect(operationId, isNot(previousOperationId));
-      expect(terminalRevision, greaterThan(beforeUsageRevision));
-    } finally {
-      usageWatch.observation.cancel();
-      failureWatch.observation.cancel();
-    }
-    final usage = graph.accountUsage.state.value.value![identity]!;
-    expect(usage.lastGood!.value, isA<AccountSubscription>());
-    final quota = usage.lastGood!.value as AccountSubscription;
-    expect(quota.quotas, isNotEmpty);
-    await tester.pumpAndSettle();
     final details = tester.widget<AccountDetailsView>(
       find.byType(AccountDetailsView),
     );
-    expect(
-      (details.value.content as NativeAccountDetailsContent).value.usage.phase,
-      AccountQueryPhase.ready,
-    );
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('account-back')),
-      -400,
-      scrollable: find
-          .descendant(
-            of: find.byType(AccountDetailsView),
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
-    await screenshot('quota-$phase');
+    final native = (details.value.content as NativeAccountDetailsContent).value;
+    expect(native.usage.phase, AccountQueryPhase.unsupported);
+    expect(native.usage.quotas, isEmpty);
+    expect(find.byKey(const ValueKey('account-usage-check')), findsNothing);
+    expect(find.text('管理用量'), findsOneWidget);
+    await screenshot('connection-$phase');
     await tapKey('account-model-sync');
     await untilObserved(graph.models.state, (state) {
       final resource = state.accounts[identity];
@@ -469,8 +353,6 @@ void main() {
       identity.accountId,
     );
     await screenshot('accounts-$phase');
-    debugPrint(
-      'CHATGPT_USAGE_VERIFIED windows=${quota.quotas.length} phase=$phase',
-    );
+    debugPrint('CHATGPT_CONNECTION_VERIFIED usage=external phase=$phase');
   }, timeout: Timeout.none);
 }

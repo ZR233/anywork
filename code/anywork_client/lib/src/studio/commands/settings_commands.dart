@@ -254,6 +254,8 @@ String settingsFieldMutationKey(SettingsFieldCommand command) =>
       GeneralSidebarWidthCommand() => 'general:sidebar-width',
       ThreadPinnedCommand(:final id) => 'general:pinned-thread:$id',
       ProjectPinnedCommand(:final id) => 'general:pinned-project:$id',
+      ChatGptPlanAcknowledgedCommand(:final userKey) =>
+        'general:chatgpt-plan-acknowledged:$userKey',
       WebSearchModeCommand() => 'web-search:mode',
       WebSearchContextSizeCommand() => 'web-search:context-size',
       WebSearchAllowedDomainsCommand() => 'web-search:allowed-domains',

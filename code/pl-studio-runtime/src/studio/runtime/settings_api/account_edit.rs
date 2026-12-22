@@ -13,7 +13,7 @@ use pl_model::config::AccountTemplateId;
 use pl_model::protocol::ProtocolId;
 
 pub(super) fn account_configuration(
-    input: AccountSettingsUpdate,
+    mut input: AccountSettingsUpdate,
     current: &crate::StudioConfig,
     credential: Option<super::super::chatgpt_auth::LoginClaim>,
     runtime: &crate::config::ConfigRuntime,
@@ -30,6 +30,15 @@ pub(super) fn account_configuration(
             "Select API authentication before changing an API key",
         ));
     }
+    if matches!(intent, AccountAuthenticationIntent::ChatGpt { .. }) {
+        if input.base_url.trim_end_matches('/') != pl_model_auth::chatgpt::CHATGPT_RESOURCE {
+            return Err(invalid_settings_argument(
+                "ChatGPT authentication requires the official OpenAI resource",
+            ));
+        }
+        input.base_url = pl_model_auth::chatgpt::CHATGPT_RESOURCE.into();
+        input.secret = AccountSecretUpdate::Preserve;
+    }
     if !matches!(intent, AccountAuthenticationIntent::Keep)
         && let Some(account) = baseline.models.accounts.get_mut(&id)
     {
@@ -40,6 +49,7 @@ pub(super) fn account_configuration(
             account.bearer_token_env = None;
         }
         account.authentication = AccountAuthenticationMethod::ApiKey;
+        account.chatgpt_needs_migration = false;
         account.chatgpt_account = None;
         account.chatgpt_credentials = None;
         account.chatgpt_session = None;
@@ -60,16 +70,16 @@ pub(super) fn account_configuration(
         }
         let record = claim.record;
         record.validate()?;
+        let info = record.account.as_ref().ok_or_else(|| {
+            invalid_settings_argument("ChatGPT registration identity has not been verified")
+        })?;
         if old
+            .filter(|account| !account.chatgpt_needs_migration)
             .and_then(|account| account.chatgpt_account.as_ref())
             .is_some_and(|previous| {
-                previous.issuer != record.account.issuer
-                    || previous.subject != record.account.subject
-                    || (previous.codex.is_some()
-                        && previous.codex.as_ref().map(|info| &info.account_id)
-                            != record.account.codex.as_ref().map(|info| &info.account_id))
-                    || (record.account.codex.is_none()
-                        && previous.client_id != record.account.client_id)
+                previous.issuer != info.issuer
+                    || previous.subject != info.subject
+                    || previous.issued_client_id != info.issued_client_id
             })
         {
             return Err(invalid_settings_argument(
@@ -82,17 +92,16 @@ pub(super) fn account_configuration(
             .get_mut(&id)
             .expect("account edit inserted target");
         account.authentication = AccountAuthenticationMethod::ChatGpt;
-        account.base_url = if record.account.codex.is_some() {
-            pl_model_auth::chatgpt::CODEX_RESOURCE
-        } else {
-            pl_model_auth::chatgpt::CHATGPT_RESOURCE
-        }
-        .into();
-        account.chatgpt_account = Some(record.account.clone());
+        account.chatgpt_needs_migration = false;
+        account.base_url = pl_model_auth::chatgpt::CHATGPT_RESOURCE.into();
+        account.chatgpt_account = Some(info.clone());
         account.chatgpt_session = Some(runtime.chatgpt_session(id.as_str(), &record)?);
         account.chatgpt_credentials = Some(record);
         account.bearer_token = None;
         account.bearer_token_env = None;
+    }
+    if let Some(account) = next.models.accounts.get(&id) {
+        account.validate_remote_compaction_policy(account.remote_compaction_policy)?;
     }
     next.validate_declarations(|| crate::config::system_profile_ids(runtime.agents()))?;
     Ok(next)

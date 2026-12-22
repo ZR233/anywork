@@ -135,7 +135,9 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
   ({String ownerEpoch, int revision})? _currentUsageSource() {
     if (_key.kind != AccountKind.native) return null;
     final source = _accounts.state.value;
-    final revision = source.account(domainIdentity(_key))?.usageQueryRevision;
+    final account = source.account(domainIdentity(_key));
+    if (account?.chatgptConnection != null) return null;
+    final revision = account?.usageQueryRevision;
     if (!source.loaded || source.stale || revision == null) return null;
     return (ownerEpoch: source.stamp!.ownerEpoch, revision: revision);
   }
@@ -238,7 +240,7 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
         name: summary?.name ?? native?.name ?? acp?.account.name ?? _key.id,
         iconKey: summary?.brandKey,
         enabled: native?.enabled ?? acp?.account.enabled,
-        endpoint: native?.baseUrl,
+        endpoint: summary?.chatgptConnection == null ? native?.baseUrl : null,
         canEdit:
             resource.loaded &&
             !stale &&
@@ -269,9 +271,10 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
         content: _key.kind == AccountKind.native
             ? AccountDetailsContent.native(
                 NativeAccountDetailsPresentation(
-                  identityLabel:
-                      native?.chatgptAccount?.email ??
-                      native?.chatgptAccount?.codex?.accountId,
+                  identityLabel: summary?.chatgptAccount?.email,
+                  chatGptConnection: displayChatGptConnection(
+                    summary?.chatgptConnection,
+                  ),
                   authentication:
                       native?.authentication ==
                           account_domain.AccountAuthenticationMethod.chatGpt

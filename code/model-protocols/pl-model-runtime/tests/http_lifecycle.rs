@@ -10,6 +10,123 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[tokio::test]
+async fn responses_terminal_is_required_before_committing_a_tool_batch() {
+    use pl_model_runtime::runtime::{ThreadModel, model_failure_receipt};
+    use pl_model_types::{
+        context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource},
+        model::{CacheScopeId, Model, ModelRequest, ModelToolDeclaration, ToolCallMode},
+    };
+    use pl_provider_fixture::{RealtimeToolCall, responses_text_and_tool_calls};
+
+    for (terminal, expected_code) in [
+        ("completed", None),
+        ("incomplete", Some("interrupted")),
+        ("failed", Some("insufficient_quota")),
+    ] {
+        let mut events = responses_text_and_tool_calls(
+            "observed text",
+            "partial",
+            "http-model",
+            &[RealtimeToolCall {
+                item_id: "fc_1",
+                call_id: "call_1",
+                name: "lookup",
+                arguments: "{}".into(),
+            }],
+        );
+        let last = events.last_mut().unwrap();
+        last["type"] = json!(format!("response.{terminal}"));
+        last["response"]["status"] = json!(terminal);
+        if terminal == "incomplete" {
+            last["response"]["incomplete_details"] = json!({"reason":"interrupted"});
+        } else if terminal == "failed" {
+            last["response"]["error"] = json!({"code":"insufficient_quota","message":"no quota"});
+        }
+        let fixture = FixtureServer::start(vec![Step::prompt(
+            Protocol::ResponsesHttp,
+            "continue",
+            0,
+            Reply::Sse(events),
+        )])
+        .await
+        .unwrap();
+        let model = ThreadModel::new(runtime(fixture.base_url(), false), None);
+        let mut session = model.open_session().await.unwrap();
+        let result = session
+            .prepare(ModelRequest {
+                stream: None,
+                thread_id: "thread".into(),
+                cache_scope_id: CacheScopeId::for_thread("thread"),
+                turn_id: "turn".into(),
+                attempt_id: "attempt".into(),
+                context: ContextSnapshot {
+                    revision: 1,
+                    records: vec![ContextRecord {
+                        id: "input".into(),
+                        turn_id: Some("turn".into()),
+                        source: ContextSource::User,
+                        content: vec![ContextContent::Text {
+                            text: "continue".into(),
+                        }],
+                        tool_data: Default::default(),
+                        tool_calls: Vec::new(),
+                    }]
+                    .into(),
+                },
+                tools: vec![ModelToolDeclaration {
+                    tool_id: "lookup-tool".into(),
+                    definition: pl_agent_tool::ToolDefinition::json(
+                        "lookup",
+                        "Look up an item",
+                        json!({"type":"object"}),
+                    )
+                    .unwrap(),
+                    allow_programmatic: false,
+                    presentation_contract: None,
+                }]
+                .into(),
+                tool_call_mode: ToolCallMode::Parallel,
+                solo_tool_ids: Default::default(),
+                committed_private_context: None,
+                resources: None,
+                cancellation: Default::default(),
+            })
+            .await
+            .unwrap()
+            .execute()
+            .await;
+        if let Some(expected_code) = expected_code {
+            // A done function item is only observation. An error exit cannot hand Core
+            // the ModelStepOutput that it needs to commit an executable tool batch.
+            let Err(error) = result else {
+                panic!("{terminal} produced executable model output")
+            };
+            let receipt = model_failure_receipt(&error).unwrap().unwrap();
+            assert_eq!(
+                receipt.provider_failure.unwrap().code.as_deref(),
+                Some(expected_code)
+            );
+            assert_eq!(receipt.accounting.usage.output_tokens, Some(4));
+            assert!(
+                receipt
+                    .partial_progress
+                    .unwrap()
+                    .parts()
+                    .iter()
+                    .any(|part| part.text() == "observed text")
+            );
+        } else {
+            let output = result.unwrap();
+            assert_eq!(output.tool_calls.len(), 1);
+            assert_eq!(output.tool_calls[0].tool_id, "lookup-tool");
+            assert_eq!(output.usage.output_tokens, Some(4));
+        }
+        session.close().await.unwrap();
+        assert_eq!(fixture.finish().await.unwrap().len(), 1);
+    }
+}
+
 fn request() -> CompletionRequest {
     CompletionRequest::builder()
         .messages(vec![Message {

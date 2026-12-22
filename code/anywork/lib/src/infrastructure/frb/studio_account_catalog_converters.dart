@@ -56,6 +56,7 @@ NativeAccountDetails _nativeAccountDetailsFromFrb(
   name: value.name,
   enabled: value.enabled,
   authentication: _accountAuthenticationMethodFromFrb(value.authentication),
+  chatgptConnection: _chatGptConnectionFromFrb(value.chatgptConnection),
   chatgptAccount: value.chatgptAccount == null
       ? null
       : _chatGptAccountInfoFromFrb(value.chatgptAccount!),
@@ -128,6 +129,9 @@ AccountDomainFrame _accountFrameFromFrb(
             name: account.name,
             brandKey: account.brandKey,
             displayEndpoint: account.displayEndpoint,
+            chatgptConnection: _chatGptConnectionFromFrb(
+              account.chatgptConnection,
+            ),
             chatgptAccount: account.chatgptAccount == null
                 ? null
                 : _chatGptAccountInfoFromFrb(account.chatgptAccount!),
@@ -259,20 +263,34 @@ frb_chatgpt.BridgeAccountAuthenticationIntent _accountAuthenticationIntentToFrb(
     ),
 };
 
+ChatGptConnectionState? _chatGptConnectionFromFrb(
+  frb_chatgpt.BridgeChatGptConnectionState? value,
+) => switch (value) {
+  frb_chatgpt.BridgeChatGptConnectionState.unregistered =>
+    ChatGptConnectionState.unregistered,
+  frb_chatgpt.BridgeChatGptConnectionState.pendingVerification =>
+    ChatGptConnectionState.pendingVerification,
+  frb_chatgpt.BridgeChatGptConnectionState.connectedWithoutSubscription =>
+    ChatGptConnectionState.connectedWithoutSubscription,
+  frb_chatgpt.BridgeChatGptConnectionState.connectedWithSubscription =>
+    ChatGptConnectionState.connectedWithSubscription,
+  frb_chatgpt.BridgeChatGptConnectionState.reauthorizationRequired =>
+    ChatGptConnectionState.reauthorizationRequired,
+  frb_chatgpt.BridgeChatGptConnectionState.signedOut =>
+    ChatGptConnectionState.signedOut,
+  frb_chatgpt.BridgeChatGptConnectionState.needsMigration =>
+    ChatGptConnectionState.needsMigration,
+  null => null,
+};
+
 ChatGptAccountInfo _chatGptAccountInfoFromFrb(
   frb_chatgpt.BridgeChatGptAccountInfo value,
 ) => ChatGptAccountInfo(
   issuer: value.issuer,
   subject: value.subject,
-  clientId: value.clientId,
+  issuedClientId: value.issuedClientId,
   email: value.email,
-  planUsageEnabled: value.planUsageEnabled,
-  codex: value.codex == null
-      ? null
-      : CodexAccountInfo(
-          accountId: value.codex!.accountId,
-          planType: value.codex!.planType,
-        ),
+  grantedScopes: List.unmodifiable(value.grantedScopes),
 );
 
 ChatGptLoginSnapshot _chatGptLoginSnapshotFromFrb(
@@ -295,7 +313,7 @@ ChatGptLoginSnapshot _chatGptLoginSnapshotFromFrb(
       ChatGptLoginPhase.cancelled,
     frb_chatgpt.BridgeChatGptLoginPhase.failed => ChatGptLoginPhase.failed,
   },
-  authorizationUrl: value.authorizationUrl,
+  pendingIssuedClientId: value.pendingIssuedClientId,
   expiresAt: value.expiresAt?.toInt(),
   account: value.account == null
       ? null
@@ -312,8 +330,10 @@ ChatGptLoginSnapshot _chatGptLoginSnapshotFromFrb(
               ChatGptLoginFailureCode.invalidCallback,
             frb_chatgpt.BridgeChatGptLoginFailureCode.invalidIdentity =>
               ChatGptLoginFailureCode.invalidIdentity,
-            frb_chatgpt.BridgeChatGptLoginFailureCode.missingPlanPermission =>
-              ChatGptLoginFailureCode.missingPlanPermission,
+            frb_chatgpt.BridgeChatGptLoginFailureCode.invalidClient =>
+              ChatGptLoginFailureCode.invalidClient,
+            frb_chatgpt.BridgeChatGptLoginFailureCode.browserUnavailable =>
+              ChatGptLoginFailureCode.browserUnavailable,
             frb_chatgpt.BridgeChatGptLoginFailureCode.expired =>
               ChatGptLoginFailureCode.expired,
             frb_chatgpt.BridgeChatGptLoginFailureCode.storage =>

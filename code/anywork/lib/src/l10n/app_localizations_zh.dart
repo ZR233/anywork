@@ -6413,32 +6413,31 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsAuthChatGpt => 'ChatGPT 订阅';
 
   @override
-  String get accountsChatGptLogin => '使用 ChatGPT 登录';
+  String get accountsChatGptLogin => '使用 ChatGPT 继续';
 
   @override
-  String get accountsChatGptNotConnected => '尚未连接 ChatGPT。';
+  String get accountsChatGptNotConnected => '未注册';
 
   @override
   String get accountsChatGptPreparing => '正在准备安全登录…';
 
   @override
-  String get accountsChatGptWaitingBrowser => '请在浏览器中完成 OpenAI 授权。';
+  String get accountsChatGptWaitingBrowser => '请在浏览器中完成登录。';
 
   @override
   String get accountsChatGptChecking => '正在验证 ChatGPT 连接…';
 
   @override
-  String get accountsChatGptConnected => 'ChatGPT 已连接，可保存此账号。';
+  String get accountsChatGptConnected => '已授权使用 ChatGPT 订阅';
 
   @override
-  String get accountsChatGptPermissionMissing =>
-      '账号已验证，但未授予直接 API 使用权限。请重新登录并确认授权。';
+  String get accountsChatGptPermissionMissing => '已连接，未授权使用订阅';
 
   @override
   String get accountsChatGptCancelled => '登录已取消。';
 
   @override
-  String get accountsChatGptAuthorizationDenied => 'OpenAI 未授权此连接。请重试并确认授权。';
+  String get accountsChatGptAuthorizationDenied => 'ChatGPT 未授予权限。';
 
   @override
   String get accountsChatGptExpired => '登录链接已过期，请重新登录。';
@@ -6447,19 +6446,115 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsChatGptFailed => '无法完成 ChatGPT 登录，请重试。';
 
   @override
-  String get accountsChatGptOpenBrowser => '重新打开浏览器';
-
-  @override
   String get accountsChatGptCancel => '取消登录';
 
   @override
-  String get accountsChatGptUsage => '查看 ChatGPT 用量';
+  String get accountsChatGptUsage => '管理用量';
+
+  @override
+  String get accountsChatGptPending => '注册待验证';
+
+  @override
+  String get accountsChatGptNeedsReauthorization => '需要重新授权';
+
+  @override
+  String get accountsChatGptSignedOut => '已退出登录';
+
+  @override
+  String get accountsChatGptNeedsMigration => '旧连接待迁移';
+
+  @override
+  String get accountsChatGptVerified => '身份已验证，保存后连接才会生效。';
+
+  @override
+  String get accountsChatGptIdentity => 'ChatGPT 账号';
+
+  @override
+  String get accountsChatGptInvalidClient => 'ChatGPT 拒绝了此应用注册，请联系支持。';
+
+  @override
+  String get accountsChatGptBrowserUnavailable => '无法打开系统浏览器，请检查默认浏览器后重试。';
+
+  @override
+  String get accountsChatGptEnablePlanUsage => '启用订阅用量';
+
+  @override
+  String get accountsChatGptPlanConsentDetails =>
+      '允许糊来帮使用你的 ChatGPT 订阅发起模型请求。请求可能计入订阅用量，或消耗你在 ChatGPT 中授权使用的积分。';
+
+  @override
+  String get accountsChatGptAuthorize => '使用 ChatGPT 继续';
+
+  @override
+  String get accountsChatGptPlanConfirmed => '你正在使用 ChatGPT 订阅';
+
+  @override
+  String get accountsChatGptPlanConfirmedDetails =>
+      '符合条件的请求将使用订阅额度，或消耗你在 ChatGPT 中授权使用的积分。';
+
+  @override
+  String get accountsChatGptPlanGotIt => '知道了';
+
+  @override
+  String get accountsChatGptPlanConfirmationSaveFailed => '无法保存你的确认。';
+
+  @override
+  String get modelUsingChatGptPlan => '正在使用 ChatGPT 订阅';
+
+  @override
+  String get chatGptPlanUsageSummary => 'ChatGPT 订阅用量';
+
+  @override
+  String get chatGptPlanLimitReached => '已达到 ChatGPT 订阅用量上限';
+
+  @override
+  String get chatGptPlanLimitManageHint => '请先在 ChatGPT 中管理用量，再刷新模型以重新检查使用资格。';
+
+  @override
+  String get accountsChatGptReauthorize => '重新授权';
+
+  @override
+  String get accountsChatGptRetryVerification => '重试验证';
+
+  @override
+  String get accountsChatGptDiscardRegistration => '放弃注册';
+
+  @override
+  String get accountsChatGptMigrate => '重新连接 ChatGPT';
+
+  @override
+  String get accountsChatGptConfirmWorkspace => '确认 ChatGPT 工作区';
+
+  @override
+  String get accountsChatGptConfirmWorkspaceDetails =>
+      '请在浏览器中选择要绑定到此账号的 ChatGPT 账号和工作区。只有保存后，才会替换旧连接。';
+
+  @override
+  String get accountsChatGptSignOut => '退出登录';
+
+  @override
+  String get accountsChatGptSignOutConfirm => '此操作将断开账号并停止该账号进行中的请求，账号设置会保留。';
+
+  @override
+  String get accountsChatGptSignedOutRemoteConfirmed =>
+      '已退出登录，ChatGPT 已确认断开连接。';
+
+  @override
+  String get accountsChatGptSignedOutLocalOnly =>
+      '已在本机退出。ChatGPT 未确认断开连接，请在 ChatGPT 设置中断开糊来帮。';
+
+  @override
+  String get accountsChatGptOpenSettings => '打开 ChatGPT 设置';
+
+  @override
+  String get accountsChatGptOpenSettingsFailed => '无法打开 ChatGPT 设置。';
+
+  @override
+  String get accountsChatGptCostExplanation =>
+      'ChatGPT 未报告的实际费用显示为未知；标准费用是 API 参考价，不代表扣款。';
 
   @override
   String get accountsChatGptApiKeyRequired => '切换到 API 密钥认证时，请输入新的 API 密钥。';
-
-  @override
-  String get accountsChatGptOpenLinkFailed => '无法打开 OpenAI 登录页面，请重试打开。';
 
   @override
   String get accountsChatGptOpenUsageFailed => '无法打开 ChatGPT 用量设置。';

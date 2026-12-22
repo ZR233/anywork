@@ -82,7 +82,11 @@ impl crate::config::SettingsCommitObserver for UsageConfigObserver {
                 .get(id)
                 .is_none_or(|entry| entry.query_revision != revision)
             {
-                state.accounts.insert(id.clone(), unchecked(id, revision));
+                let mut observation = unchecked(id, revision);
+                if account.uses_chatgpt_subscription() {
+                    observation.phase = AccountUsagePhase::Unsupported;
+                }
+                state.accounts.insert(id.clone(), observation);
                 state
                     .query_identities
                     .insert(id.clone(), cache::query_identity(id, account));
@@ -342,7 +346,10 @@ fn complete_observation(
             entry.last_good = Some(AccountUsageSuccess { checked_at, value });
             AccountUsagePhase::Succeeded
         }
-        Some(AccountUsageQueryOutcome::Unsupported) => AccountUsagePhase::Unsupported,
+        Some(AccountUsageQueryOutcome::Unsupported) => {
+            entry.last_good = None;
+            AccountUsagePhase::Unsupported
+        }
         Some(AccountUsageQueryOutcome::MissingCredential) => AccountUsagePhase::MissingCredential,
         Some(AccountUsageQueryOutcome::Failed(failure)) => {
             entry.failure = Some(failure);

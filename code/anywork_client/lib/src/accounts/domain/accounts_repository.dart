@@ -32,7 +32,17 @@ abstract interface class AccountsRepository {
     required String loginId,
     required String editorId,
     required String accountId,
+    bool confirmLegacyRebind = false,
+    bool requestPlanConsent = false,
   });
+
+  /// Discards only an unverified registration, not a saved identity.
+  Future<void> discardChatGptPendingRegistration(String accountId);
+
+  /// The receipt says whether remote revocation was confirmed. Account state
+  /// still comes from the account summaries and details observations.
+  Future<ChatGptSignOutResult> signOutChatGpt(String accountId);
+
   Future<ChatGptLoginSnapshot> cancelChatGptLogin({
     required String loginId,
     required String editorId,

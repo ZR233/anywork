@@ -29,6 +29,12 @@ pub struct StartChatGptLoginRequest {
     pub editor_id: String,
     /// The editor allocates the stable account ID before creating an account.
     pub account_id: String,
+    /// Explicit workspace rebind for a migrated connection; never inferred from the old identity.
+    #[serde(default)]
+    pub confirm_legacy_rebind: bool,
+    /// Explicitly request consent when enabling a previously declined permission.
+    #[serde(default)]
+    pub request_plan_consent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +69,8 @@ pub enum ChatGptLoginFailureCode {
     AuthorizationDenied,
     InvalidCallback,
     InvalidIdentity,
-    MissingPlanPermission,
+    InvalidClient,
+    BrowserUnavailable,
     Expired,
     Storage,
     TaskFailed,
@@ -84,8 +91,8 @@ pub struct ChatGptLoginSnapshot {
     pub account_id: String,
     pub revision: u64,
     pub phase: ChatGptLoginPhase,
-    /// Only present while waiting. Must not contain id_token_hint or any token.
-    pub authorization_url: Option<String>,
+    /// Unverified registration, not the active account identity.
+    pub pending_issued_client_id: Option<String>,
     pub expires_at: Option<i64>,
     pub account: Option<ChatGptAccountInfo>,
     pub failure: Option<ChatGptLoginFailure>,
@@ -106,8 +113,28 @@ impl std::fmt::Debug for ChatGptLoginSnapshot {
             .field("login_id", &self.login_id)
             .field("phase", &self.phase)
             .field("revision", &self.revision)
-            .field("authorization_available", &self.authorization_url.is_some())
             .field("failure", &self.failure)
             .finish_non_exhaustive()
     }
+}
+
+/// Derived from the protected registration and session; not configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatGptConnectionState {
+    Unregistered,
+    PendingVerification,
+    ConnectedWithoutSubscription,
+    ConnectedWithSubscription,
+    ReauthorizationRequired,
+    SignedOut,
+    NeedsMigration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatGptSignOutResult {
+    RemoteConfirmed,
+    /// Local credentials are gone. Ask the user to disconnect in ChatGPT settings.
+    LocalOnly,
 }

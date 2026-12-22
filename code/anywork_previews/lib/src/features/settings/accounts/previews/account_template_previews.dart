@@ -123,10 +123,8 @@ Widget accountTemplateOpenaiChatGptConnectedPreview() =>
         authentication: AccountAuthenticationMethod.chatGpt,
         chatGptLogin: const ChatGptLoginSnapshot(
           phase: ChatGptLoginPhase.succeeded,
-          account: ChatGptAccountInfo(
-            email: 'member@example.invalid',
-            planUsageEnabled: true,
-          ),
+          email: 'member@example.invalid',
+          hasSubscriptionPermission: true,
         ),
       ),
     );
@@ -140,10 +138,9 @@ Widget accountTemplateOpenaiChatGptPermissionPreview() =>
     accountNativeEditorPreviewHost(
       AccountTemplatePreviewFixtures.editor('openai').copyWith(
         authentication: AccountAuthenticationMethod.chatGpt,
-        chatGptLogin: const ChatGptLoginSnapshot(
-          phase: ChatGptLoginPhase.failed,
-          failure: ChatGptLoginFailureCode.missingPlanPermission,
-        ),
+        savedChatGptConnection:
+            ChatGptConnectionState.connectedWithoutSubscription,
+        savedChatGptEmail: 'member@example.invalid',
         canSave: false,
       ),
     );

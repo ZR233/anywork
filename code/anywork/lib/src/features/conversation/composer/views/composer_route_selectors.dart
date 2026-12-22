@@ -19,6 +19,7 @@ List<ComposerConfigurationEntry> modelRouteConfigurationEntries({
   String? blockedReason,
   ValueChanged<String>? onExplain,
   ModelSelectionChanged? onModelSelected,
+  VoidCallback? onManageChatGptUsage,
   EffortSelectionChanged? onEffortSelected,
   ValueChanged<String?>? onServiceTierSelected,
 }) {
@@ -40,6 +41,7 @@ List<ComposerConfigurationEntry> modelRouteConfigurationEntries({
     blockedReason: blockedReason,
     onExplain: onExplain,
     onModelSelected: onModelSelected,
+    onManageChatGptUsage: onManageChatGptUsage,
   );
   ReasoningEffortSelector reasoning(bool inMenu) => ReasoningEffortSelector(
     accounts: accounts,

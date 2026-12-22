@@ -96,6 +96,40 @@ impl WireRecord {
     }
 }
 
+/// SIWC admits only listed slugs, not ordinary Models API IDs or Codex defaults.
+pub fn chatgpt_records(bytes: &[u8]) -> Result<Vec<Record>, ModelCatalogQueryError> {
+    #[derive(Deserialize)]
+    struct Catalog {
+        models: Vec<Listing>,
+        error: Option<serde::de::IgnoredAny>,
+        success: Option<bool>,
+    }
+    #[derive(Deserialize)]
+    struct Listing {
+        slug: String,
+        visibility: String,
+        #[serde(flatten)]
+        metadata: WireRecord,
+    }
+    let response: Catalog =
+        serde_json::from_slice(bytes).map_err(|_| ModelCatalogQueryError::Protocol)?;
+    if response.error.is_some() || response.success == Some(false) {
+        return Err(ModelCatalogQueryError::Protocol);
+    }
+    response
+        .models
+        .into_iter()
+        .filter(|row| row.visibility == "list")
+        .map(|row| {
+            let mut wire = row.metadata;
+            wire.slug = Some(row.slug);
+            // Admission concerns a slug, not an advertised alternate route or request override.
+            wire.binding = None;
+            wire.into_record()
+        })
+        .collect()
+}
+
 pub fn records(bytes: &[u8]) -> Result<Vec<Record>, ModelCatalogQueryError> {
     with_standard_records(bytes, standard_record)
 }
@@ -248,4 +282,34 @@ pub fn openai_page(
         records: openai_records(bytes)?,
         next_page_token: None,
     })
+}
+
+#[cfg(test)]
+mod siwc_tests {
+    use super::*;
+
+    #[test]
+    fn siwc_catalog_admits_listed_slugs_in_server_order_only() {
+        let rows = chatgpt_records(
+            br#"{"models":[
+            {"slug":"z-first","visibility":"list","display_name":"First","context_window":32000,
+             "capabilities":{"web_search":false},"use_responses_lite":true},
+            {"slug":"b-hidden","visibility":"hidden"},
+            {"slug":"a-last","visibility":"list","display_name":"Last"}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["z-first", "a-last"]
+        );
+        assert_eq!(rows[0].display_name.as_deref(), Some("First"));
+        assert_eq!(rows[0].context_window, Some(Some(32000)));
+        assert_eq!(
+            rows[0].capabilities.as_ref().unwrap().web_search,
+            Some(false)
+        );
+        assert!(rows[0].codex.is_none());
+        assert!(chatgpt_records(br#"{"data":[{"id":"not-listed"}]}"#).is_err());
+    }
 }

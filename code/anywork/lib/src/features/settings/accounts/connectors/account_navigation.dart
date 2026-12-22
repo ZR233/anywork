@@ -8,6 +8,7 @@ import '../view_models/account_editor_session_view_model.dart';
 import '../view_models/account_editor_view_model.dart';
 import '../view_models/account_models_view_model.dart';
 import '../views/account_dialogs.dart';
+import 'chatgpt_plan_confirmation.dart';
 
 /// Only the Router's source entry is inspected. Permission never retires a
 /// resource or changes location; actual entry disposal applies the resolution.
@@ -285,6 +286,16 @@ Future<bool> _confirmDrafts(
                 if (choice == AccountLeaveChoice.save &&
                     (drafts.dirty || drafts.unconfirmed)) {
                   return;
+                }
+                if (drafts.editor case final editor?
+                    when choice == AccountLeaveChoice.save) {
+                  await confirmSavedChatGptPlan(
+                    dialogContext,
+                    dialogRef,
+                    editor,
+                    isCurrent: current,
+                  );
+                  if (!dialogContext.mounted || !current()) return;
                 }
                 if (resolve(choice == AccountLeaveChoice.discard)) {
                   Navigator.of(dialogContext).pop(true);

@@ -171,6 +171,7 @@ void main() {
     expect(find.text('标准费用'), findsOneWidget);
     expect(find.text('实际费用'), findsOneWidget);
     expect(find.text('未知'), findsOneWidget);
+    expect(find.text(r'$0.25'), findsOneWidget);
     expect(find.text('0'), findsNothing);
     expect(find.text(r'$0.00'), findsNothing);
   });

@@ -7,6 +7,7 @@ import '../state/account_view_key_values.dart';
 import '../widgets/account_details_header.dart';
 import '../widgets/account_models_view.dart';
 import '../widgets/account_sections.dart';
+import '../widgets/chatgpt_connection_labels.dart';
 import '../widgets/account_usage_metrics.dart';
 import '../widgets/account_usage_view.dart';
 import '../widgets/account_usage_refresh_frame.dart';
@@ -22,6 +23,7 @@ class AccountDetailsView extends StatelessWidget {
     required this.onSetDefault,
     this.onEnabledChanged,
     required this.onRefreshUsage,
+    this.onOpenChatGptUsage,
     required this.onBillingChanged,
     required this.onResetBilling,
     required this.onSyncModels,
@@ -40,6 +42,7 @@ class AccountDetailsView extends StatelessWidget {
   final VoidCallback onSetDefault;
   final ValueChanged<bool>? onEnabledChanged;
   final VoidCallback onRefreshUsage;
+  final VoidCallback? onOpenChatGptUsage;
   final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onSyncModels;
@@ -86,6 +89,7 @@ class AccountDetailsView extends StatelessWidget {
             value: value,
             onEdit: this.value.canEdit ? onEdit : null,
             onRefreshUsage: onRefreshUsage,
+            onOpenChatGptUsage: onOpenChatGptUsage,
             onBillingChanged: onBillingChanged,
             onResetBilling: onResetBilling,
             onSyncModels: onSyncModels,
@@ -267,6 +271,7 @@ class _NativeDetails extends StatelessWidget {
     required this.value,
     required this.onEdit,
     required this.onRefreshUsage,
+    this.onOpenChatGptUsage,
     required this.onBillingChanged,
     required this.onResetBilling,
     required this.onSyncModels,
@@ -276,6 +281,7 @@ class _NativeDetails extends StatelessWidget {
   final NativeAccountDetailsPresentation value;
   final VoidCallback? onEdit;
   final VoidCallback onRefreshUsage;
+  final VoidCallback? onOpenChatGptUsage;
   final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onSyncModels;
@@ -285,95 +291,97 @@ class _NativeDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final connection = value.chatGptConnection;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 24),
-          child: Card(
-            elevation: 0,
-            color: Theme.of(context).colorScheme.surfaceContainerLow,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(
-                color: Theme.of(context).colorScheme.outlineVariant
-                    .withValues(alpha: 0.48),
+        if (connection == null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 24),
+            child: Card(
+              elevation: 0,
+              color: Theme.of(context).colorScheme.surfaceContainerLow,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant
+                      .withValues(alpha: 0.48),
+                ),
               ),
-            ),
-            child: AccountUsageRefreshFrame(
-              refreshing: value.usage.phase == AccountQueryPhase.loading,
-              borderRadius: BorderRadius.circular(16),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 16,
-                      runSpacing: 8,
-                      children: [
-                        Wrap(
-                          spacing: 16,
-                          runSpacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text(
-                              l10n.accountsBalanceColumn,
-                              style: Theme.of(context).textTheme.titleMedium
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            if (value.usage.balanceHealth !=
-                                AccountBalanceHealth.unknown)
+              child: AccountUsageRefreshFrame(
+                refreshing: value.usage.phase == AccountQueryPhase.loading,
+                borderRadius: BorderRadius.circular(16),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 16,
+                        runSpacing: 8,
+                        children: [
+                          Wrap(
+                            spacing: 16,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
                               Text(
-                                value.usage.balanceHealth ==
-                                        AccountBalanceHealth.sufficient
-                                    ? l10n.settingsUsageBalanceSufficient
-                                    : l10n.settingsUsageBalanceInsufficient,
-                                style: Theme.of(context).textTheme.labelSmall,
+                                l10n.accountsBalanceColumn,
+                                style: Theme.of(context).textTheme.titleMedium
+                                    ?.copyWith(fontWeight: FontWeight.w700),
                               ),
-                          ],
-                        ),
-                        Wrap(
-                          spacing: 12,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (value.usage.updatedLabel != null)
-                              Text(
-                                l10n.settingsUsageUpdated(
-                                  value.usage.updatedLabel!,
+                              if (value.usage.balanceHealth !=
+                                  AccountBalanceHealth.unknown)
+                                Text(
+                                  value.usage.balanceHealth ==
+                                          AccountBalanceHealth.sufficient
+                                      ? l10n.settingsUsageBalanceSufficient
+                                      : l10n.settingsUsageBalanceInsufficient,
+                                  style: Theme.of(context).textTheme.labelSmall,
                                 ),
-                                style: Theme.of(context).textTheme.bodyMedium
-                                    ?.copyWith(fontSize: 14),
+                            ],
+                          ),
+                          Wrap(
+                            spacing: 12,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (value.usage.updatedLabel != null)
+                                Text(
+                                  l10n.settingsUsageUpdated(
+                                    value.usage.updatedLabel!,
+                                  ),
+                                  style: Theme.of(context).textTheme.bodyMedium
+                                      ?.copyWith(fontSize: 14),
+                                ),
+                              IconButton(
+                                key: const ValueKey<String>(
+                                  'account-usage-check',
+                                ),
+                                tooltip: l10n.settingsRefreshUsage,
+                                onPressed: value.usage.canRefresh
+                                    ? onRefreshUsage
+                                    : null,
+                                icon: const Icon(Icons.refresh),
                               ),
-                            IconButton(
-                              key: const ValueKey<String>(
-                                'account-usage-check',
-                              ),
-                              tooltip: l10n.settingsRefreshUsage,
-                              onPressed: value.usage.canRefresh
-                                  ? onRefreshUsage
-                                  : null,
-                              icon: const Icon(Icons.refresh),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    AccountUsageView(
-                      value: value.usage,
-                      onRetry: onRefreshUsage,
-                      showUpdated: false,
-                      showHealth: false,
-                    ),
-                  ],
+                            ],
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      AccountUsageView(
+                        value: value.usage,
+                        onRetry: onRefreshUsage,
+                        showUpdated: false,
+                        showHealth: false,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
         AccountSection(
           title: l10n.accountsSettingsSection,
           child: Column(
@@ -393,18 +401,18 @@ class _NativeDetails extends StatelessWidget {
                     child: AccountFacts(
                       facts: [
                         AccountDisplayFact(
-                          label:
-                              value.authentication ==
-                                  AccountAuthenticationMethod.chatGpt
+                          label: connection != null
                               ? l10n.accountsAuthChatGpt
                               : l10n.settingsApiKey,
-                          value: value.credentialReady
-                              ? l10n.settingsConfigured
-                              : l10n.settingsMissing,
+                          value: connection == null
+                              ? (value.credentialReady
+                                    ? l10n.settingsConfigured
+                                    : l10n.settingsMissing)
+                              : chatGptConnectionLabel(l10n, connection),
                         ),
                         if (value.identityLabel case final identity?)
                           AccountDisplayFact(
-                            label: l10n.accountsAuthChatGpt,
+                            label: l10n.accountsChatGptIdentity,
                             value: identity,
                           ),
                       ],
@@ -419,11 +427,22 @@ class _NativeDetails extends StatelessWidget {
                 ],
               ),
               const Divider(),
-              AccountBillingControl(
-                value: value.billing,
-                onChanged: onBillingChanged,
-                onReset: onResetBilling,
-              ),
+              if (connection != null) ...[
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: onOpenChatGptUsage,
+                    icon: const Icon(Icons.open_in_new),
+                    label: Text(l10n.accountsChatGptUsage),
+                  ),
+                ),
+                Text(l10n.accountsChatGptCostExplanation),
+              ] else
+                AccountBillingControl(
+                  value: value.billing,
+                  onChanged: onBillingChanged,
+                  onReset: onResetBilling,
+                ),
               if (value.advanced.isNotEmpty) const Divider(),
               if (value.advanced.isNotEmpty)
                 ExpansionTile(

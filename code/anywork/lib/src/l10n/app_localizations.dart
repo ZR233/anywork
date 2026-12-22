@@ -12102,13 +12102,13 @@ abstract class AppLocalizations {
   /// No description provided for @accountsChatGptLogin.
   ///
   /// In en, this message translates to:
-  /// **'Sign in with ChatGPT'**
+  /// **'Continue with ChatGPT'**
   String get accountsChatGptLogin;
 
   /// No description provided for @accountsChatGptNotConnected.
   ///
   /// In en, this message translates to:
-  /// **'ChatGPT is not connected.'**
+  /// **'Not registered'**
   String get accountsChatGptNotConnected;
 
   /// No description provided for @accountsChatGptPreparing.
@@ -12120,7 +12120,7 @@ abstract class AppLocalizations {
   /// No description provided for @accountsChatGptWaitingBrowser.
   ///
   /// In en, this message translates to:
-  /// **'Complete OpenAI authorization in your browser.'**
+  /// **'Complete sign-in in your browser.'**
   String get accountsChatGptWaitingBrowser;
 
   /// No description provided for @accountsChatGptChecking.
@@ -12132,13 +12132,13 @@ abstract class AppLocalizations {
   /// No description provided for @accountsChatGptConnected.
   ///
   /// In en, this message translates to:
-  /// **'ChatGPT is connected and ready to save.'**
+  /// **'ChatGPT plan authorized'**
   String get accountsChatGptConnected;
 
   /// No description provided for @accountsChatGptPermissionMissing.
   ///
   /// In en, this message translates to:
-  /// **'The account is verified, but direct API access was not granted. Sign in again and approve access.'**
+  /// **'Connected without plan access'**
   String get accountsChatGptPermissionMissing;
 
   /// No description provided for @accountsChatGptCancelled.
@@ -12150,7 +12150,7 @@ abstract class AppLocalizations {
   /// No description provided for @accountsChatGptAuthorizationDenied.
   ///
   /// In en, this message translates to:
-  /// **'OpenAI did not authorize this connection. Retry and approve access.'**
+  /// **'ChatGPT did not grant authorization.'**
   String get accountsChatGptAuthorizationDenied;
 
   /// No description provided for @accountsChatGptExpired.
@@ -12165,12 +12165,6 @@ abstract class AppLocalizations {
   /// **'ChatGPT sign-in could not be completed. Retry.'**
   String get accountsChatGptFailed;
 
-  /// No description provided for @accountsChatGptOpenBrowser.
-  ///
-  /// In en, this message translates to:
-  /// **'Reopen browser'**
-  String get accountsChatGptOpenBrowser;
-
   /// No description provided for @accountsChatGptCancel.
   ///
   /// In en, this message translates to:
@@ -12180,20 +12174,206 @@ abstract class AppLocalizations {
   /// No description provided for @accountsChatGptUsage.
   ///
   /// In en, this message translates to:
-  /// **'View ChatGPT usage'**
+  /// **'Manage usage'**
   String get accountsChatGptUsage;
+
+  /// No description provided for @accountsChatGptPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Registration awaiting verification'**
+  String get accountsChatGptPending;
+
+  /// No description provided for @accountsChatGptNeedsReauthorization.
+  ///
+  /// In en, this message translates to:
+  /// **'Reauthorization required'**
+  String get accountsChatGptNeedsReauthorization;
+
+  /// No description provided for @accountsChatGptSignedOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed out'**
+  String get accountsChatGptSignedOut;
+
+  /// No description provided for @accountsChatGptNeedsMigration.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection needs migration'**
+  String get accountsChatGptNeedsMigration;
+
+  /// No description provided for @accountsChatGptVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'Identity verified. Save to apply this connection.'**
+  String get accountsChatGptVerified;
+
+  /// No description provided for @accountsChatGptIdentity.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT account'**
+  String get accountsChatGptIdentity;
+
+  /// No description provided for @accountsChatGptInvalidClient.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT rejected this app registration. Contact support.'**
+  String get accountsChatGptInvalidClient;
+
+  /// No description provided for @accountsChatGptBrowserUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the system browser. Check your default browser and try again.'**
+  String get accountsChatGptBrowserUnavailable;
+
+  /// No description provided for @accountsChatGptEnablePlanUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable plan usage'**
+  String get accountsChatGptEnablePlanUsage;
+
+  /// No description provided for @accountsChatGptPlanConsentDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow anywork to use your ChatGPT plan for model requests. Requests may count against your plan limits or use credits you authorize in ChatGPT.'**
+  String get accountsChatGptPlanConsentDetails;
+
+  /// No description provided for @accountsChatGptAuthorize.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue with ChatGPT'**
+  String get accountsChatGptAuthorize;
+
+  /// No description provided for @accountsChatGptPlanConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'You\'re using your ChatGPT plan'**
+  String get accountsChatGptPlanConfirmed;
+
+  /// No description provided for @accountsChatGptPlanConfirmedDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Eligible requests use your plan allowance or credits you authorize in ChatGPT.'**
+  String get accountsChatGptPlanConfirmedDetails;
+
+  /// No description provided for @accountsChatGptPlanGotIt.
+  ///
+  /// In en, this message translates to:
+  /// **'Got it'**
+  String get accountsChatGptPlanGotIt;
+
+  /// No description provided for @accountsChatGptPlanConfirmationSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save your acknowledgement.'**
+  String get accountsChatGptPlanConfirmationSaveFailed;
+
+  /// No description provided for @modelUsingChatGptPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Using ChatGPT plan'**
+  String get modelUsingChatGptPlan;
+
+  /// No description provided for @chatGptPlanUsageSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT plan usage'**
+  String get chatGptPlanUsageSummary;
+
+  /// No description provided for @chatGptPlanLimitReached.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT plan usage limit reached'**
+  String get chatGptPlanLimitReached;
+
+  /// No description provided for @chatGptPlanLimitManageHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage usage in ChatGPT before refreshing models to check access again.'**
+  String get chatGptPlanLimitManageHint;
+
+  /// No description provided for @accountsChatGptReauthorize.
+  ///
+  /// In en, this message translates to:
+  /// **'Reauthorize'**
+  String get accountsChatGptReauthorize;
+
+  /// No description provided for @accountsChatGptRetryVerification.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry verification'**
+  String get accountsChatGptRetryVerification;
+
+  /// No description provided for @accountsChatGptDiscardRegistration.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard registration'**
+  String get accountsChatGptDiscardRegistration;
+
+  /// No description provided for @accountsChatGptMigrate.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnect with ChatGPT'**
+  String get accountsChatGptMigrate;
+
+  /// No description provided for @accountsChatGptConfirmWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm the ChatGPT workspace'**
+  String get accountsChatGptConfirmWorkspace;
+
+  /// No description provided for @accountsChatGptConfirmWorkspaceDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'In your browser, select the ChatGPT account and workspace to link to this account. The old connection will only be replaced after you save.'**
+  String get accountsChatGptConfirmWorkspaceDetails;
+
+  /// No description provided for @accountsChatGptSignOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out'**
+  String get accountsChatGptSignOut;
+
+  /// No description provided for @accountsChatGptSignOutConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'This disconnects the account and stops its active requests. Your account settings are kept.'**
+  String get accountsChatGptSignOutConfirm;
+
+  /// No description provided for @accountsChatGptSignedOutRemoteConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed out and disconnected from ChatGPT.'**
+  String get accountsChatGptSignedOutRemoteConfirmed;
+
+  /// No description provided for @accountsChatGptSignedOutLocalOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed out on this device. ChatGPT did not confirm disconnection; disconnect anywork in ChatGPT Settings.'**
+  String get accountsChatGptSignedOutLocalOnly;
+
+  /// No description provided for @accountsChatGptOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open ChatGPT settings'**
+  String get accountsChatGptOpenSettings;
+
+  /// No description provided for @accountsChatGptOpenSettingsFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open ChatGPT settings.'**
+  String get accountsChatGptOpenSettingsFailed;
+
+  /// No description provided for @accountsChatGptCostExplanation.
+  ///
+  /// In en, this message translates to:
+  /// **'Actual charges are unknown unless reported by ChatGPT. Standard cost is an API price reference, not a charge.'**
+  String get accountsChatGptCostExplanation;
 
   /// No description provided for @accountsChatGptApiKeyRequired.
   ///
   /// In en, this message translates to:
   /// **'Enter a new API key when switching to API key authentication.'**
   String get accountsChatGptApiKeyRequired;
-
-  /// No description provided for @accountsChatGptOpenLinkFailed.
-  ///
-  /// In en, this message translates to:
-  /// **'Could not open the OpenAI sign-in page. Try opening it again.'**
-  String get accountsChatGptOpenLinkFailed;
 
   /// No description provided for @accountsChatGptOpenUsageFailed.
   ///

@@ -3,6 +3,8 @@
 mod account;
 mod billing;
 #[cfg(feature = "config-document-migration")]
+pub(crate) mod chatgpt;
+#[cfg(feature = "config-document-migration")]
 mod legacy_document;
 #[cfg(feature = "config-document-migration")]
 mod main;

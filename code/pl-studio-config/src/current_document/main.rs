@@ -15,7 +15,7 @@ pub const ENTITY: &str = "studio-config";
 pub const FIRST_MAINTAINED_SCHEMA: u32 = 34;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Versioned)]
-#[versioned(version = "37.0.0")]
+#[versioned(version = "38.0.0")]
 #[serde(transparent)]
 pub struct MainDocument(pub CurrentMainWire<AccountConfig>);
 
@@ -27,7 +27,14 @@ impl IntoDomain<MainDocument> for MainDocument {
 
 impl MainDocument {
     pub fn encode(&self) -> Result<String> {
-        toml_schema::encode(self, VERSION_KEY)
+        // TOML retains identity hints; the live grant is read exclusively from protected storage.
+        let mut persisted = self.clone();
+        for account in persisted.0.models.accounts.values_mut() {
+            if let Some(identity) = &mut account.chatgpt_account {
+                identity.granted_scopes.clear();
+            }
+        }
+        toml_schema::encode(&persisted, VERSION_KEY)
     }
 }
 

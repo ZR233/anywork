@@ -70,6 +70,7 @@ pub(super) fn frame(value: p::AccountDomainFrame) -> BridgeAccountDomainFrame {
                     brand_key: account.brand_key,
                     display_endpoint: account.display_endpoint,
                     chatgpt_account: account.chatgpt_account.map(Into::into),
+                    chatgpt_connection: account.chatgpt_connection.map(Into::into),
                     is_default: account.is_default,
                     billing_kind: account.billing_kind.map(Into::into),
                     billing_policy: account.billing_policy.map(Into::into),

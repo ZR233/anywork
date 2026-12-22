@@ -224,6 +224,32 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
 );
 
 void main() {
+  test('subscription without a verified charge keeps unknown Actual and Standard reference', () {
+    final costs = usageCostsFromFrb(
+      const frb.BridgeUsageCosts(
+        standard: frb.BridgeCostAssessment(
+          value: frb.BridgeCostValue.known(
+            amount: frb.BridgeMoney(currency: 'USD', amount: '0.25'),
+            evidence: frb.BridgeCostEvidence.officialTariff,
+          ),
+        ),
+        actual: frb.BridgeCostAssessment(
+          value: frb.BridgeCostValue.unknown(
+            reason: frb.BridgeCostUnknownReason.unknownQuotaConsumption,
+          ),
+        ),
+      ),
+    );
+    expect(costs.standard.value.amount!.amount, '0.25');
+    expect(costs.standard.value.evidence, CostEvidence.officialTariff);
+    expect(costs.actual.value.kind, CostValueKind.unknown);
+    expect(
+      costs.actual.value.unknownReason,
+      CostUnknownReason.unknownQuotaConsumption,
+    );
+    expect(costs.actual.value.amount, isNull);
+  });
+
   group('converters', () {
     test(
       'snapshot keeps identity, field coverage, admission gaps, and dual costs',

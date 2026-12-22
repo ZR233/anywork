@@ -62,18 +62,13 @@ indexes, model observations and call records. Workspace/session keys hash stable
 IDs, not display names. `workspace.toml`, `session.toml`, checkpoints, history
 databases, attachments and resource indexes are runtime-owned, not manual settings.
 
-Bots are managed through the Bots UI. Their schema-4 configuration is stored at
-`<studio-home>/data/bots/<bot-id>/config.toml` with `state.sqlite`; workspace
-identity, revision, timestamps and credential references are coordinated by the
-runtime. Do not hand-author or overwrite these files. App Secrets use protected
-`bot:<bot-id>` credentials, not TOML or SQLite. Verify connection status and an
-authorized bot operation separately from a successful settings save.
+Manage Feishu bots through the [connector console](../SKILL.md#feishu-connectors).
+The runtime coordinates their configuration, state, and credentials. Do not
+hand-author or overwrite those files.
 
-Use the latest `studio.session-files` host fact for the current Thread's execution
-`scratch`, `artifacts` and command-output paths. Select the matching domain in
-`studio.platform`. Native SSH Threads have a remote `workspace` and a local
-`host` session root. Local Threads use the same paths for both names. Temporary
-files belong in the selected domain's scratch. Deliverables belong in its
+Use the current session's reported scratch, artifacts, and command-output paths
+on the matching execution side. An SSH workspace's paths are on the remote
+machine, not the Studio host. Put temporary files in scratch and deliverables in
 artifacts or the user's requested location. Tool-owned output directories retain
 their defined locations.
 

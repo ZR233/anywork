@@ -1,4 +1,5 @@
 //! Endpoint configuration, wire dialects and independently supported services.
+pub mod chatgpt;
 pub use crate::authorization::EndpointAuthorization;
 pub use pl_model_types::ApiKeyHeaderScheme;
 
@@ -146,6 +147,8 @@ pub struct ProtocolServiceCapabilities {
     /// not from serialized capability declarations or caller-provided headers.
     #[serde(skip)]
     pub bearer_key_guard: Option<BearerKeyGuard>,
+    #[serde(skip)]
+    pub chatgpt_subscription: Option<chatgpt::ChatGptSubscription>,
     #[serde(default)]
     pub files: FileUploadCapability,
     #[serde(default)]
@@ -340,6 +343,7 @@ impl ProtocolServiceCapabilities {
     pub fn openai_web_search() -> Self {
         Self {
             bearer_key_guard: None,
+            chatgpt_subscription: None,
             history_instruction_role: HistoryInstructionRole::None,
             remote_compaction: true,
             files: FileUploadCapability::NONE,
@@ -449,23 +453,38 @@ impl std::fmt::Debug for ProtocolEndpoint {
 }
 
 impl ProtocolEndpoint {
-    /// Injects the delegated account identity headers shared by real requests and by the
-    /// catalog query identity, so both views agree on `chatgpt-account-id` and `originator`.
-    fn apply_account_identity_headers(
-        headers: &mut reqwest::header::HeaderMap,
-        session: &EndpointAuthorization,
+    pub fn chatgpt_subscription(&self) -> Option<&chatgpt::ChatGptSubscription> {
+        self.service_capabilities.chatgpt_subscription.as_ref()
+    }
+
+    pub fn validate_chatgpt_binding(
+        &self,
+        model: &crate::model::ModelDefinition,
     ) -> crate::Result<()> {
-        if let Some(workspace_id) = session.workspace_id() {
-            let mut account =
-                reqwest::header::HeaderValue::from_str(workspace_id).map_err(|_| {
-                    crate::PureError::ConfigError("Invalid ChatGPT account identity".into())
-                })?;
-            account.set_sensitive(true);
-            headers.insert("chatgpt-account-id", account);
-            headers.insert(
-                "originator",
-                reqwest::header::HeaderValue::from_static("anywork"),
-            );
+        if let Some(policy) = self.chatgpt_subscription() {
+            self.validate_bound_headers(&model.extra.binding.request.headers)?;
+            policy.validate_model(&model.base.slug, false)?;
+            if model
+                .extra
+                .binding
+                .request
+                .api_model
+                .as_deref()
+                .is_some_and(|id| id != model.base.slug)
+            {
+                return Err(crate::PureError::ConfigError(
+                    "ChatGPT request.model must match the selected official catalog slug".into(),
+                ));
+            }
+            let transport = &model.extra.binding.transport;
+            if transport.protocol != WireApi::Responses
+                || transport.default_connection_mode != ConnectionMode::Http
+                || transport.supported_connection_modes.as_slice() != [ConnectionMode::Http]
+            {
+                return Err(crate::PureError::ConfigError(
+                    "ChatGPT requires Responses over HTTP".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -476,8 +495,22 @@ impl ProtocolEndpoint {
         &self,
         model_headers: &HashMap<String, String>,
     ) -> crate::Result<()> {
+        if self.chatgpt_subscription().is_some() {
+            self.validate_chatgpt_headers(model_headers)?;
+        }
         if self.service_capabilities.bearer_key_guard.is_some() && self.authorization.is_none() {
             self.request_headers(self.bearer_token.as_deref(), model_headers)?;
+        }
+        Ok(())
+    }
+
+    fn validate_chatgpt_headers(
+        &self,
+        model_headers: &HashMap<String, String>,
+    ) -> crate::Result<()> {
+        if self.chatgpt_subscription().is_some() {
+            chatgpt::validate_endpoint(self)?;
+            chatgpt::validate_headers(model_headers)?;
         }
         Ok(())
     }
@@ -487,14 +520,23 @@ impl ProtocolEndpoint {
         token: Option<&str>,
         model_headers: &HashMap<String, String>,
     ) -> crate::Result<reqwest::header::HeaderMap> {
+        self.validate_chatgpt_headers(model_headers)?;
+        if self.chatgpt_subscription().is_some() {
+            // Every permitted SIWC header is transport-owned. Do not merge the API-key
+            // custom layers into the selected registration's credential.
+            let token = token.ok_or_else(|| {
+                crate::PureError::ConfigError("ChatGPT access token is missing".into())
+            })?;
+            return crate::headers(Some(token), None, &HashMap::new());
+        }
         let mut headers = crate::headers_with_scheme(
             self.api_key_header,
             token,
             self.http_headers.as_ref(),
             model_headers,
         )?;
-        if let Some(session) = &self.authorization {
-            // Legacy/custom header layers must not replace the selected OAuth owner's token.
+        if self.authorization.is_some() {
+            // Custom header layers must not replace the selected OAuth owner's token.
             let canonical = crate::headers(
                 Some(token.ok_or_else(|| {
                     crate::PureError::ConfigError("ChatGPT access token is missing".into())
@@ -503,7 +545,6 @@ impl ProtocolEndpoint {
                 &HashMap::new(),
             )?;
             headers.extend(canonical);
-            Self::apply_account_identity_headers(&mut headers, session)?;
         }
         if let Some(guard) = self.service_capabilities.bearer_key_guard
             && let Some(value) = headers.get(reqwest::header::AUTHORIZATION)
@@ -520,15 +561,15 @@ impl ProtocolEndpoint {
     /// identity cannot depend on it. A static custom `Authorization` never reaches the wire
     /// for such an account, therefore it must not leak into the query identity either.
     pub fn catalog_identity_headers(&self) -> crate::Result<reqwest::header::HeaderMap> {
+        self.validate_chatgpt_headers(&HashMap::new())?;
         let mut headers = crate::headers_with_scheme(
             self.api_key_header,
             self.bearer_token.as_deref(),
             self.http_headers.as_ref(),
             &HashMap::new(),
         )?;
-        if let Some(session) = &self.authorization {
+        if self.authorization.is_some() {
             headers.remove(reqwest::header::AUTHORIZATION);
-            Self::apply_account_identity_headers(&mut headers, session)?;
             return Ok(headers);
         }
         if let Some(guard) = self.service_capabilities.bearer_key_guard
@@ -541,6 +582,7 @@ impl ProtocolEndpoint {
     }
     /// Resolve a live token immediately before a supported request, not at route freeze time.
     pub async fn resolve_bearer_token(&self) -> crate::Result<Option<String>> {
+        self.validate_chatgpt_headers(&HashMap::new())?;
         if let Some(session) = &self.authorization {
             return session.token(&self.base_url).await.map(Some);
         }

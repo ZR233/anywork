@@ -225,6 +225,7 @@ class BridgeAccountSettingsDto {
   final BridgeRemoteCompactionPolicy remoteCompactionPolicy;
   final bool hasResponsesModels;
   final BridgeChatGptAccountInfo? chatgptAccount;
+  final BridgeChatGptConnectionState? chatgptConnection;
   final BridgeBillingKind billingKind;
   final BridgeBillingPolicy billingPolicy;
   final BridgeBillingPolicy inferredBillingPolicy;
@@ -262,6 +263,7 @@ class BridgeAccountSettingsDto {
     required this.remoteCompactionPolicy,
     required this.hasResponsesModels,
     this.chatgptAccount,
+    this.chatgptConnection,
     required this.billingKind,
     required this.billingPolicy,
     required this.inferredBillingPolicy,
@@ -295,6 +297,7 @@ class BridgeAccountSettingsDto {
       remoteCompactionPolicy.hashCode ^
       hasResponsesModels.hashCode ^
       chatgptAccount.hashCode ^
+      chatgptConnection.hashCode ^
       billingKind.hashCode ^
       billingPolicy.hashCode ^
       inferredBillingPolicy.hashCode ^
@@ -330,6 +333,7 @@ class BridgeAccountSettingsDto {
           remoteCompactionPolicy == other.remoteCompactionPolicy &&
           hasResponsesModels == other.hasResponsesModels &&
           chatgptAccount == other.chatgptAccount &&
+          chatgptConnection == other.chatgptConnection &&
           billingKind == other.billingKind &&
           billingPolicy == other.billingPolicy &&
           inferredBillingPolicy == other.inferredBillingPolicy &&
@@ -555,6 +559,7 @@ class BridgeGeneralSettingsDto {
   final int? sidebarWidth;
   final List<String> pinnedThreadIds;
   final List<String> pinnedProjectIds;
+  final List<String> chatGptPlanAcknowledgedUsers;
 
   const BridgeGeneralSettingsDto({
     required this.language,
@@ -563,6 +568,7 @@ class BridgeGeneralSettingsDto {
     this.sidebarWidth,
     required this.pinnedThreadIds,
     required this.pinnedProjectIds,
+    required this.chatGptPlanAcknowledgedUsers,
   });
 
   static Future<BridgeGeneralSettingsDto> default_() => RustLib.instance.api
@@ -575,7 +581,8 @@ class BridgeGeneralSettingsDto {
       compactTimeline.hashCode ^
       sidebarWidth.hashCode ^
       pinnedThreadIds.hashCode ^
-      pinnedProjectIds.hashCode;
+      pinnedProjectIds.hashCode ^
+      chatGptPlanAcknowledgedUsers.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -587,7 +594,8 @@ class BridgeGeneralSettingsDto {
           compactTimeline == other.compactTimeline &&
           sidebarWidth == other.sidebarWidth &&
           pinnedThreadIds == other.pinnedThreadIds &&
-          pinnedProjectIds == other.pinnedProjectIds;
+          pinnedProjectIds == other.pinnedProjectIds &&
+          chatGptPlanAcknowledgedUsers == other.chatGptPlanAcknowledgedUsers;
 }
 
 /// Instructions 页的 canonical 设置。
@@ -1622,6 +1630,9 @@ sealed class SettingsFieldInput with _$SettingsFieldInput {
     required String id,
     required bool value,
   }) = SettingsFieldInput_ProjectPinned;
+  const factory SettingsFieldInput.chatGptPlanAcknowledged({
+    required String userKey,
+  }) = SettingsFieldInput_ChatGptPlanAcknowledged;
   const factory SettingsFieldInput.webSearchMode({required String value}) =
       SettingsFieldInput_WebSearchMode;
   const factory SettingsFieldInput.webSearchContextSize({String? value}) =

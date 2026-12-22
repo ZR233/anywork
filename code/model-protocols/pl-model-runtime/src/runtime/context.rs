@@ -12,6 +12,15 @@ impl ModelRuntime {
     /// # Errors
     /// Rejects incompatible native material without rewriting or dropping history.
     pub fn validate_context(&self, items: &[ModelContextItem]) -> Result<()> {
+        if self.endpoint.chatgpt_subscription().is_some()
+            && items
+                .iter()
+                .any(|item| matches!(item, ModelContextItem::Compaction { .. }))
+        {
+            return Err(PureError::ConfigError(
+                "ChatGPT cannot use a native checkpoint; rebuild from retained history, start a new session, or restore context manually".into(),
+            ));
+        }
         self.codec
             .validate_context_items(self.model().extra.binding.transport.protocol, items)
     }
@@ -55,6 +64,19 @@ pub(super) fn project_request(
     codec: &dyn WireCodec,
     mut request: crate::completion::CompletionRequest,
 ) -> Result<crate::completion::CompletionRequest> {
+    super::client::validate_chatgpt_service_capabilities(endpoint)?;
+    if endpoint.chatgpt_subscription().is_some()
+        && request.attachments.iter().any(|attachment| {
+            matches!(
+                attachment.modality.model_modality(&attachment.media_type),
+                crate::model::ModelModality::Audio | crate::model::ModelModality::Video
+            )
+        })
+    {
+        return Err(PureError::ConfigError(
+            "ChatGPT subscription does not support audio or video input".into(),
+        ));
+    }
     pl_model_wire::service_tiers::validate(model, request.service_tier.as_deref())?;
     let isolation = crate::runtime::binding_cache_namespace(account_id, endpoint);
     codec.validate_context(endpoint, model, &isolation, &request)?;

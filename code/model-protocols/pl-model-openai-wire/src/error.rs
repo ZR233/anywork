@@ -140,20 +140,13 @@ pub fn decode_openai_error(
     } else {
         value
     };
-    let interrupted_incomplete = event == Some("response.incomplete")
-        && outer
-            .get("incomplete_details")
-            .and_then(|details| details.get("reason"))
-            .and_then(Value::as_str)
-            == Some("interrupted");
-    let explicit_failure = matches!(event, Some("response.failed"))
-        || (event == Some("response.incomplete") && !interrupted_incomplete);
+    let explicit_failure = matches!(event, Some("response.failed" | "response.incomplete"));
     let body_error = outer.get("error").filter(|error| !error.is_null());
     let terminal = terminal_reason(input, event, outer)?;
     if body_error.is_none() && !explicit_failure && event != Some("error") && terminal.is_none() {
         return Ok(None);
     }
-    let (_, terminal_kind) = terminal.unwrap_or(("", Kind::Unknown));
+    let terminal_kind = terminal.map(|(_, kind)| kind);
     let terminal_code = terminal.map(|(code, _)| code.to_owned());
     let mut inner: ErrorFields = match body_error {
         Some(error) if error.is_object() => serde_json::from_value(error.clone())?,
@@ -190,13 +183,18 @@ pub fn decode_openai_error(
             .code
             .or(fields.code)
             .map(String::from)
-            .or(terminal_code),
+            .or(terminal_code)
+            .or_else(|| {
+                event
+                    .filter(|_| explicit_failure || event == Some("error"))
+                    .map(str::to_owned)
+            }),
         error_type: inner.error_type.or(fields.error_type),
         message,
         param: inner.param.or(fields.param).map(String::from),
         http_status,
         retry_hint: wait(inner.retry_after_ms).combine(wait(fields.retry_after_ms)),
-        terminal_kind: (terminal_kind != Kind::Unknown).then_some(terminal_kind),
+        terminal_kind,
     }))
 }
 
@@ -218,11 +216,6 @@ fn terminal_reason<'a>(
                 ))?,
             _ => "incomplete",
         };
-        // Codex Responses streams emit `response.incomplete` with `reason = "interrupted"`
-        // for graceful mid-turn interruption / continuation rather than an error.
-        if event == Some("response.incomplete") && reason == "interrupted" {
-            return Ok(None);
-        }
         let kind = match reason {
             "max_output_tokens" => Kind::OutputLimit,
             "content_filter" => Kind::ContentBlocked,

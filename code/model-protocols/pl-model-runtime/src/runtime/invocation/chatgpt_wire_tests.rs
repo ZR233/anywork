@@ -1,0 +1,260 @@
+use super::chatgpt_tests::fixture_for;
+use crate::completion::{CompletionRequest, Message, MessageContent, MessageRole};
+use crate::runtime::{
+    ModelInvocationContext, ModelRuntime, ModelTurnClient, ModelTurnOptions, ModelTurnRequest,
+    TextSummaryRequest,
+};
+use pl_model_wire::authorization::EndpointAuthorization;
+use pl_model_wire::protocol::chatgpt::RESOURCE;
+use pl_protocol::PureError;
+use pl_protocol::credential::{BearerCredential, TokenFuture};
+use reqwest::Url;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+
+struct FixtureCredential;
+
+impl BearerCredential for FixtureCredential {
+    fn registration_id(&self) -> &str {
+        "wire-generation"
+    }
+
+    fn workspace_id(&self) -> Option<&str> {
+        None
+    }
+
+    fn token<'a>(&'a self, resource: &'a str) -> TokenFuture<'a> {
+        assert_eq!(resource, RESOURCE);
+        Box::pin(std::future::ready(Ok("synthetic-access".into())))
+    }
+}
+
+fn wire_fixture(subscription: bool, listener: &TcpListener) -> (tempfile::TempDir, ModelRuntime) {
+    let (dir, mut runtime) = fixture_for(subscription);
+    assert_eq!(runtime.endpoint.base_url, RESOURCE);
+    runtime.error_policy = pl_model_openai::adapter::ADAPTER.error_policy;
+    runtime.http_fixture_origin =
+        Some(Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap());
+    if subscription {
+        runtime.endpoint.authorization = Some(EndpointAuthorization::new(FixtureCredential));
+    }
+    (dir, runtime)
+}
+
+fn prompt() -> CompletionRequest {
+    CompletionRequest::builder()
+        .messages(vec![Message {
+            role: MessageRole::User,
+            content: MessageContent::text("fixture prompt"),
+            presentation: Default::default(),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_result: None,
+            metadata: Default::default(),
+        }])
+        .build()
+}
+
+async fn record(listener: &TcpListener, retry: bool) -> String {
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut socket = BufReader::new(socket);
+    let mut request = String::new();
+    while !request.ends_with("\r\n\r\n") {
+        assert_ne!(socket.read_line(&mut request).await.unwrap(), 0);
+    }
+    let content_length = request
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    socket
+        .read_exact(&mut vec![0; content_length])
+        .await
+        .unwrap();
+    let (status, content_type, body) = if retry {
+        (
+            "503 Service Unavailable",
+            "application/json",
+            r#"{"error":{"message":"busy","code":"subscription_sharing_usage_unavailable"}}"#
+                .to_owned(),
+        )
+    } else {
+        (
+            "200 OK",
+            "text/event-stream",
+            pl_provider_fixture::responses_text("fixture output", "response-1", "fixture-model")
+                .into_iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect::<Vec<_>>()
+                .concat(),
+        )
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
+         Connection: close\r\nRetry-After-Ms: 1\r\n\r\n{body}",
+        body.len()
+    );
+    socket
+        .get_mut()
+        .write_all(response.as_bytes())
+        .await
+        .unwrap();
+    request
+}
+
+fn assert_subscription_wire(request: &str) {
+    let mut lines = request.lines();
+    assert_eq!(lines.next(), Some("POST /v1/responses HTTP/1.1"));
+    let fields: Vec<_> = lines.filter_map(|line| line.split_once(": ")).collect();
+    for (name, expected) in [
+        ("authorization", "Bearer synthetic-access"),
+        ("accept", "text/event-stream"),
+        ("content-type", "application/json"),
+    ] {
+        let values: Vec<_> = fields
+            .iter()
+            .filter_map(|(key, value)| (*key == name).then_some(*value))
+            .collect();
+        assert_eq!(values, [expected], "{name}");
+    }
+    assert!(fields.iter().all(|(name, _)| matches!(
+        *name,
+        "authorization" | "accept" | "content-type" | "host" | "content-length" | "accept-encoding"
+    )));
+}
+
+#[tokio::test]
+async fn siwc_responses_headers_are_canonical_for_completion_retry_title_and_summary() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = wire_fixture(true, &listener);
+    let calls = async {
+        let response = runtime
+            .complete(prompt(), ModelInvocationContext::default())
+            .await
+            .unwrap();
+        assert_eq!(response.content.as_deref(), Some("fixture output"));
+
+        let title = ModelTurnClient::new(runtime.clone())
+            .complete_text(
+                &prompt().input,
+                ModelTurnRequest::new()
+                    .with_tool_choice("none")
+                    .with_parallel_tool_calls(false),
+                ModelTurnOptions::default().with_prompt_cache_scope(
+                    crate::runtime::PromptCacheScope::auxiliary("fixture-thread", "title"),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(title, "fixture output");
+
+        let summary = runtime
+            .summarize(
+                TextSummaryRequest {
+                    instructions: "summarize",
+                    prefix: prompt(),
+                    requirement: "keep the facts",
+                    max_output_tokens: None,
+                    empty_summary_error: "missing summary",
+                },
+                ModelInvocationContext::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary.text, "fixture output");
+    };
+    let server = async {
+        // First completion gets a retryable failure; both attempts must be clean.
+        for retry in [true, false, false, false] {
+            assert_subscription_wire(&record(&listener, retry).await);
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(calls, server);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn siwc_runtime_rejects_account_and_model_headers_on_frozen_routes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = wire_fixture(true, &listener);
+    for names in [
+        &["User-Agent", "uSeR-aGeNt"][..],
+        &["AuThOrIzAtIoN", "authorization"],
+        &["User_Agent"],
+        &["X-CoDeX-Future"],
+        &["X-OpenAI-Internal-Future"],
+    ] {
+        let headers = names
+            .iter()
+            .map(|&name| (name.to_owned(), "untrusted".to_owned()))
+            .collect();
+        let mut account = runtime.clone();
+        account.endpoint.http_headers = Some(headers);
+        let failure = tokio::select! {
+            result = account.complete(prompt(), ModelInvocationContext::default()) =>
+                result.unwrap_err(),
+            _ = listener.accept() => panic!("account header {names:?} reached the server"),
+        };
+        assert!(
+            matches!(*failure.source, PureError::ConfigError(_)),
+            "{names:?}"
+        );
+
+        let mut model = runtime.clone();
+        model.model.extra.binding.request.headers = account.endpoint.http_headers.unwrap();
+        let failure = tokio::select! {
+            result = model.summarize(
+                TextSummaryRequest {
+                    instructions: "summarize",
+                    prefix: prompt(),
+                    requirement: "keep the facts",
+                    max_output_tokens: None,
+                    empty_summary_error: "missing summary",
+                },
+                ModelInvocationContext::default(),
+            ) => result.unwrap_err(),
+            _ = listener.accept() => panic!("model header {names:?} reached the server"),
+        };
+        assert!(
+            matches!(*failure.source, PureError::ConfigError(_)),
+            "{names:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn official_api_key_responses_still_sends_legal_account_and_model_headers() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, mut runtime) = wire_fixture(false, &listener);
+    // Only the fixture transport destination is rewritten, not the official route.
+    runtime.http_client = reqwest::Client::builder().no_proxy().build().unwrap();
+    runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+    runtime.endpoint.http_headers = Some(
+        [
+            ("User-Agent".into(), "custom-api-key-client".into()),
+            ("OpenAI-Project".into(), "project-fixture".into()),
+        ]
+        .into(),
+    );
+    runtime.model.extra.binding.request.headers =
+        [("X-Client-Request-Id".into(), "model-fixture".into())].into();
+    let (response, headers) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            runtime.complete(prompt(), ModelInvocationContext::default()),
+            record(&listener, false),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap().content.as_deref(), Some("fixture output"));
+    assert!(headers.starts_with("POST /v1/responses HTTP/1.1\r\n"));
+    assert!(headers.contains("\r\nauthorization: Bearer api-key-fixture\r\n"));
+    assert!(headers.contains("\r\nuser-agent: custom-api-key-client\r\n"));
+    assert!(headers.contains("\r\nopenai-project: project-fixture\r\n"));
+    assert!(headers.contains("\r\nx-client-request-id: model-fixture\r\n"));
+}

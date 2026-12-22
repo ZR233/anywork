@@ -3,11 +3,13 @@
 //! Responses 的 output text delta 不携带 assistant message phase，解码器记录
 //! `response.output_item.added` 元数据，在正文 part added 或首个 delta 建立块生命周期。
 
+use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
 use crate::completion::ModelTextChannel;
 
 use crate::completion::stream::event::{ModelBlockKind, ModelStreamEvent, ProviderBlockIdentity};
+use crate::completion::stream::replay::ReplayUpdate;
 use crate::openai::VisibleOutputProtocol;
 
 use super::item::{
@@ -69,38 +71,21 @@ impl OpenAiStreamDecoder {
         if self.protocol_failed || self.terminal_received {
             return Vec::new();
         }
+        if self.visible_output == VisibleOutputProtocol::NativePhases && event.choices.is_some() {
+            return self
+                .protocol_failure("Chat Completions frame is not valid on a Responses stream");
+        }
         let mut events = Vec::new();
         // A full terminal envelope may contain items whose done event was omitted.
         // Complete them through the same decoder so calls, final text and replay agree.
-        // On `response.incomplete(reason="interrupted")`, ONLY synthesize `output_item.done`
-        // for items whose status is explicitly `"completed"` — never commit partial
-        // `"in_progress"` or `"incomplete"` items as executable tool calls or done members.
-        let is_interrupted_incomplete = super::is_interrupted_incomplete_event(event);
-        if (event.kind == "response.completed" || is_interrupted_incomplete)
+        if event.kind == "response.completed"
             && let Some(output) = event
                 .response
                 .as_ref()
                 .and_then(|response| response.get("output"))
-                .and_then(serde_json::Value::as_array)
+                .and_then(Value::as_array)
         {
-            let mut template = event.clone();
-            template.kind = "response.output_item.done".into();
-            template.response = None;
-            for (index, item) in output.iter().enumerate() {
-                if is_interrupted_incomplete && !super::item_is_completed(item) {
-                    continue;
-                }
-                if item
-                    .get("id")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|id| !self.completed_output_items.contains(id))
-                {
-                    let mut completed = template.clone();
-                    completed.output_index = u32::try_from(index).ok();
-                    completed.item = Some(item.clone());
-                    events.extend(self.decode(&completed));
-                }
-            }
+            events.extend(self.merge_terminal_items(output, |_| true));
         }
         if event.kind == "response.output_item.done"
             && let Some(id) = event
@@ -122,6 +107,56 @@ impl OpenAiStreamDecoder {
             decoded.insert(0, ModelStreamEvent::Replay(update));
         }
         events.extend(decoded);
+        events
+    }
+
+    fn merge_terminal_items(
+        &mut self,
+        output: &[Value],
+        include: impl Fn(&Value) -> bool,
+    ) -> Vec<ModelStreamEvent> {
+        let mut events = Vec::new();
+        for (index, item) in output.iter().enumerate() {
+            if include(item)
+                && item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty() && !self.completed_output_items.contains(id))
+            {
+                events.extend(self.decode(&SseStreamEvent {
+                    kind: "response.output_item.done".into(),
+                    output_index: u32::try_from(index).ok(),
+                    item: Some(item.clone()),
+                    ..Default::default()
+                }));
+            }
+        }
+        events
+    }
+
+    /// Fold only completed members of a validated failure envelope into the inert attempt
+    /// observation. The caller must still emit `Failed` as the sole terminal event.
+    pub(crate) fn observe_failed_output(&mut self, output: &[Value]) -> Vec<ModelStreamEvent> {
+        let mut events = self.merge_terminal_items(output, |item| {
+            item.get("status").and_then(Value::as_str) == Some("completed")
+                && item
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| !kind.is_empty())
+        });
+        // Item-level replay and tool inputs are observations. Do not publish a ready call,
+        // a native checkpoint, or a terminal replay snapshot for an unsuccessful attempt.
+        events.retain(|event| {
+            matches!(
+                event,
+                ModelStreamEvent::BlockOpened { .. }
+                    | ModelStreamEvent::BlockClosed { .. }
+                    | ModelStreamEvent::PresentationItem { .. }
+                    | ModelStreamEvent::ToolInputCompleted { .. }
+                    | ModelStreamEvent::Replay(ReplayUpdate::Item { .. })
+                    | ModelStreamEvent::WebSearchCompleted { .. }
+            )
+        });
         events
     }
 
@@ -419,7 +454,11 @@ impl OpenAiStreamDecoder {
 
     /// Chat finish_reason closes content, while trailing chunks can still carry final usage.
     pub fn finish(&mut self) -> Vec<ModelStreamEvent> {
-        if self.chat_finished && !self.terminal_received && !self.protocol_failed {
+        if self.visible_output == VisibleOutputProtocol::TaggedText
+            && self.chat_finished
+            && !self.terminal_received
+            && !self.protocol_failed
+        {
             self.terminal_received = true;
             let response_id = self.chat_response_id.take();
             self.normalize_fallback_events(vec![ModelStreamEvent::Completed { response_id }])

@@ -1,10 +1,5 @@
 //! Endpoint-owned model discovery, independent of inference/model selection.
 
-/// Version of the Codex model catalog contract decoded by this client.
-const CATALOG_CLIENT_VERSION: &str = "0.179.0";
-/// Catalog contract versions this client shipped before, newest first. Their snapshots stay
-/// adoptable through an explicit cache upgrade boundary until a full refresh replaces them.
-const RETIRED_CATALOG_CLIENT_VERSIONS: [&str; 2] = ["0.177.3", "0.170.0"];
 pub(crate) use pl_model_wire::discovery::enrich_unknown_model_fallback;
 use pl_model_wire::{adapter::Adapter, catalog_http::CatalogResponse, discovery::models};
 
@@ -53,8 +48,7 @@ pub enum ModelCatalogQueryResult {
 pub struct ModelCatalogQuery {
     endpoint: ProtocolEndpoint,
     url: Url,
-    standard_url: Url,
-    previous_identity: String,
+    subscription: bool,
     identity: String,
     /// 上一版查询身份，仅用于配置迁移定位旧缓存文件。
     legacy_v1_identity: String,
@@ -83,6 +77,12 @@ impl ModelCatalogQuery {
         account: &AccountConfig,
         registry: super::ProtocolRegistry<'_>,
     ) -> Result<Self, ModelCatalogQueryError> {
+        let subscription = account.uses_chatgpt_subscription();
+        if subscription {
+            account
+                .subscription_registration()
+                .map_err(|_| ModelCatalogQueryError::Authentication)?;
+        }
         let discovery = account
             .discovery_profile()
             .map_err(|_| ModelCatalogQueryError::Configuration)?
@@ -115,13 +115,12 @@ impl ModelCatalogQuery {
             .map_err(|_| ModelCatalogQueryError::Configuration)?
             .pop_if_empty()
             .push("models");
-        if !adapter.discovery_query_params.is_empty() {
+        if !subscription && !adapter.discovery_query_params.is_empty() {
             let mut pairs = url.query_pairs_mut();
             for &(name, value) in adapter.discovery_query_params {
                 pairs.append_pair(name, value);
             }
         }
-        let standard_url = url.clone();
         let headers = endpoint
             .catalog_identity_headers()
             .map_err(|_| ModelCatalogQueryError::Configuration)?;
@@ -135,7 +134,9 @@ impl ModelCatalogQuery {
             url.as_str(),
             &headers,
         );
-        let identity = if let Some(session) = &endpoint.authorization {
+        let identity = if subscription {
+            subscription_catalog_identity(account)?
+        } else if let Some(session) = &endpoint.authorization {
             let mut hash = Sha256::new();
             hash.update(identity.as_bytes());
             hash.update(session.registration_id().as_bytes());
@@ -151,46 +152,38 @@ impl ModelCatalogQuery {
             url.as_str(),
             &headers,
         );
-        let previous_identity = identity;
-        let (url, identity) = if adapter.discovery.send_client_version
-            && discovery.transport.protocol != crate::protocol::WireApi::GeminiGenerateContent
-        {
-            let mut versioned = standard_url.clone();
-            versioned
-                .query_pairs_mut()
-                .append_pair("client_version", CATALOG_CLIENT_VERSION);
-            let current_identity = versioned_identity(CATALOG_CLIENT_VERSION, &previous_identity);
-            (versioned, current_identity)
+        let legacy_v1_identity = if subscription {
+            // Do not adopt observations made under any legacy subscription protocol.
+            identity.clone()
         } else {
-            (standard_url.clone(), previous_identity.clone())
+            legacy_v1_identity
         };
         Ok(Self {
             adapter,
             endpoint,
-            standard_url,
-            previous_identity,
             url,
             identity,
+            subscription,
             legacy_v1_identity,
             defaults,
             discovery,
         })
     }
 
-    /// Retired versioned catalog snapshots, newest first, for offline use until a full refresh.
-    pub fn retired_catalog_identities(&self) -> Vec<String> {
-        if self.identity == self.previous_identity {
-            return Vec::new();
-        }
-        RETIRED_CATALOG_CLIENT_VERSIONS
-            .into_iter()
-            .map(|version| versioned_identity(version, &self.previous_identity))
-            .collect()
+    /// Authentication / permission failures revoke the observed list, unlike a transient outage.
+    /// The cache owner must stop publishing and remove that registration's failed snapshot.
+    pub fn invalidates_cached_catalog(&self, error: &ModelCatalogQueryError) -> bool {
+        self.subscription
+            && matches!(
+                error,
+                ModelCatalogQueryError::Authentication
+                    | ModelCatalogQueryError::Http { status: 401 | 403 }
+            )
     }
 
-    /// Retired v2 fingerprint, used only to locate the last successful snapshot.
-    pub fn previous_identity_for_migration(&self) -> &str {
-        &self.previous_identity
+    /// Used by the cache owner to bar legacy adoption for SIWC.
+    pub fn uses_chatgpt_subscription(&self) -> bool {
+        self.subscription
     }
 
     /// SHA-256 of the request version and the endpoint, protocol and credential identity.
@@ -207,8 +200,7 @@ impl ModelCatalogQuery {
         &self.legacy_v1_identity
     }
 
-    /// Query the versioned catalog and retry a rejected version using the standard endpoint.
-    /// Both attempts share one ten-second deadline.
+    /// Query the catalog under a single ten-second deadline.
     /// Dropping this future releases the request; it never spawns a detached task or mutates a cache.
     /// # Errors
     /// Typed/redacted transport, HTTP, envelope, declaration or conditional-cache failure.
@@ -232,9 +224,20 @@ impl ModelCatalogQuery {
                 return Err(ModelCatalogQueryError::Protocol);
             }
         }
+        let subscription = self.endpoint.chatgpt_subscription();
+        let previous =
+            previous.filter(|_| subscription.is_none_or(|policy| policy.has_published_catalog()));
         let result = tokio::time::timeout_at(deadline, self.execute_inner(previous))
             .await
             .map_err(|_| ModelCatalogQueryError::Timeout)?;
+        if let Some(policy) = subscription
+            && result
+                .as_ref()
+                .is_err_and(|error| self.invalidates_cached_catalog(error))
+        {
+            policy.invalidate_catalog();
+        }
+
         // Synchronous bounded decoding cannot yield to Tokio's timer. Never publish
         // a late success if decoding/normalization crossed the operation deadline.
         if tokio::time::Instant::now() >= deadline {
@@ -256,31 +259,17 @@ impl ModelCatalogQuery {
             .endpoint
             .request_headers(token.as_deref(), &HashMap::new())
             .map_err(|_| ModelCatalogQueryError::Configuration)?;
-        let response = pl_model_wire::catalog_http::fetch(
-            self.url.clone(),
-            headers.clone(),
-            previous.and_then(|cache| cache.etag.as_deref()),
-        )
-        .await;
-        let response = match response {
-            Err(ModelCatalogQueryError::Http { status: 400 | 422 })
-                if self.standard_url != self.url =>
-            {
-                // Different representation: neither send nor retain a conditional ETag.
-                match pl_model_wire::catalog_http::fetch(
-                    self.standard_url.clone(),
-                    headers.clone(),
-                    None,
-                )
+        let previous_etag = previous.and_then(|cache| cache.etag.as_deref());
+        let response = if self.subscription {
+            pl_model_wire::catalog_http::fetch_chatgpt(
+                self.url.clone(),
+                headers.clone(),
+                previous_etag,
+            )
+            .await?
+        } else {
+            pl_model_wire::catalog_http::fetch(self.url.clone(), headers.clone(), previous_etag)
                 .await?
-                {
-                    CatalogResponse::Updated { bytes, .. } => {
-                        CatalogResponse::Updated { bytes, etag: None }
-                    }
-                    _ => return Err(ModelCatalogQueryError::UnexpectedNotModified),
-                }
-            }
-            result => result?,
         };
         let (bytes, page1_etag) = match response {
             CatalogResponse::Updated { bytes, etag } => (bytes, etag),
@@ -293,7 +282,14 @@ impl ModelCatalogQuery {
             }
         };
         let mut total_bytes = bytes.len();
-        let first_page = (self.adapter.parse_catalog_page)(&bytes)?;
+        let first_page = if self.subscription {
+            pl_model_wire::discovery::ParsedCatalogPage {
+                records: pl_model_wire::generic_catalog::chatgpt_records(&bytes)?,
+                next_page_token: None,
+            }
+        } else {
+            (self.adapter.parse_catalog_page)(&bytes)?
+        };
         let mut all_records = first_page.records;
         let mut next_token = first_page.next_page_token;
         let mut page_count = 1_usize;
@@ -330,13 +326,20 @@ impl ModelCatalogQuery {
             }
         }
         let etag = if page_count == 1 { page1_etag } else { None };
-        let models = models(
+        let mut models = models(
             all_records,
             &self.discovery,
             self.adapter.discovery,
-            previous.map(|p| p.models.as_slice()),
+            if self.subscription {
+                None
+            } else {
+                previous.map(|p| p.models.as_slice())
+            },
             &self.defaults,
         )?;
+        if self.subscription {
+            bind_subscription_transport(&mut models, &self.discovery.transport);
+        }
         Ok(ModelCatalogQueryResult::Updated {
             identity: self.identity.clone(),
             etag,
@@ -345,10 +348,37 @@ impl ModelCatalogQuery {
     }
 }
 
-fn versioned_identity(version: &str, previous_identity: &str) -> String {
-    hex::encode(Sha256::digest(format!(
-        "model-catalog-query-v3:{version}:{previous_identity}"
-    )))
+/// A SIWC subscription reaches models only through the public Responses endpoint, so every
+/// observed member must bind that transport even when its slug matches a bundled definition
+/// declared for another protocol or connection mode.
+fn bind_subscription_transport(
+    models: &mut [ModelDefinition],
+    transport: &crate::model::ModelTransportProfile,
+) {
+    for model in models {
+        model.extra.binding.set_transport(transport.clone());
+    }
+}
+
+pub(crate) fn subscription_catalog_identity(
+    account: &AccountConfig,
+) -> Result<String, ModelCatalogQueryError> {
+    let (identity, session) = account
+        .subscription_registration()
+        .map_err(|_| ModelCatalogQueryError::Authentication)?;
+    let mut hash = Sha256::new();
+    for part in [
+        "model-catalog-siwc-v1",
+        pl_model_auth::chatgpt::CHATGPT_RESOURCE,
+        &identity.issuer,
+        &identity.subject,
+        &identity.issued_client_id,
+        session.registration_id(),
+    ] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    Ok(hex::encode(hash.finalize()))
 }
 
 pub(crate) use pl_model_wire::discovery::valid_discovery_transport;
@@ -413,5 +443,28 @@ fn discovery_transport_id(profile: &crate::model::ModelTransportProfile) -> &'st
             [crate::protocol::ConnectionMode::Http],
         ) => "gemini-generate-content-http",
         _ => "unsupported",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bind_subscription_transport;
+    use crate::model::ModelDefinition;
+    use crate::model::ModelTransportProfile;
+
+    #[test]
+    fn subscription_observation_binds_the_responses_transport() {
+        // A slug that also exists as a bundled Chat Completions definition must still be bound
+        // to Responses once it is observed through a SIWC subscription catalog.
+        let mut models = vec![ModelDefinition::compatible("gpt-image-2")];
+        models[0]
+            .extra
+            .binding
+            .set_transport(ModelTransportProfile::chat_completions_http());
+        bind_subscription_transport(&mut models, &ModelTransportProfile::responses_http());
+        assert_eq!(
+            models[0].extra.binding.transport,
+            ModelTransportProfile::responses_http()
+        );
     }
 }

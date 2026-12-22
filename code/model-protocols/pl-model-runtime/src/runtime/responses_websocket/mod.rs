@@ -572,20 +572,10 @@ impl WebSocketEventState {
     }
 
     fn observe_frame(&mut self, value: Value) -> Result<()> {
-        let interrupted_incomplete = value.get("type").and_then(Value::as_str)
-            == Some("response.incomplete")
-            && value
-                .get("response")
-                .and_then(|response| response.get("incomplete_details"))
-                .and_then(|details| details.get("reason"))
-                .and_then(Value::as_str)
-                == Some("interrupted");
-        if !interrupted_incomplete
-            && matches!(
-                value.get("type").and_then(Value::as_str),
-                Some("error" | "response.failed" | "response.incomplete")
-            )
-        {
+        if matches!(
+            value.get("type").and_then(Value::as_str),
+            Some("error" | "response.failed" | "response.incomplete")
+        ) {
             self.guard.invalidate();
             self.state = ResponsesStreamState::Failed {
                 detail: "provider returned terminal response".into(),
@@ -603,7 +593,7 @@ impl WebSocketEventState {
         if let Some(update) = crate::runtime::openai::sse::replay_update(&event) {
             self.replay.apply(update)?;
         }
-        if event.kind == "response.completed" || interrupted_incomplete {
+        if event.kind == "response.completed" {
             self.state = ResponsesStreamState::Completed(Box::new(event));
         }
         Ok(())

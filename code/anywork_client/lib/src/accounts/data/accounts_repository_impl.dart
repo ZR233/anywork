@@ -97,6 +97,8 @@ final class AccountsRepositoryImpl implements AccountsRepository {
     required String loginId,
     required String editorId,
     required String accountId,
+    bool confirmLegacyRebind = false,
+    bool requestPlanConsent = false,
   }) async {
     _requireLoginIntent(loginId, editorId, accountId);
     final generation = observations.generation;
@@ -104,10 +106,20 @@ final class AccountsRepositoryImpl implements AccountsRepository {
       loginId: loginId,
       editorId: editorId,
       accountId: accountId,
+      confirmLegacyRebind: confirmLegacyRebind,
+      requestPlanConsent: requestPlanConsent,
     );
     _applyChatGptLoginReply(reply, loginId, editorId, accountId, generation);
     return reply.snapshot;
   }
+
+  @override
+  Future<void> discardChatGptPendingRegistration(String accountId) =>
+      port.discardChatGptPendingRegistration(accountId);
+
+  @override
+  Future<ChatGptSignOutResult> signOutChatGpt(String accountId) =>
+      port.signOutChatGpt(accountId);
 
   @override
   Future<ChatGptLoginSnapshot> cancelChatGptLogin({

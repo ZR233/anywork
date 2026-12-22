@@ -110,6 +110,43 @@ void main() {
     },
   );
 
+  testWidgets('costs expose the supplied usage action without AppGraph', (
+    tester,
+  ) async {
+    final container = ProviderContainer(
+      overrides: [
+        statisticsRepositoryProvider.overrideWithValue(
+          _FixtureStatisticsRepository(_snapshot()),
+        ),
+        costLedgerProvider.overrideWith(
+          (ref, query) async => (
+            revision: BigInt.one,
+            costs: CostSummary.empty,
+            health: const StatisticsHealth(),
+            groups: <CostLedgerGroup>[],
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(_connectorHost(container));
+    await tester.pumpAndSettle();
+    final summary = find.text('ChatGPT plan usage');
+    final manageUsage = find.text('Manage usage');
+    expect(summary, findsNothing);
+    expect(manageUsage, findsNothing);
+
+    var clicks = 0;
+    await tester.pumpWidget(
+      _connectorHost(container, onManageChatGptUsage: () => clicks++),
+    );
+    await tester.pumpAndSettle();
+    expect(summary, findsOneWidget);
+    expect(manageUsage, findsOneWidget);
+    await tester.tap(manageUsage);
+    expect(clicks, 1);
+  });
+
   testWidgets(
     'period and grouping queries retain the last complete costs until replacement',
     (tester) async {
@@ -2550,17 +2587,25 @@ final class _FixtureVisibilityLease implements StatisticsVisibilityLease {
   }
 }
 
-Widget _connectorHost(ProviderContainer container, {bool visible = true}) =>
-    UncontrolledProviderScope(
-      container: container,
-      child: MaterialApp(
-        locale: const Locale('en'),
-        theme: pureStudioTheme(),
-        localizationsDelegates: [
-          AppLocalizations.delegate,
-          ...GlobalMaterialLocalizations.delegates,
-        ],
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(body: StatisticsConnector(visible: visible)),
+Widget _connectorHost(
+  ProviderContainer container, {
+  bool visible = true,
+  VoidCallback? onManageChatGptUsage,
+}) => UncontrolledProviderScope(
+  container: container,
+  child: MaterialApp(
+    locale: const Locale('en'),
+    theme: pureStudioTheme(),
+    localizationsDelegates: [
+      AppLocalizations.delegate,
+      ...GlobalMaterialLocalizations.delegates,
+    ],
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: Scaffold(
+      body: StatisticsConnector(
+        visible: visible,
+        onManageChatGptUsage: onManageChatGptUsage,
       ),
-    );
+    ),
+  ),
+);

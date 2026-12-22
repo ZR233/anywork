@@ -10,6 +10,8 @@ pub async fn start_chatgpt_login(
     login_id: String,
     editor_id: String,
     account_id: String,
+    confirm_legacy_rebind: bool,
+    request_plan_consent: bool,
 ) -> Result<BridgeChatGptLoginCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
     Ok(bridge_chatgpt_login_reply(
@@ -20,6 +22,8 @@ pub async fn start_chatgpt_login(
                 login_id,
                 editor_id,
                 account_id,
+                confirm_legacy_rebind,
+                request_plan_consent,
             })
             .await?,
     ))
@@ -43,4 +47,25 @@ pub async fn cancel_chatgpt_login(
             })
             .await?,
     ))
+}
+
+pub async fn discard_chatgpt_pending_registration(account_id: String) -> Result<(), BridgeError> {
+    let bridge = active_bridge().await?;
+    Ok(bridge
+        .studio
+        .accounts()
+        .discard_chatgpt_pending_registration(account_id)
+        .await?)
+}
+
+pub async fn sign_out_chatgpt(
+    account_id: String,
+) -> Result<crate::api::studio::types::BridgeChatGptSignOutResult, BridgeError> {
+    let bridge = active_bridge().await?;
+    Ok(bridge
+        .studio
+        .accounts()
+        .sign_out_chatgpt(account_id)
+        .await?
+        .into())
 }

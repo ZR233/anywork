@@ -391,6 +391,7 @@ class GeneralSettingsView {
     this.sidebarWidth = 336,
     this.pinnedThreadIds = const [],
     this.pinnedProjectIds = const [],
+    this.chatGptPlanAcknowledgedUsers = const [],
   });
 
   final UiLanguage language;
@@ -399,6 +400,7 @@ class GeneralSettingsView {
   final int sidebarWidth;
   final List<String> pinnedThreadIds;
   final List<String> pinnedProjectIds;
+  final List<String> chatGptPlanAcknowledgedUsers;
 
   GeneralSettingsView copyWith({
     UiLanguage? language,
@@ -407,6 +409,7 @@ class GeneralSettingsView {
     int? sidebarWidth,
     List<String>? pinnedThreadIds,
     List<String>? pinnedProjectIds,
+    List<String>? chatGptPlanAcknowledgedUsers,
   }) {
     return GeneralSettingsView(
       language: language ?? this.language,
@@ -415,6 +418,8 @@ class GeneralSettingsView {
       sidebarWidth: sidebarWidth ?? this.sidebarWidth,
       pinnedThreadIds: pinnedThreadIds ?? this.pinnedThreadIds,
       pinnedProjectIds: pinnedProjectIds ?? this.pinnedProjectIds,
+      chatGptPlanAcknowledgedUsers:
+          chatGptPlanAcknowledgedUsers ?? this.chatGptPlanAcknowledgedUsers,
     );
   }
 }

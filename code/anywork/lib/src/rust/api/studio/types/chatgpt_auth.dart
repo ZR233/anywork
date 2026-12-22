@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'chatgpt_auth.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 @freezed
 sealed class BridgeAccountAuthenticationIntent
@@ -45,28 +45,25 @@ enum BridgeAccountAuthenticationMethod {
 class BridgeChatGptAccountInfo {
   final String issuer;
   final String subject;
-  final String clientId;
+  final String issuedClientId;
   final String? email;
-  final bool planUsageEnabled;
-  final BridgeCodexAccountInfo? codex;
+  final List<String> grantedScopes;
 
   const BridgeChatGptAccountInfo({
     required this.issuer,
     required this.subject,
-    required this.clientId,
+    required this.issuedClientId,
     this.email,
-    required this.planUsageEnabled,
-    this.codex,
+    required this.grantedScopes,
   });
 
   @override
   int get hashCode =>
       issuer.hashCode ^
       subject.hashCode ^
-      clientId.hashCode ^
+      issuedClientId.hashCode ^
       email.hashCode ^
-      planUsageEnabled.hashCode ^
-      codex.hashCode;
+      grantedScopes.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -75,10 +72,19 @@ class BridgeChatGptAccountInfo {
           runtimeType == other.runtimeType &&
           issuer == other.issuer &&
           subject == other.subject &&
-          clientId == other.clientId &&
+          issuedClientId == other.issuedClientId &&
           email == other.email &&
-          planUsageEnabled == other.planUsageEnabled &&
-          codex == other.codex;
+          grantedScopes == other.grantedScopes;
+}
+
+enum BridgeChatGptConnectionState {
+  unregistered,
+  pendingVerification,
+  connectedWithoutSubscription,
+  connectedWithSubscription,
+  reauthorizationRequired,
+  signedOut,
+  needsMigration,
 }
 
 class BridgeChatGptLoginCommandReply {
@@ -128,7 +134,8 @@ enum BridgeChatGptLoginFailureCode {
   authorizationDenied,
   invalidCallback,
   invalidIdentity,
-  missingPlanPermission,
+  invalidClient,
+  browserUnavailable,
   expired,
   storage,
   taskFailed,
@@ -149,7 +156,7 @@ class BridgeChatGptLoginSnapshot {
   final String accountId;
   final BigInt revision;
   final BridgeChatGptLoginPhase phase;
-  final String? authorizationUrl;
+  final String? pendingIssuedClientId;
   final PlatformInt64? expiresAt;
   final BridgeChatGptAccountInfo? account;
   final BridgeChatGptLoginFailure? failure;
@@ -160,7 +167,7 @@ class BridgeChatGptLoginSnapshot {
     required this.accountId,
     required this.revision,
     required this.phase,
-    this.authorizationUrl,
+    this.pendingIssuedClientId,
     this.expiresAt,
     this.account,
     this.failure,
@@ -173,7 +180,7 @@ class BridgeChatGptLoginSnapshot {
       accountId.hashCode ^
       revision.hashCode ^
       phase.hashCode ^
-      authorizationUrl.hashCode ^
+      pendingIssuedClientId.hashCode ^
       expiresAt.hashCode ^
       account.hashCode ^
       failure.hashCode;
@@ -188,26 +195,10 @@ class BridgeChatGptLoginSnapshot {
           accountId == other.accountId &&
           revision == other.revision &&
           phase == other.phase &&
-          authorizationUrl == other.authorizationUrl &&
+          pendingIssuedClientId == other.pendingIssuedClientId &&
           expiresAt == other.expiresAt &&
           account == other.account &&
           failure == other.failure;
 }
 
-class BridgeCodexAccountInfo {
-  final String accountId;
-  final String? planType;
-
-  const BridgeCodexAccountInfo({required this.accountId, this.planType});
-
-  @override
-  int get hashCode => accountId.hashCode ^ planType.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeCodexAccountInfo &&
-          runtimeType == other.runtimeType &&
-          accountId == other.accountId &&
-          planType == other.planType;
-}
+enum BridgeChatGptSignOutResult { remoteConfirmed, localOnly }

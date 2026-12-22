@@ -71,6 +71,8 @@ pub struct StudioUiConfig {
     pub pinned_thread_ids: Vec<String>,
     #[serde(default)]
     pub pinned_project_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chat_gpt_plan_acknowledged_users: Vec<String>,
 }
 
 impl Default for StudioUiConfig {
@@ -82,6 +84,7 @@ impl Default for StudioUiConfig {
             sidebar_width: None,
             pinned_thread_ids: Vec::new(),
             pinned_project_ids: Vec::new(),
+            chat_gpt_plan_acknowledged_users: Vec::new(),
         }
     }
 }

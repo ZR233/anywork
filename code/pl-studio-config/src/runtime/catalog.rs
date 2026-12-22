@@ -1,5 +1,6 @@
 use super::*;
 use crate::catalog_probe::{CatalogProbe, SuccessCache};
+use crate::model_catalog::stage_catalog_update;
 use crate::{StudioModelCatalogError, StudioModelCatalogSource};
 
 impl ConfigRuntime {
@@ -167,6 +168,9 @@ impl ConfigRuntime {
         {
             return Ok(());
         }
+        let invalidate = result
+            .as_ref()
+            .is_err_and(|error| probe.query.invalidates_cached_catalog(error));
         let cache = match result {
             Ok(ModelCatalogQueryResult::Updated {
                 identity,
@@ -219,7 +223,7 @@ impl ConfigRuntime {
             Err(error) => Err(pl_studio_config::model_catalog::query_error(error)?),
         };
         let mut next_observations = state.observations.clone();
-        let desired = state.desired.clone();
+        let current = state.snapshot.config.clone();
         drop(state);
         let next = next_observations
             .get_mut(&probe.account)
@@ -227,41 +231,44 @@ impl ConfigRuntime {
         next.status.probing = false;
         next.status.checked_at = Some(unix_seconds());
         let mut effective_config = None;
+        if invalidate {
+            if let Some(account) = current.models.accounts.get(&probe.account)
+                && let Ok(endpoint) = account.to_endpoint()
+                && let Some(subscription) = endpoint.chatgpt_subscription()
+            {
+                subscription.invalidate_catalog();
+            }
+            next.cache = None;
+            next.status.source = StudioModelCatalogSource::Default;
+            next.status.last_success_at = None;
+            next.status.cache_warning =
+                pl_studio_config::model_catalog::invalidate_subscription_cache(
+                    &self.store.paths().model_catalogs_dir(),
+                    &probe.account,
+                    probe.query.identity(),
+                )
+                .err()
+                .map(|_| pl_studio_protocol::StudioModelCatalogCacheWarning::Read);
+        }
         match cache {
             Ok(cache) => {
-                // Validate the complete proposed observation before touching the previous durable file.
-                next.cache = Some(cache.clone());
-                let accepted = (|| {
-                    let effective = effective_runtime_config(&desired, &next_observations)
-                        .map_err(|_| StudioModelCatalogError::Protocol)?;
-                    effective
-                        .validate_declarations(|| self.store.agents().child_ids())
-                        .map_err(|_| StudioModelCatalogError::Protocol)?;
-                    cache
-                        .persist(
+                next.cache = Some(cache);
+                let accepted = prepare_catalog_publication(
+                    &current,
+                    &probe.account,
+                    next,
+                    || self.store.agents().child_ids(),
+                    |cache| {
+                        cache.persist(
                             &self.store.paths().model_catalogs_dir(),
                             &probe.account,
                             probe.query.identity(),
                         )
-                        .map_err(|_| StudioModelCatalogError::CacheWrite)?;
-                    Ok(effective)
-                })();
+                    },
+                );
                 match accepted {
-                    Ok(effective) => {
-                        effective_config = Some(effective);
-                        let next = next_observations.get_mut(&probe.account).ok_or_else(|| {
-                            PureError::ConfigError("model observation is missing".into())
-                        })?;
-                        next.status.source = StudioModelCatalogSource::Online;
-                        next.status.last_success_at = Some(cache.success_at);
-                        next.status.checked_at = Some(cache.checked_at);
-                        next.status.error = None;
-                        next.status.cache_warning = None;
-                    }
+                    Ok(effective) => effective_config = Some(effective),
                     Err(error) => {
-                        let next = next_observations.get_mut(&probe.account).ok_or_else(|| {
-                            PureError::ConfigError("model observation is missing".into())
-                        })?;
                         next.cache = old.cache.clone();
                         next.status.error = Some(error);
                     }
@@ -269,7 +276,25 @@ impl ConfigRuntime {
             }
             Err(error) => next.status.error = Some(error),
         }
+        if invalidate {
+            effective_config = Some(stage_catalog_update(&current, &probe.account, next)?);
+        }
         let mut state = self.state.write().map_err(|_| config_runtime_poisoned())?;
+        if !invalidate && let Some(config) = &mut effective_config {
+            // Publication is the last step: only validated, durable observations may change
+            // admission held by previously bound routes.
+            if commit_catalog_publication(config, &probe.account).is_err() {
+                next.cache = old.cache;
+                next.status.error = Some(StudioModelCatalogError::Protocol);
+                effective_config = None;
+            } else if let Some(cache) = &next.cache {
+                next.status.source = StudioModelCatalogSource::Online;
+                next.status.last_success_at = Some(cache.success_at);
+                next.status.checked_at = Some(cache.checked_at);
+                next.status.error = None;
+                next.status.cache_warning = None;
+            }
+        }
         let profiles_config = effective_config.clone();
         if let Some(config) = effective_config {
             state.observe_native_config(&config);
@@ -319,6 +344,216 @@ impl ConfigRuntime {
             }
         }
         state.catalog.catalogs = statuses(&state.observations);
+        Ok(())
+    }
+}
+
+fn prepare_catalog_publication(
+    current: &StudioConfig,
+    account: &AccountId,
+    observation: &Observation,
+    system_profile_ids: impl Fn() -> Result<BTreeSet<String>>,
+    persist: impl FnOnce(&SuccessCache) -> Result<()>,
+) -> std::result::Result<StudioConfig, StudioModelCatalogError> {
+    let staged = stage_catalog_update(current, account, observation)
+        .map_err(|_| StudioModelCatalogError::Protocol)?;
+    staged
+        .validate_declarations(system_profile_ids)
+        .map_err(|_| StudioModelCatalogError::Protocol)?;
+    let cache = observation
+        .cache
+        .as_ref()
+        .ok_or(StudioModelCatalogError::Protocol)?;
+    persist(cache).map_err(|_| StudioModelCatalogError::CacheWrite)?;
+    Ok(staged)
+}
+
+fn commit_catalog_publication(config: &mut StudioConfig, account: &AccountId) -> Result<()> {
+    config
+        .models
+        .accounts
+        .get_mut(account)
+        .ok_or_else(|| PureError::ConfigError("model observation account is missing".into()))?
+        .commit_chatgpt_catalog_overlay()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{commit_catalog_publication, prepare_catalog_publication};
+    use crate::catalog_probe::{Observation, SuccessCache};
+    use crate::{StudioConfig, StudioModelCatalogError, StudioModelCatalogSource};
+    use pl_model::config::{AccountAuthenticationMethod, AccountId, builtin_account_catalog};
+    use pl_model::model::{ModelDefinition, ModelTransportProfile};
+    use pl_model::protocol::discovery::ModelCatalogQuery;
+    use pl_model_auth::chatgpt::{
+        CHATGPT_ISSUER, CHATGPT_RESOURCE, ChatGptAccountInfo, ChatGptAuthError,
+        ChatGptCredentialRecord, ChatGptCredentialState, ChatGptCredentialStorage, ChatGptSession,
+    };
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    struct UnusedCredentialStorage;
+
+    impl ChatGptCredentialStorage for UnusedCredentialStorage {
+        fn load(&self) -> Result<ChatGptCredentialRecord, ChatGptAuthError> {
+            Err(ChatGptAuthError::Storage)
+        }
+        fn persist(&self, _: &str, _: &ChatGptCredentialRecord) -> Result<(), ChatGptAuthError> {
+            Err(ChatGptAuthError::Storage)
+        }
+    }
+
+    fn observed(slug: &str) -> ModelDefinition {
+        let mut model = ModelDefinition::compatible(slug);
+        model
+            .extra
+            .binding
+            .set_transport(ModelTransportProfile::responses_http());
+        model
+    }
+
+    #[test]
+    fn probe_publishes_admission_only_after_validation_and_durable_cache_write()
+    -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let id = AccountId::new("chatgpt-publication")?;
+        let mut account = builtin_account_catalog()?
+            .templates
+            .into_iter()
+            .find(|entry| entry.id.as_str() == "openai")
+            .expect("OpenAI template")
+            .account;
+        let record = ChatGptCredentialRecord {
+            schema_version: 2,
+            credential_generation: "catalog-generation".into(),
+            issued_client_id: "issued-catalog-client".into(),
+            account: Some(ChatGptAccountInfo {
+                issuer: CHATGPT_ISSUER.into(),
+                subject: "catalog-test-subject".into(),
+                issued_client_id: "issued-catalog-client".into(),
+                email: None,
+                granted_scopes: vec!["chatgpt.tokens.use.direct".into()],
+            }),
+            state: ChatGptCredentialState::Connected,
+            ext_agent_host_id: "urn:uuid:00000000-0000-4000-8000-000000000001".into(),
+            access_token: Some("unused-access".into()),
+            refresh_token: None,
+            id_token: Some("unused-id-hint".into()),
+            expires_at: Some(4_102_444_800),
+            earliest_refresh_at: None,
+            refresh_in_flight: false,
+        };
+        // The bundled template is for API-key use and carries an OPENAI_API_KEY reference.
+        // SIWC accepts only its bound session at the official resource, not a fallback key.
+        account.authentication = AccountAuthenticationMethod::ChatGpt;
+        account.base_url = CHATGPT_RESOURCE.into();
+        account.bearer_token = None;
+        account.bearer_token_env = None;
+        account.chatgpt_account = record.account.clone();
+        account.chatgpt_session = Some(ChatGptSession::new(
+            &record,
+            Arc::new(UnusedCredentialStorage),
+            home.path().join("account.lock"),
+        )?);
+        account.chatgpt_credentials = Some(record);
+        let identity = ModelCatalogQuery::for_account(&account)?
+            .identity()
+            .to_owned();
+        let cache_dir = home.path().join("catalog");
+        let old = observed("previous-model");
+        let new = observed("replacement-model");
+        SuccessCache::new(&id, &identity, None, vec![old.clone()], 1, 1)
+            .persist(&cache_dir, &id, &identity)?;
+        account.set_chatgpt_catalog_overlay(&identity, vec![old.clone()])?;
+        account.commit_chatgpt_catalog_overlay()?;
+        let frozen = account.to_endpoint()?;
+        let assert_old_admission = || {
+            assert!(frozen.validate_chatgpt_binding(&old).is_ok());
+            assert!(frozen.validate_chatgpt_binding(&new).is_err());
+        };
+        let mut current = StudioConfig::default_config()?;
+        current.models.accounts.insert(id.clone(), account);
+        let observation = Observation {
+            identity: Some(identity.clone()),
+            generation: 1,
+            cancellation: Default::default(),
+            cache: Some(SuccessCache::new(
+                &id,
+                &identity,
+                None,
+                vec![new.clone()],
+                2,
+                2,
+            )),
+            status: pl_studio_protocol::StudioModelCatalogStatus {
+                query_generation: 1,
+                operation_id: None,
+                supported: true,
+                source: StudioModelCatalogSource::Online,
+                probing: false,
+                last_success_at: Some(1),
+                checked_at: Some(1),
+                error: None,
+                cache_warning: None,
+            },
+        };
+
+        let validation_reached = Cell::new(false);
+        let invalid = prepare_catalog_publication(
+            &current,
+            &id,
+            &observation,
+            || {
+                validation_reached.set(true);
+                assert_old_admission();
+                Err(crate::PureError::ConfigError(
+                    "test declaration validation failure".into(),
+                ))
+            },
+            |_| panic!("rejected declarations must not be written"),
+        );
+        assert!(
+            validation_reached.get(),
+            "candidate must reach declaration validation"
+        );
+        assert!(matches!(invalid, Err(StudioModelCatalogError::Protocol)));
+        assert_old_admission();
+
+        let unwritable = home.path().join("not-a-directory");
+        std::fs::write(&unwritable, b"file")?;
+        let failed_write = prepare_catalog_publication(
+            &current,
+            &id,
+            &observation,
+            || Ok(Default::default()),
+            |cache| {
+                assert_old_admission();
+                cache.persist(&unwritable, &id, &identity)
+            },
+        );
+        assert!(matches!(
+            failed_write,
+            Err(StudioModelCatalogError::CacheWrite)
+        ));
+        assert_old_admission();
+
+        let mut accepted = prepare_catalog_publication(
+            &current,
+            &id,
+            &observation,
+            || Ok(Default::default()),
+            |cache| {
+                assert_old_admission();
+                cache.persist(&cache_dir, &id, &identity)?;
+                assert_old_admission();
+                Ok(())
+            },
+        )
+        .expect("valid replacement persisted");
+        assert_old_admission();
+        commit_catalog_publication(&mut accepted, &id)?;
+        assert!(frozen.validate_chatgpt_binding(&old).is_err());
+        assert!(frozen.validate_chatgpt_binding(&new).is_ok());
         Ok(())
     }
 }

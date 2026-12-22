@@ -260,8 +260,11 @@ class _NativeEditorScenarioState extends State<_NativeEditorScenario> {
     }),
     onStartChatGptLogin: () => widget.record('start ChatGPT login'),
     onCancelChatGptLogin: () => widget.record('cancel ChatGPT login'),
-    onOpenChatGptAuthorization: () =>
-        widget.record('open official authorization link'),
+    onRequestChatGptPlanConsent: () =>
+        widget.record('request ChatGPT plan permission'),
+    onDiscardChatGptPendingRegistration: () =>
+        widget.record('discard ChatGPT registration'),
+    onSignOutChatGpt: () => widget.record('sign out of ChatGPT'),
     onOpenChatGptUsage: () => widget.record('open ChatGPT usage settings'),
     onFieldChanged: (field, raw) => setState(() {
       _value = switch (field) {

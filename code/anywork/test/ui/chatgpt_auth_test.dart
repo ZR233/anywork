@@ -15,8 +15,8 @@ import 'package:anywork/src/features/settings/statistics/view_models/statistics_
 import '../support/fake_studio/statistics/demo_statistics_feed.dart';
 
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/platform/external_url_launcher.dart';
 import 'package:anywork_client/accounts.dart' as domain;
-import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -30,7 +30,7 @@ void main() {
   WidgetController.hitTestWarningShouldBeFatal = true;
 
   testWidgets(
-    'ChatGPT auth, cancellation, account identity and quota journey',
+    'ChatGPT connection, consent, sign-out, migration and API-key switch',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -43,25 +43,41 @@ void main() {
         'ChatGPT canonical observation',
       );
 
-      final transport = ChatGptSceneTransport();
-      final graph = testAppGraph(
+      var transport = ChatGptSceneTransport();
+      final openedLinks = <String>[];
+      var graph = testAppGraph(
         transport: transport,
         statisticsFeed: DemoStatisticsFeedPort(),
       );
-      final container = ProviderContainer(
+      ProviderContainer createContainer(AppGraph graph) => ProviderContainer(
         overrides: [
           appGraphProvider.overrideWithValue(graph),
+          externalUrlLauncherProvider.overrideWithValue((url) async {
+            openedLinks.add(url);
+          }),
           statisticsRepositoryProvider.overrideWithValue(
             graph.statisticsRepository,
           ),
         ],
       );
-      final router = createApplicationRouter();
-      final summaries = graph.accounts.observeSummaries();
+      var container = createContainer(graph);
+      var router = createApplicationRouter();
+      var summaries = graph.accounts.observeSummaries();
+      final planConfirmed = find.text('你正在使用 ChatGPT 订阅');
+      Future<List<String>> confirmedUsers() async {
+        final settings = await pumpClientFuture(
+          tester,
+          transport.readSettingsState(),
+          'persisted ChatGPT plan acknowledgements',
+        );
+        return settings.general.chatGptPlanAcknowledgedUsers;
+      }
+
       tester.testTextInput.register();
-      addTearDown(() async {
-        // Release an intentionally held external reply even after an assertion fails.
-        if (transport.pendingUsage != null) transport.completeUsage();
+      var sceneOpen = true;
+      Future<void> closeScene() async {
+        if (!sceneOpen) return;
+        sceneOpen = false;
         await tester.pumpWidget(const SizedBox());
         router.dispose();
         await pumpClientFuture(
@@ -76,29 +92,37 @@ void main() {
         );
         expect(closed.unresolved, isEmpty);
         container.dispose();
+      }
+
+      addTearDown(() async {
+        await closeScene();
         tester.testTextInput.unregister();
       });
-      await pumpClientFuture(
-        tester,
-        graph.initialize(),
-        'ChatGPT graph initialize',
-      );
-      await observe(graph.accounts.state, (value) => value.loaded);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: MaterialApp.router(
-            theme: pureStudioTheme(),
-            locale: const Locale('zh'),
-            localizationsDelegates: [
-              AppLocalizations.delegate,
-              ...GlobalMaterialLocalizations.delegates,
-            ],
-            supportedLocales: AppLocalizations.supportedLocales,
-            routerConfig: router,
+      Future<void> mountScene() async {
+        await pumpClientFuture(
+          tester,
+          graph.initialize(),
+          'ChatGPT graph initialize',
+        );
+        await observe(graph.accounts.state, (value) => value.loaded);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp.router(
+              theme: pureStudioTheme(),
+              locale: const Locale('zh'),
+              localizationsDelegates: [
+                AppLocalizations.delegate,
+                ...GlobalMaterialLocalizations.delegates,
+              ],
+              supportedLocales: AppLocalizations.supportedLocales,
+              routerConfig: router,
+            ),
           ),
-        ),
-      );
+        );
+      }
+
+      await mountScene();
       router.go(const SettingsRoute().location);
       await tester.pumpAndSettle();
 
@@ -160,20 +184,14 @@ void main() {
         await tester.pump();
       }
 
-      Future<void> usagePhase(
-        AccountUsagePhase phase,
-        domain.NativeAccountIdentity identity,
-      ) async {
-        debugPrint('CHATGPT_JOURNEY quota expected=$phase');
-        await observe(graph.accountUsage.state, (resource) {
-          if (resource.failure case final error?) throw error;
-          return resource.value?[identity]?.phase == phase;
-        });
-        if (phase == AccountUsagePhase.querying) {
-          await tester.pump();
-        } else {
-          await tester.pumpAndSettle();
-        }
+      Future<void> confirm({bool accept = true}) async {
+        await tester.pumpAndSettle();
+        final action = find.descendant(
+          of: find.byType(AlertDialog),
+          matching: accept ? find.byType(FilledButton) : find.text('取消'),
+        );
+        await tester.tap(action);
+        await tester.pumpAndSettle();
       }
 
       Future<void> openOpenAi() async {
@@ -201,6 +219,7 @@ void main() {
       await field('endpoint', 'https://custom.example.test/v1');
       await field('credential', 'api-secret-must-not-survive');
       await method('ChatGPT 订阅');
+      expect(find.text('未注册'), findsOneWidget);
       expect(editor().credential.raw, isEmpty);
       expect(editor().canSave, isFalse);
       expect(find.text('https://custom.example.test/v1'), findsNothing);
@@ -231,6 +250,7 @@ void main() {
       transport.loginPhase(
         transport.logins.keys.last,
         domain.ChatGptLoginPhase.failed,
+        issued: true,
         failure: const domain.ChatGptLoginFailure(
           code: domain.ChatGptLoginFailureCode.network,
           retryable: true,
@@ -239,6 +259,13 @@ void main() {
       await login(domain.ChatGptLoginPhase.failed);
       expect(editor().canSave, isFalse);
       expect(find.text('无法完成 ChatGPT 登录，请重试。'), findsOneWidget);
+      expect(find.text('注册待验证'), findsOneWidget);
+      expect(transport.pending[identity.accountId], isNotNull);
+      await tap('chatgpt-discard-registration');
+      await tester.pumpAndSettle();
+      expect(transport.discardedRegistrations, [identity.accountId]);
+      expect(transport.pending, isEmpty);
+      expect(find.text('未注册'), findsOneWidget);
 
       await tap('chatgpt-login-start');
       await login(domain.ChatGptLoginPhase.awaitingBrowser);
@@ -263,6 +290,7 @@ void main() {
       transport.loginPhase(
         transport.logins.keys.last,
         domain.ChatGptLoginPhase.succeeded,
+        account: ChatGptSceneTransport.accountWithoutPlan,
       );
       await login(domain.ChatGptLoginPhase.succeeded);
       await tap('account-save', duplicate: true);
@@ -271,6 +299,8 @@ void main() {
         graph.accounts.state,
         (value) => value.account(identity)?.chatgptAccount != null,
       );
+      expect(planConfirmed, findsNothing);
+      expect(await confirmedUsers(), isEmpty);
       expect(
         transport.created!.authentication,
         isA<domain.SelectChatGptAuthentication>(),
@@ -281,10 +311,7 @@ void main() {
       expect(transport.creates, 1);
       expect(intent.editorId, connector.editor.editorId);
       expect(intent.loginId, transport.logins.keys.last);
-      expect(
-        transport.created!.baseUrl,
-        'https://chatgpt.com/backend-api/codex',
-      );
+      expect(transport.created!.baseUrl, 'https://api.openai.com/v1');
       expect(transport.created!.secret.action, AccountSecretAction.preserve);
       expect(transport.created!.secret.value, isNull);
 
@@ -292,59 +319,31 @@ void main() {
         kind: AccountKind.native,
         accountId: identity.accountId,
       ).location;
-      debugPrint('CHATGPT_JOURNEY account saved');
-      router.go(detailsLocation);
-      await tester.pump();
-      await usagePhase(AccountUsagePhase.querying, identity);
-      expect(transport.queries, 1);
-      await tap('account-usage-check', duplicate: true);
-      expect(transport.queries, 1);
-      transport.completeUsage();
-      await usagePhase(AccountUsagePhase.succeeded, identity);
-      final details = tester.widget<AccountDetailsView>(
-        find.byType(AccountDetailsView),
-      );
-      final content =
-          (details.value.content as NativeAccountDetailsContent).value;
-      expect(content.identityLabel, 'subscriber@example.test');
-      expect(content.usage.levelLabel, 'ChatGPT plus');
-      expect(content.usage.quotas.map((quota) => quota.remaining), [
-        '77.0%',
-        '5.0%',
-      ]);
-      expect(
-        content.usage.quotas.every((quota) => quota.resetLabel != null),
-        isTrue,
-      );
-      expect(find.text('ChatGPT plus'), findsOneWidget);
+      Future<void> openDetails() async {
+        router.go(detailsLocation);
+        await observe(
+          graph.accounts.details(identity),
+          (value) => value.loaded,
+        );
+        await tester.pumpAndSettle();
+      }
 
-      router.go(const StudioRoute().location);
-      await tester.pumpAndSettle();
-      router.go(const SettingsRoute().location);
-      await tester.pump();
-      await usagePhase(AccountUsagePhase.querying, identity);
-      expect(transport.queries, 2, reason: 'A new list card refreshes once');
-      transport.completeUsage();
-      await usagePhase(AccountUsagePhase.succeeded, identity);
-      await tester.pumpAndSettle();
-      expect(find.text('subscriber@example.test'), findsOneWidget);
-      expect(find.text('ChatGPT plus'), findsOneWidget);
-      router.go(detailsLocation);
-      await tester.pump();
-      await usagePhase(AccountUsagePhase.querying, identity);
-      transport.completeUsage();
-      await usagePhase(AccountUsagePhase.succeeded, identity);
-      await tester.pumpAndSettle();
-      expect(transport.queries, 3, reason: 'A new detail owner refreshes once');
-      await tap('account-usage-check');
-      await usagePhase(AccountUsagePhase.querying, identity);
-      transport.completeUsage(fail: true);
-      await usagePhase(AccountUsagePhase.failed, identity);
-      await tap('account-usage-check');
-      await usagePhase(AccountUsagePhase.querying, identity);
-      transport.completeUsage(empty: true);
-      await usagePhase(AccountUsagePhase.succeeded, identity);
-      final empty =
+      Future<void> openEditor() async {
+        await openDetails();
+        await tap('account-details-edit');
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> connection(domain.ChatGptConnectionState state) async {
+        await observe(
+          graph.accounts.state,
+          (value) => value.account(identity)?.chatgptConnection == state,
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await openDetails();
+      final content =
           (tester
                       .widget<AccountDetailsView>(
                         find.byType(AccountDetailsView),
@@ -352,17 +351,131 @@ void main() {
                       .value
                       .content
                   as NativeAccountDetailsContent)
-              .value
-              .usage;
-      expect(empty.quotas, isEmpty);
-      expect(
-        empty.emptyLabel,
-        isNotEmpty,
-        reason: 'Absent limits are not unlimited quota',
-      );
+              .value;
+      expect(content.identityLabel, 'subscriber@example.test');
+      expect(content.usage.phase, AccountQueryPhase.unsupported);
+      expect(content.usage.quotas, isEmpty);
+      expect(find.byKey(const ValueKey('account-usage-check')), findsNothing);
+      expect(find.textContaining('%'), findsNothing);
+      expect(transport.queries, 0);
+      await method('管理用量');
+      expect(openedLinks, ['https://chatgpt.com/settings/usage']);
 
-      await tap('account-details-edit');
+      await openEditor();
+      expect(find.text('已连接，未授权使用订阅'), findsOneWidget);
+      await tap('chatgpt-login-start');
+      expect(transport.loginOptions.last.requestPlanConsent, isFalse);
+      await login(domain.ChatGptLoginPhase.awaitingBrowser);
+      await tap('chatgpt-login-cancel');
+      await login(domain.ChatGptLoginPhase.cancelled);
+      final starts = transport.starts;
+      await tap('chatgpt-plan-consent');
+      await confirm(accept: false);
+      expect(transport.starts, starts);
+      expect(await confirmedUsers(), isEmpty);
+      await tap('chatgpt-plan-consent');
+      await confirm();
+      expect(transport.loginOptions.last.requestPlanConsent, isTrue);
+      await login(domain.ChatGptLoginPhase.awaitingBrowser);
+      transport.loginPhase(
+        transport.logins.keys.last,
+        domain.ChatGptLoginPhase.succeeded,
+      );
+      await login(domain.ChatGptLoginPhase.succeeded);
+      expect(planConfirmed, findsNothing);
+      transport.failNextPatch = true;
+      await tap('account-save');
       await tester.pumpAndSettle();
+      expect(editor().canSave, isTrue);
+      expect(planConfirmed, findsNothing);
+      expect(await confirmedUsers(), isEmpty);
+      await tap('account-save');
+      await connection(domain.ChatGptConnectionState.connectedWithSubscription);
+      expect(planConfirmed, findsOneWidget);
+      expect(await confirmedUsers(), isEmpty);
+      await confirm();
+      await observe(
+        graph.client.settings.source,
+        (value) =>
+            value.canonical?.general.chatGptPlanAcknowledgedUsers.length == 1,
+      );
+      final storedAcknowledgements = await confirmedUsers();
+      expect(storedAcknowledgements, hasLength(1));
+
+      await openEditor();
+      expect(
+        editor().savedChatGptConnection,
+        ChatGptConnectionState.connectedWithSubscription,
+      );
+      expect(find.text('已授权使用 ChatGPT 订阅'), findsOneWidget);
+      expect(find.byKey(const ValueKey('chatgpt-plan-consent')), findsNothing);
+      await tap('chatgpt-sign-out');
+      await confirm();
+      await connection(domain.ChatGptConnectionState.signedOut);
+      expect(transport.signOuts, [identity.accountId]);
+      expect(find.text('已退出登录'), findsOneWidget);
+      expect(find.text('已退出登录，ChatGPT 已确认断开连接。'), findsOneWidget);
+
+      // These are backend states, not a projection of the account email.
+      await pumpClientFuture(
+        tester,
+        transport.setConnection(
+          identity.accountId,
+          domain.ChatGptConnectionState.reauthorizationRequired,
+        ),
+        'ChatGPT reauthorization state',
+      );
+      await connection(domain.ChatGptConnectionState.reauthorizationRequired);
+      expect(find.text('需要重新授权'), findsOneWidget);
+      transport.signOutResult = domain.ChatGptSignOutResult.localOnly;
+      await tap('chatgpt-sign-out');
+      await confirm();
+      await connection(domain.ChatGptConnectionState.signedOut);
+      expect(transport.signOuts, [identity.accountId, identity.accountId]);
+      // The first acknowledgement can still occupy the snackbar queue.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('ChatGPT 未确认断开连接'), findsOneWidget);
+      await method('打开 ChatGPT 设置');
+      expect(openedLinks.last, 'https://chatgpt.com/#settings');
+
+      await pumpClientFuture(
+        tester,
+        transport.setConnection(
+          identity.accountId,
+          domain.ChatGptConnectionState.needsMigration,
+        ),
+        'ChatGPT legacy migration state',
+      );
+      await connection(domain.ChatGptConnectionState.needsMigration);
+      expect(find.text('旧连接待迁移'), findsOneWidget);
+      final beforeMigration = transport.starts;
+      await tap('chatgpt-login-start');
+      await confirm(accept: false);
+      expect(transport.starts, beforeMigration);
+      await tap('chatgpt-login-start');
+      await tester.pumpAndSettle();
+      expect(find.text('确认 ChatGPT 工作区'), findsOneWidget);
+      await confirm();
+      expect(transport.loginOptions.last, (
+        confirmLegacyRebind: true,
+        requestPlanConsent: false,
+      ));
+      await login(domain.ChatGptLoginPhase.awaitingBrowser);
+      transport.loginPhase(
+        transport.logins.keys.last,
+        domain.ChatGptLoginPhase.succeeded,
+      );
+      await login(domain.ChatGptLoginPhase.succeeded);
+      expect(
+        graph.accounts.state.value.account(identity)?.chatgptConnection,
+        domain.ChatGptConnectionState.needsMigration,
+      );
+      await tap('account-save');
+      await connection(domain.ChatGptConnectionState.connectedWithSubscription);
+      expect(planConfirmed, findsNothing);
+      expect(await confirmedUsers(), storedAcknowledgements);
+      await openEditor();
       await field('name', '订阅账户改名');
       await tap('account-save');
       await observe(
@@ -429,6 +542,73 @@ void main() {
         isNot(identity.accountId),
         reason: 'A new account must not reuse a protected credential alias',
       );
+
+      // Boot fresh Client, router, and Flutter providers. Restore only the
+      // persisted UI preference, not any prior login, editor, or widget state.
+      await closeScene();
+      transport = ChatGptSceneTransport()
+        ..restoreChatGptPlanAcknowledgements(storedAcknowledgements);
+      graph = testAppGraph(
+        transport: transport,
+        statisticsFeed: DemoStatisticsFeedPort(),
+      );
+      container = createContainer(graph);
+      router = createApplicationRouter();
+      summaries = graph.accounts.observeSummaries();
+      sceneOpen = true;
+      addTearDown(closeScene);
+      await mountScene();
+      for (final account in [
+        ChatGptSceneTransport.accountInfo,
+        const domain.ChatGptAccountInfo(
+          issuer: 'https://auth.openai.com',
+          subject: 'different-user',
+          issuedClientId: 'different-registration',
+          grantedScopes: ['openid', 'chatgpt.tokens.use.direct'],
+        ),
+      ]) {
+        router.go(const SettingsRoute().location);
+        await tester.pumpAndSettle();
+        await openOpenAi();
+        await field('name', account.subject);
+        await method('ChatGPT 订阅');
+        await tap('chatgpt-login-start');
+        await login(domain.ChatGptLoginPhase.awaitingBrowser);
+        transport.loginPhase(
+          transport.logins.keys.last,
+          domain.ChatGptLoginPhase.succeeded,
+          account: account,
+        );
+        await login(domain.ChatGptLoginPhase.succeeded);
+        await tap('account-save');
+        await observe(
+          graph.accounts.state,
+          (value) => value.accounts.any(
+            (row) => row.chatgptAccount?.subject == account.subject,
+          ),
+        );
+        await tester.pumpAndSettle();
+        if (account == ChatGptSceneTransport.accountInfo) {
+          expect(planConfirmed, findsNothing);
+          expect(await confirmedUsers(), storedAcknowledgements);
+        } else {
+          expect(planConfirmed, findsOneWidget);
+          await tester.tap(
+            find.descendant(
+              of: find.byType(AlertDialog),
+              matching: find.text('管理用量'),
+            ),
+          );
+          await observe(
+            graph.client.settings.source,
+            (value) =>
+                value.canonical?.general.chatGptPlanAcknowledgedUsers.length ==
+                2,
+          );
+          expect(openedLinks.last, 'https://chatgpt.com/settings/usage');
+          expect(await confirmedUsers(), hasLength(2));
+        }
+      }
     },
     timeout: const Timeout(Duration(minutes: 2)),
   );

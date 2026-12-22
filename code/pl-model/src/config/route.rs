@@ -174,7 +174,7 @@ impl AgentModelConfig {
             if matches!(
                 &account.catalog,
                 super::AccountModelCatalogConfig::Explicit { .. }
-            ) && account.discovery_profile()?.is_none()
+            ) && !account.has_dynamic_model_membership()?
             {
                 return Err(PureError::ConfigError(format!(
                     "model route references missing model: {}",
@@ -317,6 +317,11 @@ impl AgentModelConfig {
                 route.account_id
             ))
         })?;
+        account.validate_remote_compaction_policy(account.remote_compaction_policy)?;
+        if account.uses_chatgpt_subscription() {
+            account.subscription_registration()?;
+            account.validate_catalog_committed_for_binding()?;
+        }
         let models = account.effective_catalog(None)?;
         let model = models
             .iter()
@@ -373,15 +378,20 @@ impl AgentModelConfig {
             .clone()
             .or_else(|| model.default_effort().map(ReasoningEffort::new));
         let mut endpoint = account.to_endpoint()?;
+        if endpoint.chatgpt_subscription().is_some() {
+            endpoint.validate_chatgpt_binding(&model)?;
+        }
         if account.minimax_template().is_some() {
             endpoint.validate_bound_headers(&model.extra.binding.request.headers)?;
         }
         // A compatible endpoint can advertise hosted search for a particular Responses model.
         // Keep an explicit account policy authoritative, including when it disables search.
-        if matches!(
-            account.capabilities,
-            super::AccountCapabilitySelection::TemplateDefaults
-        ) && model.extra.binding.transport.protocol == crate::protocol::WireApi::Responses
+        if !account.uses_chatgpt_subscription()
+            && matches!(
+                account.capabilities,
+                super::AccountCapabilitySelection::TemplateDefaults
+            )
+            && model.extra.binding.transport.protocol == crate::protocol::WireApi::Responses
             && model.extra.capabilities.supports_web_search()
             && model.observation.as_ref().is_some_and(|o| {
                 o.fields
