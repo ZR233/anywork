@@ -6745,32 +6745,31 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountsChatGptLogin => 'Sign in with ChatGPT';
 
   @override
-  String get accountsChatGptNotConnected => 'ChatGPT is not connected.';
+  String get accountsChatGptNotConnected => 'Not registered';
 
   @override
   String get accountsChatGptPreparing => 'Preparing secure sign-in…';
 
   @override
   String get accountsChatGptWaitingBrowser =>
-      'Complete OpenAI authorization in your browser.';
+      'Complete sign-in in your browser.';
 
   @override
   String get accountsChatGptChecking => 'Verifying the ChatGPT connection…';
 
   @override
-  String get accountsChatGptConnected =>
-      'ChatGPT is connected and ready to save.';
+  String get accountsChatGptConnected => 'ChatGPT plan authorized';
 
   @override
   String get accountsChatGptPermissionMissing =>
-      'The account is verified, but direct API access was not granted. Sign in again and approve access.';
+      'Connected without plan access';
 
   @override
   String get accountsChatGptCancelled => 'Sign-in was cancelled.';
 
   @override
   String get accountsChatGptAuthorizationDenied =>
-      'OpenAI did not authorize this connection. Retry and approve access.';
+      'ChatGPT did not grant authorization.';
 
   @override
   String get accountsChatGptExpired => 'The sign-in link expired. Start again.';
@@ -6780,21 +6779,96 @@ class AppLocalizationsEn extends AppLocalizations {
       'ChatGPT sign-in could not be completed. Retry.';
 
   @override
-  String get accountsChatGptOpenBrowser => 'Reopen browser';
-
-  @override
   String get accountsChatGptCancel => 'Cancel sign-in';
 
   @override
-  String get accountsChatGptUsage => 'View ChatGPT usage';
+  String get accountsChatGptUsage => 'Manage usage';
+
+  @override
+  String get accountsChatGptPending => 'Registration awaiting verification';
+
+  @override
+  String get accountsChatGptNeedsReauthorization => 'Reauthorization required';
+
+  @override
+  String get accountsChatGptSignedOut => 'Signed out';
+
+  @override
+  String get accountsChatGptNeedsMigration => 'Connection needs migration';
+
+  @override
+  String get accountsChatGptVerified =>
+      'Identity verified. Save to apply this connection.';
+
+  @override
+  String get accountsChatGptIdentity => 'ChatGPT account';
+
+  @override
+  String get accountsChatGptInvalidClient =>
+      'ChatGPT rejected this app registration. Contact support.';
+
+  @override
+  String get accountsChatGptBrowserUnavailable =>
+      'Could not open the system browser. Check your default browser and try again.';
+
+  @override
+  String get accountsChatGptEnablePlanUsage => 'Enable plan usage';
+
+  @override
+  String get accountsChatGptPlanConsentDetails =>
+      'Allow anywork to use your ChatGPT plan for model requests. Requests may count against your plan limits or use credits you authorize in ChatGPT.';
+
+  @override
+  String get accountsChatGptAuthorize => 'Continue to ChatGPT';
+
+  @override
+  String get accountsChatGptReauthorize => 'Reauthorize';
+
+  @override
+  String get accountsChatGptRetryVerification => 'Retry verification';
+
+  @override
+  String get accountsChatGptDiscardRegistration => 'Discard registration';
+
+  @override
+  String get accountsChatGptMigrate => 'Reconnect with ChatGPT';
+
+  @override
+  String get accountsChatGptConfirmWorkspace => 'Confirm the ChatGPT workspace';
+
+  @override
+  String get accountsChatGptConfirmWorkspaceDetails =>
+      'In your browser, select the ChatGPT account and workspace to link to this account. The old connection will only be replaced after you save.';
+
+  @override
+  String get accountsChatGptSignOut => 'Sign out';
+
+  @override
+  String get accountsChatGptSignOutConfirm =>
+      'This disconnects the account and stops its active requests. Your account settings are kept.';
+
+  @override
+  String get accountsChatGptSignedOutRemoteConfirmed =>
+      'Signed out and disconnected from ChatGPT.';
+
+  @override
+  String get accountsChatGptSignedOutLocalOnly =>
+      'Signed out on this device. ChatGPT did not confirm disconnection; disconnect anywork in ChatGPT Settings.';
+
+  @override
+  String get accountsChatGptOpenSettings => 'Open ChatGPT settings';
+
+  @override
+  String get accountsChatGptOpenSettingsFailed =>
+      'Could not open ChatGPT settings.';
+
+  @override
+  String get accountsChatGptCostExplanation =>
+      'Actual charges are unknown unless reported by ChatGPT. Standard cost is an API price reference, not a charge.';
 
   @override
   String get accountsChatGptApiKeyRequired =>
       'Enter a new API key when switching to API key authentication.';
-
-  @override
-  String get accountsChatGptOpenLinkFailed =>
-      'Could not open the OpenAI sign-in page. Try opening it again.';
 
   @override
   String get accountsChatGptOpenUsageFailed =>

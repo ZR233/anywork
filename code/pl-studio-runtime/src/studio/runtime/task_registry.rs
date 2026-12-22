@@ -186,35 +186,35 @@ where
 
 /// Adapt the two result layers to the runtime's error boundary without
 /// consuming the shared output or flattening its original cause to a string.
-pub(super) fn business_task_result(
-    joined: Result<Arc<anyhow::Result<()>>, Arc<JoinError>>,
-) -> anyhow::Result<()> {
+pub(super) fn business_task_result<T: Copy + std::fmt::Debug + Send + Sync + 'static>(
+    joined: Result<Arc<anyhow::Result<T>>, Arc<JoinError>>,
+) -> anyhow::Result<T> {
     #[derive(Debug)]
-    struct BusinessTaskError(Arc<anyhow::Result<()>>);
+    struct BusinessTaskError<T>(Arc<anyhow::Result<T>>);
 
-    impl BusinessTaskError {
+    impl<T: std::fmt::Debug> BusinessTaskError<T> {
         fn original(&self) -> &anyhow::Error {
             self.0.as_ref().as_ref().expect_err("business task failed")
         }
     }
 
-    impl std::fmt::Display for BusinessTaskError {
+    impl<T: std::fmt::Debug> std::fmt::Display for BusinessTaskError<T> {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             std::fmt::Display::fmt(self.original(), f)
         }
     }
 
-    impl std::error::Error for BusinessTaskError {
+    impl<T: std::fmt::Debug> std::error::Error for BusinessTaskError<T> {
         fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
             Some(self.original().as_ref())
         }
     }
 
     let outcome = joined?;
-    if outcome.is_err() {
-        return Err(BusinessTaskError(outcome).into());
+    match outcome.as_ref() {
+        Ok(value) => Ok(*value),
+        Err(_) => Err(BusinessTaskError(outcome).into()),
     }
-    Ok(())
 }
 
 #[cfg(test)]

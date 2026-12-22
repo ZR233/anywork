@@ -260,7 +260,9 @@ impl crate::studio::runtime::AccountServices {
         account_id: &str,
         save: impl FnOnce(Option<super::chatgpt_auth::LoginClaim>) -> Result<T>,
     ) -> Result<T> {
-        let state = self.chatgpt_auth.with_claim(intent, account_id, save)?;
+        let state = self
+            .chatgpt_auth
+            .with_claim(intent, account_id, &self.config_runtime, save)?;
         if matches!(intent, crate::AccountAuthenticationIntent::ApiKey) {
             self.chatgpt_auth.discard_account(account_id).await?;
         }
@@ -505,10 +507,15 @@ impl crate::studio::runtime::AccountServices {
             self.config_runtime.agents(),
         )?;
         let state = self
-            .config_runtime
-            .replace(request.expected_revision, next)?;
-        self.chatgpt_auth
-            .discard_account(&request.account_id)
+            .with_chatgpt_account_claim(
+                &crate::AccountAuthenticationIntent::ApiKey,
+                &request.account_id,
+                |_| {
+                    Ok(self
+                        .config_runtime
+                        .replace(request.expected_revision, next)?)
+                },
+            )
             .await?;
         self.settings_command_reply(
             request.operation_id,

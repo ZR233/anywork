@@ -107,7 +107,7 @@ final class NativeAccountDraft {
   }) => NativeAccountDraft(
     name: name,
     endpoint: value == account_domain.AccountAuthenticationMethod.chatGpt
-        ? 'https://chatgpt.com/backend-api/codex'
+        ? defaultApiEndpoint ?? endpoint
         : authentication == account_domain.AccountAuthenticationMethod.chatGpt
         ? apiEndpoint ?? defaultApiEndpoint ?? ''
         : endpoint,
@@ -278,7 +278,9 @@ final class NativeAccountDraft {
     name: name == baseline.name
         ? const AccountTextPatch.keep()
         : AccountTextPatch.set(name.trim()),
-    baseUrl: endpoint == baseline.endpoint
+    baseUrl:
+        authentication == account_domain.AccountAuthenticationMethod.chatGpt ||
+            endpoint == baseline.endpoint
         ? const AccountTextPatch.keep()
         : AccountTextPatch.set(endpoint.trim()),
     protocol: protocol == baseline.protocol

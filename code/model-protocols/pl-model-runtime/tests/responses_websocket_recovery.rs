@@ -238,6 +238,56 @@ async fn websocket_partial_usage_stays_with_the_failed_attempt_after_disconnect_
 }
 
 #[tokio::test]
+async fn websocket_incomplete_invalidates_the_native_continuation() {
+    let mut interrupted = responses_text("partial text", "interrupted", MODEL);
+    let terminal = interrupted.last_mut().unwrap();
+    terminal["type"] = json!("response.incomplete");
+    terminal["response"]["status"] = json!("incomplete");
+    terminal["response"]["incomplete_details"] = json!({"reason":"interrupted"});
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesWebSocket,
+            PROMPT,
+            0,
+            Reply::WebSocket(interrupted),
+        ),
+        Step::prompt(
+            Protocol::ResponsesWebSocket,
+            PROMPT,
+            1,
+            Reply::WebSocket(responses_text("new completion", "complete", MODEL)),
+        ),
+    ])
+    .await
+    .unwrap();
+    let session = ModelSession::default();
+    let runtime = runtime(
+        &fixture,
+        None,
+        pl_model_openai::adapter::ADAPTER.error_policy,
+    );
+    let error = runtime
+        .complete(request(), ModelInvocationContext::new(session.clone()))
+        .await
+        .unwrap_err();
+    let failure = error.source.provider_failure_ref().unwrap();
+    assert_eq!(failure.code.as_deref(), Some("interrupted"));
+    assert_eq!(error.accounting.usage.output_tokens, Some(5));
+    assert!(error.usage_is_terminal);
+    assert_eq!(error.settlements.len(), 1);
+
+    let result = runtime
+        .complete(request(), ModelInvocationContext::new(session.clone()))
+        .await
+        .unwrap();
+    assert_eq!(result.content.as_deref(), Some("new completion"));
+    session.close().await.unwrap();
+    let requests = fixture.finish().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].body.get("previous_response_id").is_none());
+}
+
+#[tokio::test]
 async fn websocket_full_request_cannot_retry_as_an_invalid_continuation() {
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesWebSocket,

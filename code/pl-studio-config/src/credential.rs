@@ -51,7 +51,8 @@ fn account_key(account_id: &str) -> String {
 }
 
 pub trait CredentialStore: BotProtectedCredentialStore {
-    /// Dedicated durable transaction aliases; plaintext never enters filesystem journals.
+    /// Dedicated durable auxiliary aliases (transaction snapshots and pending registrations).
+    /// Plaintext never enters filesystem journals.
     fn read_transaction(&self, alias: &str) -> Result<Option<String>>;
     fn write_transaction(&self, alias: &str, payload: &str) -> Result<()>;
     fn delete_transaction(&self, alias: &str) -> Result<()>;

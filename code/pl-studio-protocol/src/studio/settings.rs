@@ -74,6 +74,8 @@ pub struct StudioAccountSettings {
     pub remote_compaction_policy: RemoteCompactionPolicy,
     pub has_responses_models: bool,
     pub chatgpt_account: Option<crate::ChatGptAccountInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatgpt_connection: Option<crate::ChatGptConnectionState>,
     /// 生效计费类别；订阅不证明订阅有效或额度充足。
     #[serde(default)]
     pub billing_kind: crate::BillingKind,

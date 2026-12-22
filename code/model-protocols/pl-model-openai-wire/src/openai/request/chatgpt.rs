@@ -26,6 +26,7 @@ const FORBIDDEN: &[&str] = &[
     "truncation",
     "user",
     "previous_response_id",
+    "programmatic_tool_calling",
 ];
 
 pub(super) fn validate_model_overrides(
@@ -87,8 +88,9 @@ pub fn validate_request(request: &CompletionRequest) -> Result<()> {
             | ToolSpec::Custom {
                 allowed_callers, ..
             } => {
-                if !allowed_callers.is_empty()
-                    && !allowed_callers.contains(&crate::completion::ToolCallerMode::Direct)
+                if allowed_callers
+                    .iter()
+                    .any(|mode| *mode != crate::completion::ToolCallerMode::Direct)
                 {
                     return Err(invalid(&format!("request.tools[{index}].allowed_callers")));
                 }
@@ -104,6 +106,11 @@ pub fn validate_request(request: &CompletionRequest) -> Result<()> {
 
 pub(super) fn validate_history_item(item: &Value) -> Result<()> {
     let kind = item.get("type").and_then(Value::as_str);
+    if kind == Some("compaction") {
+        return Err(PureError::ConfigError(
+            "ChatGPT cannot replay a native compaction checkpoint; rebuild from retained history or start a new session".into()
+        ));
+    }
     if !matches!(
         kind,
         Some(
@@ -114,13 +121,24 @@ pub(super) fn validate_history_item(item: &Value) -> Result<()> {
                 | "custom_tool_call_output"
                 | "reasoning"
                 | "web_search_call"
-                | "compaction"
         )
     ) {
         return Err(invalid("input[*].type"));
     }
     if item.get("role").and_then(Value::as_str) == Some("system") {
         return Err(invalid("input[*].role"));
+    }
+    for field in ["content", "output"] {
+        if let Some(parts) = item.get(field).and_then(Value::as_array)
+            && parts.iter().any(|part| {
+                matches!(
+                    part.get("type").and_then(Value::as_str),
+                    Some("audio" | "input_audio" | "video" | "input_video")
+                )
+            })
+        {
+            return Err(invalid(&format!("input[*].{field}[*].type")));
+        }
     }
     if item.get("namespace").is_some()
         || item
@@ -138,6 +156,12 @@ pub(super) fn validate_body(
     body: &Map<String, Value>,
     original: &Map<String, Value>,
 ) -> Result<()> {
+    if body
+        .get("reasoning")
+        .is_some_and(|reasoning| reasoning.get("context").is_some())
+    {
+        return Err(invalid("reasoning.context"));
+    }
     for &field in FORBIDDEN {
         if body.contains_key(field) {
             return Err(invalid(field));

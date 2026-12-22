@@ -112,36 +112,43 @@ async fn model_sse(
 
 #[tokio::test]
 async fn siwc_model_sse_terminal_diagnostics_redact_fallbacks_and_preserve_classification() {
-    for (event, expected_code, expected_message) in [
+    // Responses status is a generation state; a numeric error status is a separate field.
+    for (event, expected_kind, expected_code, expected_message) in [
         (
             json!({"type":"response.failed","response":{
-                "status":400,"error":{"code":"invalid_request_error",
+                "status":"failed","error":{"status_code":400,"code":"invalid_request_error",
                     "message":format!("nested {SYNTHETIC_BEARER}")}}}),
+            Kind::InvalidRequest,
             "invalid_request_error",
             "nested [REDACTED_CREDENTIAL]",
         ),
         (
-            json!({"type":"response.failed","response":{
-                "status":400,"code":SYNTHETIC_BEARER,
+            json!({"type":"response.failed","status_code":400,"response":{
+                "status":"failed","code":SYNTHETIC_BEARER,
                 "message":format!("fallback {SYNTHETIC_BEARER}")}}),
+            Kind::InvalidRequest,
             "[REDACTED_CREDENTIAL]",
             "fallback [REDACTED_CREDENTIAL]",
         ),
         (
-            json!({"type":"response.incomplete","response":{
-                "status":400,"incomplete_details":{"reason":SYNTHETIC_BEARER}}}),
+            json!({"type":"response.incomplete","status_code":400,"response":{
+                "status":"incomplete","incomplete_details":{"reason":SYNTHETIC_BEARER}}}),
+            Kind::Unknown,
             "[REDACTED_CREDENTIAL]",
             "provider stopped generation: [REDACTED_CREDENTIAL]",
         ),
         (
             json!({"type":"response.failed","response":{
-                "status":400,"code":"invalid_request_error","message":"unchanged diagnostic"}}),
+                "status":"failed","status_code":400,
+                "code":"invalid_request_error","message":"unchanged diagnostic"}}),
+            Kind::InvalidRequest,
             "invalid_request_error",
             "unchanged diagnostic",
         ),
         (
-            json!({"type":"response.incomplete","response":{
-                "status":400,"incomplete_details":{"reason":"max_output_tokens"}}}),
+            json!({"type":"response.incomplete","status_code":400,"response":{
+                "status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}),
+            Kind::OutputLimit,
             "max_output_tokens",
             "provider stopped generation: max_output_tokens",
         ),
@@ -162,12 +169,8 @@ async fn siwc_model_sse_terminal_diagnostics_redact_fallbacks_and_preserve_class
         assert_eq!(provider.message, expected_message);
         assert_eq!(provider.http_status, Some(400));
         assert_eq!(
-            provider.kind,
-            if expected_code == "max_output_tokens" {
-                Kind::OutputLimit
-            } else {
-                Kind::InvalidRequest
-            }
+            provider.kind, expected_kind,
+            "terminal code {expected_code}"
         );
         assert_eq!(
             provider.context.stage,
@@ -175,6 +178,33 @@ async fn siwc_model_sse_terminal_diagnostics_redact_fallbacks_and_preserve_class
         );
         assert_eq!(provider.retry, RetryDisposition::Permanent);
     }
+}
+
+#[tokio::test]
+async fn responses_contradictory_terminal_does_not_publish_provider_diagnostics() {
+    let failure = model_sse(vec![json!({"type":"response.incomplete","response":{
+        "status":400,"incomplete_details":{"reason":SYNTHETIC_BEARER},
+        "message":format!("malformed terminal {SYNTHETIC_BEARER}")}})])
+    .await
+    .unwrap_err();
+    let diagnostic = "Responses terminal event contradicts its response status";
+    let published = failure.to_string();
+    assert!(published.contains(diagnostic), "{published}");
+    assert!(!published.contains(SYNTHETIC_BEARER));
+    assert!(!format!("{failure:?}").contains(SYNTHETIC_BEARER));
+
+    let PureError::Provider(provider) = failure.source.as_ref() else {
+        panic!("expected a classified protocol failure");
+    };
+    assert_eq!(provider.kind, Kind::Protocol);
+    assert_eq!(provider.message, diagnostic);
+    assert_eq!(provider.code.as_deref(), Some("invalid_response"));
+    assert_eq!(provider.http_status, None);
+    assert_eq!(
+        provider.context.stage,
+        pl_protocol::ProviderFailureStage::Stream
+    );
+    assert_eq!(provider.retry, RetryDisposition::Permanent);
 }
 
 #[tokio::test]

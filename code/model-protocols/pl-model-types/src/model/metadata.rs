@@ -21,7 +21,8 @@ pub struct CodexModel {
     pub max_context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_token_limit: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Retired Codex-only flag: still decoded from historical records, never re-emitted.
+    #[serde(default, skip_serializing)]
     pub use_responses_lite: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support_verbosity: Option<bool>,

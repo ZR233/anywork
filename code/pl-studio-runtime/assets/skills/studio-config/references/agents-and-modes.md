@@ -91,10 +91,8 @@ For an unpackaged host using the external source, install the executable from th
 same source revision with `cargo install --path code/pl-studio-mcp --locked` and
 ensure it is on that host process's PATH. The SSH supervisor remains a separate
 `pl-remote-helper` installation. Desktop `build-gui`, `run-gui`, and native tests
-prepare both assets through xtask. `ANYWORK_HOST_MCP_DIR` is an xtask build input,
-not an ACP account setting; `ANYWORK_HOST_IPC_ENDPOINT` and
-`ANYWORK_HOST_IPC_CAPABILITY` are per-instance runtime values. Never copy these
-values into user configuration.
+prepare both assets through xtask. Do not copy runtime connection details or
+build-time inputs into user configuration.
 
 Use the Agents settings save/reload operation after editing and inspect its
 diagnostics and executable catalog. File validity and route availability differ;

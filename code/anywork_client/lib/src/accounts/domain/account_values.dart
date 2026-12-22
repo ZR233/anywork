@@ -35,6 +35,7 @@ final class AccountSummary {
     this.brandKey,
     this.displayEndpoint,
     this.chatgptAccount,
+    this.chatgptConnection,
     required this.isDefault,
     this.billingKind,
     this.billingPolicy,
@@ -54,6 +55,7 @@ final class AccountSummary {
   /// Display-only canonical origin; never a source for saved connection settings.
   final String? displayEndpoint;
   final ChatGptAccountInfo? chatgptAccount;
+  final ChatGptConnectionState? chatgptConnection;
   final bool isDefault;
   final BillingKind? billingKind;
   final BillingPolicy? billingPolicy;
@@ -118,6 +120,7 @@ final class NativeAccountDetails extends AccountDetails {
     this.enabled = true,
     this.authentication = AccountAuthenticationMethod.apiKey,
     this.chatgptAccount,
+    this.chatgptConnection,
     required this.protocol,
     this.templateId,
     required this.baseUrl,
@@ -135,6 +138,7 @@ final class NativeAccountDetails extends AccountDetails {
   final bool enabled;
   final AccountAuthenticationMethod authentication;
   final ChatGptAccountInfo? chatgptAccount;
+  final ChatGptConnectionState? chatgptConnection;
   final RemoteCompactionPolicy remoteCompactionPolicy;
   final bool hasResponsesModels;
   final String protocol;

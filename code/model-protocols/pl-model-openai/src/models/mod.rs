@@ -170,7 +170,6 @@ fn family() -> ModelFamily {
         },
         base: CodexModel {
             supports_parallel_tool_calls: Some(true),
-            use_responses_lite: Some(true),
             support_verbosity: Some(true),
             truncation_policy: TruncationPolicy {
                 mode: TruncationMode::Tokens,

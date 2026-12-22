@@ -155,6 +155,14 @@ class _AccountDetailsConnectorState
           onEnabledChanged: (enabled) =>
               accounts.setEnabled(widget.account, enabled),
           onRefreshUsage: owner.refreshUsage,
+          onOpenChatGptUsage: () => unawaited(
+            openAccountLink(
+              context,
+              ref,
+              chatGptManageUsageUrl,
+              AppLocalizations.of(context).accountsChatGptOpenUsageFailed,
+            ),
+          ),
           onBillingChanged: owner.setBilling,
           onResetBilling: () => owner.setBilling(null),
           onSyncModels: () => ref

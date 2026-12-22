@@ -95,7 +95,8 @@ mod tests {
     use super::*;
     use pl_model::config::{AccountConfig, AccountId, ModelRouteConfig, ReasoningEffort};
     use pl_model_auth::chatgpt::{
-        ChatGptAuthError, ChatGptCredentialRecord, ChatGptCredentialStorage, ChatGptSession,
+        ChatGptAuthError, ChatGptCredentialRecord, ChatGptCredentialState,
+        ChatGptCredentialStorage, ChatGptSession,
     };
     use pl_studio_protocol::{AccountAuthenticationMethod, ChatGptAccountInfo};
     use std::sync::Arc;
@@ -148,22 +149,22 @@ mod tests {
     fn shared_route_admission_accepts_chatgpt_without_reading_credentials() -> Result<()> {
         let (mut config, selector) = native_selection()?;
         let record = ChatGptCredentialRecord {
-            schema_version: 1,
-            registration_id: "admission-registration".into(),
-            account: ChatGptAccountInfo {
+            schema_version: 2,
+            credential_generation: "admission-generation".into(),
+            issued_client_id: "admission-issued-client".into(),
+            account: Some(ChatGptAccountInfo {
                 issuer: "https://auth.openai.com".into(),
                 subject: "admission-subject".into(),
-                client_id: "admission-issued-client".into(),
+                issued_client_id: "admission-issued-client".into(),
                 email: None,
-                plan_usage_enabled: true,
-                codex: None,
-            },
+                granted_scopes: vec!["chatgpt.tokens.use.direct".into()],
+            }),
+            state: ChatGptCredentialState::Connected,
             ext_agent_host_id: "urn:uuid:00000000-0000-4000-8000-000000000001".into(),
-            access_token: "synthetic-access".into(),
-            refresh_token: "synthetic-refresh".into(),
-            id_token: "synthetic-id".into(),
-            scopes: vec!["chatgpt.tokens.use.direct".into()],
-            expires_at: 1,
+            access_token: Some("synthetic-access".into()),
+            refresh_token: Some("synthetic-refresh".into()),
+            id_token: Some("synthetic-id".into()),
+            expires_at: Some(1),
             earliest_refresh_at: None,
             refresh_in_flight: true,
         };
@@ -178,11 +179,33 @@ mod tests {
             .accounts
             .get_mut(&selector.account_id)
             .unwrap();
+        // Collect the bundled model before switching to a subscription account: a subscription
+        // may only use slugs from a successful official catalog observation.
+        let subscription_transport = pl_model::model::ModelTransportProfile::responses_http();
+        let models: Vec<_> = account
+            .effective_catalog(None)?
+            .into_iter()
+            .map(|entry| entry.model)
+            .filter(|model| model.base.slug == selector.model_id)
+            .map(|mut model| {
+                model.extra.binding.transport = subscription_transport.clone();
+                model
+            })
+            .collect();
+        assert!(
+            !models.is_empty(),
+            "bundled model must exist for the fixture"
+        );
         account.authentication = AccountAuthenticationMethod::ChatGpt;
-        account.chatgpt_account = Some(record.account);
+        account.chatgpt_account = record.account.clone();
         account.chatgpt_session = Some(session.clone());
         account.bearer_token = None;
         account.bearer_token_env = None;
+        let identity = pl_model::protocol::discovery::ModelCatalogQuery::for_account(account)?
+            .identity()
+            .to_owned();
+        account.set_chatgpt_catalog_overlay(&identity, models)?;
+        account.commit_chatgpt_catalog_overlay()?;
 
         let route = resolve(&config, &selector)?;
         assert!(route.endpoint.bearer_token.is_none());
@@ -198,7 +221,7 @@ mod tests {
         // Admission recognizes the capability; only request preparation decides whether this
         // deliberately expired/in-flight session can produce a token. Even revocation is not
         // resolved by this synchronous gate.
-        session.revoke();
+        session.revoke_local();
         resolve(&config, &selector)?;
         Ok(())
     }

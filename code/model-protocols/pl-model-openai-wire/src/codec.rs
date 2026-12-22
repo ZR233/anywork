@@ -8,7 +8,7 @@ use pl_model_wire::wire_codec::{
     CapturedUsageObservation, DecodedSseFrame, EncodeHttpRequestInput, PreparedHttpRequest,
     VisibleOutputProtocol, WireCodec, WireStreamDecoder,
 };
-use pl_protocol::{ProviderFailure, PureError, Result};
+use pl_protocol::{ProviderFailure, ProviderFailureKind, PureError, Result};
 use serde_json::Value;
 
 use crate::openai::sse::{OpenAiStreamDecoder, SseStreamEvent};
@@ -107,17 +107,25 @@ impl WireCodec for OpenAiWireCodec {
         isolation: &str,
         request: &CompletionRequest,
     ) -> Result<()> {
-        if endpoint.authorization.is_some() {
-            validate_chatgpt_request(request)?;
-            if !endpoint.service_capabilities.web_search.hosted_responses
-                && request
+        if let Some(subscription) = endpoint.chatgpt_subscription() {
+            endpoint.validate_chatgpt_binding(model)?;
+            subscription.validate_model(
+                &model.base.slug,
+                request
                     .tools
                     .iter()
-                    .any(|tool| matches!(tool, ToolSpec::WebSearch { .. }))
-            {
+                    .any(|tool| matches!(tool, ToolSpec::WebSearch { .. })),
+            )?;
+            validate_chatgpt_request(request)?;
+            if request.replay_spans.iter().any(|span| {
+                span.source_isolation.is_none()
+                    && span.output.iter().any(|item| {
+                        item.get("type").and_then(Value::as_str) == Some("reasoning")
+                            && item.get("encrypted_content").is_some()
+                    })
+            }) {
                 return Err(PureError::ConfigError(
-                    "ChatGPT request.tools.web_search requires the account's hosted search capability"
-                        .into(),
+                    "ChatGPT cannot replay encrypted reasoning with unknown credential provenance; rebuild from retained history".into()
                 ));
             }
         }
@@ -196,6 +204,16 @@ impl WireCodec for OpenAiWireCodec {
         input: EncodeHttpRequestInput<'_>,
     ) -> Result<PreparedHttpRequest> {
         let api = input.model.extra.binding.transport.protocol;
+        let subscription = input.endpoint.chatgpt_subscription();
+        if subscription.is_some() {
+            if input.is_compaction || input.compaction_body.is_some() {
+                return Err(PureError::ConfigError(
+                    "ChatGPT does not support native remote compaction".into(),
+                ));
+            }
+            input.endpoint.validate_chatgpt_binding(input.model)?;
+            validate_chatgpt_request(input.request)?;
+        }
         if !self.supports_wire_api(api) {
             return Err(pl_model_wire::provider_error::invalid_request(
                 "unsupported OpenAI wire API",
@@ -211,7 +229,7 @@ impl WireCodec for OpenAiWireCodec {
                 input.request,
                 input.model,
                 input.prompt_cache_key,
-                input.endpoint.authorization.is_some(),
+                subscription.is_some(),
             )?;
             if let Some(compaction_body) = input.compaction_body {
                 body.apply_compaction_body(compaction_body);
@@ -224,11 +242,25 @@ impl WireCodec for OpenAiWireCodec {
             body
         };
         let sent_model = body.sent_model()?;
-        let sse_content_type = if input.endpoint.authorization.is_some() {
-            SseContentTypePolicy::AllowMissingForChatGpt
-        } else {
-            SseContentTypePolicy::Required
-        };
+        if let Some(subscription) = subscription {
+            if sent_model != input.model.base.slug {
+                return Err(PureError::ConfigError(
+                    "ChatGPT request.model must match the selected official catalog slug".into(),
+                ));
+            }
+            let web_search = input
+                .request
+                .tools
+                .iter()
+                .any(|tool| matches!(tool, ToolSpec::WebSearch { .. }));
+            if web_search && !input.model.extra.capabilities.supports_web_search() {
+                return Err(PureError::ConfigError(
+                    "ChatGPT request.tools.web_search is not enabled for this model".into(),
+                ));
+            }
+            subscription.validate_model(&sent_model, web_search)?;
+        }
+        let sse_content_type = SseContentTypePolicy::Required;
         let (path_and_query, map, capture_protocol, close_on_terminal) = match body {
             OpenAiRequestBody::Responses(map) => {
                 ("/responses".to_owned(), map, "responsesHttp", true)
@@ -240,22 +272,10 @@ impl WireCodec for OpenAiWireCodec {
                 false,
             ),
         };
-        let mut extra_headers = Vec::new();
-        if api == WireApi::Responses && input.endpoint.authorization.is_some() {
-            if let Some(session_id) = input.prompt_cache_key.filter(|key| !key.trim().is_empty()) {
-                extra_headers.push(("session_id".to_owned(), session_id.to_owned()));
-            }
-            if input.model.base.use_responses_lite.unwrap_or(false) {
-                extra_headers.push((
-                    "x-openai-internal-codex-responses-lite".to_owned(),
-                    "true".to_owned(),
-                ));
-            }
-        }
         Ok(PreparedHttpRequest {
             path_and_query,
             body: map,
-            extra_headers,
+            extra_headers: Vec::new(),
             sent_model,
             capture_protocol,
             sse_content_type,
@@ -290,6 +310,7 @@ impl WireCodec for OpenAiWireCodec {
             Default::default()
         };
         Box::new(OpenAiWireStreamDecoder {
+            wire_api: api,
             decoder: OpenAiStreamDecoder::new(VisibleOutputProtocol::of(api)),
             terminal_failure: false,
             chat_failure: None,
@@ -300,6 +321,7 @@ impl WireCodec for OpenAiWireCodec {
 }
 
 struct OpenAiWireStreamDecoder {
+    wire_api: WireApi,
     decoder: OpenAiStreamDecoder,
     terminal_failure: bool,
     chat_failure: Option<ProviderFailure>,
@@ -323,7 +345,7 @@ impl WireStreamDecoder for OpenAiWireStreamDecoder {
     }
 
     fn finish(&mut self) -> Vec<ModelStreamEvent> {
-        if self.terminal_failure {
+        if self.terminal_failure || self.wire_api != WireApi::ChatCompletions {
             return Vec::new();
         }
         let mut events = self.decoder.finish();
@@ -393,6 +415,11 @@ impl OpenAiWireStreamDecoder {
                 reached_terminal: true,
             });
         }
+        if context.wire_api != self.wire_api {
+            return Err(context
+                .protocol_failure("OpenAI stream frame does not match its bound wire API")
+                .into());
+        }
         let mut value: Value = serde_json::from_str(data).map_err(|error| {
             context
                 .protocol_failure("invalid SSE JSON")
@@ -403,37 +430,31 @@ impl OpenAiWireStreamDecoder {
                 .protocol_failure("OpenAI stream event must be an object")
                 .into());
         }
+        if self.wire_api == WireApi::Responses
+            && (value.get("choices").is_some()
+                || value.get("finish_reason").is_some()
+                || value.get("object").and_then(Value::as_str) == Some("chat.completion.chunk"))
+        {
+            return Err(context
+                .protocol_failure("Chat Completions frame is not valid on a Responses stream")
+                .into());
+        }
         if let Some(normalize) = self.responses_argument_normalizer {
             normalize_response_arguments(&mut value, &self.tool_schemas, normalize);
         }
-        let interrupted_incomplete = is_interrupted_incomplete(&value);
-        let mut failure = context.decode_failure(&value).or_else(|| {
-            (!interrupted_incomplete
-                && matches!(
-                    value.get("type").and_then(Value::as_str),
-                    Some("error" | "response.failed" | "response.incomplete")
-                ))
+        // Validate the boundary before applying a vendor policy (which can pause an account)
+        // or feeding any output from this frame into the observation collector.
+        if let Some(problem) = responses_terminal_conflict(&value, context) {
+            let failure = self.terminate_failure(context.protocol_failure(problem));
+            return Ok(failed_frame(&value, Vec::new(), failure, context.wire_api));
+        }
+        let failure = context.decode_failure(&value).or_else(|| {
+            matches!(
+                value.get("type").and_then(Value::as_str),
+                Some("error" | "response.failed" | "response.incomplete")
+            )
             .then(|| ClassifiedProviderError::from_http_status(None).into_failure(&context.failure))
         });
-        if let Some(problem) = responses_terminal_conflict(&value, context) {
-            let diagnostic = context.protocol_failure(problem);
-            failure = Some(match failure {
-                Some(failure) if failure.kind == pl_protocol::ProviderFailureKind::Protocol => {
-                    failure
-                }
-                Some(mut failure) => {
-                    if failure.kind == pl_protocol::ProviderFailureKind::Unknown {
-                        failure.kind = pl_protocol::ProviderFailureKind::Protocol;
-                    }
-                    failure.reported_wait_ms =
-                        failure.reported_wait_ms.or(failure.retry.retry_after_ms());
-                    failure.retry = pl_protocol::RetryDisposition::Permanent;
-                    failure.context.recovery = pl_protocol::ProviderRecovery::None;
-                    failure.with_source(diagnostic)
-                }
-                None => diagnostic,
-            });
-        }
         if let Some(failure) = failure {
             let chat_choice = context.wire_api == WireApi::ChatCompletions
                 && value.get("choices").is_some_and(Value::is_array)
@@ -444,8 +465,27 @@ impl OpenAiWireStreamDecoder {
                 // Chat reports final usage in a separate empty-choices chunk.
                 self.chat_failure.get_or_insert(failure);
             } else {
+                let mut observations = Vec::new();
+                if context.wire_api == WireApi::Responses
+                    && failure.kind != ProviderFailureKind::Protocol
+                    && matches!(
+                        response_event_type(&value).or(context.event_name),
+                        Some("response.failed" | "response.incomplete")
+                    )
+                    && let Some(output) = value
+                        .get("response")
+                        .and_then(|response| response.get("output"))
+                        .and_then(Value::as_array)
+                {
+                    observations = self.decoder.observe_failed_output(output);
+                }
                 let failure = self.terminate_failure(failure);
-                return Ok(failed_frame(&value, failure, context.wire_api));
+                return Ok(failed_frame(
+                    &value,
+                    observations,
+                    failure,
+                    context.wire_api,
+                ));
             }
         }
         let sample = usage_observation(&value, context.wire_api).map_err(|error| {
@@ -469,7 +509,7 @@ impl OpenAiWireStreamDecoder {
                 .protocol_failure("OpenAI stream event has no type or choices")
                 .into());
         }
-        let completed_responses = event.kind == "response.completed" || interrupted_incomplete;
+        let completed_responses = event.kind == "response.completed";
         if completed_responses
             && event
                 .response
@@ -529,14 +569,11 @@ impl OpenAiWireStreamDecoder {
     }
 }
 
-fn is_interrupted_incomplete(value: &Value) -> bool {
-    value.get("type").and_then(Value::as_str) == Some("response.incomplete")
-        && value
-            .get("response")
-            .and_then(|response| response.get("incomplete_details"))
-            .and_then(|details| details.get("reason"))
-            .and_then(Value::as_str)
-            == Some("interrupted")
+fn response_event_type(value: &Value) -> Option<&str> {
+    value
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| !kind.is_empty())
 }
 
 fn responses_terminal_conflict(
@@ -546,17 +583,29 @@ fn responses_terminal_conflict(
     if context.wire_api != WireApi::Responses {
         return None;
     }
-    let kind = value
-        .get("type")
-        .and_then(Value::as_str)
-        .or(context.event_name)?;
+    let payload_type = response_event_type(value);
+    let terminal_type = |kind: &str| {
+        matches!(
+            kind,
+            "response.completed" | "response.failed" | "response.incomplete" | "error"
+        )
+    };
+    if let (Some(name), Some(payload)) = (context.event_name, payload_type)
+        && name != payload
+        && (terminal_type(name) || (name.starts_with("response.") && terminal_type(payload)))
+    {
+        return Some("Responses terminal event contradicts its SSE event name");
+    }
+    let kind = payload_type.or(context.event_name)?;
     let status = match kind {
         "response.completed" => "completed",
         "response.failed" => "failed",
         "response.incomplete" => "incomplete",
         _ => return None,
     };
-    let response = value.get("response")?;
+    let Some(response) = value.get("response").and_then(Value::as_object) else {
+        return Some("Responses terminal event has no response object");
+    };
     if response
         .get("status")
         .is_some_and(|value| value.as_str() != Some(status))
@@ -565,10 +614,16 @@ fn responses_terminal_conflict(
     }
     if status == "completed"
         && ["error", "incomplete_details"]
-            .iter()
+            .into_iter()
             .any(|field| response.get(field).is_some_and(|value| !value.is_null()))
     {
         return Some("completed Responses event contains failure metadata");
+    }
+    if response
+        .get("output")
+        .is_some_and(|output| !output.is_null() && !output.is_array())
+    {
+        return Some("Responses terminal event has invalid output");
     }
     None
 }
@@ -629,7 +684,12 @@ fn reported_service_tier(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn failed_frame(value: &Value, failure: ProviderFailure, api: WireApi) -> DecodedSseFrame {
+fn failed_frame(
+    value: &Value,
+    observations: Vec<ModelStreamEvent>,
+    failure: ProviderFailure,
+    api: WireApi,
+) -> DecodedSseFrame {
     let response = value.get("response").unwrap_or(value);
     let mut events = Vec::new();
     if let Some(model) = response.get("model").and_then(Value::as_str) {
@@ -654,10 +714,152 @@ fn failed_frame(value: &Value, failure: ProviderFailure, api: WireApi) -> Decode
             ModelStreamEvent::ResponseServiceTierObserved { service_tier },
         );
     }
+    events.extend(observations);
     events.push(ModelStreamEvent::Failed { failure });
     DecodedSseFrame {
         events,
         usage_capture,
         reached_terminal: true,
+    }
+}
+
+#[cfg(test)]
+mod siwc_tests {
+    use super::*;
+    use crate::completion::ToolCallerMode;
+    use pl_model_wire::model::ModelTransportProfile;
+    use pl_model_wire::protocol::chatgpt::{ChatGptSubscription, RESOURCE};
+
+    struct Credential;
+
+    impl pl_protocol::credential::BearerCredential for Credential {
+        fn registration_id(&self) -> &str {
+            "test-generation"
+        }
+
+        fn workspace_id(&self) -> Option<&str> {
+            None
+        }
+
+        fn token<'a>(&'a self, _resource: &'a str) -> pl_protocol::credential::TokenFuture<'a> {
+            panic!("encoding must not read the credential")
+        }
+    }
+
+    #[test]
+    fn siwc_encodes_public_responses_with_local_tool_declarations() {
+        let mut endpoint = ProtocolEndpoint::new(
+            pl_model_wire::protocol::ProtocolId::from_static("open_ai"),
+            "OpenAI",
+            RESOURCE,
+        );
+        endpoint.authorization = Some(pl_model_wire::protocol::EndpointAuthorization::new(
+            Credential,
+        ));
+        let availability = pl_model_wire::protocol::chatgpt::ChatGptAvailability::default();
+        availability
+            .publish_catalog(
+                "test-registration".into(),
+                "test-generation".into(),
+                [("allowed".into(), false)].into(),
+            )
+            .unwrap();
+        endpoint.service_capabilities.chatgpt_subscription = Some(ChatGptSubscription::new(
+            "test-registration".into(),
+            "test-generation".into(),
+            availability,
+            false,
+        ));
+        let mut model = ModelDefinition::compatible("allowed");
+        model
+            .extra
+            .binding
+            .set_transport(ModelTransportProfile::responses_http());
+        let request = CompletionRequest::builder()
+            .parallel_tool_calls(true)
+            .tools(vec![ToolSpec::Function {
+                name: "local_tool".into(),
+                description: "local tool".into(),
+                input_schema: serde_json::json!({"type":"object"}),
+                allowed_callers: vec![ToolCallerMode::Direct],
+                output_schema: None,
+            }])
+            .build();
+        let encode = |model: &ModelDefinition, request: &CompletionRequest| {
+            OPENAI_WIRE_CODEC.encode_http_request(EncodeHttpRequestInput {
+                endpoint: &endpoint,
+                model,
+                request,
+                prompt_cache_key: None,
+                compaction_body: None,
+                is_compaction: false,
+            })
+        };
+        let result = encode(&model, &request).unwrap();
+        assert_eq!(result.path_and_query, "/responses");
+        assert!(result.extra_headers.is_empty());
+        assert_eq!(result.body["model"], "allowed");
+        assert_eq!(result.body["store"], false);
+        assert_eq!(result.body["stream"], true);
+        assert_eq!(result.body["parallel_tool_calls"], true);
+        assert!(!result.body.contains_key("reasoning"));
+        assert!(!result.body.contains_key("text"));
+        let tool_item = &result.body["input"][0];
+        assert_eq!(tool_item["type"], "additional_tools");
+        assert_eq!(tool_item["tools"][0]["name"], "local_tool");
+        assert!(tool_item.get("id").is_none());
+
+        for (field, value) in [
+            ("background", Value::Null),
+            ("conversation", Value::Null),
+            ("max_output_tokens", Value::Null),
+            ("max_tool_calls", Value::Null),
+            ("metadata", Value::Null),
+            ("moderation", Value::Null),
+            ("multi_agent", Value::Null),
+            ("prompt", Value::Null),
+            ("prompt_cache_retention", Value::Null),
+            ("safety_identifier", Value::Null),
+            ("temperature", Value::Null),
+            ("top_logprobs", Value::Null),
+            ("top_p", Value::Null),
+            ("truncation", Value::Null),
+            ("user", Value::Null),
+            ("previous_response_id", Value::Null),
+            ("programmatic_tool_calling", Value::Null),
+            ("input", serde_json::json!("not an array")),
+            ("store", Value::Bool(true)),
+            ("stream", Value::Bool(false)),
+            ("tools", serde_json::json!([{"type":"file_search"}])),
+            ("model", serde_json::json!("unlisted")),
+        ] {
+            let mut overridden = model.clone();
+            overridden
+                .extra
+                .binding
+                .request
+                .body
+                .insert(field.into(), value);
+            let err = encode(&overridden, &request).unwrap_err();
+            assert!(err.to_string().contains(field), "{field}: {err}");
+        }
+        let mut wrong_model = model.clone();
+        wrong_model.base.slug = "not-in-the-catalog".into();
+        assert!(encode(&wrong_model, &request).is_err());
+        let remote_tool = CompletionRequest::builder()
+            .tools(vec![ToolSpec::ProgrammaticToolCalling])
+            .build();
+        assert!(encode(&model, &remote_tool).is_err());
+        let checkpoint = CompletionRequest::builder()
+            .input(vec![ModelContextItem::Compaction {
+                encrypted_content: "opaque".into(),
+            }])
+            .build();
+        assert!(
+            encode(&model, &checkpoint)
+                .unwrap_err()
+                .to_string()
+                .contains("checkpoint")
+        );
     }
 }

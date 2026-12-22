@@ -56,7 +56,7 @@ final class AccountDetailsViewModelProvider
 }
 
 String _$accountDetailsViewModelHash() =>
-    r'1a2dba7c68ac269f12c32058daf6b6df6b647570';
+    r'a068855cec8c68536b3cafefd57ef0158206a42e';
 
 final class AccountDetailsViewModelFamily extends $Family
     with

@@ -398,6 +398,7 @@ pub struct BridgeAccountSettingsDto {
     pub remote_compaction_policy: BridgeRemoteCompactionPolicy,
     pub has_responses_models: bool,
     pub chatgpt_account: Option<super::BridgeChatGptAccountInfo>,
+    pub chatgpt_connection: Option<super::BridgeChatGptConnectionState>,
     pub billing_kind: BridgeBillingKind,
     pub billing_policy: BridgeBillingPolicy,
     pub inferred_billing_policy: BridgeBillingPolicy,

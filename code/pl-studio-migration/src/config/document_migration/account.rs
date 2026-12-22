@@ -253,40 +253,52 @@ pub(super) struct Account<M> {
 /// silently widen what a historical document may contain. The nested value types below
 /// did not change since schema 36, so they are reused from the current type system; the
 /// frozen copies in this module serve the older schemas only.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Account36 {
-    #[serde(default = "default_enabled", skip_serializing_if = "is_enabled")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub authentication: AccountAuthenticationMethod,
-    /// The registration metadata did not change since schema 30.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chatgpt_account: Option<ChatGptAccountInfo30>,
-    #[serde(default = "default_protocol")]
-    pub protocol: ProtocolId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing_policy: Option<BillingPolicy>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template: Option<AccountTemplateId>,
-    pub name: String,
-    pub base_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bearer_token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bearer_token_env: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http_headers: Option<HashMap<String, String>>,
-    #[serde(default)]
-    pub tool_wire_policy: pl_model::protocol::ToolWirePolicy,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apply_patch_tool_type: Option<pl_model::protocol::ApplyPatchToolType>,
-    #[serde(default)]
-    pub capabilities: AccountCapabilitySelection,
-    pub catalog: AccountModelCatalogConfig,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub model_enabled_overrides: BTreeMap<String, bool>,
+macro_rules! frozen_account {
+    ($name:ident, $($extra:tt)*) => {
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub(super) struct $name {
+            #[serde(default = "default_enabled", skip_serializing_if = "is_enabled")]
+            pub enabled: bool,
+            #[serde(default)]
+            pub authentication: AccountAuthenticationMethod,
+            /// The registration metadata did not change since schema 30.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub chatgpt_account: Option<ChatGptAccountInfo30>,
+            #[serde(default = "default_protocol")]
+            pub protocol: ProtocolId,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub billing_policy: Option<BillingPolicy>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub template: Option<AccountTemplateId>,
+            pub name: String,
+            pub base_url: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub bearer_token: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub bearer_token_env: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub http_headers: Option<HashMap<String, String>>,
+            #[serde(default)]
+            pub tool_wire_policy: pl_model::protocol::ToolWirePolicy,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub apply_patch_tool_type: Option<pl_model::protocol::ApplyPatchToolType>,
+            #[serde(default)]
+            pub capabilities: AccountCapabilitySelection,
+            pub catalog: AccountModelCatalogConfig,
+            #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+            pub model_enabled_overrides: BTreeMap<String, bool>,
+            $($extra)*
+        }
+    };
 }
+
+frozen_account!(Account36,);
+frozen_account!(
+    Account37,
+    #[serde(default, skip_serializing_if = "pl_model::config::RemoteCompactionPolicy::is_auto")]
+    pub remote_compaction_policy: pl_model::config::RemoteCompactionPolicy,
+);
 
 fn default_enabled() -> bool {
     true

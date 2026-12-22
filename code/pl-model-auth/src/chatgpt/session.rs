@@ -1,8 +1,7 @@
+use super::ChatGptAccountInfo;
 use super::{
-    CHATGPT_ISSUER, CHATGPT_RESOURCE, CODEX_CLIENT_ID, CODEX_RESOURCE, ChatGptAuthError,
-    DIRECT_SCOPE, TokenResponse, exchange, now, oauth_client,
+    CHATGPT_ISSUER, CHATGPT_RESOURCE, ChatGptAuthError, TokenResponse, exchange, now, oauth_client,
 };
-use super::{ChatGptAccountInfo, CodexAccountInfo};
 use oauth2::TokenResponse as _;
 use std::path::PathBuf;
 use std::sync::{
@@ -16,19 +15,35 @@ use tokio::sync::watch;
 const LOCK_DEADLINE: Duration = Duration::from_secs(30);
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 
-/// A complete protected keyring payload, never a settings/document/wire value.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatGptCredentialState {
+    PendingVerification,
+    Connected,
+    ReauthorizationRequired,
+    SignedOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatGptSignOut {
+    RemoteConfirmed,
+    LocalOnly,
+}
+
+/// A protected registration/session payload, never a settings/document/wire value.
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatGptCredentialRecord {
     pub schema_version: u32,
-    pub registration_id: String,
-    pub account: ChatGptAccountInfo,
+    pub credential_generation: String,
+    pub issued_client_id: String,
+    pub account: Option<ChatGptAccountInfo>,
+    pub state: ChatGptCredentialState,
     pub ext_agent_host_id: String,
-    pub access_token: String,
-    pub refresh_token: String,
-    pub id_token: String,
-    pub scopes: Vec<String>,
-    pub expires_at: i64,
+    pub access_token: Option<String>,
+    pub refresh_token: Option<String>,
+    pub id_token: Option<String>,
+    pub expires_at: Option<i64>,
     pub earliest_refresh_at: Option<i64>,
     /// Persisted *before* sending a rotating refresh. Any ambiguous failure requires login,
     /// including across process restart; the old one-use refresh is never replayed.
@@ -42,6 +57,25 @@ impl std::fmt::Debug for ChatGptCredentialRecord {
 }
 
 impl ChatGptCredentialRecord {
+    pub fn pending(issued_client_id: String, host_id: String) -> Result<Self, ChatGptAuthError> {
+        let record = Self {
+            schema_version: 2,
+            credential_generation: oauth2::CsrfToken::new_random().secret().clone(),
+            issued_client_id,
+            account: None,
+            state: ChatGptCredentialState::PendingVerification,
+            ext_agent_host_id: host_id,
+            access_token: None,
+            refresh_token: None,
+            id_token: None,
+            expires_at: None,
+            earliest_refresh_at: None,
+            refresh_in_flight: false,
+        };
+        record.validate()?;
+        Ok(record)
+    }
+
     pub(super) fn from_response(
         account: ChatGptAccountInfo,
         host_id: String,
@@ -52,72 +86,108 @@ impl ChatGptCredentialRecord {
         if response.token_type() != &oauth2::basic::BasicTokenType::Bearer {
             return Err(ChatGptAuthError::InvalidIdentity);
         }
-        let scopes: Vec<_> = response
-            .scopes()
-            .into_iter()
-            .flatten()
-            .map(|scope| scope.as_str().to_owned())
-            .collect();
-        if account.codex.is_none() && !scopes.iter().any(|scope| scope == DIRECT_SCOPE) {
-            return Err(ChatGptAuthError::MissingPlanPermission);
-        }
         let expires = response
             .expires_in()
             .filter(|expiry| expiry.as_secs() > 0)
-            .ok_or(ChatGptAuthError::InvalidIdentity)?
-            .as_secs();
+            .map(|expiry| expiry.as_secs());
         let refresh_token = response
             .refresh_token()
             .filter(|token| !token.secret().is_empty())
-            .ok_or(ChatGptAuthError::InvalidIdentity)?
-            .secret()
-            .clone();
-        let record = Self {
-            schema_version: 1,
+            .map(|token| token.secret().clone());
+        let expires_at = expires
+            .map(|expires| {
+                saved_at
+                    .checked_add(
+                        i64::try_from(expires).map_err(|_| ChatGptAuthError::InvalidIdentity)?,
+                    )
+                    .ok_or(ChatGptAuthError::InvalidIdentity)
+            })
+            .transpose()?;
+        let mut record = Self {
+            schema_version: 2,
             // Cryptographically random, opaque local ownership generation; not the OAuth client ID.
-            registration_id: oauth2::CsrfToken::new_random().secret().clone(),
-            account,
+            credential_generation: oauth2::CsrfToken::new_random().secret().clone(),
+            issued_client_id: account.issued_client_id.clone(),
+            account: Some(account),
+            state: ChatGptCredentialState::Connected,
             ext_agent_host_id: host_id,
-            access_token: response.access_token().secret().clone(),
+            access_token: Some(response.access_token().secret().clone()),
             refresh_token,
-            id_token,
-            scopes,
-            expires_at: saved_at
-                .checked_add(i64::try_from(expires).map_err(|_| ChatGptAuthError::InvalidIdentity)?)
-                .ok_or(ChatGptAuthError::InvalidIdentity)?,
+            id_token: Some(id_token),
+            expires_at,
             earliest_refresh_at: response.extra_fields().earliest_refresh_at,
             refresh_in_flight: false,
         };
+        if record
+            .access_token
+            .as_ref()
+            .is_none_or(|token| token.is_empty())
+            || record.expires_at.is_none()
+        {
+            record.clear_session(ChatGptCredentialState::ReauthorizationRequired, true);
+        }
         record.validate()?;
         Ok(record)
     }
 
     pub fn validate(&self) -> Result<(), ChatGptAuthError> {
-        if self.schema_version != 1
-            || self.registration_id.is_empty()
-            || self.account.issuer != CHATGPT_ISSUER
-            || self.account.subject.is_empty()
-            || self.account.client_id.is_empty()
-            || self.account.client_id == "dynamic_agent_client"
-            || self.access_token.is_empty()
-            || self.refresh_token.is_empty()
-            || self.id_token.is_empty()
+        if self.schema_version != 2
+            || self.credential_generation.is_empty()
+            || !super::authorization::valid_client_id(&self.issued_client_id)
+            || !self.ext_agent_host_id.starts_with("urn:uuid:")
+            || self.account.as_ref().is_some_and(|account| {
+                account.issuer != CHATGPT_ISSUER
+                    || account.subject.trim().is_empty()
+                    || account.issued_client_id != self.issued_client_id
+            })
+            || [&self.access_token, &self.refresh_token, &self.id_token]
+                .into_iter()
+                .flatten()
+                .any(|token| token.is_empty())
         {
             return Err(ChatGptAuthError::InvalidIdentity);
         }
-        if self.account.codex.as_ref().is_some_and(|codex| {
-            self.account.client_id != CODEX_CLIENT_ID || codex.account_id.is_empty()
-        }) || (self.account.codex.is_none() && self.account.client_id == CODEX_CLIENT_ID)
-        {
-            return Err(ChatGptAuthError::InvalidIdentity);
-        }
-        if !self.account.plan_usage_enabled
-            || (self.account.codex.is_none()
-                && !self.scopes.iter().any(|scope| scope == DIRECT_SCOPE))
-        {
-            return Err(ChatGptAuthError::MissingPlanPermission);
+        match self.state {
+            ChatGptCredentialState::PendingVerification
+                if self.account.is_none()
+                    && self.access_token.is_none()
+                    && self.refresh_token.is_none()
+                    && self.id_token.is_none()
+                    && self.expires_at.is_none()
+                    && !self.refresh_in_flight => {}
+            ChatGptCredentialState::Connected
+                if self.account.is_some()
+                    && self.access_token.is_some()
+                    && self.id_token.is_some()
+                    && self.expires_at.is_some() => {}
+            ChatGptCredentialState::ReauthorizationRequired
+                if self.account.is_some()
+                    && self.access_token.is_none()
+                    && self.refresh_token.is_none()
+                    && self.expires_at.is_none()
+                    && !self.refresh_in_flight => {}
+            ChatGptCredentialState::SignedOut
+                if self.account.is_some()
+                    && self.access_token.is_none()
+                    && self.refresh_token.is_none()
+                    && self.id_token.is_none()
+                    && self.expires_at.is_none()
+                    && !self.refresh_in_flight => {}
+            _ => return Err(ChatGptAuthError::InvalidIdentity),
         }
         Ok(())
+    }
+
+    fn clear_session(&mut self, state: ChatGptCredentialState, retain_id_hint: bool) {
+        self.state = state;
+        self.access_token = None;
+        self.refresh_token = None;
+        if !retain_id_hint {
+            self.id_token = None;
+        }
+        self.expires_at = None;
+        self.earliest_refresh_at = None;
+        self.refresh_in_flight = false;
     }
 }
 
@@ -150,6 +220,7 @@ struct SessionInner {
     inflight: Mutex<Option<Arc<Resolution>>>,
     revoked: AtomicBool,
     failed: AtomicBool,
+    config_error: AtomicBool,
 }
 
 /// One owner-level token resolution. The account lock, the strict durable reads and any
@@ -325,31 +396,95 @@ impl ChatGptSession {
         record.validate()?;
         Ok(Self {
             inner: Arc::new(SessionInner {
-                registration: record.registration_id.clone(),
-                identity: record.account.clone(),
+                registration: record.credential_generation.clone(),
+                identity: record
+                    .account
+                    .clone()
+                    .ok_or(ChatGptAuthError::InvalidIdentity)?,
                 storage,
                 lock_path,
                 inflight: Mutex::new(None),
                 revoked: AtomicBool::new(false),
                 failed: AtomicBool::new(false),
+                config_error: AtomicBool::new(false),
             }),
         })
     }
 
-    pub fn revoke(&self) {
+    /// Stops this owner immediately and completes local cleanup even if its caller drops
+    /// Local-only invalidation for sessions replaced by another owner. Late refreshes
+    /// from this owner must not publish, but no remote revocation is attempted here.
+    pub fn revoke_local(&self) {
         self.inner.revoked.store(true, Ordering::Release);
     }
 
+    /// the future after the task has started. Other owners serialize on the same file lock.
+    pub async fn sign_out(&self) -> Result<ChatGptSignOut, ChatGptAuthError> {
+        self.sign_out_with_http(Arc::new(exchange)).await
+    }
+
+    async fn sign_out_with_http<F, Fut>(
+        &self,
+        http: Arc<F>,
+    ) -> Result<ChatGptSignOut, ChatGptAuthError>
+    where
+        F: Fn(oauth2::HttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<oauth2::HttpResponse, ChatGptAuthError>>
+            + Send
+            + 'static,
+    {
+        self.inner.revoked.store(true, Ordering::Release);
+        let owner = self.inner.clone();
+        tokio::spawn(async move {
+            let resolution = Arc::new(Resolution::new());
+            resolution.waiters.store(1, Ordering::SeqCst);
+            let lock =
+                Arc::new(acquire_lock(&owner, &resolution).await.map_err(
+                    |outcome| match outcome {
+                        ResolutionOutcome::Failed(error) => error,
+                        _ => ChatGptAuthError::Storage,
+                    },
+                )?);
+            let mut record = blocking_io(&lock, {
+                let storage = owner.storage.clone();
+                move || storage.load()
+            })
+            .await??;
+            record.validate()?;
+            if record.credential_generation != owner.registration
+                || record
+                    .account
+                    .as_ref()
+                    .is_none_or(|account| !account.same_registration(&owner.identity))
+            {
+                return Err(ChatGptAuthError::Revoked);
+            }
+            // A previously dispatched rotating refresh has an unknown result; its old
+            // token cannot establish whether the remote replacement was revoked.
+            let refresh_token = if !record.refresh_in_flight {
+                record.refresh_token.clone()
+            } else {
+                None
+            };
+            let issued_client_id = record.issued_client_id.clone();
+            // Commit local sign-out before network I/O so a crash cannot reactivate it.
+            record.clear_session(ChatGptCredentialState::SignedOut, false);
+            persist_and_read(&lock, &owner, record).await?;
+            if let Some(token) = refresh_token {
+                Ok(revoke_remote(http.clone(), &issued_client_id, &token).await)
+            } else {
+                Ok(ChatGptSignOut::LocalOnly)
+            }
+        })
+        .await
+        .map_err(|_| ChatGptAuthError::Storage)?
+    }
+
     pub fn validate_account_resource(
-        account: &ChatGptAccountInfo,
+        _account: &ChatGptAccountInfo,
         base_url: &str,
     ) -> Result<(), ChatGptAuthError> {
-        let resource = if account.codex.is_some() {
-            CODEX_RESOURCE
-        } else {
-            CHATGPT_RESOURCE
-        };
-        if base_url != resource {
+        if base_url != CHATGPT_RESOURCE {
             return Err(ChatGptAuthError::UnsupportedResource);
         }
         Ok(())
@@ -357,10 +492,6 @@ impl ChatGptSession {
 
     pub fn validate_resource(&self, base_url: &str) -> Result<(), ChatGptAuthError> {
         Self::validate_account_resource(&self.inner.identity, base_url)
-    }
-
-    pub fn codex_account(&self) -> Option<&CodexAccountInfo> {
-        self.inner.identity.codex.as_ref()
     }
 
     /// Route clones share this owner. Interprocess locking precedes strict re-read, so no
@@ -391,7 +522,7 @@ impl ChatGptSession {
                 published: false,
             };
             tokio::spawn(async move {
-                let outcome = resolve_locked(&slot.owner, &slot.resolution, &*http).await;
+                let outcome = resolve_locked(&slot.owner, &slot.resolution, http.clone()).await;
                 slot.finish(outcome);
             });
         }
@@ -404,10 +535,95 @@ impl ChatGptSession {
     }
 }
 
+async fn revoke_remote<F, Fut>(http: Arc<F>, client_id: &str, token: &str) -> ChatGptSignOut
+where
+    F: Fn(oauth2::HttpRequest) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<oauth2::HttpResponse, ChatGptAuthError>>
+        + Send
+        + 'static,
+{
+    let operation = async {
+        let mut discovery_response = None;
+        for attempt in 0..3 {
+            let discovery = oauth2::http::Request::builder()
+                .method("GET")
+                .uri("https://auth.openai.com/.well-known/openid-configuration")
+                .body(Vec::new())
+                .map_err(|_| ChatGptAuthError::InvalidIdentity)?;
+            match (http.as_ref())(discovery).await {
+                Ok(response) if response.status() == oauth2::http::StatusCode::OK => {
+                    discovery_response = Some(response);
+                    break;
+                }
+                Ok(response) if !response.status().is_server_error() => {
+                    return Err(ChatGptAuthError::Network);
+                }
+                _ if attempt == 2 => return Err(ChatGptAuthError::Network),
+                _ => tokio::time::sleep(Duration::from_millis(100 * (1 << attempt))).await,
+            }
+        }
+        let response = discovery_response.ok_or(ChatGptAuthError::Network)?;
+        let metadata: serde_json::Value = serde_json::from_slice(response.body())
+            .map_err(|_| ChatGptAuthError::InvalidIdentity)?;
+        if metadata.get("issuer").and_then(|v| v.as_str()) != Some(CHATGPT_ISSUER) {
+            return Err(ChatGptAuthError::InvalidIdentity);
+        }
+        let endpoint = metadata
+            .get("revocation_endpoint")
+            .and_then(|v| v.as_str())
+            .and_then(|value| url::Url::parse(value).ok())
+            .filter(|url| {
+                url.scheme() == "https"
+                    && url.host_str() == Some("auth.openai.com")
+                    && url.port_or_known_default() == Some(443)
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.fragment().is_none()
+            })
+            .ok_or(ChatGptAuthError::InvalidIdentity)?;
+        let client = oauth_client(client_id).set_revocation_url(
+            oauth2::RevocationUrl::new(endpoint.into())
+                .map_err(|_| ChatGptAuthError::InvalidIdentity)?,
+        );
+        let revoke_client = http.clone();
+        let checked_http = move |request| {
+            let revoke_client = revoke_client.clone();
+            async move {
+                let response = (revoke_client.as_ref())(request).await?;
+                if response.status().is_server_error() {
+                    Err(ChatGptAuthError::Network)
+                } else {
+                    Ok(response)
+                }
+            }
+        };
+        for attempt in 0..3 {
+            let result = client
+                .revoke_token(oauth2::StandardRevocableToken::RefreshToken(
+                    oauth2::RefreshToken::new(token.to_owned()),
+                ))
+                .map_err(|_| ChatGptAuthError::InvalidIdentity)?;
+            match result.request_async(&checked_http).await {
+                Ok(()) => return Ok(()),
+                Err(oauth2::RequestTokenError::Request(_)) if attempt < 2 => {
+                    tokio::time::sleep(Duration::from_millis(100 * (1 << attempt))).await;
+                }
+                Err(_) => return Err(ChatGptAuthError::Network),
+            }
+        }
+        Err(ChatGptAuthError::Network)
+    };
+    if super::within_operation_limit(operation).await.is_ok() {
+        ChatGptSignOut::RemoteConfirmed
+    } else {
+        ChatGptSignOut::LocalOnly
+    }
+}
+
 async fn resolve_locked<F, Fut>(
     owner: &Arc<SessionInner>,
     resolution: &Arc<Resolution>,
-    http: &F,
+    http: Arc<F>,
 ) -> ResolutionOutcome
 where
     F: Fn(oauth2::HttpRequest) -> Fut + Send + Sync + 'static,
@@ -420,6 +636,9 @@ where
     }
     if owner.failed.load(Ordering::Acquire) {
         return ResolutionOutcome::Failed(ChatGptAuthError::ReauthorizationRequired);
+    }
+    if owner.config_error.load(Ordering::Acquire) {
+        return ResolutionOutcome::Failed(ChatGptAuthError::InvalidClient);
     }
     let account_lock = match acquire_lock(owner, resolution).await {
         Ok(lock) => Arc::new(lock),
@@ -440,8 +659,11 @@ where
     if let Err(error) = record.validate() {
         return ResolutionOutcome::Failed(error);
     }
-    if record.registration_id != owner.registration
-        || record.account != owner.identity
+    if record.credential_generation != owner.registration
+        || record
+            .account
+            .as_ref()
+            .is_none_or(|account| !account.same_registration(&owner.identity))
         || owner.revoked.load(Ordering::Acquire)
     {
         return ResolutionOutcome::Failed(ChatGptAuthError::Revoked);
@@ -449,13 +671,27 @@ where
     if record.refresh_in_flight {
         return ResolutionOutcome::Failed(ChatGptAuthError::ReauthorizationRequired);
     }
+    if record.state != ChatGptCredentialState::Connected {
+        return ResolutionOutcome::Failed(ChatGptAuthError::ReauthorizationRequired);
+    }
+    if !record
+        .account
+        .as_ref()
+        .is_some_and(ChatGptAccountInfo::plan_usage_enabled)
+    {
+        return ResolutionOutcome::Failed(ChatGptAuthError::MissingPlanPermission);
+    }
     let time = now();
-    if record.expires_at > time + 60
+    let expires_at = record.expires_at.expect("validated connected record");
+    if record.refresh_token.is_none() && expires_at > time {
+        return ResolutionOutcome::Token(record.access_token.expect("validated connected record"));
+    }
+    if expires_at > time + 60
         || record
             .earliest_refresh_at
-            .is_some_and(|earliest| time < earliest && record.expires_at > time)
+            .is_some_and(|earliest| time < earliest && expires_at > time)
     {
-        return ResolutionOutcome::Token(record.access_token);
+        return ResolutionOutcome::Token(record.access_token.expect("validated connected record"));
     }
     if record
         .earliest_refresh_at
@@ -463,49 +699,74 @@ where
     {
         return ResolutionOutcome::Failed(ChatGptAuthError::Expired);
     }
+    if record.refresh_token.is_none() {
+        record.clear_session(ChatGptCredentialState::ReauthorizationRequired, true);
+        if let Err(error) = persist_and_read(&account_lock, owner, record).await {
+            return ResolutionOutcome::Failed(error);
+        }
+        return ResolutionOutcome::Failed(ChatGptAuthError::ReauthorizationRequired);
+    }
     // Commit point. From here on the rotation must finish or leave the durable one-use
     // marker behind, so no caller can still withdraw it.
     if owner.abandon_if_unobserved(resolution) {
         return ResolutionOutcome::Abandoned;
     }
     record.refresh_in_flight = true;
-    if let Err(error) = blocking_io(&account_lock, {
-        let storage = owner.storage.clone();
-        let expected = owner.registration.clone();
-        let marked = record.clone();
-        move || storage.persist(&expected, &marked)
-    })
-    .await
-    .and_then(|result| result)
-    {
+    if let Err(error) = persist_and_read(&account_lock, owner, record.clone()).await {
         return ResolutionOutcome::Failed(error);
     }
     // Cancellation after this point also leaves the durable one-use marker intact.
     owner.failed.store(true, Ordering::Release);
     let mut next = match super::within_operation_limit(async {
-        let client = oauth_client(&record.account.client_id);
-        let refresh_token = oauth2::RefreshToken::new(record.refresh_token.clone());
-        let mut grant = client.exchange_refresh_token(&refresh_token);
-        if record.account.codex.is_none() {
-            grant = grant.add_extra_param("resource", CHATGPT_RESOURCE);
-        }
+        let client = oauth_client(&record.issued_client_id);
+        let refresh_token =
+            oauth2::RefreshToken::new(record.refresh_token.clone().expect("checked refresh token"));
+        let grant = client
+            .exchange_refresh_token(&refresh_token)
+            .add_extra_param("resource", CHATGPT_RESOURCE);
+        let refresh_client = http.clone();
+        let checked_http = move |request| {
+            let refresh_client = refresh_client.clone();
+            async move {
+                let response = (refresh_client.as_ref())(request).await?;
+                if response.status().is_server_error() || response.status().as_u16() == 429 {
+                    return Err(ChatGptAuthError::Network);
+                }
+                Ok(response)
+            }
+        };
         let response = grant
-            .request_async(http)
+            .request_async(&checked_http)
             .await
-            .map_err(|_| ChatGptAuthError::ReauthorizationRequired)?;
+            .map_err(|error| match error {
+                oauth2::RequestTokenError::ServerResponse(error) => match error.error().as_ref() {
+                    "invalid_grant"
+                    | "invalid_refresh_token"
+                    | "token_expired"
+                    | "refresh_token_expired"
+                    | "refresh_token_invalidated"
+                    | "refresh_token_reused" => ChatGptAuthError::ReauthorizationRequired,
+                    "invalid_client" => ChatGptAuthError::InvalidClient,
+                    _ => ChatGptAuthError::Network,
+                },
+                oauth2::RequestTokenError::Request(ChatGptAuthError::RequestNotSent) => {
+                    ChatGptAuthError::RequestNotSent
+                }
+                _ => ChatGptAuthError::Network,
+            })?;
         // A refresh ID token, if present, must still validate against the selected registration.
         // Ordinary refreshes may omit it. Never replace a retained token with unverified bytes.
         let retained_id_token = if let Some(id_token) = &response.extra_fields().id_token {
             let metadata = openidconnect::core::CoreProviderMetadata::discover_async(
                 openidconnect::IssuerUrl::new(CHATGPT_ISSUER.into())
                     .map_err(|_| ChatGptAuthError::InvalidIdentity)?,
-                http,
+                http.as_ref(),
             )
             .await
             .map_err(|_| ChatGptAuthError::InvalidIdentity)?;
             let client = openidconnect::core::CoreClient::from_provider_metadata(
                 metadata,
-                openidconnect::ClientId::new(record.account.client_id.clone()),
+                openidconnect::ClientId::new(record.issued_client_id.clone()),
                 None,
             );
             // OIDC refresh responses need not repeat the original authorization nonce.
@@ -513,16 +774,11 @@ where
             let claims = id_token
                 .claims(&verifier, |_: Option<&openidconnect::Nonce>| Ok(()))
                 .map_err(|_| ChatGptAuthError::InvalidIdentity)?;
-            if claims.subject().as_str() != record.account.subject {
-                return Err(ChatGptAuthError::InvalidIdentity);
-            }
-            if let Some(codex) = &record.account.codex
-                && claims
-                    .additional_claims()
-                    .auth
+            if Some(claims.subject().as_str())
+                != record
+                    .account
                     .as_ref()
-                    .and_then(|auth| auth.chatgpt_account_id.as_ref())
-                    != Some(&codex.account_id)
+                    .map(|account| account.subject.as_str())
             {
                 return Err(ChatGptAuthError::InvalidIdentity);
             }
@@ -543,11 +799,18 @@ where
             }
             id_token.to_string()
         } else {
-            record.id_token.clone()
+            record.id_token.clone().expect("validated connected record")
         };
+        let mut account = record.account.clone().expect("validated connected record");
+        if let Some(scopes) = response.scopes() {
+            account.granted_scopes = scopes
+                .iter()
+                .map(|scope| scope.as_str().to_owned())
+                .collect();
+        }
         ChatGptCredentialRecord::from_response(
-            record.account,
-            record.ext_agent_host_id,
+            account,
+            record.ext_agent_host_id.clone(),
             retained_id_token,
             response,
             now(),
@@ -556,25 +819,73 @@ where
     .await
     {
         Ok(next) => next,
-        Err(error) => return ResolutionOutcome::Failed(error),
+        Err(error) => {
+            match error {
+                ChatGptAuthError::ReauthorizationRequired => {
+                    record.clear_session(ChatGptCredentialState::ReauthorizationRequired, false);
+                    if let Err(error) = persist_and_read(&account_lock, owner, record).await {
+                        return ResolutionOutcome::Failed(error);
+                    }
+                    owner.failed.store(false, Ordering::Release);
+                }
+                ChatGptAuthError::InvalidClient => {
+                    record.refresh_in_flight = false;
+                    if let Err(error) = persist_and_read(&account_lock, owner, record).await {
+                        return ResolutionOutcome::Failed(error);
+                    }
+                    owner.config_error.store(true, Ordering::Release);
+                    owner.failed.store(false, Ordering::Release);
+                }
+                ChatGptAuthError::RequestNotSent => {
+                    record.refresh_in_flight = false;
+                    if let Err(error) = persist_and_read(&account_lock, owner, record).await {
+                        return ResolutionOutcome::Failed(error);
+                    }
+                    owner.failed.store(false, Ordering::Release);
+                }
+                _ => {}
+            }
+            return ResolutionOutcome::Failed(error);
+        }
     };
-    next.registration_id = owner.registration.clone();
+    next.credential_generation = owner.registration.clone();
     if owner.revoked.load(Ordering::Acquire) {
         return ResolutionOutcome::Failed(ChatGptAuthError::Revoked);
     }
-    if let Err(error) = blocking_io(&account_lock, {
-        let storage = owner.storage.clone();
-        let expected = owner.registration.clone();
-        let rotated = next.clone();
-        move || storage.persist(&expected, &rotated)
-    })
-    .await
-    .and_then(|result| result)
-    {
+    if let Err(error) = persist_and_read(&account_lock, owner, next.clone()).await {
         return ResolutionOutcome::Failed(error);
     }
     owner.failed.store(false, Ordering::Release);
-    ResolutionOutcome::Token(next.access_token)
+    if next.state != ChatGptCredentialState::Connected {
+        return ResolutionOutcome::Failed(ChatGptAuthError::ReauthorizationRequired);
+    }
+    if !next
+        .account
+        .as_ref()
+        .is_some_and(ChatGptAccountInfo::plan_usage_enabled)
+    {
+        return ResolutionOutcome::Failed(ChatGptAuthError::MissingPlanPermission);
+    }
+    ResolutionOutcome::Token(next.access_token.expect("validated connected record"))
+}
+
+async fn persist_and_read(
+    lock: &Arc<std::fs::File>,
+    owner: &Arc<SessionInner>,
+    record: ChatGptCredentialRecord,
+) -> Result<(), ChatGptAuthError> {
+    blocking_io(lock, {
+        let storage = owner.storage.clone();
+        let expected = owner.registration.clone();
+        move || {
+            storage.persist(&expected, &record)?;
+            if storage.load()? != record {
+                return Err(ChatGptAuthError::Storage);
+            }
+            Ok(())
+        }
+    })
+    .await?
 }
 
 /// The account lock is shared with host replacement and delete. Both the open and each
@@ -650,8 +961,7 @@ impl pl_protocol::credential::BearerCredential for ChatGptSession {
     }
 
     fn workspace_id(&self) -> Option<&str> {
-        self.codex_account()
-            .map(|account| account.account_id.as_str())
+        None
     }
 
     fn token<'a>(&'a self, resource: &'a str) -> pl_protocol::credential::TokenFuture<'a> {

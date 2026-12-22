@@ -7,18 +7,22 @@ use serde::{Deserialize, Serialize};
 pub struct ChatGptAccountInfo {
     pub issuer: String,
     pub subject: String,
-    pub client_id: String,
+    pub issued_client_id: String,
     pub email: Option<String>,
-    pub plan_usage_enabled: bool,
-    /// Selected Codex workspace from the verified ID token. Older, independent
-    /// plan-sharing registrations retain their original resource and credentials.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex: Option<CodexAccountInfo>,
+    pub granted_scopes: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CodexAccountInfo {
-    pub account_id: String,
-    pub plan_type: Option<String>,
+impl ChatGptAccountInfo {
+    /// This is an OAuth grant, not a subscription or billing guarantee.
+    pub fn plan_usage_enabled(&self) -> bool {
+        self.granted_scopes
+            .iter()
+            .any(|scope| scope == super::DIRECT_SCOPE)
+    }
+
+    pub(super) fn same_registration(&self, other: &Self) -> bool {
+        self.issuer == other.issuer
+            && self.subject == other.subject
+            && self.issued_client_id == other.issued_client_id
+    }
 }

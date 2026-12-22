@@ -14,7 +14,7 @@ use item::{
 };
 
 /// SSE 流事件原始结构（从 JSON 解析）
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[allow(dead_code)]
 pub struct SseStreamEvent {
     pub id: Option<String>,
@@ -183,21 +183,6 @@ fn reported_model(event: &SseStreamEvent) -> Option<String> {
         .or_else(|| event.model.clone())
 }
 
-pub(crate) fn is_interrupted_incomplete_event(event: &SseStreamEvent) -> bool {
-    event.kind == "response.incomplete"
-        && event
-            .response
-            .as_ref()
-            .and_then(|response| response.get("incomplete_details"))
-            .and_then(|details| details.get("reason"))
-            .and_then(serde_json::Value::as_str)
-            == Some("interrupted")
-}
-
-pub(super) fn item_is_completed(item: &serde_json::Value) -> bool {
-    item.get("status").and_then(serde_json::Value::as_str) == Some("completed")
-}
-
 fn model_declaration_is_terminal(event: &SseStreamEvent) -> bool {
     matches!(
         event.kind.as_str(),
@@ -286,18 +271,6 @@ fn process_sse_event(event: &SseStreamEvent) -> Option<StreamEventBatch> {
                 .as_ref()
                 .and_then(|r| r.get("id")?.as_str().map(String::from)),
         })),
-
-        "response.incomplete" if is_interrupted_incomplete_event(event) => {
-            Some(StreamEventBatch::Many(vec![
-                ModelStreamEvent::IncompleteToolInputsDiscarded,
-                ModelStreamEvent::Completed {
-                    response_id: event
-                        .response
-                        .as_ref()
-                        .and_then(|r| r.get("id")?.as_str().map(String::from)),
-                },
-            ]))
-        }
 
         _ => None,
     }

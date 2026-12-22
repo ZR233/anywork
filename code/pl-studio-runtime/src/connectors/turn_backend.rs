@@ -133,7 +133,14 @@ impl StudioConnectorLane {
             .resolve_route(crate::config::root_agent_route_id(), &selector)?;
         validate_credential(&route)?;
         let search = crate::agent_host::tools::web_search(&config, &route)?;
-        let model = configured_model(&route, None, None, self.instructions.clone(), None)?;
+        let model = configured_model(
+            &route,
+            None,
+            None,
+            self.instructions.clone(),
+            None,
+            Default::default(),
+        )?;
         let id = bot
             .store
             .runtime_state

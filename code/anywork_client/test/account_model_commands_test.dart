@@ -169,6 +169,60 @@ AccountSummary _summary(AccountsTestRuntime runtime) =>
 const _enabledKey = 'model:enabled:7:account:online';
 
 void main() {
+  test('model picker does not reuse a cached ChatGPT directory after plan access is lost', () {
+    const stamp = ResourceStamp(
+      resourceKey: 'settings',
+      ownerEpoch: 'owner',
+      revision: 1,
+    );
+    final directory = ModelDirectoryState(
+      accounts: {
+        _identity: AccountResource(
+          stamp: stamp,
+          value: AccountModelCatalog(
+            identity: _identity,
+            models: [_model],
+            status: const ModelCatalogStatusView(),
+          ),
+        ),
+      },
+    );
+    for (final (connection, expectedModels, usesChatGptPlan) in [
+      (null, ['online'], false),
+      (ChatGptConnectionState.connectedWithSubscription, ['online'], true),
+      (ChatGptConnectionState.connectedWithoutSubscription, <String>[], false),
+      (ChatGptConnectionState.signedOut, <String>[], false),
+    ]) {
+      final accounts = AccountsState(
+        stamp: stamp,
+        accounts: [
+          AccountSummary(
+            identity: _identity,
+            name: 'Account',
+            isDefault: false,
+            billingKind: BillingKind.subscription,
+            chatgptConnection: connection,
+            capabilities: const AccountCapabilities(
+              setDefault: true,
+              edit: true,
+              remove: true,
+              queryUsage: false,
+              syncModels: true,
+              editModels: true,
+              acpAuth: false,
+            ),
+          ),
+        ],
+      );
+      final pickerAccount = modelSelectionAccounts(accounts, directory).single;
+      expect(
+        pickerAccount.models.map((model) => model.modelId),
+        expectedModels,
+      );
+      expect(pickerAccount.usesChatGptPlan, usesChatGptPlan);
+    }
+  });
+
   test('rapid enabled intents preserve concurrent account fields without a settings refresh', () async {
     final transport = _Transport();
     final client = _client(transport);

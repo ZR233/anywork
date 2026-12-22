@@ -1,5 +1,6 @@
 import '../../statistics/agent/domain/agent_statistics_models.dart'
     show BillingKind;
+import '../../accounts/domain/account_authentication.dart';
 import '../../accounts/domain/account_identity.dart';
 import '../../accounts/domain/account_intents.dart';
 import '../../accounts/domain/account_values.dart';
@@ -94,6 +95,7 @@ final class ModelSelectionAccount {
     required this.name,
     this.brandKey,
     required this.billingKind,
+    this.usesChatGptPlan = false,
     this.enabled = true,
     required Iterable<AccountModelView> models,
   }) : models = List.unmodifiable(models);
@@ -101,6 +103,7 @@ final class ModelSelectionAccount {
   final String name;
   final String? brandKey;
   final BillingKind? billingKind;
+  final bool usesChatGptPlan;
   final bool enabled;
   final List<AccountModelView> models;
   Iterable<AccountModelView> modelsFor({ModelType? type}) => models.where(
@@ -120,10 +123,16 @@ List<ModelSelectionAccount> modelSelectionAccounts(
         name: account.name,
         brandKey: account.brandKey,
         billingKind: account.billingKind,
+        usesChatGptPlan:
+            account.chatgptConnection ==
+            ChatGptConnectionState.connectedWithSubscription,
         enabled: account.nativeEnabled != false,
         models:
             account.nativeEnabled != false &&
                 !accounts.stale &&
+                (account.chatgptConnection == null ||
+                    account.chatgptConnection ==
+                        ChatGptConnectionState.connectedWithSubscription) &&
                 models.accounts[identity]?.loaded == true
             ? models.accounts[identity]?.value?.models ?? const []
             : const [],

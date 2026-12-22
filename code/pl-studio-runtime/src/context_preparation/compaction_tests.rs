@@ -628,8 +628,14 @@ async fn larger_model_replays_history_directly_even_after_target_failure() -> Re
             .await?,
         pl_model::runtime::ThreadCompactionDecision::Keep
     );
-    let model =
-        crate::agent_host::configured_model(&target_route, Some(modes), None, instructions, None)?;
+    let model = crate::agent_host::configured_model(
+        &target_route,
+        Some(modes),
+        None,
+        instructions,
+        None,
+        Default::default(),
+    )?;
     let update = any_agent::thread::RuntimeBundle::model_only(&thread, &thread.snapshot(), model);
     thread
         .apply_runtime_update(update)
@@ -1028,5 +1034,183 @@ async fn studio_exec_and_patch_programs_reuse_the_reference_on_both_protocols() 
             assert_eq!(tools.len(), 5);
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn siwc_turn_with_checkpoint_but_no_retained_pair_stops_before_request() -> Result<()> {
+    use any_agent::{
+        context::{ContextRecord, ContextSource, OpaquePayload},
+        model::ModelFailureKind,
+        thread::ThreadError,
+    };
+    use pl_model::protocol::{
+        EndpointAuthorization,
+        chatgpt::{ChatGptAvailability, ChatGptSubscription},
+    };
+    use pl_model_auth::chatgpt::{
+        CHATGPT_ISSUER, CHATGPT_RESOURCE, ChatGptAccountInfo, ChatGptAuthError,
+        ChatGptCredentialRecord, ChatGptCredentialState, ChatGptCredentialStorage, ChatGptSession,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    // The route must have a real SIWC owner, but no successful credential IO or
+    // provider dispatch is allowed in a test that stops during context preparation.
+    struct RejectCredentialIo(Arc<AtomicUsize>);
+    impl ChatGptCredentialStorage for RejectCredentialIo {
+        fn load(&self) -> std::result::Result<ChatGptCredentialRecord, ChatGptAuthError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(ChatGptAuthError::Storage)
+        }
+
+        fn persist(
+            &self,
+            _: &str,
+            _: &ChatGptCredentialRecord,
+        ) -> std::result::Result<(), ChatGptAuthError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(ChatGptAuthError::Storage)
+        }
+    }
+
+    let mut config = crate::StudioConfig::default_config()?;
+    let account = AccountId::new("checkpoint-recovery")?;
+    let model_id = "siwc-recovery-fixture";
+    let mut definition = ModelDefinition::compatible(model_id);
+    definition
+        .extra
+        .binding
+        .set_transport(ModelTransportProfile::responses_http());
+    let mut fixture_account = AccountConfig::from_explicit_models(
+        pl_model_openai::endpoint::endpoint(Some(CHATGPT_RESOURCE.into())),
+        vec![definition],
+    );
+    fixture_account.bearer_token = None;
+    fixture_account.bearer_token_env = None;
+    config
+        .models
+        .accounts
+        .insert(account.clone(), fixture_account);
+    let mut route = config.models.resolve_route(
+        crate::config::root_agent_route_id(),
+        &ModelRouteConfig {
+            account_id: account,
+            model_id: model_id.into(),
+            effort: None,
+        },
+    )?;
+    route.endpoint.service_capabilities = Default::default();
+    let credential = ChatGptCredentialRecord {
+        schema_version: 2,
+        credential_generation: "recovery-fixture-generation".into(),
+        issued_client_id: "recovery-fixture-client".into(),
+        account: Some(ChatGptAccountInfo {
+            issuer: CHATGPT_ISSUER.into(),
+            subject: "recovery-fixture-subject".into(),
+            issued_client_id: "recovery-fixture-client".into(),
+            email: None,
+            granted_scopes: vec!["chatgpt.tokens.use.direct".into()],
+        }),
+        state: ChatGptCredentialState::Connected,
+        ext_agent_host_id: "urn:uuid:00000000-0000-4000-8000-000000000001".into(),
+        access_token: Some("synthetic-recovery-access".into()),
+        refresh_token: None,
+        id_token: Some("synthetic-recovery-identity".into()),
+        expires_at: Some(i64::MAX),
+        earliest_refresh_at: None,
+        refresh_in_flight: false,
+    };
+    let scratch = tempfile::tempdir()?;
+    let unexpected_dispatch = Arc::new(AtomicUsize::new(0));
+    route.endpoint.authorization = Some(EndpointAuthorization::new(ChatGptSession::new(
+        &credential,
+        Arc::new(RejectCredentialIo(unexpected_dispatch.clone())),
+        scratch.path().join("credentials.lock"),
+    )?));
+    let availability = ChatGptAvailability::default();
+    availability.publish_catalog(
+        credential.issued_client_id.clone(),
+        credential.credential_generation.clone(),
+        [(model_id.into(), false)].into(),
+    )?;
+    route.endpoint.service_capabilities.chatgpt_subscription = Some(ChatGptSubscription::new(
+        credential.issued_client_id,
+        credential.credential_generation,
+        availability,
+        false,
+    ));
+    let runtime = pl_model::runtime::from_route(&route)?.with_request_admission(Arc::new({
+        let unexpected_dispatch = unexpected_dispatch.clone();
+        move || {
+            unexpected_dispatch.fetch_add(1, Ordering::Relaxed);
+            Err(crate::PureError::ConfigError(
+                "checkpoint recovery fixture forbids provider dispatch".into(),
+            ))
+        }
+    }));
+    let model = ThreadModel::new(runtime, None);
+    let thread = AgentHost::start(
+        "checkpoint-recovery".into(),
+        ModelFactory::new(model.clone()).open_session().await?,
+    )?;
+    let context = thread.snapshot().context;
+    let checkpoint = ContextRecord {
+        id: "retained-opaque".into(),
+        turn_id: None,
+        source: ContextSource::Runtime {
+            source_id: "model.compaction".into(),
+        },
+        content: vec![ContextContent::Opaque {
+            payload: OpaquePayload::new(
+                "pl.model.compaction",
+                1,
+                r#"{"encrypted_content":"offline-fixture"}"#,
+            )?,
+        }],
+        tool_calls: Vec::new(),
+        tool_data: Default::default(),
+    };
+    thread
+        .replace_context(ReplaceContext {
+            expected_revision: context.revision,
+            reason: ContextReplacementReason::Rebuild,
+            records: vec![checkpoint.clone()],
+        })
+        .await?;
+    thread
+        .set_context_preparation(Some(preparer(
+            &route,
+            model,
+            None,
+            load_builtin_catalog().into(),
+        )))
+        .await?;
+    let error = thread
+        .run_turn(turn("recover", "try the original session"))
+        .await
+        .expect_err("missing evidence must block the round");
+    let ThreadError::Model(error) = error else {
+        anyhow::bail!("wrong failure: {error}");
+    };
+    assert_eq!(error.kind, ModelFailureKind::IncompatibleContext);
+    assert!(error.to_string().contains("Original context preserved"));
+    assert!(
+        error
+            .to_string()
+            .contains("start a new session or restore context manually")
+    );
+    assert_eq!(unexpected_dispatch.load(Ordering::Relaxed), 0);
+    assert!(
+        thread
+            .snapshot()
+            .context
+            .records
+            .iter()
+            .any(|record| record == &checkpoint)
+    );
+    thread.close().await?;
     Ok(())
 }

@@ -1,9 +1,9 @@
 import 'dart:async';
 
+import 'package:anywork_client/accounts.dart' show ChatGptSignOutResult;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../platform/external_url_launcher.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../app/routing/app_route.dart';
 import '../state/account_presentations.dart';
@@ -386,37 +386,33 @@ class _AccountEditorConnectorState
           bool isCurrentEditor() =>
               sourceRoute != null &&
               _isCurrent(session, source, owner, sourceRoute);
-          void openAuthorizationUrl(String authorizationUrl) {
-            final safeUrl = safeExternalWebUrl(authorizationUrl);
-            final uri = safeUrl == null ? null : Uri.tryParse(safeUrl);
-            if (safeUrl == null ||
-                uri == null ||
-                uri.scheme != 'https' ||
-                uri.host != 'auth.openai.com') {
-              owner.authorizationOpenFailed();
-              return;
-            }
-            unawaited(
-              ref.read(externalUrlLauncherProvider)(safeUrl).catchError((
-                Object _,
-              ) {
-                if (mounted && isCurrentEditor()) {
-                  owner.authorizationOpenFailed();
-                }
-              }),
+          final l10n = AppLocalizations.of(context);
+          Future<bool> confirmChatGptAction({
+            required String title,
+            required String description,
+            required String action,
+          }) async {
+            if (!isCurrentEditor()) return false;
+            final accepted = await showDialog<bool>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: Text(title),
+                content: Text(description),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(false),
+                    child: Text(l10n.commonCancel),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(true),
+                    child: Text(action),
+                  ),
+                ],
+              ),
             );
+            return accepted == true && mounted && isCurrentEditor();
           }
 
-          if (isCurrentEditor()) {
-            final autoOpenUrl = owner.claimAuthorizationUrlForAutomaticOpen();
-            if (autoOpenUrl != null) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted && isCurrentEditor()) {
-                  openAuthorizationUrl(autoOpenUrl);
-                }
-              });
-            }
-          }
           if (widget.addModel &&
               owner.addModelEntryEditorKey() == null &&
               sourceRoute != null &&
@@ -451,34 +447,92 @@ class _AccountEditorConnectorState
             onAuthenticationChanged: (method) {
               if (isCurrentEditor()) owner.changeAuthentication(method);
             },
-            onStartChatGptLogin: () {
-              if (isCurrentEditor()) unawaited(owner.startChatGptLogin());
+            onStartChatGptLogin: () async {
+              if (!isCurrentEditor()) return;
+              final migrating =
+                  native.savedChatGptConnection ==
+                  ChatGptConnectionState.needsMigration;
+              if (migrating &&
+                  !await confirmChatGptAction(
+                    title: l10n.accountsChatGptConfirmWorkspace,
+                    description: l10n.accountsChatGptConfirmWorkspaceDetails,
+                    action: l10n.accountsChatGptLogin,
+                  )) {
+                return;
+              }
+              await owner.startChatGptLogin(confirmLegacyRebind: migrating);
+            },
+            onRequestChatGptPlanConsent: () async {
+              if (await confirmChatGptAction(
+                title: l10n.accountsChatGptEnablePlanUsage,
+                description: l10n.accountsChatGptPlanConsentDetails,
+                action: l10n.accountsChatGptAuthorize,
+              )) {
+                await owner.startChatGptLogin(requestPlanConsent: true);
+              }
             },
             onCancelChatGptLogin: () {
               if (isCurrentEditor()) unawaited(owner.cancelChatGptLogin());
             },
-            onOpenChatGptAuthorization: () {
-              if (!isCurrentEditor()) return;
-              final authorizationUrl = owner.readChatGptAuthorizationUrl();
-              if (authorizationUrl == null) {
-                owner.authorizationOpenFailed();
-              } else {
-                openAuthorizationUrl(authorizationUrl);
+            onDiscardChatGptPendingRegistration: () {
+              if (isCurrentEditor()) {
+                unawaited(owner.discardChatGptPendingRegistration());
               }
             },
-            onOpenChatGptUsage: () {
-              if (!isCurrentEditor()) return;
-              unawaited(
-                ref
-                    .read(externalUrlLauncherProvider)(
-                      'https://chatgpt.com/settings/usage',
-                    )
-                    .catchError((Object _) {
-                      if (mounted && isCurrentEditor()) {
-                        owner.usageOpenFailed();
-                      }
-                    }),
+            onSignOutChatGpt: () async {
+              if (!await confirmChatGptAction(
+                title: l10n.accountsChatGptSignOut,
+                description: l10n.accountsChatGptSignOutConfirm,
+                action: l10n.accountsChatGptSignOut,
+              )) {
+                return;
+              }
+              final result = await owner.signOutChatGpt();
+              if (!context.mounted || !isCurrentEditor() || result == null) {
+                return;
+              }
+              final localOnly = result == ChatGptSignOutResult.localOnly;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  duration: localOnly
+                      ? const Duration(seconds: 15)
+                      : const Duration(seconds: 4),
+                  content: Text(
+                    localOnly
+                        ? l10n.accountsChatGptSignedOutLocalOnly
+                        : l10n.accountsChatGptSignedOutRemoteConfirmed,
+                  ),
+                  action: localOnly
+                      ? SnackBarAction(
+                          label: l10n.accountsChatGptOpenSettings,
+                          onPressed: () {
+                            if (mounted) {
+                              unawaited(
+                                openAccountLink(
+                                  context,
+                                  ref,
+                                  'https://chatgpt.com/#settings',
+                                  l10n.accountsChatGptOpenSettingsFailed,
+                                ),
+                              );
+                            }
+                          },
+                        )
+                      : null,
+                ),
               );
+            },
+            onOpenChatGptUsage: () {
+              if (isCurrentEditor()) {
+                unawaited(
+                  openAccountLink(
+                    context,
+                    ref,
+                    chatGptManageUsageUrl,
+                    l10n.accountsChatGptOpenUsageFailed,
+                  ),
+                );
+              }
             },
             onTemplateChanged: _switchTemplate,
             onBillingChanged: owner.changeBilling,

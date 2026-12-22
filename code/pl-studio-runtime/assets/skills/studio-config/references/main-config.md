@@ -1,6 +1,6 @@
 # Main configuration
 
-`<studio-home>/config.toml` is UTF-8 TOML with `schema_version = 37`. A missing
+`<studio-home>/config.toml` is UTF-8 TOML with `schema_version = 38`. A missing
 file uses in-memory defaults in interactive hosts; `anywk exec` requires an existing
 file and fails strictly. An invalid existing file is an error. Use Settings
 to create accounts from templates and preserve their provider-specific metadata.
@@ -153,14 +153,8 @@ Local and SSH ACP instances expose enabled host workspace and skill tools throug
 `anywork_` names, using the same source and permission owners as ordinary sessions.
 LSP uses the actual execution workspace and shared language-service lease. The
 external agent's own local tools are not a sandboxed replacement for host tools.
-ACP `anywork_skill_manage` takes the complete original operation under `input`,
-for example `{"input":{"action":"delete","name":"example"}}`. Its schema is
-projected from the complete author schema by the common JSON-value adapter;
-Native `skill_manage` remains unchanged. Text/Grammar tools use the same strict
-`input` carrier with a string, including `anywork_apply_patch`; inspect the current
-catalog rather than sending the old `patch` field. Object-shaped JSON tools keep
-their declared arguments. The common adapter preserves schema reference scope;
-generated `anywork.invalid` schema IDs are local identifiers, not network services.
+Use the current tool catalog for tool names and argument schemas rather than
+copying a call from another session or execution mode.
 
 ## Accounts and model routes
 
@@ -168,7 +162,7 @@ This minimal API-account example requires a real credential supplied through the
 environment. Do not replace an existing file wholesale with this example:
 
 ```toml
-schema_version = 37
+schema_version = 38
 
 [models.accounts.deepseek]
 template = "deepseek"
@@ -196,6 +190,53 @@ from the URL. Optional
 Use the account editor for protocol-specific capabilities, manual model definitions
 and connection settings so their typed validation remains visible.
 
+### ChatGPT subscription sign-in
+
+`authentication = "chatGpt"` on the Native `openai` template (`protocol = "open_ai"`)
+means OpenAI's official Sign in with ChatGPT (SIWC) for open-source clients. The
+account is bound to `base_url = "https://api.openai.com/v1"`: inference uses
+Responses over HTTP (`/v1/responses`), and model discovery uses `/v1/models`
+without a client-version parameter. There is no Codex endpoint or API Key
+fallback. Custom URLs, `bearer_token`, `bearer_token_env`, and `Authorization`
+overrides at either account or model level are rejected. Use a separate API Key
+connection when you need an API credential or custom endpoint.
+
+In Settings, open or add a Native OpenAI account and start **Sign in with ChatGPT**.
+Complete authorization in the system browser on the Studio host. The app chooses
+an available loopback port for each login; there is no callback port to configure.
+Save the account after the identity is verified. A browser login alone does not
+replace a saved connection. If connected without subscription access, explicitly
+choose **Enable plan usage** and grant permission before running inference.
+Normal reauthorization reuses the account's issued client ID; to connect a
+different account or workspace, add a separate account instead.
+
+Refresh the saved account's model list and try a small request with a model from
+that list. A bundled or manual model cannot be made eligible by an override if
+the account's current official catalog does not include it. A successful list
+refresh alone does not prove inference works. anywork does not query or display
+remaining subscription quota, reset times, or an inferred plan tier. Use
+[Manage usage](https://chatgpt.com/settings/usage) to check usage with ChatGPT.
+
+#### Reconnect after upgrading
+
+The app migrates existing schema-37 files; do not change the version header by
+hand. API Key accounts and other providers keep their configurations and
+credentials. Existing SIWC connections keep their original issued client ID
+and protected credentials. For subscription accounts, the migration changes
+`remote_compaction_policy = "enabled"` to `"auto"` (the default).
+
+An old Codex subscription connection keeps its account ID, saved routes and
+model overrides, but is marked `authentication = "chatGpt"` and
+`chatgpt_needs_migration = true`. Its old credentials cannot be reused. The
+account stays visible, but inference and model discovery are blocked until
+reauthorized; quota queries are no longer supported, even after reconnecting.
+
+Open the existing account in Settings, choose **Reconnect with ChatGPT**, and
+confirm the workspace rebind. Select the intended ChatGPT account and workspace
+in the browser, grant plan usage, then save the verified connection. A successful
+save clears the migration flag. Do not clear it or fill in identity fields by
+hand: cancelling or failing to save leaves the account needing migration.
+
 ### Remote compaction policy
 
 Set the policy inside the Native account table, for example:
@@ -206,13 +247,19 @@ remote_compaction_policy = "disabled"
 ```
 
 This snippet is a field to add to the existing account table, not a complete
-account. The default is `"auto"`; omit the field to restore Auto. Auto uses
-native remote compaction for verified official OpenAI API and Codex OAuth
-resources unless an explicit capability declaration says otherwise. Legacy
-SIWC OAuth and unknown compatible resources use text summaries by default.
-`"enabled"` attempts native compaction on Responses and returns errors without
-automatically retrying as a text summary. `"disabled"` uses text summaries but
-can still replay compatible checkpoints already in the conversation.
+account. The default is `"auto"`; omit the field to restore Auto. For API Key
+accounts, Auto uses native remote compaction only when the effective Responses
+service capabilities declare it. `"enabled"` attempts native compaction on
+Responses and returns errors without retrying as a text summary. `"disabled"`
+uses text summaries but can still replay compatible checkpoints already in the
+conversation.
+
+ChatGPT subscriptions always use text summaries with either `"auto"` or
+`"disabled"` and cannot replay native compaction checkpoints. `"enabled"` is
+rejected even with an explicit capability override; change it to `"auto"` or
+remove the field. If an existing session cannot replay a checkpoint, preserve
+the original and rebuild from retained history, start a new session, or restore
+context manually.
 
 Only Responses routes are affected. To verify the setting, reload after a file
 edit or reopen the saved Settings account, then check the actual implementation
@@ -485,7 +532,8 @@ A failed refresh keeps the last successful inventory. To force-enable a bundled
 model, turn it on in the account's model list or set its exact ID to `true` in
 this table. A `false` entry disables the model. Removing an entry restores
 automatic enablement. Model availability still requires valid capabilities and
-credentials.
+credentials. These defaults and overrides do not bypass the
+[ChatGPT subscription catalog requirement](#chatgpt-subscription-sign-in).
 
 `[models.accounts.<id>.catalog.auto_compact_overrides]` maps model IDs to positive
 integer thresholds up to 90% of the known maximum context (inclusive, rounded down). Removing the key restores the current automatic value across all protocols (Gemini, OpenAI, and compatible endpoints). For bundled models and members matching an account’s bundled catalog ID, the automatic default takes 90% of the provider’s `context_window` (or `max_context_window` if absent) and caps it at `auto_compact_token_limit` when supplied. For online models without a bundled counterpart and unbundled manual models, an omitted `auto_compact_token_limit` defaults to `min(256000, floor(window * 90%))` when context is declared (or stays disabled if 90% floors to `0`) and `256000` when context is unknown, without writing the fallback into `config.toml`; an explicit `auto_compact_token_limit` is still honored (capped at 90% when context is known). Unknown context and prices can be omitted.
@@ -498,12 +546,17 @@ API credentials saved in Settings use the protected credential store with servic
 clearing it is an explicit operation. Never retrieve a secret to populate an editor
 or put it in TOML, logs or screenshots.
 
-ChatGPT subscription accounts use the product's official browser login and protected
-token storage. Do not construct OAuth metadata, import another application's token
-files, change authentication by relabeling billing, or copy access/refresh/ID tokens.
-Reconnect through Settings. Credential transaction journals and refresh markers are
-runtime-owned; preserve them on errors. Changing Studio home does not bypass pending
-credential transactions. A login or model listing does not prove quota or inference.
+For ChatGPT subscription credentials, use the [Settings sign-in flow](#chatgpt-subscription-sign-in).
+Do not hand-edit `chatgpt_account`, import another application's token files, or
+copy tokens into TOML or diagnostics. Changing the billing policy does not change
+authentication. To switch back to API Key authentication, provide a new API key;
+the subscription credentials are not reused.
+
+Subscription authentication changes commit the configuration and protected
+credentials together. If Settings reports a concurrent change, reopen the account
+before retrying. If startup or reload reports pending credential recovery, preserve
+the files and diagnostics. Do not delete transaction records or refresh markers,
+manually restore old tokens, or switch Studio home to bypass recovery.
 
 ## Runtime and delegation
 
@@ -656,4 +709,6 @@ while business tool paths refer to the real SSH workspace. Command receipts,
 stdin, task wait/results and cancellation must use the original returned identity;
 an accepted cancellation is not proof of remote process exit.
 
-`runtime.tool_capabilities.exec` controls the managed command capability. Native sessions use `tools.exec` and `proc` inside `run_code`. ACP uses the command capabilities provided by Host MCP. `run_code` can still orchestrate other enabled tools when commands are disabled.
+`runtime.tool_capabilities.exec` controls managed commands, including those exposed
+to ACP by Host MCP. It does not disable unrelated tools or control commands that
+the external ACP agent runs on its own.

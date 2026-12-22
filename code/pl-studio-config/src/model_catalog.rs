@@ -208,7 +208,10 @@ pub fn reconcile(
             // 当前查询身份已有成功文件时先验证并使用它，不再回看退役身份的旧快照。
             let cached = match read_cache(directory, id, query.identity(), account, migrate_model) {
                 Ok(Some(cache)) => Ok(Some(cache)),
-                Ok(None) => import_legacy_cache(directory, id, query, account, migrate_model),
+                Ok(None) if !query.uses_chatgpt_subscription() => {
+                    import_legacy_cache(directory, id, query, account, migrate_model)
+                }
+                Ok(None) => Ok(None),
                 Err(warning) => Err(warning),
             };
             match cached {
@@ -229,22 +232,61 @@ fn adopt_cached(observation: &mut Observation, cache: SuccessCache) {
     observation.cache = Some(cache);
 }
 
-pub fn effective(
+/// Prepare effective declarations without changing existing SIWC bindings.
+pub(crate) fn stage_effective<'a>(
     desired: &StudioConfig,
     observations: &BTreeMap<AccountId, Observation>,
+    retain_subscription: impl Fn(&AccountId) -> Option<&'a AccountConfig>,
 ) -> Result<StudioConfig> {
     let mut config = desired.clone();
     for (id, account) in &mut config.models.accounts {
-        account.clear_model_catalog_overlay();
-        if let Some(cache) = observations
-            .get(id)
-            .and_then(|observation| observation.cache.as_ref())
+        if account.uses_chatgpt_subscription()
+            && let Some(retained) = retain_subscription(id)
         {
-            account.set_model_catalog_overlay(cache.models.clone())?;
+            // Carry the previously published declaration without reviving an admission
+            // invalidated by a failing query while unrelated settings are being edited.
+            *account = retained.clone();
+        } else {
+            stage_overlay(account, observations.get(id))?;
         }
     }
     config.models.reconcile_model_catalog()?;
     Ok(config)
+}
+
+/// A probe changes one account. In particular, do not stage (and later republish) other
+/// subscriptions' old snapshots when their live grants may already have been invalidated.
+pub(crate) fn stage_catalog_update(
+    current: &StudioConfig,
+    id: &AccountId,
+    observation: &Observation,
+) -> Result<StudioConfig> {
+    let mut config = current.clone();
+    let account = config
+        .models
+        .accounts
+        .get_mut(id)
+        .ok_or_else(|| PureError::ConfigError("model observation account is missing".into()))?;
+    stage_overlay(account, Some(observation))?;
+    config.models.reconcile_model_catalog()?;
+    Ok(config)
+}
+
+fn stage_overlay(account: &mut AccountConfig, observation: Option<&Observation>) -> Result<()> {
+    account.clear_model_catalog_overlay();
+    if let Some(observation) = observation
+        && let Some(cache) = &observation.cache
+    {
+        if account.uses_chatgpt_subscription() {
+            let identity = observation.identity.as_deref().ok_or_else(|| {
+                PureError::ConfigError("ChatGPT catalog observation has no query identity".into())
+            })?;
+            account.set_chatgpt_catalog_overlay(identity, cache.models.clone())?;
+        } else {
+            account.set_model_catalog_overlay(cache.models.clone())?;
+        }
+    }
+    Ok(())
 }
 
 /// 当前查询身份的成功文件；旧 schema 只在这里升级为 3，成员与时间保真。
@@ -259,6 +301,7 @@ fn read_cache(
     let Some(file) = read_cache_file(
         &path,
         &full_identity(account_id, identity),
+        account.uses_chatgpt_subscription().then_some(identity),
         account,
         migrate_model,
     )?
@@ -313,6 +356,7 @@ enum LegacyImportPhase {
 fn read_cache_file(
     path: &Path,
     expected_identity: &str,
+    subscription_identity: Option<&str>,
     account: &AccountConfig,
     migrate_model: LegacyModelUpgrade,
 ) -> std::result::Result<Option<CachedFile>, CacheWarning> {
@@ -330,6 +374,10 @@ fn read_cache_file(
     }
     let mut value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| CacheWarning::Schema)?;
+    if value.is_null() && subscription_identity.is_some() {
+        // A durable invalidation has no reusable inventory or ETag.
+        return Ok(None);
+    }
     let schema = value
         .get("schema")
         .and_then(serde_json::Value::as_u64)
@@ -385,10 +433,19 @@ fn read_cache_file(
     {
         return Err(CacheWarning::Declaration);
     }
-    let mut checked = account.clone();
-    checked
-        .set_model_catalog_overlay(cache.models.clone())
-        .map_err(|_| CacheWarning::Declaration)?;
+    if let Some(identity) = subscription_identity {
+        if !cache.is_verified() {
+            return Err(CacheWarning::Identity);
+        }
+        account
+            .validate_chatgpt_catalog_overlay(identity, &cache.models)
+            .map_err(|_| CacheWarning::Declaration)?;
+    } else {
+        let mut checked = account.clone();
+        checked
+            .set_model_catalog_overlay(cache.models.clone())
+            .map_err(|_| CacheWarning::Declaration)?;
+    }
     Ok(Some(CachedFile {
         cache,
         bytes,
@@ -407,28 +464,14 @@ fn import_legacy_cache(
     account: &AccountConfig,
     migrate_model: LegacyModelUpgrade,
 ) -> std::result::Result<Option<SuccessCache>, CacheWarning> {
-    let retired = query.retired_catalog_identities();
-    let previous = query.previous_identity_for_migration();
-    let previous_path = cache_path(directory, account_id, previous);
-    // 退役版本按从新到旧认领：最近一次成功快照最接近当前目录契约。
-    let mut legacy = None;
-    for identity in &retired {
-        if cache_path(directory, account_id, identity)
-            .try_exists()
-            .map_err(|_| CacheWarning::Read)?
-        {
-            legacy = Some(identity.as_str());
-            break;
-        }
+    if query.uses_chatgpt_subscription() {
+        return Ok(None);
     }
-    let legacy = match legacy {
-        Some(identity) => identity,
-        None if previous_path.try_exists().map_err(|_| CacheWarning::Read)? => previous,
-        None => query.legacy_v1_identity_for_migration(),
-    };
+    let legacy = query.legacy_v1_identity_for_migration();
     let legacy_path = cache_path(directory, account_id, legacy);
     let source_identity = full_identity(account_id, legacy);
-    let Some(source) = read_cache_file(&legacy_path, &source_identity, account, migrate_model)?
+    let Some(source) =
+        read_cache_file(&legacy_path, &source_identity, None, account, migrate_model)?
     else {
         return Ok(None);
     };
@@ -524,6 +567,15 @@ fn cache_path(directory: &Path, account: &AccountId, query: &str) -> PathBuf {
         .join("model.json")
 }
 
+/// Replace the exact identity's snapshot with an empty record using the same durable writer.
+pub(crate) fn invalidate_subscription_cache(
+    directory: &Path,
+    account: &AccountId,
+    identity: &str,
+) -> Result<()> {
+    write_bytes_atomically(&cache_path(directory, account, identity), b"null")
+}
+
 pub fn query_error(error: ModelCatalogQueryError) -> Result<CatalogError> {
     Ok(match error {
         ModelCatalogQueryError::Definition(error) => return Err(error.into()),
@@ -548,69 +600,29 @@ mod tests {
     use pl_model::{config::ModelCatalogId, protocol::providers::openai};
 
     #[test]
-    fn catalog_version_upgrade_keeps_offline_models_without_reusing_etag() {
+    fn api_catalog_identity_upgrade_keeps_offline_models_without_reusing_etag() {
         let account = AccountConfig::from_bundled_catalog(
             openai::endpoint(None),
             ModelCatalogId::new("openai").unwrap(),
             Vec::new(),
         );
         let query = ModelCatalogQuery::for_account(&account).unwrap();
-        let retired = query.retired_catalog_identities();
-        let slugs = ["from-0.177.3", "from-0.170.0"];
-        assert_eq!(
-            retired.len(),
-            slugs.len(),
-            "every previously shipped catalog version stays adoptable"
-        );
         let id = AccountId::new("test").unwrap();
-        let snapshot = |slug: &str| {
-            let mut model = ModelDefinition::compatible(slug);
-            model
-                .extra
-                .binding
-                .set_transport(pl_model::model::ModelTransportProfile::responses_websocket());
-            model
-        };
-
-        // 每个退役版本各自升级：离线模型保留，旧 ETag 不参与条件请求。
-        for (identity, slug) in retired.iter().zip(slugs) {
-            let directory = tempfile::tempdir().unwrap();
-            SuccessCache::new(
-                &id,
-                identity,
-                Some("old".into()),
-                vec![snapshot(slug)],
-                1,
-                1,
-            )
-            .persist(directory.path(), &id, identity)
-            .unwrap();
-            let imported = import_legacy_cache(directory.path(), &id, &query, &account, Ok)
-                .unwrap()
-                .unwrap();
-            assert_eq!(imported.models[0].base.slug, slug);
-            assert!(!imported.is_verified());
-            assert_eq!(imported.query_etag(), None);
-        }
-
-        // 两份退役快照并存时认领最晚退役的那一份。
+        let mut model = ModelDefinition::compatible("historical");
+        model
+            .extra
+            .binding
+            .set_transport(pl_model::model::ModelTransportProfile::responses_websocket());
         let directory = tempfile::tempdir().unwrap();
-        for (identity, slug) in retired.iter().zip(slugs) {
-            SuccessCache::new(
-                &id,
-                identity,
-                Some("old".into()),
-                vec![snapshot(slug)],
-                1,
-                1,
-            )
-            .persist(directory.path(), &id, identity)
+        let legacy = query.legacy_v1_identity_for_migration();
+        SuccessCache::new(&id, legacy, Some("old".into()), vec![model], 1, 1)
+            .persist(directory.path(), &id, legacy)
             .unwrap();
-        }
+
         let imported = import_legacy_cache(directory.path(), &id, &query, &account, Ok)
             .unwrap()
             .unwrap();
-        assert_eq!(imported.models[0].base.slug, slugs[0]);
+        assert_eq!(imported.models[0].base.slug, "historical");
         assert!(!imported.is_verified());
         assert_eq!(imported.query_etag(), None);
     }

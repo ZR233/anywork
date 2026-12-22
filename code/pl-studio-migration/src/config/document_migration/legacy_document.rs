@@ -27,7 +27,7 @@ pub fn legacy_account_policy(
     match legacy_mode {
         LegacyOpenAiCompactionMode::RemoteV2 => Ok(RemoteCompactionPolicy::default()),
         LegacyOpenAiCompactionMode::Local => {
-            if account_uses_responses(account)? {
+            if account.uses_chatgpt_subscription() || account_uses_responses(account)? {
                 Ok(RemoteCompactionPolicy::Disabled)
             } else {
                 Ok(RemoteCompactionPolicy::default())
@@ -290,8 +290,14 @@ mod tests {
 
     #[test]
     fn current_schema_rejects_the_legacy_global_field() {
-        let error = decode_main(Path::new("config.toml"), &legacy_toml(37, Some("local")))
-            .expect_err("the current schema rejects the legacy global field");
+        let error = decode_main(
+            Path::new("config.toml"),
+            &legacy_toml(
+                pl_studio_config::STUDIO_CONFIG_SCHEMA_VERSION,
+                Some("local"),
+            ),
+        )
+        .expect_err("the current schema rejects the legacy global field");
         let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
         let mut rejected = false;
         while let Some(current) = cause {
@@ -306,12 +312,20 @@ mod tests {
 
     #[test]
     fn current_schema_admits_only_its_own_version() {
-        let historical = decode_main(Path::new("config.toml"), &legacy_toml(36, None))
+        let path = Path::new("config.toml");
+        let current = pl_studio_config::STUDIO_CONFIG_SCHEMA_VERSION;
+        decode_main(path, &legacy_toml(current, None)).expect("the current schema is admitted");
+
+        let historical = decode_main(path, &legacy_toml(36, None))
             .expect_err("a historical schema needs maintenance");
         assert!(historical.is::<LegacyDocument>(), "{historical:?}");
-        let future = decode_main(Path::new("config.toml"), &legacy_toml(38, None))
+
+        let future = decode_main(path, &legacy_toml(current + 1, None))
             .expect_err("a future schema is rejected");
-        assert!(!future.is::<LegacyDocument>(), "{future:?}");
+        assert!(
+            future.is::<pl_studio_config::toml_schema::DocumentMigrationFailed>(),
+            "{future:?}"
+        );
     }
 
     #[test]

@@ -6,13 +6,14 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
 
-use super::account::{Account, Account36};
+use super::account::{Account, Account36, Account37};
 use super::billing;
+use super::chatgpt;
 use super::wire::ModelDeclaration34;
 use crate::toml_schema::{self, LoadedDocument};
 use pl_model::config::AccountConfig;
 use pl_studio_config::current_document::{MainDocument, VERSION_KEY, main_schema_version};
-use pl_studio_config::document_wire::{MainWire, Models};
+use pl_studio_config::document_wire::{CurrentMainWire, MainWire, Models};
 
 const ENTITY: &str = "studio-config";
 /// The last schema that already used the current account shape and the current prices.
@@ -32,6 +33,32 @@ version!(MainV34, "34.0.0", MainWire<Account<ModelDeclaration34>>);
 version!(MainV35, "35.0.0", MainWire<Account<ModelDeclaration34>>);
 
 version!(MainV36, "36.0.0", MainWire<Account36>);
+
+version!(MainV37, "37.0.0", CurrentMainWire<Account37>);
+
+// `MigratesTo` is infallible; carry the checked result out of the versioned step
+// rather than dropping invalid identity evidence or panicking inside it.
+struct MainV38(Result<MainDocument>);
+
+impl Versioned for MainV38 {
+    const VERSION: &'static str = MainDocument::VERSION;
+}
+
+impl MigratesTo<MainV38> for MainV37 {
+    fn migrate(self) -> MainV38 {
+        MainV38((|| {
+            let mut document = serde_json::to_value(self.0)?;
+            for account in document["models"]["accounts"]
+                .as_object_mut()
+                .context("invalid legacy account collection")?
+                .values_mut()
+            {
+                chatgpt::migrate_account(account)?;
+            }
+            Ok(serde_json::from_value(document)?)
+        })())
+    }
+}
 
 impl MigratesTo<MainV35> for MainV34 {
     fn migrate(self) -> MainV35 {
@@ -90,6 +117,7 @@ impl MainV35 {
                     }
                 }
             }
+            chatgpt::migrate_account(account)?;
             let mut current: AccountConfig = serde_json::from_value(account.clone())?;
             // Model declarations do not attest to a single tariff for all routes.
             // In particular, do not promote an inherited official fallback to account-wide pricing.
@@ -142,6 +170,24 @@ pub fn load_main(path: &Path, content: &str) -> Result<LoadedDocument<MainDocume
             "admit",
             anyhow::anyhow!("unsupported document schema"),
         ));
+    }
+    if source == Some(37) {
+        let frozen: MainV37 = toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
+        let document = frozen.migrate().0.map_err(|error| {
+            toml_schema::migration_error(
+                path,
+                ENTITY,
+                source,
+                target,
+                "migrate subscription bindings",
+                error,
+            )
+        })?;
+        return Ok(LoadedDocument {
+            document,
+            source_version: 37,
+            migrated: true,
+        });
     }
     let (legacy, source_version) = match source {
         // Schema 36 already used the current account shape and the current prices. It
@@ -220,7 +266,9 @@ fn current_accounts(document: MainWire<Account36>) -> Result<MainWire<AccountCon
         .accounts
         .into_iter()
         .map(|(id, account)| {
-            let current: AccountConfig = serde_json::from_value(serde_json::to_value(&account)?)?;
+            let mut account = serde_json::to_value(&account)?;
+            chatgpt::migrate_account(&mut account)?;
+            let current: AccountConfig = serde_json::from_value(account)?;
             Ok((id, current))
         })
         .collect::<Result<BTreeMap<String, AccountConfig>>>()?;
@@ -326,6 +374,10 @@ mod tests {
 
     #[test]
     fn load_main_rejects_retired_and_invalid_headers_fail_closed() {
+        let future = format!(
+            "schema_version = {}\n",
+            pl_studio_config::STUDIO_CONFIG_SCHEMA_VERSION + 1
+        );
         for raw in [
             "schema_version = 0
 ",
@@ -333,8 +385,7 @@ mod tests {
 ",
             "schema_version = 33
 ",
-            "schema_version = 38
-",
+            future.as_str(),
             "schema_version = -1
 ",
             "schema_version = 4294967296
@@ -432,9 +483,12 @@ mod tests {
              [models.accounts.codex-account.chatgpt_account]\n\
              issuer = \"https://auth.openai.com\"\n\
              subject = \"subject-1\"\n\
-             clientId = \"client-1\"\n\
+             clientId = \"app_EMoamEEZ73f0CkXaXp7hrann\"\n\
              email = \"user@example.test\"\n\
              planUsageEnabled = true\n\
+             \n\
+             [models.accounts.codex-account.chatgpt_account.codex]\n\
+             accountId = \"old-workspace\"\n\
              \n\
              [models.accounts.codex-account.catalog]\n\
              source = \"bundled\"\n\
@@ -468,8 +522,10 @@ mod tests {
             codex["chatgpt_account"]["issuer"],
             "https://auth.openai.com"
         );
-        assert_eq!(codex["chatgpt_account"]["clientId"], "client-1");
-        assert_eq!(codex["chatgpt_account"]["planUsageEnabled"], true);
+        assert_eq!(codex["chatgpt_account"]["issuedClientId"], "");
+        assert_eq!(codex["chatgpt_account"]["subject"], "subject-1");
+        assert_eq!(codex["chatgpt_needs_migration"], true);
+        assert!(codex["chatgpt_account"].get("codex").is_none());
         assert!(codex.get("remote_compaction_policy").is_none());
         Ok(())
     }
@@ -525,8 +581,317 @@ mod tests {
         let encoded = loaded.document.encode()?;
         let again = load_main(Path::new("saved.toml"), &encoded)?;
         assert!(!again.migrated);
-        assert_eq!(again.source_version, 37);
+        assert_eq!(
+            again.source_version,
+            pl_studio_config::STUDIO_CONFIG_SCHEMA_VERSION
+        );
         assert_eq!(again.document, loaded.document);
+        Ok(())
+    }
+
+    const SCHEMA_37: &str = r#"
+schema_version = 37
+
+[mode_model_routes."mode.auto"]
+account_id = "old"
+model_id = "retained-model"
+
+[runtime]
+remote_mount_enabled = false
+
+[models.accounts.api]
+name = "Custom API"
+base_url = "https://api.example.test/v1"
+protocol = "open_ai"
+authentication = "apiKey"
+bearer_token_env = "CUSTOM_API_KEY"
+remote_compaction_policy = "enabled"
+
+[models.accounts.api.catalog]
+source = "bundled"
+catalog = "openai"
+
+[models.accounts.siwc]
+name = "Existing SIWC"
+template = "openai"
+base_url = "https://api.openai.com/v1"
+protocol = "open_ai"
+authentication = "chatGpt"
+remote_compaction_policy = "enabled"
+
+[models.accounts.siwc.catalog]
+source = "bundled"
+catalog = "openai"
+
+[models.accounts.siwc.chatgpt_account]
+issuer = "https://auth.openai.com"
+subject = "siwc-subject"
+clientId = "issued-siwc-id"
+email = "siwc@example.test"
+planUsageEnabled = true
+
+[models.accounts.old]
+name = "Old connection"
+template = "openai"
+base_url = "https://chatgpt.com/backend-api/codex"
+protocol = "open_ai"
+authentication = "chatGpt"
+remote_compaction_policy = "enabled"
+
+[models.accounts.old.catalog]
+source = "bundled"
+catalog = "openai"
+
+[models.accounts.old.chatgpt_account]
+issuer = "https://auth.openai.com"
+subject = "old-subject"
+clientId = "app_EMoamEEZ73f0CkXaXp7hrann"
+email = "old@example.test"
+planUsageEnabled = true
+
+[models.accounts.old.chatgpt_account.codex]
+accountId = "old-workspace"
+"#;
+
+    // The display/route slug was deliberately different from the provider's request
+    // model ID. This was valid before SIWC required exact official slugs.
+    const RETIRED_MODEL_ALIAS: &str = r#"
+[[models.accounts.old.catalog.additional_models]]
+base.slug = "retained-model"
+extra.binding.request.api_model = "official-old-slug"
+extra.binding.request.headers.X-Account-Id = "old-workspace"
+"#;
+
+    fn assert_retired_alias_preserved(account: &AccountConfig) -> Result<()> {
+        let declaration = account
+            .model_overrides()
+            .iter()
+            .find(|declaration| declaration.base.slug == "retained-model")
+            .expect("saved alias declaration must be preserved");
+        assert_eq!(
+            declaration.extra["binding"]["request"]["api_model"],
+            "official-old-slug"
+        );
+        assert_eq!(
+            declaration.extra["binding"]["request"]["headers"]["X-Account-Id"],
+            "old-workspace"
+        );
+        assert!(account.selectable_catalog(None)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn schema_37_preserves_references_without_admitting_retired_models() -> Result<()> {
+        let path = Path::new("saved.toml");
+        // Keep the unavailable override in this regression. The protected credential
+        // test below exercises a different failure after document validation succeeds.
+        let source = format!(
+            "{SCHEMA_37}{RETIRED_MODEL_ALIAS}\n[models.accounts.old.model_enabled_overrides]\nwithdrawn-model = true\n"
+        );
+        let loaded = load_main(path, &source)?;
+        assert_eq!(loaded.source_version, 37);
+        assert!(loaded.migrated);
+        let accounts = &loaded.document.0.models.accounts;
+        assert_eq!(accounts["api"].base_url, "https://api.example.test/v1");
+        assert_eq!(
+            accounts["api"].bearer_token_env.as_deref(),
+            Some("CUSTOM_API_KEY")
+        );
+        assert_eq!(
+            accounts["api"].remote_compaction_policy,
+            RemoteCompactionPolicy::Enabled
+        );
+        for id in ["siwc", "old"] {
+            assert!(accounts[id].uses_chatgpt_subscription());
+            assert_eq!(
+                accounts[id].remote_compaction_policy,
+                RemoteCompactionPolicy::Auto
+            );
+        }
+        let siwc = accounts["siwc"].chatgpt_account.as_ref().unwrap();
+        assert_eq!(siwc.issuer, "https://auth.openai.com");
+        assert_eq!(siwc.subject, "siwc-subject");
+        assert_eq!(siwc.issued_client_id, "issued-siwc-id");
+        assert!(siwc.granted_scopes.is_empty());
+        assert!(!accounts["siwc"].chatgpt_needs_migration);
+        let old = &accounts["old"];
+        assert_eq!(old.name, "Old connection");
+        assert_eq!(old.chatgpt_account.as_ref().unwrap().subject, "old-subject");
+        assert_eq!(old.base_url, "https://api.openai.com/v1");
+        assert!(old.chatgpt_needs_migration);
+        assert!(old.discovery_profile()?.is_none());
+        assert_retired_alias_preserved(old)?;
+        assert_eq!(
+            serde_json::to_value(old)?["model_enabled_overrides"]["withdrawn-model"],
+            true
+        );
+        let config = loaded
+            .document
+            .clone()
+            .into_desired_config(|| Ok(Default::default()))?;
+        let route = config.mode_model_routes.values().next().unwrap();
+        assert_eq!(route.account_id.as_str(), "old");
+        assert_eq!(route.model_id, "retained-model");
+        assert!(matches!(
+            config.models.route_availability(route)?,
+            pl_model::config::ModelRouteAvailability::ModelUnavailable { .. }
+        ));
+        assert_eq!(config.runtime.remote_mount_enabled, Some(false));
+        let encoded = loaded.document.encode()?;
+        assert!(!encoded.contains("accountId ="));
+        assert!(encoded.contains("official-old-slug"));
+        assert!(!encoded.contains("app_EMoamEEZ73f0CkXaXp7hrann"));
+        let again = load_main(path, &encoded)?;
+        assert_eq!(again.source_version, 38);
+        assert!(!again.migrated);
+        assert_eq!(again.document, loaded.document);
+        Ok(())
+    }
+
+    #[test]
+    fn schema_37_does_not_infer_authentication_from_subscription_url() {
+        let path = Path::new("saved.toml");
+        let inconsistent = SCHEMA_37.replace("issued-siwc-id", "app_EMoamEEZ73f0CkXaXp7hrann");
+        let error = load_main(path, &inconsistent)
+            .err()
+            .expect("reject fixed client without metadata");
+        assert!(error_mentions(
+            &error,
+            "conflicting historical ChatGPT client"
+        ));
+        let inconsistent =
+            SCHEMA_37.replace("https://api.openai.com/v1", "https://api.example.test/v1");
+        let error = load_main(path, &inconsistent)
+            .err()
+            .expect("reject non-public SIWC resource");
+        assert!(error_mentions(&error, "invalid historical SIWC resource"));
+    }
+
+    #[test]
+    fn schema_37_migrates_only_owned_protected_credentials_in_the_same_commit() -> Result<()> {
+        use crate::config::schema_migration::{prepare_for_startup, resume_for_startup};
+        use pl_studio_config::ConfigPaths;
+        use pl_studio_config::credential::{CredentialStore, MemoryCredentialStore};
+        use pl_studio_config::ports::{AgentDefinitionCatalog, BuiltinChildAgent};
+        use std::collections::BTreeSet;
+        use std::fs;
+
+        struct EmptyAgents;
+        impl AgentDefinitionCatalog for EmptyAgents {
+            fn validate_startup_entries(&self) -> Result<()> {
+                Ok(())
+            }
+            fn child_ids(&self) -> pl_protocol::Result<BTreeSet<String>> {
+                Ok(BTreeSet::new())
+            }
+            fn children(&self) -> pl_protocol::Result<Vec<BuiltinChildAgent>> {
+                Ok(Vec::new())
+            }
+            fn child(&self, _: &str) -> pl_protocol::Result<Option<BuiltinChildAgent>> {
+                Ok(None)
+            }
+            fn is_root_definition_id(&self, _: &str) -> bool {
+                false
+            }
+        }
+
+        let home = tempfile::tempdir()?;
+        let paths = ConfigPaths::from_config_dir(home.path());
+        let source = format!("{SCHEMA_37}{RETIRED_MODEL_ALIAS}");
+        let original = source.as_bytes();
+        fs::write(paths.config_file(), original)?;
+        let credentials = MemoryCredentialStore::default();
+        let registrations = chatgpt::registrations(&source)?;
+        let make_record = |id: &str| -> Result<String> {
+            Ok(serde_json::json!({
+                "schemaVersion": 1,
+                "registrationId": format!("old-generation-{id}"),
+                "account": registrations[id],
+                "extAgentHostId": "urn:uuid:00000000-0000-4000-8000-000000000001",
+                "accessToken": "synthetic-old-access",
+                "refreshToken": "synthetic-old-refresh",
+                "idToken": "synthetic-old-id",
+                "scopes": ["chatgpt.tokens.use.direct"],
+                "expiresAt": 4102444800_i64,
+                "earliestRefreshAt": 4102444700_i64,
+                "refreshInFlight": id == "siwc",
+            })
+            .to_string())
+        };
+        let siwc = make_record("siwc")?;
+        let old = make_record("old")?;
+        credentials.save_strict("api", "synthetic-api-key")?;
+        credentials.save_strict("siwc", &siwc)?;
+        credentials.save_strict("old", "unknown-material")?;
+
+        let write = |path: &Path, bytes: &[u8]| {
+            pl_tool::workspace::write_file_atomically(path, bytes).map_err(Into::into)
+        };
+        let error = prepare_for_startup(&paths, &credentials, Some(original), &write, &EmptyAgents)
+            .expect_err("unknown material must stop the operation");
+        assert!(
+            error_mentions(&error, "historical ChatGPT protected record"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read(paths.config_file())?, original);
+        assert_eq!(
+            credentials.load_strict("old")?.as_deref(),
+            Some("unknown-material")
+        );
+        assert_eq!(
+            credentials.load_strict("siwc")?.as_deref(),
+            Some(siwc.as_str())
+        );
+
+        credentials.save_strict("old", &siwc)?;
+        let error = resume_for_startup(&paths, &credentials, &EmptyAgents)
+            .expect_err("a recognized record belonging to another registration must be preserved");
+        assert!(
+            error_mentions(&error, "historical ChatGPT protected record"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read(paths.config_file())?, original);
+        assert_eq!(
+            credentials.load_strict("old")?.as_deref(),
+            Some(siwc.as_str())
+        );
+        assert_eq!(
+            credentials.load_strict("siwc")?.as_deref(),
+            Some(siwc.as_str())
+        );
+
+        credentials.save_strict("old", &old)?;
+        resume_for_startup(&paths, &credentials, &EmptyAgents)?;
+        let candidate = fs::read_to_string(paths.config_file())?;
+        let current = load_main(paths.config_file(), &candidate)?;
+        assert_eq!(current.source_version, 38);
+        assert_retired_alias_preserved(&current.document.0.models.accounts["old"])?;
+        let route = &current.document.0.mode_model_routes["mode.auto"];
+        assert_eq!(route.account_id, "old");
+        assert_eq!(route.model_id, "retained-model");
+        assert!(credentials.load_strict("old")?.is_none());
+        assert_eq!(
+            credentials.load_strict("api")?.as_deref(),
+            Some("synthetic-api-key")
+        );
+        let retained: serde_json::Value =
+            serde_json::from_str(&credentials.load_strict("siwc")?.unwrap())?;
+        assert_eq!(retained["schemaVersion"], 2);
+        assert_eq!(retained["issuedClientId"], "issued-siwc-id");
+        assert_eq!(retained["credentialGeneration"], "old-generation-siwc");
+        assert_eq!(retained["accessToken"], "synthetic-old-access");
+        assert_eq!(retained["expiresAt"], 4102444800_i64);
+        assert_eq!(retained["refreshInFlight"], true);
+        resume_for_startup(&paths, &credentials, &EmptyAgents)?;
+        prepare_for_startup(
+            &paths,
+            &credentials,
+            Some(candidate.as_bytes()),
+            &write,
+            &EmptyAgents,
+        )?;
+        assert_eq!(fs::read(paths.config_file())?, candidate.as_bytes());
+        assert!(credentials.load_strict("old")?.is_none());
         Ok(())
     }
 }

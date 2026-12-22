@@ -55,7 +55,12 @@ abstract interface class AccountConfigurationPort {
     required String loginId,
     required String editorId,
     required String accountId,
+    required bool confirmLegacyRebind,
+    required bool requestPlanConsent,
   });
+  Future<void> discardChatGptPendingRegistration(String accountId);
+  Future<ChatGptSignOutResult> signOutChatGpt(String accountId);
+
   Future<ChatGptLoginCommandReply> cancelChatGptLogin({
     required String loginId,
     required String editorId,

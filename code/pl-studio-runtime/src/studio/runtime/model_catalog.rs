@@ -28,6 +28,35 @@ struct CatalogPayload {
     account: Option<AccountId>,
     operation_id: String,
     generation: u64,
+    intent: ProbeIntent,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeIntent {
+    Startup,
+    UserRefresh,
+}
+
+type ProbeAdmission = std::result::Result<SyncAccountModelsReply, Arc<TaskCompletion<Result<()>>>>;
+
+fn retry_published_usage(
+    subscription: &pl_model::protocol::chatgpt::ChatGptSubscription,
+    status: &crate::StudioModelCatalogStatus,
+    generation: u64,
+    operation_id: &str,
+) -> crate::Result<()> {
+    if status.supported
+        && status.query_generation == generation
+        && status.operation_id.as_deref() == Some(operation_id)
+        && status.source == crate::StudioModelCatalogSource::Online
+        && status.last_success_at.is_some()
+        && status.error.is_none()
+        && !status.probing
+        && subscription.has_published_catalog()
+    {
+        subscription.retry_usage()?;
+    }
+    Ok(())
 }
 
 async fn wait_probe(task: &TaskCompletion<Result<()>>) -> Result<()> {
@@ -42,7 +71,7 @@ impl super::StudioAccountsHandle<'_> {
         self.runtime
             .catalog
             .models
-            .sync_account_models(request)
+            .sync_account_models(request, ProbeIntent::UserRefresh)
             .await
     }
 }
@@ -66,10 +95,13 @@ impl ModelCatalog {
         let snapshot = self.config.read()?;
         for (id, account) in &snapshot.config.models.accounts {
             if account.discovery_profile()?.is_some() {
-                self.sync_account_models(SyncAccountModelsRequest {
-                    operation_id: format!("startup-model-catalog-{id}"),
-                    account_id: id.to_string(),
-                })
+                self.sync_account_models(
+                    SyncAccountModelsRequest {
+                        operation_id: format!("startup-model-catalog-{id}"),
+                        account_id: id.to_string(),
+                    },
+                    ProbeIntent::Startup,
+                )
                 .await?;
             }
         }
@@ -96,6 +128,7 @@ impl ModelCatalog {
     async fn sync_account_models(
         &self,
         request: SyncAccountModelsRequest,
+        intent: ProbeIntent,
     ) -> Result<SyncAccountModelsReply> {
         super::command_receipts::validate_operation_id(&request.operation_id)?;
         let id = AccountId::new(&request.account_id)?;
@@ -127,6 +160,20 @@ impl ModelCatalog {
             }
             tasks.probes.remove(key);
         }
+        loop {
+            match self.admit_probe(&id, &request, intent)? {
+                Ok(reply) => return Ok(reply),
+                Err(startup) => wait_probe(&startup).await?,
+            }
+        }
+    }
+
+    fn admit_probe(
+        &self,
+        id: &AccountId,
+        request: &SyncAccountModelsRequest,
+        intent: ProbeIntent,
+    ) -> Result<ProbeAdmission> {
         let mut tasks = self.tasks.lock();
         if tasks.probes.is_closing() {
             return Err(crate::StudioError::new(
@@ -137,15 +184,30 @@ impl ModelCatalog {
             .into());
         }
         // Re-read only after taking the same admission gate used by shutdown and replacement.
-        let generation = self.config.model_catalog_generation(&id)?;
-        if let Some(existing) = tasks.probes.get(&id) {
+        let generation = self.config.model_catalog_generation(id)?;
+        if let Some(existing) = tasks.probes.get(id) {
             if existing.generation == generation && !existing.task.is_finished() {
-                return Ok(SyncAccountModelsReply {
+                if intent == ProbeIntent::UserRefresh
+                    && existing.intent == ProbeIntent::Startup
+                    && self
+                        .config
+                        .read()?
+                        .config
+                        .models
+                        .accounts
+                        .get(id)
+                        .is_some_and(pl_model::config::AccountConfig::uses_chatgpt_subscription)
+                {
+                    // A startup result cannot authorize clearing a pause. Once it has
+                    // settled, admit an actual user-owned eligibility check.
+                    return Ok(Err(Arc::clone(&existing.task)));
+                }
+                return Ok(Ok(SyncAccountModelsReply {
                     operation_id: existing.operation_id.clone(),
                     account_id: id.to_string(),
                     query_generation: generation,
                     joined_existing: true,
-                });
+                }));
             }
             existing.cancel.cancel();
         }
@@ -161,9 +223,15 @@ impl ModelCatalog {
         let failure_owner = self.config.clone();
         let failure_account = id.clone();
         let handle = tokio::spawn(async move {
-            let outcome =
-                Self::run_catalog_probe(config, account, generation, operation_id, worker_cancel)
-                    .await;
+            let outcome = Self::run_catalog_probe(
+                config,
+                account,
+                generation,
+                operation_id,
+                intent,
+                worker_cancel,
+            )
+            .await;
             if outcome.is_err() {
                 let publication = tokio::task::spawn_blocking(move || {
                     failure_owner.fail_model_catalog_task(failure_account, generation)
@@ -182,16 +250,17 @@ impl ModelCatalog {
                 account: Some(id.clone()),
                 operation_id: request.operation_id.clone(),
                 generation,
+                intent,
             },
             cancel,
             handle,
         );
-        Ok(SyncAccountModelsReply {
-            operation_id: request.operation_id,
+        Ok(Ok(SyncAccountModelsReply {
+            operation_id: request.operation_id.clone(),
             account_id: id.to_string(),
             query_generation: generation,
             joined_existing: false,
-        })
+        }))
     }
 
     async fn run_catalog_probe(
@@ -199,11 +268,14 @@ impl ModelCatalog {
         account: AccountId,
         generation: u64,
         operation_id: String,
+        intent: ProbeIntent,
         cancel: CancellationToken,
     ) -> Result<()> {
         let owner = config.clone();
+        let probe_account = account.clone();
+        let probe_operation = operation_id.clone();
         let probe = tokio::task::spawn_blocking(move || {
-            owner.begin_model_catalog_probe(account, generation, operation_id)
+            owner.begin_model_catalog_probe(probe_account, generation, probe_operation)
         })
         .await??;
         let Some(probe) = probe else {
@@ -215,10 +287,50 @@ impl ModelCatalog {
             _ = cancel.cancelled() => return Ok(()),
             result = probe.query.execute(probe.previous.as_ref()) => result,
         };
-        let owner = config;
-        // This task is never aborted; blocking atomic commit remains part of its registered join.
-        tokio::task::spawn_blocking(move || owner.finish_model_catalog_probe(probe, result))
-            .await??;
+        let probe_cancellation = probe.cancellation.clone();
+        let retry_usage = intent == ProbeIntent::UserRefresh
+            && probe.query.uses_chatgpt_subscription()
+            && result.is_ok();
+        // This task is never aborted; the commit and eligibility decision both stay
+        // in its registered join. A network response alone cannot clear a pause.
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            config.finish_model_catalog_probe(probe, result)?;
+            if retry_usage {
+                config.with_consistent_snapshot(|settings, catalog| {
+                    if cancel.is_cancelled() || probe_cancellation.is_cancelled() {
+                        return Ok(());
+                    }
+                    let Some(status) = catalog.catalogs.get(&account) else {
+                        return Ok(());
+                    };
+                    if let Some(account) = settings.config.models.accounts.get(&account)
+                        && account.uses_chatgpt_subscription()
+                        && !account.effective_catalog(None)?.is_empty()
+                        && let Some(subscription) = account.to_endpoint()?.chatgpt_subscription()
+                    {
+                        retry_published_usage(subscription, status, generation, &operation_id)?;
+                    }
+                    Ok::<_, crate::PureError>(())
+                })??;
+            }
+            Ok(())
+        })
+        .await??;
+        Ok(())
+    }
+
+    /// Cancel and join probes owned by the account before revoking its credential.
+    pub(super) async fn cancel_account(&self, id: &AccountId) -> Result<()> {
+        let task = {
+            let tasks = self.tasks.lock();
+            tasks.probes.get(id).map(|probe| {
+                probe.cancel.cancel();
+                Arc::clone(&probe.task)
+            })
+        };
+        if let Some(task) = task {
+            wait_probe(&task).await?;
+        }
         Ok(())
     }
 
@@ -252,6 +364,54 @@ impl ModelCatalog {
         }
         let mut tasks = self.tasks.lock();
         tasks.probes.clear();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::retry_published_usage;
+    use crate::{StudioModelCatalogError, StudioModelCatalogSource, StudioModelCatalogStatus};
+    use pl_model::protocol::chatgpt::{ChatGptAvailability, ChatGptSubscription};
+
+    #[test]
+    fn usage_retry_requires_a_successful_publication_of_the_requested_probe() -> crate::Result<()> {
+        let availability = ChatGptAvailability::default();
+        availability.publish_catalog(
+            "issued".into(),
+            "credential".into(),
+            [("gpt".into(), false)].into(),
+        )?;
+        let subscription =
+            ChatGptSubscription::new("issued".into(), "credential".into(), availability, false);
+        subscription.pause_usage();
+        let mut status = StudioModelCatalogStatus {
+            query_generation: 3,
+            operation_id: Some("user-check".into()),
+            supported: true,
+            source: StudioModelCatalogSource::Online,
+            probing: false,
+            last_success_at: Some(1),
+            checked_at: Some(2),
+            error: Some(StudioModelCatalogError::Timeout),
+            cache_warning: None,
+        };
+        retry_published_usage(&subscription, &status, 3, "user-check")?;
+        assert!(
+            subscription.validate_model("gpt", false).is_err(),
+            "old online cache does not prove the explicit recheck succeeded"
+        );
+
+        status.error = None;
+        for (generation, operation) in [(4, "user-check"), (3, "different-check")] {
+            retry_published_usage(&subscription, &status, generation, operation)?;
+            assert!(
+                subscription.validate_model("gpt", false).is_err(),
+                "a different probe cannot release this pause"
+            );
+        }
+        retry_published_usage(&subscription, &status, 3, "user-check")?;
+        subscription.validate_model("gpt", false)?;
         Ok(())
     }
 }

@@ -11,7 +11,7 @@ use super::{
     ResourceWriter, atomic_write, config_resource_path, digest, operation_dir,
     validate_profile_resource_path, write_protected,
 };
-use crate::config::document_migration::{load_main, load_profile};
+use crate::config::document_migration::{chatgpt, load_main, load_profile};
 use pl_studio_config::agent_profile::{system_profile_ids, validate_user_agent_profile_id};
 use pl_studio_config::credential::CredentialStore;
 use pl_studio_config::current_document::MainDocumentExt as _;
@@ -247,7 +247,7 @@ fn read_resource_disk_bytes(paths: &ConfigPaths, relative_path: &str) -> Result<
 
 pub(super) fn prepare(
     paths: &ConfigPaths,
-    _credentials: &dyn CredentialStore,
+    credentials: &dyn CredentialStore,
     original: Option<&[u8]>,
     write: ResourceWriter<'_>,
     agents: &dyn AgentDefinitionCatalog,
@@ -381,7 +381,7 @@ pub(super) fn prepare(
         resources,
     };
     write_journal(&directory, &journal)?;
-    commit(paths, _credentials, &mut journal, write, agents)
+    commit(paths, credentials, &mut journal, write, agents)
 }
 
 pub(super) fn resume(
@@ -419,7 +419,7 @@ fn validate_resources(journal: &Journal, agents: &dyn AgentDefinitionCatalog) ->
                     resource
                         .source_version
                         .is_some_and(|source| (34..resource.target_version).contains(&source))
-                        && resource.target_version == STUDIO_CONFIG_SCHEMA_VERSION,
+                        && (37..=STUDIO_CONFIG_SCHEMA_VERSION).contains(&resource.target_version),
                     "invalid main resource versions"
                 );
             }
@@ -450,7 +450,7 @@ fn validate_resources(journal: &Journal, agents: &dyn AgentDefinitionCatalog) ->
 
 fn commit(
     paths: &ConfigPaths,
-    _credentials: &dyn CredentialStore,
+    credentials: &dyn CredentialStore,
     journal: &mut Journal,
     write: ResourceWriter<'_>,
     agents: &dyn AgentDefinitionCatalog,
@@ -548,7 +548,33 @@ fn commit(
                 if main.is_none() {
                     verify_profile_main_guard(paths, main_guard.as_deref())?;
                 }
-                write(&path, &plan.candidate)?;
+                if entry.document == DocumentFamily::Main
+                    && entry.target_version == STUDIO_CONFIG_SCHEMA_VERSION
+                {
+                    let registrations = chatgpt::registrations(text(
+                        &path,
+                        &plan.original,
+                        "studio-config",
+                        STUDIO_CONFIG_SCHEMA_VERSION,
+                    )?)?;
+                    pl_studio_config::credential_commit::commit_credential_schema_upgrade(
+                        paths,
+                        credentials,
+                        &plan.original,
+                        &plan.candidate,
+                        registrations.keys().map(String::as_str),
+                        |id, old| {
+                            chatgpt::migrate_protected(&registrations[id], old).map_err(|error| {
+                                pl_protocol::PureError::ConfigError(error.to_string())
+                            })
+                        },
+                        write,
+                    )?;
+                } else {
+                    // Finish historical journals at their original target and digest. A
+                    // subsequent maintenance operation then upgrades protected material.
+                    write(&path, &plan.candidate)?;
+                }
                 if main.is_none() {
                     verify_profile_main_guard(paths, main_guard.as_deref())?;
                 }

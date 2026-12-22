@@ -355,23 +355,12 @@ fn configured_usage_query_kind(provider: &AccountConfig) -> Option<AccountUsageQ
 }
 
 pub(crate) fn supports_account_usage(provider: &AccountConfig) -> bool {
-    if provider.authentication == crate::AccountAuthenticationMethod::ChatGpt {
-        provider.protocol != minimax_provider::ID
-            && provider
-                .chatgpt_account
-                .as_ref()
-                .is_some_and(|info| info.codex.is_some())
-    } else {
-        configured_usage_query_kind(provider).is_some()
-    }
+    !provider.uses_chatgpt_subscription() && configured_usage_query_kind(provider).is_some()
 }
 
 pub(crate) async fn query_account_usage(provider: AccountConfig) -> AccountUsageQueryOutcome {
-    if provider.authentication == crate::AccountAuthenticationMethod::ChatGpt {
-        if provider.protocol == minimax_provider::ID {
-            return AccountUsageQueryOutcome::Unsupported;
-        }
-        return query_chatgpt_usage(&provider).await;
+    if provider.uses_chatgpt_subscription() {
+        return AccountUsageQueryOutcome::Unsupported;
     }
     match configured_usage_query_kind(&provider) {
         Some(AccountUsageQueryKind::DeepSeek) => {
@@ -393,59 +382,6 @@ pub(crate) async fn query_account_usage(provider: AccountConfig) -> AccountUsage
             .await
         }
         None => AccountUsageQueryOutcome::Unsupported,
-    }
-}
-
-async fn query_chatgpt_usage(provider: &AccountConfig) -> AccountUsageQueryOutcome {
-    use pl_model_openai::codex_usage::CodexUsageError;
-    let Some(session) = &provider.chatgpt_session else {
-        return AccountUsageQueryOutcome::MissingCredential;
-    };
-    let result = match pl_model_openai::codex_usage::query_usage(session).await {
-        Ok(usage) => usage,
-        Err(CodexUsageError::Unsupported) => return AccountUsageQueryOutcome::Unsupported,
-        Err(error) => {
-            return AccountUsageQueryOutcome::Failed(AccountUsageFailure {
-                code: AccountUsageFailureCode::Query,
-                retryable: matches!(
-                    error,
-                    CodexUsageError::Network
-                        | CodexUsageError::Http {
-                            status: 429 | 500..=599
-                        }
-                ),
-            });
-        }
-    };
-    AccountUsageQueryOutcome::Ready {
-        checked_at: unix_seconds(),
-        value: AccountUsageValue::Subscription {
-            level: result.plan_type,
-            quotas: result
-                .windows
-                .into_iter()
-                .map(|window| AccountQuota {
-                    window: if window.name == "Codex" {
-                        match window.duration_seconds {
-                            18_000 => AccountQuotaWindow::FiveHour,
-                            604_800 => AccountQuotaWindow::Weekly,
-                            seconds => AccountQuotaWindow::Other(format!("Codex · {seconds}s")),
-                        }
-                    } else {
-                        AccountQuotaWindow::Other(format!(
-                            "{} · {}s",
-                            window.name, window.duration_seconds
-                        ))
-                    },
-                    percentage: window.used_percent,
-                    used: None,
-                    total: None,
-                    remaining: None,
-                    reset_at: window.reset_at,
-                    details: Vec::new(),
-                })
-                .collect(),
-        },
     }
 }
 
@@ -501,6 +437,27 @@ async fn query_zhipu(info: ProtocolEndpoint) -> crate::Result<AccountUsageValue>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn chatgpt_has_no_quota_query_even_with_a_subscription_template() {
+        let mut account = pl_model::config::builtin_account_catalog()
+            .unwrap()
+            .templates
+            .into_iter()
+            .find(|row| row.id.as_str() == "minimax-cn-m-plan")
+            .unwrap()
+            .account;
+        assert!(supports_account_usage(&account));
+        account.authentication = crate::AccountAuthenticationMethod::ChatGpt;
+        for migration in [false, true] {
+            account.chatgpt_needs_migration = migration;
+            assert!(!supports_account_usage(&account));
+            assert!(matches!(
+                query_account_usage(account.clone()).await,
+                AccountUsageQueryOutcome::Unsupported
+            ));
+        }
+    }
 
     #[tokio::test]
     async fn minimax_query_requires_the_template_protocol_and_rejects_opposite_key_kinds() {

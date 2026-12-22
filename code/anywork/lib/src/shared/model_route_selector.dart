@@ -23,11 +23,13 @@ class ModelSelectionOption {
     required this.accountName,
     required this.descriptor,
     this.accountIconKey,
+    this.usesChatGptPlan = false,
   });
 
   final String accountId;
   final String accountName;
   final String? accountIconKey;
+  final bool usesChatGptPlan;
   final AccountModelView descriptor;
 
   String get modelId => descriptor.modelId;
@@ -93,6 +95,7 @@ List<ModelSelectionOption> buildModelSelectionOptions(
             accountId: account.id,
             accountName: account.name,
             accountIconKey: account.iconKey,
+            usesChatGptPlan: account.usesChatGptPlan,
             descriptor: model,
           ),
   }.values.toList(growable: false);
@@ -169,12 +172,13 @@ class ModelRouteSelector extends StatefulWidget {
               option.accountId == accountId && option.modelId == modelId,
         )
         .firstOrNull;
-    final selectedLabel =
-        selected?.displayName ??
-        unresolvedLabel ??
-        (modelId.isEmpty && options.isEmpty
-            ? context.l10n.modelTextFilterEmpty
-            : modelId);
+    final selectedLabel = selected?.usesChatGptPlan == true
+        ? '${selected!.displayName} · ${context.l10n.accountsAuthChatGpt}'
+        : selected?.displayName ??
+              unresolvedLabel ??
+              (modelId.isEmpty && options.isEmpty
+                  ? context.l10n.modelTextFilterEmpty
+                  : modelId);
     final canSelect = enabled && (options.isNotEmpty || menuFooter != null);
     return (
       selected: selected,
@@ -428,7 +432,9 @@ class _ModelRouteSelectorState extends State<ModelRouteSelector> {
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
-                  group.name,
+                  group.usesChatGptPlan
+                      ? '${group.name} · ${context.l10n.accountsAuthChatGpt}'
+                      : group.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelMedium?.copyWith(
@@ -502,10 +508,12 @@ class _ModelRouteSelectorState extends State<ModelRouteSelector> {
 class _AccountModelGroup {
   _AccountModelGroup(ModelSelectionOption option)
     : name = option.accountName,
-      iconKey = option.accountIconKey;
+      iconKey = option.accountIconKey,
+      usesChatGptPlan = option.usesChatGptPlan;
 
   final String name;
   final String? iconKey;
+  final bool usesChatGptPlan;
   final List<ModelSelectionOption> options = [];
 }
 

@@ -1,4 +1,5 @@
 use super::super::AccountServices;
+use super::super::chatgpt_auth::{account_info, connection_state};
 use crate::protocol::*;
 use anyhow::Result;
 use pl_model::config::AccountId;
@@ -61,13 +62,16 @@ pub(super) fn read_changed(
                         .get(&crate::mode::ThreadModeId::auto())
                         .map(|route| &route.account_id);
                     for (id, account) in &desired.models.accounts {
+                        let chatgpt_connection = connection_state(account);
+                        let chatgpt_authorized = chatgpt_connection == Some(ChatGptConnectionState::ConnectedWithSubscription);
                         accounts.push(AccountSummary {
                             identity: AccountIdentity::Native {
                                 account_id: id.to_string(),
                             },
                             name: account.name.clone(),
                             display_endpoint: display_endpoint(&account.base_url),
-                            chatgpt_account: account.chatgpt_account.clone(),
+                            chatgpt_account: account_info(account),
+                            chatgpt_connection,
                             brand_key: account.template_id().and_then(|template_id| {
                                 account_catalog
                                     .as_ref()?
@@ -82,10 +86,13 @@ pub(super) fn read_changed(
                             billing_policy: Some(account.billing_policy()?),
                             billing_policy_override: account.billing_policy.clone(),
                             credential_ready: Some(
-                                account.protocol
-                                    == pl_model::protocol::providers::openai::COMPATIBLE_ID
-                                    || account.resolved_bearer_token().is_some()
-                                    || account.chatgpt_session.is_some(),
+                                if chatgpt_connection.is_some() {
+                                    chatgpt_authorized
+                                } else {
+                                    account.protocol
+                                        == pl_model::protocol::providers::openai::COMPATIBLE_ID
+                                        || account.resolved_bearer_token().is_some()
+                                },
                             ),
                             usage_query_revision: config.usage_query_revision(id),
                             native_enabled: Some(account.enabled),
@@ -97,7 +104,11 @@ pub(super) fn read_changed(
                                 edit: true,
                                 remove: true,
                                 query_usage: supports_account_usage(account),
-                                sync_models: account.discovery_profile()?.is_some(),
+                                sync_models: if chatgpt_connection.is_some() {
+                                    chatgpt_authorized
+                                } else {
+                                    account.discovery_profile()?.is_some()
+                                },
                                 edit_models: true,
                                 acp_auth: false,
                             },
@@ -125,6 +136,7 @@ pub(super) fn read_changed(
                             name: account.name,
                             display_endpoint: None,
                             chatgpt_account: None,
+                            chatgpt_connection: None,
                             brand_key,
                             is_default: false,
                             billing_kind: None,

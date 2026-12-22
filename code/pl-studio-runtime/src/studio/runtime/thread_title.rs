@@ -287,7 +287,7 @@ async fn generate_title(
         runtime.thread_factory.builtin_agents(),
     )?;
     let mut route = crate::config::resolve_profile_route(&config.config, &explorer)?;
-    let is_chatgpt_subscription = route.endpoint.authorization.is_some();
+    let is_chatgpt_subscription = route.endpoint.chatgpt_subscription().is_some();
     if !is_chatgpt_subscription
         && let pl_model::model::ModelProtocolOptions::Responses(options) =
             &mut route.model.extra.binding.request.protocol

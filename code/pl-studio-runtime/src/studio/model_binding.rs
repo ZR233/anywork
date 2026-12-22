@@ -142,7 +142,15 @@ pub(crate) fn validate_context(
         pl_model::runtime::from_route(route)?,
         route.reasoning_config(),
     );
-    model.validate_context_origin(&snapshot.context)?;
+    if route.endpoint.chatgpt_subscription().is_some()
+        && crate::context_preparation::contains_checkpoint(&snapshot.context)
+    {
+        // This route can be installed, but no request can encode the checkpoint.
+        // Context preparation must either rebuild it or stop with recovery advice.
+        snapshot.context.validate_complete()?;
+    } else {
+        model.validate_context_origin(&snapshot.context)?;
+    }
     Ok(model)
 }
 
@@ -206,6 +214,7 @@ impl NativeModelConfiguration {
         locations: Arc<dyn pl_model::files::LocationResolver>,
         thread_modes: &crate::mode::ThreadModeManager,
         instructions: Arc<crate::InstructionCatalog>,
+        checkpoint_history: std::sync::Weak<crate::session::NativeResources>,
     ) -> Result<Self> {
         let mut inputs = vec![config_owner.subscribe_native_tools()?];
         if let Some(key) = model_dependency_key(snapshot)? {
@@ -226,6 +235,7 @@ impl NativeModelConfiguration {
             Some(locations),
             instructions,
             Some(config_owner),
+            checkpoint_history,
         )?;
         Ok(Self {
             route,

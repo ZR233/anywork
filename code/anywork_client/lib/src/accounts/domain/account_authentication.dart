@@ -9,25 +9,33 @@ final class ChatGptAccountInfo {
   const ChatGptAccountInfo({
     required this.issuer,
     required this.subject,
-    required this.clientId,
-    required this.planUsageEnabled,
+    required this.issuedClientId,
+    required this.grantedScopes,
     this.email,
-    this.codex,
   });
 
   final String issuer;
   final String subject;
-  final String clientId;
+  final String issuedClientId;
   final String? email;
-  final bool planUsageEnabled;
-  final CodexAccountInfo? codex;
+  final List<String> grantedScopes;
+
+  /// A verified registration may be saved without granting plan usage.
+  bool get hasSubscriptionPermission =>
+      grantedScopes.contains('chatgpt.tokens.use.direct');
 }
 
-final class CodexAccountInfo {
-  const CodexAccountInfo({required this.accountId, this.planType});
-  final String accountId;
-  final String? planType;
+enum ChatGptConnectionState {
+  unregistered,
+  pendingVerification,
+  connectedWithoutSubscription,
+  connectedWithSubscription,
+  reauthorizationRequired,
+  signedOut,
+  needsMigration,
 }
+
+enum ChatGptSignOutResult { remoteConfirmed, localOnly }
 
 sealed class AccountAuthenticationIntent {
   const AccountAuthenticationIntent();
@@ -72,7 +80,8 @@ enum ChatGptLoginFailureCode {
   authorizationDenied,
   invalidCallback,
   invalidIdentity,
-  missingPlanPermission,
+  invalidClient,
+  browserUnavailable,
   expired,
   storage,
   taskFailed,
@@ -93,7 +102,7 @@ final class ChatGptLoginSnapshot {
     required this.accountId,
     required this.revision,
     required this.phase,
-    this.authorizationUrl,
+    this.pendingIssuedClientId,
     this.expiresAt,
     this.account,
     this.failure,
@@ -105,9 +114,7 @@ final class ChatGptLoginSnapshot {
   final int revision;
   final ChatGptLoginPhase phase;
 
-  /// Present only while browser authorization is pending. Never log or expose
-  /// this value in notifications, diagnostics, or screenshots.
-  final String? authorizationUrl;
+  final String? pendingIssuedClientId;
   final int? expiresAt;
   final ChatGptAccountInfo? account;
   final ChatGptLoginFailure? failure;

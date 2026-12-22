@@ -14,6 +14,24 @@ import '../view_models/acp_account_view_model.dart';
 import '../views/account_dialogs.dart';
 import '../widgets/account_models_view.dart';
 
+const chatGptManageUsageUrl = 'https://chatgpt.com/settings/usage';
+
+Future<void> openAccountLink(
+  BuildContext context,
+  WidgetRef ref,
+  String url,
+  String failureMessage,
+) async {
+  try {
+    await ref.read(externalUrlLauncherProvider)(url);
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(failureMessage)));
+    }
+  }
+}
+
 Future<bool> confirmAccountDelete(
   BuildContext context,
   String name, {

@@ -946,6 +946,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeChatGptConnectionState
+  dco_decode_box_autoadd_bridge_chat_gpt_connection_state(dynamic raw);
+
+  @protected
   BridgeChatGptLoginFailure
   dco_decode_box_autoadd_bridge_chat_gpt_login_failure(dynamic raw);
 
@@ -975,11 +979,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeClosingAgent dco_decode_box_autoadd_bridge_closing_agent(dynamic raw);
-
-  @protected
-  BridgeCodexAccountInfo dco_decode_box_autoadd_bridge_codex_account_info(
-    dynamic raw,
-  );
 
   @protected
   BridgeCompletedStatistics dco_decode_box_autoadd_bridge_completed_statistics(
@@ -2802,6 +2801,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeChatGptAccountInfo dco_decode_bridge_chat_gpt_account_info(dynamic raw);
 
   @protected
+  BridgeChatGptConnectionState dco_decode_bridge_chat_gpt_connection_state(
+    dynamic raw,
+  );
+
+  @protected
   BridgeChatGptLoginCommandReply dco_decode_bridge_chat_gpt_login_command_reply(
     dynamic raw,
   );
@@ -2821,6 +2825,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeChatGptLoginSnapshot dco_decode_bridge_chat_gpt_login_snapshot(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeChatGptSignOutResult dco_decode_bridge_chat_gpt_sign_out_result(
     dynamic raw,
   );
 
@@ -2865,9 +2874,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeClosingAgent dco_decode_bridge_closing_agent(dynamic raw);
-
-  @protected
-  BridgeCodexAccountInfo dco_decode_bridge_codex_account_info(dynamic raw);
 
   @protected
   BridgeCommandDisposition dco_decode_bridge_command_disposition(dynamic raw);
@@ -5381,13 +5387,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_chat_gpt_account_info(dynamic raw);
 
   @protected
-  BridgeChatGptLoginFailure?
-  dco_decode_opt_box_autoadd_bridge_chat_gpt_login_failure(dynamic raw);
+  BridgeChatGptConnectionState?
+  dco_decode_opt_box_autoadd_bridge_chat_gpt_connection_state(dynamic raw);
 
   @protected
-  BridgeCodexAccountInfo? dco_decode_opt_box_autoadd_bridge_codex_account_info(
-    dynamic raw,
-  );
+  BridgeChatGptLoginFailure?
+  dco_decode_opt_box_autoadd_bridge_chat_gpt_login_failure(dynamic raw);
 
   @protected
   BridgeCompletedStatistics?
@@ -6872,6 +6877,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeChatGptConnectionState
+  sse_decode_box_autoadd_bridge_chat_gpt_connection_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeChatGptLoginFailure
   sse_decode_box_autoadd_bridge_chat_gpt_login_failure(
     SseDeserializer deserializer,
@@ -6913,11 +6924,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeClosingAgent sse_decode_box_autoadd_bridge_closing_agent(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeCodexAccountInfo sse_decode_box_autoadd_bridge_codex_account_info(
     SseDeserializer deserializer,
   );
 
@@ -9292,6 +9298,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeChatGptConnectionState sse_decode_bridge_chat_gpt_connection_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeChatGptLoginCommandReply sse_decode_bridge_chat_gpt_login_command_reply(
     SseDeserializer deserializer,
   );
@@ -9313,6 +9324,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeChatGptLoginSnapshot sse_decode_bridge_chat_gpt_login_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeChatGptSignOutResult sse_decode_bridge_chat_gpt_sign_out_result(
     SseDeserializer deserializer,
   );
 
@@ -9363,11 +9379,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeClosingAgent sse_decode_bridge_closing_agent(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeCodexAccountInfo sse_decode_bridge_codex_account_info(
     SseDeserializer deserializer,
   );
 
@@ -12531,13 +12542,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeChatGptLoginFailure?
-  sse_decode_opt_box_autoadd_bridge_chat_gpt_login_failure(
+  BridgeChatGptConnectionState?
+  sse_decode_opt_box_autoadd_bridge_chat_gpt_connection_state(
     SseDeserializer deserializer,
   );
 
   @protected
-  BridgeCodexAccountInfo? sse_decode_opt_box_autoadd_bridge_codex_account_info(
+  BridgeChatGptLoginFailure?
+  sse_decode_opt_box_autoadd_bridge_chat_gpt_login_failure(
     SseDeserializer deserializer,
   );
 
@@ -14313,6 +14325,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_chat_gpt_connection_state(
+    BridgeChatGptConnectionState self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_chat_gpt_login_failure(
     BridgeChatGptLoginFailure self,
     SseSerializer serializer,
@@ -14357,12 +14375,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_closing_agent(
     BridgeClosingAgent self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_autoadd_bridge_codex_account_info(
-    BridgeCodexAccountInfo self,
     SseSerializer serializer,
   );
 
@@ -17133,6 +17145,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_chat_gpt_connection_state(
+    BridgeChatGptConnectionState self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_chat_gpt_login_command_reply(
     BridgeChatGptLoginCommandReply self,
     SseSerializer serializer,
@@ -17159,6 +17177,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_chat_gpt_login_snapshot(
     BridgeChatGptLoginSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_chat_gpt_sign_out_result(
+    BridgeChatGptSignOutResult self,
     SseSerializer serializer,
   );
 
@@ -17219,12 +17243,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_closing_agent(
     BridgeClosingAgent self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_codex_account_info(
-    BridgeCodexAccountInfo self,
     SseSerializer serializer,
   );
 
@@ -21015,14 +21033,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_opt_box_autoadd_bridge_chat_gpt_login_failure(
-    BridgeChatGptLoginFailure? self,
+  void sse_encode_opt_box_autoadd_bridge_chat_gpt_connection_state(
+    BridgeChatGptConnectionState? self,
     SseSerializer serializer,
   );
 
   @protected
-  void sse_encode_opt_box_autoadd_bridge_codex_account_info(
-    BridgeCodexAccountInfo? self,
+  void sse_encode_opt_box_autoadd_bridge_chat_gpt_login_failure(
+    BridgeChatGptLoginFailure? self,
     SseSerializer serializer,
   );
 

@@ -35,14 +35,14 @@ Discovery does not install software. It starts `dsh --profile cua-mcp`, checks
 the MCP identity `dsh_cua` and the tools `cua_get_api_reference`, `cua_run_code`
 and `cua_reset`, then closes the connection without invoking any tool.
 
-The first successful check creates this optional Host entry. Example values
-for the path and server version vary by installation.
+The first successful check creates this optional Host entry. The launcher path
+and server version below are placeholders; use the values from the installation.
 
 ```toml
 schema_version = 1
 id = "dsh_cua"
 kind = "computerUse"
-command = 'C:\Users\Alice\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
+command = 'C:\path\to\dsh.cmd'
 version = "0.3.0"
 enabled = true
 ```

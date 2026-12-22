@@ -225,6 +225,7 @@ class BridgeAccountSettingsDto {
   final BridgeRemoteCompactionPolicy remoteCompactionPolicy;
   final bool hasResponsesModels;
   final BridgeChatGptAccountInfo? chatgptAccount;
+  final BridgeChatGptConnectionState? chatgptConnection;
   final BridgeBillingKind billingKind;
   final BridgeBillingPolicy billingPolicy;
   final BridgeBillingPolicy inferredBillingPolicy;
@@ -262,6 +263,7 @@ class BridgeAccountSettingsDto {
     required this.remoteCompactionPolicy,
     required this.hasResponsesModels,
     this.chatgptAccount,
+    this.chatgptConnection,
     required this.billingKind,
     required this.billingPolicy,
     required this.inferredBillingPolicy,
@@ -295,6 +297,7 @@ class BridgeAccountSettingsDto {
       remoteCompactionPolicy.hashCode ^
       hasResponsesModels.hashCode ^
       chatgptAccount.hashCode ^
+      chatgptConnection.hashCode ^
       billingKind.hashCode ^
       billingPolicy.hashCode ^
       inferredBillingPolicy.hashCode ^
@@ -330,6 +333,7 @@ class BridgeAccountSettingsDto {
           remoteCompactionPolicy == other.remoteCompactionPolicy &&
           hasResponsesModels == other.hasResponsesModels &&
           chatgptAccount == other.chatgptAccount &&
+          chatgptConnection == other.chatgptConnection &&
           billingKind == other.billingKind &&
           billingPolicy == other.billingPolicy &&
           inferredBillingPolicy == other.inferredBillingPolicy &&

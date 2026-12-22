@@ -1,6 +1,9 @@
 import 'dart:async';
 
-import 'package:anywork_client/accounts.dart';
+import 'package:anywork_client/accounts.dart' hide ChatGptConnectionState;
+import 'package:anywork_client/accounts.dart'
+    as account_domain
+    show ChatGptConnectionState;
 import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/studio_client.dart'
@@ -51,6 +54,26 @@ AccountBilling displayBilling(BillingKind? billing) => switch (billing) {
   BillingKind.subscription => AccountBilling.subscription,
   BillingKind.noCharge => AccountBilling.noCharge,
   _ => AccountBilling.unknown,
+};
+
+ChatGptConnectionState? displayChatGptConnection(
+  account_domain.ChatGptConnectionState? connection,
+) => switch (connection) {
+  null => null,
+  account_domain.ChatGptConnectionState.unregistered =>
+    ChatGptConnectionState.unregistered,
+  account_domain.ChatGptConnectionState.pendingVerification =>
+    ChatGptConnectionState.pendingVerification,
+  account_domain.ChatGptConnectionState.connectedWithoutSubscription =>
+    ChatGptConnectionState.connectedWithoutSubscription,
+  account_domain.ChatGptConnectionState.connectedWithSubscription =>
+    ChatGptConnectionState.connectedWithSubscription,
+  account_domain.ChatGptConnectionState.reauthorizationRequired =>
+    ChatGptConnectionState.reauthorizationRequired,
+  account_domain.ChatGptConnectionState.signedOut =>
+    ChatGptConnectionState.signedOut,
+  account_domain.ChatGptConnectionState.needsMigration =>
+    ChatGptConnectionState.needsMigration,
 };
 
 AccountTemplatePresentation projectAccountTemplate(
@@ -120,6 +143,9 @@ AccountUsagePresentation projectUsage(
   Map<NativeAccountIdentity, StudioFailure> queryFailures,
   AccountStrings strings,
 ) {
+  if (summary.chatgptConnection != null) {
+    return const AccountUsagePresentation(phase: AccountQueryPhase.unsupported);
+  }
   final identity = summary.identity as NativeAccountIdentity;
   final candidate = resource.value?[identity];
   final usage = candidate?.queryRevision == summary.usageQueryRevision
@@ -191,18 +217,10 @@ AccountUsagePresentation projectUsage(
               ),
           ]
         : const [],
-    levelLabel: summary.chatgptAccount?.codex != null
-        ? 'ChatGPT ${value is AccountSubscription ? value.level ?? summary.chatgptAccount?.codex?.planType ?? '' : summary.chatgptAccount?.codex?.planType ?? ''}'
-              .trim()
-        : value is AccountSubscription
-        ? value.level
-        : null,
+    levelLabel: value is AccountSubscription ? value.level : null,
     emptyLabel: value is AccountSubscription && value.quotas.isEmpty
         ? strings['acpUsage.noActiveLimits']
         : null,
-    missingCredentialLabel: summary.chatgptAccount == null
-        ? null
-        : strings['chatGptNotConnected'],
     hasLastGood: success != null,
     updatedLabel: success == null ? null : strings.date(success.checkedAt),
     error: error,

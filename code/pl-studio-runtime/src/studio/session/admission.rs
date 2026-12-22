@@ -127,6 +127,7 @@ impl SessionRuntime {
             services.store.location_resolver(id),
             services.factory.thread_modes(),
             services.factory.instructions().clone(),
+            services.factory.checkpoint_history(id),
         )?;
         if config.is_installed(&snapshot)
             && !services
@@ -161,6 +162,7 @@ impl SessionRuntime {
             services.store.location_resolver(id),
             services.factory.thread_modes(),
             services.factory.instructions().clone(),
+            services.factory.checkpoint_history(id),
         )?;
         let route = config.route.clone();
         let model_already_ready = config.is_installed(&snapshot);

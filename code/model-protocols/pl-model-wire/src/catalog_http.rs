@@ -26,7 +26,29 @@ pub async fn fetch(
     headers: HeaderMap,
     previous_etag: Option<&str>,
 ) -> Result<CatalogResponse, ModelCatalogQueryError> {
-    let client = reqwest::Client::builder()
+    fetch_with_policy(url, headers, previous_etag, false).await
+}
+
+/// SIWC never passes its subscriber's bearer through a configured proxy.
+pub async fn fetch_chatgpt(
+    url: Url,
+    headers: HeaderMap,
+    previous_etag: Option<&str>,
+) -> Result<CatalogResponse, ModelCatalogQueryError> {
+    if url.as_str() != "https://api.openai.com/v1/models" {
+        return Err(ModelCatalogQueryError::Configuration);
+    }
+    fetch_with_policy(url, headers, previous_etag, true).await
+}
+
+async fn fetch_with_policy(
+    url: Url,
+    headers: HeaderMap,
+    previous_etag: Option<&str>,
+    direct: bool,
+) -> Result<CatalogResponse, ModelCatalogQueryError> {
+    let builder = reqwest::Client::builder();
+    let client = if direct { builder.no_proxy() } else { builder }
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(0)

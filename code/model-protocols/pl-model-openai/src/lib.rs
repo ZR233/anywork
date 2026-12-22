@@ -4,8 +4,6 @@ pub mod images;
 
 pub mod search;
 
-pub mod codex_usage;
-
 mod models;
 pub use models::bundled_definition;
 

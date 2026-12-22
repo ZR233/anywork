@@ -1,9 +1,8 @@
-use pl_model_openai_wire::error::{OpenAiError, StringOrNumber, decode_openai_error};
+use pl_model_openai_wire::error::{OpenAiError, decode_openai_error};
 use pl_model_wire::provider_error::{
     ClassifiedProviderError, ErrorDecodeError, ProviderErrorEntry, ProviderErrorInput,
     ProviderErrorPolicy, ProviderFailureKind as Kind, ProviderRecovery,
 };
-use serde::Deserialize;
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -18,8 +17,47 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
         input: ProviderErrorInput<'_>,
     ) -> Result<Option<ClassifiedProviderError>, ErrorDecodeError> {
         let http_bad_gateway = is_http_bad_gateway(&input);
+        let subscription = input
+            .endpoint
+            .and_then(|endpoint| endpoint.chatgpt_subscription());
+
         if let Some(error) = decode_openai_error(&input)? {
             let status = input.failure_status(error.http_status);
+            if let Some(subscription) = subscription
+                && let Some(rule) = error.code.as_deref().and_then(chatgpt_error_rule)
+            {
+                if matches!(
+                    error.code.as_deref(),
+                    Some(
+                        "subscription_sharing_invalid_user"
+                            | "chatpass_v2_scope_not_authorized"
+                            | "chatpass_v2_invalid_authorization_context"
+                    )
+                ) {
+                    subscription.invalidate_catalog();
+                }
+                let param = error.param.clone();
+                let mut classified = error.classify(
+                    rule.kind,
+                    rule.retryable && !matches!(status, Some(401 | 403)),
+                );
+                if input.entry == ProviderErrorEntry::HttpResponse
+                    && let Some(status) = input.http_status
+                {
+                    classified.http_status = Some(status);
+                }
+                if let Some(param) = param {
+                    classified.details = Some(Box::new(serde_json::json!({"param": param})));
+                }
+                if rule.kind == Kind::Quota {
+                    subscription.pause_usage();
+                    classified.message.push_str("; Manage usage: ");
+                    classified
+                        .message
+                        .push_str(pl_model_wire::protocol::chatgpt::MANAGE_USAGE_URL);
+                }
+                return Ok(Some(classified));
+            }
             let code = error.code.as_deref();
             let recovery = match (code, error.param.as_deref(), input.entry, status) {
                 (Some("file_not_found" | "file_expired"), _, _, _) => {
@@ -52,13 +90,18 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
             classified.recovery = recovery;
             return Ok(Some(classified));
         }
-        if input
-            .endpoint
-            .is_some_and(|endpoint| endpoint.authorization.is_some())
-            && let Some(payload) = input.payload
-            && let Some(error) = delegated_error(payload, input.http_status, http_bad_gateway)?
+        if subscription.is_some()
+            && input.entry == ProviderErrorEntry::HttpResponse
+            && matches!(input.http_status, Some(401 | 403 | 503))
+            && let Some(detail) = input
+                .payload
+                .and_then(|value| value.get("detail"))
+                .and_then(Value::as_str)
         {
-            return Ok(Some(error));
+            let mut classified = official_http_fallback(input.http_status, http_bad_gateway);
+            // ProviderErrorContext owns final credential redaction.
+            classified.message = detail.to_owned();
+            return Ok(Some(classified));
         }
         Ok(input
             .http_status
@@ -174,51 +217,30 @@ fn openai_http_fallback(status: Option<u16>, http_bad_gateway: bool) -> Classifi
     result
 }
 
-#[derive(Deserialize)]
-struct DelegatedError {
-    success: bool,
-    code: StringOrNumber,
-    msg: String,
+struct ChatGptErrorRule {
+    kind: Kind,
+    retryable: bool,
 }
 
-impl From<DelegatedError> for ClassifiedProviderError {
-    fn from(error: DelegatedError) -> Self {
-        let code = String::from(error.code);
-        let mut result = Self::new(
-            if code == "1000" {
-                Kind::Authentication
-            } else {
-                Kind::Unknown
-            },
-            false,
-            error.msg,
-        );
-        result.code = Some(code);
-        result
-    }
-}
-
-fn delegated_error(
-    payload: &Value,
-    status: Option<u16>,
-    http_bad_gateway: bool,
-) -> Result<Option<ClassifiedProviderError>, ErrorDecodeError> {
-    if payload.get("success").and_then(Value::as_bool) == Some(false) {
-        let error: DelegatedError = serde_json::from_value(payload.clone())?;
-        debug_assert!(!error.success);
-        let mut result = ClassifiedProviderError::from(error);
-        if result.kind == Kind::Unknown {
-            let fallback = openai_http_fallback(status, http_bad_gateway);
-            result.kind = fallback.kind;
-            result.retryable = fallback.retryable;
+fn chatgpt_error_rule(code: &str) -> Option<ChatGptErrorRule> {
+    let kind = match code {
+        "subscription_sharing_usage_limit_exceeded"
+        | "subscription_sharing_workplace_individual_usage_limit_exceeded" => Kind::Quota,
+        "subscription_sharing_user_not_eligible"
+        | "chatpass_v2_scope_not_authorized"
+        | "chatpass_v2_invalid_authorization_context" => Kind::Authorization,
+        "subscription_sharing_route_not_supported"
+        | "subscription_sharing_unsupported_capability" => Kind::InvalidRequest,
+        "subscription_sharing_invalid_user" => Kind::Authentication,
+        "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => {
+            Kind::ServiceBusy
         }
-        return Ok(Some(result));
-    }
-    Ok(payload.get("detail").and_then(Value::as_str).map(|detail| {
-        let mut error = openai_http_fallback(status, http_bad_gateway);
-        error.message = detail.to_owned();
-        error
-    }))
+        _ => return None,
+    };
+    Some(ChatGptErrorRule {
+        kind,
+        retryable: kind == Kind::ServiceBusy,
+    })
 }
 
 impl ProviderErrorPolicy for CompatibleErrorPolicy {
@@ -270,8 +292,204 @@ mod tests {
     use pl_model_wire::transport::{RequestDiagnostics, response_failure};
     use pl_protocol::{ProviderFailureStage, RetryDisposition};
     use reqwest::header::{HeaderMap, HeaderValue};
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::time::Duration;
+
+    fn subscription_endpoint() -> pl_model_wire::protocol::ProtocolEndpoint {
+        use pl_model_wire::protocol::chatgpt::{ChatGptSubscription, RESOURCE};
+        let mut endpoint = crate::endpoint::endpoint(Some(RESOURCE.into()));
+        let availability = pl_model_wire::protocol::chatgpt::ChatGptAvailability::default();
+        availability
+            .publish_catalog(
+                "test-registration".into(),
+                "test-generation".into(),
+                [("test-model".to_owned(), false)].into(),
+            )
+            .unwrap();
+        endpoint.service_capabilities.chatgpt_subscription = Some(ChatGptSubscription::new(
+            "test-registration".into(),
+            "test-generation".into(),
+            availability,
+            false,
+        ));
+        endpoint
+    }
+
+    #[test]
+    fn siwc_codes_classify_identically_in_http_and_responses_sse() {
+        let policy = crate::adapter::ADAPTER.error_policy;
+        for (code, status, kind) in [
+            (
+                "subscription_sharing_usage_limit_exceeded",
+                429,
+                Kind::Quota,
+            ),
+            (
+                "subscription_sharing_workplace_individual_usage_limit_exceeded",
+                429,
+                Kind::Quota,
+            ),
+            (
+                "subscription_sharing_user_not_eligible",
+                403,
+                Kind::Authorization,
+            ),
+            (
+                "subscription_sharing_unsupported_capability",
+                400,
+                Kind::InvalidRequest,
+            ),
+            (
+                "subscription_sharing_route_not_supported",
+                403,
+                Kind::InvalidRequest,
+            ),
+            ("chatpass_v2_scope_not_authorized", 403, Kind::Authorization),
+            (
+                "chatpass_v2_invalid_authorization_context",
+                403,
+                Kind::Authorization,
+            ),
+            (
+                "subscription_sharing_invalid_user",
+                401,
+                Kind::Authentication,
+            ),
+            (
+                "subscription_sharing_usage_unavailable",
+                503,
+                Kind::ServiceBusy,
+            ),
+            (
+                "subscription_sharing_user_unavailable",
+                503,
+                Kind::ServiceBusy,
+            ),
+        ] {
+            let endpoint = subscription_endpoint();
+            let binding = Some(ErrorPolicyBinding {
+                policy,
+                wire_api: WireApi::Responses,
+                endpoint: Some(&endpoint),
+            });
+            let context = |stage, http_status| ProviderErrorContext {
+                stage,
+                request_id: Some("req-siwc"),
+                http_status,
+                observed_at: ErrorObservedAt::now(),
+                header_retry: ObservedRetry::Absent,
+                redact: &str::to_owned,
+            };
+            let error = json!({"code":code,"message":"provider reason","param":"tools"});
+            for actual_http_status in [status, 409, 200, 403] {
+                let mut payload_error = error.clone();
+                payload_error["status_code"] = json!(418);
+                let failure = response_failure(
+                    binding,
+                    json!({"error":payload_error}).to_string().as_bytes(),
+                    &context(ProviderFailureStage::Request, Some(actual_http_status)),
+                );
+                assert_eq!(failure.kind, kind, "{code}");
+                assert_eq!(failure.http_status, Some(actual_http_status), "{code}");
+                assert_eq!(failure.context.request_id.as_deref(), Some("req-siwc"));
+                assert_eq!(
+                    failure.retry.is_retryable(),
+                    kind == Kind::ServiceBusy && !matches!(actual_http_status, 401 | 403)
+                );
+            }
+            let mut decoder = crate::adapter::ADAPTER
+                .codec
+                .new_stream_decoder(WireApi::Responses, &Default::default());
+            let frame = decoder
+                .decode_frame(
+                    &json!({"type":"response.failed","response":{"status":"failed","error":error,"usage":{"input_tokens":5}}}).to_string(),
+                    &StreamFrameContext {
+                        policy,
+                        entry: ProviderErrorEntry::Sse,
+                        event_name: None,
+                        wire_api: WireApi::Responses,
+                        endpoint: Some(&endpoint),
+                        failure: context(ProviderFailureStage::Stream, None),
+                    },
+                )
+                .unwrap();
+            assert!(frame.reached_terminal);
+            assert!(matches!(
+                frame.events.first(),
+                Some(ModelStreamEvent::Usage { usage, terminal: true }) if usage.input_tokens == Some(5)
+            ));
+            let Some(ModelStreamEvent::Failed { failure: streamed }) = frame.events.last() else {
+                panic!("response.failed must produce a failure");
+            };
+            assert_eq!(streamed.kind, kind, "{code}");
+            assert_eq!(streamed.code.as_deref(), Some(code));
+            assert_eq!(streamed.http_status, None);
+            assert_eq!(streamed.context.request_id.as_deref(), Some("req-siwc"));
+            assert_eq!(streamed.details.as_deref().unwrap()["param"], "tools");
+            assert_eq!(streamed.retry.is_retryable(), kind == Kind::ServiceBusy);
+            let subscription = endpoint.chatgpt_subscription().unwrap();
+            assert_eq!(
+                subscription.validate_model("test-model", false).is_err(),
+                kind == Kind::Quota
+                    || matches!(
+                        code,
+                        "subscription_sharing_invalid_user"
+                            | "chatpass_v2_scope_not_authorized"
+                            | "chatpass_v2_invalid_authorization_context"
+                    )
+            );
+            if kind == Kind::Quota {
+                assert!(streamed.message.contains("provider reason"));
+                assert!(
+                    streamed
+                        .message
+                        .contains("https://chatgpt.com/settings/usage")
+                );
+                subscription.retry_usage().unwrap();
+                subscription.validate_model("test-model", false).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn siwc_direct_admission_preserves_status_and_redacts_details() {
+        let endpoint = subscription_endpoint();
+        for (status, kind, retryable) in [
+            (401, Kind::Authentication, false),
+            (403, Kind::Authorization, false),
+            (429, Kind::Unknown, true),
+            (503, Kind::ServiceBusy, true),
+        ] {
+            let failure = response_failure(
+                Some(ErrorPolicyBinding {
+                    policy: crate::adapter::ADAPTER.error_policy,
+                    wire_api: WireApi::Responses,
+                    endpoint: Some(&endpoint),
+                }),
+                br#"{"detail":"denied for synthetic-secret"}"#,
+                &ProviderErrorContext {
+                    stage: ProviderFailureStage::Request,
+                    request_id: Some("req-admission"),
+                    http_status: Some(status),
+                    observed_at: ErrorObservedAt::now(),
+                    header_retry: ObservedRetry::Absent,
+                    redact: &|text| text.replace("synthetic-secret", "[redacted]"),
+                },
+            );
+            assert_eq!(failure.kind, kind);
+            assert_eq!(failure.http_status, Some(status));
+            assert_eq!(failure.context.request_id.as_deref(), Some("req-admission"));
+            assert_eq!(failure.retry.is_retryable(), retryable);
+            if status != 429 {
+                assert_eq!(failure.message, "denied for [redacted]");
+            }
+        }
+        endpoint
+            .chatgpt_subscription()
+            .unwrap()
+            .validate_model("test-model", false)
+            .unwrap();
+    }
 
     #[test]
     fn http_route_rate_limit_keeps_the_vendor_code_and_longest_wait() {
@@ -471,51 +689,6 @@ mod tests {
     }
 
     #[test]
-    fn delegated_http_502_fallback_preserves_messages_and_authentication() {
-        for (payload, status, kind, retryable) in [
-            (
-                json!({"success":false,"code":2000,"msg":"gateway down"}),
-                502,
-                Kind::ServiceBusy,
-                true,
-            ),
-            (
-                json!({"detail":"gateway down"}),
-                502,
-                Kind::ServiceBusy,
-                true,
-            ),
-            (
-                json!({"success":false,"code":1000,"msg":"gateway down"}),
-                502,
-                Kind::Authentication,
-                false,
-            ),
-            (json!({"detail":"gateway down"}), 408, Kind::Unknown, false),
-        ] {
-            let input = ErrorPolicyBinding {
-                policy: crate::adapter::ADAPTER.error_policy,
-                wire_api: WireApi::Responses,
-                endpoint: None,
-            }
-            .input(
-                ProviderErrorEntry::HttpResponse,
-                Some(status),
-                Some(&payload),
-            );
-            let failure = delegated_error(&payload, input.http_status, is_http_bad_gateway(&input))
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                (failure.kind, failure.retryable),
-                (kind, retryable),
-                "HTTP {status}, {payload}"
-            );
-            assert_eq!(failure.message, "gateway down");
-        }
-    }
-
-    #[test]
     fn official_http_quota_reason_overrides_429_and_redacts_metadata() {
         let observed_at = ErrorObservedAt::now();
         let mut sensitive = HeaderValue::from_static("Bearer synthetic.provider.credential");
@@ -593,6 +766,11 @@ mod tests {
                 json!({"type":"response.incomplete","response":{"status":"incomplete","status_code":400,"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":5,"output_tokens":7}}}),
                 Kind::OutputLimit,
                 "max_output_tokens",
+            ),
+            (
+                json!({"type":"response.incomplete","response":{"status":"incomplete","status_code":400,"incomplete_details":{"reason":"interrupted"},"usage":{"input_tokens":5,"output_tokens":7}}}),
+                Kind::Unknown,
+                "interrupted",
             ),
             (
                 json!({"type":"response.failed","response":{"status":"failed","status_code":400,"error":{"code":"billing_hard_limit_reached"},"usage":{"input_tokens":5,"output_tokens":7}}}),
@@ -784,7 +962,7 @@ mod tests {
                         None,
                     ),
                 ],
-                Kind::Quota,
+                Kind::Protocol,
             ),
             (
                 WireApi::Responses,

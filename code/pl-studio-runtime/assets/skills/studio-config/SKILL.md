@@ -28,15 +28,19 @@ A Native account defaults to enabled. Set `enabled = false` in its
 sessions. The account remains editable; credentials, model switches and saved
 routes stay in place. See the [Native account example](references/main-config.md#native-account-enablement).
 
-A Responses account defaults to Auto for native remote compaction. To override
-it, set `remote_compaction_policy` on that Native account, not the runtime or an
-individual model. See [Remote compaction policy](references/main-config.md#remote-compaction-policy).
+Use [Sign in with ChatGPT](references/main-config.md#chatgpt-subscription-sign-in)
+in Settings to connect an OpenAI subscription or reconnect a migrated account.
+ChatGPT subscriptions use text summaries, not native remote compaction.
+For other Responses accounts, set `remote_compaction_policy` on the Native
+account, not the runtime or an individual model. See
+[Remote compaction policy](references/main-config.md#remote-compaction-policy).
 
 An account model needs only `base.slug`. Set `base.supports_parallel_tool_calls`
 to override the catalog declaration for parallel tool calls.
 After a successful online catalog refresh, use the account's model switch or
-[`model_enabled_overrides`](references/main-config.md) to enable a bundled model
-that the provider omits.
+[`model_enabled_overrides`](references/main-config.md#native-account-enablement)
+to enable a bundled model that a non-ChatGPT provider omits. ChatGPT subscription
+models must be in the connected account's official catalog.
 
 Gemini 的对象参数、单候选、输出上限及系统指令保留字段见
 [Gemini 请求限制](references/main-config.md#gemini-请求限制)，原生请求配置不能绕过这些边界。
@@ -76,7 +80,7 @@ configuration are different locations:
 
 | Configure | Current file/location | Read next |
 | --- | --- | --- |
-| Native accounts, routes, runtime, skills, UI, search | `<studio-home>/config.toml`, TOML schema 37 | [Main configuration](references/main-config.md) |
+| Native accounts, routes, runtime, skills, UI, search | `<studio-home>/config.toml`, TOML schema 38 | [Main configuration](references/main-config.md) |
 | Desktop diagnostic logging | Studio host process startup environment; no TOML key | [Diagnostic logging](references/main-config.md#desktop-diagnostic-logging) |
 | Noninteractive `anywk exec` | Default Studio home and saved accounts, optional `--no-user-config` direct provider parameters, runtime-only skill options and optional version-4 run export | [CLI execution](references/main-config.md#noninteractive-cli-execution) |
 | ACP definitions | `<studio-home>/acp/<id>.toml`, TOML schema 1 | [Main configuration](references/main-config.md#acp-accounts) |
@@ -89,7 +93,7 @@ configuration are different locations:
 
 ## Read-only SSH network drives
 
-In <studio-home>/config.toml (schema 37), set the optional boolean in the
+In `<studio-home>/config.toml`, set the optional boolean in the
 existing runtime table. The default is true. To disable mounts, use
 
 ~~~toml

@@ -146,6 +146,7 @@ impl super::SessionCommandOwner {
             self.store.location_resolver(thread_id),
             self.thread_factory.thread_modes(),
             self.thread_factory.instructions().clone(),
+            self.thread_factory.checkpoint_history(thread_id),
         )?;
         if self.reads.config.native_runtime_revision()? != prepared.settings_revision {
             return Err(any_agent::thread::ThreadError::StaleRuntimeBundle.into());

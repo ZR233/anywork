@@ -24,7 +24,6 @@ pub struct DiscoveryPolicy {
     pub responses_effort: bool,
     pub media_send_order: MediaSendOrder,
     pub unknown_input: &'static [ModelModality],
-    pub send_client_version: bool,
 }
 
 impl DiscoveryPolicy {
@@ -33,7 +32,6 @@ impl DiscoveryPolicy {
         responses_effort: false,
         media_send_order: MediaSendOrder::RemoteUrlFirst,
         unknown_input: &[ModelModality::Text],
-        send_client_version: true,
     };
 }
 

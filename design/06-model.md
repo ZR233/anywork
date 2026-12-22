@@ -108,17 +108,18 @@ Studio 读取能力矩阵用于会话装配校验与界面展示：图片输入�
 
 原生 OpenAI 账号的 API Key 与 ChatGPT 订阅认证遵循 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证)。认证与厂商协议、Wire API、连接方式和计费意图是独立维度；订阅令牌由账号共享凭据所有者按请求解析和刷新，不建立平行模型执行路径，也不把 API 模板的全部服务能力自动授予订阅账号。
 
-### ChatGPT 订阅的 Responses HTTP 方言
+### ChatGPT 订阅的 Responses 请求契约
 
-ChatGPT 订阅请求在既有协议编解码与唯一模型运行时中适配，依据已解析账号的 ChatGPT 会话能力选择方言，不按模型名称、显示名或 URL 猜测。新 Codex 连接与已保存 SIWC 注册分别绑定各自的官方资源、令牌及 workspace／grant 校验，见 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证)。API Key 及其他厂商编码保持不变；SIWC 注册的附加限制仍以其 [预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) 为依据。
+ChatGPT 订阅请求在既有协议编解码与唯一模型运行时中适配，能力策略由已解析账号的认证绑定（SIWC 订阅 profile）决定，不按模型名称、显示名、URL 或计费标签猜测。订阅只绑定官方资源 `https://api.openai.com/v1` 与自身 issued client ID，注册、身份与凭据见 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证)。API Key 及其他厂商编码保持不变；订阅的附加限制以其 [预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) 为依据，用户能力覆盖不能放开这些硬上限。
 
-- **基本形状与上下文**：HTTP 请求使用 `store: false`、`stream: true` 和数组形态的 `input`，发送本次所需完整上下文，不使用 HTTP `previous_response_id` 或服务端会话保存。推理模型在无状态 `store: false` 路径下通过 `include: ["reasoning.encrypted_content"]` 请求回传加密推理状态，避免多步工具调用丢失思维链。当模型元数据声明 `use_responses_lite: true` 且运行于已认证 ChatGPT 订阅路由时，仅在该路由激活 Codex Responses Lite 方言：发送 `x-openai-internal-codex-responses-lite: true` 请求头、为 `additional_tools` 生成稳定前缀 ID（`at_<uuid>`）、将 `parallel_tool_calls` 置为 `false`、携带 `reasoning.context: "all_turns"`、在支持 verbosity 时默认编码 `text.verbosity: "low"`，且默认不发 `reasoning.summary: "auto"`；上述方言默认值不泄漏到标准 OpenAI API Key 路由。受信指令仍按本产品的单一 `developer` 消息契约发送，不新增并行的顶层 `instructions` 通道。
-- **流式响应媒体类型**：已验证的官方 ChatGPT 会话路由允许成功 HTTP 响应缺少 `Content-Type`，以兼容官方端点已观察到的无媒体类型 SSE 流；这是该路由的窄传输适配，不是对其他 API 或 Compatible 端点的通用回退。响应头明确存在时仍必须是 `text/event-stream`，空值、非法值或其他媒体类型均按原有有界错误路径处理。缺失头时直接复用现有 SSE framing、事件解码与终态校验，不嗅探正文选择新解析器，不把 JSON、空正文或无完整终态的流当成功，也不新增自动重试。推理成功可由 `response.completed` 或 `incomplete_details.reason == "interrupted"` 的 `response.incomplete` 确认（对齐 Codex 续接语义）；对 `interrupted` 终态仅提交 `status == "completed"` 的输出项与回放项，并丢弃未完成的流式工具调用增量，不把半截 `in_progress`/`incomplete` 项提交为可执行工具调用或触发矛盾状态错误。`max_output_tokens`（映射为独立不可重试 `ModelFailureKind::OutputLimit`，不与 `Unavailable` 混同）、`content_filter`、`response.failed` 和断流保持原失败语义，且失败尝试仅计费入账而不污染上下文压缩基线。
-- **本地工具声明**：采用官方 [`additional_tools` 输入项](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input)，以 `role: developer` 提供当前步骤冻结的 function/custom `ToolSpec`。该项位于受信指令之后、已有对话输入之前；相同工具计划保持声明顺序与前缀位置稳定。复用现有工具名称、参数 schema、自由格式 grammar、调用身份和调用者限制，不为订阅账号建立新工具目录、重命名工具或补造 namespace 身份。该项只是本次请求投影，不改写 canonical 历史；既有用户、助手、工具结果及不透明回放项的顺序与配对身份不变。
-- **能力准入**：账号服务能力不授予此路由不支持的 hosted coordinator、Responses `tool_search`、图像生成、文件检索、Code Interpreter、原生 computer use 或 hosted MCP/connectors。自动装配只选择该账号实际支持的能力；显式请求不支持的工具、仅能由 programmatic 调用的声明或无法安全回放的原生工具项时，在网络前明确拒绝，不静默删除工具、降为 direct、切换账号或改走 API Key。普通本地工具和子代理仍由原有工具计划与调度器执行；受支持的 hosted web search 仍受模型与账号权限约束。
-- **自动派生值与显式意图**：普通 Thread、标题生成与 `ModelTurnRequest::from_route` 均不把模型目录中的输出上限自动编码成此路由不接受的 `max_output_tokens`，该元数据仍可用于本地容量判断。调用者显式提供的温度、输出上限及固定请求体、参数映射或 调用级原生压缩材料 中的禁用字段不得被静默丢弃或改写，须返回指向字段路径的配置／协议错误。既有受支持的推理强度等参数继续按声明编码。
-- **最终校验**：在模型固定 body、参数 wire 与 调用级原生压缩材料 全部合并之后、请求捕获及网络之前检查最终形状。禁止字段包括 `background`、`conversation`、`max_output_tokens`、`max_tool_calls`、`metadata`、`moderation`、`multi_agent`、`prompt`、`prompt_cache_retention`、`safety_identifier`、`temperature`、`top_logprobs`、`top_p`、`truncation`、`user` 和 HTTP `previous_response_id`；字段存在但为 `null` 也不视为省略。错误的 `store`／`stream`、非数组 `input`、显式 `system` 消息、未采用本实现工具投影的声明及不支持的原生工具同样拒绝，不通过删改历史或后置覆盖掩盖冲突。
-- **失败诊断**：复用现有错误读取边界与类型化失败，兼容官方直接准入的字符串 `detail` 形状；该文本只是诊断，不从文案推导稳定错误码。保持实际 HTTP 状态、请求 ID、阶段和既有重试分类，缺失值保持未知；400 不因缺少标准 `error` 对象而变成可重试错误。只允许有界且完成统一脱敏的诊断摘要进入错误消息，当前请求可知的凭据值须先剔除，不能仅依赖 API Key 前缀规则保护 OAuth token；未知形状保留安全提示，不回显原始响应体或把未捕获的历史响应补写成已知原因。
+- **基本形状与上下文**：HTTP 请求使用 `store: false`、`stream: true` 和数组形态的 `input`，每次发送所需完整上下文，不使用 HTTP `previous_response_id` 或服务端会话保存，也不使用 Chat Completions 或自定义 base URL。推理模型在无状态 `store: false` 路径下通过 `include: ["reasoning.encrypted_content"]` 请求回传加密推理状态，避免多步工具调用丢失思维链；该参数只在公开接口与模型支持时保留，不跨不兼容注册盲目回放不透明推理条目。公开 API 支持的推理强度、verbosity 等参数仍按实际模型能力独立使用；目录声明的输出上限等元数据只用于本地容量估计，不自动下发。受信指令按本产品的单一 `developer` 消息契约发送，不新增并行的顶层 `instructions` 通道。
+- **唯一端点与身份**：订阅推理只发往 `POST https://api.openai.com/v1/responses`，目录只发往 `GET https://api.openai.com/v1/models`，凭证为所选账号自身令牌。设置入口、路由绑定、凭据解析与最终网络请求均拒绝把订阅令牌发往其他资源；自定义 Authorization、账户头、host、查询参数或代理转发一律不能覆盖。
+- **流式终态与失败语义**：只有收到 `response.completed` 才产生一次成功推理回执。`response.incomplete`（含 `incomplete_details.reason == "interrupted"`）是未完成，`response.failed`、显式 error 事件与没有终态的 EOF 分别归类；已观测内容与用量保留并明确标注为部分结果或非成功，其中 `status == "completed"` 的输出项与回放项可以留档，未完成的流式工具调用增量必须丢弃，不把半截项提交为可执行工具调用或触发下一步工具批次，也不污染完整历史与原生压缩基线。订阅的流式响应必须声明 `text/event-stream`，缺失或非法媒体类型按失败处理，不嗅探正文选择解析器；解析与终态校验必须完整，禁止把错误正文或空流当成功。`max_output_tokens`（映射为独立不可重试的 `ModelFailureKind::OutputLimit`）、`content_filter` 与断流保持原失败语义。
+- **本地工具声明**：采用官方 [`additional_tools` 输入项](https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input)，以 `role: developer` 提供当前步骤冻结的 function/custom `ToolSpec`；该项位于受信指令之后、已有对话输入之前，相同工具计划保持声明顺序与前缀位置稳定。复用现有工具名称、参数 schema、自由格式 grammar、调用身份和调用者限制，不为订阅账号建立新工具目录或补造 namespace 身份。该项只是本次请求投影，不改写 canonical 历史；既有用户、助手、工具结果及不透明回放项的顺序与配对身份不变。本地执行工具不等于服务端 hosted tool。
+- **能力准入**：订阅不授予 hosted coordinator、Responses `tool_search`、hosted MCP/connectors、Code Interpreter、`file_search`、`image_generation`、原生 computer use、顶层 `programmatic_tool_calling`、Files 上传与转录以及音视频输入，也不授予原生远程压缩（见 [6.7](#67-模型目录启用资格与远程压缩)）。自动装配只选择账号实际支持的能力；显式请求不支持的工具、仅能由 programmatic 调用的声明或无法安全回放的原生工具项时，在网络前明确拒绝，不静默删除工具、降为 direct、切换账号或改走 API Key。支持的文本、图片与文件输入随模型与公共 API 能力，web search 随模型与账号策略，不确定时显式报错。普通本地工具与子代理仍由原有工具计划与调度器执行；标题、自动审核、压缩、SDK 重试与子智能体等辅助调用共用同一绑定与最终校验，不得绕过。
+- **自动派生值与显式意图**：普通 Thread、标题生成与 `ModelTurnRequest::from_route` 均不把目录中的输出上限自动编码成订阅路由不接受的 `max_output_tokens`。调用者显式提供的温度、输出上限及固定请求体、参数映射或调用级原生压缩材料中的禁用字段不得被静默丢弃或改写，须返回指向字段路径的配置或协议错误。
+- **最终校验**：在模型固定 body、参数 wire 与调用级原生压缩材料全部合并之后、请求捕获及网络之前检查最终形状。禁用字段包括 `background`、`conversation`、`max_output_tokens`、`max_tool_calls`、`metadata`、`moderation`、`multi_agent`、`prompt`、`prompt_cache_retention`、`safety_identifier`、`temperature`、`top_logprobs`、`top_p`、`truncation`、`user` 和 HTTP `previous_response_id`；字段存在但为 `null` 也不视为省略。错误的 `store`／`stream`、非数组 `input`、显式 `system` 消息、未采用本实现工具投影的声明及不支持的原生工具同样拒绝，不通过删改历史或后置覆盖掩盖冲突。
+- **错误分类与失败诊断**：复用现有错误读取边界与类型化失败，HTTP 响应前与 SSE `response.failed` 走同一归类。订阅专属码按语义映射：`subscription_sharing_usage_limit_exceeded`（以及实际收到的工作区个人限额码）暂停该注册的新订阅调用、永久停止本次重试并保留用户可见的限制原因与「Manage usage」，未知重置时间不推导；`subscription_sharing_user_not_eligible`、`subscription_sharing_unsupported_capability`、`subscription_sharing_route_not_supported`、`chatpass_v2_scope_not_authorized`、`chatpass_v2_invalid_authorization_context` 为永久失败，不重试也不改换账单方式；`subscription_sharing_invalid_user` 按认证失败核实后重新授权；`subscription_sharing_usage_unavailable`、`subscription_sharing_user_unavailable` 为 503 暂时不可用，保留凭据并按现有有界退避重试；官方直接准入的 401/403/503 保留实际状态、请求 ID 与脱敏 `detail`，`detail` 只是诊断而非稳定机器码，401/403 不盲重试。任何 429 不直接推断整个订阅耗尽，也不通过更换 Client ID、Host ID、工作区、账号或重新登录规避用量限制。缺失值保持未知；400 不因缺少标准 `error` 对象而变成可重试错误；只允许有界且完成统一脱敏的诊断摘要进入错误消息，当前请求可知的凭据值须先剔除，不能仅依赖 API Key 前缀规则保护订阅令牌，也不回显原始响应体。
 
 ### 协议栈分工与执行器单点所有权
 
@@ -126,7 +127,7 @@ ChatGPT 订阅请求在既有协议编解码与唯一模型运行时中适配，
 - `pl-model-types` 定义通用消息、元数据、流事件、身份、认证请求头方案、流式资源读取契约以及协议无关的附件交付核心 `attachment_delivery`（`FileMethod<C, P>`、`Method`、`BoundMethods`、`negotiate`、`prepare_batch`）。协议无关的模型绑定、`ProtocolFiles` 文件适配器契约、HTTP/SSE 传输及统一抽象 `WireCodec`/`WireStreamDecoder` 归 `pl-model-wire`；OpenAI Chat Completions、Responses 编解码归 `pl-model-openai-wire`；原生 Gemini REST（`generateContent` / `streamGenerateContent`）编解码与目录独立归属 `pl-model-gemini`，不依赖 OpenAI wire crate。Responses 原生上下文在内存中携带带格式与版本的 `OpaquePayload`，按现有 Responses 形状读写历史；Gemini 原生回放保留候选内容部分（含空文本附带的不透明 `thoughtSignature` 与 `functionCall.id`）。HTTP/SSE 与 WebSocket 使用同一份 Responses 事件契约。
 - `pl-model-runtime` 持有冻结模型绑定、选定的 `WireCodec`、已绑定的 `BoundMethods<NativeFileIo, WirePart>` 与 HTTP 客户端，不直接依赖具体厂商协议 crate。普通完成与原生压缩共用执行器、取消、恢复、续接和计量；附件准备通过 `ProtocolFiles::bind` 产出的异构 `FileMethod` 表自动分派，运行时不再写 `WireApi::Responses` 等集中式协议判断，也不提前做全量 Base64 编码。流累积器拥有规范事件；Core 的实时 progress、可靠成员交付和 Current 捕获消费同一次执行的观察结果。
 - SSE 增量扫描新到达的字节，兼容 LF、CRLF、CR 和跨网络分块的 UTF-8。取消或提前结束时，请求与未完成缓冲区随读取器释放。
-- `pl-model-auth` 持有 OAuth/OIDC、身份和刷新状态，运行时通过已绑定的凭据接口按请求获取令牌。OpenAI 协议持有 Codex 请求格式和订阅用量查询。API Key 协议示例可以独立运行。使用命令见 [协议示例](../code/model-protocols/README.md)。
+- `pl-model-auth` 持有 OAuth/OIDC、身份和刷新状态，运行时通过已绑定的凭据接口按请求获取令牌。OpenAI 协议持有订阅请求契约与订阅专属错误分类，不再提供订阅额度查询。API Key 协议示例可以独立运行。使用命令见 [协议示例](../code/model-protocols/README.md)。
 
 ### 供应商错误扩展与归一化
 
@@ -272,11 +273,11 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 | 成员 | 内容与所有者 |
 | --- | --- |
-| `base` | Codex 订阅目录的一条模型记录。唯一必填字段是 `slug`。名称、描述、`supported_reasoning_levels[].effort`、`default_reasoning_level`、上下文字段、`model_messages`、`truncation_policy` 和供应商增加的其他 JSON 字段按原字段名保存。推理档位为字符串，顺序与描述随模型更新。`supports_parallel_tool_calls` 直接供路由、界面和请求校验读取。 |
+| `base` | OpenAI 官方模型目录的一条模型记录。唯一必填字段是 `slug`。名称、描述、`visibility`、`supported_reasoning_levels[].effort`、`default_reasoning_level`、上下文字段、`model_messages`、`truncation_policy` 和供应商增加的其他 JSON 字段按原字段名保存。推理档位为字符串，顺序与描述随模型更新。`supports_parallel_tool_calls` 直接供路由、界面和请求校验读取。 |
 | `extra` | 可选的项目扩展。包括 `pricing`、`max_output_tokens`、`default_temperature`、传输和请求绑定 `binding`、本地可实际编码的媒体和工具能力 `capabilities`、非标准推理档位编码 `effort_wire`、参数名称 `effort_label` 及其他参数 `parameters`。 |
 | `observation` | 在线缓存中记录哪些字段由服务端声明、获取顺序及独立的参数默认值。用户配置只保存声明的 `base`、`extra` 和账号上的独立覆盖。 |
 
-默认向每个 OpenAI 兼容账号的模型列表端点发送 `GET /models?client_version=0.179.0`。服务端以 400 或 422 拒绝扩展查询时，在同一时限内重试标准 `GET /models`。已配置的模型调用独立于同步结果。同一账号的手填字段优先，其次是在线明确声明的字段和内置值。成功观察整体替换在线成员，保留手填和内置成员。同步失败继续使用上次成功缓存；首次失败仍可用本地声明。HTTP 304 复用同一查询的缓存，目录格式升级后重新获取 ETag。
+订阅账号的目录只使用官方 `GET https://api.openai.com/v1/models`（携带所选账号自身令牌），禁止 `client_version` 参数、Codex 亲和身份头、自定义 host 或查询参数与未确认的代理转发。解码记录 `slug`、`display_name`、`visibility` 以及服务端声明的上下文与能力；界面按官方顺序展示 `visibility = list` 的模型，选择与调用只接受该账号最近一次成功官方目录准入的 `slug`，不以内置名单或手工填写扩大权限，`visibility` 非 `list` 的成员不出现在新会话可选目录，也不主动调用隐藏模型。目录先以账号资格决定集合与顺序，再按 `slug` 合并内置元数据（价格参考、阈值、安全能力与用户元数据覆盖）及既有启用状态。换账号或注册变更清理对应目录身份，同一注册内的刷新不串用资格缓存；已授权注册的最后成功快照遇暂时错误可标记陈旧后继续使用，新注册首次查询失败时不得用本地名单填补，权限失效、退出或注册变更不得沿用旧快照。成功目录剔除失去资格的模型，历史引用保持可读，下一次调用明确要求重新选择模型。普通 API Key 与其他兼容端点的目录机制保持现状。
 
 MiniMax 使用官方标准 `GET /models`。该目录只提供模型标识等基础元数据，不声明推理、输入限制或费率。内置定义与官方标准费率按账号绑定的区域提供，接入地址与该区域一致时费率生效。M Plan 默认保留标准估算，超额策略和用量未经确认时实际费用保持未知；官网标为旧款的模型可作为在线成员保留，并不因此成为内置或推荐项。聊天使用 `max_completion_tokens`，同一轮工具回传时重放该轮的 `reasoning_content` 与工具调用。其官方缓存自动命中，`prompt_tokens` 已含 `prompt_tokens_details.cached_tokens`，命中部分单独按缓存读取价格计算。
 
@@ -286,7 +287,7 @@ Responses 在线目录声明音频输入时，客户端支持本地 MP3、WAV、
 
 展示名称按「已有手动模型定义的名称 → 在线名称 → 同账号内置名称 → 原始 `model_id`」解析。手动定义复用现有 `additional_models` 或显式模型定义的 `display_name`，不新增独立的内置或在线模型改名设置；在线名称不能覆盖已有手动名称。没有手动名称时，在线 `display_name` 或其协议别名明确提供的非空白值优先，即使该值恰好等于原始 `model_id` 也原样展示；仅在在线未提供名称、为空或仅含空白时回退内置名称。字段是否由在线明确声明与解码器的默认名称须区分，不能仅凭名称与 ID 相同判定缺失。不改变有效名称的大小写、空格或标点，不根据模型 ID 猜测命名，也不得从其他账号补齐名称。此规则同时适用于新发现与既有成功缓存，直接账号查询和规范目录重建须保持一致；不重写在线观察、用户配置、路由或历史快照，模型身份与其他字段的合成规则不受影响。
 
-账号模型目录将当前在线声明中带整数 `priority` 的模型排在前面，数值越小越靠前。同优先级和未标记成员各自沿用原有的 `model_id` 顺序，整个目录没有可用优先级时也沿用该顺序。优先级来自同一账号最新一次成功的在线目录，沿用 Codex 模型目录的字段语义。账号管理与会话模型选择使用同一顺序，会话仍按文本资格和启用状态过滤。
+账号模型目录将当前在线声明中带整数 `priority` 的模型排在前面，数值越小越靠前。同优先级和未标记成员各自沿用原有的 `model_id` 顺序，整个目录没有可用优先级时也沿用该顺序。优先级来自同一账号最新一次成功的在线目录，沿用 OpenAI 模型目录的字段语义。账号管理与会话模型选择使用同一顺序，会话仍按文本资格和启用状态过滤。
 
 在线请求保留账号端点的反向代理路径、查询参数与鉴权头。发现操作总时限为 10 秒，响应体上限为 4 MiB，禁用重定向。兼容端点共用 Codex 富目录解码器，支持标准列表的协议可补充解释自己的计价单位或字段别名。各协议共享带币种和 token 价格区间的 `pricing.kind = "rates"` 结构。缓存保留发现的全部模型，调用方按用途筛选。
 
@@ -320,10 +321,10 @@ Native 账号的 `enabled` 是独立于单模型开关的执行准入条件，�
 - 用户可按账号和模型保存正整数阈值，最大为最大上下文的 90%（含边界，向下取整）。新阈值超限会提示修改。目录之后降容会约束生效阈值，保留用户原设置。删除覆盖即恢复当时的目录默认。最大输出只描述一次生成的输出限制。
 - **请求期冻结**：每次模型调用在请求准备阶段将已解析的 `context_window`、`max_context_window` 与 `auto_compact_limit` 一并冻结到请求及结果回执中，历史记录解码时若缺失这些可选字段则保持为未知，绝不读取当前目录或当前配置回填历史。
 - **账号级远程压缩**：阈值决定何时压缩，账号策略独立决定如何压缩。Model 在绑定时按当前线协议、经过验证的资源能力和账号策略统一解析，手动、自动与 SDK 共用已冻结的决策。变更于下次绑定生效，不改变在途请求。
-  - Responses 的 `auto`（默认）遵从显式服务能力；未显式声明时，官方 OpenAI API 与经验证的官方 Codex OAuth 资源默认支持，旧 SIWC 与未知或未声明的兼容资源默认使用文本摘要。资源由正式认证与端点校验识别，与模型名、账号名和计费类型无关。
-  - Responses 的 `enabled` 强制尝试原生远程压缩，但不授予认证、资源或其他服务权限；`disabled` 使用文本摘要。非 Responses 始终使用其原有文本路径。账号策略不改写资源能力声明。
+  - Responses 的 `auto`（默认）遵从显式服务能力；未显式声明时，官方 OpenAI API 默认支持原生远程压缩，SIWC 订阅固定不支持（始终使用文本摘要），旧 SIWC 与未知或未声明的兼容资源默认使用文本摘要。资源由正式认证与端点校验识别，与模型名、账号名和计费类型无关。
+  - Responses 的 `enabled` 强制尝试原生远程压缩，但不授予认证、资源或其他服务权限；`disabled` 使用文本摘要。SIWC 订阅不支持原生远程压缩，处于 `enabled` 时在绑定与设置校验前明确拒绝并提示修改，账号策略或用户覆盖不能放开该硬上限；旧配置迁移时显式把 `enabled` 调整为 `auto` 并在界面提示。非 Responses 始终使用其原有文本路径。账号策略不改写资源能力声明。
   - 切换本身不触发压缩。遇到原生压缩不支持的输入附件，`auto` 可使用文本摘要，`enabled` 明确失败并保留历史。原生请求失败不自动改发摘要请求；已观测用量仍归实际调用。
-- **原生 checkpoint 与回放**：原生压缩复用 Responses V2 和共享执行器并固定走 HTTP；仅在请求成功终止、收到唯一非空 checkpoint、且历史修订仍匹配时提交替换。兼容的既有 checkpoint 可继续回放，账号策略不属于其来源或缓存身份，关闭原生压缩不删除历史。Responses 携带原生加密条目，非兼容协议不可接收该条目。实际压缩方式以完成回执为准。
+- **原生 checkpoint 与回放**：原生压缩复用 Responses V2 和共享执行器并固定走 HTTP；仅在请求成功终止、收到唯一非空 checkpoint、且历史修订仍匹配时提交替换。兼容的既有 checkpoint 可继续回放，账号策略不属于其来源或缓存身份，关闭原生压缩不删除历史；旧 Codex 加密 checkpoint 不能直接传给订阅请求，须按留存历史与摘要安全重建后提交新的摘要，缺少必要材料时保留原件并提示用户新开会话或手工恢复。Responses 携带原生加密条目，非兼容协议不可接收该条目。实际压缩方式以完成回执为准。
 
 #### 迁移计划的线上算例
 

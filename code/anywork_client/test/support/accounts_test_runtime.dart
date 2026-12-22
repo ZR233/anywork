@@ -51,9 +51,19 @@ abstract class AccountsTestTransport
     required String loginId,
     required String editorId,
     required String accountId,
+    required bool confirmLegacyRebind,
+    required bool requestPlanConsent,
   }) => Future.error(
     UnsupportedError('ChatGPT login was not scripted for this test'),
   );
+
+  @override
+  Future<void> discardChatGptPendingRegistration(String accountId) =>
+      throw UnsupportedError('No pending ChatGPT registration');
+
+  @override
+  Future<ChatGptSignOutResult> signOutChatGpt(String accountId) =>
+      throw UnsupportedError('No saved ChatGPT registration');
 
   @override
   Future<ChatGptLoginCommandReply> cancelChatGptLogin({

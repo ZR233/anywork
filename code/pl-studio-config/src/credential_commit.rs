@@ -5,9 +5,9 @@ use crate::current_document::main::{parse_current_config, serialize_persisted_co
 use crate::desired::StudioConfig;
 use crate::ports::AgentDefinitionCatalog;
 use pl_model::config::AccountAuthenticationMethod;
-use pl_model_auth::chatgpt::ChatGptCredentialRecord;
+use pl_model_auth::chatgpt::{ChatGptAccountInfo, ChatGptCredentialRecord};
 use pl_protocol::{PureError, Result};
-use pl_studio_protocol::{AccountAuthenticationIntent, ChatGptAccountInfo};
+use pl_studio_protocol::AccountAuthenticationIntent;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -28,35 +28,89 @@ fn stale() -> PureError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct OAuthIdentity {
+    issuer: String,
+    subject: String,
+    issued_client_id: String,
+}
+impl From<&ChatGptAccountInfo> for OAuthIdentity {
+    fn from(account: &ChatGptAccountInfo) -> Self {
+        Self {
+            issuer: account.issuer.clone(),
+            subject: account.subject.clone(),
+            issued_client_id: account.issued_client_id.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Binding {
     Api(Option<String>),
+    UnregisteredOAuth {
+        hint: Option<OAuthIdentity>,
+        needs_migration: bool,
+    },
     OAuth {
         generation: String,
-        identity: ChatGptAccountInfo,
+        identity: OAuthIdentity,
     },
 }
 impl Binding {
     fn api(payload: Option<&str>) -> Self {
         Self::Api(payload.map(|value| digest(value.as_bytes())))
     }
-    fn oauth(record: &ChatGptCredentialRecord) -> Self {
-        Self::OAuth {
-            generation: record.registration_id.clone(),
-            identity: record.account.clone(),
+    fn oauth(record: &ChatGptCredentialRecord) -> Result<Self> {
+        record.validate().map_err(|_| stale())?;
+        let account = record.account.as_ref().ok_or_else(stale)?;
+        Ok(Self::OAuth {
+            generation: record.credential_generation.clone(),
+            identity: account.into(),
+        })
+    }
+    fn unregistered(account: &pl_model::config::AccountConfig) -> Self {
+        Self::UnregisteredOAuth {
+            hint: account.chatgpt_account.as_ref().map(Into::into),
+            needs_migration: account.chatgpt_needs_migration,
         }
     }
+
+    fn allows_oauth_replacement(&self, next: &Self) -> bool {
+        let Self::OAuth { identity: next, .. } = next else {
+            return false;
+        };
+        match self {
+            Self::OAuth { identity, .. }
+            | Self::UnregisteredOAuth {
+                hint: Some(identity),
+                needs_migration: false,
+            } => next == identity,
+            Self::Api(_) | Self::UnregisteredOAuth { .. } => true,
+        }
+    }
+
     fn matches(&self, payload: Option<&str>) -> bool {
         match self {
             Self::Api(_) => {
-                !payload.is_some_and(|value| {
-                    serde_json::from_str::<ChatGptCredentialRecord>(value).is_ok()
-                }) && self == &Self::api(payload)
+                !payload.is_some_and(is_protected_record) && self == &Self::api(payload)
             }
+            Self::UnregisteredOAuth { .. } => payload.is_none(),
             Self::OAuth { .. } => payload
                 .and_then(|value| serde_json::from_str::<ChatGptCredentialRecord>(value).ok())
-                .is_some_and(|record| self == &Self::oauth(&record)),
+                .and_then(|record| Self::oauth(&record).ok())
+                .is_some_and(|binding| self == &binding),
         }
     }
+}
+
+// Never send a credential envelope as an API key, including unknown versions or corrupt
+// records with valid JSON framing. No legacy credential format is decoded here.
+fn is_protected_record(value: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(value)
+        .is_ok_and(|value| value.get("schemaVersion").is_some() && value.get("account").is_some())
+}
+
+pub(crate) fn same_chatgpt_identity(a: &ChatGptAccountInfo, b: &ChatGptAccountInfo) -> bool {
+    a.issuer == b.issuer && a.subject == b.subject && a.issued_client_id == b.issued_client_id
 }
 
 #[derive(Clone, Default)]
@@ -66,9 +120,10 @@ impl Baseline {
         let mut bindings = BTreeMap::new();
         for (id, account) in &config.models.accounts {
             let binding = if account.authentication == AccountAuthenticationMethod::ChatGpt {
-                let record = account.chatgpt_credentials.as_ref().ok_or_else(stale)?;
-                record.validate().map_err(|_| stale())?;
-                Binding::oauth(record)
+                match &account.chatgpt_credentials {
+                    Some(record) => Binding::oauth(record)?,
+                    None => Binding::unregistered(account),
+                }
             } else {
                 Binding::api(account.bearer_token.as_deref())
             };
@@ -274,7 +329,7 @@ impl CredentialDocument {
         self.save_observed_with(config, &atomic)
     }
 
-    fn ensure_writable(&self) -> Result<()> {
+    pub(crate) fn ensure_writable(&self) -> Result<()> {
         if self.writable {
             Ok(())
         } else {
@@ -344,36 +399,54 @@ impl CredentialDocument {
     }
 
     pub fn hydrate_credentials(&self, config: &mut StudioConfig) -> Result<()> {
-        let _locks = self.lock_accounts(config.models.accounts.keys().map(ToString::to_string))?;
+        let _locks = self
+            .files()
+            .lock_accounts(config.models.accounts.keys().map(ToString::to_string))?;
         for (account_id, account) in &mut config.models.accounts {
-            self.ensure_credential_available(account_id.as_str())?;
+            self.files()
+                .ensure_credential_available(account_id.as_str())?;
             if account.authentication == AccountAuthenticationMethod::ChatGpt {
                 account.bearer_token = None;
-                let payload = self
-                    .credentials
-                    .load_strict(account_id.as_str())?
-                    .ok_or_else(|| {
-                        PureError::ConfigError("ChatGPT credential is missing".into())
-                    })?;
+                account.chatgpt_session = None;
+                account.chatgpt_credentials = None;
+                let payload = self.credentials.load_strict(account_id.as_str())?;
+                if account.chatgpt_needs_migration {
+                    // The verified migration wiped this alias. Never activate another record
+                    // installed by a different configuration owner for the same account ID.
+                    if payload.is_some() {
+                        return Err(stale());
+                    }
+                    continue;
+                }
+                let Some(payload) = payload else {
+                    // A previously verified registration without a usable record still
+                    // supplies an identity hint for reauthorization, not an OAuth lease.
+                    if let Some(identity) = &mut account.chatgpt_account {
+                        identity.granted_scopes.clear();
+                    }
+                    continue;
+                };
                 let record: ChatGptCredentialRecord = serde_json::from_str(&payload)
                     .map_err(|_| PureError::ConfigError("ChatGPT credential is invalid".into()))?;
                 record
                     .validate()
                     .map_err(|error| PureError::ConfigError(error.to_string()))?;
-                if account.chatgpt_account.as_ref() != Some(&record.account) {
+                let identity = record.account.as_ref().ok_or_else(stale)?;
+                if !account
+                    .chatgpt_account
+                    .as_ref()
+                    .is_some_and(|configured| same_chatgpt_identity(configured, identity))
+                {
                     return Err(PureError::ConfigError(
                         "ChatGPT credential identity conflicts with account".into(),
                     ));
                 }
                 account.chatgpt_session = Some(self.chatgpt_session(account_id.as_str(), &record)?);
+                account.chatgpt_account = Some(identity.clone());
                 account.chatgpt_credentials = Some(record);
             } else {
                 let secret = self.credentials.load(account_id.as_str())?;
-                if secret.as_deref().is_some_and(|payload| {
-                    serde_json::from_str::<ChatGptCredentialRecord>(payload).is_ok()
-                }) {
-                    // A crash or external inconsistency between config and keyring must fail
-                    // closed, never reinterpret an OAuth record as an API Authorization value.
+                if secret.as_deref().is_some_and(is_protected_record) {
                     return Err(PureError::ConfigError(
                         "protected credential authentication does not match the account".into(),
                     ));
@@ -382,48 +455,6 @@ impl CredentialDocument {
             }
         }
         self.remember_bindings(Baseline::from_config(config)?)
-    }
-
-    fn transaction_root(&self) -> PathBuf {
-        self.home.join("data/credential-transactions")
-    }
-    fn transaction_dir(&self, journal: &Journal) -> PathBuf {
-        self.transaction_root().join(&journal.transaction_id)
-    }
-    fn pending_path(&self, id: &str) -> Result<PathBuf> {
-        Ok(self.chatgpt_lock_path(id)?.with_extension("pending.json"))
-    }
-    fn released_marker_path(&self, journal: &Journal, entry: &Entry) -> Result<PathBuf> {
-        // A configured home and the OS credential owner may be on different filesystems.
-        // Rename within the marker's own directory; never move it into the home journal.
-        Ok(self
-            .pending_path(&entry.account_id)?
-            .with_file_name(format!(
-                ".released-{}-{}.json",
-                journal.transaction_id, entry.digest,
-            )))
-    }
-    fn ensure_credential_available(&self, id: &str) -> Result<()> {
-        ensure_available(&self.pending_path(id)?)
-    }
-    fn lock_accounts(&self, ids: impl IntoIterator<Item = String>) -> Result<Vec<fs::File>> {
-        let ids = ids.into_iter().collect::<BTreeSet<_>>();
-        let mut locks = Vec::new();
-        for id in ids {
-            let path = self.chatgpt_lock_path(&id)?;
-            fs::create_dir_all(path.parent().ok_or_else(recovery_required)?)?;
-            let file = fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(path)?;
-            fs4::FileExt::try_lock(&file).map_err(|_| {
-                PureError::ConfigError("account credential transaction is busy".into())
-            })?;
-            locks.push(file);
-        }
-        Ok(locks)
     }
 
     /// `baseline` comes from the original canonical snapshot, never a just-in-time keyring read.
@@ -446,13 +477,13 @@ impl CredentialDocument {
             .cloned()
             .chain(candidate.models.accounts.keys().map(ToString::to_string))
             .collect::<BTreeSet<_>>();
-        let _locks = self.lock_accounts(ids.iter().cloned())?;
+        let _locks = self.files().lock_accounts(ids.iter().cloned())?;
         let mut changes = Vec::new();
         let mut needs_transaction = false;
         for id in ids {
-            self.ensure_credential_available(&id)?;
+            self.files().ensure_credential_available(&id)?;
             let expected = baseline.0.get(&id).cloned().unwrap_or(Binding::Api(None));
-            let old_oauth = matches!(expected, Binding::OAuth { .. });
+            let old_oauth = !matches!(expected, Binding::Api(_));
             let old = if old_oauth {
                 self.credentials.load_strict(&id)?
             } else {
@@ -471,20 +502,33 @@ impl CredentialDocument {
                 .is_some_and(|value| value.authentication == AccountAuthenticationMethod::ChatGpt);
             let intent = match account {
                 None => Intent::Delete,
-                Some(account) if new_oauth => {
-                    let record = account.chatgpt_credentials.as_ref().ok_or_else(stale)?;
-                    record.validate().map_err(|_| stale())?;
-                    if account.chatgpt_account.as_ref() != Some(&record.account) {
-                        return Err(stale());
+                Some(account) if new_oauth => match &account.chatgpt_credentials {
+                    None if expected == Binding::unregistered(account) => Intent::Keep,
+                    None => return Err(stale()),
+                    Some(record) => {
+                        let binding = Binding::oauth(record)?;
+                        if account.chatgpt_needs_migration
+                            || !account
+                                .chatgpt_account
+                                .as_ref()
+                                .zip(record.account.as_ref())
+                                .is_some_and(|(a, b)| same_chatgpt_identity(a, b))
+                        {
+                            return Err(stale());
+                        }
+                        if expected == binding {
+                            Intent::Keep
+                        } else if intents.replacements.contains(&id)
+                            && expected.allows_oauth_replacement(&binding)
+                        {
+                            Intent::Replace(Some(
+                                serde_json::to_string(record).map_err(|_| stale())?,
+                            ))
+                        } else {
+                            return Err(stale());
+                        }
                     }
-                    if expected == Binding::oauth(record) {
-                        Intent::Keep
-                    } else if intents.replacements.contains(&id) {
-                        Intent::Replace(Some(serde_json::to_string(record).map_err(|_| stale())?))
-                    } else {
-                        return Err(stale());
-                    }
-                }
+                },
                 Some(account) => {
                     if old_oauth && !intents.replacements.contains(&id) {
                         return Err(stale());
@@ -493,9 +537,7 @@ impl CredentialDocument {
                         .bearer_token
                         .clone()
                         .filter(|value| !value.trim().is_empty());
-                    if new.as_deref().is_some_and(|payload| {
-                        serde_json::from_str::<ChatGptCredentialRecord>(payload).is_ok()
-                    }) {
+                    if new.as_deref().is_some_and(is_protected_record) {
                         return Err(PureError::ConfigError(
                             "OAuth credential material cannot be saved as an API key".into(),
                         ));
@@ -531,23 +573,145 @@ impl CredentialDocument {
                     return Err(PureError::ConfigError("durable credential snapshots are unavailable; authentication change was not saved".into()));
                 }
             }
-            return self.recoverable_commit(&changes, &content, replace);
+            let original = file_bytes(&self.main_file)?;
+            if let Some(bytes) = &original {
+                let text = std::str::from_utf8(bytes).map_err(|_| recovery_required())?;
+                parse_current_config(text, || self.agents.child_ids())
+                    .map_err(|_| recovery_required())?;
+            }
+            return self.files().recoverable_commit(
+                &changes,
+                original.as_deref(),
+                &content,
+                replace,
+            );
         }
         // Pure API updates retain the established process-lease behavior.
         let mut previous = Vec::new();
         for change in changes {
             previous.push((change.id.clone(), change.old, change.strict));
-            if let Err(error) = self.write_account(&change.id, change.new.as_deref(), change.strict)
+            if let Err(error) =
+                self.files()
+                    .write_account(&change.id, change.new.as_deref(), change.strict)
             {
-                self.restore_api(&previous)?;
+                self.files().restore_api(&previous)?;
                 return Err(error);
             }
         }
         if let Err(error) = replace(&self.main_file, &content) {
-            self.restore_api(&previous)?;
+            self.files().restore_api(&previous)?;
             return Err(error);
         }
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "config-document-migration"))]
+    pub fn recover_credentials(&self) -> Result<()> {
+        if !self.writable {
+            return Ok(());
+        }
+        self.recover_credentials_with(&atomic)
+            .map_err(|_| recovery_required())
+    }
+    fn recover_credentials_with(
+        &self,
+        replace: &impl Fn(&Path, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        self.recover_credentials_with_io(replace, &CleanupIo::platform())
+    }
+    fn recover_credentials_with_io(
+        &self,
+        replace: &impl Fn(&Path, &[u8]) -> Result<()>,
+        cleanup_io: &CleanupIo<'_>,
+    ) -> Result<()> {
+        self.recover_credentials_checked(replace, cleanup_io, || Ok(()))
+    }
+
+    /// Ordinary reads must only replay current-format credentials. The exclusive
+    /// startup maintainer can also recover an older credential transaction before
+    /// converting its main document.
+    pub fn recover_current_credentials<E: From<PureError>>(
+        &self,
+        admit: impl Fn() -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        self.recover_credentials_checked(&atomic, &CleanupIo::platform(), admit)
+    }
+
+    fn recover_credentials_checked<E: From<PureError>>(
+        &self,
+        replace: &impl Fn(&Path, &[u8]) -> Result<()>,
+        cleanup_io: &CleanupIo<'_>,
+        admit: impl Fn() -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        (self.check_recovery_home)(&self.home)?;
+        self.files()
+            .recover_credentials_checked(replace, cleanup_io, admit)
+    }
+
+    pub(crate) fn files(&self) -> CredentialFiles<'_> {
+        CredentialFiles {
+            home: &self.home,
+            main_file: &self.main_file,
+            credentials: self.credentials.as_ref(),
+        }
+    }
+}
+
+pub(crate) struct CredentialFiles<'a> {
+    home: &'a Path,
+    main_file: &'a Path,
+    credentials: &'a dyn CredentialStore,
+}
+
+impl CredentialFiles<'_> {
+    fn transaction_root(&self) -> PathBuf {
+        self.home.join("data/credential-transactions")
+    }
+    fn transaction_dir(&self, journal: &Journal) -> PathBuf {
+        self.transaction_root().join(&journal.transaction_id)
+    }
+    pub(crate) fn lock_path(&self, id: &str) -> Result<PathBuf> {
+        let directory = self.credentials.account_lock_directory(self.home)?;
+        Ok(directory.join(format!("{}.lock", digest(id.as_bytes()))))
+    }
+
+    fn pending_path(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.lock_path(id)?.with_extension("pending.json"))
+    }
+    fn released_marker_path(&self, journal: &Journal, entry: &Entry) -> Result<PathBuf> {
+        // A configured home and the OS credential owner may be on different filesystems.
+        // Rename within the marker's own directory; never move it into the home journal.
+        Ok(self
+            .pending_path(&entry.account_id)?
+            .with_file_name(format!(
+                ".released-{}-{}.json",
+                journal.transaction_id, entry.digest,
+            )))
+    }
+    pub(crate) fn ensure_credential_available(&self, id: &str) -> Result<()> {
+        ensure_available(&self.pending_path(id)?)
+    }
+    pub(crate) fn lock_accounts(
+        &self,
+        ids: impl IntoIterator<Item = String>,
+    ) -> Result<Vec<fs::File>> {
+        let ids = ids.into_iter().collect::<BTreeSet<_>>();
+        let mut locks = Vec::new();
+        for id in ids {
+            let path = self.lock_path(&id)?;
+            fs::create_dir_all(path.parent().ok_or_else(recovery_required)?)?;
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(path)?;
+            fs4::FileExt::try_lock(&file).map_err(|_| {
+                PureError::ConfigError("account credential transaction is busy".into())
+            })?;
+            locks.push(file);
+        }
+        Ok(locks)
     }
 
     fn write_account(&self, id: &str, value: Option<&str>, strict: bool) -> Result<()> {
@@ -577,10 +741,11 @@ impl CredentialDocument {
     fn recoverable_commit(
         &self,
         changes: &[Change],
+        original: Option<&[u8]>,
         candidate: &[u8],
         replace: &impl Fn(&Path, &[u8]) -> Result<()>,
     ) -> Result<()> {
-        let journal = self.stage(changes, candidate)?;
+        let journal = self.stage(changes, original, candidate)?;
         // Failure here can include a post-rename error. Leave the durable staged record;
         // recovery only cleans preparation and never replays old canonical credentials.
         self.prepare(&journal).map_err(|_| recovery_required())?;
@@ -592,8 +757,8 @@ impl CredentialDocument {
             for change in changes {
                 self.write_account(&change.id, change.new.as_deref(), true)?;
             }
-            replace(&self.main_file, candidate)?;
-            if file_bytes(&self.main_file)?.as_deref() != Some(candidate) {
+            replace(self.main_file, candidate)?;
+            if file_bytes(self.main_file)?.as_deref() != Some(candidate) {
                 return Err(recovery_required());
             }
             for change in changes {
@@ -617,20 +782,21 @@ impl CredentialDocument {
         self.cleanup(&terminal).map_err(|_| recovery_required())
     }
 
-    fn stage(&self, changes: &[Change], candidate: &[u8]) -> Result<Journal> {
-        let original = file_bytes(&self.main_file)?;
-        if let Some(original) = &original {
-            // Reject inline secrets/abnormal source documents before copying any ordinary file.
-            let text = std::str::from_utf8(original).map_err(|_| recovery_required())?;
-            parse_current_config(text, || self.agents.child_ids())
-                .map_err(|_| recovery_required())?;
+    fn stage(
+        &self,
+        changes: &[Change],
+        original: Option<&[u8]>,
+        candidate: &[u8],
+    ) -> Result<Journal> {
+        if file_bytes(self.main_file)?.as_deref() != original {
+            return Err(recovery_required());
         }
         let mut journal = Journal {
             schema_version: 1,
             transaction_id: uuid::Uuid::new_v4().to_string(),
             owner: self.home.canonicalize()?,
             phase: Phase::Staged,
-            original_hash: original.as_deref().map(digest),
+            original_hash: original.map(digest),
             candidate_hash: digest(candidate),
             entries: Vec::new(),
         };
@@ -648,7 +814,7 @@ impl CredentialDocument {
             .prefix(".staging-")
             .tempdir_in(&root)?;
         if let Some(original) = original {
-            atomic(&staging.path().join("original.toml"), &original)?;
+            atomic(&staging.path().join("original.toml"), original)?;
         }
         atomic(&staging.path().join("candidate.toml"), candidate)?;
         atomic(&staging.path().join("journal.json"), &encoded(&journal)?)?;
@@ -694,46 +860,13 @@ impl CredentialDocument {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "config-document-migration"))]
-    pub fn recover_credentials(&self) -> Result<()> {
-        if !self.writable {
-            return Ok(());
-        }
-        self.recover_credentials_with(&atomic)
-            .map_err(|_| recovery_required())
-    }
-    fn recover_credentials_with(
-        &self,
-        replace: &impl Fn(&Path, &[u8]) -> Result<()>,
-    ) -> Result<()> {
-        self.recover_credentials_with_io(replace, &CleanupIo::platform())
-    }
-    fn recover_credentials_with_io(
-        &self,
-        replace: &impl Fn(&Path, &[u8]) -> Result<()>,
-        cleanup_io: &CleanupIo<'_>,
-    ) -> Result<()> {
-        self.recover_credentials_checked(replace, cleanup_io, || Ok(()))
-    }
-
-    /// Ordinary reads must only replay current-format credentials. The exclusive
-    /// startup maintainer can also recover an older credential transaction before
-    /// converting its main document.
-    pub fn recover_current_credentials<E: From<PureError>>(
-        &self,
-        admit: impl Fn() -> std::result::Result<(), E>,
-    ) -> std::result::Result<(), E> {
-        self.recover_credentials_checked(&atomic, &CleanupIo::platform(), admit)
-    }
-
     fn recover_credentials_checked<E: From<PureError>>(
         &self,
         replace: &impl Fn(&Path, &[u8]) -> Result<()>,
         cleanup_io: &CleanupIo<'_>,
         admit: impl Fn() -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
-        let home = &self.home;
-        (self.check_recovery_home)(home)?;
+        let home = self.home;
         for relative in [
             "v2/credential-transactions",
             "studio/v2/credential-transactions",
@@ -946,7 +1079,7 @@ impl CredentialDocument {
             Some(&journal.candidate_hash),
             false,
         )?;
-        let current = file_bytes(&self.main_file)?;
+        let current = file_bytes(self.main_file)?;
         let hash = current.as_deref().map(digest);
         if hash != journal.original_hash && hash.as_deref() != Some(&journal.candidate_hash) {
             return Err(recovery_required());
@@ -968,16 +1101,16 @@ impl CredentialDocument {
             self.write_account(id, value.as_deref(), true)?;
         }
         match original {
-            Some(bytes) => replace(&self.main_file, &bytes)?,
+            Some(bytes) => replace(self.main_file, &bytes)?,
             None if current.is_some() => {
                 pl_tool::workspace::move_owned_path(
-                    &self.main_file,
+                    self.main_file,
                     &self.transaction_dir(journal).join("retired-config.toml"),
                 )?;
             }
             None => {}
         }
-        if file_bytes(&self.main_file)?.as_deref().map(digest) != journal.original_hash {
+        if file_bytes(self.main_file)?.as_deref().map(digest) != journal.original_hash {
             return Err(recovery_required());
         }
         for (id, value) in old {
@@ -1100,6 +1233,56 @@ pub(crate) fn ensure_available(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Exclusive startup maintenance has validated both documents and recovered any prior
+/// credential journal. The migration crate owns historical decoding; this boundary only
+/// owns the canonical compare, protected IO and durable file/credential transaction.
+#[cfg(feature = "config-document-migration")]
+pub fn commit_credential_schema_upgrade<'a>(
+    paths: &crate::store::ConfigPaths,
+    credentials: &dyn CredentialStore,
+    original: &[u8],
+    candidate: &[u8],
+    accounts: impl IntoIterator<Item = &'a str>,
+    migrate: impl Fn(&str, Option<&str>) -> Result<Option<String>>,
+    replace: &dyn Fn(&Path, &[u8]) -> Result<()>,
+) -> Result<()> {
+    paths.ensure_user_configuration()?;
+    let files = CredentialFiles {
+        home: paths.config_dir(),
+        main_file: paths.config_file(),
+        credentials,
+    };
+    let ids: BTreeSet<_> = accounts.into_iter().collect();
+    let _locks = files.lock_accounts(ids.iter().map(ToString::to_string))?;
+    if file_bytes(files.main_file)?.as_deref() != Some(original) {
+        return Err(recovery_required());
+    }
+    let mut changes = Vec::new();
+    for id in ids {
+        files.ensure_credential_available(id)?;
+        let old = credentials.load_strict(id)?;
+        let new = migrate(id, old.as_deref())?;
+        if let Some(payload) = &new {
+            let record: ChatGptCredentialRecord =
+                serde_json::from_str(payload).map_err(|_| stale())?;
+            Binding::oauth(&record)?;
+        }
+        if old != new {
+            changes.push(Change {
+                id: id.into(),
+                old,
+                new,
+                strict: true,
+            });
+        }
+    }
+    if changes.is_empty() {
+        replace(files.main_file, candidate)
+    } else {
+        files.recoverable_commit(&changes, Some(original), candidate, &replace)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1141,22 +1324,22 @@ mod tests {
 
     fn record(generation: &str) -> ChatGptCredentialRecord {
         ChatGptCredentialRecord {
-            schema_version: 1,
-            registration_id: generation.into(),
-            account: ChatGptAccountInfo {
+            schema_version: 2,
+            credential_generation: generation.into(),
+            issued_client_id: "synthetic-oauth-client".into(),
+            account: Some(ChatGptAccountInfo {
                 issuer: "https://auth.openai.com".into(),
                 subject: "synthetic-oauth-subject".into(),
-                client_id: "synthetic-oauth-client".into(),
+                issued_client_id: "synthetic-oauth-client".into(),
                 email: None,
-                plan_usage_enabled: true,
-                codex: None,
-            },
+                granted_scopes: vec!["chatgpt.tokens.use.direct".into()],
+            }),
+            state: pl_model_auth::chatgpt::ChatGptCredentialState::Connected,
             ext_agent_host_id: "urn:uuid:00000000-0000-4000-8000-000000000001".into(),
-            access_token: format!("synthetic-access-{generation}"),
-            refresh_token: format!("synthetic-refresh-{generation}"),
-            id_token: format!("synthetic-id-{generation}"),
-            scopes: vec!["chatgpt.tokens.use.direct".into()],
-            expires_at: 4_102_444_800,
+            access_token: Some(format!("synthetic-access-{generation}")),
+            refresh_token: Some(format!("synthetic-refresh-{generation}")),
+            id_token: Some(format!("synthetic-id-{generation}")),
+            expires_at: Some(4_102_444_800),
             earliest_refresh_at: None,
             refresh_in_flight: false,
         }
@@ -1183,7 +1366,7 @@ mod tests {
             .expect("OpenAI account template")
             .account;
         account.authentication = AccountAuthenticationMethod::ChatGpt;
-        account.chatgpt_account = Some(record.account.clone());
+        account.chatgpt_account = record.account.clone();
         account.chatgpt_credentials = Some(record);
         account.bearer_token = None;
         account.bearer_token_env = None;
@@ -1194,6 +1377,139 @@ mod tests {
         serialize_persisted_config(&config)
             .expect("serialize persisted config")
             .into_bytes()
+    }
+
+    #[test]
+    fn pending_registration_survives_reopen_without_replacing_active_credential() {
+        let home = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(MemoryCredentialStore::default());
+        let first = owner(home.path(), credentials.clone());
+        let id = "same-account";
+        let active = serde_json::to_string(&record("active-generation")).unwrap();
+        credentials.save_strict(id, &active).unwrap();
+        let host = first.chatgpt_host_id().unwrap();
+        let pending =
+            ChatGptCredentialRecord::pending("new-issued-client".into(), host.clone()).unwrap();
+        first
+            .save_chatgpt_pending_registration(id, &pending)
+            .unwrap();
+
+        let reopened = owner(home.path(), credentials.clone());
+        assert_eq!(reopened.chatgpt_host_id().unwrap(), host);
+        assert_eq!(
+            reopened.load_chatgpt_pending_registration(id).unwrap(),
+            Some(pending.clone())
+        );
+        assert_eq!(
+            credentials.load_strict(id).unwrap().as_deref(),
+            Some(active.as_str())
+        );
+        assert!(
+            reopened
+                .discard_chatgpt_pending_registration(id, "stale-generation")
+                .is_err()
+        );
+        reopened
+            .discard_chatgpt_pending_registration(id, &pending.credential_generation)
+            .unwrap();
+        assert!(
+            reopened
+                .load_chatgpt_pending_registration(id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            credentials.load_strict(id).unwrap().as_deref(),
+            Some(active.as_str())
+        );
+    }
+
+    #[test]
+    fn even_an_explicit_login_cannot_replace_a_changed_credential_binding() {
+        let home = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(MemoryCredentialStore::default());
+        let owner = owner(home.path(), credentials.clone());
+        let id = "prepared-recovery-test";
+        let original = persisted_config("observed");
+        atomic(&owner.main_file, &original).unwrap();
+        let mut baseline = parse_current_config(std::str::from_utf8(&original).unwrap(), || {
+            Ok(Default::default())
+        })
+        .unwrap();
+        let key = AccountId::new(id).unwrap();
+        baseline
+            .models
+            .accounts
+            .get_mut(&key)
+            .unwrap()
+            .chatgpt_credentials = Some(record("observed"));
+        let mut candidate = baseline.clone();
+        candidate
+            .models
+            .accounts
+            .get_mut(&key)
+            .unwrap()
+            .chatgpt_credentials = Some(record("new-login"));
+        let later = serde_json::to_string(&record("other-owner")).unwrap();
+        credentials.save_strict(id, &later).unwrap();
+        let intent = CredentialIntents::for_account(
+            id,
+            &AccountAuthenticationIntent::ChatGpt {
+                login_id: "login".into(),
+                editor_id: "editor".into(),
+            },
+        );
+        assert!(owner.commit(&baseline, &candidate, &intent).is_err());
+        assert_eq!(file_bytes(&owner.main_file).unwrap().unwrap(), original);
+        assert_eq!(credentials.load_strict(id).unwrap(), Some(later));
+    }
+
+    #[test]
+    fn retaining_authentication_does_not_resurrect_a_signed_out_session() {
+        let home = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(MemoryCredentialStore::default());
+        let owner = owner(home.path(), credentials.clone());
+        let id = "prepared-recovery-test";
+        let key = AccountId::new(id).unwrap();
+        let original = persisted_config("same-generation");
+        atomic(&owner.main_file, &original).unwrap();
+        let mut desired = parse_current_config(std::str::from_utf8(&original).unwrap(), || {
+            Ok(Default::default())
+        })
+        .unwrap();
+        let connected = record("same-generation");
+        credentials
+            .save_strict(id, &serde_json::to_string(&connected).unwrap())
+            .unwrap();
+        owner.hydrate_credentials(&mut desired).unwrap();
+
+        let signed_out = ChatGptCredentialRecord {
+            state: pl_model_auth::chatgpt::ChatGptCredentialState::SignedOut,
+            access_token: None,
+            refresh_token: None,
+            id_token: None,
+            expires_at: None,
+            ..connected
+        };
+        let payload = serde_json::to_string(&signed_out).unwrap();
+        credentials.save_strict(id, &payload).unwrap();
+        let mut edited = desired.clone();
+        edited.models.accounts.get_mut(&key).unwrap().name = "Renamed".into();
+        owner
+            .commit(&desired, &edited, &CredentialIntents::default())
+            .unwrap();
+        assert_eq!(credentials.load_strict(id).unwrap(), Some(payload));
+        owner.hydrate_credentials(&mut edited).unwrap();
+        assert_eq!(
+            edited.models.accounts[&key].chatgpt_credentials,
+            Some(signed_out)
+        );
+        assert!(
+            pl_model::protocol::discovery::ModelCatalogQuery::for_account(
+                &edited.models.accounts[&key]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1222,16 +1538,20 @@ mod tests {
             strict: true,
         }];
         let mut journal = first_owner
-            .stage(&changes, &candidate_config)
+            .files()
+            .stage(&changes, Some(&original_config), &candidate_config)
             .expect("stage credential transaction");
         first_owner
+            .files()
             .prepare(&journal)
             .expect("prepare credential transaction");
         journal.phase = Phase::Prepared;
         first_owner
+            .files()
             .write_journal(&journal)
             .expect("persist prepared transaction phase");
         first_owner
+            .files()
             .write_account(ACCOUNT_ID, changes[0].new.as_deref(), true)
             .expect("write candidate OAuth credential");
         atomic(&first_owner.main_file, &candidate_config).expect("write candidate config");
@@ -1240,7 +1560,7 @@ mod tests {
                 .load_strict(ACCOUNT_ID)
                 .unwrap()
                 .and_then(|payload| serde_json::from_str::<ChatGptCredentialRecord>(&payload).ok())
-                .map(|record| record.registration_id),
+                .map(|record| record.credential_generation),
             Some("synthetic-new-generation".into()),
             "the failure case must start after the candidate OAuth record was installed"
         );
@@ -1260,8 +1580,14 @@ mod tests {
                 .expect("candidate OAuth credential remains"),
         )
         .expect("parse retained candidate OAuth credential");
-        assert_eq!(retained.registration_id, "synthetic-new-generation");
-        assert!(recovery_owner.pending_path(ACCOUNT_ID).unwrap().exists());
+        assert_eq!(retained.credential_generation, "synthetic-new-generation");
+        assert!(
+            recovery_owner
+                .files()
+                .pending_path(ACCOUNT_ID)
+                .unwrap()
+                .exists()
+        );
         assert_eq!(
             fs::read(&recovery_owner.main_file).unwrap(),
             external_config,
@@ -1281,12 +1607,21 @@ mod tests {
                 .expect("restored old OAuth credential"),
         )
         .expect("parse restored OAuth credential");
-        assert_eq!(rolled_back.registration_id, "synthetic-old-generation");
+        assert_eq!(
+            rolled_back.credential_generation,
+            "synthetic-old-generation"
+        );
         assert_eq!(
             fs::read(&reopened_owner.main_file).unwrap(),
             original_config
         );
-        assert!(!reopened_owner.pending_path(ACCOUNT_ID).unwrap().exists());
+        assert!(
+            !reopened_owner
+                .files()
+                .pending_path(ACCOUNT_ID)
+                .unwrap()
+                .exists()
+        );
     }
 
     #[test]
@@ -1298,8 +1633,8 @@ mod tests {
         let system = Arc::new(SystemCredentialStore::default());
         let first = owner(&first_paths, system.clone());
         let second = owner(&second_paths, system);
-        let first_lock = first.chatgpt_lock_path("same-protected-account").unwrap();
-        let second_lock = second.chatgpt_lock_path("same-protected-account").unwrap();
+        let first_lock = first.files().lock_path("same-protected-account").unwrap();
+        let second_lock = second.files().lock_path("same-protected-account").unwrap();
         assert_eq!(first_lock, second_lock);
         assert!(
             first_lock.starts_with(
@@ -1312,7 +1647,8 @@ mod tests {
         assert_ne!(
             first_lock,
             second
-                .chatgpt_lock_path("another-protected-account")
+                .files()
+                .lock_path("another-protected-account")
                 .unwrap()
         );
         // No system keyring IO or writes to the real user data root. The isolated protected
@@ -1320,8 +1656,8 @@ mod tests {
         let memory = Arc::new(MemoryCredentialStore::default());
         let first = owner(&first_paths, memory.clone());
         let second = owner(&second_paths, memory);
-        let first_path = first.chatgpt_lock_path("same-protected-account").unwrap();
-        let second_path = second.chatgpt_lock_path("same-protected-account").unwrap();
+        let first_path = first.files().lock_path("same-protected-account").unwrap();
+        let second_path = second.files().lock_path("same-protected-account").unwrap();
         assert_eq!(first_path, second_path);
         std::fs::create_dir_all(first_path.parent().unwrap()).unwrap();
         let open = |path| {

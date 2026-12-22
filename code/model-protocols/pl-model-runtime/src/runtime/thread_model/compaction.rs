@@ -7,8 +7,8 @@ use crate::{
 };
 use pl_model_types::{
     context::{
-        ContextContent, ContextRecord, ContextReplacementReason, ContextSource, OpaquePayload,
-        ReplaceContext,
+        ContextContent, ContextRecord, ContextReplacementReason, ContextSnapshot, ContextSource,
+        OpaquePayload, ReplaceContext,
     },
     model::{ModelError, ModelFailureKind, ModelRequest},
 };
@@ -149,7 +149,53 @@ impl ThreadModel {
         request: ModelRequest,
         options: ThreadCompactionOptions,
     ) -> Result<ThreadCompaction, ModelError> {
-        let mut encoded = self.encode_request(&request, None)?.completion;
+        let encoded = self.encode_request(&request, None)?.completion;
+        self.compact_encoded(request, options, encoded).await
+    }
+
+    /// Replaces a subscription-incompatible native checkpoint with a new text summary.
+    ///
+    /// `before` and `after` must be the retained snapshots of the same committed compaction,
+    /// as read by the context owner. This uses the original public history or earlier text
+    /// summary, followed by new records since the checkpoint. The returned replacement still
+    /// targets the live revision; it does not rewrite the retained snapshots.
+    ///
+    /// # Errors
+    /// Refuses incomplete or ambiguous evidence without sending or replacing context.
+    pub async fn compact_from_retained_context(
+        &self,
+        request: ModelRequest,
+        options: ThreadCompactionOptions,
+        before: &ContextSnapshot,
+        after: &ContextSnapshot,
+    ) -> Result<ThreadCompaction, ModelError> {
+        if self.runtime.endpoint().chatgpt_subscription().is_none() {
+            return Err(checkpoint_recovery_required());
+        }
+        let rebuilt = rebuild_subscription_context(&request.context, before, after)?;
+        let mut request = request;
+        // Only the summary's input uses the restored history. The current revision and
+        // current user/tool records still own the replacement returned to the host.
+        let original = std::mem::replace(&mut request.context, rebuilt);
+        let encoded = self
+            .encode_request(&request, None)
+            .map_err(|cause| {
+                failure(
+                    ModelFailureKind::IncompatibleContext,
+                    CheckpointRebuildError(Box::new(cause)),
+                )
+            })?
+            .completion;
+        request.context = original;
+        self.compact_encoded(request, options, encoded).await
+    }
+
+    async fn compact_encoded(
+        &self,
+        request: ModelRequest,
+        options: ThreadCompactionOptions,
+        mut encoded: crate::completion::CompletionRequest,
+    ) -> Result<ThreadCompaction, ModelError> {
         let has_attachments = !encoded.attachments.is_empty();
         if self.runtime.remote_compaction_policy == crate::config::RemoteCompactionPolicy::Enabled
             && self.runtime.compaction_mode == crate::config::ResolvedCompactionMode::NativeRemoteV2
@@ -354,6 +400,11 @@ impl ThreadModel {
                 .iter()
                 .enumerate()
                 .filter(|(index, record)| {
+                    if self.runtime.endpoint().chatgpt_subscription().is_some()
+                        && has_checkpoint(record)
+                    {
+                        return false;
+                    }
                     (record.source == ContextSource::User
                         && record.turn_id.as_deref() == Some(request.turn_id.as_str()))
                         || matches!(&record.source, ContextSource::AgentMessage { purpose, .. } if *purpose != pl_model_types::context::AgentMessageKind::Report)
@@ -390,6 +441,9 @@ pub(super) fn decode(
     record: &ContextRecord,
     runtime: &super::ModelRuntime,
 ) -> Result<Option<ModelContextItem>, ModelError> {
+    if runtime.endpoint().chatgpt_subscription().is_some() && has_checkpoint(record) {
+        return Err(checkpoint_recovery_required());
+    }
     let Some(checkpoint) = checkpoint_record(record)? else {
         return Ok(None);
     };
@@ -405,9 +459,140 @@ pub(super) fn decode(
     Ok(Some(checkpoint.item))
 }
 
+fn has_checkpoint(record: &ContextRecord) -> bool {
+    record.content.iter().any(|content| matches!(content, ContextContent::Opaque { payload } if payload.format() == FORMAT))
+}
+
+fn checkpoint_recovery_required() -> ModelError {
+    failure(
+        ModelFailureKind::IncompatibleContext,
+        AdapterError::Content(
+            "ChatGPT cannot replay this native checkpoint; original context preserved. Rebuild from retained history, start a new session, or restore context manually",
+        ),
+    )
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "retained history cannot be replayed; original context preserved. Start a new session or restore context manually: {0}"
+)]
+struct CheckpointRebuildError(#[source] Box<ModelError>);
+
+fn rebuild_subscription_context(
+    active: &ContextSnapshot,
+    before: &ContextSnapshot,
+    after: &ContextSnapshot,
+) -> Result<ContextSnapshot, ModelError> {
+    fn is_conversation_record(record: &ContextRecord) -> bool {
+        !matches!(
+            record.source,
+            ContextSource::Instruction
+                | ContextSource::InstructionSnapshot { .. }
+                | ContextSource::RuntimeFact { .. }
+        )
+    }
+
+    let active_checkpoints: Vec<_> = active
+        .records
+        .iter()
+        .filter(|r| has_checkpoint(r))
+        .collect();
+    let archived_checkpoints: Vec<_> = after.records.iter().filter(|r| has_checkpoint(r)).collect();
+    if active_checkpoints.len() != 1
+        || active_checkpoints != archived_checkpoints
+        || active_checkpoints[0].source
+            != (ContextSource::Runtime {
+                source_id: "model.compaction".into(),
+            })
+        || !active_checkpoints[0].tool_calls.is_empty()
+        || !matches!(active_checkpoints[0].content.as_slice(), [ContextContent::Opaque { payload }] if payload.format() == FORMAT)
+        || [active, after].iter().any(|snapshot| {
+            snapshot
+                .records
+                .iter()
+                .find(|record| is_conversation_record(record))
+                != Some(active_checkpoints[0])
+        })
+        || before.revision.checked_add(1) != Some(after.revision)
+        || after.revision > active.revision
+        || before.records.iter().any(has_checkpoint)
+    {
+        return Err(checkpoint_recovery_required());
+    }
+    for snapshot in [active, before, after] {
+        snapshot
+            .validate_complete()
+            .map_err(|_| checkpoint_recovery_required())?;
+    }
+
+    let mut records = if let Some(snapshot) = active
+        .records
+        .iter()
+        .rev()
+        .find(|record| matches!(record.source, ContextSource::InstructionSnapshot { .. }))
+    {
+        vec![snapshot.clone()]
+    } else {
+        active
+            .records
+            .iter()
+            .filter(|record| record.source == ContextSource::Instruction)
+            .cloned()
+            .collect()
+    };
+    let prefix: Vec<_> = before
+        .records
+        .iter()
+        .filter(|record| is_conversation_record(record))
+        .collect();
+    if prefix.is_empty() {
+        return Err(checkpoint_recovery_required());
+    }
+    records.extend(prefix.iter().copied().cloned());
+
+    // Compaction keeps some originals (recent complete tool batches, user/agent messages).
+    // Accept those only as an unchanged, ordered overlap, never as a second copy. If a
+    // later replacement dropped or rewrote the retained overlap we cannot infer continuity.
+    let overlap: Vec<_> = after
+        .records
+        .iter()
+        .filter(|record| is_conversation_record(record) && !has_checkpoint(record))
+        .collect();
+    let mut remaining = prefix.iter().copied();
+    for retained in &overlap {
+        if !remaining.any(|record| record == *retained) {
+            return Err(checkpoint_recovery_required());
+        }
+    }
+    let mut live = active
+        .records
+        .iter()
+        .filter(|record| is_conversation_record(record) && !has_checkpoint(record));
+    for retained in overlap {
+        if live.next() != Some(retained) {
+            return Err(checkpoint_recovery_required());
+        }
+    }
+    records.extend(live.cloned());
+    records.extend(
+        active
+            .records
+            .iter()
+            .filter(|record| matches!(record.source, ContextSource::RuntimeFact { .. }))
+            .cloned(),
+    );
+    let rebuilt = ContextSnapshot {
+        revision: active.revision,
+        records: records.into(),
+    };
+    rebuilt
+        .validate_complete()
+        .map_err(|_| checkpoint_recovery_required())?;
+    Ok(rebuilt)
+}
+
 fn checkpoint_record(record: &ContextRecord) -> Result<Option<NativeCheckpoint>, ModelError> {
-    let contains = record.content.iter().any(|content| matches!(content, ContextContent::Opaque { payload } if payload.format() == FORMAT));
-    if !contains {
+    if !has_checkpoint(record) {
         return Ok(None);
     }
     let [ContextContent::Opaque { payload }] = record.content.as_slice() else {
@@ -514,5 +699,88 @@ impl ThreadModel {
         self.runtime
             .validate_context(&checkpoints)
             .map_err(|error| failure(ModelFailureKind::IncompatibleContext, error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::invocation::chatgpt_tests::fixture;
+
+    fn turn_input(id: &str, text: &str) -> ContextRecord {
+        ContextRecord {
+            id: id.into(),
+            turn_id: None,
+            source: ContextSource::User,
+            content: vec![ContextContent::Text { text: text.into() }],
+            tool_calls: Vec::new(),
+            tool_data: Default::default(),
+        }
+    }
+
+    #[test]
+    fn native_checkpoint_is_preserved_and_rebuilt_only_from_matching_retained_history() {
+        let opaque = OpaquePayload::new(FORMAT, 1, r#"{"encrypted_content":"original"}"#).unwrap();
+        let checkpoint = ContextRecord {
+            id: "compaction:old".into(),
+            source: ContextSource::Runtime {
+                source_id: "model.compaction".into(),
+            },
+            content: vec![ContextContent::Opaque {
+                payload: opaque.clone(),
+            }],
+            ..turn_input("unused", "")
+        };
+        let retained_user = turn_input("retained", "Retained user request");
+        let earlier_summary = ContextRecord {
+            source: ContextSource::Runtime {
+                source_id: "model.compaction".into(),
+            },
+            ..turn_input("older-summary", "Earlier text summary")
+        };
+        let new_user = turn_input("new", "New user message");
+        let before = ContextSnapshot {
+            revision: 21,
+            records: vec![earlier_summary.clone(), retained_user.clone()].into(),
+        };
+        let after = ContextSnapshot {
+            revision: 22,
+            records: vec![checkpoint.clone(), retained_user.clone()].into(),
+        };
+        let active = ContextSnapshot {
+            revision: 23,
+            records: vec![checkpoint.clone(), retained_user.clone(), new_user.clone()].into(),
+        };
+        let (_temp, runtime) = fixture();
+        let model = ThreadModel::new(runtime, None);
+        let error = model.validate_context_origin(&active).unwrap_err();
+        assert_eq!(error.kind, ModelFailureKind::IncompatibleContext);
+        assert!(error.to_string().contains("restore context manually"));
+
+        let rebuilt = rebuild_subscription_context(&active, &before, &after).unwrap();
+        assert_eq!(rebuilt.revision, active.revision);
+        assert_eq!(
+            rebuilt.records.to_vec(),
+            vec![earlier_summary, retained_user, new_user]
+        );
+        model.validate_context_origin(&rebuilt).unwrap();
+        assert_eq!(
+            active.records[0].content,
+            vec![ContextContent::Opaque { payload: opaque }]
+        );
+
+        for unrelated in [
+            ContextSnapshot {
+                records: Default::default(),
+                ..before.clone()
+            },
+            ContextSnapshot {
+                records: vec![checkpoint.clone()].into(),
+                ..before
+            },
+        ] {
+            assert!(rebuild_subscription_context(&active, &unrelated, &after).is_err());
+            assert_eq!(active.records[0], checkpoint);
+        }
     }
 }

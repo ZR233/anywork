@@ -2,11 +2,20 @@
 
 use pl_model_openai::adapter::ADAPTER;
 use pl_model_runtime::runtime::{ModelInvocationContext, ModelRuntime, ModelSubAttemptReceipt};
+use pl_model_wire::completion::stream::{
+    event::{ModelBlockContent, ModelStreamEvent, ToolInputDeltaPayload},
+    replay::ReplayUpdate,
+};
 use pl_model_wire::completion::{
     CompletionFailure, CompletionRequest, CompletionResponse, Message, MessageContent, MessageRole,
 };
 use pl_model_wire::model::{ModelDefinition, ModelTransportProfile};
-use pl_protocol::ProviderFailureKind as Kind;
+use pl_model_wire::protocol::WireApi;
+use pl_model_wire::provider_error::{
+    ErrorObservedAt, ObservedRetry, ProviderErrorContext, ProviderErrorEntry, StreamFrameContext,
+};
+use pl_protocol::{ProviderFailureKind as Kind, ProviderFailureStage};
+use serde_json::json;
 use std::{cell::Cell, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -230,28 +239,239 @@ async fn responses_intermediate_usage_survives_disconnect_and_terminal_failure()
 }
 
 #[tokio::test]
-async fn contradictory_responses_completion_is_rejected_without_resending() {
-    for (frames, kind) in [
+async fn failed_terminal_responses_output_is_observed_but_not_committed() {
+    let text = json!({
+        "id":"msg_partial","type":"message","role":"assistant","status":"completed",
+        "content":[{"type":"output_text","text":"only in the failure envelope"}]
+    });
+    let call = json!({
+        "id":"fc_partial","type":"function_call","status":"completed",
+        "call_id":"call_1","name":"lookup","arguments":"{\"query\":\"fixture\"}"
+    });
+    let unfinished = json!({
+        "id":"fc_unfinished","type":"function_call","status":"in_progress",
+        "call_id":"call_2","name":"lookup","arguments":"{\"query\":"
+    });
+    let checkpoint = json!({
+        "id":"compact_partial","type":"compaction","status":"completed","encrypted_content":"opaque"
+    });
+    for (terminal, code, terminal_data) in [
         (
-            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"wrong\",\"status\":\"failed\",\"error\":{\"code\":\"insufficient_quota\"}}}\n\n",
-            Kind::Quota,
+            "failed",
+            "insufficient_quota",
+            ("error", json!({"code":"insufficient_quota"})),
         ),
         (
-            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"wrong\",\"status\":42}}\n\n",
-            Kind::Protocol,
+            "incomplete",
+            "interrupted",
+            ("incomplete_details", json!({"reason":"interrupted"})),
         ),
     ] {
+        let mut response = json!({
+            "id":"partial","status":terminal,"output":[text,call,unfinished,checkpoint],
+            "usage":{"input_tokens":11,"output_tokens":3}
+        });
+        response[terminal_data.0] = terminal_data.1;
+        let data = json!({"type":format!("response.{terminal}"),"response":response}).to_string();
+        let context = StreamFrameContext {
+            policy: ADAPTER.error_policy,
+            entry: ProviderErrorEntry::Sse,
+            event_name: None,
+            wire_api: WireApi::Responses,
+            endpoint: None,
+            failure: ProviderErrorContext {
+                stage: ProviderFailureStage::Stream,
+                request_id: Some("req-partial"),
+                http_status: None,
+                observed_at: ErrorObservedAt::now(),
+                header_retry: ObservedRetry::Absent,
+                redact: &str::to_owned,
+            },
+        };
+        let mut decoder = ADAPTER
+            .codec
+            .new_stream_decoder(WireApi::Responses, &Default::default());
+        let frame = decoder.decode_frame(&data, &context).unwrap();
+        assert!(frame.reached_terminal);
+        assert!(matches!(
+            frame.events.last(),
+            Some(ModelStreamEvent::Failed { failure }) if failure.code.as_deref() == Some(code)
+        ));
+        assert!(frame.events.iter().any(|event| matches!(
+            event, ModelStreamEvent::BlockClosed {
+                authoritative_content: Some(ModelBlockContent::Text(text)), ..
+            } if text == "only in the failure envelope"
+        )));
+        assert!(frame.events.iter().any(|event| matches!(
+            event, ModelStreamEvent::ToolInputCompleted {
+                item_id, payload: Some(ToolInputDeltaPayload::FunctionArguments(arguments)), ..
+            } if item_id == "fc_partial" && arguments == r#"{"query":"fixture"}"#
+        )));
+        let replayed: Vec<_> = frame
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                ModelStreamEvent::Replay(ReplayUpdate::Item { item, .. }) => item["id"].as_str(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replayed, ["msg_partial", "fc_partial", "compact_partial"]);
+        assert!(frame.events.iter().all(|event| !matches!(
+            event,
+            ModelStreamEvent::ToolCallReady { .. }
+                | ModelStreamEvent::NativeContext { .. }
+                | ModelStreamEvent::Replay(ReplayUpdate::Output { .. })
+                | ModelStreamEvent::Completed { .. }
+        )));
+        assert!(decoder.finish().is_empty());
+
+        let frames = format!("data: {data}\n\n");
         let failure = complete(
             ModelTransportProfile::responses_http(),
             &[Reply {
-                frames,
+                frames: &frames,
+                disconnect: false,
+            }],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            failure
+                .source
+                .provider_failure_ref()
+                .unwrap()
+                .code
+                .as_deref(),
+            Some(code)
+        );
+        assert_eq!(failure.accounting.usage.input_tokens, Some(11));
+        assert_eq!(failure.accounting.usage.output_tokens, Some(3));
+        assert!(failure.usage_is_terminal);
+        assert_eq!(failure.presentation_items.len(), 1);
+        assert_eq!(
+            failure.presentation_items[0].parts[0].text,
+            "only in the failure envelope"
+        );
+    }
+}
+
+#[tokio::test]
+async fn contradictory_responses_terminals_are_rejected_without_observing_output_or_resending() {
+    for (event_name, payload_type, status) in [
+        (None, "response.completed", json!("failed")),
+        (None, "response.completed", json!(42)),
+        (None, "response.failed", json!("completed")),
+        (
+            Some("response.completed"),
+            "response.failed",
+            json!("failed"),
+        ),
+    ] {
+        let data = json!({
+            "type":payload_type,
+            "response":{
+                "id":"wrong","status":status,
+                "error":{"code":"insufficient_quota"},
+                "output":[{"id":"msg_wrong","type":"message","role":"assistant","status":"completed",
+                    "content":[{"type":"output_text","text":"contradictory output"}]}]
+            }
+        });
+        let frames = match event_name {
+            Some(name) => format!("event: {name}\ndata: {data}\n\n"),
+            None => format!("data: {data}\n\n"),
+        };
+        let failure = complete(
+            ModelTransportProfile::responses_http(),
+            &[Reply {
+                frames: &frames,
                 disconnect: false,
             }],
         )
         .await
         .unwrap_err();
         let provider = failure.source.provider_failure_ref().unwrap();
-        assert_eq!(provider.kind, kind);
+        assert_eq!(provider.kind, Kind::Protocol);
         assert!(!provider.retry.is_retryable());
+        assert!(failure.presentation_items.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn responses_rejects_chat_shaped_frames_before_eof() {
+    for data in [
+        r#"{"choices":[{"delta":{"content":"must not become a response"},"finish_reason":"stop"}]}"#,
+        r#"{"finish_reason":"stop"}"#,
+        r#"{"type":"response.completed","choices":null,"response":{"id":"not-a-valid-completion"}}"#,
+    ] {
+        let frames = format!("data: {data}\n\n");
+        let failure = complete(
+            ModelTransportProfile::responses_http(),
+            &[Reply {
+                frames: &frames,
+                disconnect: false,
+            }],
+        )
+        .await
+        .unwrap_err();
+        let provider = failure.source.provider_failure_ref().unwrap();
+        assert_eq!(provider.kind, Kind::Protocol, "{data}");
+        assert!(!provider.retry.is_retryable());
+        assert!(failure.presentation_items.is_empty());
+    }
+}
+
+#[test]
+fn eof_synthesizes_success_only_for_chat_with_an_observed_finish_reason() {
+    for (wire_api, frame, expected_completions) in [
+        (WireApi::Responses, None, 0),
+        (
+            WireApi::Responses,
+            Some(r#"{"type":"response.in_progress","response":{"id":"still-open"}}"#),
+            0,
+        ),
+        (
+            WireApi::ChatCompletions,
+            Some(r#"{"id":"chat","choices":[{"delta":{},"finish_reason":"stop"}]}"#),
+            1,
+        ),
+    ] {
+        let mut decoder = ADAPTER
+            .codec
+            .new_stream_decoder(wire_api, &Default::default());
+        if let Some(frame) = frame {
+            let context = StreamFrameContext {
+                policy: ADAPTER.error_policy,
+                entry: ProviderErrorEntry::Sse,
+                event_name: None,
+                wire_api,
+                endpoint: None,
+                failure: ProviderErrorContext {
+                    stage: ProviderFailureStage::Stream,
+                    request_id: None,
+                    http_status: None,
+                    observed_at: ErrorObservedAt::now(),
+                    header_retry: ObservedRetry::Absent,
+                    redact: &str::to_owned,
+                },
+            };
+            let decoded = decoder.decode_frame(frame, &context).unwrap();
+            assert!(!decoded.reached_terminal);
+            assert!(decoded.events.iter().all(|event| !matches!(
+                event,
+                ModelStreamEvent::Completed { .. } | ModelStreamEvent::Failed { .. }
+            )));
+        }
+        let eof = decoder.finish();
+        assert_eq!(
+            eof.iter()
+                .filter(|event| matches!(event, ModelStreamEvent::Completed { .. }))
+                .count(),
+            expected_completions
+        );
+        assert!(
+            eof.iter()
+                .all(|event| !matches!(event, ModelStreamEvent::ToolCallReady { .. }))
+        );
+        assert!(decoder.finish().is_empty());
     }
 }

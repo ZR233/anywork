@@ -341,6 +341,10 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
                 .thread_factory
                 .instructions()
                 .clone(),
+            runtime
+                .session_commands
+                .thread_factory
+                .checkpoint_history(&record.id),
         )?;
         let identity = configuration.model.identity().to_owned();
         anyhow::ensure!(snapshot.model_available);

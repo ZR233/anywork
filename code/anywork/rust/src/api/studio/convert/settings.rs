@@ -249,6 +249,7 @@ pub(crate) fn bridge_account_settings(
         remote_compaction_policy: account.remote_compaction_policy.into(),
         has_responses_models: account.has_responses_models,
         chatgpt_account: account.chatgpt_account.map(Into::into),
+        chatgpt_connection: account.chatgpt_connection.map(Into::into),
         billing_kind: account.billing_kind.into(),
         billing_policy: account.billing_policy.into(),
         inferred_billing_policy: account.inferred_billing_policy.into(),

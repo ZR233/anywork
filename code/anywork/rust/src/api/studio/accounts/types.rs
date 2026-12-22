@@ -42,6 +42,7 @@ pub struct BridgeAccountSummary {
     pub brand_key: Option<String>,
     pub display_endpoint: Option<String>,
     pub chatgpt_account: Option<crate::api::studio::types::BridgeChatGptAccountInfo>,
+    pub chatgpt_connection: Option<crate::api::studio::types::BridgeChatGptConnectionState>,
     pub is_default: bool,
     pub billing_kind: Option<BridgeBillingKind>,
     pub billing_policy: Option<BridgeBillingPolicy>,

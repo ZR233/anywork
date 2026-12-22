@@ -1216,9 +1216,9 @@ async fn current_endpoint_prefix_query_auth_and_safe_identity_are_used() {
     assert!(!format!("{query:?}").contains("synthetic"));
     let models = updated(query.execute(None).await.unwrap());
     let headers = server.finish().await;
-    assert!(headers[0].starts_with(
-        "GET /tenant/proxy/models?region=synthetic-secret&client_version=0.179.0 HTTP/1.1\r\n"
-    ));
+    assert!(
+        headers[0].starts_with("GET /tenant/proxy/models?region=synthetic-secret HTTP/1.1\r\n")
+    );
     let lower = headers[0].to_ascii_lowercase();
     assert!(lower.contains("authorization: bearer synthetic-token\r\n"));
     assert!(lower.contains("x-account: synthetic-account\r\n"));
@@ -1346,8 +1346,6 @@ fn independent_query_identity(
 /// Query 身份绑定厂商协议；旧 v1 定位方法只供显式缓存迁移使用。
 #[tokio::test]
 async fn query_identity_binds_vendor_protocol_and_locates_legacy_v1_only_for_migration() {
-    use sha2::Digest;
-
     let server = Server::json(json!({"data":[{"id":"x","context_window":4096}]})).await;
     let mut config = provider(&server.url, pl_model::protocol::providers::deepseek::ID);
     config.bearer_token = Some("synthetic-token".into());
@@ -1377,16 +1375,7 @@ async fn query_identity_binds_vendor_protocol_and_locates_legacy_v1_only_for_mig
         &headers,
     );
     let query = ModelCatalogQuery::for_account(&config).unwrap();
-    assert_eq!(query.previous_identity_for_migration(), expected_v2);
-    assert_eq!(
-        query.retired_catalog_identities(),
-        ["0.177.3", "0.170.0"]
-            .map(|version| hex::encode(sha2::Sha256::digest(format!(
-                "model-catalog-query-v3:{version}:{expected_v2}"
-            ))))
-            .to_vec()
-    );
-    assert_ne!(query.identity(), expected_v2);
+    assert_eq!(query.identity(), expected_v2);
     assert_eq!(query.legacy_v1_identity_for_migration(), expected_v1);
     assert_ne!(query.identity(), expected_v1);
 
@@ -1413,10 +1402,7 @@ async fn query_identity_binds_vendor_protocol_and_locates_legacy_v1_only_for_mig
         &url,
         &headers,
     );
-    assert_eq!(
-        switched_query.previous_identity_for_migration(),
-        expected_switched
-    );
+    assert_eq!(switched_query.identity(), expected_switched);
     assert_ne!(switched_query.identity(), query.identity());
     assert_eq!(
         switched_query.legacy_v1_identity_for_migration(),
@@ -2917,7 +2903,7 @@ async fn availability_preserves_removed_choice_without_weakening_strict_edits_or
     // Only discovery was sent: rejected resolution cannot construct a fallback inference request.
     let requests = server.finish().await;
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].starts_with("GET /models?client_version=0.179.0 HTTP/1.1\r\n"));
+    assert!(requests[0].starts_with("GET /models HTTP/1.1\r\n"));
 
     let mut current = selected.clone();
     current.set_parameters(Vec::new());
@@ -3359,12 +3345,8 @@ async fn whole_body_timeout_and_future_drop_release_borrow_without_changing_last
 }
 
 #[tokio::test]
-async fn standard_fallback_and_sparse_user_edits_preserve_codex_metadata() {
-    let server = Server::responses(vec![
-        http(422, "", "{}"),
-        http(200, "", r#"{"data":[{"id":"manual"}]}"#),
-    ])
-    .await;
+async fn standard_catalog_and_sparse_user_edits_preserve_compatible_metadata() {
+    let server = Server::responses(vec![http(200, "", r#"{"data":[{"id":"manual"}]}"#)]).await;
     let mut manual = ModelDefinition::compatible("manual");
     assert_eq!(
         serde_json::to_value(&manual).unwrap(),
@@ -3383,8 +3365,8 @@ async fn standard_fallback_and_sparse_user_edits_preserve_codex_metadata() {
         .unwrap();
     assert_eq!(updated(result)[0].base.slug, "manual");
     let requests = server.finish().await;
-    assert!(requests[0].starts_with("GET /models?client_version=0.179.0 "));
-    assert!(requests[1].starts_with("GET /models "));
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /models "));
     let remote = Server::json(json!({"models":[{
         "slug":"manual","display_name":"Remote name","context_window":272000,"max_context_window":872000,
         "future_field":{"nested":["unchanged"]},"supported_reasoning_levels":[{"effort":"future","description":"Future tier"}],
@@ -3501,120 +3483,8 @@ async fn codex_modalities_and_search_declarations_preserve_responses_document_in
     );
 }
 
-// Codex 订阅账号的静态令牌恒为空；查询构造不得再被判为配置错误。
-fn codex_credential(
-    registration: &str,
-    workspace_id: &str,
-) -> pl_model_auth::chatgpt::ChatGptCredentialRecord {
-    serde_json::from_value(json!({
-        "schemaVersion": 1, "registrationId": registration,
-        "account": {
-            "issuer": "https://auth.openai.com", "subject": "fixture-sub",
-            "clientId": pl_model_auth::chatgpt::CODEX_CLIENT_ID, "email": null,
-            "planUsageEnabled": true,
-            "codex": {"accountId": workspace_id, "planType": null}
-        },
-        "extAgentHostId": "urn:uuid:00000000-0000-4000-8000-000000000001",
-        "accessToken": "access", "refreshToken": "refresh", "idToken": "verified",
-        "scopes": [], "expiresAt": 1, "earliestRefreshAt": null, "refreshInFlight": false
-    }))
-    .unwrap()
-}
-
-struct CodexFixtureStorage(pl_model_auth::chatgpt::ChatGptCredentialRecord);
-
-impl pl_model_auth::chatgpt::ChatGptCredentialStorage for CodexFixtureStorage {
-    fn load(
-        &self,
-    ) -> Result<
-        pl_model_auth::chatgpt::ChatGptCredentialRecord,
-        pl_model_auth::chatgpt::ChatGptAuthError,
-    > {
-        Ok(self.0.clone())
-    }
-
-    fn persist(
-        &self,
-        _: &str,
-        _: &pl_model_auth::chatgpt::ChatGptCredentialRecord,
-    ) -> Result<(), pl_model_auth::chatgpt::ChatGptAuthError> {
-        panic!("catalog identity must not refresh credentials")
-    }
-}
-
-#[test]
-fn chatgpt_subscription_account_builds_a_catalog_query_without_a_static_token() {
-    let directory = tempfile::tempdir().unwrap();
-    let account_for =
-        |registration: &str, workspace_id: &str, custom_authorization: Option<&str>| {
-            let record = codex_credential(registration, workspace_id);
-            let session = pl_model_auth::chatgpt::ChatGptSession::new(
-                &record,
-                std::sync::Arc::new(CodexFixtureStorage(record.clone())),
-                directory.path().join(format!("{registration}.lock")),
-            )
-            .unwrap();
-            let mut account = pl_model::config::builtin_account_catalog()
-                .unwrap()
-                .templates
-                .into_iter()
-                .find(|template| template.id.as_str() == "openai")
-                .unwrap()
-                .account;
-            account.authentication = pl_model::config::AccountAuthenticationMethod::ChatGpt;
-            account.chatgpt_account = Some(record.account.clone());
-            account.chatgpt_session = Some(session);
-            account.base_url = pl_model_auth::chatgpt::CODEX_RESOURCE.into();
-            account.bearer_token = None;
-            account.bearer_token_env = None;
-            account.http_headers = custom_authorization
-                .map(|value| HashMap::from([("authorization".to_owned(), value.to_owned())]));
-            account
-        };
-
-    let base = account_for("codex-registration", "workspace-fixture", None);
-    let query = ModelCatalogQuery::for_account(&base)
-        .expect("a ChatGPT subscription account must build a catalog query");
-
-    // 残留的自定义 Authorization 头从不发出，也不应改变查询身份。
-    let with_custom = account_for(
-        "codex-registration",
-        "workspace-fixture",
-        Some("Bearer legacy-api-key"),
-    );
-    assert_eq!(
-        ModelCatalogQuery::for_account(&with_custom)
-            .unwrap()
-            .identity(),
-        query.identity()
-    );
-
-    // workspace 与注册代次都属于身份。
-    let other_workspace = account_for("codex-registration", "workspace-other", None);
-    assert_ne!(
-        ModelCatalogQuery::for_account(&other_workspace)
-            .unwrap()
-            .identity(),
-        query.identity()
-    );
-    let other_registration = account_for("other-registration", "workspace-fixture", None);
-    assert_ne!(
-        ModelCatalogQuery::for_account(&other_registration)
-            .unwrap()
-            .identity(),
-        query.identity()
-    );
-
-    // 非法 workspace 字符仍然在发请求之前被拒绝。
-    let invalid = account_for("codex-registration", "workspace\nfixture", None);
-    assert_eq!(
-        ModelCatalogQuery::for_account(&invalid).unwrap_err(),
-        ModelCatalogQueryError::Configuration
-    );
-}
-
 #[tokio::test]
-async fn delegated_subscription_catalog_request_carries_the_resolved_token_and_account_identity() {
+async fn generic_delegated_catalog_carries_token_without_subscription_headers() {
     struct DelegatedFixture;
     impl pl_protocol::credential::BearerCredential for DelegatedFixture {
         fn registration_id(&self) -> &str {
@@ -3660,15 +3530,15 @@ async fn delegated_subscription_catalog_request_carries_the_resolved_token_and_a
     );
     let requests = server.finish().await;
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].starts_with("GET /models?client_version=0.179.0 HTTP/1.1\r\n"));
+    assert!(requests[0].starts_with("GET /models HTTP/1.1\r\n"));
     let lower = requests[0].to_ascii_lowercase();
     assert!(lower.contains("authorization: bearer resolved-oauth-token\r\n"));
     assert!(
         !lower.contains("legacy-api-key"),
         "a static custom Authorization header must not reach the wire"
     );
-    assert!(lower.contains("chatgpt-account-id: workspace-fixture\r\n"));
-    assert!(lower.contains("originator: anywork\r\n"));
+    assert!(!lower.contains("chatgpt-account-id:"));
+    assert!(!lower.contains("originator:"));
 
     accept_observation(&mut account, models, 1);
     let catalog = account.effective_catalog(None).unwrap();

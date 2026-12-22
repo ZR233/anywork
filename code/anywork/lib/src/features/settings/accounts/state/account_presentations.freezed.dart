@@ -3236,10 +3236,10 @@ return acp(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel,  ChatGptConnectionState? chatGptConnection)?  native,TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent() when native != null:
-return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
+return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel,_that.chatGptConnection);case AcpAccountRowContent() when acp != null:
 return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
   return orElse();
 
@@ -3258,10 +3258,10 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)  native,required TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)  acp,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel,  ChatGptConnectionState? chatGptConnection)  native,required TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)  acp,}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent():
-return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent():
+return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel,_that.chatGptConnection);case AcpAccountRowContent():
 return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -3276,10 +3276,10 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult? Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel,  ChatGptConnectionState? chatGptConnection)?  native,TResult? Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent() when native != null:
-return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
+return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel,_that.chatGptConnection);case AcpAccountRowContent() when acp != null:
 return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
   return null;
 
@@ -3292,13 +3292,14 @@ return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.u
 
 
 class NativeAccountRowContent implements AccountRowContent {
-  const NativeAccountRowContent({required this.billing, required this.usage, this.displayEndpoint, this.accountLabel});
+  const NativeAccountRowContent({required this.billing, required this.usage, this.displayEndpoint, this.accountLabel, this.chatGptConnection});
 
 
  final  AccountBilling billing;
 @override final  AccountUsagePresentation usage;
  final  String? displayEndpoint;
  final  String? accountLabel;
+ final  ChatGptConnectionState? chatGptConnection;
 
 /// Create a copy of AccountRowContent
 /// with the given fields replaced by the non-null parameter values.
@@ -3310,18 +3311,18 @@ $NativeAccountRowContentCopyWith<NativeAccountRowContent> get copyWith => _$Nati
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountRowContent&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.usage, usage) || other.usage == usage)&&(identical(other.displayEndpoint, displayEndpoint) || other.displayEndpoint == displayEndpoint)&&(identical(other.accountLabel, accountLabel) || other.accountLabel == accountLabel));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountRowContent&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.usage, usage) || other.usage == usage)&&(identical(other.displayEndpoint, displayEndpoint) || other.displayEndpoint == displayEndpoint)&&(identical(other.accountLabel, accountLabel) || other.accountLabel == accountLabel)&&(identical(other.chatGptConnection, chatGptConnection) || other.chatGptConnection == chatGptConnection));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,billing,usage,displayEndpoint,accountLabel);
+    return Object.hash(runtimeType,billing,usage,displayEndpoint,accountLabel,chatGptConnection);
 }
 
 @override
 String toString() {
-    return 'AccountRowContent.native(billing: $billing, usage: $usage, displayEndpoint: $displayEndpoint, accountLabel: $accountLabel)';
+    return 'AccountRowContent.native(billing: $billing, usage: $usage, displayEndpoint: $displayEndpoint, accountLabel: $accountLabel, chatGptConnection: $chatGptConnection)';
 }
 
 
@@ -3332,7 +3333,7 @@ abstract mixin class $NativeAccountRowContentCopyWith<$Res> implements $AccountR
   factory $NativeAccountRowContentCopyWith(NativeAccountRowContent value, $Res Function(NativeAccountRowContent) _then) = _$NativeAccountRowContentCopyWithImpl;
 @useResult
 $Res call({
- AccountBilling billing, AccountUsagePresentation usage, String? displayEndpoint, String? accountLabel
+ AccountBilling billing, AccountUsagePresentation usage, String? displayEndpoint, String? accountLabel, ChatGptConnectionState? chatGptConnection
 });
 
 
@@ -3349,13 +3350,14 @@ class _$NativeAccountRowContentCopyWithImpl<$Res>
 
 /// Create a copy of AccountRowContent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? billing = null,Object? usage = null,Object? displayEndpoint = freezed,Object? accountLabel = freezed,}) {
+@pragma('vm:prefer-inline') $Res call({Object? billing = null,Object? usage = null,Object? displayEndpoint = freezed,Object? accountLabel = freezed,Object? chatGptConnection = freezed,}) {
   return _then(NativeAccountRowContent(
 billing: null == billing ? _self.billing : billing // ignore: cast_nullable_to_non_nullable
 as AccountBilling,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
 as AccountUsagePresentation,displayEndpoint: freezed == displayEndpoint ? _self.displayEndpoint : displayEndpoint // ignore: cast_nullable_to_non_nullable
 as String?,accountLabel: freezed == accountLabel ? _self.accountLabel : accountLabel // ignore: cast_nullable_to_non_nullable
-as String?,
+as String?,chatGptConnection: freezed == chatGptConnection ? _self.chatGptConnection : chatGptConnection // ignore: cast_nullable_to_non_nullable
+as ChatGptConnectionState?,
   ));
 }
 
@@ -7424,7 +7426,7 @@ as String?,
 /// @nodoc
 mixin _$NativeAccountDetailsPresentation {
 
- AccountAuthenticationMethod get authentication; bool get credentialReady; AccountBillingPresentation get billing; AccountCatalogPresentation get catalog; AccountUsagePresentation get usage; List<AccountDisplayFact> get advanced; String? get identityLabel;
+ AccountAuthenticationMethod get authentication; bool get credentialReady; AccountBillingPresentation get billing; AccountCatalogPresentation get catalog; AccountUsagePresentation get usage; List<AccountDisplayFact> get advanced; String? get identityLabel; ChatGptConnectionState? get chatGptConnection;
 /// Create a copy of NativeAccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -7436,20 +7438,20 @@ $NativeAccountDetailsPresentationCopyWith<NativeAccountDetailsPresentation> get 
 @override
 bool operator ==(Object other) {
   final _this = this as NativeAccountDetailsPresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountDetailsPresentation&&(identical(other.authentication, _this.authentication) || other.authentication == _this.authentication)&&(identical(other.credentialReady, _this.credentialReady) || other.credentialReady == _this.credentialReady)&&(identical(other.billing, _this.billing) || other.billing == _this.billing)&&(identical(other.catalog, _this.catalog) || other.catalog == _this.catalog)&&(identical(other.usage, _this.usage) || other.usage == _this.usage)&&const DeepCollectionEquality().equals(other.advanced, _this.advanced)&&(identical(other.identityLabel, _this.identityLabel) || other.identityLabel == _this.identityLabel));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountDetailsPresentation&&(identical(other.authentication, _this.authentication) || other.authentication == _this.authentication)&&(identical(other.credentialReady, _this.credentialReady) || other.credentialReady == _this.credentialReady)&&(identical(other.billing, _this.billing) || other.billing == _this.billing)&&(identical(other.catalog, _this.catalog) || other.catalog == _this.catalog)&&(identical(other.usage, _this.usage) || other.usage == _this.usage)&&const DeepCollectionEquality().equals(other.advanced, _this.advanced)&&(identical(other.identityLabel, _this.identityLabel) || other.identityLabel == _this.identityLabel)&&(identical(other.chatGptConnection, _this.chatGptConnection) || other.chatGptConnection == _this.chatGptConnection));
 }
 
 
 @override
 int get hashCode {
   final _this = this as NativeAccountDetailsPresentation;
-  return Object.hash(runtimeType,_this.authentication,_this.credentialReady,_this.billing,_this.catalog,_this.usage,const DeepCollectionEquality().hash(_this.advanced),_this.identityLabel);
+  return Object.hash(runtimeType,_this.authentication,_this.credentialReady,_this.billing,_this.catalog,_this.usage,const DeepCollectionEquality().hash(_this.advanced),_this.identityLabel,_this.chatGptConnection);
 }
 
 @override
 String toString() {
   final _this = this as NativeAccountDetailsPresentation;
-  return 'NativeAccountDetailsPresentation(authentication: ${_this.authentication}, credentialReady: ${_this.credentialReady}, billing: ${_this.billing}, catalog: ${_this.catalog}, usage: ${_this.usage}, advanced: ${_this.advanced}, identityLabel: ${_this.identityLabel})';
+  return 'NativeAccountDetailsPresentation(authentication: ${_this.authentication}, credentialReady: ${_this.credentialReady}, billing: ${_this.billing}, catalog: ${_this.catalog}, usage: ${_this.usage}, advanced: ${_this.advanced}, identityLabel: ${_this.identityLabel}, chatGptConnection: ${_this.chatGptConnection})';
 }
 
 
@@ -7460,7 +7462,7 @@ abstract mixin class $NativeAccountDetailsPresentationCopyWith<$Res>  {
   factory $NativeAccountDetailsPresentationCopyWith(NativeAccountDetailsPresentation value, $Res Function(NativeAccountDetailsPresentation) _then) = _$NativeAccountDetailsPresentationCopyWithImpl;
 @useResult
 $Res call({
- AccountAuthenticationMethod authentication, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel
+ AccountAuthenticationMethod authentication, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel, ChatGptConnectionState? chatGptConnection
 });
 
 
@@ -7477,7 +7479,7 @@ class _$NativeAccountDetailsPresentationCopyWithImpl<$Res>
 
 /// Create a copy of NativeAccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? authentication = null,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? authentication = null,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,Object? chatGptConnection = freezed,}) {
   return _then(NativeAccountDetailsPresentation(
 authentication: null == authentication ? _self.authentication : authentication // ignore: cast_nullable_to_non_nullable
 as AccountAuthenticationMethod,credentialReady: null == credentialReady ? _self.credentialReady : credentialReady // ignore: cast_nullable_to_non_nullable
@@ -7486,7 +7488,8 @@ as AccountBillingPresentation,catalog: null == catalog ? _self.catalog : catalog
 as AccountCatalogPresentation,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
 as AccountUsagePresentation,advanced: null == advanced ? _self.advanced : advanced // ignore: cast_nullable_to_non_nullable
 as List<AccountDisplayFact>,identityLabel: freezed == identityLabel ? _self.identityLabel : identityLabel // ignore: cast_nullable_to_non_nullable
-as String?,
+as String?,chatGptConnection: freezed == chatGptConnection ? _self.chatGptConnection : chatGptConnection // ignore: cast_nullable_to_non_nullable
+as ChatGptConnectionState?,
   ));
 }
 /// Create a copy of NativeAccountDetailsPresentation
@@ -7598,10 +7601,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel,  ChatGptConnectionState? chatGptConnection)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _NativeAccountDetailsPresentation() when $default != null:
-return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
+return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel,_that.chatGptConnection);case _:
   return orElse();
 
 }
@@ -7619,10 +7622,10 @@ return $default(_that.authentication,_that.credentialReady,_that.billing,_that.c
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel,  ChatGptConnectionState? chatGptConnection)  $default,) {final _that = this;
 switch (_that) {
 case _NativeAccountDetailsPresentation():
-return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
+return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel,_that.chatGptConnection);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -7639,10 +7642,10 @@ return $default(_that.authentication,_that.credentialReady,_that.billing,_that.c
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountAuthenticationMethod authentication,  bool credentialReady,  AccountBillingPresentation billing,  AccountCatalogPresentation catalog,  AccountUsagePresentation usage,  List<AccountDisplayFact> advanced,  String? identityLabel,  ChatGptConnectionState? chatGptConnection)?  $default,) {final _that = this;
 switch (_that) {
 case _NativeAccountDetailsPresentation() when $default != null:
-return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel);case _:
+return $default(_that.authentication,_that.credentialReady,_that.billing,_that.catalog,_that.usage,_that.advanced,_that.identityLabel,_that.chatGptConnection);case _:
   return null;
 
 }
@@ -7654,7 +7657,7 @@ return $default(_that.authentication,_that.credentialReady,_that.billing,_that.c
 
 
 class _NativeAccountDetailsPresentation implements NativeAccountDetailsPresentation {
-  const _NativeAccountDetailsPresentation({required this.authentication, required this.credentialReady, required this.billing, required this.catalog, required this.usage,  List<AccountDisplayFact> advanced = const <AccountDisplayFact>[], this.identityLabel}): _advanced = advanced;
+  const _NativeAccountDetailsPresentation({required this.authentication, required this.credentialReady, required this.billing, required this.catalog, required this.usage,  List<AccountDisplayFact> advanced = const <AccountDisplayFact>[], this.identityLabel, this.chatGptConnection}): _advanced = advanced;
 
 
 @override final  AccountAuthenticationMethod authentication;
@@ -7670,6 +7673,7 @@ class _NativeAccountDetailsPresentation implements NativeAccountDetailsPresentat
 }
 
 @override final  String? identityLabel;
+@override final  ChatGptConnectionState? chatGptConnection;
 
 /// Create a copy of NativeAccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
@@ -7681,18 +7685,18 @@ _$NativeAccountDetailsPresentationCopyWith<_NativeAccountDetailsPresentation> ge
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _NativeAccountDetailsPresentation&&(identical(other.authentication, authentication) || other.authentication == authentication)&&(identical(other.credentialReady, credentialReady) || other.credentialReady == credentialReady)&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.catalog, catalog) || other.catalog == catalog)&&(identical(other.usage, usage) || other.usage == usage)&&const DeepCollectionEquality().equals(other.advanced, _advanced)&&(identical(other.identityLabel, identityLabel) || other.identityLabel == identityLabel));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _NativeAccountDetailsPresentation&&(identical(other.authentication, authentication) || other.authentication == authentication)&&(identical(other.credentialReady, credentialReady) || other.credentialReady == credentialReady)&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.catalog, catalog) || other.catalog == catalog)&&(identical(other.usage, usage) || other.usage == usage)&&const DeepCollectionEquality().equals(other.advanced, _advanced)&&(identical(other.identityLabel, identityLabel) || other.identityLabel == identityLabel)&&(identical(other.chatGptConnection, chatGptConnection) || other.chatGptConnection == chatGptConnection));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,authentication,credentialReady,billing,catalog,usage,const DeepCollectionEquality().hash(_advanced),identityLabel);
+    return Object.hash(runtimeType,authentication,credentialReady,billing,catalog,usage,const DeepCollectionEquality().hash(_advanced),identityLabel,chatGptConnection);
 }
 
 @override
 String toString() {
-    return 'NativeAccountDetailsPresentation(authentication: $authentication, credentialReady: $credentialReady, billing: $billing, catalog: $catalog, usage: $usage, advanced: $advanced, identityLabel: $identityLabel)';
+    return 'NativeAccountDetailsPresentation(authentication: $authentication, credentialReady: $credentialReady, billing: $billing, catalog: $catalog, usage: $usage, advanced: $advanced, identityLabel: $identityLabel, chatGptConnection: $chatGptConnection)';
 }
 
 
@@ -7703,7 +7707,7 @@ abstract mixin class _$NativeAccountDetailsPresentationCopyWith<$Res> implements
   factory _$NativeAccountDetailsPresentationCopyWith(_NativeAccountDetailsPresentation value, $Res Function(_NativeAccountDetailsPresentation) _then) = __$NativeAccountDetailsPresentationCopyWithImpl;
 @override @useResult
 $Res call({
- AccountAuthenticationMethod authentication, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel
+ AccountAuthenticationMethod authentication, bool credentialReady, AccountBillingPresentation billing, AccountCatalogPresentation catalog, AccountUsagePresentation usage, List<AccountDisplayFact> advanced, String? identityLabel, ChatGptConnectionState? chatGptConnection
 });
 
 
@@ -7720,7 +7724,7 @@ class __$NativeAccountDetailsPresentationCopyWithImpl<$Res>
 
 /// Create a copy of NativeAccountDetailsPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? authentication = null,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? authentication = null,Object? credentialReady = null,Object? billing = null,Object? catalog = null,Object? usage = null,Object? advanced = null,Object? identityLabel = freezed,Object? chatGptConnection = freezed,}) {
   return _then(_NativeAccountDetailsPresentation(
 authentication: null == authentication ? _self.authentication : authentication // ignore: cast_nullable_to_non_nullable
 as AccountAuthenticationMethod,credentialReady: null == credentialReady ? _self.credentialReady : credentialReady // ignore: cast_nullable_to_non_nullable
@@ -7729,7 +7733,8 @@ as AccountBillingPresentation,catalog: null == catalog ? _self.catalog : catalog
 as AccountCatalogPresentation,usage: null == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable
 as AccountUsagePresentation,advanced: null == advanced ? _self._advanced : advanced // ignore: cast_nullable_to_non_nullable
 as List<AccountDisplayFact>,identityLabel: freezed == identityLabel ? _self.identityLabel : identityLabel // ignore: cast_nullable_to_non_nullable
-as String?,
+as String?,chatGptConnection: freezed == chatGptConnection ? _self.chatGptConnection : chatGptConnection // ignore: cast_nullable_to_non_nullable
+as ChatGptConnectionState?,
   ));
 }
 
@@ -9994,7 +9999,7 @@ as bool,
 /// @nodoc
 mixin _$NativeAccountEditorPresentation {
 
- String get editorId; AccountDisplayKey? get accountKey; AccountTemplateKey get templateKey; List<AccountTemplatePresentation> get templates; AccountTextPresentation get name; AccountTextPresentation get endpoint; AccountTextPresentation get credential; AccountAuthenticationMethod get authentication; bool get isOpenAiTemplate; ChatGptLoginSnapshot? get chatGptLogin; ChatGptAccountInfo? get savedChatGptAccount; String get protocolLabel; AccountGeminiConnectionPresentation? get geminiConnection; bool get canChangeTemplate; bool get hasStoredCredential; bool get credentialRequired; bool get showRemoteCompactionPolicy; RemoteCompactionPolicy get remoteCompactionPolicy; bool get dirty; bool get saving; bool get canSave; bool get canAddModel; bool get setDefaultOnCreate; bool get showSetDefaultOnCreate; List<ManualAccountModelPresentation> get manualModels; List<AccountModelPresentation> get declaredModels; AccountBillingPresentation get billing; String? get error;
+ String get editorId; AccountDisplayKey? get accountKey; AccountTemplateKey get templateKey; List<AccountTemplatePresentation> get templates; AccountTextPresentation get name; AccountTextPresentation get endpoint; AccountTextPresentation get credential; AccountAuthenticationMethod get authentication; bool get isOpenAiTemplate; ChatGptLoginSnapshot? get chatGptLogin; ChatGptConnectionState? get savedChatGptConnection; String? get savedChatGptEmail; bool get chatGptCommandPending; String get protocolLabel; AccountGeminiConnectionPresentation? get geminiConnection; bool get canChangeTemplate; bool get hasStoredCredential; bool get credentialRequired; bool get showRemoteCompactionPolicy; RemoteCompactionPolicy get remoteCompactionPolicy; bool get dirty; bool get saving; bool get canSave; bool get canAddModel; bool get setDefaultOnCreate; bool get showSetDefaultOnCreate; List<ManualAccountModelPresentation> get manualModels; List<AccountModelPresentation> get declaredModels; AccountBillingPresentation get billing; String? get error;
 /// Create a copy of NativeAccountEditorPresentation
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -10006,20 +10011,20 @@ $NativeAccountEditorPresentationCopyWith<NativeAccountEditorPresentation> get co
 @override
 bool operator ==(Object other) {
   final _this = this as NativeAccountEditorPresentation;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountEditorPresentation&&(identical(other.editorId, _this.editorId) || other.editorId == _this.editorId)&&(identical(other.accountKey, _this.accountKey) || other.accountKey == _this.accountKey)&&(identical(other.templateKey, _this.templateKey) || other.templateKey == _this.templateKey)&&const DeepCollectionEquality().equals(other.templates, _this.templates)&&(identical(other.name, _this.name) || other.name == _this.name)&&(identical(other.endpoint, _this.endpoint) || other.endpoint == _this.endpoint)&&(identical(other.credential, _this.credential) || other.credential == _this.credential)&&(identical(other.authentication, _this.authentication) || other.authentication == _this.authentication)&&(identical(other.isOpenAiTemplate, _this.isOpenAiTemplate) || other.isOpenAiTemplate == _this.isOpenAiTemplate)&&(identical(other.chatGptLogin, _this.chatGptLogin) || other.chatGptLogin == _this.chatGptLogin)&&(identical(other.savedChatGptAccount, _this.savedChatGptAccount) || other.savedChatGptAccount == _this.savedChatGptAccount)&&(identical(other.protocolLabel, _this.protocolLabel) || other.protocolLabel == _this.protocolLabel)&&(identical(other.geminiConnection, _this.geminiConnection) || other.geminiConnection == _this.geminiConnection)&&(identical(other.canChangeTemplate, _this.canChangeTemplate) || other.canChangeTemplate == _this.canChangeTemplate)&&(identical(other.hasStoredCredential, _this.hasStoredCredential) || other.hasStoredCredential == _this.hasStoredCredential)&&(identical(other.credentialRequired, _this.credentialRequired) || other.credentialRequired == _this.credentialRequired)&&(identical(other.showRemoteCompactionPolicy, _this.showRemoteCompactionPolicy) || other.showRemoteCompactionPolicy == _this.showRemoteCompactionPolicy)&&(identical(other.remoteCompactionPolicy, _this.remoteCompactionPolicy) || other.remoteCompactionPolicy == _this.remoteCompactionPolicy)&&(identical(other.dirty, _this.dirty) || other.dirty == _this.dirty)&&(identical(other.saving, _this.saving) || other.saving == _this.saving)&&(identical(other.canSave, _this.canSave) || other.canSave == _this.canSave)&&(identical(other.canAddModel, _this.canAddModel) || other.canAddModel == _this.canAddModel)&&(identical(other.setDefaultOnCreate, _this.setDefaultOnCreate) || other.setDefaultOnCreate == _this.setDefaultOnCreate)&&(identical(other.showSetDefaultOnCreate, _this.showSetDefaultOnCreate) || other.showSetDefaultOnCreate == _this.showSetDefaultOnCreate)&&const DeepCollectionEquality().equals(other.manualModels, _this.manualModels)&&const DeepCollectionEquality().equals(other.declaredModels, _this.declaredModels)&&(identical(other.billing, _this.billing) || other.billing == _this.billing)&&(identical(other.error, _this.error) || other.error == _this.error));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NativeAccountEditorPresentation&&(identical(other.editorId, _this.editorId) || other.editorId == _this.editorId)&&(identical(other.accountKey, _this.accountKey) || other.accountKey == _this.accountKey)&&(identical(other.templateKey, _this.templateKey) || other.templateKey == _this.templateKey)&&const DeepCollectionEquality().equals(other.templates, _this.templates)&&(identical(other.name, _this.name) || other.name == _this.name)&&(identical(other.endpoint, _this.endpoint) || other.endpoint == _this.endpoint)&&(identical(other.credential, _this.credential) || other.credential == _this.credential)&&(identical(other.authentication, _this.authentication) || other.authentication == _this.authentication)&&(identical(other.isOpenAiTemplate, _this.isOpenAiTemplate) || other.isOpenAiTemplate == _this.isOpenAiTemplate)&&(identical(other.chatGptLogin, _this.chatGptLogin) || other.chatGptLogin == _this.chatGptLogin)&&(identical(other.savedChatGptConnection, _this.savedChatGptConnection) || other.savedChatGptConnection == _this.savedChatGptConnection)&&(identical(other.savedChatGptEmail, _this.savedChatGptEmail) || other.savedChatGptEmail == _this.savedChatGptEmail)&&(identical(other.chatGptCommandPending, _this.chatGptCommandPending) || other.chatGptCommandPending == _this.chatGptCommandPending)&&(identical(other.protocolLabel, _this.protocolLabel) || other.protocolLabel == _this.protocolLabel)&&(identical(other.geminiConnection, _this.geminiConnection) || other.geminiConnection == _this.geminiConnection)&&(identical(other.canChangeTemplate, _this.canChangeTemplate) || other.canChangeTemplate == _this.canChangeTemplate)&&(identical(other.hasStoredCredential, _this.hasStoredCredential) || other.hasStoredCredential == _this.hasStoredCredential)&&(identical(other.credentialRequired, _this.credentialRequired) || other.credentialRequired == _this.credentialRequired)&&(identical(other.showRemoteCompactionPolicy, _this.showRemoteCompactionPolicy) || other.showRemoteCompactionPolicy == _this.showRemoteCompactionPolicy)&&(identical(other.remoteCompactionPolicy, _this.remoteCompactionPolicy) || other.remoteCompactionPolicy == _this.remoteCompactionPolicy)&&(identical(other.dirty, _this.dirty) || other.dirty == _this.dirty)&&(identical(other.saving, _this.saving) || other.saving == _this.saving)&&(identical(other.canSave, _this.canSave) || other.canSave == _this.canSave)&&(identical(other.canAddModel, _this.canAddModel) || other.canAddModel == _this.canAddModel)&&(identical(other.setDefaultOnCreate, _this.setDefaultOnCreate) || other.setDefaultOnCreate == _this.setDefaultOnCreate)&&(identical(other.showSetDefaultOnCreate, _this.showSetDefaultOnCreate) || other.showSetDefaultOnCreate == _this.showSetDefaultOnCreate)&&const DeepCollectionEquality().equals(other.manualModels, _this.manualModels)&&const DeepCollectionEquality().equals(other.declaredModels, _this.declaredModels)&&(identical(other.billing, _this.billing) || other.billing == _this.billing)&&(identical(other.error, _this.error) || other.error == _this.error));
 }
 
 
 @override
 int get hashCode {
   final _this = this as NativeAccountEditorPresentation;
-  return Object.hashAll([runtimeType,_this.editorId,_this.accountKey,_this.templateKey,const DeepCollectionEquality().hash(_this.templates),_this.name,_this.endpoint,_this.credential,_this.authentication,_this.isOpenAiTemplate,_this.chatGptLogin,_this.savedChatGptAccount,_this.protocolLabel,_this.geminiConnection,_this.canChangeTemplate,_this.hasStoredCredential,_this.credentialRequired,_this.showRemoteCompactionPolicy,_this.remoteCompactionPolicy,_this.dirty,_this.saving,_this.canSave,_this.canAddModel,_this.setDefaultOnCreate,_this.showSetDefaultOnCreate,const DeepCollectionEquality().hash(_this.manualModels),const DeepCollectionEquality().hash(_this.declaredModels),_this.billing,_this.error]);
+  return Object.hashAll([runtimeType,_this.editorId,_this.accountKey,_this.templateKey,const DeepCollectionEquality().hash(_this.templates),_this.name,_this.endpoint,_this.credential,_this.authentication,_this.isOpenAiTemplate,_this.chatGptLogin,_this.savedChatGptConnection,_this.savedChatGptEmail,_this.chatGptCommandPending,_this.protocolLabel,_this.geminiConnection,_this.canChangeTemplate,_this.hasStoredCredential,_this.credentialRequired,_this.showRemoteCompactionPolicy,_this.remoteCompactionPolicy,_this.dirty,_this.saving,_this.canSave,_this.canAddModel,_this.setDefaultOnCreate,_this.showSetDefaultOnCreate,const DeepCollectionEquality().hash(_this.manualModels),const DeepCollectionEquality().hash(_this.declaredModels),_this.billing,_this.error]);
 }
 
 @override
 String toString() {
   final _this = this as NativeAccountEditorPresentation;
-  return 'NativeAccountEditorPresentation(editorId: ${_this.editorId}, accountKey: ${_this.accountKey}, templateKey: ${_this.templateKey}, templates: ${_this.templates}, name: ${_this.name}, endpoint: ${_this.endpoint}, credential: ${_this.credential}, authentication: ${_this.authentication}, isOpenAiTemplate: ${_this.isOpenAiTemplate}, chatGptLogin: ${_this.chatGptLogin}, savedChatGptAccount: ${_this.savedChatGptAccount}, protocolLabel: ${_this.protocolLabel}, geminiConnection: ${_this.geminiConnection}, canChangeTemplate: ${_this.canChangeTemplate}, hasStoredCredential: ${_this.hasStoredCredential}, credentialRequired: ${_this.credentialRequired}, showRemoteCompactionPolicy: ${_this.showRemoteCompactionPolicy}, remoteCompactionPolicy: ${_this.remoteCompactionPolicy}, dirty: ${_this.dirty}, saving: ${_this.saving}, canSave: ${_this.canSave}, canAddModel: ${_this.canAddModel}, setDefaultOnCreate: ${_this.setDefaultOnCreate}, showSetDefaultOnCreate: ${_this.showSetDefaultOnCreate}, manualModels: ${_this.manualModels}, declaredModels: ${_this.declaredModels}, billing: ${_this.billing}, error: ${_this.error})';
+  return 'NativeAccountEditorPresentation(editorId: ${_this.editorId}, accountKey: ${_this.accountKey}, templateKey: ${_this.templateKey}, templates: ${_this.templates}, name: ${_this.name}, endpoint: ${_this.endpoint}, credential: ${_this.credential}, authentication: ${_this.authentication}, isOpenAiTemplate: ${_this.isOpenAiTemplate}, chatGptLogin: ${_this.chatGptLogin}, savedChatGptConnection: ${_this.savedChatGptConnection}, savedChatGptEmail: ${_this.savedChatGptEmail}, chatGptCommandPending: ${_this.chatGptCommandPending}, protocolLabel: ${_this.protocolLabel}, geminiConnection: ${_this.geminiConnection}, canChangeTemplate: ${_this.canChangeTemplate}, hasStoredCredential: ${_this.hasStoredCredential}, credentialRequired: ${_this.credentialRequired}, showRemoteCompactionPolicy: ${_this.showRemoteCompactionPolicy}, remoteCompactionPolicy: ${_this.remoteCompactionPolicy}, dirty: ${_this.dirty}, saving: ${_this.saving}, canSave: ${_this.canSave}, canAddModel: ${_this.canAddModel}, setDefaultOnCreate: ${_this.setDefaultOnCreate}, showSetDefaultOnCreate: ${_this.showSetDefaultOnCreate}, manualModels: ${_this.manualModels}, declaredModels: ${_this.declaredModels}, billing: ${_this.billing}, error: ${_this.error})';
 }
 
 
@@ -10030,7 +10035,7 @@ abstract mixin class $NativeAccountEditorPresentationCopyWith<$Res>  {
   factory $NativeAccountEditorPresentationCopyWith(NativeAccountEditorPresentation value, $Res Function(NativeAccountEditorPresentation) _then) = _$NativeAccountEditorPresentationCopyWithImpl;
 @useResult
 $Res call({
- String editorId, AccountDisplayKey? accountKey, AccountTemplateKey templateKey, List<AccountTemplatePresentation> templates, AccountTextPresentation name, AccountTextPresentation endpoint, AccountTextPresentation credential, AccountAuthenticationMethod authentication, bool isOpenAiTemplate, ChatGptLoginSnapshot? chatGptLogin, ChatGptAccountInfo? savedChatGptAccount, String protocolLabel, AccountGeminiConnectionPresentation? geminiConnection, bool canChangeTemplate, bool hasStoredCredential, bool credentialRequired, bool showRemoteCompactionPolicy, RemoteCompactionPolicy remoteCompactionPolicy, bool dirty, bool saving, bool canSave, bool canAddModel, bool setDefaultOnCreate, bool showSetDefaultOnCreate, List<ManualAccountModelPresentation> manualModels, List<AccountModelPresentation> declaredModels, AccountBillingPresentation billing, String? error
+ String editorId, AccountDisplayKey? accountKey, AccountTemplateKey templateKey, List<AccountTemplatePresentation> templates, AccountTextPresentation name, AccountTextPresentation endpoint, AccountTextPresentation credential, AccountAuthenticationMethod authentication, bool isOpenAiTemplate, ChatGptLoginSnapshot? chatGptLogin, ChatGptConnectionState? savedChatGptConnection, String? savedChatGptEmail, bool chatGptCommandPending, String protocolLabel, AccountGeminiConnectionPresentation? geminiConnection, bool canChangeTemplate, bool hasStoredCredential, bool credentialRequired, bool showRemoteCompactionPolicy, RemoteCompactionPolicy remoteCompactionPolicy, bool dirty, bool saving, bool canSave, bool canAddModel, bool setDefaultOnCreate, bool showSetDefaultOnCreate, List<ManualAccountModelPresentation> manualModels, List<AccountModelPresentation> declaredModels, AccountBillingPresentation billing, String? error
 });
 
 
@@ -10047,7 +10052,7 @@ class _$NativeAccountEditorPresentationCopyWithImpl<$Res>
 
 /// Create a copy of NativeAccountEditorPresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? editorId = null,Object? accountKey = freezed,Object? templateKey = null,Object? templates = null,Object? name = null,Object? endpoint = null,Object? credential = null,Object? authentication = null,Object? isOpenAiTemplate = null,Object? chatGptLogin = freezed,Object? savedChatGptAccount = freezed,Object? protocolLabel = null,Object? geminiConnection = freezed,Object? canChangeTemplate = null,Object? hasStoredCredential = null,Object? credentialRequired = null,Object? showRemoteCompactionPolicy = null,Object? remoteCompactionPolicy = null,Object? dirty = null,Object? saving = null,Object? canSave = null,Object? canAddModel = null,Object? setDefaultOnCreate = null,Object? showSetDefaultOnCreate = null,Object? manualModels = null,Object? declaredModels = null,Object? billing = null,Object? error = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? editorId = null,Object? accountKey = freezed,Object? templateKey = null,Object? templates = null,Object? name = null,Object? endpoint = null,Object? credential = null,Object? authentication = null,Object? isOpenAiTemplate = null,Object? chatGptLogin = freezed,Object? savedChatGptConnection = freezed,Object? savedChatGptEmail = freezed,Object? chatGptCommandPending = null,Object? protocolLabel = null,Object? geminiConnection = freezed,Object? canChangeTemplate = null,Object? hasStoredCredential = null,Object? credentialRequired = null,Object? showRemoteCompactionPolicy = null,Object? remoteCompactionPolicy = null,Object? dirty = null,Object? saving = null,Object? canSave = null,Object? canAddModel = null,Object? setDefaultOnCreate = null,Object? showSetDefaultOnCreate = null,Object? manualModels = null,Object? declaredModels = null,Object? billing = null,Object? error = freezed,}) {
   return _then(NativeAccountEditorPresentation(
 editorId: null == editorId ? _self.editorId : editorId // ignore: cast_nullable_to_non_nullable
 as String,accountKey: freezed == accountKey ? _self.accountKey : accountKey // ignore: cast_nullable_to_non_nullable
@@ -10059,8 +10064,10 @@ as AccountTextPresentation,credential: null == credential ? _self.credential : c
 as AccountTextPresentation,authentication: null == authentication ? _self.authentication : authentication // ignore: cast_nullable_to_non_nullable
 as AccountAuthenticationMethod,isOpenAiTemplate: null == isOpenAiTemplate ? _self.isOpenAiTemplate : isOpenAiTemplate // ignore: cast_nullable_to_non_nullable
 as bool,chatGptLogin: freezed == chatGptLogin ? _self.chatGptLogin : chatGptLogin // ignore: cast_nullable_to_non_nullable
-as ChatGptLoginSnapshot?,savedChatGptAccount: freezed == savedChatGptAccount ? _self.savedChatGptAccount : savedChatGptAccount // ignore: cast_nullable_to_non_nullable
-as ChatGptAccountInfo?,protocolLabel: null == protocolLabel ? _self.protocolLabel : protocolLabel // ignore: cast_nullable_to_non_nullable
+as ChatGptLoginSnapshot?,savedChatGptConnection: freezed == savedChatGptConnection ? _self.savedChatGptConnection : savedChatGptConnection // ignore: cast_nullable_to_non_nullable
+as ChatGptConnectionState?,savedChatGptEmail: freezed == savedChatGptEmail ? _self.savedChatGptEmail : savedChatGptEmail // ignore: cast_nullable_to_non_nullable
+as String?,chatGptCommandPending: null == chatGptCommandPending ? _self.chatGptCommandPending : chatGptCommandPending // ignore: cast_nullable_to_non_nullable
+as bool,protocolLabel: null == protocolLabel ? _self.protocolLabel : protocolLabel // ignore: cast_nullable_to_non_nullable
 as String,geminiConnection: freezed == geminiConnection ? _self.geminiConnection : geminiConnection // ignore: cast_nullable_to_non_nullable
 as AccountGeminiConnectionPresentation?,canChangeTemplate: null == canChangeTemplate ? _self.canChangeTemplate : canChangeTemplate // ignore: cast_nullable_to_non_nullable
 as bool,hasStoredCredential: null == hasStoredCredential ? _self.hasStoredCredential : hasStoredCredential // ignore: cast_nullable_to_non_nullable
@@ -10231,10 +10238,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String editorId,  AccountDisplayKey? accountKey,  AccountTemplateKey templateKey,  List<AccountTemplatePresentation> templates,  AccountTextPresentation name,  AccountTextPresentation endpoint,  AccountTextPresentation credential,  AccountAuthenticationMethod authentication,  bool isOpenAiTemplate,  ChatGptLoginSnapshot? chatGptLogin,  ChatGptAccountInfo? savedChatGptAccount,  String protocolLabel,  AccountGeminiConnectionPresentation? geminiConnection,  bool canChangeTemplate,  bool hasStoredCredential,  bool credentialRequired,  bool showRemoteCompactionPolicy,  RemoteCompactionPolicy remoteCompactionPolicy,  bool dirty,  bool saving,  bool canSave,  bool canAddModel,  bool setDefaultOnCreate,  bool showSetDefaultOnCreate,  List<ManualAccountModelPresentation> manualModels,  List<AccountModelPresentation> declaredModels,  AccountBillingPresentation billing,  String? error)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String editorId,  AccountDisplayKey? accountKey,  AccountTemplateKey templateKey,  List<AccountTemplatePresentation> templates,  AccountTextPresentation name,  AccountTextPresentation endpoint,  AccountTextPresentation credential,  AccountAuthenticationMethod authentication,  bool isOpenAiTemplate,  ChatGptLoginSnapshot? chatGptLogin,  ChatGptConnectionState? savedChatGptConnection,  String? savedChatGptEmail,  bool chatGptCommandPending,  String protocolLabel,  AccountGeminiConnectionPresentation? geminiConnection,  bool canChangeTemplate,  bool hasStoredCredential,  bool credentialRequired,  bool showRemoteCompactionPolicy,  RemoteCompactionPolicy remoteCompactionPolicy,  bool dirty,  bool saving,  bool canSave,  bool canAddModel,  bool setDefaultOnCreate,  bool showSetDefaultOnCreate,  List<ManualAccountModelPresentation> manualModels,  List<AccountModelPresentation> declaredModels,  AccountBillingPresentation billing,  String? error)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _NativeAccountEditorPresentation() when $default != null:
-return $default(_that.editorId,_that.accountKey,_that.templateKey,_that.templates,_that.name,_that.endpoint,_that.credential,_that.authentication,_that.isOpenAiTemplate,_that.chatGptLogin,_that.savedChatGptAccount,_that.protocolLabel,_that.geminiConnection,_that.canChangeTemplate,_that.hasStoredCredential,_that.credentialRequired,_that.showRemoteCompactionPolicy,_that.remoteCompactionPolicy,_that.dirty,_that.saving,_that.canSave,_that.canAddModel,_that.setDefaultOnCreate,_that.showSetDefaultOnCreate,_that.manualModels,_that.declaredModels,_that.billing,_that.error);case _:
+return $default(_that.editorId,_that.accountKey,_that.templateKey,_that.templates,_that.name,_that.endpoint,_that.credential,_that.authentication,_that.isOpenAiTemplate,_that.chatGptLogin,_that.savedChatGptConnection,_that.savedChatGptEmail,_that.chatGptCommandPending,_that.protocolLabel,_that.geminiConnection,_that.canChangeTemplate,_that.hasStoredCredential,_that.credentialRequired,_that.showRemoteCompactionPolicy,_that.remoteCompactionPolicy,_that.dirty,_that.saving,_that.canSave,_that.canAddModel,_that.setDefaultOnCreate,_that.showSetDefaultOnCreate,_that.manualModels,_that.declaredModels,_that.billing,_that.error);case _:
   return orElse();
 
 }
@@ -10252,10 +10259,10 @@ return $default(_that.editorId,_that.accountKey,_that.templateKey,_that.template
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String editorId,  AccountDisplayKey? accountKey,  AccountTemplateKey templateKey,  List<AccountTemplatePresentation> templates,  AccountTextPresentation name,  AccountTextPresentation endpoint,  AccountTextPresentation credential,  AccountAuthenticationMethod authentication,  bool isOpenAiTemplate,  ChatGptLoginSnapshot? chatGptLogin,  ChatGptAccountInfo? savedChatGptAccount,  String protocolLabel,  AccountGeminiConnectionPresentation? geminiConnection,  bool canChangeTemplate,  bool hasStoredCredential,  bool credentialRequired,  bool showRemoteCompactionPolicy,  RemoteCompactionPolicy remoteCompactionPolicy,  bool dirty,  bool saving,  bool canSave,  bool canAddModel,  bool setDefaultOnCreate,  bool showSetDefaultOnCreate,  List<ManualAccountModelPresentation> manualModels,  List<AccountModelPresentation> declaredModels,  AccountBillingPresentation billing,  String? error)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String editorId,  AccountDisplayKey? accountKey,  AccountTemplateKey templateKey,  List<AccountTemplatePresentation> templates,  AccountTextPresentation name,  AccountTextPresentation endpoint,  AccountTextPresentation credential,  AccountAuthenticationMethod authentication,  bool isOpenAiTemplate,  ChatGptLoginSnapshot? chatGptLogin,  ChatGptConnectionState? savedChatGptConnection,  String? savedChatGptEmail,  bool chatGptCommandPending,  String protocolLabel,  AccountGeminiConnectionPresentation? geminiConnection,  bool canChangeTemplate,  bool hasStoredCredential,  bool credentialRequired,  bool showRemoteCompactionPolicy,  RemoteCompactionPolicy remoteCompactionPolicy,  bool dirty,  bool saving,  bool canSave,  bool canAddModel,  bool setDefaultOnCreate,  bool showSetDefaultOnCreate,  List<ManualAccountModelPresentation> manualModels,  List<AccountModelPresentation> declaredModels,  AccountBillingPresentation billing,  String? error)  $default,) {final _that = this;
 switch (_that) {
 case _NativeAccountEditorPresentation():
-return $default(_that.editorId,_that.accountKey,_that.templateKey,_that.templates,_that.name,_that.endpoint,_that.credential,_that.authentication,_that.isOpenAiTemplate,_that.chatGptLogin,_that.savedChatGptAccount,_that.protocolLabel,_that.geminiConnection,_that.canChangeTemplate,_that.hasStoredCredential,_that.credentialRequired,_that.showRemoteCompactionPolicy,_that.remoteCompactionPolicy,_that.dirty,_that.saving,_that.canSave,_that.canAddModel,_that.setDefaultOnCreate,_that.showSetDefaultOnCreate,_that.manualModels,_that.declaredModels,_that.billing,_that.error);case _:
+return $default(_that.editorId,_that.accountKey,_that.templateKey,_that.templates,_that.name,_that.endpoint,_that.credential,_that.authentication,_that.isOpenAiTemplate,_that.chatGptLogin,_that.savedChatGptConnection,_that.savedChatGptEmail,_that.chatGptCommandPending,_that.protocolLabel,_that.geminiConnection,_that.canChangeTemplate,_that.hasStoredCredential,_that.credentialRequired,_that.showRemoteCompactionPolicy,_that.remoteCompactionPolicy,_that.dirty,_that.saving,_that.canSave,_that.canAddModel,_that.setDefaultOnCreate,_that.showSetDefaultOnCreate,_that.manualModels,_that.declaredModels,_that.billing,_that.error);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -10272,10 +10279,10 @@ return $default(_that.editorId,_that.accountKey,_that.templateKey,_that.template
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String editorId,  AccountDisplayKey? accountKey,  AccountTemplateKey templateKey,  List<AccountTemplatePresentation> templates,  AccountTextPresentation name,  AccountTextPresentation endpoint,  AccountTextPresentation credential,  AccountAuthenticationMethod authentication,  bool isOpenAiTemplate,  ChatGptLoginSnapshot? chatGptLogin,  ChatGptAccountInfo? savedChatGptAccount,  String protocolLabel,  AccountGeminiConnectionPresentation? geminiConnection,  bool canChangeTemplate,  bool hasStoredCredential,  bool credentialRequired,  bool showRemoteCompactionPolicy,  RemoteCompactionPolicy remoteCompactionPolicy,  bool dirty,  bool saving,  bool canSave,  bool canAddModel,  bool setDefaultOnCreate,  bool showSetDefaultOnCreate,  List<ManualAccountModelPresentation> manualModels,  List<AccountModelPresentation> declaredModels,  AccountBillingPresentation billing,  String? error)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String editorId,  AccountDisplayKey? accountKey,  AccountTemplateKey templateKey,  List<AccountTemplatePresentation> templates,  AccountTextPresentation name,  AccountTextPresentation endpoint,  AccountTextPresentation credential,  AccountAuthenticationMethod authentication,  bool isOpenAiTemplate,  ChatGptLoginSnapshot? chatGptLogin,  ChatGptConnectionState? savedChatGptConnection,  String? savedChatGptEmail,  bool chatGptCommandPending,  String protocolLabel,  AccountGeminiConnectionPresentation? geminiConnection,  bool canChangeTemplate,  bool hasStoredCredential,  bool credentialRequired,  bool showRemoteCompactionPolicy,  RemoteCompactionPolicy remoteCompactionPolicy,  bool dirty,  bool saving,  bool canSave,  bool canAddModel,  bool setDefaultOnCreate,  bool showSetDefaultOnCreate,  List<ManualAccountModelPresentation> manualModels,  List<AccountModelPresentation> declaredModels,  AccountBillingPresentation billing,  String? error)?  $default,) {final _that = this;
 switch (_that) {
 case _NativeAccountEditorPresentation() when $default != null:
-return $default(_that.editorId,_that.accountKey,_that.templateKey,_that.templates,_that.name,_that.endpoint,_that.credential,_that.authentication,_that.isOpenAiTemplate,_that.chatGptLogin,_that.savedChatGptAccount,_that.protocolLabel,_that.geminiConnection,_that.canChangeTemplate,_that.hasStoredCredential,_that.credentialRequired,_that.showRemoteCompactionPolicy,_that.remoteCompactionPolicy,_that.dirty,_that.saving,_that.canSave,_that.canAddModel,_that.setDefaultOnCreate,_that.showSetDefaultOnCreate,_that.manualModels,_that.declaredModels,_that.billing,_that.error);case _:
+return $default(_that.editorId,_that.accountKey,_that.templateKey,_that.templates,_that.name,_that.endpoint,_that.credential,_that.authentication,_that.isOpenAiTemplate,_that.chatGptLogin,_that.savedChatGptConnection,_that.savedChatGptEmail,_that.chatGptCommandPending,_that.protocolLabel,_that.geminiConnection,_that.canChangeTemplate,_that.hasStoredCredential,_that.credentialRequired,_that.showRemoteCompactionPolicy,_that.remoteCompactionPolicy,_that.dirty,_that.saving,_that.canSave,_that.canAddModel,_that.setDefaultOnCreate,_that.showSetDefaultOnCreate,_that.manualModels,_that.declaredModels,_that.billing,_that.error);case _:
   return null;
 
 }
@@ -10287,7 +10294,7 @@ return $default(_that.editorId,_that.accountKey,_that.templateKey,_that.template
 
 
 class _NativeAccountEditorPresentation implements NativeAccountEditorPresentation {
-  const _NativeAccountEditorPresentation({required this.editorId, this.accountKey, required this.templateKey,  List<AccountTemplatePresentation> templates = const <AccountTemplatePresentation>[], required this.name, required this.endpoint, required this.credential, this.authentication = AccountAuthenticationMethod.apiKey, this.isOpenAiTemplate = false, this.chatGptLogin, this.savedChatGptAccount, required this.protocolLabel, this.geminiConnection, this.canChangeTemplate = false, this.hasStoredCredential = false, this.credentialRequired = true, this.showRemoteCompactionPolicy = false, this.remoteCompactionPolicy = RemoteCompactionPolicy.auto, this.dirty = false, this.saving = false, this.canSave = false, this.canAddModel = false, this.setDefaultOnCreate = false, this.showSetDefaultOnCreate = false,  List<ManualAccountModelPresentation> manualModels = const <ManualAccountModelPresentation>[],  List<AccountModelPresentation> declaredModels = const <AccountModelPresentation>[], required this.billing, this.error}): _templates = templates,_manualModels = manualModels,_declaredModels = declaredModels;
+  const _NativeAccountEditorPresentation({required this.editorId, this.accountKey, required this.templateKey,  List<AccountTemplatePresentation> templates = const <AccountTemplatePresentation>[], required this.name, required this.endpoint, required this.credential, this.authentication = AccountAuthenticationMethod.apiKey, this.isOpenAiTemplate = false, this.chatGptLogin, this.savedChatGptConnection, this.savedChatGptEmail, this.chatGptCommandPending = false, required this.protocolLabel, this.geminiConnection, this.canChangeTemplate = false, this.hasStoredCredential = false, this.credentialRequired = true, this.showRemoteCompactionPolicy = false, this.remoteCompactionPolicy = RemoteCompactionPolicy.auto, this.dirty = false, this.saving = false, this.canSave = false, this.canAddModel = false, this.setDefaultOnCreate = false, this.showSetDefaultOnCreate = false,  List<ManualAccountModelPresentation> manualModels = const <ManualAccountModelPresentation>[],  List<AccountModelPresentation> declaredModels = const <AccountModelPresentation>[], required this.billing, this.error}): _templates = templates,_manualModels = manualModels,_declaredModels = declaredModels;
 
 
 @override final  String editorId;
@@ -10306,7 +10313,9 @@ class _NativeAccountEditorPresentation implements NativeAccountEditorPresentatio
 @override@JsonKey() final  AccountAuthenticationMethod authentication;
 @override@JsonKey() final  bool isOpenAiTemplate;
 @override final  ChatGptLoginSnapshot? chatGptLogin;
-@override final  ChatGptAccountInfo? savedChatGptAccount;
+@override final  ChatGptConnectionState? savedChatGptConnection;
+@override final  String? savedChatGptEmail;
+@override@JsonKey() final  bool chatGptCommandPending;
 @override final  String protocolLabel;
 @override final  AccountGeminiConnectionPresentation? geminiConnection;
 @override@JsonKey() final  bool canChangeTemplate;
@@ -10347,18 +10356,18 @@ _$NativeAccountEditorPresentationCopyWith<_NativeAccountEditorPresentation> get 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _NativeAccountEditorPresentation&&(identical(other.editorId, editorId) || other.editorId == editorId)&&(identical(other.accountKey, accountKey) || other.accountKey == accountKey)&&(identical(other.templateKey, templateKey) || other.templateKey == templateKey)&&const DeepCollectionEquality().equals(other.templates, _templates)&&(identical(other.name, name) || other.name == name)&&(identical(other.endpoint, endpoint) || other.endpoint == endpoint)&&(identical(other.credential, credential) || other.credential == credential)&&(identical(other.authentication, authentication) || other.authentication == authentication)&&(identical(other.isOpenAiTemplate, isOpenAiTemplate) || other.isOpenAiTemplate == isOpenAiTemplate)&&(identical(other.chatGptLogin, chatGptLogin) || other.chatGptLogin == chatGptLogin)&&(identical(other.savedChatGptAccount, savedChatGptAccount) || other.savedChatGptAccount == savedChatGptAccount)&&(identical(other.protocolLabel, protocolLabel) || other.protocolLabel == protocolLabel)&&(identical(other.geminiConnection, geminiConnection) || other.geminiConnection == geminiConnection)&&(identical(other.canChangeTemplate, canChangeTemplate) || other.canChangeTemplate == canChangeTemplate)&&(identical(other.hasStoredCredential, hasStoredCredential) || other.hasStoredCredential == hasStoredCredential)&&(identical(other.credentialRequired, credentialRequired) || other.credentialRequired == credentialRequired)&&(identical(other.showRemoteCompactionPolicy, showRemoteCompactionPolicy) || other.showRemoteCompactionPolicy == showRemoteCompactionPolicy)&&(identical(other.remoteCompactionPolicy, remoteCompactionPolicy) || other.remoteCompactionPolicy == remoteCompactionPolicy)&&(identical(other.dirty, dirty) || other.dirty == dirty)&&(identical(other.saving, saving) || other.saving == saving)&&(identical(other.canSave, canSave) || other.canSave == canSave)&&(identical(other.canAddModel, canAddModel) || other.canAddModel == canAddModel)&&(identical(other.setDefaultOnCreate, setDefaultOnCreate) || other.setDefaultOnCreate == setDefaultOnCreate)&&(identical(other.showSetDefaultOnCreate, showSetDefaultOnCreate) || other.showSetDefaultOnCreate == showSetDefaultOnCreate)&&const DeepCollectionEquality().equals(other.manualModels, _manualModels)&&const DeepCollectionEquality().equals(other.declaredModels, _declaredModels)&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.error, error) || other.error == error));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _NativeAccountEditorPresentation&&(identical(other.editorId, editorId) || other.editorId == editorId)&&(identical(other.accountKey, accountKey) || other.accountKey == accountKey)&&(identical(other.templateKey, templateKey) || other.templateKey == templateKey)&&const DeepCollectionEquality().equals(other.templates, _templates)&&(identical(other.name, name) || other.name == name)&&(identical(other.endpoint, endpoint) || other.endpoint == endpoint)&&(identical(other.credential, credential) || other.credential == credential)&&(identical(other.authentication, authentication) || other.authentication == authentication)&&(identical(other.isOpenAiTemplate, isOpenAiTemplate) || other.isOpenAiTemplate == isOpenAiTemplate)&&(identical(other.chatGptLogin, chatGptLogin) || other.chatGptLogin == chatGptLogin)&&(identical(other.savedChatGptConnection, savedChatGptConnection) || other.savedChatGptConnection == savedChatGptConnection)&&(identical(other.savedChatGptEmail, savedChatGptEmail) || other.savedChatGptEmail == savedChatGptEmail)&&(identical(other.chatGptCommandPending, chatGptCommandPending) || other.chatGptCommandPending == chatGptCommandPending)&&(identical(other.protocolLabel, protocolLabel) || other.protocolLabel == protocolLabel)&&(identical(other.geminiConnection, geminiConnection) || other.geminiConnection == geminiConnection)&&(identical(other.canChangeTemplate, canChangeTemplate) || other.canChangeTemplate == canChangeTemplate)&&(identical(other.hasStoredCredential, hasStoredCredential) || other.hasStoredCredential == hasStoredCredential)&&(identical(other.credentialRequired, credentialRequired) || other.credentialRequired == credentialRequired)&&(identical(other.showRemoteCompactionPolicy, showRemoteCompactionPolicy) || other.showRemoteCompactionPolicy == showRemoteCompactionPolicy)&&(identical(other.remoteCompactionPolicy, remoteCompactionPolicy) || other.remoteCompactionPolicy == remoteCompactionPolicy)&&(identical(other.dirty, dirty) || other.dirty == dirty)&&(identical(other.saving, saving) || other.saving == saving)&&(identical(other.canSave, canSave) || other.canSave == canSave)&&(identical(other.canAddModel, canAddModel) || other.canAddModel == canAddModel)&&(identical(other.setDefaultOnCreate, setDefaultOnCreate) || other.setDefaultOnCreate == setDefaultOnCreate)&&(identical(other.showSetDefaultOnCreate, showSetDefaultOnCreate) || other.showSetDefaultOnCreate == showSetDefaultOnCreate)&&const DeepCollectionEquality().equals(other.manualModels, _manualModels)&&const DeepCollectionEquality().equals(other.declaredModels, _declaredModels)&&(identical(other.billing, billing) || other.billing == billing)&&(identical(other.error, error) || other.error == error));
 }
 
 
 @override
 int get hashCode {
-    return Object.hashAll([runtimeType,editorId,accountKey,templateKey,const DeepCollectionEquality().hash(_templates),name,endpoint,credential,authentication,isOpenAiTemplate,chatGptLogin,savedChatGptAccount,protocolLabel,geminiConnection,canChangeTemplate,hasStoredCredential,credentialRequired,showRemoteCompactionPolicy,remoteCompactionPolicy,dirty,saving,canSave,canAddModel,setDefaultOnCreate,showSetDefaultOnCreate,const DeepCollectionEquality().hash(_manualModels),const DeepCollectionEquality().hash(_declaredModels),billing,error]);
+    return Object.hashAll([runtimeType,editorId,accountKey,templateKey,const DeepCollectionEquality().hash(_templates),name,endpoint,credential,authentication,isOpenAiTemplate,chatGptLogin,savedChatGptConnection,savedChatGptEmail,chatGptCommandPending,protocolLabel,geminiConnection,canChangeTemplate,hasStoredCredential,credentialRequired,showRemoteCompactionPolicy,remoteCompactionPolicy,dirty,saving,canSave,canAddModel,setDefaultOnCreate,showSetDefaultOnCreate,const DeepCollectionEquality().hash(_manualModels),const DeepCollectionEquality().hash(_declaredModels),billing,error]);
 }
 
 @override
 String toString() {
-    return 'NativeAccountEditorPresentation(editorId: $editorId, accountKey: $accountKey, templateKey: $templateKey, templates: $templates, name: $name, endpoint: $endpoint, credential: $credential, authentication: $authentication, isOpenAiTemplate: $isOpenAiTemplate, chatGptLogin: $chatGptLogin, savedChatGptAccount: $savedChatGptAccount, protocolLabel: $protocolLabel, geminiConnection: $geminiConnection, canChangeTemplate: $canChangeTemplate, hasStoredCredential: $hasStoredCredential, credentialRequired: $credentialRequired, showRemoteCompactionPolicy: $showRemoteCompactionPolicy, remoteCompactionPolicy: $remoteCompactionPolicy, dirty: $dirty, saving: $saving, canSave: $canSave, canAddModel: $canAddModel, setDefaultOnCreate: $setDefaultOnCreate, showSetDefaultOnCreate: $showSetDefaultOnCreate, manualModels: $manualModels, declaredModels: $declaredModels, billing: $billing, error: $error)';
+    return 'NativeAccountEditorPresentation(editorId: $editorId, accountKey: $accountKey, templateKey: $templateKey, templates: $templates, name: $name, endpoint: $endpoint, credential: $credential, authentication: $authentication, isOpenAiTemplate: $isOpenAiTemplate, chatGptLogin: $chatGptLogin, savedChatGptConnection: $savedChatGptConnection, savedChatGptEmail: $savedChatGptEmail, chatGptCommandPending: $chatGptCommandPending, protocolLabel: $protocolLabel, geminiConnection: $geminiConnection, canChangeTemplate: $canChangeTemplate, hasStoredCredential: $hasStoredCredential, credentialRequired: $credentialRequired, showRemoteCompactionPolicy: $showRemoteCompactionPolicy, remoteCompactionPolicy: $remoteCompactionPolicy, dirty: $dirty, saving: $saving, canSave: $canSave, canAddModel: $canAddModel, setDefaultOnCreate: $setDefaultOnCreate, showSetDefaultOnCreate: $showSetDefaultOnCreate, manualModels: $manualModels, declaredModels: $declaredModels, billing: $billing, error: $error)';
 }
 
 
@@ -10369,7 +10378,7 @@ abstract mixin class _$NativeAccountEditorPresentationCopyWith<$Res> implements 
   factory _$NativeAccountEditorPresentationCopyWith(_NativeAccountEditorPresentation value, $Res Function(_NativeAccountEditorPresentation) _then) = __$NativeAccountEditorPresentationCopyWithImpl;
 @override @useResult
 $Res call({
- String editorId, AccountDisplayKey? accountKey, AccountTemplateKey templateKey, List<AccountTemplatePresentation> templates, AccountTextPresentation name, AccountTextPresentation endpoint, AccountTextPresentation credential, AccountAuthenticationMethod authentication, bool isOpenAiTemplate, ChatGptLoginSnapshot? chatGptLogin, ChatGptAccountInfo? savedChatGptAccount, String protocolLabel, AccountGeminiConnectionPresentation? geminiConnection, bool canChangeTemplate, bool hasStoredCredential, bool credentialRequired, bool showRemoteCompactionPolicy, RemoteCompactionPolicy remoteCompactionPolicy, bool dirty, bool saving, bool canSave, bool canAddModel, bool setDefaultOnCreate, bool showSetDefaultOnCreate, List<ManualAccountModelPresentation> manualModels, List<AccountModelPresentation> declaredModels, AccountBillingPresentation billing, String? error
+ String editorId, AccountDisplayKey? accountKey, AccountTemplateKey templateKey, List<AccountTemplatePresentation> templates, AccountTextPresentation name, AccountTextPresentation endpoint, AccountTextPresentation credential, AccountAuthenticationMethod authentication, bool isOpenAiTemplate, ChatGptLoginSnapshot? chatGptLogin, ChatGptConnectionState? savedChatGptConnection, String? savedChatGptEmail, bool chatGptCommandPending, String protocolLabel, AccountGeminiConnectionPresentation? geminiConnection, bool canChangeTemplate, bool hasStoredCredential, bool credentialRequired, bool showRemoteCompactionPolicy, RemoteCompactionPolicy remoteCompactionPolicy, bool dirty, bool saving, bool canSave, bool canAddModel, bool setDefaultOnCreate, bool showSetDefaultOnCreate, List<ManualAccountModelPresentation> manualModels, List<AccountModelPresentation> declaredModels, AccountBillingPresentation billing, String? error
 });
 
 
@@ -10386,7 +10395,7 @@ class __$NativeAccountEditorPresentationCopyWithImpl<$Res>
 
 /// Create a copy of NativeAccountEditorPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? editorId = null,Object? accountKey = freezed,Object? templateKey = null,Object? templates = null,Object? name = null,Object? endpoint = null,Object? credential = null,Object? authentication = null,Object? isOpenAiTemplate = null,Object? chatGptLogin = freezed,Object? savedChatGptAccount = freezed,Object? protocolLabel = null,Object? geminiConnection = freezed,Object? canChangeTemplate = null,Object? hasStoredCredential = null,Object? credentialRequired = null,Object? showRemoteCompactionPolicy = null,Object? remoteCompactionPolicy = null,Object? dirty = null,Object? saving = null,Object? canSave = null,Object? canAddModel = null,Object? setDefaultOnCreate = null,Object? showSetDefaultOnCreate = null,Object? manualModels = null,Object? declaredModels = null,Object? billing = null,Object? error = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? editorId = null,Object? accountKey = freezed,Object? templateKey = null,Object? templates = null,Object? name = null,Object? endpoint = null,Object? credential = null,Object? authentication = null,Object? isOpenAiTemplate = null,Object? chatGptLogin = freezed,Object? savedChatGptConnection = freezed,Object? savedChatGptEmail = freezed,Object? chatGptCommandPending = null,Object? protocolLabel = null,Object? geminiConnection = freezed,Object? canChangeTemplate = null,Object? hasStoredCredential = null,Object? credentialRequired = null,Object? showRemoteCompactionPolicy = null,Object? remoteCompactionPolicy = null,Object? dirty = null,Object? saving = null,Object? canSave = null,Object? canAddModel = null,Object? setDefaultOnCreate = null,Object? showSetDefaultOnCreate = null,Object? manualModels = null,Object? declaredModels = null,Object? billing = null,Object? error = freezed,}) {
   return _then(_NativeAccountEditorPresentation(
 editorId: null == editorId ? _self.editorId : editorId // ignore: cast_nullable_to_non_nullable
 as String,accountKey: freezed == accountKey ? _self.accountKey : accountKey // ignore: cast_nullable_to_non_nullable
@@ -10398,8 +10407,10 @@ as AccountTextPresentation,credential: null == credential ? _self.credential : c
 as AccountTextPresentation,authentication: null == authentication ? _self.authentication : authentication // ignore: cast_nullable_to_non_nullable
 as AccountAuthenticationMethod,isOpenAiTemplate: null == isOpenAiTemplate ? _self.isOpenAiTemplate : isOpenAiTemplate // ignore: cast_nullable_to_non_nullable
 as bool,chatGptLogin: freezed == chatGptLogin ? _self.chatGptLogin : chatGptLogin // ignore: cast_nullable_to_non_nullable
-as ChatGptLoginSnapshot?,savedChatGptAccount: freezed == savedChatGptAccount ? _self.savedChatGptAccount : savedChatGptAccount // ignore: cast_nullable_to_non_nullable
-as ChatGptAccountInfo?,protocolLabel: null == protocolLabel ? _self.protocolLabel : protocolLabel // ignore: cast_nullable_to_non_nullable
+as ChatGptLoginSnapshot?,savedChatGptConnection: freezed == savedChatGptConnection ? _self.savedChatGptConnection : savedChatGptConnection // ignore: cast_nullable_to_non_nullable
+as ChatGptConnectionState?,savedChatGptEmail: freezed == savedChatGptEmail ? _self.savedChatGptEmail : savedChatGptEmail // ignore: cast_nullable_to_non_nullable
+as String?,chatGptCommandPending: null == chatGptCommandPending ? _self.chatGptCommandPending : chatGptCommandPending // ignore: cast_nullable_to_non_nullable
+as bool,protocolLabel: null == protocolLabel ? _self.protocolLabel : protocolLabel // ignore: cast_nullable_to_non_nullable
 as String,geminiConnection: freezed == geminiConnection ? _self.geminiConnection : geminiConnection // ignore: cast_nullable_to_non_nullable
 as AccountGeminiConnectionPresentation?,canChangeTemplate: null == canChangeTemplate ? _self.canChangeTemplate : canChangeTemplate // ignore: cast_nullable_to_non_nullable
 as bool,hasStoredCredential: null == hasStoredCredential ? _self.hasStoredCredential : hasStoredCredential // ignore: cast_nullable_to_non_nullable

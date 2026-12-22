@@ -1,10 +1,7 @@
 //! Evaluation identity is frozen independently of the configurable account selector.
 use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
 use anyhow::{Context, Result, ensure};
-use pl_model::{
-    config::{AccountAuthenticationMethod, AccountConfig},
-    model::ModelDefinition,
-};
+use pl_model::{config::AccountConfig, model::ModelDefinition};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -47,11 +44,7 @@ impl EvaluationGroup {
         let Some(service) = service_address(&account.base_url) else {
             return Ok(None);
         };
-        let supplier = if account.authentication == AccountAuthenticationMethod::ChatGpt
-            && service_address(pl_model_auth::chatgpt::CODEX_RESOURCE).as_ref() == Some(&service)
-        {
-            Some("openai")
-        } else if let Some(id) = account.template_id() {
+        let supplier = if let Some(id) = account.template_id() {
             pl_model::config::builtin_account_catalog()?
                 .templates
                 .into_iter()

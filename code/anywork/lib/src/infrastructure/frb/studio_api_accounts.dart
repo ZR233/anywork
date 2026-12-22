@@ -53,6 +53,8 @@ mixin _FrbAccountsTransport {
     required String loginId,
     required String editorId,
     required String accountId,
+    required bool confirmLegacyRebind,
+    required bool requestPlanConsent,
   }) async {
     await _ensureReady();
     return _chatGptLoginCommandReplyFromFrb(
@@ -61,9 +63,33 @@ mixin _FrbAccountsTransport {
           loginId: loginId,
           editorId: editorId,
           accountId: accountId,
+          confirmLegacyRebind: confirmLegacyRebind,
+          requestPlanConsent: requestPlanConsent,
         ),
       ),
     );
+  }
+
+  Future<void> discardChatGptPendingRegistration(String accountId) async {
+    await _ensureReady();
+    await _callAccountsBridge(
+      () => frb_account_chatgpt.discardChatgptPendingRegistration(
+        accountId: accountId,
+      ),
+    );
+  }
+
+  Future<ChatGptSignOutResult> signOutChatGpt(String accountId) async {
+    await _ensureReady();
+    final result = await _callAccountsBridge(
+      () => frb_account_chatgpt.signOutChatgpt(accountId: accountId),
+    );
+    return switch (result) {
+      frb_chatgpt.BridgeChatGptSignOutResult.remoteConfirmed =>
+        ChatGptSignOutResult.remoteConfirmed,
+      frb_chatgpt.BridgeChatGptSignOutResult.localOnly =>
+        ChatGptSignOutResult.localOnly,
+    };
   }
 
   Future<ChatGptLoginCommandReply> cancelChatGptLogin({

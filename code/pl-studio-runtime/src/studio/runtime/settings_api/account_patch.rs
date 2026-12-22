@@ -2,8 +2,8 @@
 
 use crate::PureError;
 use crate::{
-    AccountConnectionMode, AccountModelsPatch, AccountTextPatch, AutoCompactIntent,
-    CommandEffectPoint, ModelConnectionIntent, PatchAccountRequest,
+    AccountAuthenticationIntent, AccountConnectionMode, AccountModelsPatch, AccountTextPatch,
+    AutoCompactIntent, CommandEffectPoint, ModelConnectionIntent, PatchAccountRequest,
     SetAccountModelAutoCompactRequest, SetAccountModelConnectionRequest, SettingsCommandReply,
 };
 use anyhow::Result;
@@ -109,11 +109,19 @@ impl crate::studio::runtime::AccountServices {
                             &account.name,
                             default.map(|value| value.name.as_str()),
                         )?;
-                        let base_url = text(
-                            request.base_url,
-                            &account.base_url,
-                            default.map(|value| value.base_url.as_str()),
-                        )?;
+                        let template_url = default.map(|value| value.base_url.as_str());
+                        let base_url = match (&request.authentication, request.base_url) {
+                            (
+                                AccountAuthenticationIntent::ChatGpt { .. },
+                                AccountTextPatch::Keep | AccountTextPatch::Restore,
+                            ) => pl_model_auth::chatgpt::CHATGPT_RESOURCE.into(),
+                            (AccountAuthenticationIntent::ApiKey, AccountTextPatch::Keep)
+                                if account.uses_chatgpt_subscription() =>
+                            {
+                                text(AccountTextPatch::Restore, &account.base_url, template_url)?
+                            }
+                            (_, patch) => text(patch, &account.base_url, template_url)?,
+                        };
                         let protocol = text(
                             request.protocol,
                             account.protocol.as_str(),
