@@ -1902,7 +1902,7 @@ impl Owner {
                     summary,
                     awaiting_inline: false,
                 };
-                if next_index % 8 == 0 {
+                if next_index.is_multiple_of(8) {
                     RunAdvance::Yield
                 } else {
                     RunAdvance::Continue
@@ -1924,7 +1924,7 @@ impl Owner {
                     summary,
                     awaiting_inline: false,
                 };
-                if next_index % 8 == 0 {
+                if next_index.is_multiple_of(8) {
                     RunAdvance::Yield
                 } else {
                     RunAdvance::Continue
