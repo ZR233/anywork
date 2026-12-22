@@ -42,6 +42,7 @@ class ContextTechnicalSummaryConnector extends ConsumerWidget {
           gap: snapshot.health.statisticsGap,
           readFailed: snapshot.health.readFailed,
           liveGap: snapshot.health.liveGap,
+          gapsStale: snapshot.health.gapsStale,
           admissionGaps: snapshot.health.admissionGaps,
         );
       }),
@@ -59,6 +60,7 @@ class ContextTechnicalSummaryConnector extends ConsumerWidget {
       costPartial: stats?.gap ?? false,
       costReadFailed: stats?.readFailed ?? false,
       liveGap: stats?.liveGap ?? false,
+      gapsStale: stats?.gapsStale ?? false,
       admissionGaps: stats?.admissionGaps ?? const [],
       onInspectField: agentKey == null
           ? null

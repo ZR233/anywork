@@ -259,7 +259,13 @@ impl<H: Send + 'static, B: SessionBackends> GenerationRegistry<H, B> {
     ) -> Result<(AgentHost, Arc<B::NativeCtx>), ThreadAssemblyError> {
         // The paused owner receives the entire physical package before its admission or
         // observation becomes visible. Its retirement path also owns failed candidates.
-        let thread = crate::native_resources::open_paused_native(&spec.id, spec.current.take())?;
+        let bus = self
+            .state()
+            .product
+            .as_ref()
+            .map(|product| product.directory.bus().clone());
+        let thread =
+            crate::native_resources::open_paused_native(&spec.id, spec.current.take(), bus)?;
         let resources = self.state().session.native_preparation(&spec.id)?.clone();
         let mut state = self.state();
         // The factory's History writer already exists, even if Core setup fails before attach.

@@ -56,9 +56,9 @@ pub(super) async fn apply_material_batch(
     };
     let mut changes = MaterialChanges::default();
     let mut cost_batch = cost_material::CostBatch::default();
-    let mut batch_gaps: Vec<gaps::GapFlushRow> = Vec::new();
+    let mut batch_gaps: Vec<gaps::MaterialRejectionGap> = Vec::new();
     let mut record_rejection_gap =
-        |agent: Option<&CallAgentKey>, record_id: Option<&str>, message: &str| {
+        |ticket: u64, agent: Option<&CallAgentKey>, record_id: Option<&str>, message: &str| {
             let lower = message.to_ascii_lowercase();
             let reason = if lower.contains("conflict")
                 || lower.contains("already attributed")
@@ -74,18 +74,21 @@ pub(super) async fn apply_material_batch(
                 Some(agent) => (agent.session_id.clone(), agent.agent_id.clone()),
                 None => (String::new(), String::new()),
             };
-            let now = crate::unix_seconds();
-            batch_gaps.push(gaps::GapFlushRow {
+            let sub_index = u32::try_from(
+                batch_gaps
+                    .iter()
+                    .filter(|existing| existing.ticket == ticket)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX);
+            batch_gaps.push(gaps::MaterialRejectionGap {
+                ticket,
+                sub_index,
                 session_id,
                 agent_id,
                 reason,
-                count_delta: 1,
-                first_at: now,
-                last_at: now,
-                record_ids: record_id
-                    .filter(|id| !id.is_empty())
-                    .map(|id| vec![id.to_owned()])
-                    .unwrap_or_default(),
+                at: crate::unix_seconds(),
+                record_id: record_id.filter(|id| !id.is_empty()).map(ToOwned::to_owned),
             });
         };
     for entry in pending {
@@ -128,7 +131,7 @@ pub(super) async fn apply_material_batch(
                 }
                 Err(error) => {
                     let message = error.to_string();
-                    record_rejection_gap(agent, Some(event.record_id()), &message);
+                    record_rejection_gap(entry.ticket, agent, Some(event.record_id()), &message);
                     batch.failures.push((batch.completed, message));
                     batch.completed += 1;
                     continue;
@@ -176,7 +179,7 @@ pub(super) async fn apply_material_batch(
                         .await?;
                 }
                 if let Some(message) = change.rejection {
-                    record_rejection_gap(agent, entry.mutation.record_id(), &message);
+                    record_rejection_gap(entry.ticket, agent, entry.mutation.record_id(), &message);
                     batch.failures.push((batch.completed, message));
                 }
                 if (change.performance || change.costs || change.new_billing || change.agent_ledger)
@@ -205,7 +208,12 @@ pub(super) async fn apply_material_batch(
                 break;
             }
             Err(failure) => {
-                record_rejection_gap(agent, entry.mutation.record_id(), &failure.message);
+                record_rejection_gap(
+                    entry.ticket,
+                    agent,
+                    entry.mutation.record_id(),
+                    &failure.message,
+                );
                 batch.failures.push((batch.completed, failure.message));
             }
         }
@@ -226,14 +234,24 @@ pub(super) async fn apply_material_batch(
             .increment(observation::Metric::PerformanceTrimSql);
         performance::trim(&tx).await?;
     }
-    let gap_batch = shared.progress().gap_records.take_batch(batch_gaps);
-    if let Some(batch) = &gap_batch {
-        let deleted = shared
+    let gap_batch = shared.progress().gap_records.take_batch();
+    let deleted = if gap_batch.is_some() || !batch_gaps.is_empty() {
+        shared
             .deleted_agents
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .clone()
+    } else {
+        BTreeSet::new()
+    };
+    if let Some(batch) = &gap_batch {
         gaps::flush_batch_in_tx(&tx, batch, |s, a| {
+            deleted.contains(&(s.to_owned(), a.to_owned()))
+        })
+        .await?;
+    }
+    if !batch_gaps.is_empty() {
+        gaps::apply_material_rejections_in_tx(&tx, &batch_gaps, |s, a| {
             deleted.contains(&(s.to_owned(), a.to_owned()))
         })
         .await?;

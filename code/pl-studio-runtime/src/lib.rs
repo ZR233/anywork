@@ -155,7 +155,7 @@ pub(crate) use pl_protocol::{
     AgentReviewBaseline, AgentReviewFeedback, AgentReviewTargetSnapshot, AgentWorktreeSnapshot,
 };
 pub use pl_studio_statistics::{
-    AdmissionGapReason, AdmissionGapSummary, AgentKey, AgentStatisticsPage,
+    AdmissionGapReason, AdmissionGapScope, AdmissionGapSummary, AgentKey, AgentStatisticsPage,
     AgentStatisticsSnapshot, CostGroup, CostGroupBy, CostGroupKey, CostProjection, CostQuery,
     CostScope, CostSummary, CoverageReason, CoverageReasons, DEFAULT_HISTORY_LIMIT, Evidence,
     FieldDiagnostic, HistoryCursor, HistoryQuery, KnownCounter, MetricAvailability,

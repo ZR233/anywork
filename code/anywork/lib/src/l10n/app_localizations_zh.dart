@@ -1841,6 +1841,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get admissionGapPostLeaseRejected => '租约后拒收';
 
   @override
+  String get admissionGapScopeSession => '会话级';
+
+  @override
+  String get admissionGapScopeGlobal => '全局';
+
+  @override
+  String get contextGapsStale => '缺口摘要刷新中';
+
+  @override
   String get statsHistoryDiagnostics => '调用诊断';
 
   @override

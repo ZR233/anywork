@@ -1,105 +1,93 @@
-//! Domain-event batch payload with per-frame byte budget, foreground attribution, and baseline reconstruction.
+//! Lightweight live-event batch payload with conservative variable-length byte accounting,
+//! foreground attribution, and unified resync recovery.
+//!
+//! Full durable `ThreadEffectBatch` records are NEVER held in the lossy `THREAD_LIVE_EVENTS`
+//! broadcast ring: commits emit only the watermark (`commit_sequence`), `commit_updated`, and
+//! `commit_has_tool_calls`. Consumers that need durable commit bodies read from `CommittedEvents`
+//! (`AgentHost::observe()`) or `AgentHost::effects()`.
 
 use super::observation_bus::OwnerObservation;
-use super::{CoreEvent, CoreLiveEvent, ThreadSnapshot, current::RuntimeEpoch};
-use std::io::{self, Write};
+use super::{AttemptOutcome, CoreEvent, CoreLiveEvent, ThreadSnapshot, current::RuntimeEpoch};
+use crate::model::ModelRecoveryStatus;
 use std::sync::{Arc, Weak};
 
-/// Maximum serialized/estimated bytes allowed for a single `THREAD_LIVE_EVENTS` frame.
+/// `THREAD_LIVE_EVENTS` ring slot count per active owner incarnation.
 ///
-/// With a 512-slot `pl-bus` Broadcast ring, this caps worst-case retained memory per channel
-/// at 8 MiB even under sustained large tool outputs or text bursts. Oversized batches are
-/// published as a lightweight `resync_required: true` marker without truncating reliable history.
+/// Tightened from 512 to 128 to keep worst-case buffering across 100 active agents bounded
+/// without masking slow readers, while absorbing normal streaming bursts.
+pub const LOOP_EVENT_RING_CAPACITY: usize = 128;
+
+/// Conservative byte budget for live event payloads, source IDs, and container overhead inside
+/// one `LoopEventBatch` frame. This bounds normal ring residency without claiming to be an
+/// exact allocator-level heap cap. Oversized batches emit a tiny `resync_required: true` marker
+/// while preserving `commit_sequence`, `commit_updated`, and `commit_has_tool_calls`.
 pub const MAX_LOOP_EVENT_BATCH_BYTES: usize = 16 * 1024;
 
-struct BudgetWriter {
-    bytes: usize,
-    limit: usize,
+fn recovery_status_bytes(status: &ModelRecoveryStatus) -> usize {
+    status.message.as_ref().map_or(0, String::capacity)
+        + status.transport.as_ref().map_or(0, String::capacity)
+        + status
+            .fallback_transport
+            .as_ref()
+            .map_or(0, String::capacity)
 }
 
-impl Write for BudgetWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let next = self.bytes.saturating_add(buf.len());
-        if next > self.limit {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "loop event batch byte budget exceeded",
-            ));
+fn live_event_bytes(event: &CoreLiveEvent) -> usize {
+    let variable = match event {
+        CoreLiveEvent::TextStreamStarted {
+            attempt_id,
+            item_id,
+            ..
         }
-        self.bytes = next;
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn event_within_budget(event: &CoreEvent, remaining: &mut usize) -> bool {
-    let needed = match event {
-        CoreEvent::Durable(effect) => {
-            let mut writer = BudgetWriter {
-                bytes: 0,
-                limit: *remaining,
-            };
-            if serde_json::to_writer(&mut writer, effect.as_ref()).is_err() {
-                return false;
-            }
-            writer.bytes
+        | CoreLiveEvent::TextStreamEnded {
+            attempt_id,
+            item_id,
+            ..
+        } => attempt_id.capacity() + item_id.capacity(),
+        CoreLiveEvent::TextStreamDelta {
+            attempt_id,
+            item_id,
+            text,
+            ..
         }
-        CoreEvent::Live(live) => match live {
-            CoreLiveEvent::TextStreamStarted {
-                attempt_id,
-                item_id,
-                ..
-            }
-            | CoreLiveEvent::TextStreamEnded {
-                attempt_id,
-                item_id,
-                ..
-            } => attempt_id.len() + item_id.len() + 32,
-            CoreLiveEvent::TextStreamDelta {
-                attempt_id,
-                item_id,
-                text,
-                ..
-            }
-            | CoreLiveEvent::ReasoningDelta {
-                attempt_id,
-                item_id,
-                text,
-                ..
-            } => attempt_id.len() + item_id.len() + text.len() + 32,
-            CoreLiveEvent::ToolProgress {
-                task_id,
-                call_id,
-                tool_id,
-                progress,
-            } => {
-                task_id.len()
-                    + call_id.len()
-                    + tool_id.len()
-                    + progress
-                        .parts()
-                        .iter()
-                        .map(|part| part.id().len() + part.len() + 16)
-                        .sum::<usize>()
-                    + 32
-            }
-            CoreLiveEvent::CompactionStarted { turn_id, .. } => {
-                turn_id.as_ref().map_or(0, String::len) + 32
-            }
-            CoreLiveEvent::ModelRecovery { attempt_id, .. } => attempt_id.len() + 128,
-            CoreLiveEvent::ModelRecoveryCleared { attempt_id } => attempt_id.len() + 32,
-            CoreLiveEvent::RunActivity { .. } => 128,
-            CoreLiveEvent::ExecutionEnded { execution_id } => execution_id.len() + 32,
-        },
+        | CoreLiveEvent::ReasoningDelta {
+            attempt_id,
+            item_id,
+            text,
+            ..
+        } => attempt_id.capacity() + item_id.capacity() + text.capacity(),
+        CoreLiveEvent::ToolProgress {
+            task_id,
+            call_id,
+            tool_id,
+            progress,
+        } => {
+            task_id.capacity()
+                + call_id.capacity()
+                + tool_id.capacity()
+                + progress
+                    .parts()
+                    .iter()
+                    .map(|part| {
+                        std::mem::size_of::<crate::model::ToolProgressPart>()
+                            + part.id().len()
+                            + part.len()
+                    })
+                    .sum::<usize>()
+        }
+        CoreLiveEvent::CompactionStarted { turn_id, .. } => {
+            turn_id.as_ref().map_or(0, String::capacity)
+        }
+        CoreLiveEvent::ModelRecovery { attempt_id, status } => {
+            attempt_id.capacity() + recovery_status_bytes(status)
+        }
+        CoreLiveEvent::ModelRecoveryCleared { attempt_id } => attempt_id.capacity(),
+        CoreLiveEvent::RunActivity { execution } => execution.as_ref().map_or(0, |exec| {
+            exec.id.capacity() + exec.turn_id.as_ref().map_or(0, String::capacity)
+        }),
+        CoreLiveEvent::ExecutionEnded { execution_id } => execution_id.capacity(),
     };
-    if needed > *remaining {
-        return false;
-    }
-    *remaining -= needed;
-    true
+    std::mem::size_of::<CoreEvent>().saturating_add(variable)
 }
 
 #[derive(Debug)]
@@ -108,9 +96,16 @@ pub struct LoopEventBatch {
     pub runtime_epoch: RuntimeEpoch,
     pub event_seq: u64,
     pub commit_sequence: u64,
+    /// True when one or more durable commits occurred at or before `commit_sequence`.
+    /// Full commit records live in `CommittedEvents` / `effects()`, never inside this ring.
+    pub commit_updated: bool,
+    /// True when a durable commit in this batch recorded an accepted model attempt with tool calls
+    /// (allowing preview consumers to clear live text without retaining `ThreadEffectBatch`).
+    pub commit_has_tool_calls: bool,
+    /// Live events only (durable facts are never retained in the lossy ring).
     pub events: Vec<CoreEvent>,
-    /// True when the original batch exceeded [`MAX_LOOP_EVENT_BATCH_BYTES`]; consumers must
-    /// resynchronize from the authoritative Owner cut and reliable history cursor.
+    /// True when the live payload + source metadata exceeded [`MAX_LOOP_EVENT_BATCH_BYTES`];
+    /// consumers must resynchronize from the authoritative Owner cut.
     pub resync_required: bool,
     sources: Vec<AttemptSource>,
 }
@@ -120,6 +115,14 @@ struct AttemptSource {
     attempt_id: String,
     turn_id: String,
     foreground: bool,
+}
+
+impl AttemptSource {
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.attempt_id.capacity())
+            .saturating_add(self.turn_id.capacity())
+    }
 }
 
 impl CoreLiveEvent {
@@ -137,9 +140,11 @@ impl CoreLiveEvent {
 }
 
 impl LoopEventBatch {
-    /// Keep only the identities needed to attribute this batch's streaming callbacks,
-    /// enforcing [`MAX_LOOP_EVENT_BATCH_BYTES`] so a slow receiver never pins huge payloads
-    /// or a chain of historical snapshots in the ring.
+    /// Builds a bounded live-only batch with lightweight commit invalidation metadata.
+    ///
+    /// Full `CoreEvent::Durable` commits are dropped after extracting `commit_updated` and
+    /// `commit_has_tool_calls` (no `serde_json` encoding inside `publication_gate`, and no
+    /// durable commit bodies pinned in the ring).
     pub fn new(
         thread_id: Arc<str>,
         runtime_epoch: RuntimeEpoch,
@@ -165,16 +170,44 @@ impl LoopEventBatch {
         events: Vec<CoreEvent>,
         budget_bytes: usize,
     ) -> Self {
-        let mut remaining = budget_bytes;
-        let fits = events
-            .iter()
-            .all(|event| event_within_budget(event, &mut remaining));
-        if !fits {
+        let mut commit_updated = false;
+        let mut commit_has_tool_calls = false;
+        let mut live_events = Vec::new();
+        let mut used = std::mem::size_of::<Self>().saturating_add(thread_id.len());
+        let mut over_budget = used > budget_bytes;
+
+        for event in events {
+            match event {
+                CoreEvent::Durable(commit) => {
+                    commit_updated = true;
+                    if commit.attempt.as_ref().is_some_and(|step| {
+                        matches!(&step.outcome, AttemptOutcome::Committed(output) if !output.tool_calls.is_empty())
+                    }) {
+                        commit_has_tool_calls = true;
+                    }
+                }
+                CoreEvent::Live(live) => {
+                    if !over_budget {
+                        used = used.saturating_add(live_event_bytes(&live));
+                        if used > budget_bytes {
+                            over_budget = true;
+                            live_events.clear();
+                        } else {
+                            live_events.push(CoreEvent::Live(live));
+                        }
+                    }
+                }
+            }
+        }
+
+        if over_budget {
             return Self {
                 thread_id,
                 runtime_epoch,
                 event_seq,
                 commit_sequence: view.commit_sequence,
+                commit_updated,
+                commit_has_tool_calls,
                 events: Vec::new(),
                 resync_required: true,
                 sources: Vec::new(),
@@ -183,7 +216,7 @@ impl LoopEventBatch {
 
         let active = view.execution.as_ref().and_then(|run| run.turn_id.as_ref());
         let mut sources: Vec<AttemptSource> = Vec::new();
-        for event in &events {
+        for event in &live_events {
             if let CoreEvent::Live(event) = event
                 && let Some(id) = event.model_attempt()
                 && !sources.iter().any(|source| source.attempt_id == id)
@@ -193,19 +226,39 @@ impl LoopEventBatch {
                     .rev()
                     .find(|attempt| attempt.attempt_id == id)
             {
-                sources.push(AttemptSource {
+                let source = AttemptSource {
                     attempt_id: attempt.attempt_id.clone(),
                     turn_id: attempt.turn_id.clone(),
                     foreground: active == Some(&attempt.turn_id),
-                });
+                };
+                used = used.saturating_add(source.retained_bytes());
+                if used > budget_bytes {
+                    return Self {
+                        thread_id,
+                        runtime_epoch,
+                        event_seq,
+                        commit_sequence: view.commit_sequence,
+                        commit_updated,
+                        commit_has_tool_calls,
+                        events: Vec::new(),
+                        resync_required: true,
+                        sources: Vec::new(),
+                    };
+                }
+                sources.push(source);
             }
         }
+
+        live_events.shrink_to_fit();
+        sources.shrink_to_fit();
         Self {
             thread_id,
             runtime_epoch,
             event_seq,
             commit_sequence: view.commit_sequence,
-            events,
+            commit_updated,
+            commit_has_tool_calls,
+            events: live_events,
             resync_required: false,
             sources,
         }

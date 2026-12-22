@@ -65,9 +65,12 @@ impl<H, B: SessionBackends> GenerationRegistry<H, B> {
         if current.thread_id != record.id {
             return Err(ThreadAssemblyError::Identity(record.id.clone()));
         }
-        let thread = Agent::restore_without_model(current.clone().into())?
-            .host()
-            .clone();
+        let thread = Agent::restore_without_model_with_bus(
+            current.clone().into(),
+            product.directory.bus().clone(),
+        )?
+        .host()
+        .clone();
         let mut state = self.state();
         if state
             .session

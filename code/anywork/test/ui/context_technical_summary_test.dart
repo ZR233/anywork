@@ -258,6 +258,7 @@ void main() {
               reasons: [CoverageReason.ledgerAdmissionGap],
             ),
             costPartial: true,
+            gapsStale: true,
             admissionGaps: [
               AdmissionGapSummary(
                 reason: AdmissionGapReason.queueFull,
@@ -265,6 +266,20 @@ void main() {
                 firstAt: 1700000000,
                 lastAt: 1700000005,
                 recentRecordIds: ['inf-a', 'inf-b'],
+              ),
+              AdmissionGapSummary(
+                scope: AdmissionGapScope.session,
+                reason: AdmissionGapReason.queueBytes,
+                count: 5,
+                firstAt: 1700000000,
+                lastAt: 1700000008,
+              ),
+              AdmissionGapSummary(
+                scope: AdmissionGapScope.global,
+                reason: AdmissionGapReason.overflow,
+                count: 9,
+                firstAt: 1700000000,
+                lastAt: 1700000009,
               ),
             ],
             costs: CostSummary(
@@ -303,10 +318,17 @@ void main() {
         find.byKey(const ValueKey('context_admission_gaps')),
         findsOneWidget,
       );
+      expect(find.byKey(const ValueKey('context_gaps_stale')), findsOneWidget);
+      expect(find.text('Gap summary refreshing'), findsOneWidget);
       expect(find.text('Ledger gap'), findsOneWidget);
       expect(find.textContaining('1/1'), findsNothing);
+      expect(find.text('Ledger gap (2) · Queue full'), findsOneWidget);
       expect(
-        find.textContaining('Ledger gap (2) · Queue full'),
+        find.text('Ledger gap (5) · Session · Queue bytes limit'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Ledger gap (9) · Global · Counter overflow'),
         findsOneWidget,
       );
       expect(find.textContaining('inf-a, inf-b'), findsOneWidget);

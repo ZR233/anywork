@@ -3403,6 +3403,10 @@ async fn legacy_carry_survives_new_receipt_rebuild_and_retracts_on_thread_delete
     legacy_summary.totals.prompt_tokens = 200;
     legacy_summary.totals.completion_tokens = 80;
     legacy_summary.totals.inference_count = 2;
+    legacy_summary.cache.sample_count = 1;
+    legacy_summary.cache.input_tokens = 200;
+    legacy_summary.cache.read_tokens = 40;
+    legacy_summary.cache.incomplete = true;
     seed.execute_raw(statement(
         "INSERT INTO call_usage_totals(thread_id, summary_json, session_id, agent_id)
          VALUES('thread-old', ?, 's', 'a')",
@@ -3446,6 +3450,32 @@ async fn legacy_carry_survives_new_receipt_rebuild_and_retracts_on_thread_delete
             .contains(crate::CoverageReason::LegacyUnknown)
     );
     assert_eq!(mat.totals.native_api_attempts.succeeded, 0);
+    // Exact Thread read consistency immediately after migration (no double-count, full field_coverage & cache!).
+    let thread_after_mig = native::read_thread_usage(&store.writer.db, "thread-old").await?;
+    assert_eq!(thread_after_mig.totals.prompt_tokens, 200);
+    assert_eq!(thread_after_mig.totals.completion_tokens, 80);
+    assert_eq!(thread_after_mig.totals.inference_count, 2);
+    assert!(thread_after_mig.diagnostics.legacy_unknown);
+    assert_eq!(
+        thread_after_mig
+            .diagnostics
+            .field_coverage
+            .input
+            .legacy_unknown,
+        1
+    );
+    assert_eq!(
+        thread_after_mig
+            .diagnostics
+            .field_coverage
+            .output
+            .legacy_unknown,
+        1
+    );
+    assert_eq!(thread_after_mig.cache.sample_count, 1);
+    assert_eq!(thread_after_mig.cache.input_tokens, 200);
+    assert_eq!(thread_after_mig.cache.read_tokens, 40);
+    assert!(thread_after_mig.cache.incomplete);
 
     // Add a new native receipt to BOTH `thread-old` and sibling `thread-keep`.
     let old_sink = store.native_call_sink_for_agent(
@@ -3468,17 +3498,42 @@ async fn legacy_carry_survives_new_receipt_rebuild_and_retracts_on_thread_delete
         .unwrap();
     assert!(flush_material(&store).await?.failures.is_empty());
 
+    let thread_after_add = native::read_thread_usage(&store.writer.db, "thread-old").await?;
+    let keep_after_add = native::read_thread_usage(&store.writer.db, "thread-keep").await?;
     let combined = store.read_agent_material(&key).await?;
-    // native_event sets output_tokens = tokens (50, 30), input_tokens = tokens (or check actual delta).
-    let old_plus_keep_out = combined.totals.measured.output_tokens.known;
-    assert!(
-        old_plus_keep_out >= 80 + 50 + 30 - 50,
-        "combined={combined:?}"
+    // Thread totals and Agent totals match EXACTLY (no loose >=!).
+    assert_eq!(
+        combined.totals.measured.input_tokens.known,
+        thread_after_add.totals.prompt_tokens + keep_after_add.totals.prompt_tokens
     );
+    assert_eq!(
+        combined.totals.measured.output_tokens.known,
+        thread_after_add.totals.completion_tokens + keep_after_add.totals.completion_tokens
+    );
+    assert_eq!(
+        combined.totals.native_inference_calls.known,
+        thread_after_add.totals.inference_count + keep_after_add.totals.inference_count
+    );
+    assert_eq!(thread_after_add.totals.inference_count, 3);
+    assert!(thread_after_add.diagnostics.legacy_unknown);
 
-    // Re-run rebuild_from_ledger: must be 100% idempotent (same totals, no double-count).
+    // Re-run rebuild_from_ledger: must be 100% idempotent on BOTH Thread AND Agent reads.
     let changed = usage::rebuild_from_ledger(&store.writer.db).await?;
     assert!(!changed, "repeated rebuild must be strictly idempotent");
+    let thread_after_rebuild = native::read_thread_usage(&store.writer.db, "thread-old").await?;
+    assert_eq!(
+        thread_after_rebuild.totals.prompt_tokens,
+        thread_after_add.totals.prompt_tokens
+    );
+    assert_eq!(
+        thread_after_rebuild.totals.completion_tokens,
+        thread_after_add.totals.completion_tokens
+    );
+    assert_eq!(
+        thread_after_rebuild.totals.inference_count,
+        thread_after_add.totals.inference_count
+    );
+    assert!(thread_after_rebuild.diagnostics.legacy_unknown);
     let after_rebuild = store.read_agent_material(&key).await?;
     assert_eq!(
         after_rebuild.totals.measured.input_tokens.known,
@@ -3505,7 +3560,14 @@ async fn legacy_carry_survives_new_receipt_rebuild_and_retracts_on_thread_delete
         ))
         .await?;
     assert!(carry_left.is_none());
-    // Only `thread-keep`'s single receipt remains — zero legacy carry left behind!
+    assert_eq!(
+        after_delete.totals.measured.input_tokens.known,
+        keep_after_add.totals.prompt_tokens
+    );
+    assert_eq!(
+        after_delete.totals.measured.output_tokens.known,
+        keep_after_add.totals.completion_tokens
+    );
     assert_eq!(after_delete.totals.native_api_attempts.succeeded, 1);
     assert!(
         !after_delete
@@ -3539,4 +3601,62 @@ async fn legacy_carry_survives_new_receipt_rebuild_and_retracts_on_thread_delete
         });
     assert!(has_backup, "pre-upgrade migration must retain backup");
     store.close().await
+}
+
+#[tokio::test]
+async fn shutdown_drains_gap_only_in_flight_and_pending_and_reports_unrecoverable_failure()
+-> Result<()> {
+    // (d) Unstarted writer with gap-only work (prior in_flight + pending) drains completely on close.
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    let store = CallsStore::prepare(&path).await?;
+    let a = agent("s", "gap-only")?;
+    {
+        let mut progress = store.writer.progress();
+        progress.gap_records.record(
+            Some(&a),
+            crate::AdmissionGapReason::QueueFull,
+            Some("g1"),
+            10,
+        );
+        let _ = progress.gap_records.take_batch().expect("in_flight batch");
+        progress.gap_records.record(
+            Some(&a),
+            crate::AdmissionGapReason::QueueFull,
+            Some("g2"),
+            20,
+        );
+    }
+    store.close().await?;
+
+    let reopened = CallsStore::open(&path).await?;
+    let mat = reopened.read_agent_material(&a).await?;
+    assert_eq!(mat.admission_gaps.len(), 1);
+    assert_eq!(mat.admission_gaps[0].count, 2);
+    reopened.close().await?;
+
+    // (e) Unrecoverable SQLite write failure during shutdown returns explicit Err (never clean!).
+    let temp2 = tempfile::tempdir()?;
+    let path2 = temp2.path().join("calls-fail.sqlite");
+    let failing = CallsStore::prepare(&path2).await?;
+    failing
+        .writer
+        .db
+        .execute_unprepared(
+            "CREATE TRIGGER reject_shutdown_gap BEFORE INSERT ON statistics_admission_gaps
+             BEGIN SELECT RAISE(ABORT, 'disk full during shutdown'); END;",
+        )
+        .await?;
+    failing.writer.record_admission_loss_detailed(
+        Some(&a),
+        None,
+        crate::AdmissionGapReason::WriterClosed,
+        Some("lost-1"),
+    );
+    let err = failing.close().await;
+    assert!(
+        err.is_err(),
+        "unrecoverable gap drain failure must return explicit Err on shutdown"
+    );
+    Ok(())
 }

@@ -242,24 +242,22 @@ async fn native_websocket_retry_publishes_two_attempts_for_one_domain_request() 
     assert!(final_cut.revision > 0);
     assert!(final_cut.sample.is_none());
 
-    let mut inline_commits = 0usize;
-    let mut saw_resync = false;
+    let mut saw_commit_signal = false;
     while let Ok(batch) = domain.receiver.try_recv() {
-        if batch.is_resync_required() {
-            saw_resync = true;
+        if batch.commit_updated || batch.is_resync_required() {
+            saw_commit_signal = true;
         }
-        for event in &batch.events {
-            if let CoreEvent::Durable(commit) = event
-                && let Some(attempt) = &commit.attempt
-                && matches!(attempt.outcome, AttemptOutcome::Committed(_))
-            {
-                inline_commits += 1;
-            }
-        }
+        assert!(
+            batch
+                .events
+                .iter()
+                .all(|event| matches!(event, CoreEvent::Live(_))),
+            "lossy domain ring must not retain full Durable commits"
+        );
     }
     assert!(
-        inline_commits == 1 || saw_resync,
-        "domain stream must either carry the commit or mark resync_required"
+        saw_commit_signal,
+        "domain stream must signal commit_updated or resync_required"
     );
 
     let effects = thread.effects().await.unwrap();

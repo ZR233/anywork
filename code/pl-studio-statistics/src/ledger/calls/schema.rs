@@ -649,6 +649,8 @@ impl MigrationTrait for FieldCoverageLedger {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
         db.execute_unprepared(gaps::CREATE_TABLE_SQL).await?;
+        db.execute_unprepared(gaps::CREATE_RECEIPTS_TABLE_SQL)
+            .await?;
         db.execute_unprepared("UPDATE calls_meta SET schema_version=15 WHERE id=1;")
             .await?;
         Ok(())
@@ -762,6 +764,8 @@ async fn finish_summary_maintenance(db: &DatabaseConnection) -> Result<()> {
             .await?;
         }
         tx.execute_unprepared(gaps::CREATE_TABLE_SQL).await?;
+        tx.execute_unprepared(gaps::CREATE_RECEIPTS_TABLE_SQL)
+            .await?;
         tx.execute_unprepared(usage::CREATE_LEGACY_CARRY_TABLE_SQL)
             .await?;
         if usage::rebuild_from_ledger(&tx).await? {

@@ -36,6 +36,24 @@ String admissionGapReasonLabel(
   AdmissionGapReason.postLeaseRejected => l10n.admissionGapPostLeaseRejected,
 };
 
+String? admissionGapScopeLabel(
+  AppLocalizations l10n,
+  AdmissionGapScope scope,
+) => switch (scope) {
+  AdmissionGapScope.agent => null,
+  AdmissionGapScope.session => l10n.admissionGapScopeSession,
+  AdmissionGapScope.global => l10n.admissionGapScopeGlobal,
+};
+
+String admissionGapHeading(AppLocalizations l10n, AdmissionGapSummary gap) {
+  final scope = admissionGapScopeLabel(l10n, gap.scope);
+  return [
+    l10n.contextAdmissionGap('${gap.count}'),
+    ?scope,
+    admissionGapReasonLabel(l10n, gap.reason),
+  ].join(' · ');
+}
+
 String usageFieldLabel(AppLocalizations l10n, UsageField field) =>
     switch (field) {
       UsageField.input => l10n.statsFieldInput,

@@ -288,6 +288,12 @@ impl StudioRuntime {
         &self.session_commands.domain
     }
 
+    /// Read-only snapshot of the single shared runtime observation bus (`families`, `channels`,
+    /// `receivers`, `closed`) for benchmark and soak telemetry.
+    pub fn bus_stats(&self) -> pl_bus::BusStats {
+        self.lifecycle.bus.stats()
+    }
+
     /// The narrow cross-session read owner shared with external readers; it exposes none of
     /// this runtime's command surface.
     #[cfg(all(test, target_os = "linux"))]

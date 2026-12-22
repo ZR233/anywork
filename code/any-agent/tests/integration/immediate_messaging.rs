@@ -6773,24 +6773,21 @@ async fn reliable_inbox_stress() {
     // The durable batches of the effect stream, folded as they commit: the live effect window is
     // bounded, so the round proof reads this stream instead of reading the window back later.
     let evidence = Arc::new(Mutex::new(ReliableInboxEvidence::default()));
-    let mut event_stream = host.subscribe_events();
+    let (_start, mut commit_stream) = host.observe();
     let collector = tokio::spawn({
         let evidence = Arc::clone(&evidence);
         async move {
             loop {
-                match event_stream.receiver.recv().await {
-                    Ok(batch) => {
-                        let mut evidence = evidence.lock().unwrap();
-                        for event in &batch.events {
-                            if let CoreEvent::Durable(durable) = event {
-                                evidence.fold(durable);
-                            }
-                        }
+                match commit_stream.next().await {
+                    Ok(Some(commit)) => {
+                        evidence.lock().unwrap().fold(&commit.effect);
                     }
-                    Err(pl_bus::RecvError::Lagged { missed }) => {
-                        evidence.lock().unwrap().lagged += missed;
+                    Ok(None) => break,
+                    Err(any_agent::thread::EventReadError::EventGap { next_available, .. }) => {
+                        evidence.lock().unwrap().lagged += 1;
+                        commit_stream.seek(next_available.saturating_sub(1));
                     }
-                    Err(pl_bus::RecvError::Closed) => break,
+                    Err(_) => break,
                 }
             }
         }

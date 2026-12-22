@@ -408,6 +408,7 @@ fn health_flags_are_independent_and_permanent_gaps_are_known() {
             statistics_gap: false,
             read_failed: true,
             measurement_unavailable: true,
+            gaps_stale: false,
             admission_gaps: Vec::new(),
         }
     );

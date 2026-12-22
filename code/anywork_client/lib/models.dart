@@ -59,6 +59,7 @@ export 'src/statistics/agent/domain/agent_statistics_models.dart'
         UsageField,
         FieldDiagnostic,
         AdmissionGapReason,
+        AdmissionGapScope,
         AdmissionGapSummary,
         CostSummary,
         CostTotals,

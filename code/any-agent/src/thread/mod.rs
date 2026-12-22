@@ -32,7 +32,9 @@ pub mod input;
 pub mod interactions;
 pub mod journal;
 mod loop_events;
-pub use loop_events::{LoopEventBatch, LoopEventSubscription, MAX_LOOP_EVENT_BATCH_BYTES};
+pub use loop_events::{
+    LOOP_EVENT_RING_CAPACITY, LoopEventBatch, LoopEventSubscription, MAX_LOOP_EVENT_BATCH_BYTES,
+};
 mod observation;
 pub use observation::{AgentCommittedEvent, AgentSnapshot, CommittedEvents, EventReadError};
 mod observation_bus;

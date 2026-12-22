@@ -143,10 +143,24 @@ pub enum BridgeAdmissionGapReason {
     PostLeaseRejected,
 }
 
-/// Bounded durable admission-gap summary for one `(agent, reason)` pair.
+/// Scope at which a durable admission-gap summary was aggregated.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeAdmissionGapScope {
+    #[default]
+    Agent,
+    Session,
+    Global,
+}
+
+/// Bounded durable admission-gap summary for one `(scope, reason)` bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeAdmissionGapSummary {
+    #[serde(default)]
+    pub scope: BridgeAdmissionGapScope,
     pub reason: BridgeAdmissionGapReason,
     pub count: u64,
     pub first_at: i64,
@@ -339,6 +353,9 @@ pub struct BridgeStatisticsHealth {
     pub statistics_gap: bool,
     pub read_failed: bool,
     pub measurement_unavailable: bool,
+    /// True when watermark-synchronized gap reads exhausted bounded retries.
+    #[serde(default)]
+    pub gaps_stale: bool,
     /// Bounded persisted admission/writer gap summaries (never includes `live_gap`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub admission_gaps: Vec<BridgeAdmissionGapSummary>,

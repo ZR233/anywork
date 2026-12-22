@@ -182,8 +182,12 @@ impl UsageContribution {
         summary: &any_agent::thread::UsageSummary,
         has_undecodable_raw: bool,
     ) -> Option<Self> {
+        let totals = &summary.totals;
+        let old_calls = u128::from(totals.inference_count);
+        let has_uncertain_calls =
+            has_undecodable_raw || old_calls > raw_sum.native_inference_calls.sum;
         let mut carry = Self::default();
-        let mut has_residual = has_undecodable_raw;
+        let mut has_residual = has_uncertain_calls;
         let residual_field = |raw: &FieldCoverage, old: u64, has_residual: &mut bool| {
             let mut out = FieldCoverage::default();
             let old_u128 = u128::from(old);
@@ -191,10 +195,13 @@ impl UsageContribution {
                 out.sum = old_u128 - raw.sum;
                 out.legacy_unknown = 1;
                 *has_residual = true;
+            } else if has_uncertain_calls {
+                // Numeric lower bound does NOT prove historical calls reported this field:
+                // mark LegacyUnknown even when carry.sum == 0!
+                out.legacy_unknown = 1;
             }
             out
         };
-        let totals = &summary.totals;
         carry.measured = PopulationCoverage {
             input: residual_field(
                 &raw_sum.measured.input,
@@ -227,7 +234,6 @@ impl UsageContribution {
                 &mut has_residual,
             ),
         };
-        let old_calls = u128::from(totals.inference_count);
         if old_calls > raw_sum.native_inference_calls.sum {
             carry.native_inference_calls = FieldCoverage {
                 sum: old_calls - raw_sum.native_inference_calls.sum,
@@ -236,12 +242,12 @@ impl UsageContribution {
                 ..FieldCoverage::default()
             };
             has_residual = true;
-        }
-        if has_undecodable_raw && carry.native_inference_calls.legacy_unknown == 0 {
+        } else if has_uncertain_calls {
             carry.native_inference_calls.legacy_unknown = 1;
         }
-        if summary.cache.sample_count > 0
-            && u128::from(summary.cache.sample_count) > raw_sum.cache.sample_count
+        if has_uncertain_calls
+            || (summary.cache.sample_count > 0
+                && u128::from(summary.cache.sample_count) > raw_sum.cache.sample_count)
         {
             carry.cache = CacheCoverageAccumulator {
                 legacy_unknown_count: 1,

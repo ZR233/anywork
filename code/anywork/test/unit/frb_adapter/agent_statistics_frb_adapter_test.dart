@@ -209,8 +209,10 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
     statisticsGap: true,
     readFailed: false,
     measurementUnavailable: false,
+    gapsStale: true,
     admissionGaps: [
       frb.BridgeAdmissionGapSummary(
+        scope: frb.BridgeAdmissionGapScope.session,
         reason: frb.BridgeAdmissionGapReason.queueFull,
         count: BigInt.from(2),
         firstAt: PlatformInt64Util.from(1700000000),
@@ -250,7 +252,12 @@ void main() {
 
         expect(snapshot.health.statisticsGap, isTrue);
         expect(snapshot.health.liveGap, isFalse);
+        expect(snapshot.health.gapsStale, isTrue);
         expect(snapshot.health.hasAdmissionGap, isTrue);
+        expect(
+          snapshot.health.admissionGaps.single.scope,
+          AdmissionGapScope.session,
+        );
         expect(
           snapshot.health.admissionGaps.single.reason,
           AdmissionGapReason.queueFull,

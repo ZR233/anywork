@@ -15,6 +15,15 @@ pub(crate) fn unlock_poisoned<T>(poisoned: PoisonError<T>) -> T {
     poisoned.into_inner()
 }
 
+/// Read-only point-in-time counts of active families, channel keys, and receivers on a [`Bus`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BusStats {
+    pub closed: bool,
+    pub families: usize,
+    pub channels: usize,
+    pub receivers: usize,
+}
+
 /// 进程内类型化通道总线，只传输值消息。
 ///
 /// `Bus` 是廉价句柄：`clone` 只复制强引用，丢弃某个 clone 不会关闭其他
@@ -116,6 +125,7 @@ impl Bus {
         let table = families
             .entry(identity)
             .or_insert_with(|| Box::new(FamilyTable::<K, T, P>::new()))
+            .as_any_mut()
             .downcast_mut::<FamilyTable<K, T, P>>()
             .expect("channel family identity maps to a single declaration");
         let Registration {
@@ -149,7 +159,7 @@ impl Bus {
             let mut retired_entry = None;
             let mut retired_family = None;
             if let Some(any) = state.families.get_mut(&identity)
-                && let Some(table) = any.downcast_mut::<FamilyTable<K, T, P>>()
+                && let Some(table) = any.as_any_mut().downcast_mut::<FamilyTable<K, T, P>>()
             {
                 retired_entry = table.retire(&lease_key, generation);
                 if retired_entry.is_some() && table.is_empty() {
@@ -238,7 +248,7 @@ impl Bus {
             let Some(any) = state.families.get_mut(&identity) else {
                 return Ok(PublishOutcome::NoSubscribers);
             };
-            let Some(table) = any.downcast_mut::<FamilyTable<K, T, P>>() else {
+            let Some(table) = any.as_any_mut().downcast_mut::<FamilyTable<K, T, P>>() else {
                 panic!("channel family identity maps to a single declaration");
             };
             let Some(entry) = table.entry_for(key.key()) else {
@@ -271,7 +281,7 @@ impl Bus {
         state
             .families
             .get(&key.identity())
-            .and_then(|any| any.downcast_ref::<FamilyTable<K, T, P>>())
+            .and_then(|any| any.as_any().downcast_ref::<FamilyTable<K, T, P>>())
             .is_some_and(|table| table.has_receivers(key.key()))
     }
 
@@ -298,6 +308,7 @@ impl Bus {
                 return false;
             };
             let table = any
+                .as_any_mut()
                 .downcast_mut::<FamilyTable<K, T, P>>()
                 .expect("channel family identity maps to a single declaration");
             let entry = table.retire_now(key.key());
@@ -337,6 +348,24 @@ impl Bus {
         self.inner.closed_signal.send_replace(true);
         // 锁外释放退役的 sender 与表：等待者已被信号或发送端退役唤醒。
         drop(families);
+    }
+
+    /// Returns point-in-time family, channel key, and approximate receiver counts without
+    /// adding any per-publish overhead.
+    pub fn stats(&self) -> BusStats {
+        let state = self.inner.registry.lock().unwrap_or_else(unlock_poisoned);
+        let mut channels = 0usize;
+        let mut receivers = 0usize;
+        for family in state.families.values() {
+            channels = channels.saturating_add(family.channel_count());
+            receivers = receivers.saturating_add(family.receiver_count());
+        }
+        BusStats {
+            closed: state.closed,
+            families: state.families.len(),
+            channels,
+            receivers,
+        }
     }
 
     #[cfg(test)]
@@ -652,5 +681,55 @@ mod tests {
         assert_eq!(latest.recv().await, Err(RecvError::Closed));
         sig.mark_current();
         assert_eq!(sig.changed().await, Err(RecvError::Closed));
+    }
+
+    #[test]
+    fn bus_stats_tracks_families_channels_receivers_and_reclamation() {
+        let bus = Bus::new();
+        assert_eq!(
+            bus.stats(),
+            BusStats {
+                closed: false,
+                families: 0,
+                channels: 0,
+                receivers: 0,
+            }
+        );
+        let a = bus.subscribe(TEST_BROADCAST.at(1)).unwrap();
+        let b = bus.subscribe(TEST_BROADCAST.at(1)).unwrap();
+        let c = bus.subscribe(TEST_SIGNAL.at(2)).unwrap();
+        assert_eq!(
+            bus.stats(),
+            BusStats {
+                closed: false,
+                families: 2,
+                channels: 2,
+                receivers: 3,
+            }
+        );
+        drop(a);
+        assert_eq!(bus.stats().receivers, 2);
+        assert!(bus.retire(TEST_BROADCAST.at(1)));
+        assert_eq!(
+            bus.stats(),
+            BusStats {
+                closed: false,
+                families: 1,
+                channels: 1,
+                receivers: 1,
+            }
+        );
+        drop((b, c));
+        assert_eq!(
+            bus.stats(),
+            BusStats {
+                closed: false,
+                families: 0,
+                channels: 0,
+                receivers: 0,
+            }
+        );
+        bus.close();
+        assert!(bus.stats().closed);
     }
 }

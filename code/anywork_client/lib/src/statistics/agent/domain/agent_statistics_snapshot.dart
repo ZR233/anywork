@@ -169,6 +169,7 @@ final class StatisticsHealth {
     this.statisticsGap = false,
     this.readFailed = false,
     this.measurementUnavailable = false,
+    this.gapsStale = false,
     this.admissionGaps = const [],
   });
 
@@ -185,6 +186,7 @@ final class StatisticsHealth {
     statisticsGap: reader.boolean('statisticsGap'),
     readFailed: reader.boolean('readFailed'),
     measurementUnavailable: reader.boolean('measurementUnavailable'),
+    gapsStale: reader.optionalBoolean('gapsStale') ?? false,
     admissionGaps: reader.optionalObjectList(
       'admissionGaps',
       AdmissionGapSummary._read,
@@ -207,6 +209,9 @@ final class StatisticsHealth {
   /// An optional AGY measurement was unavailable; the text estimate remains.
   final bool measurementUnavailable;
 
+  /// Watermark-synchronized gap read exhausted bounded retries and is refreshing.
+  final bool gapsStale;
+
   /// Bounded persisted admission/writer gap summaries (never includes [liveGap]).
   final List<AdmissionGapSummary> admissionGaps;
 
@@ -218,6 +223,7 @@ final class StatisticsHealth {
     'statisticsGap': statisticsGap,
     'readFailed': readFailed,
     'measurementUnavailable': measurementUnavailable,
+    if (gapsStale) 'gapsStale': gapsStale,
     if (admissionGaps.isNotEmpty)
       'admissionGaps': [for (final gap in admissionGaps) gap.toJson()],
   };
@@ -231,6 +237,7 @@ final class StatisticsHealth {
           statisticsGap == other.statisticsGap &&
           readFailed == other.readFailed &&
           measurementUnavailable == other.measurementUnavailable &&
+          gapsStale == other.gapsStale &&
           listEquals(admissionGaps, other.admissionGaps);
 
   @override
@@ -240,6 +247,7 @@ final class StatisticsHealth {
     statisticsGap,
     readFailed,
     measurementUnavailable,
+    gapsStale,
     Object.hashAll(admissionGaps),
   );
 }

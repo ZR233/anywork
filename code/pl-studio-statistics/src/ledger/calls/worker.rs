@@ -39,45 +39,60 @@ pub(super) async fn supervise_writer(shared: Arc<CallsWriter>) {
             break;
         }
     }
-    let _ = flush_pending_gaps(&shared).await;
+    const MAX_SHUTDOWN_GAP_RETRIES: usize = 5;
+    let mut shutdown_retries = 0usize;
+    if shared.progress().shutdown_gap_error.is_none() {
+        while shared.progress().gap_records.has_unflushed() {
+            match flush_pending_gaps(&shared).await {
+                Ok(()) => {
+                    shutdown_retries = 0;
+                }
+                Err(error) => {
+                    shutdown_retries = shutdown_retries.saturating_add(1);
+                    if shutdown_retries >= MAX_SHUTDOWN_GAP_RETRIES {
+                        let message =
+                            format!("failed to drain admission gaps during shutdown: {error}");
+                        tracing::error!(%message);
+                        shared.progress().shutdown_gap_error = Some(message.clone());
+                        update_last_error(&shared, true, message);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20u64 << shutdown_retries.min(4)))
+                        .await;
+                }
+            }
+        }
+    }
     drop(diagnostics);
     if let Err(error) = diagnostic_worker.await {
         tracing::warn!(%error, "call diagnostics worker stopped");
     }
 }
 
-async fn flush_pending_gaps(shared: &CallsWriter) -> bool {
-    let Some(batch) = shared.progress().gap_records.take_batch(Vec::new()) else {
-        return true;
+async fn flush_pending_gaps(shared: &CallsWriter) -> Result<()> {
+    let Some(batch) = shared.progress().gap_records.take_batch() else {
+        return Ok(());
     };
-    let result = async {
-        let tx = shared
-            .db
-            .begin_with_config(None, Some(sea_orm::AccessMode::ReadWrite))
-            .await?;
-        let deleted = shared
-            .deleted_agents
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let _ = gaps::flush_batch_in_tx(&tx, &batch, |s, a| {
-            deleted.contains(&(s.to_owned(), a.to_owned()))
-        })
+    let tx = shared
+        .db
+        .begin_with_config(None, Some(sea_orm::AccessMode::ReadWrite))
         .await?;
-        tx.commit().await?;
-        Ok::<_, anyhow::Error>(())
+    let deleted = shared
+        .deleted_agents
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let _ = gaps::flush_batch_in_tx(&tx, &batch, |s, a| {
+        deleted.contains(&(s.to_owned(), a.to_owned()))
+    })
+    .await?;
+    tx.commit().await?;
+    let mut progress = shared.progress();
+    progress.gap_records.ack_flushed(batch.flush_id);
+    if !progress.gap_records.has_unflushed() {
+        progress.shutdown_gap_error = None;
     }
-    .await;
-    match result {
-        Ok(()) => {
-            shared.progress().gap_records.ack_flushed(batch.flush_id);
-            true
-        }
-        Err(error) => {
-            tracing::warn!(%error, flush_id = batch.flush_id, "failed to flush pending statistics admission gaps; retaining immutable batch for retry");
-            false
-        }
-    }
+    Ok(())
 }
 
 /// 调用库写入循环按批推进已提交材料和处理水位。
@@ -92,19 +107,33 @@ async fn run_writer(
         let pressure = queue_pressure(&shared);
         if pressure.mutations == 0 {
             if shared.progress().gap_records.has_unflushed() {
-                if flush_pending_gaps(&shared).await {
-                    gap_retries = 0;
-                } else {
-                    gap_retries = gap_retries.saturating_add(1);
-                    if stopping {
-                        return;
+                match flush_pending_gaps(&shared).await {
+                    Ok(()) => {
+                        gap_retries = 0;
+                        // Re-check immediately so newly appended pending gaps drain without waiting.
+                        continue;
                     }
-                    let delay_ms = (50u64 << gap_retries.min(6)).min(2_000);
-                    tokio::select! {
-                        () = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
-                        () = shared.work_notify.notified() => {}
+                    Err(error) => {
+                        gap_retries = gap_retries.saturating_add(1);
+                        tracing::warn!(%error, gap_retries, "failed to flush pending statistics admission gaps; retaining immutable batch for retry");
+                        if stopping && gap_retries >= 5 {
+                            let message =
+                                format!("failed to drain admission gaps during shutdown: {error}");
+                            shared.progress().shutdown_gap_error = Some(message.clone());
+                            update_last_error(&shared, true, message);
+                            return;
+                        }
+                        let delay_ms = if stopping {
+                            (20u64 << gap_retries.min(4)).min(200)
+                        } else {
+                            (50u64 << gap_retries.min(6)).min(2_000)
+                        };
+                        tokio::select! {
+                            () = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                            () = shared.work_notify.notified() => {}
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
             if stopping {

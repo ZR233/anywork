@@ -476,7 +476,19 @@ pub(super) async fn rebuild_from_ledger(db: &impl ConnectionTrait) -> Result<boo
         }
     }
 
-    // Write rebuilt `call_usage_totals` rows for threads backed by raw ledger receipts.
+    // Keep `call_usage_totals` strictly raw-only once historical carry lives in `legacy_usage_carry`
+    // so `read_thread_usage` (`raw + carry`) never double-counts legacy-only threads.
+    for (thread_id, (_, _, provenance)) in &carry_rows {
+        if provenance == "legacy_only" && !seen_native_threads.contains(thread_id) {
+            db.execute_raw(statement(
+                "DELETE FROM call_usage_totals WHERE thread_id=?",
+                vec![thread_id.clone().into()],
+            ))
+            .await?;
+        }
+    }
+
+    // Write rebuilt raw-only `call_usage_totals` rows for threads backed by raw ledger receipts.
     for (thread_id, summary) in &thread_summaries {
         let owner = thread_owners.get(thread_id);
         db.execute_raw(statement(

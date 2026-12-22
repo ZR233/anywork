@@ -1930,6 +1930,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get admissionGapPostLeaseRejected => 'Rejected after lease';
 
   @override
+  String get admissionGapScopeSession => 'Session';
+
+  @override
+  String get admissionGapScopeGlobal => 'Global';
+
+  @override
+  String get contextGapsStale => 'Gap summary refreshing';
+
+  @override
   String get statsHistoryDiagnostics => 'Call diagnostics';
 
   @override

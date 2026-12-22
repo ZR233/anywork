@@ -10,7 +10,7 @@ import '../../types/thread_stream.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `cmp`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `partial_cmp`, `partial_cmp`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `cmp`, `cmp`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `partial_cmp`, `partial_cmp`, `partial_cmp`
 
 class BridgeActiveStatistics {
   final String instanceId;
@@ -82,8 +82,19 @@ enum BridgeAdmissionGapReason {
   postLeaseRejected,
 }
 
-/// Bounded durable admission-gap summary for one `(agent, reason)` pair.
+/// Scope at which a durable admission-gap summary was aggregated.
+enum BridgeAdmissionGapScope {
+  agent,
+  session,
+  global;
+
+  static Future<BridgeAdmissionGapScope> default_() => RustLib.instance.api
+      .crateApiStudioStatisticsTypesAgentBridgeAdmissionGapScopeDefault();
+}
+
+/// Bounded durable admission-gap summary for one `(scope, reason)` bucket.
 class BridgeAdmissionGapSummary {
+  final BridgeAdmissionGapScope scope;
   final BridgeAdmissionGapReason reason;
   final BigInt count;
   final PlatformInt64 firstAt;
@@ -91,6 +102,7 @@ class BridgeAdmissionGapSummary {
   final List<String> recentRecordIds;
 
   const BridgeAdmissionGapSummary({
+    required this.scope,
     required this.reason,
     required this.count,
     required this.firstAt,
@@ -100,6 +112,7 @@ class BridgeAdmissionGapSummary {
 
   @override
   int get hashCode =>
+      scope.hashCode ^
       reason.hashCode ^
       count.hashCode ^
       firstAt.hashCode ^
@@ -111,6 +124,7 @@ class BridgeAdmissionGapSummary {
       identical(this, other) ||
       other is BridgeAdmissionGapSummary &&
           runtimeType == other.runtimeType &&
+          scope == other.scope &&
           reason == other.reason &&
           count == other.count &&
           firstAt == other.firstAt &&
@@ -649,6 +663,9 @@ class BridgeStatisticsHealth {
   final bool readFailed;
   final bool measurementUnavailable;
 
+  /// True when watermark-synchronized gap reads exhausted bounded retries.
+  final bool gapsStale;
+
   /// Bounded persisted admission/writer gap summaries (never includes `live_gap`).
   final List<BridgeAdmissionGapSummary> admissionGaps;
 
@@ -658,6 +675,7 @@ class BridgeStatisticsHealth {
     required this.statisticsGap,
     required this.readFailed,
     required this.measurementUnavailable,
+    required this.gapsStale,
     required this.admissionGaps,
   });
 
@@ -671,6 +689,7 @@ class BridgeStatisticsHealth {
       statisticsGap.hashCode ^
       readFailed.hashCode ^
       measurementUnavailable.hashCode ^
+      gapsStale.hashCode ^
       admissionGaps.hashCode;
 
   @override
@@ -683,6 +702,7 @@ class BridgeStatisticsHealth {
           statisticsGap == other.statisticsGap &&
           readFailed == other.readFailed &&
           measurementUnavailable == other.measurementUnavailable &&
+          gapsStale == other.gapsStale &&
           admissionGaps == other.admissionGaps;
 }
 

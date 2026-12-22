@@ -3575,6 +3575,24 @@ abstract class AppLocalizations {
   /// **'Rejected after lease'**
   String get admissionGapPostLeaseRejected;
 
+  /// No description provided for @admissionGapScopeSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Session'**
+  String get admissionGapScopeSession;
+
+  /// No description provided for @admissionGapScopeGlobal.
+  ///
+  /// In en, this message translates to:
+  /// **'Global'**
+  String get admissionGapScopeGlobal;
+
+  /// No description provided for @contextGapsStale.
+  ///
+  /// In en, this message translates to:
+  /// **'Gap summary refreshing'**
+  String get contextGapsStale;
+
   /// No description provided for @statsHistoryDiagnostics.
   ///
   /// In en, this message translates to:

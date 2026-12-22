@@ -183,13 +183,111 @@ pub(super) async fn read_thread_usage(
             vec![thread_id.into()],
         ))
         .await?;
-    row.map(|row| {
-        Ok(serde_json::from_str(
-            &row.try_get::<String>("", "summary_json")?,
-        )?)
-    })
-    .transpose()
-    .map(Option::unwrap_or_default)
+    let mut summary: any_agent::thread::UsageSummary = row
+        .map(|row| {
+            Ok::<_, anyhow::Error>(serde_json::from_str(
+                &row.try_get::<String>("", "summary_json")?,
+            )?)
+        })
+        .transpose()?
+        .unwrap_or_default();
+    if let Some(carry_row) = db
+        .query_one_raw(statement(
+            "SELECT carry_json FROM legacy_usage_carry WHERE thread_id=?",
+            vec![thread_id.into()],
+        ))
+        .await?
+    {
+        let carry: crate::UsageContribution =
+            serde_json::from_str(&carry_row.try_get::<String>("", "carry_json")?)?;
+        let mut acc = crate::AgentUsageAccumulator::default();
+        acc.apply_change(None, Some(&carry))?;
+        let (totals, overflow) = acc.snapshot();
+        summary.totals.prompt_tokens = summary
+            .totals
+            .prompt_tokens
+            .saturating_add(totals.measured.input_tokens.known);
+        summary.totals.completion_tokens = summary
+            .totals
+            .completion_tokens
+            .saturating_add(totals.measured.output_tokens.known);
+        summary.totals.cached_prompt_tokens = summary
+            .totals
+            .cached_prompt_tokens
+            .saturating_add(totals.measured.cache_read_tokens.known);
+        summary.totals.cache_write_tokens = summary
+            .totals
+            .cache_write_tokens
+            .saturating_add(totals.measured.cache_write_tokens.known);
+        summary.totals.reasoning_tokens = summary
+            .totals
+            .reasoning_tokens
+            .saturating_add(totals.measured.reasoning_tokens.known);
+        summary.totals.total_tokens = summary
+            .totals
+            .total_tokens
+            .saturating_add(totals.measured.total_tokens.known);
+        summary.totals.inference_count = summary
+            .totals
+            .inference_count
+            .saturating_add(totals.native_inference_calls.known);
+        summary
+            .diagnostics
+            .field_coverage
+            .input
+            .merge(&carry.measured.input);
+        summary
+            .diagnostics
+            .field_coverage
+            .output
+            .merge(&carry.measured.output);
+        summary
+            .diagnostics
+            .field_coverage
+            .total
+            .merge(&carry.measured.total);
+        summary
+            .diagnostics
+            .field_coverage
+            .cache_read
+            .merge(&carry.measured.cache_read);
+        summary
+            .diagnostics
+            .field_coverage
+            .cache_write
+            .merge(&carry.measured.cache_write);
+        summary
+            .diagnostics
+            .field_coverage
+            .reasoning
+            .merge(&carry.measured.reasoning);
+        if carry.cache.sample_count > 0
+            || carry.cache.input_tokens > 0
+            || carry.cache.read_tokens > 0
+            || carry.cache.legacy_unknown_count > 0
+        {
+            summary.cache.sample_count = summary
+                .cache
+                .sample_count
+                .saturating_add(u64::try_from(carry.cache.sample_count).unwrap_or(u64::MAX));
+            summary.cache.input_tokens = summary
+                .cache
+                .input_tokens
+                .saturating_add(u64::try_from(carry.cache.input_tokens).unwrap_or(u64::MAX));
+            summary.cache.read_tokens = summary
+                .cache
+                .read_tokens
+                .saturating_add(u64::try_from(carry.cache.read_tokens).unwrap_or(u64::MAX));
+            if carry.cache.legacy_unknown_count > 0 {
+                summary.cache.incomplete = true;
+            }
+        }
+        summary.diagnostics.legacy_unknown = true;
+        if overflow {
+            summary.diagnostics.counts_overflowed = true;
+        }
+    }
+    Ok(summary)
 }
 
 /// Folds one Native receipt into `call_usage_totals` and returns its exact single-receipt

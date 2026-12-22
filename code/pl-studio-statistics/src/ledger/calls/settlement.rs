@@ -256,7 +256,8 @@ impl CallsStore {
         ensure!(self.is_stopping(), "calls writer has not been sealed");
         let mut task = self.task.lock().await;
         if task.joined.is_none() {
-            if task.running.is_none() && self.admitted_ticket() != 0 {
+            let has_gap_work = self.writer.progress().gap_records.has_unflushed();
+            if task.running.is_none() && (self.admitted_ticket() != 0 || has_gap_work) {
                 task.running = Some(self.spawn_writer());
             }
             task.joined = Some(match task.running.as_mut() {
@@ -270,7 +271,16 @@ impl CallsStore {
             .as_ref()
             .expect("join result retained")
             .clone()
-            .context("failed to join calls writer")
+            .context("failed to join calls writer")?;
+        let progress = self.writer.progress();
+        if let Some(error) = &progress.shutdown_gap_error {
+            bail!("{error}");
+        }
+        ensure!(
+            !progress.gap_records.has_unflushed(),
+            "calls writer retains unflushed admission gaps after join"
+        );
+        Ok(())
     }
 
     /// Compatibility for projection publication while the runtime still controls sealing.
@@ -295,6 +305,10 @@ impl CallsStore {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_empty(),
             "calls writer retains unprocessed mutations after join"
+        );
+        ensure!(
+            !self.writer.progress().gap_records.has_unflushed(),
+            "calls writer retains unflushed admission gaps before closing databases"
         );
         let mut log = self.writer.log.lock().await;
         if self.writer.db.get_sqlite_connection_pool().is_closed() {

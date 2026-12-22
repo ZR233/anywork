@@ -230,9 +230,13 @@ enum AdmissionGapReason {
   postLeaseRejected,
 }
 
-/// Bounded durable admission-gap summary for one `(agent, reason)` pair.
+/// Scope at which a durable admission-gap summary was aggregated.
+enum AdmissionGapScope { agent, session, global }
+
+/// Bounded durable admission-gap summary for one `(scope, reason)` bucket.
 final class AdmissionGapSummary {
   const AdmissionGapSummary({
+    this.scope = AdmissionGapScope.agent,
     required this.reason,
     required this.count,
     required this.firstAt,
@@ -241,6 +245,9 @@ final class AdmissionGapSummary {
   });
 
   static AdmissionGapSummary _read(_JsonReader reader) => AdmissionGapSummary(
+    scope:
+        reader.optionalEnumeration('scope', AdmissionGapScope.values) ??
+        AdmissionGapScope.agent,
     reason: reader.enumeration('reason', AdmissionGapReason.values),
     count: reader.unsigned('count'),
     firstAt: reader.integer('firstAt'),
@@ -253,6 +260,7 @@ final class AdmissionGapSummary {
         const [],
   );
 
+  final AdmissionGapScope scope;
   final AdmissionGapReason reason;
   final int count;
   final int firstAt;
@@ -260,6 +268,7 @@ final class AdmissionGapSummary {
   final List<String> recentRecordIds;
 
   Map<String, Object?> toJson() => {
+    if (scope != AdmissionGapScope.agent) 'scope': scope.name,
     'reason': reason.name,
     'count': count,
     'firstAt': firstAt,
@@ -271,6 +280,7 @@ final class AdmissionGapSummary {
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is AdmissionGapSummary &&
+          scope == other.scope &&
           reason == other.reason &&
           count == other.count &&
           firstAt == other.firstAt &&
@@ -279,6 +289,7 @@ final class AdmissionGapSummary {
 
   @override
   int get hashCode => Object.hash(
+    scope,
     reason,
     count,
     firstAt,

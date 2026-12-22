@@ -87,13 +87,13 @@ pub use reducer::{
 };
 pub use snapshot::{
     AcpCostDelta, AcpCostGap, AcpCostScopeCoverage, AcpCostStreamSnapshot, ActiveStatistics,
-    AdmissionGapReason, AdmissionGapSummary, AgentCostSnapshot, AgentStatisticsPage,
-    AgentStatisticsRecord, AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics,
-    Completeness, ContextStatistics, CostCompleteness, CostCoverage, CostGroup, CostGroupKey,
-    CostProjection, CostRecordCoverage, CostSummary, CostTotals, CurrencyTotal,
-    DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery, KnownCounter, MAX_HISTORY_LIMIT,
-    NativeCacheUsage, OutcomeCounts, StatisticsGapKind, StatisticsHealth, StatisticsRecordKind,
-    TokenCounters,
+    AdmissionGapReason, AdmissionGapScope, AdmissionGapSummary, AgentCostSnapshot,
+    AgentStatisticsPage, AgentStatisticsRecord, AgentStatisticsSnapshot, AgentUsageTotals,
+    CompletedStatistics, Completeness, ContextStatistics, CostCompleteness, CostCoverage,
+    CostGroup, CostGroupKey, CostProjection, CostRecordCoverage, CostSummary, CostTotals,
+    CurrencyTotal, DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery, KnownCounter,
+    MAX_HISTORY_LIMIT, NativeCacheUsage, OutcomeCounts, StatisticsGapKind, StatisticsHealth,
+    StatisticsRecordKind, TokenCounters,
 };
 
 #[cfg(feature = "ledger")]

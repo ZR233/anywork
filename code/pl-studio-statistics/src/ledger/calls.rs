@@ -184,6 +184,7 @@ struct CallsWriterProgress {
     gap: bool,
     losses: CallsLosses,
     gap_records: gaps::GapBuffer,
+    shutdown_gap_error: Option<String>,
     last_error: Option<String>,
     status: u64,
     observation_sequence: u64,
@@ -1363,21 +1364,24 @@ impl CallsStore {
                     native_thread_usage,
                     cost,
                     completed,
+                    gaps_stale: false,
                     admission_gaps,
                 });
             }
             if attempt == MAX_WATERMARK_RETRIES {
-                // Observer-side bounded retry exhausted: never block Agent Loop and never fake Complete.
+                // Observer-side bounded retry exhausted: use dedicated `gaps_stale` flag (never
+                // fake `Complete` and never pollute `cost_source_gap`).
                 let (totals, usage_overflow) = totals.snapshot_with_gap(true);
                 return Ok(AgentMaterial {
                     exists,
                     totals,
                     usage_overflow,
-                    cost_source_gap: true,
+                    cost_source_gap,
                     committed_revision,
                     native_thread_usage,
                     cost,
                     completed,
+                    gaps_stale: true,
                     admission_gaps: persisted_gaps,
                 });
             }

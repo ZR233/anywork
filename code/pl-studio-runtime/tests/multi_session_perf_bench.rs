@@ -193,7 +193,7 @@ async fn handle_responses(State(state): State<Arc<FakeServerState>>, body: Strin
 
     let has_tool_output = body.contains("\"function_call_output\"");
     let wants_tool = body.contains("[bench:tool]") && !has_tool_output;
-    let wants_burst = body.contains("[bench:burst]") && !has_tool_output;
+    let wants_burst = body.contains("[bench:burst") && !has_tool_output;
     let stall_gate = state.lookup_stall(&body);
     let chunk_delay = state.chunk_delay;
     let shutdown = state.shutdown.clone();
@@ -216,8 +216,22 @@ async fn handle_responses(State(state): State<Arc<FakeServerState>>, body: Strin
                 _ = shutdown.cancelled() => return,
                 _ = tx.closed() => return,
             }
-            let tail = responses_text_chunks(&["stalled-", "released"], &resp_id, BENCH_MODEL);
-            for event in tail.into_iter().skip(1) {
+            let events: Vec<Value> = if wants_burst {
+                let mut owned: Vec<String> = (0..220).map(|i| format!("b{i:03} ")).collect();
+                owned.push("L".repeat(32 * 1024));
+                let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+                responses_text_chunks(&refs, &resp_id, BENCH_MODEL)
+            } else {
+                responses_text_chunks(&["stalled-", "released"], &resp_id, BENCH_MODEL)
+            };
+            for event in events.into_iter().skip(1) {
+                if wants_burst && !chunk_delay.is_zero() {
+                    tokio::select! {
+                        _ = tokio::time::sleep(chunk_delay) => {}
+                        _ = shutdown.cancelled() => return,
+                        _ = tx.closed() => return,
+                    }
+                }
                 if tx.send(Ok(encode_sse(&event))).await.is_err() {
                     return;
                 }
@@ -239,8 +253,8 @@ async fn handle_responses(State(state): State<Arc<FakeServerState>>, body: Strin
             };
             responses_tool_calls(&resp_id, BENCH_MODEL, &[call])
         } else if wants_burst {
-            let mut owned: Vec<String> = (0..600).map(|i| format!("b{i:03} ")).collect();
-            owned.push("L".repeat(18 * 1024));
+            let mut owned: Vec<String> = (0..220).map(|i| format!("b{i:03} ")).collect();
+            owned.push("L".repeat(32 * 1024));
             let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
             responses_text_chunks(&refs, &resp_id, BENCH_MODEL)
         } else {
@@ -879,6 +893,21 @@ async fn perf_hot_shutdown_under_multi_session_load() -> Result<()> {
     Ok(())
 }
 
+fn clk_tck() -> f64 {
+    static TICKS_PER_SEC: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *TICKS_PER_SEC.get_or_init(|| {
+        let output = std::process::Command::new("getconf")
+            .arg("CLK_TCK")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|text| text.trim().parse::<f64>().ok())
+            .filter(|ticks| *ticks > 0.0);
+        output.expect("failed to query system CLK_TCK via `getconf CLK_TCK`")
+    })
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct ProcSnapshot {
     rss_kib: u64,
@@ -905,10 +934,10 @@ impl ProcSnapshot {
             && let Some(after_comm) = stat.rsplit_once(')').map(|(_, r)| r)
         {
             let fields: Vec<&str> = after_comm.split_whitespace().collect();
-            // After ')': index 0=state, 11=utime, 12=stime (in clock ticks, typically 100 Hz).
+            // After ')': index 0=state, 11=utime, 12=stime in system CLK_TCK units.
             if let (Some(u), Some(s)) = (fields.get(11), fields.get(12)) {
-                let ticks = u.parse::<u64>().unwrap_or(0) + s.parse::<u64>().unwrap_or(0);
-                snap.cpu_ms = ticks * 10;
+                let ticks = u.parse::<f64>().unwrap_or(0.0) + s.parse::<f64>().unwrap_or(0.0);
+                snap.cpu_ms = (ticks * 1000.0 / clk_tck()).round() as u64;
             }
         }
         snap
@@ -937,32 +966,114 @@ async fn agent_key_for_thread(
     })
 }
 
-async fn wait_turn_via_meta(
+fn live_host(runtime: &StudioRuntime, thread_id: &str) -> Result<any_agent::thread::AgentHost> {
+    runtime
+        .sessions()
+        .table()
+        .observed_threads()
+        .into_iter()
+        .find_map(|(id, host)| (id == thread_id).then_some(host))
+        .with_context(|| format!("no live AgentHost observed for {thread_id}"))
+}
+
+struct HostTurnMetrics {
+    command_to_step: Duration,
+    ttft: Duration,
+    total: Duration,
+}
+
+/// Event-driven wait directly on the Owner's internal `watch` (zero `pl-bus` subscription,
+/// zero polling timer) so `0 observers` measures true zero-bus baseline cost identically to
+/// `1 / 10 / 100` observers.
+async fn wait_turn_via_host(
     runtime: &StudioRuntime,
     thread_id: &str,
+    host: &any_agent::thread::AgentHost,
     input_id: &str,
     started: Instant,
     deadline: Duration,
-) -> Result<Duration> {
+) -> Result<HostTurnMetrics> {
+    let mut watch = host.subscribe();
+    let mut command_to_step: Option<Duration> = None;
+    let mut ttft: Option<Duration> = None;
+    let mut saw_active = false;
     tokio::time::timeout(deadline, async {
-        loop {
-            let meta = runtime.thread_session_meta(thread_id).await?;
-            if let Some(turn) = meta.last_turn.as_ref()
-                && turn.input_id.as_deref() == Some(input_id)
-                && turn.state.is_terminal()
+        while let Some(snap) = watch.next_shared().await {
+            let matching_turn = snap
+                .turns
+                .iter()
+                .rev()
+                .find(|t| t.input_id.as_deref() == Some(input_id));
+            if matching_turn.is_some() || snap.model_progress.is_some() {
+                saw_active = true;
+                if command_to_step.is_none() {
+                    command_to_step = Some(started.elapsed());
+                }
+            }
+            if ttft.is_none() && snap.model_progress.is_some() {
+                ttft = Some(started.elapsed());
+            }
+            if let Some(turn) = matching_turn
+                && let any_agent::thread::TurnState::Finished(outcome) = &turn.state
             {
                 ensure!(
-                    matches!(turn.state, TurnState::Completed(_)),
+                    *outcome == any_agent::thread::TurnOutcome::Completed,
                     "input {input_id} ended in non-completed state: {:?}",
                     turn.state
                 );
-                return Ok::<_, anyhow::Error>(started.elapsed());
+                let total = started.elapsed();
+                return Ok::<_, anyhow::Error>(HostTurnMetrics {
+                    command_to_step: command_to_step.unwrap_or(total),
+                    ttft: ttft.unwrap_or(total),
+                    total,
+                });
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            // Completed turns are moved out of `snap.turns`; once idle, verify terminal state.
+            if snap.turns.is_empty() && snap.execution.is_none() {
+                let total = started.elapsed();
+                let meta = runtime.thread_session_meta(thread_id).await?;
+                if let Some(turn) = meta.last_turn.as_ref()
+                    && turn.input_id.as_deref() == Some(input_id)
+                    && turn.state.is_terminal()
+                {
+                    ensure!(
+                        matches!(turn.state, TurnState::Completed(_)),
+                        "input {input_id} ended in non-completed state: {:?}",
+                        turn.state
+                    );
+                    return Ok::<_, anyhow::Error>(HostTurnMetrics {
+                        command_to_step: command_to_step.unwrap_or(total),
+                        ttft: ttft.unwrap_or(total),
+                        total,
+                    });
+                }
+                if saw_active {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        let meta = runtime.thread_session_meta(thread_id).await?;
+                        if let Some(turn) = meta.last_turn.as_ref()
+                            && turn.input_id.as_deref() == Some(input_id)
+                            && turn.state.is_terminal()
+                        {
+                            ensure!(
+                                matches!(turn.state, TurnState::Completed(_)),
+                                "input {input_id} ended in non-completed state: {:?}",
+                                turn.state
+                            );
+                            return Ok::<_, anyhow::Error>(HostTurnMetrics {
+                                command_to_step: command_to_step.unwrap_or(total),
+                                ttft: ttft.unwrap_or(total),
+                                total,
+                            });
+                        }
+                    }
+                }
+            }
         }
+        anyhow::bail!("AgentHost snapshot watch closed before turn completed")
     })
     .await
-    .with_context(|| format!("timed out waiting via meta for {input_id}"))?
+    .with_context(|| format!("timed out waiting on AgentHost watch for {input_id}"))?
 }
 
 struct ObserverHandle {
@@ -1054,37 +1165,106 @@ async fn spawn_observer(
     Ok(ObserverHandle { cancel, task })
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LedgerTotals {
+    attempts: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    reasoning_tokens: u64,
+    admission_gap_count: u64,
+    live_gaps: usize,
+}
+
+async fn wait_for_exact_ledger(
+    runtime: &StudioRuntime,
+    keys: &[pl_studio_runtime::AgentKey],
+    expected_per_agent: (u64, u64, u64, u64),
+    deadline: Duration,
+) -> Result<LedgerTotals> {
+    let (exp_attempts, exp_in, exp_out, exp_reason) = expected_per_agent;
+    tokio::time::timeout(deadline, async {
+        loop {
+            let mut total = LedgerTotals::default();
+            let mut all_settled = true;
+            for key in keys {
+                let snap = runtime.statistics().query_agent(key.clone()).await?;
+                ensure!(
+                    !snap.health.statistics_gap,
+                    "unexpected statistics_gap for {:?}",
+                    key
+                );
+                let gap_sum: u64 = snap.health.admission_gaps.iter().map(|g| g.count).sum();
+                ensure!(
+                    gap_sum == 0,
+                    "unexpected admission gaps ({gap_sum}) for {:?}: {:?}",
+                    key,
+                    snap.health.admission_gaps
+                );
+                let a = snap.totals.native_api_attempts.succeeded;
+                let i = snap.totals.measured.input_tokens.known;
+                let o = snap.totals.measured.output_tokens.known;
+                let r = snap.totals.measured.reasoning_tokens.known;
+                if a < exp_attempts || i < exp_in || o < exp_out || r < exp_reason {
+                    all_settled = false;
+                }
+                total.attempts += a;
+                total.input_tokens += i;
+                total.output_tokens += o;
+                total.reasoning_tokens += r;
+                total.admission_gap_count += gap_sum;
+                if snap.health.live_gap {
+                    total.live_gaps += 1;
+                }
+            }
+            if all_settled {
+                for key in keys {
+                    let snap = runtime.statistics().query_agent(key.clone()).await?;
+                    ensure!(
+                        snap.totals.native_api_attempts.succeeded == exp_attempts
+                            && snap.totals.measured.input_tokens.known == exp_in
+                            && snap.totals.measured.output_tokens.known == exp_out
+                            && snap.totals.measured.reasoning_tokens.known == exp_reason,
+                        "exact ledger mismatch for {:?}: got ({}, {}, {}, {}), expected {:?}",
+                        key,
+                        snap.totals.native_api_attempts.succeeded,
+                        snap.totals.measured.input_tokens.known,
+                        snap.totals.measured.output_tokens.known,
+                        snap.totals.measured.reasoning_tokens.known,
+                        expected_per_agent
+                    );
+                }
+                return Ok::<_, anyhow::Error>(total);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("timed out waiting for exact ledger settlement")?
+}
+
 async fn sum_ledger_for_keys(
     runtime: &StudioRuntime,
     keys: &[pl_studio_runtime::AgentKey],
-) -> Result<(u64, u64, u64, usize, usize)> {
-    let mut attempts = 0u64;
-    let mut input_tokens = 0u64;
-    let mut output_tokens = 0u64;
-    let mut admission_gaps = 0usize;
-    let mut live_gaps = 0usize;
+) -> Result<LedgerTotals> {
+    let mut total = LedgerTotals::default();
     for key in keys {
         let snap = runtime.statistics().query_agent(key.clone()).await?;
-        attempts += snap.totals.native_api_attempts.succeeded;
-        input_tokens += snap.totals.measured.input_tokens.known;
-        output_tokens += snap.totals.measured.output_tokens.known;
-        admission_gaps += snap.health.admission_gaps.len();
-        if snap.health.live_gap {
-            live_gaps += 1;
-        }
         ensure!(
             !snap.health.statistics_gap,
             "unexpected statistics_gap for {:?}",
             key
         );
+        let gap_sum: u64 = snap.health.admission_gaps.iter().map(|g| g.count).sum();
+        total.attempts += snap.totals.native_api_attempts.succeeded;
+        total.input_tokens += snap.totals.measured.input_tokens.known;
+        total.output_tokens += snap.totals.measured.output_tokens.known;
+        total.reasoning_tokens += snap.totals.measured.reasoning_tokens.known;
+        total.admission_gap_count += gap_sum;
+        if snap.health.live_gap {
+            total.live_gaps += 1;
+        }
     }
-    Ok((
-        attempts,
-        input_tokens,
-        output_tokens,
-        admission_gaps,
-        live_gaps,
-    ))
+    Ok(total)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1092,36 +1272,47 @@ async fn sum_ledger_for_keys(
 async fn perf_observer_fanout_scaling() -> Result<()> {
     const SESSIONS: usize = 4;
     const TURNS: usize = 3;
+    // Per agent: warmup [bench:tool] = 1 tool call (in=11, out=3, r=0) + 1 text reply (in=11, out=5, r=1),
+    // plus TURNS (3) text replies (each in=11, out=5, r=1).
+    const EXPECTED_PER_AGENT: (u64, u64, u64, u64) = (5, 55, 23, 4);
     let counts = [0usize, 1, 10, 100];
 
-    let mut baseline_ledger: Option<(u64, u64, u64)> = None;
+    let mut baseline_ledger: Option<LedgerTotals> = None;
     let mut baseline_requests: Option<u64> = None;
 
-    println!("\n=== [Bench 5] Observer Fan-out Scaling (0 / 1 / 10 / 100) ===");
+    println!(
+        "\n=== [Bench 5] Observer Fan-out Scaling (0 / 1 / 10 / 100, clk_tck={}) ===",
+        clk_tck()
+    );
     for observer_count in counts {
         let cluster = Arc::new(BenchCluster::start(2, Duration::from_millis(2)).await?);
         let cpu_before = ProcSnapshot::read();
 
         let mut threads = Vec::with_capacity(SESSIONS);
         let mut keys = Vec::with_capacity(SESSIONS);
+        let mut hosts = Vec::with_capacity(SESSIONS);
         for idx in 0..SESSIONS {
+            let inp = format!("in-scale-{observer_count}-{idx}-0");
             let tid = cluster
                 .create_session(
                     idx % 2,
                     &format!("Scale {observer_count}-{idx}"),
                     &format!("[bench:tool] warmup {idx}"),
-                    &format!("in-scale-{observer_count}-{idx}-0"),
+                    &inp,
                 )
                 .await?;
+            let host = live_host(&cluster.runtime, &tid)?;
             keys.push(agent_key_for_thread(&cluster.runtime, &tid).await?);
             threads.push(tid);
+            hosts.push(host);
         }
         // Complete turn 0 before attaching steady-state observers so every tier measures the same 3 turns.
-        for (idx, tid) in threads.iter().enumerate() {
+        for (idx, host) in hosts.iter().enumerate() {
             let inp = format!("in-scale-{observer_count}-{idx}-0");
-            wait_turn_via_meta(
+            wait_turn_via_host(
                 &cluster.runtime,
-                tid,
+                &threads[idx],
+                host,
                 &inp,
                 Instant::now(),
                 Duration::from_secs(60),
@@ -1144,21 +1335,25 @@ async fn perf_observer_fanout_scaling() -> Result<()> {
         }
 
         let wall_start = Instant::now();
-        let mut turn_latencies = Vec::with_capacity(SESSIONS * TURNS);
+        let mut cmd_to_step = Vec::with_capacity(SESSIONS * TURNS);
+        let mut ttfts = Vec::with_capacity(SESSIONS * TURNS);
+        let mut turn_totals = Vec::with_capacity(SESSIONS * TURNS);
         for turn_idx in 1..=TURNS {
             let mut futs = Vec::with_capacity(SESSIONS);
             for (idx, tid) in threads.iter().enumerate() {
                 let cluster = Arc::clone(&cluster);
                 let tid = tid.clone();
+                let host = hosts[idx].clone();
                 let inp = format!("in-scale-{observer_count}-{idx}-{turn_idx}");
                 futs.push(tokio::spawn(async move {
                     let started = Instant::now();
                     cluster
                         .submit_followup(&tid, &format!("scale turn {turn_idx}"), &inp)
                         .await?;
-                    wait_turn_via_meta(
+                    wait_turn_via_host(
                         &cluster.runtime,
                         &tid,
+                        &host,
                         &inp,
                         started,
                         Duration::from_secs(60),
@@ -1167,7 +1362,10 @@ async fn perf_observer_fanout_scaling() -> Result<()> {
                 }));
             }
             for f in futs {
-                turn_latencies.push(f.await??);
+                let m = f.await??;
+                cmd_to_step.push(m.command_to_step);
+                ttfts.push(m.ttft);
+                turn_totals.push(m.total);
             }
         }
         let wall_elapsed = wall_start.elapsed();
@@ -1178,21 +1376,25 @@ async fn perf_observer_fanout_scaling() -> Result<()> {
         }
 
         let api_requests = cluster.server.state.total_requests.load(Ordering::Relaxed);
-        let (attempts, in_tok, out_tok, admission_gaps, live_gaps) =
-            sum_ledger_for_keys(&cluster.runtime, &keys).await?;
+        let ledger = wait_for_exact_ledger(
+            &cluster.runtime,
+            &keys,
+            EXPECTED_PER_AGENT,
+            Duration::from_secs(15),
+        )
+        .await?;
         let proc_after = ProcSnapshot::read();
+        drop(hosts);
         let cluster = Arc::try_unwrap(cluster)
             .map_err(|_| anyhow::anyhow!("bench cluster still has references"))?;
         let shutdown_elapsed = cluster.shutdown().await?;
 
-        ensure!(
-            admission_gaps == 0,
-            "observer_count={observer_count} had {admission_gaps} admission gaps"
-        );
-        let ledger = (attempts, in_tok, out_tok);
         if let Some(base) = baseline_ledger {
             ensure!(
-                ledger == base,
+                ledger.attempts == base.attempts
+                    && ledger.input_tokens == base.input_tokens
+                    && ledger.output_tokens == base.output_tokens
+                    && ledger.reasoning_tokens == base.reasoning_tokens,
                 "observer_count={observer_count} changed reliable ledger: got {ledger:?} vs base {base:?}"
             );
             ensure!(
@@ -1205,11 +1407,24 @@ async fn perf_observer_fanout_scaling() -> Result<()> {
         }
 
         println!(
-            "observers={observer_count:3} | wall={:6.1}ms | p50={:5.1}ms p95={:5.1}ms p99={:5.1}ms | api_req={api_requests} attempts={attempts} in={in_tok} out={out_tok} | obs_ev={observer_events} adm_gap={admission_gaps} live_gap={live_gaps} | cpu={}ms rss={:.1}MiB hwm={:.1}MiB | shutdown={:.1}ms",
+            "observers={observer_count:3} | wall={:6.1}ms | turn p50={:5.1} p95={:5.1} p99={:5.1} max={:5.1}ms | cmd->step p50={:5.1} p95={:5.1} p99={:5.1}ms | ttft p50={:5.1} p95={:5.1} p99={:5.1}ms | api_req={api_requests} attempts={} in={} out={} reason={} | obs_ev={observer_events} gap_sum={} live_gap={} | cpu={}ms rss={:.1}MiB hwm={:.1}MiB | shutdown={:.1}ms",
             wall_elapsed.as_secs_f64() * 1000.0,
-            percentile_ms(&turn_latencies, 0.50),
-            percentile_ms(&turn_latencies, 0.95),
-            percentile_ms(&turn_latencies, 1.0),
+            percentile_ms(&turn_totals, 0.50),
+            percentile_ms(&turn_totals, 0.95),
+            percentile_ms(&turn_totals, 0.99),
+            percentile_ms(&turn_totals, 1.0),
+            percentile_ms(&cmd_to_step, 0.50),
+            percentile_ms(&cmd_to_step, 0.95),
+            percentile_ms(&cmd_to_step, 0.99),
+            percentile_ms(&ttfts, 0.50),
+            percentile_ms(&ttfts, 0.95),
+            percentile_ms(&ttfts, 0.99),
+            ledger.attempts,
+            ledger.input_tokens,
+            ledger.output_tokens,
+            ledger.reasoning_tokens,
+            ledger.admission_gap_count,
+            ledger.live_gaps,
             proc_after.cpu_ms.saturating_sub(cpu_before.cpu_ms),
             proc_after.rss_kib as f64 / 1024.0,
             proc_after.hwm_kib as f64 / 1024.0,
@@ -1223,161 +1438,309 @@ async fn perf_observer_fanout_scaling() -> Result<()> {
 #[ignore = "manual Issue #965 100-agent slow subscribers & burst benchmark; not in CI"]
 async fn perf_hundred_agents_slow_subscribers_and_burst() -> Result<()> {
     const AGENTS: usize = 100;
-    const CREATE_CONCURRENCY: usize = 16;
+    const SETUP_BATCH: usize = 16;
+    // Per agent: single barriered [bench:burst100] text reply (in=11, out=5, r=1).
+    const EXPECTED_PER_AGENT: (u64, u64, u64, u64) = (1, 11, 5, 1);
 
-    // Part A: Direct shared-Bus 100-Agent burst (>512 ring + >16 KiB ResyncRequired) and retire wakeup.
-    let shared_bus = pl_bus::Bus::new();
+    let cluster = Arc::new(BenchCluster::start(4, Duration::from_millis(10)).await?);
+    let gate = cluster.server.state.register_stall("[bench:burst100]");
+    let proc_start = ProcSnapshot::read();
+    let wall_start = Instant::now();
+
+    // Step 1: Create all 100 real StudioRuntime sessions directly into the barrier-gated
+    // `[bench:burst100]` turn (bounded creation concurrency so DB setup is smooth).
+    // Because every session stays actively in-flight at `response.created`, zero sessions are
+    // idle-evicted by residency capacity before the burst releases.
+    let mut threads = Vec::with_capacity(AGENTS);
+    let mut keys = Vec::with_capacity(AGENTS);
     let mut hosts = Vec::with_capacity(AGENTS);
-    let mut paused_subs = Vec::with_capacity(AGENTS / 4);
-    let mut paused_api_subs = Vec::with_capacity(AGENTS / 4);
-    let mut fast_subs = Vec::with_capacity(AGENTS);
-    for idx in 0..AGENTS {
-        let host = any_agent::thread::AgentHost::start_external_with_bus(
-            format!("burst-agent-{idx}"),
-            shared_bus.clone(),
-        )?;
-        let fast = host.subscribe_events();
-        fast_subs.push(fast);
-        if idx.is_multiple_of(4) {
-            paused_subs.push(host.subscribe_events());
-            paused_api_subs.push(host.subscribe_api_live_signal()?);
+    let mut turn_futs = Vec::with_capacity(AGENTS);
+    for batch_start in (0..AGENTS).step_by(SETUP_BATCH) {
+        let batch_end = (batch_start + SETUP_BATCH).min(AGENTS);
+        let mut init_futs = Vec::with_capacity(batch_end - batch_start);
+        for idx in batch_start..batch_end {
+            let cluster = Arc::clone(&cluster);
+            init_futs.push(tokio::spawn(async move {
+                let inp = format!("in-b100-burst-{idx}");
+                let started = Instant::now();
+                let tid = cluster
+                    .create_session(
+                        idx % 4,
+                        &format!("Burst100 {idx}"),
+                        &format!("[bench:burst100] agent {idx}"),
+                        &inp,
+                    )
+                    .await?;
+                let host = live_host(&cluster.runtime, &tid)?;
+                let key = agent_key_for_thread(&cluster.runtime, &tid).await?;
+                Ok::<_, anyhow::Error>((tid, key, host, inp, started))
+            }));
         }
-        hosts.push(host);
+        for fut in init_futs {
+            let (tid, key, host, inp, started) = fut.await??;
+            let cluster_ref = Arc::clone(&cluster);
+            let tid_clone = tid.clone();
+            let host_clone = host.clone();
+            turn_futs.push(tokio::spawn(async move {
+                wait_turn_via_host(
+                    &cluster_ref.runtime,
+                    &tid_clone,
+                    &host_clone,
+                    &inp,
+                    started,
+                    Duration::from_secs(120),
+                )
+                .await
+            }));
+            threads.push(tid);
+            keys.push(key);
+            hosts.push(host);
+        }
     }
-    // Close the first 25 hosts (25% retired) while their paused & empty subs are still registered.
+
+    // Step 2: Wait until ALL 100 requests are simultaneously parked at the fake server barrier
+    // (`response.created` sent, zero text deltas emitted yet).
+    tokio::time::timeout(Duration::from_secs(45), async {
+        while gate.reached_flag.load(Ordering::Acquire) < AGENTS {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .context("not all 100 burst requests reached the fake server barrier")?;
+    let barrier_in_flight = cluster.server.state.in_flight.load(Ordering::Relaxed);
+
+    // Step 3: Attach ALL observers BEFORE releasing the burst (25% paused/slow, 75% active fast consumers),
+    // including direct THREAD_LIVE_EVENTS ring subscribers and API_LIVE_CHANGED Signal subscribers.
+    let mut paused_live_subs = Vec::with_capacity(AGENTS / 4);
+    let mut paused_api_subs = Vec::with_capacity(AGENTS / 4);
+    let mut paused_feeds = Vec::with_capacity(AGENTS / 4);
+    let mut paused_stats = Vec::with_capacity(AGENTS / 4);
+    let fast_cancel = CancellationToken::new();
+    let mut fast_tasks = Vec::new();
+    let fast_lagged = Arc::new(AtomicU64::new(0));
+    let fast_resync = Arc::new(AtomicU64::new(0));
+    let fast_events = Arc::new(AtomicU64::new(0));
+    let fast_api_signals = Arc::new(AtomicU64::new(0));
+
+    for idx in 0..AGENTS {
+        if idx.is_multiple_of(4) {
+            paused_live_subs.push((idx, hosts[idx].subscribe_events()));
+            paused_api_subs.push((idx, hosts[idx].subscribe_api_live_signal()?));
+            paused_feeds.push(
+                cluster
+                    .runtime
+                    .open_conversation_feed(&threads[idx], 16)
+                    .await?,
+            );
+            paused_stats.push(
+                cluster
+                    .runtime
+                    .statistics()
+                    .observe_agent_statistics(keys[idx].clone(), CancellationToken::new())
+                    .await?,
+            );
+        } else {
+            let mut ev_sub = hosts[idx].subscribe_events();
+            let mut api_sub = hosts[idx].subscribe_api_live_signal()?;
+            let c1 = fast_cancel.clone();
+            let c2 = fast_cancel.clone();
+            let lagged = Arc::clone(&fast_lagged);
+            let resync = Arc::clone(&fast_resync);
+            let ev_cnt = Arc::clone(&fast_events);
+            let api_cnt = Arc::clone(&fast_api_signals);
+            fast_tasks.push(tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        () = c1.cancelled() => break,
+                        res = ev_sub.receiver.recv() => match res {
+                            Ok(batch) => {
+                                ev_cnt.fetch_add(1, Ordering::Relaxed);
+                                if batch.is_resync_required() {
+                                    resync.fetch_add(1, Ordering::Relaxed);
+                                    if !ev_sub.resync() { break; }
+                                }
+                            }
+                            Err(pl_bus::RecvError::Lagged { .. }) => {
+                                lagged.fetch_add(1, Ordering::Relaxed);
+                                if !ev_sub.resync() { break; }
+                            }
+                            Err(pl_bus::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }));
+            fast_tasks.push(tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        () = c2.cancelled() => break,
+                        res = api_sub.changed() => {
+                            if res.is_err() { break; }
+                            api_sub.mark_current();
+                            api_cnt.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }));
+        }
+    }
+
+    // Step 4: Release ALL 100 burst streams simultaneously!
+    let bus_peak = cluster.runtime.bus_stats();
+    let burst_release = Instant::now();
+    gate.release();
+
+    let mut turn_totals = Vec::with_capacity(AGENTS);
+    let mut cmd_to_step = Vec::with_capacity(AGENTS);
+    let mut ttfts = Vec::with_capacity(AGENTS);
+    for fut in turn_futs {
+        let m = fut.await??;
+        turn_totals.push(m.total);
+        cmd_to_step.push(m.command_to_step);
+        ttfts.push(m.ttft);
+    }
+    let wall_elapsed = burst_release.elapsed();
+    let _total_elapsed = wall_start.elapsed();
+
+    // Step 5: Drain paused ring & API subscribers and verify real Lagged / ResyncRequired + cleared ApiLiveCut.
+    let mut paused_lagged = 0u64;
+    let mut paused_resync = 0u64;
+    for (_idx, sub) in &mut paused_live_subs {
+        loop {
+            match sub.receiver.try_recv() {
+                Ok(batch) => {
+                    if batch.is_resync_required() {
+                        paused_resync += 1;
+                    }
+                }
+                Err(pl_bus::TryRecvError::Lagged { .. }) => {
+                    paused_lagged += 1;
+                    break;
+                }
+                Err(pl_bus::TryRecvError::Empty | pl_bus::TryRecvError::Closed) => break,
+            }
+        }
+    }
+    for (idx, _sub) in &paused_api_subs {
+        ensure!(
+            hosts[*idx].api_live_cut().sample.is_none(),
+            "paused API_LIVE_CHANGED host {idx} retained stale active sample after completion"
+        );
+    }
+
+    // Step 6: Verify exact committed ledger across all 100 Agents with sum(gap.count) == 0.
+    let ledger = wait_for_exact_ledger(
+        &cluster.runtime,
+        &keys,
+        EXPECTED_PER_AGENT,
+        Duration::from_secs(30),
+    )
+    .await?;
+    let peak_in_flight = cluster.server.state.max_in_flight.load(Ordering::Relaxed);
+    ensure!(
+        peak_in_flight >= AGENTS,
+        "expected peak_in_flight >= {AGENTS}, got {peak_in_flight}"
+    );
+
+    // Step 7: Retire/close the 25 paused hosts while their subscriptions remain attached and verify
+    // immediate Closed wakeup without disturbing sibling hosts.
     let retire_start = Instant::now();
-    for idx in (0..AGENTS).step_by(4) {
-        hosts[idx].close().await?;
+    for (idx, _) in &paused_live_subs {
+        hosts[*idx].close().await?;
     }
-    // Every retired paused subscription MUST immediately report Closed on its next poll.
-    let mut retired_closed = 0usize;
-    for sub in &mut paused_subs {
+    for (_idx, sub) in &mut paused_live_subs {
         let closed = tokio::time::timeout(Duration::from_secs(2), sub.receiver.recv()).await?;
         ensure!(
             matches!(closed, Err(pl_bus::RecvError::Closed)),
-            "retired host live subscription must close immediately, got {closed:?}"
+            "retired paused live sub did not close immediately: {closed:?}"
         );
-        retired_closed += 1;
     }
-    for sub in &mut paused_api_subs {
+    for (_idx, sub) in &mut paused_api_subs {
         let closed = tokio::time::timeout(Duration::from_secs(2), sub.changed()).await?;
         ensure!(
             closed.is_err(),
-            "retired host API_LIVE_CHANGED signal must close immediately"
+            "retired paused API signal did not close immediately"
         );
     }
     let retire_elapsed = retire_start.elapsed();
-    // Close remaining sibling hosts cleanly without closing the shared bus first.
-    for (idx, host) in hosts.into_iter().enumerate() {
-        if idx % 4 != 0 {
-            host.close().await?;
-        }
+
+    fast_cancel.cancel();
+    for t in fast_tasks {
+        let _ = t.await;
     }
-    drop(fast_subs);
-    shared_bus.close();
-
-    // Part B: 100 real StudioRuntime sessions with 25% paused observers under [bench:burst] (>512 chunks + 18 KiB text).
-    let cluster = Arc::new(BenchCluster::start(4, Duration::ZERO).await?);
-    let proc_start = ProcSnapshot::read();
-    let wall_start = Instant::now();
-    let sem = Arc::new(tokio::sync::Semaphore::new(CREATE_CONCURRENCY));
-
-    let mut handles = Vec::with_capacity(AGENTS);
-    for idx in 0..AGENTS {
-        let cluster = Arc::clone(&cluster);
-        let sem = Arc::clone(&sem);
-        handles.push(tokio::spawn(async move {
-            let _permit = sem.acquire_owned().await?;
-            let inp = format!("in-b100-{idx}");
-            let started = Instant::now();
-            let tid = cluster
-                .create_session(
-                    idx % 4,
-                    &format!("Burst100 {idx}"),
-                    &format!("[bench:burst] agent {idx}"),
-                    &inp,
-                )
-                .await?;
-            let key = agent_key_for_thread(&cluster.runtime, &tid).await?;
-            // 25% paused/slow observers hold open subscriptions without draining during the burst.
-            let paused_feed = if idx.is_multiple_of(4) {
-                Some(cluster.runtime.open_conversation_feed(&tid, 16).await?)
-            } else {
-                None
-            };
-            let paused_stat = if idx.is_multiple_of(4) {
-                Some(
-                    cluster
-                        .runtime
-                        .statistics()
-                        .observe_agent_statistics(key.clone(), CancellationToken::new())
-                        .await?,
-                )
-            } else {
-                None
-            };
-
-            let latency = wait_turn_via_meta(
-                &cluster.runtime,
-                &tid,
-                &inp,
-                started,
-                Duration::from_secs(90),
-            )
-            .await?;
-
-            if let Some(feed) = paused_feed {
-                feed.close().await;
-            }
-            if let Some(stat) = paused_stat {
-                let _ = stat.close().await;
-            }
-            Ok::<_, anyhow::Error>((key, latency))
-        }));
+    for feed in paused_feeds {
+        feed.close().await;
     }
-
-    let mut keys = Vec::with_capacity(AGENTS);
-    let mut latencies = Vec::with_capacity(AGENTS);
-    for h in handles {
-        let (key, lat) = h.await??;
-        keys.push(key);
-        latencies.push(lat);
+    for stat in paused_stats {
+        let _ = stat.close().await;
     }
-    let wall_elapsed = wall_start.elapsed();
-    let (attempts, in_tok, out_tok, admission_gaps, live_gaps) =
-        sum_ledger_for_keys(&cluster.runtime, &keys).await?;
+    drop(paused_live_subs);
+    drop(paused_api_subs);
+    drop(hosts);
+
     let proc_end = ProcSnapshot::read();
-    let api_requests = cluster.server.state.total_requests.load(Ordering::Relaxed);
-
     let cluster = Arc::try_unwrap(cluster)
         .map_err(|_| anyhow::anyhow!("bench cluster still has references"))?;
+    let bus_pre_shutdown = cluster.runtime.bus_stats();
     let shutdown_elapsed = cluster.shutdown().await?;
 
-    ensure!(
-        attempts >= AGENTS as u64,
-        "expected >= {AGENTS} committed attempts, got {attempts}"
-    );
-    ensure!(
-        admission_gaps == 0,
-        "expected 0 admission_gaps on non-fault burst, got {admission_gaps}"
-    );
-
-    println!("\n=== [Bench 6] 100 Agents + 25% Paused Subscribers + Burst (>512 / >16 KiB) ===");
     println!(
-        "Shared-Bus retire wakeup: {retired_closed} paused subs closed in {:.1} ms",
-        retire_elapsed.as_secs_f64() * 1000.0
+        "\n=== [Bench 6] 100 Active Agents + 25% Paused + Barriered Burst (clk_tck={}) ===",
+        clk_tck()
     );
     println!(
-        "100 real sessions: wall={:.1} ms | p50={:.1}ms p95={:.1}ms max={:.1}ms | api_req={api_requests} attempts={attempts} in={in_tok} out={out_tok} | adm_gap={admission_gaps} live_gap={live_gaps} | cpu={}ms rss={:.1}MiB hwm={:.1}MiB threads={} | shutdown={:.1} ms",
+        "barrier_in_flight={barrier_in_flight} peak_in_flight={peak_in_flight} | wall={:.1}ms | retire_25_hosts={:.1}ms | bus_peak=({},{},{}) bus_pre_shutdown=({},{},{})",
         wall_elapsed.as_secs_f64() * 1000.0,
-        percentile_ms(&latencies, 0.50),
-        percentile_ms(&latencies, 0.95),
-        percentile_ms(&latencies, 1.0),
+        retire_elapsed.as_secs_f64() * 1000.0,
+        bus_peak.families,
+        bus_peak.channels,
+        bus_peak.receivers,
+        bus_pre_shutdown.families,
+        bus_pre_shutdown.channels,
+        bus_pre_shutdown.receivers,
+    );
+    println!(
+        "turn p50={:5.1} p95={:5.1} p99={:5.1} max={:5.1}ms | cmd->step p50={:5.1} p95={:5.1} p99={:5.1}ms | ttft p50={:5.1} p95={:5.1} p99={:5.1}ms",
+        percentile_ms(&turn_totals, 0.50),
+        percentile_ms(&turn_totals, 0.95),
+        percentile_ms(&turn_totals, 0.99),
+        percentile_ms(&turn_totals, 1.0),
+        percentile_ms(&cmd_to_step, 0.50),
+        percentile_ms(&cmd_to_step, 0.95),
+        percentile_ms(&cmd_to_step, 0.99),
+        percentile_ms(&ttfts, 0.50),
+        percentile_ms(&ttfts, 0.95),
+        percentile_ms(&ttfts, 0.99),
+    );
+    println!(
+        "ring: fast_ev={} fast_lag={} fast_resync={} fast_api_sig={} | paused_lag={} paused_resync={}",
+        fast_events.load(Ordering::Relaxed),
+        fast_lagged.load(Ordering::Relaxed),
+        fast_resync.load(Ordering::Relaxed),
+        fast_api_signals.load(Ordering::Relaxed),
+        paused_lagged,
+        paused_resync,
+    );
+    println!(
+        "ledger: attempts={} in={} out={} reason={} gap_sum={} live_gap={} | cpu={}ms rss={:.1}MiB hwm={:.1}MiB threads={} | shutdown={:.1}ms",
+        ledger.attempts,
+        ledger.input_tokens,
+        ledger.output_tokens,
+        ledger.reasoning_tokens,
+        ledger.admission_gap_count,
+        ledger.live_gaps,
         proc_end.cpu_ms.saturating_sub(proc_start.cpu_ms),
         proc_end.rss_kib as f64 / 1024.0,
         proc_end.hwm_kib as f64 / 1024.0,
         proc_end.threads,
         shutdown_elapsed.as_secs_f64() * 1000.0,
+    );
+    ensure!(
+        paused_resync
+            + fast_resync.load(Ordering::Relaxed)
+            + paused_lagged
+            + fast_lagged.load(Ordering::Relaxed)
+            > 0,
+        "burst test did not actually trigger any Lagged or ResyncRequired event"
     );
     Ok(())
 }
@@ -1391,7 +1754,8 @@ async fn perf_three_minute_rss_soak() -> Result<()> {
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(180);
-    let duration = Duration::from_secs(duration_secs);
+    let idle_secs = (duration_secs / 10).clamp(2, 15);
+    let active_duration = Duration::from_secs(duration_secs.saturating_sub(idle_secs));
 
     let cluster = Arc::new(BenchCluster::start(2, Duration::from_millis(1)).await?);
     let mut threads = Vec::with_capacity(POOL_SESSIONS);
@@ -1401,10 +1765,12 @@ async fn perf_three_minute_rss_soak() -> Result<()> {
         let tid = cluster
             .create_session(idx % 2, &format!("Soak {idx}"), "soak warmup", &inp)
             .await?;
+        let host = live_host(&cluster.runtime, &tid)?;
         keys.push(agent_key_for_thread(&cluster.runtime, &tid).await?);
-        wait_turn_via_meta(
+        wait_turn_via_host(
             &cluster.runtime,
             &tid,
+            &host,
             &inp,
             Instant::now(),
             Duration::from_secs(60),
@@ -1414,6 +1780,52 @@ async fn perf_three_minute_rss_soak() -> Result<()> {
     }
 
     let workers = tokio::runtime::Handle::current().metrics().num_workers();
+    println!(
+        "\n=== [Bench 7] RSS Soak (idle={idle_secs}s + active={}s, {POOL_SESSIONS} sessions, workers={workers}, clk_tck={}) ===",
+        active_duration.as_secs(),
+        clk_tck()
+    );
+
+    // Phase A: Pure idle attach/drop churn (must trigger zero API calls).
+    let api_before_idle = cluster.server.state.total_requests.load(Ordering::Relaxed);
+    let idle_cpu_start = ProcSnapshot::read().cpu_ms;
+    let idle_start = Instant::now();
+    let mut idle_iters = 0u64;
+    while idle_start.elapsed() < Duration::from_secs(idle_secs) {
+        let idx = (idle_iters as usize) % POOL_SESSIONS;
+        let mut obs = Vec::with_capacity(4);
+        for lane in 0..4 {
+            obs.push(
+                spawn_observer(
+                    Arc::clone(&cluster.runtime),
+                    threads[idx].clone(),
+                    keys[idx].clone(),
+                    lane,
+                )
+                .await?,
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        for handle in obs {
+            handle.cancel.cancel();
+            let _ = handle.task.await?;
+        }
+        idle_iters += 1;
+    }
+    let idle_snap = ProcSnapshot::read();
+    let api_after_idle = cluster.server.state.total_requests.load(Ordering::Relaxed);
+    ensure!(
+        api_after_idle == api_before_idle,
+        "idle observer churn triggered unexpected API requests: {api_before_idle} -> {api_after_idle}"
+    );
+    println!(
+        "soak idle phase: iters={idle_iters} extra_api_req=0 cpu_ms={} rss={:.1}MiB hwm={:.1}MiB",
+        idle_snap.cpu_ms.saturating_sub(idle_cpu_start),
+        idle_snap.rss_kib as f64 / 1024.0,
+        idle_snap.hwm_kib as f64 / 1024.0,
+    );
+
+    // Phase B: Active bounded-pool burst/turn + subscribe/switch/close churn.
     let started = Instant::now();
     let mut next_sample = started;
     let mut iter = 0u64;
@@ -1421,15 +1833,11 @@ async fn perf_three_minute_rss_soak() -> Result<()> {
     let mut samples: Vec<(u64, ProcSnapshot, u64)> = Vec::new();
     let cpu_start = ProcSnapshot::read().cpu_ms;
 
-    println!(
-        "\n=== [Bench 7] RSS Soak ({duration_secs}s, {POOL_SESSIONS} sessions, workers={workers}) ==="
-    );
-    while started.elapsed() < duration {
+    while started.elapsed() < active_duration {
         let idx = (iter as usize) % POOL_SESSIONS;
         let tid = threads[idx].clone();
         let key = keys[idx].clone();
 
-        // Repeated subscribe / switch / close churn on all live observation lanes.
         let mut obs = Vec::with_capacity(4);
         for lane in 0..4 {
             obs.push(
@@ -1437,14 +1845,15 @@ async fn perf_three_minute_rss_soak() -> Result<()> {
                     .await?,
             );
         }
-        // Every 4th iteration runs a real turn while observers are attached.
         if iter.is_multiple_of(4) {
             let inp = format!("in-soak-{idx}-{turn_seq}");
             turn_seq += 1;
             cluster.submit_followup(&tid, "soak turn", &inp).await?;
-            let _ = wait_turn_via_meta(
+            let host = live_host(&cluster.runtime, &tid)?;
+            wait_turn_via_host(
                 &cluster.runtime,
                 &tid,
+                &host,
                 &inp,
                 Instant::now(),
                 Duration::from_secs(60),
@@ -1461,13 +1870,17 @@ async fn perf_three_minute_rss_soak() -> Result<()> {
 
         if Instant::now() >= next_sample {
             let snap = ProcSnapshot::read();
+            let bs = cluster.runtime.bus_stats();
             let elapsed_s = started.elapsed().as_secs();
             println!(
-                "soak t={elapsed_s:3}s iter={iter:4} turns={turn_seq:4} rss={:.1}MiB hwm={:.1}MiB threads={} cpu_ms={}",
+                "soak active t={elapsed_s:3}s iter={iter:4} turns={turn_seq:4} rss={:.1}MiB hwm={:.1}MiB threads={} cpu_ms={} bus=({},{},{})",
                 snap.rss_kib as f64 / 1024.0,
                 snap.hwm_kib as f64 / 1024.0,
                 snap.threads,
                 snap.cpu_ms.saturating_sub(cpu_start),
+                bs.families,
+                bs.channels,
+                bs.receivers,
             );
             samples.push((elapsed_s, snap, iter));
             next_sample = Instant::now() + SAMPLE_INTERVAL;
@@ -1475,8 +1888,8 @@ async fn perf_three_minute_rss_soak() -> Result<()> {
     }
 
     let final_snap = ProcSnapshot::read();
-    let (attempts, in_tok, out_tok, admission_gaps, live_gaps) =
-        sum_ledger_for_keys(&cluster.runtime, &keys).await?;
+    let bus_final = cluster.runtime.bus_stats();
+    let ledger = sum_ledger_for_keys(&cluster.runtime, &keys).await?;
     let cluster = Arc::try_unwrap(cluster)
         .map_err(|_| anyhow::anyhow!("bench cluster still has references"))?;
     let shutdown_elapsed = cluster.shutdown().await?;
@@ -1489,15 +1902,25 @@ async fn perf_three_minute_rss_soak() -> Result<()> {
         .unwrap_or(final_snap.rss_kib);
     let rss_delta_mib = (final_snap.rss_kib as f64 - warmup_rss as f64) / 1024.0;
     println!(
-        "soak summary: iters={iter} attempts={attempts} in={in_tok} out={out_tok} adm_gap={admission_gaps} live_gap={live_gaps} | warmup_rss={:.1}MiB final_rss={:.1}MiB hwm={:.1}MiB delta={rss_delta_mib:+.1}MiB | shutdown={:.1}ms",
+        "soak summary: iters={iter} turns={turn_seq} attempts={} in={} out={} reason={} gap_sum={} live_gap={} | warmup_rss={:.1}MiB final_rss={:.1}MiB hwm={:.1}MiB delta={rss_delta_mib:+.1}MiB | bus=({},{},{}) | shutdown={:.1}ms",
+        ledger.attempts,
+        ledger.input_tokens,
+        ledger.output_tokens,
+        ledger.reasoning_tokens,
+        ledger.admission_gap_count,
+        ledger.live_gaps,
         warmup_rss as f64 / 1024.0,
         final_snap.rss_kib as f64 / 1024.0,
         final_snap.hwm_kib as f64 / 1024.0,
+        bus_final.families,
+        bus_final.channels,
+        bus_final.receivers,
         shutdown_elapsed.as_secs_f64() * 1000.0,
     );
     ensure!(
-        admission_gaps == 0,
-        "expected 0 admission gaps during RSS soak, got {admission_gaps}"
+        ledger.admission_gap_count == 0,
+        "expected 0 admission gaps during RSS soak, got {}",
+        ledger.admission_gap_count
     );
     Ok(())
 }

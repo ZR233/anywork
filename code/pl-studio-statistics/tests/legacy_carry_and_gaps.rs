@@ -116,8 +116,10 @@ fn legacy_residual_preserves_lower_bound_without_double_counting_or_false_comple
         .expect("residual required when old exceeds raw");
     assert_eq!(carry.measured.input.sum, 150);
     assert_eq!(carry.measured.input.legacy_unknown, 1);
+    // Numeric lower bound (old output 20 <= raw output 30) does NOT prove the 2 uncertain legacy
+    // calls reported output: carry.sum is 0, yet legacy_unknown MUST be 1!
     assert_eq!(carry.measured.output.sum, 0);
-    assert_eq!(carry.measured.output.legacy_unknown, 0);
+    assert_eq!(carry.measured.output.legacy_unknown, 1);
     assert_eq!(carry.native_inference_calls.sum, 2);
     assert_eq!(carry.native_inference_calls.reported, 0);
     assert_eq!(carry.native_inference_calls.legacy_unknown, 1);
@@ -139,11 +141,18 @@ fn legacy_residual_preserves_lower_bound_without_double_counting_or_false_comple
             .reasons
             .contains(CoverageReason::LegacyUnknown)
     );
-    // output == max(20, 30) = 30 (Complete, unaffected by input residual!)
+    // output == max(20, 30) = 30 (Partial + LegacyUnknown, NOT Complete!)
     assert_eq!(totals.measured.output_tokens.known, 30);
     assert_eq!(
         totals.measured.output_tokens.completeness,
-        Completeness::Complete
+        Completeness::Partial
+    );
+    assert!(
+        totals
+            .measured
+            .output_tokens
+            .reasons
+            .contains(CoverageReason::LegacyUnknown)
     );
     // calls == max(3, 1) = 3 (Partial + LegacyUnknown, never fabricated verified calls!)
     assert_eq!(totals.native_inference_calls.known, 3);
@@ -152,10 +161,24 @@ fn legacy_residual_preserves_lower_bound_without_double_counting_or_false_comple
         Completeness::Partial
     );
 
-    // When raw fully covers legacy and zero undecodable rows exist, no carry is needed.
+    // Positive case: when raw fully covers ALL historical calls AND fields with zero undecodable
+    // rows, no carry is emitted and verified fields remain Complete.
     assert!(UsageContribution::legacy_residual(&raw, &summary_with(80, 20, 5, 1), false).is_none());
+    let mut complete_acc = pl_studio_statistics::AgentUsageAccumulator::default();
+    complete_acc.apply_change(None, Some(&raw)).unwrap();
+    let (complete_totals, _) = complete_acc.snapshot();
+    assert_eq!(
+        complete_totals.measured.output_tokens.completeness,
+        Completeness::Complete
+    );
+    assert_eq!(
+        complete_totals.native_inference_calls.completeness,
+        Completeness::Complete
+    );
+
     // When undecodable raw exists, carry is still emitted with legacy_unknown even if raw >= old.
     let undec = UsageContribution::legacy_residual(&raw, &summary_with(80, 20, 5, 1), true)
         .expect("undecodable raw must preserve LegacyUnknown");
     assert_eq!(undec.native_inference_calls.legacy_unknown, 1);
+    assert_eq!(undec.measured.output.legacy_unknown, 1);
 }

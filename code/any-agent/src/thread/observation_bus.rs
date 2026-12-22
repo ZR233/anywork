@@ -32,11 +32,11 @@ impl ThreadExecutionKey {
     }
 }
 
-// Ordered, lossy per-incarnation live and durable domain-event notifications with a per-frame
-// byte budget (`MAX_LOOP_EVENT_BATCH_BYTES`). Retired per-key when the Owner closes.
+// Ordered, lossy per-incarnation live-event notifications with commit watermark flags and
+// conservative variable-length byte accounting. Retired per-key when the Owner closes.
 pl_bus::channel_family!(
     pub THREAD_LIVE_EVENTS: ThreadExecutionKey => LoopEventBatch,
-    Broadcast(512)
+    Broadcast(super::loop_events::LOOP_EVENT_RING_CAPACITY)
 );
 
 // Coalescing wakeup signal emitted whenever the Owner's single authoritative `ApiLiveCut` changes
@@ -885,7 +885,7 @@ mod tests {
                     attempt_id: "a".into(),
                     item_id: "i".into(),
                     generation: 0,
-                    text: big,
+                    text: big.clone(),
                     replace: false,
                 },
             )],
@@ -894,6 +894,82 @@ mod tests {
         assert!(batch.events.is_empty());
         assert_eq!(batch.event_seq, 7);
         assert_eq!(batch.commit_sequence, 3);
+
+        // Variable-length ModelRecovery fields must also be accounted for without fixed constants.
+        let recovery_batch = LoopEventBatch::new(
+            Arc::from("thread"),
+            RuntimeEpoch::new(),
+            8,
+            &ThreadSnapshot {
+                commit_sequence: 4,
+                ..Default::default()
+            },
+            vec![CoreEvent::Live(
+                super::super::CoreLiveEvent::ModelRecovery {
+                    attempt_id: "a".into(),
+                    status: crate::model::ModelRecoveryStatus {
+                        phase: crate::model::ModelRecoveryPhase::Retrying,
+                        retry: 1,
+                        max_retries: 3,
+                        message: Some(big),
+                        transport: None,
+                        fallback_transport: None,
+                        reason_kind: None,
+                        started_at_ms: None,
+                        retry_after_ms: None,
+                    },
+                },
+            )],
+        );
+        assert!(recovery_batch.is_resync_required());
+        assert!(recovery_batch.events.is_empty());
+
+        // Full Durable commit bodies must never be retained inside the lossy broadcast ring.
+        let effect = super::super::ThreadEffectBatch {
+            sequence: 5,
+            attempt: Some(super::super::journal::AttemptUpdate {
+                turn_id: "t".into(),
+                attempt_id: "a".into(),
+                request_metadata: None,
+                usage_binding: None,
+                tool_projection: None,
+                retry_of: None,
+                input_revision: 0,
+                tools: Default::default(),
+                outcome: super::super::AttemptOutcome::Committed(crate::model::ModelStepOutput {
+                    turn_action: Default::default(),
+                    attempt_id: "a".into(),
+                    base_context_revision: 0,
+                    content: vec![],
+                    tool_calls: vec![crate::model::ModelToolCall {
+                        call_id: "c1".into(),
+                        tool_id: "run_code".into(),
+                        arguments: crate::context::OpaquePayload::text("{}"),
+                        presentation_contract: None,
+                        rejection: None,
+                    }],
+                    private_context: None,
+                    usage: Default::default(),
+                }),
+                input_estimate: None,
+            }),
+            ..Default::default()
+        };
+        let durable_batch = LoopEventBatch::new(
+            Arc::from("thread"),
+            RuntimeEpoch::new(),
+            9,
+            &ThreadSnapshot {
+                commit_sequence: 5,
+                ..Default::default()
+            },
+            vec![CoreEvent::Durable(Arc::new(effect))],
+        );
+        assert!(durable_batch.events.is_empty());
+        assert!(durable_batch.commit_updated);
+        assert!(durable_batch.commit_has_tool_calls);
+        assert!(!durable_batch.is_resync_required());
+        assert_eq!(durable_batch.commit_sequence, 5);
     }
 
     #[test]

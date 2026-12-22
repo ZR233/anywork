@@ -616,8 +616,12 @@ impl AgentProjection {
             slot.refreshed = true;
             let health = slot.health.clone();
             slot.health.read_failed = false;
+            slot.health.gaps_stale = material.gaps_stale;
             let gaps_changed = slot.committed.admission_gaps != material.admission_gaps;
             slot.committed.admission_gaps = material.admission_gaps.clone();
+            if material.gaps_stale {
+                slot.read_retry_at = Some(Instant::now() + Duration::from_millis(50));
+            }
             if health != slot.health || native_changed || gaps_changed {
                 self.publish(slot, agent, true);
             }
@@ -640,7 +644,11 @@ impl AgentProjection {
         slot.committed.admission_gaps = material.admission_gaps.clone();
         slot.committed.cost = material.cost.clone();
         slot.health.read_failed = false;
+        slot.health.gaps_stale = material.gaps_stale;
         slot.refreshed = true;
+        if material.gaps_stale {
+            slot.read_retry_at = Some(Instant::now() + Duration::from_millis(50));
+        }
         if let (Some(active), Some(run)) = (slot.live.active().cloned(), completed_run.as_ref())
             && run.covers(&active.instance_id, &active.run_id)
         {
@@ -959,6 +967,7 @@ pub(super) fn cold_snapshot(
         costs: material.cost.clone(),
         health: StatisticsHealth {
             statistics_gap: committed_gap(material),
+            gaps_stale: material.gaps_stale,
             admission_gaps: material.admission_gaps.clone(),
             ..StatisticsHealth::default()
         },

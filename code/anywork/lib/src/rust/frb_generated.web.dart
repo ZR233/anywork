@@ -2550,6 +2550,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAdmissionGapReason dco_decode_bridge_admission_gap_reason(dynamic raw);
 
   @protected
+  BridgeAdmissionGapScope dco_decode_bridge_admission_gap_scope(dynamic raw);
+
+  @protected
   BridgeAdmissionGapSummary dco_decode_bridge_admission_gap_summary(
     dynamic raw,
   );
@@ -8951,6 +8954,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAdmissionGapReason sse_decode_bridge_admission_gap_reason(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAdmissionGapScope sse_decode_bridge_admission_gap_scope(
     SseDeserializer deserializer,
   );
 
@@ -16713,6 +16721,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_admission_gap_reason(
     BridgeAdmissionGapReason self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_admission_gap_scope(
+    BridgeAdmissionGapScope self,
     SseSerializer serializer,
   );
 

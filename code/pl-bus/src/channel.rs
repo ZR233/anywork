@@ -438,5 +438,35 @@ where
     }
 }
 
+/// Read-only registry introspection without per-publish atomics or exposing concrete types.
+pub(crate) trait ErasedFamily: Any + Send + Sync {
+    fn channel_count(&self) -> usize;
+    fn receiver_count(&self) -> usize;
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+impl<K, T, P: Policy> ErasedFamily for FamilyTable<K, T, P>
+where
+    K: Eq + std::hash::Hash + Send + Sync + 'static,
+    T: Send + Sync + 'static,
+{
+    fn channel_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn receiver_count(&self) -> usize {
+        self.entries.values().map(FamilyEntry::receivers).sum()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
 /// registry 中家族表的擦除形态：擦除只存在于 registry 内部。
-pub(crate) type AnyFamily = Box<dyn Any + Send + Sync>;
+pub(crate) type AnyFamily = Box<dyn ErasedFamily>;

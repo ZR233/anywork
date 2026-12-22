@@ -53,6 +53,7 @@ pub(crate) struct AgentMaterial {
     pub(crate) native_thread_usage: Option<Arc<any_agent::thread::UsageSummary>>,
     pub(crate) cost: crate::CostSummary,
     pub(crate) completed: Option<AgentLatestRow>,
+    pub(crate) gaps_stale: bool,
     pub(crate) admission_gaps: Vec<crate::AdmissionGapSummary>,
 }
 

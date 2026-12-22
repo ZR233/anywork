@@ -28,6 +28,7 @@ class ContextTechnicalSummary extends StatelessWidget {
     this.costPartial = false,
     this.costReadFailed = false,
     this.liveGap = false,
+    this.gapsStale = false,
     this.admissionGaps = const [],
     this.onInspectField,
   });
@@ -44,6 +45,7 @@ class ContextTechnicalSummary extends StatelessWidget {
   final bool costPartial;
   final bool costReadFailed;
   final bool liveGap;
+  final bool gapsStale;
   final List<AdmissionGapSummary> admissionGaps;
 
   /// Optional callback to open paged call diagnostics for a field (or `null` for all issues).
@@ -163,8 +165,13 @@ class ContextTechnicalSummary extends StatelessWidget {
     );
     final showCosts = hasCosts || health.isNotEmpty;
     final showLiveGap = liveGap;
+    final showGapsStale = gapsStale;
     final showAdmissionGaps = admissionGaps.isNotEmpty;
-    if (usage.isEmpty && !showCosts && !showLiveGap && !showAdmissionGaps) {
+    if (usage.isEmpty &&
+        !showCosts &&
+        !showLiveGap &&
+        !showGapsStale &&
+        !showAdmissionGaps) {
       return const SizedBox.shrink();
     }
 
@@ -213,7 +220,7 @@ class ContextTechnicalSummary extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '${l10n.contextAdmissionGap('${gap.count}')} · ${admissionGapReasonLabel(l10n, gap.reason)}',
+                    admissionGapHeading(l10n, gap),
                     style: text.bodySmall?.copyWith(
                       color: colors.error,
                       fontWeight: FontWeight.w600,
@@ -252,6 +259,14 @@ class ContextTechnicalSummary extends StatelessWidget {
             style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
           ),
         ],
+        if (showGapsStale) ...[
+          const SizedBox(height: 4),
+          Text(
+            l10n.contextGapsStale,
+            key: const ValueKey('context_gaps_stale'),
+            style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+          ),
+        ],
         if (showAdmissionGaps) ...[
           const SizedBox(height: 6),
           KeyedSubtree(
@@ -259,7 +274,11 @@ class ContextTechnicalSummary extends StatelessWidget {
             child: admissionGapSection(),
           ),
         ],
-        if ((usage.isNotEmpty || showLiveGap || showAdmissionGaps) && showCosts)
+        if ((usage.isNotEmpty ||
+                showLiveGap ||
+                showGapsStale ||
+                showAdmissionGaps) &&
+            showCosts)
           const StatusDetailDivider(),
         if (showCosts)
           if (usage.isEmpty)

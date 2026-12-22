@@ -525,6 +525,9 @@ pub enum AdmissionGapReason {
 }
 
 impl AdmissionGapReason {
+    /// Total number of distinct durable admission gap reasons (bounds fixed Global overflow buckets).
+    pub const COUNT: usize = 9;
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::QueueFull => "queueFull",
@@ -555,10 +558,29 @@ impl AdmissionGapReason {
     }
 }
 
-/// Bounded durable admission-gap summary for one `(agent, reason)` pair.
+/// Attribution scope of a persisted admission-gap bucket.
+///
+/// Exact per-agent losses stay [`Self::Agent`]. Under extreme key/byte pressure, overflow
+/// collapses first to [`Self::Session`] and finally to fixed O(1) [`Self::Global`] buckets
+/// so memory stays strictly bounded without ever silently dropping a gap or attributing a
+/// shared count to an individual agent.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum AdmissionGapScope {
+    #[default]
+    Agent,
+    Session,
+    Global,
+}
+
+/// Bounded durable admission-gap summary for one `(scope, reason)` bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdmissionGapSummary {
+    #[serde(default)]
+    pub scope: AdmissionGapScope,
     pub reason: AdmissionGapReason,
     pub count: u64,
     pub first_at: i64,
@@ -581,7 +603,10 @@ pub struct StatisticsHealth {
     pub statistics_gap: bool,
     pub read_failed: bool,
     pub measurement_unavailable: bool,
-    /// Bounded persisted admission/writer gap summaries for this agent (never includes `live_gap`).
+    /// Transient uncertainty: durable gap watermark read retries exhausted; cleared on next fresh read.
+    #[serde(default)]
+    pub gaps_stale: bool,
+    /// Bounded persisted admission/writer gap summaries applicable to this agent (never includes `live_gap`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub admission_gaps: Vec<AdmissionGapSummary>,
 }

@@ -170,6 +170,7 @@ StatisticsHealth healthFromFrb(frb.BridgeStatisticsHealth value) =>
       statisticsGap: value.statisticsGap,
       readFailed: value.readFailed,
       measurementUnavailable: value.measurementUnavailable,
+      gapsStale: value.gapsStale,
       admissionGaps: [
         for (final gap in value.admissionGaps) admissionGapSummaryFromFrb(gap),
       ],
@@ -290,9 +291,17 @@ AdmissionGapReason admissionGapReasonFromFrb(
     AdmissionGapReason.postLeaseRejected,
 };
 
+AdmissionGapScope admissionGapScopeFromFrb(frb.BridgeAdmissionGapScope value) =>
+    switch (value) {
+      frb.BridgeAdmissionGapScope.agent => AdmissionGapScope.agent,
+      frb.BridgeAdmissionGapScope.session => AdmissionGapScope.session,
+      frb.BridgeAdmissionGapScope.global => AdmissionGapScope.global,
+    };
+
 AdmissionGapSummary admissionGapSummaryFromFrb(
   frb.BridgeAdmissionGapSummary value,
 ) => AdmissionGapSummary(
+  scope: admissionGapScopeFromFrb(value.scope),
   reason: admissionGapReasonFromFrb(value.reason),
   count: value.count.toInt(),
   firstAt: value.firstAt.toInt(),

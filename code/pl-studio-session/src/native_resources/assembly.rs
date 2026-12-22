@@ -39,10 +39,13 @@ pub fn validate_native_inputs(
 pub fn open_paused_native(
     id: &str,
     current: Option<ThreadCurrent>,
+    bus: Option<pl_bus::Bus>,
 ) -> Result<AgentHost, ThreadAssemblyError> {
-    let thread = match current {
-        Some(current) => Agent::restore_without_model(current.into()),
-        None => Agent::start_without_model(id.to_owned()),
+    let thread = match (current, bus) {
+        (Some(current), Some(bus)) => Agent::restore_without_model_with_bus(current.into(), bus),
+        (None, Some(bus)) => Agent::start_without_model_with_bus(id.to_owned(), bus),
+        (Some(current), None) => Agent::restore_without_model(current.into()),
+        (None, None) => Agent::start_without_model(id.to_owned()),
     }?
     .host()
     .clone();

@@ -180,7 +180,7 @@ class _AgentStatisticsHistoryDialogState
                   children: [
                     for (final gap in widget.admissionGaps) ...[
                       Text(
-                        '${l10n.contextAdmissionGap('${gap.count}')} · ${admissionGapReasonLabel(l10n, gap.reason)}',
+                        admissionGapHeading(l10n, gap),
                         style: text.labelMedium?.copyWith(color: colors.error),
                       ),
                       if (gap.recentRecordIds.isNotEmpty)

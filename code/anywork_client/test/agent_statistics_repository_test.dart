@@ -307,13 +307,22 @@ void main() {
         const health = StatisticsHealth(
           liveGap: true,
           statisticsGap: true,
+          gapsStale: true,
           admissionGaps: [
             AdmissionGapSummary(
+              scope: AdmissionGapScope.session,
               reason: AdmissionGapReason.queueFull,
               count: 3,
               firstAt: 100,
               lastAt: 200,
               recentRecordIds: ['inf-1', 'inf-2'],
+            ),
+            AdmissionGapSummary(
+              scope: AdmissionGapScope.global,
+              reason: AdmissionGapReason.overflow,
+              count: 1,
+              firstAt: 150,
+              lastAt: 150,
             ),
           ],
         );

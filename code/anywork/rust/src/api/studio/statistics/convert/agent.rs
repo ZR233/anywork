@@ -2,20 +2,22 @@
 
 use pl_studio_runtime::{TokenSpeed, TokenSpeedSource};
 use pl_studio_statistics::{
-    ActiveStatistics, AdmissionGapReason, AdmissionGapSummary, AgentId, AgentKey,
-    AgentStatisticsPage, AgentStatisticsRecord, AgentStatisticsSnapshot, AgentUsageTotals,
-    CompletedStatistics, Completeness, CoverageReason, CoverageReasons, Evidence, FieldDiagnostic,
-    HistoryCursor, HistoryQuery, KnownCounter, ObservationUnit, Outcome, OutcomeCounts,
-    RunCorrelation, SessionId, Source, StatisticsHealth, StatisticsPhase, StatisticsRecordKind,
-    TerminalObservation, TimingObservation, TokenCounters, UsageCounters, UsageField,
+    ActiveStatistics, AdmissionGapReason, AdmissionGapScope, AdmissionGapSummary, AgentId,
+    AgentKey, AgentStatisticsPage, AgentStatisticsRecord, AgentStatisticsSnapshot,
+    AgentUsageTotals, CompletedStatistics, Completeness, CoverageReason, CoverageReasons, Evidence,
+    FieldDiagnostic, HistoryCursor, HistoryQuery, KnownCounter, ObservationUnit, Outcome,
+    OutcomeCounts, RunCorrelation, SessionId, Source, StatisticsHealth, StatisticsPhase,
+    StatisticsRecordKind, TerminalObservation, TimingObservation, TokenCounters, UsageCounters,
+    UsageField,
 };
 
 use super::super::types::agent::{
-    BridgeActiveStatistics, BridgeAdmissionGapReason, BridgeAdmissionGapSummary, BridgeAgentKey,
-    BridgeAgentStatisticsPage, BridgeAgentStatisticsRecord, BridgeAgentStatisticsSnapshot,
-    BridgeAgentUsageTotals, BridgeCompletedStatistics, BridgeContextStatistics,
-    BridgeCoverageReason, BridgeFieldDiagnostic, BridgeHistoryCursor, BridgeKnownCounter,
-    BridgeLiveRate, BridgeNativeCacheUsage, BridgeOutcomeCounts, BridgeRunCorrelation,
+    BridgeActiveStatistics, BridgeAdmissionGapReason, BridgeAdmissionGapScope,
+    BridgeAdmissionGapSummary, BridgeAgentKey, BridgeAgentStatisticsPage,
+    BridgeAgentStatisticsRecord, BridgeAgentStatisticsSnapshot, BridgeAgentUsageTotals,
+    BridgeCompletedStatistics, BridgeContextStatistics, BridgeCoverageReason,
+    BridgeFieldDiagnostic, BridgeHistoryCursor, BridgeKnownCounter, BridgeLiveRate,
+    BridgeNativeCacheUsage, BridgeOutcomeCounts, BridgeRunCorrelation,
     BridgeStatisticsCompleteness, BridgeStatisticsEvidence, BridgeStatisticsHealth,
     BridgeStatisticsOutcome, BridgeStatisticsPhase, BridgeStatisticsRecordKind,
     BridgeStatisticsSource, BridgeStatisticsUnit, BridgeTerminalObservation,
@@ -177,8 +179,17 @@ fn admission_gap_reason(value: AdmissionGapReason) -> BridgeAdmissionGapReason {
     }
 }
 
+fn admission_gap_scope(value: AdmissionGapScope) -> BridgeAdmissionGapScope {
+    match value {
+        AdmissionGapScope::Agent => BridgeAdmissionGapScope::Agent,
+        AdmissionGapScope::Session => BridgeAdmissionGapScope::Session,
+        AdmissionGapScope::Global => BridgeAdmissionGapScope::Global,
+    }
+}
+
 fn admission_gap_summary(value: &AdmissionGapSummary) -> BridgeAdmissionGapSummary {
     BridgeAdmissionGapSummary {
+        scope: admission_gap_scope(value.scope),
         reason: admission_gap_reason(value.reason),
         count: value.count,
         first_at: value.first_at,
@@ -346,6 +357,7 @@ pub(in crate::api::studio::statistics) fn health(
         statistics_gap: value.statistics_gap,
         read_failed: value.read_failed,
         measurement_unavailable: value.measurement_unavailable,
+        gaps_stale: value.gaps_stale,
         admission_gaps: value
             .admission_gaps
             .iter()

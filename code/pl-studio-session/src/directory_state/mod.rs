@@ -110,6 +110,10 @@ impl StudioDirectoryState {
         &self.writer
     }
 
+    pub fn bus(&self) -> &pl_bus::Bus {
+        &self.directory_updates
+    }
+
     pub async fn drain_directory_writes(&self) -> anyhow::Result<()> {
         self.writer.flush().await?;
         Ok(())
