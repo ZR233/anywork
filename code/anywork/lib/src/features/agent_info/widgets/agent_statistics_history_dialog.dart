@@ -111,7 +111,11 @@ class _AgentStatisticsHistoryDialogState
     }
   }
 
-  void _setFilter({bool? missingOnly, UsageField? field, bool clearField = false}) {
+  void _setFilter({
+    bool? missingOnly,
+    UsageField? field,
+    bool clearField = false,
+  }) {
     final nextMissing = missingOnly ?? _missingOnly;
     final nextField = clearField ? null : (field ?? _field);
     if (nextMissing == _missingOnly && nextField == _field) return;
@@ -271,10 +275,7 @@ class _HistoryDiagnosticRow extends StatelessWidget {
       obs.completedAt * 1000,
       isUtc: true,
     ).toLocal().toIso8601String().replaceFirst('T', ' ').split('.').first;
-    final accountModel = [
-      ?obs.accountId,
-      ?obs.configuredModel,
-    ].join(' / ');
+    final accountModel = [?obs.accountId, ?obs.configuredModel].join(' / ');
     String optToken(int? value) => value?.toString() ?? '—';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),

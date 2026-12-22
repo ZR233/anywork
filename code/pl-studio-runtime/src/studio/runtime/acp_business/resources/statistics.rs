@@ -32,13 +32,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
+#[cfg(test)]
+use pl_acp::session::StatisticsObservation;
 use pl_acp::session::{
     AcpAdmissionError, AcpStatisticsPort, CostSnapshot, PromptCompleted, PromptOutcome,
     PromptStarted, PromptTextFingerprints, RunId, SessionClosed, SuccessfulPromptWindow,
     TimedTextPerformance, UsageObservation, UsageSnapshot,
 };
-#[cfg(test)]
-use pl_acp::session::StatisticsObservation;
 use pl_protocol::FirstOutputSource;
 use pl_studio_statistics::{
     AcpCostClassification, AcpCostCoverageScope, AcpCostObservation, AcpGeneration,

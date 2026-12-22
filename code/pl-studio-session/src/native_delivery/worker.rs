@@ -3,8 +3,8 @@
 use super::live_owner::{DisplayInputs, HandoffMode, LiveOwner, PendingHandoff};
 use super::slot::ObservationSlot;
 use super::{NativeDelivery, TerminalDelivery};
-use crate::{ThreadRuntimeLiveUsage, ThreadRuntimeUsageState};
 use crate::thread_projection::status;
+use crate::{ThreadRuntimeLiveUsage, ThreadRuntimeUsageState};
 use any_agent::thread::{
     AgentHost, AttemptStatus, ExecutionPhase, HistoryExport, ThreadLifecycle, ThreadSnapshot,
     ToolCleanupFailure,

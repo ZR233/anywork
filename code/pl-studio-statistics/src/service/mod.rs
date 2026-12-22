@@ -959,7 +959,8 @@ impl StatisticsService {
                 observation: row.observation,
             })
             .collect();
-        let next_cursor = has_more.then(|| items.last().expect("has_more implies non-empty").cursor());
+        let next_cursor =
+            has_more.then(|| items.last().expect("has_more implies non-empty").cursor());
         Ok(AgentStatisticsPage { items, next_cursor })
     }
 
@@ -1101,17 +1102,13 @@ type LiveRecvResult = (
     Option<Result<Arc<any_agent::thread::ApiLiveSample>, pl_bus::RecvError>>,
 );
 
-fn spawn_live_recv(
-    mut entry: ActiveLiveSub,
-) -> impl std::future::Future<Output = LiveRecvResult> + Send + 'static {
-    async move {
-        let result = tokio::select! {
-            biased;
-            () = entry.cancel.cancelled() => None,
-            received = entry.sub.recv() => Some(received),
-        };
-        (entry, result)
-    }
+async fn spawn_live_recv(mut entry: ActiveLiveSub) -> LiveRecvResult {
+    let result = tokio::select! {
+        biased;
+        () = entry.cancel.cancelled() => None,
+        received = entry.sub.recv() => Some(received),
+    };
+    (entry, result)
 }
 
 fn apply_live_sample(
@@ -1119,15 +1116,18 @@ fn apply_live_sample(
     entry: &mut ActiveLiveSub,
     sample: &any_agent::thread::ApiLiveSample,
 ) {
-    if entry.runtime_epoch.is_some_and(|epoch| epoch != sample.runtime_epoch) {
+    if entry
+        .runtime_epoch
+        .is_some_and(|epoch| epoch != sample.runtime_epoch)
+    {
         inner
             .projection
             .reset_live_epoch(&entry.execution.agent, &entry.execution.instance_id);
     }
     entry.runtime_epoch = Some(sample.runtime_epoch);
-    let usage_invalid = sample
-        .usage_status
-        .is_some_and(|status| crate::usage_report_status(status) == crate::UsageReportStatus::Invalid);
+    let usage_invalid = sample.usage_status.is_some_and(|status| {
+        crate::usage_report_status(status) == crate::UsageReportStatus::Invalid
+    });
     if usage_invalid {
         inner
             .projection
@@ -1139,10 +1139,7 @@ fn apply_live_sample(
             .projection
             .observe_live(&entry.execution.agent, &observation);
     } else if !sample.foreground
-        || matches!(
-            sample.phase,
-            any_agent::thread::ApiLivePhase::Finished(_)
-        )
+        || matches!(sample.phase, any_agent::thread::ApiLivePhase::Finished(_))
     {
         inner
             .projection
@@ -1155,7 +1152,9 @@ fn apply_live_sample(
 fn reconcile_live_subscriptions(
     inner: &ServiceInner,
     active_instances: &mut HashMap<AgentKey, (String, CancellationToken)>,
-    live_reads: &mut FuturesUnordered<Pin<Box<dyn std::future::Future<Output = LiveRecvResult> + Send>>>,
+    live_reads: &mut FuturesUnordered<
+        Pin<Box<dyn std::future::Future<Output = LiveRecvResult> + Send>>,
+    >,
 ) {
     let observed: HashSet<AgentKey> = inner.projection.observed_agents().into_iter().collect();
     // Collect desired `(agent, execution, live_source)` pairs without holding the leases lock.
@@ -1300,9 +1299,10 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
                     }
                     Err(pl_bus::RecvError::Closed) => {
                         active_live_instances.remove(&entry.execution.agent);
-                        inner
-                            .projection
-                            .clear_live_attempt(&entry.execution.agent, &entry.execution.instance_id);
+                        inner.projection.clear_live_attempt(
+                            &entry.execution.agent,
+                            &entry.execution.instance_id,
+                        );
                     }
                 }
             }

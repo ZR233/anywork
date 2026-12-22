@@ -175,8 +175,7 @@ void main() {
 
   testWidgets(
     'S3/S4: partial ratio, N/A, overflow, and invalid >100% cache hit rate guard',
-    (tester,
-  ) async {
+    (tester) async {
       UsageField? clickedField;
       await tester.pumpWidget(
         _wrap(
@@ -306,10 +305,16 @@ void main() {
       );
       expect(find.text('Ledger gap'), findsOneWidget);
       expect(find.textContaining('1/1'), findsNothing);
-      expect(find.textContaining('Ledger gap (2) · Queue full'), findsOneWidget);
+      expect(
+        find.textContaining('Ledger gap (2) · Queue full'),
+        findsOneWidget,
+      );
       expect(find.textContaining('inf-a, inf-b'), findsOneWidget);
       expect(find.text('Ledger records missing'), findsNothing);
-      expect(find.textContaining('Standard Cost · API attempts 0/1'), findsOneWidget);
+      expect(
+        find.textContaining('Standard Cost · API attempts 0/1'),
+        findsOneWidget,
+      );
     },
   );
 
@@ -389,11 +394,15 @@ void main() {
         ),
       ]);
       final repo = createAgentStatisticsRepository(port: port, owner: 'test');
-      addTearDown(() => repo.close(budget: ClientCloseBudget(const Duration(seconds: 1))));
+      addTearDown(
+        () => repo.close(budget: ClientCloseBudget(const Duration(seconds: 1))),
+      );
 
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [agentStatisticsRepositoryProvider.overrideWithValue(repo)],
+          overrides: [
+            agentStatisticsRepositoryProvider.overrideWithValue(repo),
+          ],
           child: _wrap(
             const AgentStatisticsHistoryDialog(
               agent: agent,

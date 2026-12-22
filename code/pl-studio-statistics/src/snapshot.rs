@@ -167,7 +167,8 @@ impl KnownCounter {
         let (known, overflow) = coverage.known_u64();
         let covered = coverage.covered();
         let applicable = coverage.applicable();
-        let effective_gap = has_admission_gap && (applicable > 0 || covered > 0 || coverage.non_terminal > 0);
+        let effective_gap =
+            has_admission_gap && (applicable > 0 || covered > 0 || coverage.non_terminal > 0);
         let mut reasons = coverage.reasons(effective_gap);
         let completeness = if overflow {
             reasons.insert(CoverageReason::Overflow);

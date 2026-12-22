@@ -57,33 +57,37 @@ pub(super) async fn apply_material_batch(
     let mut changes = MaterialChanges::default();
     let mut cost_batch = cost_material::CostBatch::default();
     let mut batch_gaps: Vec<gaps::GapFlushRow> = Vec::new();
-    let mut record_rejection_gap = |agent: Option<&CallAgentKey>, record_id: Option<&str>, message: &str| {
-        let lower = message.to_ascii_lowercase();
-        let reason = if lower.contains("conflict") || lower.contains("already attributed") || lower.contains("differs") {
-            crate::AdmissionGapReason::Conflict
-        } else if lower.contains("overflow") || lower.contains("exceeds") {
-            crate::AdmissionGapReason::Overflow
-        } else {
-            crate::AdmissionGapReason::Invalid
+    let mut record_rejection_gap =
+        |agent: Option<&CallAgentKey>, record_id: Option<&str>, message: &str| {
+            let lower = message.to_ascii_lowercase();
+            let reason = if lower.contains("conflict")
+                || lower.contains("already attributed")
+                || lower.contains("differs")
+            {
+                crate::AdmissionGapReason::Conflict
+            } else if lower.contains("overflow") || lower.contains("exceeds") {
+                crate::AdmissionGapReason::Overflow
+            } else {
+                crate::AdmissionGapReason::Invalid
+            };
+            let (session_id, agent_id) = match agent {
+                Some(agent) => (agent.session_id.clone(), agent.agent_id.clone()),
+                None => (String::new(), String::new()),
+            };
+            let now = crate::unix_seconds();
+            batch_gaps.push(gaps::GapFlushRow {
+                session_id,
+                agent_id,
+                reason,
+                count_delta: 1,
+                first_at: now,
+                last_at: now,
+                record_ids: record_id
+                    .filter(|id| !id.is_empty())
+                    .map(|id| vec![id.to_owned()])
+                    .unwrap_or_default(),
+            });
         };
-        let (session_id, agent_id) = match agent {
-            Some(agent) => (agent.session_id.clone(), agent.agent_id.clone()),
-            None => (String::new(), String::new()),
-        };
-        let now = crate::unix_seconds();
-        batch_gaps.push(gaps::GapFlushRow {
-            session_id,
-            agent_id,
-            reason,
-            count_delta: 1,
-            first_at: now,
-            last_at: now,
-            record_ids: record_id
-                .filter(|id| !id.is_empty())
-                .map(|id| vec![id.to_owned()])
-                .unwrap_or_default(),
-        });
-    };
     for entry in pending {
         let thread_id = match &entry.mutation {
             #[cfg(test)]

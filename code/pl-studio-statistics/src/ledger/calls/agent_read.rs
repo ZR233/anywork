@@ -16,8 +16,6 @@ use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
 #[derive(Debug, Default)]
 #[cfg(test)]
 pub(super) struct AgentTotalsRow {
-    /// 该 Agent 各 thread 的 Native 累计用量（含辅助调用与失败/取消的已报告用量）。
-    pub(crate) native_threads: Vec<any_agent::thread::UsageSummary>,
     /// 账本中每条 ACP 终态的最新 observation（文本估算或 AGY 补全后）。
     pub(crate) acp_terminals: Vec<TerminalObservation>,
 }
@@ -110,17 +108,6 @@ pub(super) async fn read_agent_totals(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
 ) -> Result<AgentTotalsRow> {
-    let native_threads = db
-        .query_all_raw(statement(
-            "SELECT summary_json FROM call_usage_totals WHERE session_id=? AND agent_id=?",
-            agent_values(agent),
-        ))
-        .await?
-        .iter()
-        .map(|row| {
-            serde_json::from_str(&row.try_get::<String>("", "summary_json")?).map_err(Into::into)
-        })
-        .collect::<Result<Vec<_>>>()?;
     let acp_terminals = db
         .query_all_raw(statement(
             "SELECT COALESCE(effective_observation_json,observation_json) AS observation_json FROM api_call_ledger
@@ -134,10 +121,7 @@ pub(super) async fn read_agent_totals(
                 .map_err(Into::into)
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(AgentTotalsRow {
-        native_threads,
-        acp_terminals,
-    })
+    Ok(AgentTotalsRow { acp_terminals })
 }
 
 /// Rebuild one Agent's selection from indexed facts.
@@ -707,9 +691,11 @@ pub(super) async fn read_agent_history(
     cursor: Option<&HistoryCursor>,
     limit: u32,
 ) -> Result<Vec<AgentHistoryRow>> {
-    Ok(read_agent_history_filtered(db, agent, cursor, limit, false, None)
-        .await?
-        .0)
+    Ok(
+        read_agent_history_filtered(db, agent, cursor, limit, false, None)
+            .await?
+            .0,
+    )
 }
 
 /// Keyset history query with optional `missing_only` and `field` diagnostic filters.
@@ -732,7 +718,9 @@ pub(super) async fn read_agent_history_filtered(
     let batch_limit = if filtering {
         crate::MAX_HISTORY_LIMIT
     } else {
-        limit.saturating_add(1).min(crate::MAX_HISTORY_LIMIT.saturating_add(1))
+        limit
+            .saturating_add(1)
+            .min(crate::MAX_HISTORY_LIMIT.saturating_add(1))
     };
     loop {
         let page = read_history_page(db, agent, current_cursor.as_ref(), batch_limit).await?;
@@ -923,7 +911,12 @@ pub(super) fn native_row_decoded(
         ));
     };
     if matches!(payload.version(), 1 | 2) {
-        return match legacy_native_terminal_with_flag(&payload, &inference_id, run_id.clone(), recorded_at) {
+        return match legacy_native_terminal_with_flag(
+            &payload,
+            &inference_id,
+            run_id.clone(),
+            recorded_at,
+        ) {
             Ok((obs, is_terminal)) => Ok((obs, is_terminal, None)),
             Err(error) => {
                 tracing::warn!(

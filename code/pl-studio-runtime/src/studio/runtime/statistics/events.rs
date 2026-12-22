@@ -290,10 +290,11 @@ impl TokenSpeedObservation {
                             }))
                         }
                         AgentStatisticsEvent::Deleted { revision, .. } => {
-                            let stamp = state.delivered.as_ref().map(|(stamp, _)| TokenSpeedStamp {
-                                owner_epoch: stamp.owner_epoch.clone(),
-                                revision,
-                            });
+                            let stamp =
+                                state.delivered.as_ref().map(|(stamp, _)| TokenSpeedStamp {
+                                    owner_epoch: stamp.owner_epoch.clone(),
+                                    revision,
+                                });
                             Ok(PullStep::Deliver(TokenSpeedFrame::Deleted {
                                 revision,
                                 stamp,

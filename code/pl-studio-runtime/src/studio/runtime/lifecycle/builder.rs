@@ -55,8 +55,7 @@ impl StudioRuntime {
         // 进程级共享 writer 先于所有 owner 构造：StudioDirectoryState 与
         // ThreadRepository 共用同一 write-behind 队列。
         let writer = ThreadWriteBehindWriter::new(store.product().clone());
-        let directory_state =
-            StudioDirectoryState::new(store.clone(), writer.clone(), bus.clone());
+        let directory_state = StudioDirectoryState::new(store.clone(), writer.clone(), bus.clone());
         #[cfg(feature = "bot")]
         let bots = pl_studio_connectors::manager::ConnectorManager::new(
             crate::connectors::connector_assembly(store.product().paths(), &config_runtime),

@@ -10,8 +10,9 @@ use crate::{
     AgentStatisticsSnapshot, AgentUsageTotals, Completeness, CostCompleteness, CostEvidence,
     Currency, Decimal, Evidence, HistoryQuery, LiveIgnoredReason, LiveObservation,
     LiveSampleOutcome, ObservationUnit, Outcome, ReportedCostKind, RunCorrelation, Source,
-    StatisticsAdmissionError, StatisticsError, StatisticsFact, StatisticsGapKind, StatisticsInput, StatisticsPhase,
-    TerminalObservation, TimingObservation, UsageCosts, UsageCounters, UsageReportStatus,
+    StatisticsAdmissionError, StatisticsError, StatisticsFact, StatisticsGapKind, StatisticsInput,
+    StatisticsPhase, TerminalObservation, TimingObservation, UsageCosts, UsageCounters,
+    UsageReportStatus,
 };
 
 use anyhow::{Result, bail};
@@ -285,7 +286,7 @@ async fn paused_thread_read_does_not_hold_back_another_agents_ledger_or_live_rat
             None,
             Some(CallIdentity::new(b.storage_key(), "ledger-b")?),
         );
-        calls.try_admit_receipt(native_call_fixture("b-while-a-paused", 10, 0.25)?);
+        let _ = calls.try_admit_receipt(native_call_fixture("b-while-a-paused", 10, 0.25)?);
         live.try_submit(StatisticsInput::Live(live_at("live-b", 1, 1_000, 10, 1)))?;
         wait_for(&mut b_observer, |frame| {
             frame.committed_revision > 0
@@ -510,7 +511,7 @@ async fn thread_usage_demand_ends_with_its_last_handle_and_rejects_retired_read(
             None,
             Some(CallIdentity::new(target.storage_key(), "scope-demand")?),
         );
-        calls.try_admit_receipt(native_call_fixture("ordinary-only", 10, 0.25)?);
+        let _ = calls.try_admit_receipt(native_call_fixture("ordinary-only", 10, 0.25)?);
         let ordinary_frame = wait_for(&mut ordinary, |frame| frame.committed_revision > 0).await?;
         assert_eq!(projection.native_reads(), reads_before);
         fixture.service.set_thread_read_control(
@@ -1152,7 +1153,9 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         },
         interval: Some(AcpCostInterval { start: 1, end: 2 }),
     });
-    sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(settled_prompt.clone())))?;
+    sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(
+        settled_prompt.clone(),
+    )))?;
     settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(!snapshot.health.statistics_pending);
@@ -1205,12 +1208,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         fixture.service.query_cost(member.agent.clone()).await?,
         snapshot.costs
     );
-    sink.try_submit_fact(StatisticsFact::AcpCost(cost(
-        "instance-1",
-        2,
-        "2.5",
-        false,
-    )))?;
+    sink.try_submit_fact(StatisticsFact::AcpCost(cost("instance-1", 2, "2.5", false)))?;
     settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     let usd = &snapshot.costs.actual.amounts[0];
@@ -1225,12 +1223,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
 
     // 同一事实重放：金额与材料不变，revision 只随可见状态（pending 往返）前进。
     sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(settled_prompt)))?;
-    sink.try_submit_fact(StatisticsFact::AcpCost(cost(
-        "instance-1",
-        3,
-        "2.5",
-        false,
-    )))?;
+    sink.try_submit_fact(StatisticsFact::AcpCost(cost("instance-1", 3, "2.5", false)))?;
     settle(&fixture.calls).await?;
     let replayed = fixture.service.query_agent(member.agent.clone()).await?;
     assert_eq!(replayed.totals, before_replay.totals);
@@ -1602,7 +1595,11 @@ async fn history_pages_by_keyset_without_gaps_or_repeats_within_one_second() -> 
             .service
             .query_history(
                 member.agent.clone(),
-                HistoryQuery { cursor: cursor.clone(), limit: 2, ..Default::default() },
+                HistoryQuery {
+                    cursor: cursor.clone(),
+                    limit: 2,
+                    ..Default::default()
+                },
             )
             .await?;
         pages += 1;
@@ -1687,7 +1684,11 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
         .await?;
     settle(&fixture.calls).await?;
     let admitted = fixture.calls.admitted_ticket();
-    assert!(native.try_admit_receipt(native_event("attempt-late", 5, "0.5")?).is_err());
+    assert!(
+        native
+            .try_admit_receipt(native_event("attempt-late", 5, "0.5")?)
+            .is_err()
+    );
     assert_eq!(fixture.calls.admitted_ticket(), admitted);
     for fact in [
         StatisticsFact::AcpTerminal(Box::new(terminal("acp:gen:2", 1, 1))),
@@ -2117,7 +2118,7 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
     assert_eq!(sink.execution(), &execution);
     let native = sink.native_call_sink(Some("run-1".into()))?;
     let admitted_before = fixture.calls.admitted_ticket();
-    native.try_admit_receipt(native_event("attempt-1", 40, "0.4")?);
+    let _ = native.try_admit_receipt(native_event("attempt-1", 40, "0.4")?);
     tokio::time::timeout(Duration::from_secs(60), async {
         while fixture.calls.admitted_ticket() <= admitted_before {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -2197,12 +2198,12 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     let sink = fixture.service.bind(member.execution("instance-1"));
     let native = sink.native_call_sink(Some("run-1".into()))?;
     let admitted = fixture.calls.admitted_ticket();
-    native.try_admit_receipt(native_generation_event("attempt-1", 0, 40, "0.4")?);
-    native.try_admit_receipt(native_generation_event("attempt-1", 1, 48, "0.5")?);
+    let _ = native.try_admit_receipt(native_generation_event("attempt-1", 0, 40, "0.4")?);
+    let _ = native.try_admit_receipt(native_generation_event("attempt-1", 1, 48, "0.5")?);
     for _ in 0..100 {
-        native.try_admit_receipt(native_generation_event("attempt-1", 0, 40, "0.4")?);
+        let _ = native.try_admit_receipt(native_generation_event("attempt-1", 0, 40, "0.4")?);
     }
-    native.try_admit_receipt(native_generation_event("attempt-1", 1, 48, "9.9")?);
+    let _ = native.try_admit_receipt(native_generation_event("attempt-1", 1, 48, "9.9")?);
     settle_native(&fixture.calls, admitted, 103).await?;
     assert_eq!(
         fixture.calls.admitted_ticket(),
@@ -2588,10 +2589,7 @@ async fn native_execution_end_revokes_the_lease_before_the_cancellable_join() ->
             end.as_mut().poll(&mut cx).is_ready(),
             "revocation completes synchronously with no forwarder task to join"
         );
-        assert!(
-            !registered(),
-            "the lease is revoked synchronously"
-        );
+        assert!(!registered(), "the lease is revoked synchronously");
         assert!(!live(), "the foreground state ended with the lease");
         drop(end);
 
@@ -2637,7 +2635,9 @@ async fn native_live_source_subscribes_only_while_observed_and_isolates_live_gap
     impl MockLiveSource {
         fn publish(&self, sample: ApiLiveSample) {
             *self.latest.lock().unwrap() = Some(Arc::new(sample.clone()));
-            let _ = self.bus.publish(API_LIVE_SAMPLE.at(self.key.clone()), sample);
+            let _ = self
+                .bus
+                .publish(API_LIVE_SAMPLE.at(self.key.clone()), sample);
         }
     }
 
@@ -2648,7 +2648,8 @@ async fn native_live_source_subscribes_only_while_observed_and_isolates_live_gap
 
         fn subscribe_api_sample(
             &self,
-        ) -> Result<pl_bus::Subscription<ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed> {
+        ) -> Result<pl_bus::Subscription<ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed>
+        {
             self.bus.subscribe(API_LIVE_SAMPLE.at(self.key.clone()))
         }
     }
@@ -2769,9 +2770,9 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
         .bind(second.clone())
         .native_call_sink(Some("run-b".into()))?;
     let admitted = fixture.calls.admitted_ticket();
-    native_first.try_admit_receipt(native_event("attempt-a", 10, "0.1")?);
-    native_second.try_admit_receipt(native_event("attempt-b-1", 20, "0.2")?);
-    native_second.try_admit_receipt(native_event("attempt-b-2", 30, "0.3")?);
+    let _ = native_first.try_admit_receipt(native_event("attempt-a", 10, "0.1")?);
+    let _ = native_second.try_admit_receipt(native_event("attempt-b-1", 20, "0.2")?);
+    let _ = native_second.try_admit_receipt(native_event("attempt-b-2", 30, "0.3")?);
     settle_native(&fixture.calls, admitted, 3).await?;
 
     let first_key = CallAgentKey::new(
@@ -2877,7 +2878,9 @@ async fn shutdown_records_writer_closed_once_and_invalid_live_clears_baseline() 
     impl MockSource {
         fn publish(&self, sample: ApiLiveSample) {
             *self.latest.lock().unwrap() = Some(Arc::new(sample.clone()));
-            let _ = self.bus.publish(API_LIVE_SAMPLE.at(self.key.clone()), sample);
+            let _ = self
+                .bus
+                .publish(API_LIVE_SAMPLE.at(self.key.clone()), sample);
         }
     }
 
@@ -2888,7 +2891,8 @@ async fn shutdown_records_writer_closed_once_and_invalid_live_clears_baseline() 
 
         fn subscribe_api_sample(
             &self,
-        ) -> Result<pl_bus::Subscription<ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed> {
+        ) -> Result<pl_bus::Subscription<ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed>
+        {
             self.bus.subscribe(API_LIVE_SAMPLE.at(self.key.clone()))
         }
     }
@@ -2959,7 +2963,12 @@ async fn shutdown_records_writer_closed_once_and_invalid_live_clears_baseline() 
     assert!(rate_is(&second, 10, 100));
 
     // Item 4: Invalid usage_status clears the differential baseline.
-    source.publish(sample(3, 1_200, 999, any_agent::usage::UsageStatus::Invalid));
+    source.publish(sample(
+        3,
+        1_200,
+        999,
+        any_agent::usage::UsageStatus::Invalid,
+    ));
     tokio::time::timeout(Duration::from_secs(5), async {
         while fixture
             .service

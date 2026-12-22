@@ -23,8 +23,7 @@ pub fn agent_watch(
 ) -> (StatisticsPublisher, AgentStatisticsWatch) {
     let agent = baseline.agent.clone();
     let baseline = Arc::new(baseline);
-    let (sender, receiver) =
-        tokio::sync::watch::channel(Publication::Snapshot(baseline, None));
+    let (sender, receiver) = tokio::sync::watch::channel(Publication::Snapshot(baseline, None));
     let watch = AgentStatisticsWatch {
         agent,
         receiver,

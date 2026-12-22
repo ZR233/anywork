@@ -205,9 +205,7 @@ impl State {
             return false;
         }
         let already_stopping = same && self.stopping();
-        if !same
-            && let Some(previous) = self.execution.take()
-        {
+        if !same && let Some(previous) = self.execution.take() {
             self.record_execution_ended(previous);
             self.clear_stream_buffer();
             self.clear_working_container();
@@ -878,7 +876,10 @@ impl LiveStatusDataLayer {
         if let Some(active) = foreground_model {
             let attempt_id = active.attempt_id.as_str();
             let generation = active.progress.observation().generation;
-            if state.stream_attempt_id.as_deref().is_some_and(|id| id != attempt_id)
+            if state
+                .stream_attempt_id
+                .as_deref()
+                .is_some_and(|id| id != attempt_id)
                 || (generation != state.model_generation && state.stream_item_id.is_some())
             {
                 state.clear_stream_buffer();
@@ -919,7 +920,11 @@ impl LiveStatusDataLayer {
                     ObservedPartIdentity::Aggregate {
                         channel: AggregateChannel::Reasoning,
                     } => {
-                        reasoning_parts.push(("aggregate:reasoning".to_owned(), part.text(), false));
+                        reasoning_parts.push((
+                            "aggregate:reasoning".to_owned(),
+                            part.text(),
+                            false,
+                        ));
                     }
                     ObservedPartIdentity::Provider(identity) => match identity.part {
                         ObservedPartKind::OutputText => {
@@ -927,7 +932,8 @@ impl LiveStatusDataLayer {
                             active_text_keys.insert(key, part.text());
                         }
                         ObservedPartKind::ReasoningText | ObservedPartKind::SummaryText => {
-                            let item_id = format!("{}:{}", identity.item_id, identity.content_index);
+                            let item_id =
+                                format!("{}:{}", identity.item_id, identity.content_index);
                             let is_summary = matches!(identity.part, ObservedPartKind::SummaryText);
                             reasoning_parts.push((item_id, part.text(), is_summary));
                         }
@@ -946,12 +952,7 @@ impl LiveStatusDataLayer {
             if active_text_part.is_none() {
                 for (item_id, text, is_summary) in reasoning_parts {
                     let (updated, immediate) = state.apply_reasoning_content(
-                        attempt_id,
-                        &item_id,
-                        &text,
-                        true,
-                        is_summary,
-                        now_ms,
+                        attempt_id, &item_id, &text, true, is_summary, now_ms,
                     );
                     if immediate {
                         changed |= updated;

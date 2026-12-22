@@ -123,7 +123,7 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
     store.start().await;
     // 未绑定身份的 Native 写入：账本/摘要/用量/样本都落库，身份列留空。
     for thread in ["thread-a", "thread-b"] {
-        store
+        let _ = store
             .native_call_sink(thread, thread, None)
             .try_admit_receipt(native_event(&format!("{thread}-call"), 10, 1.0)?);
     }
@@ -366,7 +366,7 @@ async fn native_terminal_replay_settles_once_and_conflicting_facts_never_overwri
             "instance-2",
         )?),
     );
-    other.try_admit_receipt(native_event("attempt-c", 5, 1.0)?);
+    let _ = other.try_admit_receipt(native_event("attempt-c", 5, 1.0)?);
     settle(&store).await?;
     assert!(store.last_error().unwrap().contains("already attributed"));
     assert_eq!(
@@ -519,7 +519,7 @@ async fn invalid_terminal_is_rejected_in_its_savepoint_and_kind_owns_record_iden
         None,
         Some(CallIdentity::new(owner.clone(), "native")?),
     );
-    native.try_admit_receipt(native_event("same-id", 10, 0.25)?);
+    let _ = native.try_admit_receipt(native_event("same-id", 10, 0.25)?);
     let mut bad = acp_terminal("invalid", false)?;
     let mut evidence: TerminalObservation = serde_json::from_str(&bad.observation_json)?;
     evidence.record_id = "different".into();
@@ -756,7 +756,7 @@ async fn global_rollup_narrows_after_merging_at_decimal_capacity() -> Result<()>
     ] {
         let mut receipt = native_receipt(id, 10, 0.0)?;
         receipt.billing.accounting.costs = crate::test_support::estimated_usd(amount);
-        store
+        let _ = store
             .native_call_sink_for_agent(
                 session,
                 id,
@@ -788,7 +788,7 @@ async fn global_rollup_narrows_after_merging_at_decimal_capacity() -> Result<()>
 
     let mut receipt = native_receipt("excess", 10, 0.0)?;
     receipt.billing.accounting.costs = crate::test_support::estimated_usd("1");
-    store
+    let _ = store
         .native_call_sink_for_agent(
             "a",
             "excess",
@@ -937,7 +937,7 @@ async fn session_rollups_are_exact_through_multiple_agents_backfill_and_deletion
     let precise = "0.1234567890123456789012345678";
     let mut receipt = native_receipt("precise", 10, 0.125)?;
     receipt.billing.accounting.costs = crate::test_support::estimated_usd(precise);
-    sink("alpha-thread", alpha.clone())?.try_admit_receipt(receipt_event(receipt)?);
+    let _ = sink("alpha-thread", alpha.clone())?.try_admit_receipt(receipt_event(receipt)?);
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_session_rollup(&store, "session").await?;
     let first = store.session_cost_rollups().await?;
@@ -949,8 +949,8 @@ async fn session_rollups_are_exact_through_multiple_agents_backfill_and_deletion
 
     let mut other = native_receipt("beta", 10, 0.25)?;
     other.billing.purpose = Some("review".into());
-    sink("beta-thread", beta.clone())?.try_admit_receipt(receipt_event(other)?);
-    store
+    let _ = sink("beta-thread", beta.clone())?.try_admit_receipt(receipt_event(other)?);
+    let _ = store
         .native_call_sink("unbound", "legacy", None)
         .try_admit_receipt(native_event("legacy", 10, 0.5)?);
     assert!(flush_material(&store).await?.failures.is_empty());
@@ -1225,7 +1225,7 @@ async fn session_cost_cut_retains_registration_without_retaining_wake_channel() 
     let view = signal.progress_view();
     let initial = view.progress_cut()?;
     let id = CallIdentity::new(agent(session.as_str(), "root")?, "session-cost-view")?;
-    store
+    let _ = store
         .native_call_sink_for_agent("root", "root", None, Some(id))
         .try_admit_receipt(native_event("view-call", 10, 0.25)?);
     assert!(flush_material(&store).await?.failures.is_empty());
@@ -1266,7 +1266,7 @@ async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Re
     let mut idle = store.subscribe_session_costs(&pl_protocol::SessionId::new("idle")?);
     for (session, id) in [("first", "alpha"), ("second", "beta"), ("first", "gamma")] {
         let identity = CallIdentity::new(agent(session, id)?, "instance")?;
-        store
+        let _ = store
             .native_call_sink_for_agent(session, id, None, Some(identity))
             .try_admit_receipt(native_event(id, 10, 0.25)?);
     }
@@ -1615,7 +1615,7 @@ async fn thread_deletion_and_identity_backfill_move_committed_costs() -> Result<
         Some(CallIdentity::new(agent.clone(), "instance-1")?),
     );
     let _ = sink.try_admit_receipt(native_event("initial", 12, 0.25)?);
-    store
+    let _ = store
         .native_call_sink("root", "legacy", None)
         .try_admit_receipt(native_event("unbound", 12, 0.5)?);
     assert!(flush_material(&store).await?.failures.is_empty());
@@ -1668,7 +1668,7 @@ async fn appending_native_and_other_remote_costs_ignores_an_unrelated_head() -> 
     let mut different = cost(0.5, 2, Fresh, "USD", "target")?;
     different.observation.session.account_id = "other-account".into();
     store.admit_acp_cost(different)?;
-    store
+    let _ = store
         .native_call_sink_for_agent(
             "root",
             "native-thread",
@@ -1901,7 +1901,7 @@ async fn native_and_acp_share_admission_capacity_including_the_in_flight_batch()
     );
     let receipt = native_event("replayed", 10, 1.0)?;
     for _ in 0..MAX_QUEUE_MUTATIONS {
-        native.try_admit_receipt(receipt.clone());
+        let _ = native.try_admit_receipt(receipt.clone());
     }
     let before = store.admitted_ticket();
     assert_eq!(before, MAX_QUEUE_MUTATIONS as u64);
@@ -2791,8 +2791,8 @@ async fn run_ledger_isolates_run_and_folds_committed_retry_receipts() -> Result<
     let _ = sink.try_admit_receipt(failed.clone());
     let _ = sink.try_admit_receipt(failed);
     let _ = sink.try_admit_receipt(native_event("success", 3, 0.03)?);
-    other_run.try_admit_receipt(native_event("other-run", 100, 1.0)?);
-    other_thread.try_admit_receipt(native_event("other-thread", 200, 2.0)?);
+    let _ = other_run.try_admit_receipt(native_event("other-run", 100, 1.0)?);
+    let _ = other_thread.try_admit_receipt(native_event("other-thread", 200, 2.0)?);
 
     store.stop_best_effort();
     store.join_stopped_writer().await?;

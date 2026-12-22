@@ -8,8 +8,8 @@ use pl_protocol::{AgentId, FirstOutputSource, SessionId, ThreadId};
 use pl_studio_statistics::ledger::calls::{CallAgentKey, CallsStore};
 use pl_studio_statistics::service::{AgentDirectory, ResolvedAgent, StatisticsService};
 use pl_studio_statistics::{
-    AdmissionGapReason, AgentExecutionKey, AgentKey, AgentUsageAccumulator, Completeness,
-    Evidence, HistoryQuery, ObservationUnit, Outcome, RunCorrelation, Source, StatisticsFact,
+    AdmissionGapReason, AgentExecutionKey, AgentKey, AgentUsageAccumulator, Completeness, Evidence,
+    HistoryQuery, ObservationUnit, Outcome, RunCorrelation, Source, StatisticsFact,
     StatisticsGapKind, TerminalObservation, TimingObservation, UsageContribution, UsageCosts,
     UsageCounters, UsageReportStatus,
 };
@@ -101,14 +101,32 @@ fn per_field_coverage_isolates_missing_reasoning_from_input_and_cache_rate() {
     acc.apply_change(None, Some(&contrib)).unwrap();
     let (totals, overflowed) = acc.snapshot();
     assert!(!overflowed);
-    assert_eq!(totals.measured.input_tokens.completeness, Completeness::Complete);
-    assert_eq!(totals.measured.output_tokens.completeness, Completeness::Complete);
-    assert_eq!(totals.measured.cache_read_tokens.completeness, Completeness::Complete);
+    assert_eq!(
+        totals.measured.input_tokens.completeness,
+        Completeness::Complete
+    );
+    assert_eq!(
+        totals.measured.output_tokens.completeness,
+        Completeness::Complete
+    );
+    assert_eq!(
+        totals.measured.cache_read_tokens.completeness,
+        Completeness::Complete
+    );
     assert_eq!(totals.measured.cache_write_tokens.known, 0);
-    assert_eq!(totals.measured.cache_write_tokens.completeness, Completeness::Complete);
+    assert_eq!(
+        totals.measured.cache_write_tokens.completeness,
+        Completeness::Complete
+    );
     assert_eq!(totals.measured.cache_write_tokens.covered, 1);
-    assert_eq!(totals.measured.total_tokens.completeness, Completeness::Complete);
-    assert_eq!(totals.measured.reasoning_tokens.completeness, Completeness::Unknown);
+    assert_eq!(
+        totals.measured.total_tokens.completeness,
+        Completeness::Complete
+    );
+    assert_eq!(
+        totals.measured.reasoning_tokens.completeness,
+        Completeness::Unknown
+    );
     assert!(
         totals
             .measured
@@ -137,15 +155,39 @@ fn per_field_coverage_isolates_missing_reasoning_from_input_and_cache_rate() {
 #[test]
 fn non_terminal_and_invalid_cache_pairs_are_excluded_from_hit_rate() {
     let valid = UsageContribution::from_terminal(
-        &native_obs("ok", Some(100), Some(10), Some(25), Some(0), Some(0), Some(110)),
+        &native_obs(
+            "ok",
+            Some(100),
+            Some(10),
+            Some(25),
+            Some(0),
+            Some(0),
+            Some(110),
+        ),
         Some(true),
     );
     let non_term = UsageContribution::from_terminal(
-        &native_obs("nt", Some(200), Some(10), Some(100), Some(0), Some(0), Some(210)),
+        &native_obs(
+            "nt",
+            Some(200),
+            Some(10),
+            Some(100),
+            Some(0),
+            Some(0),
+            Some(210),
+        ),
         Some(false),
     );
     let invalid_pair = UsageContribution::from_terminal(
-        &native_obs("bad", Some(50), Some(10), Some(40), Some(20), Some(0), Some(60)),
+        &native_obs(
+            "bad",
+            Some(50),
+            Some(10),
+            Some(40),
+            Some(20),
+            Some(0),
+            Some(60),
+        ),
         Some(true),
     );
     let mut acc = AgentUsageAccumulator::default();
@@ -199,16 +241,26 @@ async fn admission_gaps_persist_across_reopen_and_live_gap_stays_isolated() -> a
     // LiveGap must NEVER enter statistics_admission_gaps or set statistics_gap.
     sink.mark_gap(StatisticsGapKind::LiveGap);
     // Admit one valid ACP terminal, then end execution and attempt 20 rejected durable facts.
-    let mut valid = native_obs("acp:gen:1", Some(10), Some(5), Some(2), Some(0), Some(0), Some(15));
+    let mut valid = native_obs(
+        "acp:gen:1",
+        Some(10),
+        Some(5),
+        Some(2),
+        Some(0),
+        Some(0),
+        Some(15),
+    );
     valid.unit = ObservationUnit::AcpPrompt;
     valid.source = Source::AcpProtocol;
     let ticket = sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(valid)))?;
     assert!(ticket.0 > 0);
-    service.end_native_execution(&AgentExecutionKey {
-        agent: agent.clone(),
-        thread_id: thread_id.clone(),
-        instance_id: "inst-1".into(),
-    }).await;
+    service
+        .end_native_execution(&AgentExecutionKey {
+            agent: agent.clone(),
+            thread_id: thread_id.clone(),
+            instance_id: "inst-1".into(),
+        })
+        .await;
     for index in 0..20 {
         let mut rejected = native_obs(
             &format!("acp:rej:{index}"),
@@ -248,7 +300,10 @@ async fn admission_gaps_persist_across_reopen_and_live_gap_stays_isolated() -> a
     assert!(!gap.recent_record_ids.contains(&"acp:rej:0".to_owned()));
     // Existing settled counters remain intact, demoted to Partial with LedgerAdmissionGap.
     assert_eq!(snapshot.totals.measured.input_tokens.known, 10);
-    assert_eq!(snapshot.totals.measured.input_tokens.completeness, Completeness::Partial);
+    assert_eq!(
+        snapshot.totals.measured.input_tokens.completeness,
+        Completeness::Partial
+    );
     assert!(
         snapshot
             .totals
@@ -272,22 +327,34 @@ async fn history_query_filters_missing_only_and_specific_field_via_keyset() -> a
     let thread_id = ThreadId::new("thread-filter")?;
     let directory = Arc::new(StaticDirectory(agent.clone(), thread_id.clone()));
     let calls = CallsStore::open(&db_path).await?;
-    let service = StatisticsService::with_owner(
-        calls,
-        "filter-epoch".into(),
-        directory,
-        pl_bus::Bus::new(),
-    );
+    let service =
+        StatisticsService::with_owner(calls, "filter-epoch".into(), directory, pl_bus::Bus::new());
     let sink = service.bind(AgentExecutionKey {
         agent: agent.clone(),
         thread_id: thread_id.clone(),
         instance_id: "inst-filter".into(),
     });
-    let mut complete = native_obs("acp:f:1", Some(10), Some(5), Some(2), Some(0), Some(1), Some(15));
+    let mut complete = native_obs(
+        "acp:f:1",
+        Some(10),
+        Some(5),
+        Some(2),
+        Some(0),
+        Some(1),
+        Some(15),
+    );
     complete.unit = ObservationUnit::AcpPrompt;
     complete.source = Source::AcpProtocol;
     complete.completed_at = 100;
-    let mut missing_reasoning = native_obs("acp:f:2", Some(10), Some(5), Some(2), Some(0), None, Some(15));
+    let mut missing_reasoning = native_obs(
+        "acp:f:2",
+        Some(10),
+        Some(5),
+        Some(2),
+        Some(0),
+        None,
+        Some(15),
+    );
     missing_reasoning.unit = ObservationUnit::AcpPrompt;
     missing_reasoning.source = Source::AcpProtocol;
     missing_reasoning.completed_at = 200;
@@ -303,7 +370,8 @@ async fn history_query_filters_missing_only_and_specific_field_via_keyset() -> a
     // Reopen to query settled history.
     let calls = CallsStore::open(&db_path).await?;
     let directory = Arc::new(StaticDirectory(agent.clone(), thread_id));
-    let service = StatisticsService::with_owner(calls, "filter-2".into(), directory, pl_bus::Bus::new());
+    let service =
+        StatisticsService::with_owner(calls, "filter-2".into(), directory, pl_bus::Bus::new());
     let missing_page = service
         .query_history(
             agent.clone(),

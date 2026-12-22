@@ -27,8 +27,12 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
   static double? fixtureOutputSpeed(AgentKey agent) =>
       agent.sessionId == agent.agentId ? _tokensPerSecond[agent.agentId] : null;
 
-  AgentStatisticsSnapshot? snapshotOf(AgentKey agent) =>
-      buildFixtureSnapshot(agent, readRuntime: readRuntime, now: _now, ownerEpoch: _ownerEpoch);
+  AgentStatisticsSnapshot? snapshotOf(AgentKey agent) => buildFixtureSnapshot(
+    agent,
+    readRuntime: readRuntime,
+    now: _now,
+    ownerEpoch: _ownerEpoch,
+  );
 
   static AgentStatisticsSnapshot? buildFixtureSnapshot(
     AgentKey agent, {

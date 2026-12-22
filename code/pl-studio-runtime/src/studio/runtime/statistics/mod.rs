@@ -268,9 +268,14 @@ pub(crate) async fn open_statistics_service(
         ThreadWriteBehindWriter::new(store.product().clone()),
         bus.clone(),
     );
-    let calls = CallsStore::open_with_bus(&store.product().paths().calls_database(), bus.clone())
-        .await?;
-    Ok(new_statistics_service(calls, directory_state, owner_epoch, bus))
+    let calls =
+        CallsStore::open_with_bus(&store.product().paths().calls_database(), bus.clone()).await?;
+    Ok(new_statistics_service(
+        calls,
+        directory_state,
+        owner_epoch,
+        bus,
+    ))
 }
 
 /// 全局性能投影的 Runtime 观察接线：`LatestObservation` 句柄保持在 Runtime 侧。

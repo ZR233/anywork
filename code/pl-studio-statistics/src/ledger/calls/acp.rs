@@ -420,9 +420,11 @@ pub(super) async fn apply_generation(
                 fact.record_id
             );
             update_acp_generation_observation(db, &fact.record_id, &fact.observation_json).await?;
-            changes
-                .usage
-                .push(usage::UsageChange::terminal(Some(&previous), &observation, None));
+            changes.usage.push(usage::UsageChange::terminal(
+                Some(&previous),
+                &observation,
+                None,
+            ));
         }
         None => {
             ensure!(

@@ -159,13 +159,9 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
     measured: frb.BridgeTokenCounters(
       inputTokens: _counter(100, _complete, 1, 1),
       outputTokens: _counter(320, _complete, 1, 1),
-      cacheReadTokens: _counter(
-        0,
-        _unknown,
-        0,
-        1,
-        [frb.BridgeCoverageReason.providerUnreported],
-      ),
+      cacheReadTokens: _counter(0, _unknown, 0, 1, [
+        frb.BridgeCoverageReason.providerUnreported,
+      ]),
       cacheWriteTokens: _counter(0, _unknown),
       reasoningTokens: _counter(0, _unknown),
       totalTokens: _counter(420, _complete, 1, 1),
@@ -246,10 +242,9 @@ void main() {
         expect(snapshot.totals.measured.inputTokens.covered, 1);
         expect(snapshot.totals.measured.inputTokens.applicable, 1);
         expect(snapshot.totals.measured.totalTokens.known, 420);
-        expect(
-          snapshot.totals.measured.cacheReadTokens.reasons,
-          [CoverageReason.providerUnreported],
-        );
+        expect(snapshot.totals.measured.cacheReadTokens.reasons, [
+          CoverageReason.providerUnreported,
+        ]);
         expect(snapshot.totals.nativeCacheUsage.applicableCount, 1);
         expect(snapshot.totals.nativeCacheUsage.hitRate, 0.25);
 
@@ -261,23 +256,26 @@ void main() {
           AdmissionGapReason.queueFull,
         );
         expect(snapshot.health.admissionGaps.single.count, 2);
-        expect(
-          snapshot.health.admissionGaps.single.recentRecordIds,
-          ['inf-1', 'inf-2'],
-        );
+        expect(snapshot.health.admissionGaps.single.recentRecordIds, [
+          'inf-1',
+          'inf-2',
+        ]);
       },
     );
 
-    test('decodeFrbObservationValue maps StudioObservation.agentStatistics', () {
-      final decoded = decodeFrbObservationValue(
-        StudioObservation.agentStatistics.requestFor(_agent),
-        frb_obs.BridgeObservationValue.agentStatistics(_bridgeSnapshot),
-      );
-      expect(decoded, isA<AgentStatisticsSnapshot>());
-      final snapshot = decoded as AgentStatisticsSnapshot;
-      expect(snapshot.agent, _agent);
-      expect(snapshot.revision, 7);
-    });
+    test(
+      'decodeFrbObservationValue maps StudioObservation.agentStatistics',
+      () {
+        final decoded = decodeFrbObservationValue(
+          StudioObservation.agentStatistics.requestFor(_agent),
+          frb_obs.BridgeObservationValue.agentStatistics(_bridgeSnapshot),
+        );
+        expect(decoded, isA<AgentStatisticsSnapshot>());
+        final snapshot = decoded as AgentStatisticsSnapshot;
+        expect(snapshot.agent, _agent);
+        expect(snapshot.revision, 7);
+      },
+    );
 
     test('history cursors and usage fields round-trip through the bridge', () {
       expect(historyCursorToFrb(null), isNull);
@@ -313,16 +311,16 @@ void main() {
         ),
       );
       final observation = page.items.first.observation;
+      expect(observation.fieldIssues, const [
+        FieldDiagnostic(
+          field: UsageField.reasoning,
+          reason: CoverageReason.providerUnreported,
+        ),
+      ]);
       expect(
-        observation.fieldIssues,
-        const [
-          FieldDiagnostic(
-            field: UsageField.reasoning,
-            reason: CoverageReason.providerUnreported,
-          ),
-        ],
+        observation.costs.standard.value.amount!.amount,
+        '0.000000000000000025',
       );
-      expect(observation.costs.standard.value.amount!.amount, '0.000000000000000025');
       expect(page.nextCursor!.recordId, 'record-1');
     });
 

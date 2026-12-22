@@ -28,7 +28,8 @@ impl WriterFixture {
         );
         let store = StudioStore::open(root.join("data/studio.sqlite")).await?;
         let calls =
-            CallsStore::prepare_with_bus(&store.paths().calls_database(), pl_bus::Bus::new()).await?;
+            CallsStore::prepare_with_bus(&store.paths().calls_database(), pl_bus::Bus::new())
+                .await?;
         calls.start().await;
         let mut fixture = Self {
             store,

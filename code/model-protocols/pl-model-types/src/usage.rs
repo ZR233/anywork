@@ -419,7 +419,10 @@ impl FieldCoverage {
             (&mut self.non_terminal, other.non_terminal),
             (&mut self.not_applicable, other.not_applicable),
             (&mut self.legacy_unknown, other.legacy_unknown),
-            (&mut self.cancelled_before_usage, other.cancelled_before_usage),
+            (
+                &mut self.cancelled_before_usage,
+                other.cancelled_before_usage,
+            ),
         ] {
             if let Some(next) = dst.checked_add(src) {
                 *dst = next;
@@ -732,11 +735,7 @@ pub fn normalize_field_reports(
     } else {
         match usage.reasoning_tokens {
             None => FieldReport::Unreported,
-            Some(reasoning)
-                if usage
-                    .output_tokens
-                    .is_some_and(|output| reasoning > output) =>
-            {
+            Some(reasoning) if usage.output_tokens.is_some_and(|output| reasoning > output) => {
                 FieldReport::Invalid(FieldInvalidReason::Inconsistent)
             }
             Some(reasoning) => FieldReport::Reported(reasoning),
@@ -792,7 +791,9 @@ pub fn normalize_field_reports(
             .checked_add(usage.cache_write_tokens.unwrap_or(0));
         match cached_sum {
             None => CachePairReport::Invalid(FieldInvalidReason::Overflow),
-            Some(sum) if sum > input_v => CachePairReport::Invalid(FieldInvalidReason::Inconsistent),
+            Some(sum) if sum > input_v => {
+                CachePairReport::Invalid(FieldInvalidReason::Inconsistent)
+            }
             Some(_) => match usage.cache_read_tokens {
                 Some(read_v) if is_non_terminal => CachePairReport::NonTerminal {
                     input_tokens: input_v,
@@ -1058,8 +1059,12 @@ mod tests {
     #[test]
     fn missing_cache_read_never_contaminates_input_output_or_reasoning() {
         let sample = usage(Some(100), Some(20), None, None, None, Some(5));
-        let reports =
-            normalize_field_reports(&sample, UsageOutcome::Succeeded, Some(true), UsageFieldMask::ALL);
+        let reports = normalize_field_reports(
+            &sample,
+            UsageOutcome::Succeeded,
+            Some(true),
+            UsageFieldMask::ALL,
+        );
         let mut coverages = UsageFieldCoverages::default();
         coverages.apply_reports(&reports, UsageOutcome::Succeeded, Some(true));
 
@@ -1080,9 +1085,15 @@ mod tests {
             Completeness::Complete
         );
 
-        assert_eq!(coverages.cache_read.completeness(false), Completeness::Unknown);
         assert_eq!(
-            (coverages.cache_read.covered(), coverages.cache_read.applicable()),
+            coverages.cache_read.completeness(false),
+            Completeness::Unknown
+        );
+        assert_eq!(
+            (
+                coverages.cache_read.covered(),
+                coverages.cache_read.applicable()
+            ),
             (0, 1)
         );
         assert_eq!(
@@ -1107,9 +1118,15 @@ mod tests {
             );
             all_none.apply_reports(&r, UsageOutcome::Succeeded, Some(true));
         }
-        assert_eq!(all_none.reasoning.completeness(false), Completeness::Unknown);
         assert_eq!(
-            (all_none.reasoning.covered(), all_none.reasoning.applicable()),
+            all_none.reasoning.completeness(false),
+            Completeness::Unknown
+        );
+        assert_eq!(
+            (
+                all_none.reasoning.covered(),
+                all_none.reasoning.applicable()
+            ),
             (0, 2)
         );
         assert_eq!(
@@ -1131,7 +1148,10 @@ mod tests {
             Completeness::Complete
         );
         assert_eq!(
-            (zero_only.reasoning.covered(), zero_only.reasoning.applicable()),
+            (
+                zero_only.reasoning.covered(),
+                zero_only.reasoning.applicable()
+            ),
             (1, 1)
         );
         assert!(zero_only.reasoning.reasons(false).is_empty());
@@ -1147,7 +1167,10 @@ mod tests {
         mixed.apply_reports(&r_zero, UsageOutcome::Succeeded, Some(true));
         assert_eq!(mixed.reasoning.known_u64(), (0, false));
         assert_eq!(mixed.reasoning.completeness(false), Completeness::Partial);
-        assert_eq!((mixed.reasoning.covered(), mixed.reasoning.applicable()), (1, 2));
+        assert_eq!(
+            (mixed.reasoning.covered(), mixed.reasoning.applicable()),
+            (1, 2)
+        );
         assert_eq!(
             mixed.reasoning.reasons(false).iter(),
             vec![CoverageReason::ProviderUnreported]
@@ -1218,7 +1241,10 @@ mod tests {
         );
         assert_eq!(r_total.input, FieldReport::Reported(100));
         assert_eq!(r_total.output, FieldReport::Reported(20));
-        assert_eq!(r_total.total, FieldReport::Invalid(FieldInvalidReason::Inconsistent));
+        assert_eq!(
+            r_total.total,
+            FieldReport::Invalid(FieldInvalidReason::Inconsistent)
+        );
         assert_eq!(r_total.context_tokens, None);
 
         let bad_cache = usage(Some(100), Some(20), Some(120), Some(120), None, None);
@@ -1299,7 +1325,11 @@ mod tests {
         assert_eq!(cov.known_u64(), (u64::MAX, false));
         assert_eq!(cov.completeness(false), Completeness::Complete);
 
-        cov.apply_report(FieldReport::Reported(1), UsageOutcome::Succeeded, Some(true));
+        cov.apply_report(
+            FieldReport::Reported(1),
+            UsageOutcome::Succeeded,
+            Some(true),
+        );
         assert_eq!(cov.sum, u128::from(u64::MAX) + 1);
         assert!(cov.overflow);
         assert_eq!(cov.known_u64(), (0, true));
@@ -1311,7 +1341,11 @@ mod tests {
         let restored: FieldCoverage = serde_json::from_str(&json).unwrap();
         assert_eq!(restored, cov);
 
-        cov.retract_report(FieldReport::Reported(1), UsageOutcome::Succeeded, Some(true));
+        cov.retract_report(
+            FieldReport::Reported(1),
+            UsageOutcome::Succeeded,
+            Some(true),
+        );
         assert_eq!(cov.sum, u128::from(u64::MAX));
         assert!(!cov.overflow);
         assert_eq!(cov.known_u64(), (u64::MAX, false));
@@ -1342,7 +1376,10 @@ mod tests {
         );
         assert_eq!(na.applicable(), 0);
         assert_eq!(na.completeness(false), Completeness::Unknown);
-        assert_eq!(na.reasons(false).iter(), vec![CoverageReason::NotApplicable]);
+        assert_eq!(
+            na.reasons(false).iter(),
+            vec![CoverageReason::NotApplicable]
+        );
 
         na.apply_report(
             FieldReport::Reported(0),
@@ -1385,8 +1422,16 @@ mod tests {
         assert_eq!(decoded, reasons);
 
         let samples = [
-            (FieldReport::Reported(100), UsageOutcome::Succeeded, Some(true)),
-            (FieldReport::Reported(50), UsageOutcome::Succeeded, Some(false)),
+            (
+                FieldReport::Reported(100),
+                UsageOutcome::Succeeded,
+                Some(true),
+            ),
+            (
+                FieldReport::Reported(50),
+                UsageOutcome::Succeeded,
+                Some(false),
+            ),
             (FieldReport::Unreported, UsageOutcome::Cancelled, Some(true)),
             (FieldReport::Unreported, UsageOutcome::Succeeded, Some(true)),
             (
@@ -1394,8 +1439,16 @@ mod tests {
                 UsageOutcome::Succeeded,
                 Some(true),
             ),
-            (FieldReport::Estimated(99), UsageOutcome::Succeeded, Some(true)),
-            (FieldReport::NotApplicable, UsageOutcome::Succeeded, Some(true)),
+            (
+                FieldReport::Estimated(99),
+                UsageOutcome::Succeeded,
+                Some(true),
+            ),
+            (
+                FieldReport::NotApplicable,
+                UsageOutcome::Succeeded,
+                Some(true),
+            ),
         ];
         let mut acc = FieldCoverage::default();
         let mut batch = FieldCoverage::default();
@@ -1430,14 +1483,25 @@ mod tests {
             reported: u64::MAX,
             ..FieldCoverage::default()
         };
-        counter_ov.apply_report(FieldReport::Reported(5), UsageOutcome::Succeeded, Some(true));
+        counter_ov.apply_report(
+            FieldReport::Reported(5),
+            UsageOutcome::Succeeded,
+            Some(true),
+        );
         assert!(counter_ov.overflow);
         assert_eq!(counter_ov.known_u64(), (0, true));
         assert_eq!(counter_ov.completeness(false), Completeness::Partial);
-        assert_eq!(counter_ov.reasons(false).iter(), vec![CoverageReason::Overflow]);
+        assert_eq!(
+            counter_ov.reasons(false).iter(),
+            vec![CoverageReason::Overflow]
+        );
 
         // Retracting brings sum well under u64::MAX, but lost counter precision stays sticky.
-        counter_ov.retract_report(FieldReport::Reported(5), UsageOutcome::Succeeded, Some(true));
+        counter_ov.retract_report(
+            FieldReport::Reported(5),
+            UsageOutcome::Succeeded,
+            Some(true),
+        );
         assert!(counter_ov.overflow);
         assert_eq!(counter_ov.known_u64(), (0, true));
 
@@ -1455,7 +1519,11 @@ mod tests {
         let mut dst = FieldCoverage::default();
         dst.merge(&external);
         assert!(dst.overflow);
-        dst.retract_report(FieldReport::Reported(1), UsageOutcome::Succeeded, Some(true));
+        dst.retract_report(
+            FieldReport::Reported(1),
+            UsageOutcome::Succeeded,
+            Some(true),
+        );
         assert!(dst.overflow);
 
         // u128 sum overflow stays sticky too.
@@ -1464,9 +1532,17 @@ mod tests {
             reported: 1,
             ..FieldCoverage::default()
         };
-        wide_ov.apply_report(FieldReport::Reported(1), UsageOutcome::Succeeded, Some(true));
+        wide_ov.apply_report(
+            FieldReport::Reported(1),
+            UsageOutcome::Succeeded,
+            Some(true),
+        );
         assert!(wide_ov.overflow);
-        wide_ov.retract_report(FieldReport::Reported(1), UsageOutcome::Succeeded, Some(true));
+        wide_ov.retract_report(
+            FieldReport::Reported(1),
+            UsageOutcome::Succeeded,
+            Some(true),
+        );
         assert!(wide_ov.overflow);
     }
 }

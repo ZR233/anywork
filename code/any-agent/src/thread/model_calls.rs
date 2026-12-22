@@ -50,7 +50,10 @@ struct AuxiliaryCallSink {
 }
 
 impl ApiCallEventSink for AuxiliaryCallSink {
-    fn try_admit_receipt(&self, event: ApiCallEvent) -> Result<ReceiptTicket, ReceiptAdmissionError> {
+    fn try_admit_receipt(
+        &self,
+        event: ApiCallEvent,
+    ) -> Result<ReceiptTicket, ReceiptAdmissionError> {
         // The port stamps the outer identity. Validate the frozen body before claiming a generation.
         if let Err(error) = pl_model::runtime::model_sub_attempt_receipt(&event) {
             let rejected_count = self.pending.record_rejection();

@@ -65,7 +65,9 @@ impl UsageContribution {
                     is_terminal,
                     UsageFieldMask::ALL,
                 );
-                contribution.measured.apply_reports(&reports, outcome, is_terminal);
+                contribution
+                    .measured
+                    .apply_reports(&reports, outcome, is_terminal);
                 if observation.unit == ObservationUnit::ApiAttempt {
                     contribution.cache.apply_pair(&reports.cache_pair, outcome);
                 }
@@ -77,7 +79,9 @@ impl UsageContribution {
                     is_terminal,
                     UsageFieldMask::ALL,
                 );
-                contribution.estimated.apply_reports(&reports, outcome, is_terminal);
+                contribution
+                    .estimated
+                    .apply_reports(&reports, outcome, is_terminal);
             }
             Evidence::Unknown => {
                 // Unknown-evidence stripped ACP prompt (superseded by AGY generations) contributes
@@ -135,13 +139,14 @@ impl UsageContribution {
             coverage
         };
         if has_calls || totals.prompt_tokens > 0 || totals.completion_tokens > 0 {
-            let mut calls = FieldCoverage::default();
-            calls.sum = u128::from(totals.inference_count);
-            calls.reported = u64::from(has_calls && !summary.diagnostics.counts_overflowed);
-            calls.legacy_unknown = u64::from(
-                summary.diagnostics.legacy_unknown || summary.diagnostics.counts_overflowed,
-            );
-            contribution.native_inference_calls = calls;
+            contribution.native_inference_calls = FieldCoverage {
+                sum: u128::from(totals.inference_count),
+                reported: u64::from(has_calls && !summary.diagnostics.counts_overflowed),
+                legacy_unknown: u64::from(
+                    summary.diagnostics.legacy_unknown || summary.diagnostics.counts_overflowed,
+                ),
+                ..FieldCoverage::default()
+            };
         }
         contribution.measured = PopulationCoverage {
             input: legacy_field(totals.prompt_tokens, totals.prompt_tokens > 0),
@@ -163,20 +168,28 @@ impl UsageContribution {
         for outcome in &summary.diagnostics.by_outcome {
             match outcome.outcome {
                 UsageOutcome::Succeeded => {
-                    contribution.native_api_attempts.succeeded =
-                        contribution.native_api_attempts.succeeded.saturating_add(outcome.calls);
+                    contribution.native_api_attempts.succeeded = contribution
+                        .native_api_attempts
+                        .succeeded
+                        .saturating_add(outcome.calls);
                 }
                 UsageOutcome::Failed => {
-                    contribution.native_api_attempts.failed =
-                        contribution.native_api_attempts.failed.saturating_add(outcome.calls);
+                    contribution.native_api_attempts.failed = contribution
+                        .native_api_attempts
+                        .failed
+                        .saturating_add(outcome.calls);
                 }
                 UsageOutcome::Cancelled => {
-                    contribution.native_api_attempts.cancelled =
-                        contribution.native_api_attempts.cancelled.saturating_add(outcome.calls);
+                    contribution.native_api_attempts.cancelled = contribution
+                        .native_api_attempts
+                        .cancelled
+                        .saturating_add(outcome.calls);
                 }
                 UsageOutcome::Rejected | UsageOutcome::Interrupted => {
-                    contribution.native_api_attempts.unknown =
-                        contribution.native_api_attempts.unknown.saturating_add(outcome.calls);
+                    contribution.native_api_attempts.unknown = contribution
+                        .native_api_attempts
+                        .unknown
+                        .saturating_add(outcome.calls);
                 }
             }
         }
@@ -596,12 +609,7 @@ impl CacheCoverageAccumulator {
             _ => {
                 *overflowed = true;
                 reasons.insert(CoverageReason::Overflow);
-                (
-                    u64::try_from(self.sample_count).unwrap_or(0),
-                    0,
-                    0,
-                    true,
-                )
+                (u64::try_from(self.sample_count).unwrap_or(0), 0, 0, true)
             }
         };
         let applicable_count = sample_count.saturating_add(unconfirmed);

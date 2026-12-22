@@ -284,8 +284,7 @@ pub(super) async fn rebuild_from_ledger(db: &impl ConnectionTrait) -> Result<boo
             match kind.as_str() {
                 "native" => {
                     seen_native_threads.insert(thread_id.clone());
-                    let (terminal, is_terminal, receipt_opt) =
-                        agent_read::native_row_decoded(row)?;
+                    let (terminal, is_terminal, receipt_opt) = agent_read::native_row_decoded(row)?;
                     if let Some(receipt) = receipt_opt {
                         let summary = thread_summaries.entry(thread_id.clone()).or_default();
                         native::fold_receipt(summary, &thread_id, &receipt);

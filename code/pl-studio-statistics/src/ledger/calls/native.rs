@@ -50,9 +50,9 @@ impl NativeCallSink {
         self.writer
             .admit_mutation(CallMutation::Native(Box::new(event)))
             .map_err(|error| {
-                let reason = if self.writer.stopping.load(Ordering::Acquire) {
-                    crate::StatisticsAdmissionError::Closed
-                } else if error.to_string().contains("deleted") {
+                let reason = if self.writer.stopping.load(Ordering::Acquire)
+                    || error.to_string().contains("deleted")
+                {
                     crate::StatisticsAdmissionError::Closed
                 } else {
                     crate::StatisticsAdmissionError::QueueFull
@@ -65,17 +65,6 @@ impl NativeCallSink {
                 );
                 reason
             })
-    }
-
-    /// Records a receipt rejected because its execution lease stopped admitting.
-    #[cfg(test)]
-    pub(crate) fn record_rejected_receipt(&self, record_id: Option<&str>) {
-        self.writer.record_admission_loss_detailed(
-            self.identity.as_ref().map(|identity| &identity.agent),
-            self.run_id.as_deref(),
-            crate::AdmissionGapReason::PostLeaseRejected,
-            record_id,
-        );
     }
 }
 

@@ -250,7 +250,11 @@ extension on DemoStudioTransport {
     if (snapshot == null) {
       return _observationDeleted(request.resourceKey);
     }
-    return _observationSnapshot(request.resourceKey, snapshot.revision, snapshot);
+    return _observationSnapshot(
+      request.resourceKey,
+      snapshot.revision,
+      snapshot,
+    );
   }
 
   ObservationRawFrame _tokenSpeedFrame(ObservationRequest<Object?> request) {

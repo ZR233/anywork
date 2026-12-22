@@ -11,8 +11,8 @@
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::{
-    AdmissionTicket, AgentExecutionKey, LiveObservation, StatisticsAdmissionError,
-    StatisticsFact, StatisticsGapKind, StatisticsInput,
+    AdmissionTicket, AgentExecutionKey, LiveObservation, StatisticsAdmissionError, StatisticsFact,
+    StatisticsGapKind, StatisticsInput,
 };
 use pl_protocol::ThreadId;
 

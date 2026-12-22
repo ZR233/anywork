@@ -188,27 +188,25 @@ Widget threadStatusBarNarrowPreview() => threadStatusBarLayoutFixture();
 @Preview(name: '底部状态栏 / 深色组件检查', group: 'Status · 底部状态栏', size: Size(800, 560))
 Widget threadStatusBarDarkPreview() => _threadStatusBarPreview(dark: true);
 
-Widget _summaryMatrixShell(List<Widget> cards, {Locale locale = const Locale('zh')}) =>
-    MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: pureStudioTheme(locale: locale),
-      locale: locale,
-      localizationsDelegates: [
-        AppLocalizations.delegate,
-        ...GlobalMaterialLocalizations.delegates,
-      ],
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: Wrap(
-            spacing: 16,
-            runSpacing: 16,
-            children: cards,
-          ),
-        ),
-      ),
-    );
+Widget _summaryMatrixShell(
+  List<Widget> cards, {
+  Locale locale = const Locale('zh'),
+}) => MaterialApp(
+  debugShowCheckedModeBanner: false,
+  theme: pureStudioTheme(locale: locale),
+  locale: locale,
+  localizationsDelegates: [
+    AppLocalizations.delegate,
+    ...GlobalMaterialLocalizations.delegates,
+  ],
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: Scaffold(
+    body: SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Wrap(spacing: 16, runSpacing: 16, children: cards),
+    ),
+  ),
+);
 
 Widget _summaryCard(String title, ContextTechnicalSummary summary) => SizedBox(
   width: 300,
@@ -409,11 +407,7 @@ Widget contextCoverageMatrixPreview() => _summaryMatrixShell([
           recentRecordIds: ['inf-101', 'inf-102'],
         ),
       ],
-      costs: const CostSummary(
-        standard: previewUnknown,
-        actual: previewZero,
-      ),
+      costs: const CostSummary(standard: previewUnknown, actual: previewZero),
     ),
   ),
 ]);
-

@@ -495,11 +495,12 @@ impl KnownCounter {
                 self.known = known;
                 self.covered = covered;
                 self.applicable = applicable;
-                self.completeness = if covered == applicable && self.reasons.is_empty() && !self.overflow {
-                    Completeness::Complete
-                } else {
-                    Completeness::Partial
-                };
+                self.completeness =
+                    if covered == applicable && self.reasons.is_empty() && !self.overflow {
+                        Completeness::Complete
+                    } else {
+                        Completeness::Partial
+                    };
             }
             None => {
                 self.applicable = applicable;

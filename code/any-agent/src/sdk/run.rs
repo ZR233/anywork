@@ -6,8 +6,8 @@ use std::{
 };
 
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
-use pl_model::completion::InferenceBillingRecord;
 use pl_bus::RecvError;
+use pl_model::completion::InferenceBillingRecord;
 
 use super::Agent;
 use crate::{

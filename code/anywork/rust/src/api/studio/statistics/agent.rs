@@ -268,7 +268,10 @@ mod tests {
                     .to_string();
             ensure!(stamp.resource_key == expected_key);
             ensure!(snapshot.agent == agent);
-            ensure!(snapshot.totals.native_api_attempts.succeeded == queried.totals.native_api_attempts.succeeded);
+            ensure!(
+                snapshot.totals.native_api_attempts.succeeded
+                    == queried.totals.native_api_attempts.succeeded
+            );
             ensure!(snapshot.revision >= queried.revision);
 
             // 未知 Agent 不建立订阅；关闭的作用域拒绝新订阅。

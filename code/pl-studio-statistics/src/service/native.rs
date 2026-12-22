@@ -15,9 +15,7 @@ use crate::{
 };
 
 use any_agent::model::ApiCallEvent;
-use any_agent::thread::{
-    AgentHost, ApiCallEventSink, ApiLivePhase, ApiLiveSample,
-};
+use any_agent::thread::{AgentHost, ApiCallEventSink, ApiLivePhase, ApiLiveSample};
 use anyhow::Context as _;
 use pl_model_types::model::session::{ReceiptAdmissionError, ReceiptTicket};
 
@@ -167,11 +165,7 @@ impl StatisticsService {
         thread: &AgentHost,
         run_id: Option<Arc<str>>,
     ) -> Result<NativeStatisticsSink, StatisticsAdmissionError> {
-        self.bind_native_execution_with_source(
-            execution,
-            Arc::new(thread.clone()),
-            run_id,
-        )
+        self.bind_native_execution_with_source(execution, Arc::new(thread.clone()), run_id)
     }
 
     /// Same as [`Self::bind_native_execution`], accepting any [`NativeLiveSource`].

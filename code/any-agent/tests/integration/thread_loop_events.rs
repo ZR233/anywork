@@ -388,18 +388,12 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
 #[tokio::test]
 async fn shared_bus_survives_first_owner_close_and_reclaims_key_on_drop() {
     let bus = pl_bus::Bus::new();
-    let first = any_agent::AgentHost::start_current_with_bus(
-        "shared-bus-first".into(),
-        None,
-        bus.clone(),
-    )
-    .unwrap();
-    let second = any_agent::AgentHost::start_current_with_bus(
-        "shared-bus-second".into(),
-        None,
-        bus.clone(),
-    )
-    .unwrap();
+    let first =
+        any_agent::AgentHost::start_current_with_bus("shared-bus-first".into(), None, bus.clone())
+            .unwrap();
+    let second =
+        any_agent::AgentHost::start_current_with_bus("shared-bus-second".into(), None, bus.clone())
+            .unwrap();
     let first_key = first.execution_key();
     let second_key = second.execution_key();
     assert_ne!(first_key.runtime_epoch, second_key.runtime_epoch);

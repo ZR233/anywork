@@ -331,7 +331,10 @@ pub(super) async fn read_agent_gaps(
              FROM statistics_admission_gaps
              WHERE session_id=? AND agent_id=?
              ORDER BY reason",
-            vec![agent.session_id.clone().into(), agent.agent_id.clone().into()],
+            vec![
+                agent.session_id.clone().into(),
+                agent.agent_id.clone().into(),
+            ],
         ))
         .await?;
     let mut result = Vec::with_capacity(rows.len());
@@ -362,7 +365,10 @@ pub(super) async fn delete_agent_gaps(
 ) -> Result<()> {
     db.execute_raw(statement(
         "DELETE FROM statistics_admission_gaps WHERE session_id=? AND agent_id=?",
-        vec![agent.session_id.clone().into(), agent.agent_id.clone().into()],
+        vec![
+            agent.session_id.clone().into(),
+            agent.agent_id.clone().into(),
+        ],
     ))
     .await?;
     Ok(())

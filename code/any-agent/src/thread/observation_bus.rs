@@ -178,18 +178,11 @@ impl OwnerObservationBus {
     }
 
     #[cfg(test)]
-    pub(super) fn bus(&self) -> &pl_bus::Bus {
-        &self.bus
-    }
-
-    #[cfg(test)]
     pub(super) fn metrics(&self) -> &ObservationMetrics {
         &self.metrics
     }
 
-    fn closed_subscription<K, T, P>(
-        key: pl_bus::ChannelKey<K, T, P>,
-    ) -> pl_bus::Subscription<T, P>
+    fn closed_subscription<K, T, P>(key: pl_bus::ChannelKey<K, T, P>) -> pl_bus::Subscription<T, P>
     where
         K: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
         T: Send + Sync + 'static,
@@ -410,8 +403,12 @@ impl OwnerObservationBus {
                 });
                 let (phase, cumulative_output_tokens, context_used_tokens, usage_status) =
                     match &observation {
-                        ApiStatsObservation::Connecting => (ApiLivePhase::Connecting, None, None, None),
-                        ApiStatsObservation::Submitted => (ApiLivePhase::Submitted, None, None, None),
+                        ApiStatsObservation::Connecting => {
+                            (ApiLivePhase::Connecting, None, None, None)
+                        }
+                        ApiStatsObservation::Submitted => {
+                            (ApiLivePhase::Submitted, None, None, None)
+                        }
                         ApiStatsObservation::FirstOutput(source) => (
                             ApiLivePhase::FirstOutput(*source),
                             prev_same_attempt.and_then(|p| p.cumulative_output_tokens),
@@ -603,14 +600,8 @@ mod tests {
         let fresh = owner.subscribe_events();
         let mut final_rx = fresh.receiver;
         owner.close();
-        assert!(matches!(
-            final_rx.try_recv(),
-            Err(TryRecvError::Closed)
-        ));
-        assert!(matches!(
-            stats_rx.try_recv(),
-            Err(TryRecvError::Closed)
-        ));
+        assert!(matches!(final_rx.try_recv(), Err(TryRecvError::Closed)));
+        assert!(matches!(stats_rx.try_recv(), Err(TryRecvError::Closed)));
     }
 
     #[tokio::test]
@@ -692,7 +683,10 @@ mod tests {
         );
         let cold = owner.latest_api_sample().expect("foreground sample kept");
         assert_eq!(cold.cumulative_output_tokens, Some(25));
-        assert_eq!(cold.context_used_tokens, None, "non-terminal must not update context gauge");
+        assert_eq!(
+            cold.context_used_tokens, None,
+            "non-terminal must not update context gauge"
+        );
         assert_eq!(cold.context_size_tokens, Some(8192));
         assert!(cold.foreground);
 
@@ -735,7 +729,11 @@ mod tests {
         assert_eq!(latest.cumulative_output_tokens, Some(60));
 
         // Finished emits terminal sample to subscriber and clears owner's active slot synchronously.
-        fg.publish(0, 70, ApiStatsObservation::Finished(ApiAttemptOutcome::Succeeded));
+        fg.publish(
+            0,
+            70,
+            ApiStatsObservation::Finished(ApiAttemptOutcome::Succeeded),
+        );
         assert!(owner.latest_api_sample().is_none());
         let terminal = sub.recv().await.unwrap();
         assert_eq!(

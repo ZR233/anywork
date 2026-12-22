@@ -163,6 +163,9 @@ struct FeedSignal {
     source_rx_closed: bool,
     continue_rx: watch::Receiver<u64>,
     attached: Option<ActiveSource>,
+    committed_closed: bool,
+    live_closed: bool,
+    meta_closed: bool,
 }
 
 impl FeedSignal {
@@ -180,6 +183,9 @@ impl FeedSignal {
             source_rx_closed: false,
             continue_rx,
             attached,
+            committed_closed: false,
+            live_closed: false,
+            meta_closed: false,
         }
     }
 
@@ -200,6 +206,9 @@ impl FeedSignal {
             self.attached = latest
                 .filter(|source| !source.is_closed())
                 .map(ActiveSource::attach);
+            self.committed_closed = false;
+            self.live_closed = false;
+            self.meta_closed = false;
         }
     }
 }
@@ -208,18 +217,24 @@ impl PullSignal for FeedSignal {
     async fn changed(&mut self) -> std::result::Result<(), SignalClosed> {
         loop {
             let source_rx_closed = self.source_rx_closed;
+            let committed_closed = self.committed_closed;
+            let live_closed = self.live_closed;
+            let meta_closed = self.meta_closed;
             let source_rx = &mut self.source_rx;
             let continue_rx = &mut self.continue_rx;
             let (cancel, committed, live, meta) = match self.attached.as_mut() {
                 Some(active) => (
                     Some(active.source.cancellation_token()),
-                    Some(&mut active.committed),
-                    Some(&mut active.live),
-                    Some(&mut active.meta),
+                    (!committed_closed).then_some(&mut active.committed),
+                    (!live_closed).then_some(&mut active.live),
+                    (!meta_closed).then_some(&mut active.meta),
                 ),
                 None => (None, None, None, None),
             };
             let mut source_watch_ended = false;
+            let mut committed_ended = false;
+            let mut live_ended = false;
+            let mut meta_ended = false;
 
             tokio::select! {
                 biased;
@@ -251,7 +266,7 @@ impl PullSignal for FeedSignal {
                     if res.is_ok() {
                         return Ok(());
                     }
-                    std::future::pending::<()>().await
+                    committed_ended = true;
                 }
                 res = async {
                     match live {
@@ -262,7 +277,7 @@ impl PullSignal for FeedSignal {
                     if res.is_ok() {
                         return Ok(());
                     }
-                    std::future::pending::<()>().await
+                    live_ended = true;
                 }
                 res = async {
                     match meta {
@@ -273,12 +288,21 @@ impl PullSignal for FeedSignal {
                     if res.is_ok() {
                         return Ok(());
                     }
-                    std::future::pending::<()>().await
+                    meta_ended = true;
                 }
             }
 
             if source_watch_ended {
                 self.source_rx_closed = true;
+            }
+            if committed_ended {
+                self.committed_closed = true;
+            }
+            if live_ended {
+                self.live_closed = true;
+            }
+            if meta_ended {
+                self.meta_closed = true;
             }
         }
     }
@@ -360,13 +384,18 @@ impl FeedReadState {
 
 enum DrainOutcome {
     CaughtUp,
-    More { through: u64 },
-    Emitted { events: Vec<ConversationEvent>, through: u64 },
+    More {
+        through: u64,
+    },
+    Emitted {
+        events: Vec<ConversationEvent>,
+        through: u64,
+    },
     Closed,
 }
 
 enum FeedRead {
-    Reset(ConversationEvent),
+    Reset(Box<ConversationEvent>),
     PopStaged,
     Drain {
         outcome: Result<DrainOutcome>,
@@ -414,7 +443,8 @@ impl FeedInner {
     }
 
     fn wake_pull(&self) {
-        self.continue_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+        self.continue_tx
+            .send_modify(|rev| *rev = rev.wrapping_add(1));
     }
 
     fn take_staged_reset(&self) -> Option<ConversationEvent> {
@@ -654,7 +684,7 @@ impl ConversationFeed {
                 stale_feed_error(),
                 |state| {
                     let plan = if let Some(reset) = inner.take_staged_reset() {
-                        ReadPlan::Ready(FeedRead::Reset(reset))
+                        ReadPlan::Ready(FeedRead::Reset(Box::new(reset)))
                     } else if !state.staged.is_empty() {
                         ReadPlan::Ready(FeedRead::PopStaged)
                     } else if state.drain_failed {
@@ -669,8 +699,7 @@ impl ConversationFeed {
                                 if active.source.is_closed() || !same {
                                     let through = *active.committed.borrow();
                                     let next = latest_source.filter(|candidate| {
-                                        !candidate.ptr_eq(&active.source)
-                                            && !candidate.is_closed()
+                                        !candidate.ptr_eq(&active.source) && !candidate.is_closed()
                                     });
                                     ReadPlan::Drain {
                                         through,
@@ -711,7 +740,7 @@ impl ConversationFeed {
                         if !state.staged.is_empty() || state.pending_through.is_some() {
                             inner.wake_pull();
                         }
-                        PullStep::Deliver(event)
+                        PullStep::Deliver(*event)
                     }
                     FeedRead::PopStaged => {
                         let event = state
@@ -786,10 +815,7 @@ impl ConversationFeed {
             )
             .await;
 
-        match result {
-            Ok(event) => event,
-            Err(_) => None,
-        }
+        result.unwrap_or_default()
     }
 
     pub async fn load_older(&self, cursor: String, limit: u32) -> Result<TimelinePatch> {
@@ -973,13 +999,14 @@ mod tests {
     use std::time::Duration;
 
     fn snapshot_with_execution(id: &str, phase: ExecutionPhase) -> ThreadSnapshot {
-        let mut snapshot = ThreadSnapshot::default();
-        snapshot.execution = Some(ActiveExecution {
-            id: id.into(),
-            phase,
-            turn_id: Some(format!("turn-{id}")),
-        });
-        snapshot
+        ThreadSnapshot {
+            execution: Some(ActiveExecution {
+                id: id.into(),
+                phase,
+                turn_id: Some(format!("turn-{id}")),
+            }),
+            ..Default::default()
+        }
     }
 
     #[tokio::test]
@@ -1364,10 +1391,14 @@ mod tests {
             updated.revision = rev;
             source.update_session_meta(updated.clone());
         }
-        let reset = tokio::time::timeout(Duration::from_secs(2), feed.reset_to_latest(64)).await??;
+        let reset =
+            tokio::time::timeout(Duration::from_secs(2), feed.reset_to_latest(64)).await??;
         assert!(matches!(reset, TimelinePatch::Reset { .. }));
         let next = tokio::time::timeout(Duration::from_secs(2), feed.next_event()).await?;
-        assert!(matches!(next, Some(ConversationEvent::Timeline(TimelinePatch::Reset { .. }))));
+        assert!(matches!(
+            next,
+            Some(ConversationEvent::Timeline(TimelinePatch::Reset { .. }))
+        ));
         feed.close().await;
         source.close();
         store.close().await?;
@@ -1490,6 +1521,89 @@ mod tests {
                 .await??
                 .is_none()
         );
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_committed_and_meta_settlement_never_drops_latest_activity() -> Result<()> {
+        use crate::history::{HistoryEvent, HistoryEventKind, HistoryTimelineRole};
+
+        let temp = tempfile::tempdir()?;
+        let id = "meta-settlement-stress";
+        let store = HistoryStore::open(
+            &temp.path().join("history.sqlite"),
+            id,
+            HistoryLimits::default(),
+        )
+        .await?;
+        let source = ThreadPresentationSource::open(
+            store.clone(),
+            any_agent::thread::current::RuntimeEpoch::new(),
+        );
+        let base_meta = SessionMetaLayer::empty(id).snapshot();
+        let feed = crate::timeline::tests::open_test_feed(
+            id,
+            store.reader(),
+            Some(source.clone()),
+            base_meta.clone(),
+            32,
+        )
+        .await?;
+        for _ in 0..3 {
+            assert!(feed.next_event().await.is_some());
+        }
+
+        for round in 1u64..=40 {
+            let busy_rev = round * 2 - 1;
+            let settled_rev = round * 2;
+            let mut busy = base_meta.clone();
+            busy.revision = busy_rev;
+            busy.execution_present = true;
+            let mut settled = base_meta.clone();
+            settled.revision = settled_rev;
+            settled.execution_present = false;
+
+            let ev = HistoryEvent::new(
+                format!("stress-b-{round}"),
+                HistoryEventKind::TextCompleted,
+                HistoryTimelineRole::Boundary,
+                i64::try_from(round).unwrap_or(0),
+            );
+            let store_task = store.clone();
+            let source_task = source.clone();
+            let writer = tokio::spawn(async move {
+                source_task.update_session_meta(busy);
+                source_task.update_from_snapshot(&snapshot_with_execution(
+                    &format!("exec-{round}"),
+                    ExecutionPhase::Running,
+                ));
+                let _ = store_task.accept_batch(&[ev]).await?;
+                store_task.flush().await?;
+                source_task.update_from_snapshot(&any_agent::thread::ThreadSnapshot::default());
+                source_task.update_session_meta(settled);
+                Ok::<_, anyhow::Error>(())
+            });
+
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    match feed.next_event().await {
+                        Some(ConversationEvent::SessionMeta(meta))
+                            if meta.revision == settled_rev && !meta.execution_present =>
+                        {
+                            break Ok::<_, anyhow::Error>(());
+                        }
+                        Some(_) => {}
+                        None => anyhow::bail!("feed closed unexpectedly at round {round}"),
+                    }
+                }
+            })
+            .await??;
+            writer.await??;
+        }
+
+        feed.close().await;
+        source.close();
         store.close().await?;
         Ok(())
     }

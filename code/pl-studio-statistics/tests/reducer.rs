@@ -47,7 +47,10 @@ fn replacing_effective_usage_moves_evidence_and_restores_completeness() {
     let (result, overflowed) = state.snapshot();
     assert!(!overflowed);
     assert_eq!(result.measured.output_tokens.known, 0);
-    assert_eq!(result.measured.output_tokens.completeness, Completeness::Partial);
+    assert_eq!(
+        result.measured.output_tokens.completeness,
+        Completeness::Partial
+    );
     assert_eq!(result.measured.output_tokens.covered, 1);
     assert_eq!(result.measured.output_tokens.applicable, 2);
     assert!(

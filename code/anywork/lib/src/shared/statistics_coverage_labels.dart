@@ -6,20 +6,20 @@ import '../l10n/app_localizations.dart';
 
 typedef CounterDisplayParts = ({String value, String? meta});
 
-String coverageReasonLabel(AppLocalizations l10n, CoverageReason reason) =>
-    switch (reason) {
-      CoverageReason.providerUnreported =>
-        l10n.coverageReasonProviderUnreported,
-      CoverageReason.notApplicable => l10n.coverageReasonNotApplicable,
-      CoverageReason.nonTerminal => l10n.coverageReasonNonTerminal,
-      CoverageReason.cancelledBeforeUsage =>
-        l10n.coverageReasonCancelledBeforeUsage,
-      CoverageReason.invalid => l10n.coverageReasonInvalid,
-      CoverageReason.legacyUnknown => l10n.coverageReasonLegacyUnknown,
-      CoverageReason.ledgerAdmissionGap =>
-        l10n.coverageReasonLedgerAdmissionGap,
-      CoverageReason.overflow => l10n.coverageReasonOverflow,
-    };
+String coverageReasonLabel(
+  AppLocalizations l10n,
+  CoverageReason reason,
+) => switch (reason) {
+  CoverageReason.providerUnreported => l10n.coverageReasonProviderUnreported,
+  CoverageReason.notApplicable => l10n.coverageReasonNotApplicable,
+  CoverageReason.nonTerminal => l10n.coverageReasonNonTerminal,
+  CoverageReason.cancelledBeforeUsage =>
+    l10n.coverageReasonCancelledBeforeUsage,
+  CoverageReason.invalid => l10n.coverageReasonInvalid,
+  CoverageReason.legacyUnknown => l10n.coverageReasonLegacyUnknown,
+  CoverageReason.ledgerAdmissionGap => l10n.coverageReasonLedgerAdmissionGap,
+  CoverageReason.overflow => l10n.coverageReasonOverflow,
+};
 
 String admissionGapReasonLabel(
   AppLocalizations l10n,
@@ -76,10 +76,16 @@ CounterDisplayParts formatKnownCounterParts(
     ]);
     final meta = [
       if (counter.applicable > 0)
-        l10n.contextCoverageRatio('${counter.covered}', '${counter.applicable}'),
+        l10n.contextCoverageRatio(
+          '${counter.covered}',
+          '${counter.applicable}',
+        ),
       ...reasons,
     ];
-    return (value: tokenCountUnknown, meta: meta.isEmpty ? null : meta.join(' · '));
+    return (
+      value: tokenCountUnknown,
+      meta: meta.isEmpty ? null : meta.join(' · '),
+    );
   }
   if (counter.completeness == StatisticsCompleteness.complete) {
     return (value: formatTokenCount(counter.known), meta: null);
@@ -121,7 +127,9 @@ CounterDisplayParts? formatNativeCacheUsageParts(
       cache.reasons.isNotEmpty;
   if (!hasEvidence) return null;
   final rate = cache.hitRate;
-  final rateText = rate != null ? '${(rate * 100).round()}%' : tokenCountUnknown;
+  final rateText = rate != null
+      ? '${(rate * 100).round()}%'
+      : tokenCountUnknown;
   final showRatio =
       cache.incomplete && cache.applicableCount > 0 ||
       (cache.applicableCount > 0 && cache.sampleCount < cache.applicableCount);

@@ -3608,11 +3608,19 @@ fn presentation_source_arms_one_shot_deadline_only_when_dirty() {
     assert!(layer.next_flush_deadline().is_none());
 
     // Subsequent text updates coalesce behind a single one-shot deadline.
-    assert!(layer.update_from_snapshot(&snapshot_with_text("att-1", "ab")).is_none());
+    assert!(
+        layer
+            .update_from_snapshot(&snapshot_with_text("att-1", "ab"))
+            .is_none()
+    );
     let deadline = layer
         .next_flush_deadline()
         .expect("dirty streaming text must arm deadline");
-    assert!(layer.update_from_snapshot(&snapshot_with_text("att-1", "abc")).is_none());
+    assert!(
+        layer
+            .update_from_snapshot(&snapshot_with_text("att-1", "abc"))
+            .is_none()
+    );
     assert_eq!(
         layer.next_flush_deadline(),
         Some(deadline),
@@ -3670,4 +3678,3 @@ fn snapshot_projection_implicitly_ends_previous_execution_on_switch_or_clear() {
     assert!(matches!(idle.phase, LiveStatusPhase::Idle));
     assert!(layer.next_flush_deadline().is_none());
 }
-

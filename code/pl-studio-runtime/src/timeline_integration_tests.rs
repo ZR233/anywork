@@ -2,8 +2,8 @@ use anyhow::Result;
 use tokio::time::Duration;
 
 use super::{
-    ConversationEvent, LiveStatusPhase, MemberHeadKind, SessionMetaLayer,
-    ThreadPresentationSource, TimelineItem, TimelinePatch, WorkMemberHead,
+    ConversationEvent, LiveStatusPhase, MemberHeadKind, SessionMetaLayer, ThreadPresentationSource,
+    TimelineItem, TimelinePatch, WorkMemberHead,
 };
 use crate::ThreadTextChannel;
 use crate::history::{HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore};

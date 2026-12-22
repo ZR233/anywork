@@ -89,7 +89,9 @@ impl From<Option<pl_bus::Subscription<(), pl_bus::Signal>>> for OptionalBusSigna
 impl From<Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed>>
     for OptionalBusSignal
 {
-    fn from(registration: Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed>) -> Self {
+    fn from(
+        registration: Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed>,
+    ) -> Self {
         match registration {
             Ok(subscription) => Self::Registered(subscription),
             Err(_) => Self::Closed,

@@ -231,9 +231,7 @@ KnownCounter knownCounterFromFrb(frb.BridgeKnownCounter value) => KnownCounter(
   completeness: completenessFromFrb(value.completeness),
   covered: value.covered.toInt(),
   applicable: value.applicable.toInt(),
-  reasons: [
-    for (final reason in value.reasons) coverageReasonFromFrb(reason),
-  ],
+  reasons: [for (final reason in value.reasons) coverageReasonFromFrb(reason)],
   overflow: value.overflow,
 );
 

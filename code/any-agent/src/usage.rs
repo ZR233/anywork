@@ -35,8 +35,7 @@ impl crate::thread::UsageSummary {
         terminal: Option<bool>,
     ) {
         let analysis = analyze_usage(usage);
-        let reports =
-            normalize_field_reports(usage, source.outcome, terminal, UsageFieldMask::ALL);
+        let reports = normalize_field_reports(usage, source.outcome, terminal, UsageFieldMask::ALL);
         self.diagnostics
             .field_coverage
             .apply_reports(&reports, source.outcome, terminal);
@@ -433,13 +432,21 @@ mod field_coverage_tests {
             None,
             Some(false),
         );
-        assert_eq!(summary.diagnostics.field_coverage.input.known_u64(), (150, false));
+        assert_eq!(
+            summary.diagnostics.field_coverage.input.known_u64(),
+            (150, false)
+        );
         assert_eq!(
             summary.diagnostics.field_coverage.input.completeness(false),
             Completeness::Partial
         );
         assert_eq!(
-            summary.diagnostics.field_coverage.input.reasons(false).iter(),
+            summary
+                .diagnostics
+                .field_coverage
+                .input
+                .reasons(false)
+                .iter(),
             vec![CoverageReason::NonTerminal]
         );
         assert_eq!(summary.cache.sample_count, 0);
@@ -468,7 +475,10 @@ mod field_coverage_tests {
             None,
             Some(true),
         );
-        assert_eq!(summary.diagnostics.field_coverage.input.known_u64(), (160, false));
+        assert_eq!(
+            summary.diagnostics.field_coverage.input.known_u64(),
+            (160, false)
+        );
         assert_eq!(summary.diagnostics.field_coverage.total.invalid, 1);
         assert_eq!(summary.context.tokens, 120);
         let c3 = summary.context.latest_call.as_ref().unwrap();
