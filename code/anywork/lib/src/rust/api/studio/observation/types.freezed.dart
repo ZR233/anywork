@@ -405,10 +405,11 @@ extension BridgeObservationRequestPatterns on BridgeObservationRequest {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeObservationRequest_TokenSpeed value)?  tokenSpeed,TResult Function( BridgeObservationRequest_RecoveryState value)?  recoveryState,TResult Function( BridgeObservationRequest_ProjectDirectory value)?  projectDirectory,TResult Function( BridgeObservationRequest_AgentDirectory value)?  agentDirectory,TResult Function( BridgeObservationRequest_SessionAgents value)?  sessionAgents,TResult Function( BridgeObservationRequest_SettingsConfig value)?  settingsConfig,TResult Function( BridgeObservationRequest_ModelCatalog value)?  modelCatalog,TResult Function( BridgeObservationRequest_McpCatalog value)?  mcpCatalog,TResult Function( BridgeObservationRequest_ThreadMcp value)?  threadMcp,TResult Function( BridgeObservationRequest_ThreadLsp value)?  threadLsp,TResult Function( BridgeObservationRequest_Lsp value)?  lsp,TResult Function( BridgeObservationRequest_Skills value)?  skills,TResult Function( BridgeObservationRequest_ThreadModeCatalog value)?  threadModeCatalog,TResult Function( BridgeObservationRequest_SessionCosts value)?  sessionCosts,TResult Function( BridgeObservationRequest_ChildInteractions value)?  childInteractions,TResult Function( BridgeObservationRequest_Updater value)?  updater,TResult Function( BridgeObservationRequest_Persistence value)?  persistence,TResult Function( BridgeObservationRequest_PersistenceQueue value)?  persistenceQueue,TResult Function( BridgeObservationRequest_AgentProfiles value)?  agentProfiles,TResult Function( BridgeObservationRequest_Bots value)?  bots,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeObservationRequest_AgentStatistics value)?  agentStatistics,TResult Function( BridgeObservationRequest_TokenSpeed value)?  tokenSpeed,TResult Function( BridgeObservationRequest_RecoveryState value)?  recoveryState,TResult Function( BridgeObservationRequest_ProjectDirectory value)?  projectDirectory,TResult Function( BridgeObservationRequest_AgentDirectory value)?  agentDirectory,TResult Function( BridgeObservationRequest_SessionAgents value)?  sessionAgents,TResult Function( BridgeObservationRequest_SettingsConfig value)?  settingsConfig,TResult Function( BridgeObservationRequest_ModelCatalog value)?  modelCatalog,TResult Function( BridgeObservationRequest_McpCatalog value)?  mcpCatalog,TResult Function( BridgeObservationRequest_ThreadMcp value)?  threadMcp,TResult Function( BridgeObservationRequest_ThreadLsp value)?  threadLsp,TResult Function( BridgeObservationRequest_Lsp value)?  lsp,TResult Function( BridgeObservationRequest_Skills value)?  skills,TResult Function( BridgeObservationRequest_ThreadModeCatalog value)?  threadModeCatalog,TResult Function( BridgeObservationRequest_SessionCosts value)?  sessionCosts,TResult Function( BridgeObservationRequest_ChildInteractions value)?  childInteractions,TResult Function( BridgeObservationRequest_Updater value)?  updater,TResult Function( BridgeObservationRequest_Persistence value)?  persistence,TResult Function( BridgeObservationRequest_PersistenceQueue value)?  persistenceQueue,TResult Function( BridgeObservationRequest_AgentProfiles value)?  agentProfiles,TResult Function( BridgeObservationRequest_Bots value)?  bots,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
-case BridgeObservationRequest_TokenSpeed() when tokenSpeed != null:
+case BridgeObservationRequest_AgentStatistics() when agentStatistics != null:
+return agentStatistics(_that);case BridgeObservationRequest_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that);case BridgeObservationRequest_RecoveryState() when recoveryState != null:
 return recoveryState(_that);case BridgeObservationRequest_ProjectDirectory() when projectDirectory != null:
 return projectDirectory(_that);case BridgeObservationRequest_AgentDirectory() when agentDirectory != null:
@@ -446,10 +447,11 @@ return bots(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeObservationRequest_TokenSpeed value)  tokenSpeed,required TResult Function( BridgeObservationRequest_RecoveryState value)  recoveryState,required TResult Function( BridgeObservationRequest_ProjectDirectory value)  projectDirectory,required TResult Function( BridgeObservationRequest_AgentDirectory value)  agentDirectory,required TResult Function( BridgeObservationRequest_SessionAgents value)  sessionAgents,required TResult Function( BridgeObservationRequest_SettingsConfig value)  settingsConfig,required TResult Function( BridgeObservationRequest_ModelCatalog value)  modelCatalog,required TResult Function( BridgeObservationRequest_McpCatalog value)  mcpCatalog,required TResult Function( BridgeObservationRequest_ThreadMcp value)  threadMcp,required TResult Function( BridgeObservationRequest_ThreadLsp value)  threadLsp,required TResult Function( BridgeObservationRequest_Lsp value)  lsp,required TResult Function( BridgeObservationRequest_Skills value)  skills,required TResult Function( BridgeObservationRequest_ThreadModeCatalog value)  threadModeCatalog,required TResult Function( BridgeObservationRequest_SessionCosts value)  sessionCosts,required TResult Function( BridgeObservationRequest_ChildInteractions value)  childInteractions,required TResult Function( BridgeObservationRequest_Updater value)  updater,required TResult Function( BridgeObservationRequest_Persistence value)  persistence,required TResult Function( BridgeObservationRequest_PersistenceQueue value)  persistenceQueue,required TResult Function( BridgeObservationRequest_AgentProfiles value)  agentProfiles,required TResult Function( BridgeObservationRequest_Bots value)  bots,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeObservationRequest_AgentStatistics value)  agentStatistics,required TResult Function( BridgeObservationRequest_TokenSpeed value)  tokenSpeed,required TResult Function( BridgeObservationRequest_RecoveryState value)  recoveryState,required TResult Function( BridgeObservationRequest_ProjectDirectory value)  projectDirectory,required TResult Function( BridgeObservationRequest_AgentDirectory value)  agentDirectory,required TResult Function( BridgeObservationRequest_SessionAgents value)  sessionAgents,required TResult Function( BridgeObservationRequest_SettingsConfig value)  settingsConfig,required TResult Function( BridgeObservationRequest_ModelCatalog value)  modelCatalog,required TResult Function( BridgeObservationRequest_McpCatalog value)  mcpCatalog,required TResult Function( BridgeObservationRequest_ThreadMcp value)  threadMcp,required TResult Function( BridgeObservationRequest_ThreadLsp value)  threadLsp,required TResult Function( BridgeObservationRequest_Lsp value)  lsp,required TResult Function( BridgeObservationRequest_Skills value)  skills,required TResult Function( BridgeObservationRequest_ThreadModeCatalog value)  threadModeCatalog,required TResult Function( BridgeObservationRequest_SessionCosts value)  sessionCosts,required TResult Function( BridgeObservationRequest_ChildInteractions value)  childInteractions,required TResult Function( BridgeObservationRequest_Updater value)  updater,required TResult Function( BridgeObservationRequest_Persistence value)  persistence,required TResult Function( BridgeObservationRequest_PersistenceQueue value)  persistenceQueue,required TResult Function( BridgeObservationRequest_AgentProfiles value)  agentProfiles,required TResult Function( BridgeObservationRequest_Bots value)  bots,}){
 final _that = this;
 switch (_that) {
-case BridgeObservationRequest_TokenSpeed():
+case BridgeObservationRequest_AgentStatistics():
+return agentStatistics(_that);case BridgeObservationRequest_TokenSpeed():
 return tokenSpeed(_that);case BridgeObservationRequest_RecoveryState():
 return recoveryState(_that);case BridgeObservationRequest_ProjectDirectory():
 return projectDirectory(_that);case BridgeObservationRequest_AgentDirectory():
@@ -483,10 +485,11 @@ return bots(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeObservationRequest_TokenSpeed value)?  tokenSpeed,TResult? Function( BridgeObservationRequest_RecoveryState value)?  recoveryState,TResult? Function( BridgeObservationRequest_ProjectDirectory value)?  projectDirectory,TResult? Function( BridgeObservationRequest_AgentDirectory value)?  agentDirectory,TResult? Function( BridgeObservationRequest_SessionAgents value)?  sessionAgents,TResult? Function( BridgeObservationRequest_SettingsConfig value)?  settingsConfig,TResult? Function( BridgeObservationRequest_ModelCatalog value)?  modelCatalog,TResult? Function( BridgeObservationRequest_McpCatalog value)?  mcpCatalog,TResult? Function( BridgeObservationRequest_ThreadMcp value)?  threadMcp,TResult? Function( BridgeObservationRequest_ThreadLsp value)?  threadLsp,TResult? Function( BridgeObservationRequest_Lsp value)?  lsp,TResult? Function( BridgeObservationRequest_Skills value)?  skills,TResult? Function( BridgeObservationRequest_ThreadModeCatalog value)?  threadModeCatalog,TResult? Function( BridgeObservationRequest_SessionCosts value)?  sessionCosts,TResult? Function( BridgeObservationRequest_ChildInteractions value)?  childInteractions,TResult? Function( BridgeObservationRequest_Updater value)?  updater,TResult? Function( BridgeObservationRequest_Persistence value)?  persistence,TResult? Function( BridgeObservationRequest_PersistenceQueue value)?  persistenceQueue,TResult? Function( BridgeObservationRequest_AgentProfiles value)?  agentProfiles,TResult? Function( BridgeObservationRequest_Bots value)?  bots,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeObservationRequest_AgentStatistics value)?  agentStatistics,TResult? Function( BridgeObservationRequest_TokenSpeed value)?  tokenSpeed,TResult? Function( BridgeObservationRequest_RecoveryState value)?  recoveryState,TResult? Function( BridgeObservationRequest_ProjectDirectory value)?  projectDirectory,TResult? Function( BridgeObservationRequest_AgentDirectory value)?  agentDirectory,TResult? Function( BridgeObservationRequest_SessionAgents value)?  sessionAgents,TResult? Function( BridgeObservationRequest_SettingsConfig value)?  settingsConfig,TResult? Function( BridgeObservationRequest_ModelCatalog value)?  modelCatalog,TResult? Function( BridgeObservationRequest_McpCatalog value)?  mcpCatalog,TResult? Function( BridgeObservationRequest_ThreadMcp value)?  threadMcp,TResult? Function( BridgeObservationRequest_ThreadLsp value)?  threadLsp,TResult? Function( BridgeObservationRequest_Lsp value)?  lsp,TResult? Function( BridgeObservationRequest_Skills value)?  skills,TResult? Function( BridgeObservationRequest_ThreadModeCatalog value)?  threadModeCatalog,TResult? Function( BridgeObservationRequest_SessionCosts value)?  sessionCosts,TResult? Function( BridgeObservationRequest_ChildInteractions value)?  childInteractions,TResult? Function( BridgeObservationRequest_Updater value)?  updater,TResult? Function( BridgeObservationRequest_Persistence value)?  persistence,TResult? Function( BridgeObservationRequest_PersistenceQueue value)?  persistenceQueue,TResult? Function( BridgeObservationRequest_AgentProfiles value)?  agentProfiles,TResult? Function( BridgeObservationRequest_Bots value)?  bots,}){
 final _that = this;
 switch (_that) {
-case BridgeObservationRequest_TokenSpeed() when tokenSpeed != null:
+case BridgeObservationRequest_AgentStatistics() when agentStatistics != null:
+return agentStatistics(_that);case BridgeObservationRequest_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that);case BridgeObservationRequest_RecoveryState() when recoveryState != null:
 return recoveryState(_that);case BridgeObservationRequest_ProjectDirectory() when projectDirectory != null:
 return projectDirectory(_that);case BridgeObservationRequest_AgentDirectory() when agentDirectory != null:
@@ -523,9 +526,10 @@ return bots(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAgentKey field0)?  tokenSpeed,TResult Function()?  recoveryState,TResult Function()?  projectDirectory,TResult Function()?  agentDirectory,TResult Function( String sessionId)?  sessionAgents,TResult Function()?  settingsConfig,TResult Function()?  modelCatalog,TResult Function( BridgeMcpScope scope)?  mcpCatalog,TResult Function( String threadId)?  threadMcp,TResult Function( String threadId)?  threadLsp,TResult Function()?  lsp,TResult Function( String workspaceId)?  skills,TResult Function()?  threadModeCatalog,TResult Function( String sessionId)?  sessionCosts,TResult Function( String hostThreadId)?  childInteractions,TResult Function()?  updater,TResult Function()?  persistence,TResult Function()?  persistenceQueue,TResult Function()?  agentProfiles,TResult Function()?  bots,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAgentKey field0)?  agentStatistics,TResult Function( BridgeAgentKey field0)?  tokenSpeed,TResult Function()?  recoveryState,TResult Function()?  projectDirectory,TResult Function()?  agentDirectory,TResult Function( String sessionId)?  sessionAgents,TResult Function()?  settingsConfig,TResult Function()?  modelCatalog,TResult Function( BridgeMcpScope scope)?  mcpCatalog,TResult Function( String threadId)?  threadMcp,TResult Function( String threadId)?  threadLsp,TResult Function()?  lsp,TResult Function( String workspaceId)?  skills,TResult Function()?  threadModeCatalog,TResult Function( String sessionId)?  sessionCosts,TResult Function( String hostThreadId)?  childInteractions,TResult Function()?  updater,TResult Function()?  persistence,TResult Function()?  persistenceQueue,TResult Function()?  agentProfiles,TResult Function()?  bots,required TResult orElse(),}) {final _that = this;
 switch (_that) {
-case BridgeObservationRequest_TokenSpeed() when tokenSpeed != null:
+case BridgeObservationRequest_AgentStatistics() when agentStatistics != null:
+return agentStatistics(_that.field0);case BridgeObservationRequest_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that.field0);case BridgeObservationRequest_RecoveryState() when recoveryState != null:
 return recoveryState();case BridgeObservationRequest_ProjectDirectory() when projectDirectory != null:
 return projectDirectory();case BridgeObservationRequest_AgentDirectory() when agentDirectory != null:
@@ -563,9 +567,10 @@ return bots();case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAgentKey field0)  tokenSpeed,required TResult Function()  recoveryState,required TResult Function()  projectDirectory,required TResult Function()  agentDirectory,required TResult Function( String sessionId)  sessionAgents,required TResult Function()  settingsConfig,required TResult Function()  modelCatalog,required TResult Function( BridgeMcpScope scope)  mcpCatalog,required TResult Function( String threadId)  threadMcp,required TResult Function( String threadId)  threadLsp,required TResult Function()  lsp,required TResult Function( String workspaceId)  skills,required TResult Function()  threadModeCatalog,required TResult Function( String sessionId)  sessionCosts,required TResult Function( String hostThreadId)  childInteractions,required TResult Function()  updater,required TResult Function()  persistence,required TResult Function()  persistenceQueue,required TResult Function()  agentProfiles,required TResult Function()  bots,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAgentKey field0)  agentStatistics,required TResult Function( BridgeAgentKey field0)  tokenSpeed,required TResult Function()  recoveryState,required TResult Function()  projectDirectory,required TResult Function()  agentDirectory,required TResult Function( String sessionId)  sessionAgents,required TResult Function()  settingsConfig,required TResult Function()  modelCatalog,required TResult Function( BridgeMcpScope scope)  mcpCatalog,required TResult Function( String threadId)  threadMcp,required TResult Function( String threadId)  threadLsp,required TResult Function()  lsp,required TResult Function( String workspaceId)  skills,required TResult Function()  threadModeCatalog,required TResult Function( String sessionId)  sessionCosts,required TResult Function( String hostThreadId)  childInteractions,required TResult Function()  updater,required TResult Function()  persistence,required TResult Function()  persistenceQueue,required TResult Function()  agentProfiles,required TResult Function()  bots,}) {final _that = this;
 switch (_that) {
-case BridgeObservationRequest_TokenSpeed():
+case BridgeObservationRequest_AgentStatistics():
+return agentStatistics(_that.field0);case BridgeObservationRequest_TokenSpeed():
 return tokenSpeed(_that.field0);case BridgeObservationRequest_RecoveryState():
 return recoveryState();case BridgeObservationRequest_ProjectDirectory():
 return projectDirectory();case BridgeObservationRequest_AgentDirectory():
@@ -599,9 +604,10 @@ return bots();}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAgentKey field0)?  tokenSpeed,TResult? Function()?  recoveryState,TResult? Function()?  projectDirectory,TResult? Function()?  agentDirectory,TResult? Function( String sessionId)?  sessionAgents,TResult? Function()?  settingsConfig,TResult? Function()?  modelCatalog,TResult? Function( BridgeMcpScope scope)?  mcpCatalog,TResult? Function( String threadId)?  threadMcp,TResult? Function( String threadId)?  threadLsp,TResult? Function()?  lsp,TResult? Function( String workspaceId)?  skills,TResult? Function()?  threadModeCatalog,TResult? Function( String sessionId)?  sessionCosts,TResult? Function( String hostThreadId)?  childInteractions,TResult? Function()?  updater,TResult? Function()?  persistence,TResult? Function()?  persistenceQueue,TResult? Function()?  agentProfiles,TResult? Function()?  bots,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAgentKey field0)?  agentStatistics,TResult? Function( BridgeAgentKey field0)?  tokenSpeed,TResult? Function()?  recoveryState,TResult? Function()?  projectDirectory,TResult? Function()?  agentDirectory,TResult? Function( String sessionId)?  sessionAgents,TResult? Function()?  settingsConfig,TResult? Function()?  modelCatalog,TResult? Function( BridgeMcpScope scope)?  mcpCatalog,TResult? Function( String threadId)?  threadMcp,TResult? Function( String threadId)?  threadLsp,TResult? Function()?  lsp,TResult? Function( String workspaceId)?  skills,TResult? Function()?  threadModeCatalog,TResult? Function( String sessionId)?  sessionCosts,TResult? Function( String hostThreadId)?  childInteractions,TResult? Function()?  updater,TResult? Function()?  persistence,TResult? Function()?  persistenceQueue,TResult? Function()?  agentProfiles,TResult? Function()?  bots,}) {final _that = this;
 switch (_that) {
-case BridgeObservationRequest_TokenSpeed() when tokenSpeed != null:
+case BridgeObservationRequest_AgentStatistics() when agentStatistics != null:
+return agentStatistics(_that.field0);case BridgeObservationRequest_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that.field0);case BridgeObservationRequest_RecoveryState() when recoveryState != null:
 return recoveryState();case BridgeObservationRequest_ProjectDirectory() when projectDirectory != null:
 return projectDirectory();case BridgeObservationRequest_AgentDirectory() when agentDirectory != null:
@@ -626,6 +632,74 @@ return bots();case _:
 
 }
 }
+
+}
+
+/// @nodoc
+
+
+class BridgeObservationRequest_AgentStatistics extends BridgeObservationRequest {
+  const BridgeObservationRequest_AgentStatistics(this.field0): super._();
+
+
+ final  BridgeAgentKey field0;
+
+/// Create a copy of BridgeObservationRequest
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeObservationRequest_AgentStatisticsCopyWith<BridgeObservationRequest_AgentStatistics> get copyWith => _$BridgeObservationRequest_AgentStatisticsCopyWithImpl<BridgeObservationRequest_AgentStatistics>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeObservationRequest_AgentStatistics&&(identical(other.field0, field0) || other.field0 == field0));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
+
+@override
+String toString() {
+    return 'BridgeObservationRequest.agentStatistics(field0: $field0)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeObservationRequest_AgentStatisticsCopyWith<$Res> implements $BridgeObservationRequestCopyWith<$Res> {
+  factory $BridgeObservationRequest_AgentStatisticsCopyWith(BridgeObservationRequest_AgentStatistics value, $Res Function(BridgeObservationRequest_AgentStatistics) _then) = _$BridgeObservationRequest_AgentStatisticsCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAgentKey field0
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeObservationRequest_AgentStatisticsCopyWithImpl<$Res>
+    implements $BridgeObservationRequest_AgentStatisticsCopyWith<$Res> {
+  _$BridgeObservationRequest_AgentStatisticsCopyWithImpl(this._self, this._then);
+
+  final BridgeObservationRequest_AgentStatistics _self;
+  final $Res Function(BridgeObservationRequest_AgentStatistics) _then;
+
+/// Create a copy of BridgeObservationRequest
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? field0 = null,}) {
+  return _then(BridgeObservationRequest_AgentStatistics(
+null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
+as BridgeAgentKey,
+  ));
+}
+
 
 }
 
@@ -1615,10 +1689,11 @@ extension BridgeObservationValuePatterns on BridgeObservationValue {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeObservationValue_TokenSpeed value)?  tokenSpeed,TResult Function( BridgeObservationValue_RecoveryState value)?  recoveryState,TResult Function( BridgeObservationValue_ProjectDirectory value)?  projectDirectory,TResult Function( BridgeObservationValue_AgentDirectory value)?  agentDirectory,TResult Function( BridgeObservationValue_SessionAgents value)?  sessionAgents,TResult Function( BridgeObservationValue_SettingsConfig value)?  settingsConfig,TResult Function( BridgeObservationValue_ModelCatalog value)?  modelCatalog,TResult Function( BridgeObservationValue_McpCatalog value)?  mcpCatalog,TResult Function( BridgeObservationValue_ThreadMcp value)?  threadMcp,TResult Function( BridgeObservationValue_ThreadLsp value)?  threadLsp,TResult Function( BridgeObservationValue_Lsp value)?  lsp,TResult Function( BridgeObservationValue_Skills value)?  skills,TResult Function( BridgeObservationValue_ThreadModeCatalog value)?  threadModeCatalog,TResult Function( BridgeObservationValue_SessionCosts value)?  sessionCosts,TResult Function( BridgeObservationValue_ChildInteractions value)?  childInteractions,TResult Function( BridgeObservationValue_Updater value)?  updater,TResult Function( BridgeObservationValue_Persistence value)?  persistence,TResult Function( BridgeObservationValue_PersistenceQueue value)?  persistenceQueue,TResult Function( BridgeObservationValue_AgentProfiles value)?  agentProfiles,TResult Function( BridgeObservationValue_Bots value)?  bots,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeObservationValue_AgentStatistics value)?  agentStatistics,TResult Function( BridgeObservationValue_TokenSpeed value)?  tokenSpeed,TResult Function( BridgeObservationValue_RecoveryState value)?  recoveryState,TResult Function( BridgeObservationValue_ProjectDirectory value)?  projectDirectory,TResult Function( BridgeObservationValue_AgentDirectory value)?  agentDirectory,TResult Function( BridgeObservationValue_SessionAgents value)?  sessionAgents,TResult Function( BridgeObservationValue_SettingsConfig value)?  settingsConfig,TResult Function( BridgeObservationValue_ModelCatalog value)?  modelCatalog,TResult Function( BridgeObservationValue_McpCatalog value)?  mcpCatalog,TResult Function( BridgeObservationValue_ThreadMcp value)?  threadMcp,TResult Function( BridgeObservationValue_ThreadLsp value)?  threadLsp,TResult Function( BridgeObservationValue_Lsp value)?  lsp,TResult Function( BridgeObservationValue_Skills value)?  skills,TResult Function( BridgeObservationValue_ThreadModeCatalog value)?  threadModeCatalog,TResult Function( BridgeObservationValue_SessionCosts value)?  sessionCosts,TResult Function( BridgeObservationValue_ChildInteractions value)?  childInteractions,TResult Function( BridgeObservationValue_Updater value)?  updater,TResult Function( BridgeObservationValue_Persistence value)?  persistence,TResult Function( BridgeObservationValue_PersistenceQueue value)?  persistenceQueue,TResult Function( BridgeObservationValue_AgentProfiles value)?  agentProfiles,TResult Function( BridgeObservationValue_Bots value)?  bots,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
-case BridgeObservationValue_TokenSpeed() when tokenSpeed != null:
+case BridgeObservationValue_AgentStatistics() when agentStatistics != null:
+return agentStatistics(_that);case BridgeObservationValue_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that);case BridgeObservationValue_RecoveryState() when recoveryState != null:
 return recoveryState(_that);case BridgeObservationValue_ProjectDirectory() when projectDirectory != null:
 return projectDirectory(_that);case BridgeObservationValue_AgentDirectory() when agentDirectory != null:
@@ -1656,10 +1731,11 @@ return bots(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeObservationValue_TokenSpeed value)  tokenSpeed,required TResult Function( BridgeObservationValue_RecoveryState value)  recoveryState,required TResult Function( BridgeObservationValue_ProjectDirectory value)  projectDirectory,required TResult Function( BridgeObservationValue_AgentDirectory value)  agentDirectory,required TResult Function( BridgeObservationValue_SessionAgents value)  sessionAgents,required TResult Function( BridgeObservationValue_SettingsConfig value)  settingsConfig,required TResult Function( BridgeObservationValue_ModelCatalog value)  modelCatalog,required TResult Function( BridgeObservationValue_McpCatalog value)  mcpCatalog,required TResult Function( BridgeObservationValue_ThreadMcp value)  threadMcp,required TResult Function( BridgeObservationValue_ThreadLsp value)  threadLsp,required TResult Function( BridgeObservationValue_Lsp value)  lsp,required TResult Function( BridgeObservationValue_Skills value)  skills,required TResult Function( BridgeObservationValue_ThreadModeCatalog value)  threadModeCatalog,required TResult Function( BridgeObservationValue_SessionCosts value)  sessionCosts,required TResult Function( BridgeObservationValue_ChildInteractions value)  childInteractions,required TResult Function( BridgeObservationValue_Updater value)  updater,required TResult Function( BridgeObservationValue_Persistence value)  persistence,required TResult Function( BridgeObservationValue_PersistenceQueue value)  persistenceQueue,required TResult Function( BridgeObservationValue_AgentProfiles value)  agentProfiles,required TResult Function( BridgeObservationValue_Bots value)  bots,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeObservationValue_AgentStatistics value)  agentStatistics,required TResult Function( BridgeObservationValue_TokenSpeed value)  tokenSpeed,required TResult Function( BridgeObservationValue_RecoveryState value)  recoveryState,required TResult Function( BridgeObservationValue_ProjectDirectory value)  projectDirectory,required TResult Function( BridgeObservationValue_AgentDirectory value)  agentDirectory,required TResult Function( BridgeObservationValue_SessionAgents value)  sessionAgents,required TResult Function( BridgeObservationValue_SettingsConfig value)  settingsConfig,required TResult Function( BridgeObservationValue_ModelCatalog value)  modelCatalog,required TResult Function( BridgeObservationValue_McpCatalog value)  mcpCatalog,required TResult Function( BridgeObservationValue_ThreadMcp value)  threadMcp,required TResult Function( BridgeObservationValue_ThreadLsp value)  threadLsp,required TResult Function( BridgeObservationValue_Lsp value)  lsp,required TResult Function( BridgeObservationValue_Skills value)  skills,required TResult Function( BridgeObservationValue_ThreadModeCatalog value)  threadModeCatalog,required TResult Function( BridgeObservationValue_SessionCosts value)  sessionCosts,required TResult Function( BridgeObservationValue_ChildInteractions value)  childInteractions,required TResult Function( BridgeObservationValue_Updater value)  updater,required TResult Function( BridgeObservationValue_Persistence value)  persistence,required TResult Function( BridgeObservationValue_PersistenceQueue value)  persistenceQueue,required TResult Function( BridgeObservationValue_AgentProfiles value)  agentProfiles,required TResult Function( BridgeObservationValue_Bots value)  bots,}){
 final _that = this;
 switch (_that) {
-case BridgeObservationValue_TokenSpeed():
+case BridgeObservationValue_AgentStatistics():
+return agentStatistics(_that);case BridgeObservationValue_TokenSpeed():
 return tokenSpeed(_that);case BridgeObservationValue_RecoveryState():
 return recoveryState(_that);case BridgeObservationValue_ProjectDirectory():
 return projectDirectory(_that);case BridgeObservationValue_AgentDirectory():
@@ -1693,10 +1769,11 @@ return bots(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeObservationValue_TokenSpeed value)?  tokenSpeed,TResult? Function( BridgeObservationValue_RecoveryState value)?  recoveryState,TResult? Function( BridgeObservationValue_ProjectDirectory value)?  projectDirectory,TResult? Function( BridgeObservationValue_AgentDirectory value)?  agentDirectory,TResult? Function( BridgeObservationValue_SessionAgents value)?  sessionAgents,TResult? Function( BridgeObservationValue_SettingsConfig value)?  settingsConfig,TResult? Function( BridgeObservationValue_ModelCatalog value)?  modelCatalog,TResult? Function( BridgeObservationValue_McpCatalog value)?  mcpCatalog,TResult? Function( BridgeObservationValue_ThreadMcp value)?  threadMcp,TResult? Function( BridgeObservationValue_ThreadLsp value)?  threadLsp,TResult? Function( BridgeObservationValue_Lsp value)?  lsp,TResult? Function( BridgeObservationValue_Skills value)?  skills,TResult? Function( BridgeObservationValue_ThreadModeCatalog value)?  threadModeCatalog,TResult? Function( BridgeObservationValue_SessionCosts value)?  sessionCosts,TResult? Function( BridgeObservationValue_ChildInteractions value)?  childInteractions,TResult? Function( BridgeObservationValue_Updater value)?  updater,TResult? Function( BridgeObservationValue_Persistence value)?  persistence,TResult? Function( BridgeObservationValue_PersistenceQueue value)?  persistenceQueue,TResult? Function( BridgeObservationValue_AgentProfiles value)?  agentProfiles,TResult? Function( BridgeObservationValue_Bots value)?  bots,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeObservationValue_AgentStatistics value)?  agentStatistics,TResult? Function( BridgeObservationValue_TokenSpeed value)?  tokenSpeed,TResult? Function( BridgeObservationValue_RecoveryState value)?  recoveryState,TResult? Function( BridgeObservationValue_ProjectDirectory value)?  projectDirectory,TResult? Function( BridgeObservationValue_AgentDirectory value)?  agentDirectory,TResult? Function( BridgeObservationValue_SessionAgents value)?  sessionAgents,TResult? Function( BridgeObservationValue_SettingsConfig value)?  settingsConfig,TResult? Function( BridgeObservationValue_ModelCatalog value)?  modelCatalog,TResult? Function( BridgeObservationValue_McpCatalog value)?  mcpCatalog,TResult? Function( BridgeObservationValue_ThreadMcp value)?  threadMcp,TResult? Function( BridgeObservationValue_ThreadLsp value)?  threadLsp,TResult? Function( BridgeObservationValue_Lsp value)?  lsp,TResult? Function( BridgeObservationValue_Skills value)?  skills,TResult? Function( BridgeObservationValue_ThreadModeCatalog value)?  threadModeCatalog,TResult? Function( BridgeObservationValue_SessionCosts value)?  sessionCosts,TResult? Function( BridgeObservationValue_ChildInteractions value)?  childInteractions,TResult? Function( BridgeObservationValue_Updater value)?  updater,TResult? Function( BridgeObservationValue_Persistence value)?  persistence,TResult? Function( BridgeObservationValue_PersistenceQueue value)?  persistenceQueue,TResult? Function( BridgeObservationValue_AgentProfiles value)?  agentProfiles,TResult? Function( BridgeObservationValue_Bots value)?  bots,}){
 final _that = this;
 switch (_that) {
-case BridgeObservationValue_TokenSpeed() when tokenSpeed != null:
+case BridgeObservationValue_AgentStatistics() when agentStatistics != null:
+return agentStatistics(_that);case BridgeObservationValue_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that);case BridgeObservationValue_RecoveryState() when recoveryState != null:
 return recoveryState(_that);case BridgeObservationValue_ProjectDirectory() when projectDirectory != null:
 return projectDirectory(_that);case BridgeObservationValue_AgentDirectory() when agentDirectory != null:
@@ -1733,9 +1810,10 @@ return bots(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeTokenSpeedSnapshot field0)?  tokenSpeed,TResult Function( BridgeRecoveryStateSnapshot field0)?  recoveryState,TResult Function( BridgeProjectDirectoryState field0)?  projectDirectory,TResult Function( BridgeAgentDirectoryState field0)?  agentDirectory,TResult Function( BridgeSessionAgentsState field0)?  sessionAgents,TResult Function( BridgeSettingsConfigStateSnapshot field0)?  settingsConfig,TResult Function( BridgeModelCatalogStateSnapshot field0)?  modelCatalog,TResult Function( BridgeMcpCatalogSnapshot field0)?  mcpCatalog,TResult Function( BridgeThreadMcpStateSnapshot field0)?  threadMcp,TResult Function( BridgeThreadLspStateSnapshot field0)?  threadLsp,TResult Function( BridgeLspStateSnapshot field0)?  lsp,TResult Function( BridgeSkillsStateSnapshot field0)?  skills,TResult Function( BridgeThreadModeCatalogSnapshot field0)?  threadModeCatalog,TResult Function( BridgeSessionCostsSnapshot field0)?  sessionCosts,TResult Function( BridgeChildInteractionsState field0)?  childInteractions,TResult Function( BridgeUpdaterStateSnapshot field0)?  updater,TResult Function( BridgePersistenceStateSnapshot field0)?  persistence,TResult Function( BridgePersistenceQueueStateSnapshot field0)?  persistenceQueue,TResult Function( BridgeAgentProfilesStateSnapshot field0)?  agentProfiles,TResult Function( BridgeBotsStateSnapshot field0)?  bots,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAgentStatisticsSnapshot field0)?  agentStatistics,TResult Function( BridgeTokenSpeedSnapshot field0)?  tokenSpeed,TResult Function( BridgeRecoveryStateSnapshot field0)?  recoveryState,TResult Function( BridgeProjectDirectoryState field0)?  projectDirectory,TResult Function( BridgeAgentDirectoryState field0)?  agentDirectory,TResult Function( BridgeSessionAgentsState field0)?  sessionAgents,TResult Function( BridgeSettingsConfigStateSnapshot field0)?  settingsConfig,TResult Function( BridgeModelCatalogStateSnapshot field0)?  modelCatalog,TResult Function( BridgeMcpCatalogSnapshot field0)?  mcpCatalog,TResult Function( BridgeThreadMcpStateSnapshot field0)?  threadMcp,TResult Function( BridgeThreadLspStateSnapshot field0)?  threadLsp,TResult Function( BridgeLspStateSnapshot field0)?  lsp,TResult Function( BridgeSkillsStateSnapshot field0)?  skills,TResult Function( BridgeThreadModeCatalogSnapshot field0)?  threadModeCatalog,TResult Function( BridgeSessionCostsSnapshot field0)?  sessionCosts,TResult Function( BridgeChildInteractionsState field0)?  childInteractions,TResult Function( BridgeUpdaterStateSnapshot field0)?  updater,TResult Function( BridgePersistenceStateSnapshot field0)?  persistence,TResult Function( BridgePersistenceQueueStateSnapshot field0)?  persistenceQueue,TResult Function( BridgeAgentProfilesStateSnapshot field0)?  agentProfiles,TResult Function( BridgeBotsStateSnapshot field0)?  bots,required TResult orElse(),}) {final _that = this;
 switch (_that) {
-case BridgeObservationValue_TokenSpeed() when tokenSpeed != null:
+case BridgeObservationValue_AgentStatistics() when agentStatistics != null:
+return agentStatistics(_that.field0);case BridgeObservationValue_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that.field0);case BridgeObservationValue_RecoveryState() when recoveryState != null:
 return recoveryState(_that.field0);case BridgeObservationValue_ProjectDirectory() when projectDirectory != null:
 return projectDirectory(_that.field0);case BridgeObservationValue_AgentDirectory() when agentDirectory != null:
@@ -1773,9 +1851,10 @@ return bots(_that.field0);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeTokenSpeedSnapshot field0)  tokenSpeed,required TResult Function( BridgeRecoveryStateSnapshot field0)  recoveryState,required TResult Function( BridgeProjectDirectoryState field0)  projectDirectory,required TResult Function( BridgeAgentDirectoryState field0)  agentDirectory,required TResult Function( BridgeSessionAgentsState field0)  sessionAgents,required TResult Function( BridgeSettingsConfigStateSnapshot field0)  settingsConfig,required TResult Function( BridgeModelCatalogStateSnapshot field0)  modelCatalog,required TResult Function( BridgeMcpCatalogSnapshot field0)  mcpCatalog,required TResult Function( BridgeThreadMcpStateSnapshot field0)  threadMcp,required TResult Function( BridgeThreadLspStateSnapshot field0)  threadLsp,required TResult Function( BridgeLspStateSnapshot field0)  lsp,required TResult Function( BridgeSkillsStateSnapshot field0)  skills,required TResult Function( BridgeThreadModeCatalogSnapshot field0)  threadModeCatalog,required TResult Function( BridgeSessionCostsSnapshot field0)  sessionCosts,required TResult Function( BridgeChildInteractionsState field0)  childInteractions,required TResult Function( BridgeUpdaterStateSnapshot field0)  updater,required TResult Function( BridgePersistenceStateSnapshot field0)  persistence,required TResult Function( BridgePersistenceQueueStateSnapshot field0)  persistenceQueue,required TResult Function( BridgeAgentProfilesStateSnapshot field0)  agentProfiles,required TResult Function( BridgeBotsStateSnapshot field0)  bots,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAgentStatisticsSnapshot field0)  agentStatistics,required TResult Function( BridgeTokenSpeedSnapshot field0)  tokenSpeed,required TResult Function( BridgeRecoveryStateSnapshot field0)  recoveryState,required TResult Function( BridgeProjectDirectoryState field0)  projectDirectory,required TResult Function( BridgeAgentDirectoryState field0)  agentDirectory,required TResult Function( BridgeSessionAgentsState field0)  sessionAgents,required TResult Function( BridgeSettingsConfigStateSnapshot field0)  settingsConfig,required TResult Function( BridgeModelCatalogStateSnapshot field0)  modelCatalog,required TResult Function( BridgeMcpCatalogSnapshot field0)  mcpCatalog,required TResult Function( BridgeThreadMcpStateSnapshot field0)  threadMcp,required TResult Function( BridgeThreadLspStateSnapshot field0)  threadLsp,required TResult Function( BridgeLspStateSnapshot field0)  lsp,required TResult Function( BridgeSkillsStateSnapshot field0)  skills,required TResult Function( BridgeThreadModeCatalogSnapshot field0)  threadModeCatalog,required TResult Function( BridgeSessionCostsSnapshot field0)  sessionCosts,required TResult Function( BridgeChildInteractionsState field0)  childInteractions,required TResult Function( BridgeUpdaterStateSnapshot field0)  updater,required TResult Function( BridgePersistenceStateSnapshot field0)  persistence,required TResult Function( BridgePersistenceQueueStateSnapshot field0)  persistenceQueue,required TResult Function( BridgeAgentProfilesStateSnapshot field0)  agentProfiles,required TResult Function( BridgeBotsStateSnapshot field0)  bots,}) {final _that = this;
 switch (_that) {
-case BridgeObservationValue_TokenSpeed():
+case BridgeObservationValue_AgentStatistics():
+return agentStatistics(_that.field0);case BridgeObservationValue_TokenSpeed():
 return tokenSpeed(_that.field0);case BridgeObservationValue_RecoveryState():
 return recoveryState(_that.field0);case BridgeObservationValue_ProjectDirectory():
 return projectDirectory(_that.field0);case BridgeObservationValue_AgentDirectory():
@@ -1809,9 +1888,10 @@ return bots(_that.field0);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeTokenSpeedSnapshot field0)?  tokenSpeed,TResult? Function( BridgeRecoveryStateSnapshot field0)?  recoveryState,TResult? Function( BridgeProjectDirectoryState field0)?  projectDirectory,TResult? Function( BridgeAgentDirectoryState field0)?  agentDirectory,TResult? Function( BridgeSessionAgentsState field0)?  sessionAgents,TResult? Function( BridgeSettingsConfigStateSnapshot field0)?  settingsConfig,TResult? Function( BridgeModelCatalogStateSnapshot field0)?  modelCatalog,TResult? Function( BridgeMcpCatalogSnapshot field0)?  mcpCatalog,TResult? Function( BridgeThreadMcpStateSnapshot field0)?  threadMcp,TResult? Function( BridgeThreadLspStateSnapshot field0)?  threadLsp,TResult? Function( BridgeLspStateSnapshot field0)?  lsp,TResult? Function( BridgeSkillsStateSnapshot field0)?  skills,TResult? Function( BridgeThreadModeCatalogSnapshot field0)?  threadModeCatalog,TResult? Function( BridgeSessionCostsSnapshot field0)?  sessionCosts,TResult? Function( BridgeChildInteractionsState field0)?  childInteractions,TResult? Function( BridgeUpdaterStateSnapshot field0)?  updater,TResult? Function( BridgePersistenceStateSnapshot field0)?  persistence,TResult? Function( BridgePersistenceQueueStateSnapshot field0)?  persistenceQueue,TResult? Function( BridgeAgentProfilesStateSnapshot field0)?  agentProfiles,TResult? Function( BridgeBotsStateSnapshot field0)?  bots,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAgentStatisticsSnapshot field0)?  agentStatistics,TResult? Function( BridgeTokenSpeedSnapshot field0)?  tokenSpeed,TResult? Function( BridgeRecoveryStateSnapshot field0)?  recoveryState,TResult? Function( BridgeProjectDirectoryState field0)?  projectDirectory,TResult? Function( BridgeAgentDirectoryState field0)?  agentDirectory,TResult? Function( BridgeSessionAgentsState field0)?  sessionAgents,TResult? Function( BridgeSettingsConfigStateSnapshot field0)?  settingsConfig,TResult? Function( BridgeModelCatalogStateSnapshot field0)?  modelCatalog,TResult? Function( BridgeMcpCatalogSnapshot field0)?  mcpCatalog,TResult? Function( BridgeThreadMcpStateSnapshot field0)?  threadMcp,TResult? Function( BridgeThreadLspStateSnapshot field0)?  threadLsp,TResult? Function( BridgeLspStateSnapshot field0)?  lsp,TResult? Function( BridgeSkillsStateSnapshot field0)?  skills,TResult? Function( BridgeThreadModeCatalogSnapshot field0)?  threadModeCatalog,TResult? Function( BridgeSessionCostsSnapshot field0)?  sessionCosts,TResult? Function( BridgeChildInteractionsState field0)?  childInteractions,TResult? Function( BridgeUpdaterStateSnapshot field0)?  updater,TResult? Function( BridgePersistenceStateSnapshot field0)?  persistence,TResult? Function( BridgePersistenceQueueStateSnapshot field0)?  persistenceQueue,TResult? Function( BridgeAgentProfilesStateSnapshot field0)?  agentProfiles,TResult? Function( BridgeBotsStateSnapshot field0)?  bots,}) {final _that = this;
 switch (_that) {
-case BridgeObservationValue_TokenSpeed() when tokenSpeed != null:
+case BridgeObservationValue_AgentStatistics() when agentStatistics != null:
+return agentStatistics(_that.field0);case BridgeObservationValue_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that.field0);case BridgeObservationValue_RecoveryState() when recoveryState != null:
 return recoveryState(_that.field0);case BridgeObservationValue_ProjectDirectory() when projectDirectory != null:
 return projectDirectory(_that.field0);case BridgeObservationValue_AgentDirectory() when agentDirectory != null:
@@ -1836,6 +1916,74 @@ return bots(_that.field0);case _:
 
 }
 }
+
+}
+
+/// @nodoc
+
+
+class BridgeObservationValue_AgentStatistics extends BridgeObservationValue {
+  const BridgeObservationValue_AgentStatistics(this.field0): super._();
+
+
+@override final  BridgeAgentStatisticsSnapshot field0;
+
+/// Create a copy of BridgeObservationValue
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeObservationValue_AgentStatisticsCopyWith<BridgeObservationValue_AgentStatistics> get copyWith => _$BridgeObservationValue_AgentStatisticsCopyWithImpl<BridgeObservationValue_AgentStatistics>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeObservationValue_AgentStatistics&&(identical(other.field0, field0) || other.field0 == field0));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,field0);
+}
+
+@override
+String toString() {
+    return 'BridgeObservationValue.agentStatistics(field0: $field0)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeObservationValue_AgentStatisticsCopyWith<$Res> implements $BridgeObservationValueCopyWith<$Res> {
+  factory $BridgeObservationValue_AgentStatisticsCopyWith(BridgeObservationValue_AgentStatistics value, $Res Function(BridgeObservationValue_AgentStatistics) _then) = _$BridgeObservationValue_AgentStatisticsCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAgentStatisticsSnapshot field0
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeObservationValue_AgentStatisticsCopyWithImpl<$Res>
+    implements $BridgeObservationValue_AgentStatisticsCopyWith<$Res> {
+  _$BridgeObservationValue_AgentStatisticsCopyWithImpl(this._self, this._then);
+
+  final BridgeObservationValue_AgentStatistics _self;
+  final $Res Function(BridgeObservationValue_AgentStatistics) _then;
+
+/// Create a copy of BridgeObservationValue
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? field0 = null,}) {
+  return _then(BridgeObservationValue_AgentStatistics(
+null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
+as BridgeAgentStatisticsSnapshot,
+  ));
+}
+
 
 }
 

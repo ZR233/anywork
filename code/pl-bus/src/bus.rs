@@ -15,6 +15,15 @@ pub(crate) fn unlock_poisoned<T>(poisoned: PoisonError<T>) -> T {
     poisoned.into_inner()
 }
 
+/// Read-only point-in-time counts of active families, channel keys, and receivers on a [`Bus`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BusStats {
+    pub closed: bool,
+    pub families: usize,
+    pub channels: usize,
+    pub receivers: usize,
+}
+
 /// 进程内类型化通道总线，只传输值消息。
 ///
 /// `Bus` 是廉价句柄：`clone` 只复制强引用，丢弃某个 clone 不会关闭其他
@@ -116,15 +125,21 @@ impl Bus {
         let table = families
             .entry(identity)
             .or_insert_with(|| Box::new(FamilyTable::<K, T, P>::new()))
+            .as_any_mut()
             .downcast_mut::<FamilyTable<K, T, P>>()
             .expect("channel family identity maps to a single declaration");
         let Registration {
             receiver,
+            retired_flag,
+            retired_rx,
             lease,
             retired,
         } = table.register(key.into_key(), capacity, next_generation);
         drop(state);
         // 陈旧代次在锁外释放：其中可能含有 Latest 的陈旧值或退役 sender。
+        if let Some(entry) = &retired {
+            entry.signal_retired();
+        }
         drop(retired);
 
         let FamilyLease {
@@ -144,7 +159,7 @@ impl Bus {
             let mut retired_entry = None;
             let mut retired_family = None;
             if let Some(any) = state.families.get_mut(&identity)
-                && let Some(table) = any.downcast_mut::<FamilyTable<K, T, P>>()
+                && let Some(table) = any.as_any_mut().downcast_mut::<FamilyTable<K, T, P>>()
             {
                 retired_entry = table.retire(&lease_key, generation);
                 if retired_entry.is_some() && table.is_empty() {
@@ -164,6 +179,8 @@ impl Bus {
             reclaim,
             Arc::downgrade(&self.inner),
             closed_rx,
+            retired_flag,
+            retired_rx,
         ))
     }
 
@@ -231,7 +248,7 @@ impl Bus {
             let Some(any) = state.families.get_mut(&identity) else {
                 return Ok(PublishOutcome::NoSubscribers);
             };
-            let Some(table) = any.downcast_mut::<FamilyTable<K, T, P>>() else {
+            let Some(table) = any.as_any_mut().downcast_mut::<FamilyTable<K, T, P>>() else {
                 panic!("channel family identity maps to a single declaration");
             };
             let Some(entry) = table.entry_for(key.key()) else {
@@ -264,8 +281,52 @@ impl Bus {
         state
             .families
             .get(&key.identity())
-            .and_then(|any| any.downcast_ref::<FamilyTable<K, T, P>>())
+            .and_then(|any| any.as_any().downcast_ref::<FamilyTable<K, T, P>>())
             .is_some_and(|table| table.has_receivers(key.key()))
+    }
+
+    /// 同步退役指定通道的当前代次（不影响同一总线上其他键或家族）；幂等。
+    ///
+    /// 在 registry 锁内置位该代次退役标志并摘除 entry（空家族一并移除），
+    /// 随后在锁外发出唤醒信号并释放发送端。该代次尚未接纳的候选帧（即使
+    /// Tokio 缓冲中仍有数据）作废，等待与读取均返回 `Closed`；已交付的 `Arc`
+    /// 不受影响。之后重新 `subscribe` 会创建全新代次，旧代次订阅析构不会
+    /// 回收新代次。对不存在的键或已关闭的总线调用为空操作，返回 `false`。
+    pub fn retire<K, T, P>(&self, key: ChannelKey<K, T, P>) -> bool
+    where
+        K: Eq + std::hash::Hash + Send + Sync + 'static,
+        T: Send + Sync + 'static,
+        P: Policy,
+    {
+        let identity = key.identity();
+        let (retired_entry, retired_family) = {
+            let mut state = self.inner.registry.lock().unwrap_or_else(unlock_poisoned);
+            if state.closed {
+                return false;
+            }
+            let Some(any) = state.families.get_mut(&identity) else {
+                return false;
+            };
+            let table = any
+                .as_any_mut()
+                .downcast_mut::<FamilyTable<K, T, P>>()
+                .expect("channel family identity maps to a single declaration");
+            let entry = table.retire_now(key.key());
+            let family = if entry.is_some() && table.is_empty() {
+                state.families.remove(&identity)
+            } else {
+                None
+            };
+            (entry, family)
+        };
+        let Some(entry) = retired_entry else {
+            return false;
+        };
+        // 在锁外唤醒所有等待中的旧代次订阅，再释放发送端与空家族表。
+        entry.signal_retired();
+        drop(entry);
+        drop(retired_family);
+        true
     }
 
     /// 同步封闭所有新准入并唤醒等待中的订阅者；幂等。
@@ -287,6 +348,24 @@ impl Bus {
         self.inner.closed_signal.send_replace(true);
         // 锁外释放退役的 sender 与表：等待者已被信号或发送端退役唤醒。
         drop(families);
+    }
+
+    /// Returns point-in-time family, channel key, and approximate receiver counts without
+    /// adding any per-publish overhead.
+    pub fn stats(&self) -> BusStats {
+        let state = self.inner.registry.lock().unwrap_or_else(unlock_poisoned);
+        let mut channels = 0usize;
+        let mut receivers = 0usize;
+        for family in state.families.values() {
+            channels = channels.saturating_add(family.channel_count());
+            receivers = receivers.saturating_add(family.receiver_count());
+        }
+        BusStats {
+            closed: state.closed,
+            families: state.families.len(),
+            channels,
+            receivers,
+        }
     }
 
     #[cfg(test)]
@@ -484,5 +563,173 @@ mod tests {
         bus.publish(TEST_LATEST.at(1), 11).unwrap();
         assert_eq!(*receiver.recv().await.unwrap(), 11);
         bus.close();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retire_terminates_waiting_and_buffered_subscribers_without_affecting_other_keys() {
+        let bus = Bus::new();
+        let mut a_bc_wait = bus.subscribe(TEST_BROADCAST.at(1)).unwrap();
+        let mut a_bc_buf = bus.subscribe(TEST_BROADCAST.at(1)).unwrap();
+        let mut a_latest_wait = bus.subscribe(TEST_LATEST.at(1)).unwrap();
+        let mut a_latest_buf = bus.subscribe(TEST_LATEST.at(1)).unwrap();
+        let mut a_sig_wait = bus.subscribe(TEST_SIGNAL.at(1)).unwrap();
+        let mut a_sig_pending = bus.subscribe(TEST_SIGNAL.at(1)).unwrap();
+
+        let mut b_bc = bus.subscribe(TEST_BROADCAST.at(2)).unwrap();
+        let mut b_latest = bus.subscribe(TEST_LATEST.at(2)).unwrap();
+        let mut b_sig = bus.subscribe(TEST_SIGNAL.at(2)).unwrap();
+
+        // Populate buffered frames on key 1 before retiring key 1.
+        bus.publish(TEST_BROADCAST.at(1), 100).unwrap();
+        bus.publish(TEST_LATEST.at(1), 200).unwrap();
+        bus.notify(TEST_SIGNAL.at(1)).unwrap();
+        // Advance waiters past any buffered item so they genuinely block pending.
+        assert_eq!(*a_bc_wait.recv().await.unwrap(), 100);
+        assert_eq!(*a_latest_wait.recv().await.unwrap(), 200);
+        assert!(a_sig_wait.changed().await.is_ok());
+
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let waiters = tokio::spawn(async move {
+            let mut f1 = Box::pin(a_bc_wait.recv());
+            let mut f2 = Box::pin(a_latest_wait.recv());
+            let mut f3 = Box::pin(a_sig_wait.changed());
+            assert!(futures::poll!(&mut f1).is_pending());
+            assert!(futures::poll!(&mut f2).is_pending());
+            assert!(futures::poll!(&mut f3).is_pending());
+            ready_tx.send(()).unwrap();
+            (f1.await, f2.await, f3.await)
+        });
+        ready_rx.await.unwrap();
+
+        assert!(bus.retire(TEST_BROADCAST.at(1)));
+        assert!(bus.retire(TEST_LATEST.at(1)));
+        assert!(bus.retire(TEST_SIGNAL.at(1)));
+        // Idempotent and no-op for absent keys.
+        assert!(!bus.retire(TEST_BROADCAST.at(1)));
+        assert!(!bus.retire(TEST_BROADCAST.at(99)));
+
+        // Waiting subscribers wake immediately with Closed.
+        let (r1, r2, r3) = tokio::time::timeout(Duration::from_secs(5), waiters)
+            .await
+            .expect("retire must wake all waiting subscribers")
+            .unwrap();
+        assert_eq!(r1, Err(RecvError::Closed));
+        assert_eq!(r2, Err(RecvError::Closed));
+        assert_eq!(r3, Err(RecvError::Closed));
+
+        // Buffered unaccepted frames on key 1 are immediately invalidated.
+        assert_eq!(a_bc_buf.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(a_latest_buf.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(a_sig_pending.changed().await, Err(RecvError::Closed));
+
+        // Key 2 on the same shared Bus continues unaffected.
+        bus.publish(TEST_BROADCAST.at(2), 7).unwrap();
+        bus.publish(TEST_LATEST.at(2), 8).unwrap();
+        bus.notify(TEST_SIGNAL.at(2)).unwrap();
+        assert_eq!(*b_bc.recv().await.unwrap(), 7);
+        assert_eq!(*b_latest.recv().await.unwrap(), 8);
+        assert!(b_sig.changed().await.is_ok());
+
+        drop((a_bc_buf, a_latest_buf, a_sig_pending));
+        drop((b_bc, b_latest, b_sig));
+        assert_eq!(bus.registry_family_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn retire_recreate_and_old_drop_have_zero_aba_across_all_policies() {
+        let bus = Bus::new();
+        let old_bc = bus.subscribe(TEST_BROADCAST.at(1)).unwrap();
+        let old_latest = bus.subscribe(TEST_LATEST.at(1)).unwrap();
+        let old_sig = bus.subscribe(TEST_SIGNAL.at(1)).unwrap();
+        bus.publish(TEST_BROADCAST.at(1), 1).unwrap();
+        bus.publish(TEST_LATEST.at(1), 1).unwrap();
+        bus.notify(TEST_SIGNAL.at(1)).unwrap();
+
+        assert!(bus.retire(TEST_BROADCAST.at(1)));
+        assert!(bus.retire(TEST_LATEST.at(1)));
+        assert!(bus.retire(TEST_SIGNAL.at(1)));
+        assert_eq!(bus.registry_family_count(), 0);
+
+        let mut new_bc = bus.subscribe(TEST_BROADCAST.at(1)).unwrap();
+        let mut new_latest = bus.subscribe(TEST_LATEST.at(1)).unwrap();
+        let mut new_sig = bus.subscribe(TEST_SIGNAL.at(1)).unwrap();
+        assert_eq!(new_bc.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(new_latest.try_recv(), Err(TryRecvError::Empty));
+
+        // Dropping old retired subscriptions must NOT reclaim the new generation.
+        drop((old_bc, old_latest, old_sig));
+        assert_eq!(bus.registry_family_count(), 3);
+        bus.publish(TEST_BROADCAST.at(1), 2).unwrap();
+        bus.publish(TEST_LATEST.at(1), 2).unwrap();
+        bus.notify(TEST_SIGNAL.at(1)).unwrap();
+        assert_eq!(*new_bc.recv().await.unwrap(), 2);
+        assert_eq!(*new_latest.recv().await.unwrap(), 2);
+        assert!(new_sig.changed().await.is_ok());
+
+        drop((new_bc, new_latest, new_sig));
+        assert_eq!(bus.registry_family_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn closed_subscription_returns_closed_without_allocating_a_bus() {
+        let mut bc = Subscription::<u64, crate::Broadcast>::closed();
+        let mut latest = Subscription::<u64, crate::Latest>::closed();
+        let mut sig = Subscription::<(), crate::Signal>::closed();
+        assert_eq!(bc.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(bc.recv().await, Err(RecvError::Closed));
+        assert_eq!(latest.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(latest.recv().await, Err(RecvError::Closed));
+        sig.mark_current();
+        assert_eq!(sig.changed().await, Err(RecvError::Closed));
+    }
+
+    #[test]
+    fn bus_stats_tracks_families_channels_receivers_and_reclamation() {
+        let bus = Bus::new();
+        assert_eq!(
+            bus.stats(),
+            BusStats {
+                closed: false,
+                families: 0,
+                channels: 0,
+                receivers: 0,
+            }
+        );
+        let a = bus.subscribe(TEST_BROADCAST.at(1)).unwrap();
+        let b = bus.subscribe(TEST_BROADCAST.at(1)).unwrap();
+        let c = bus.subscribe(TEST_SIGNAL.at(2)).unwrap();
+        assert_eq!(
+            bus.stats(),
+            BusStats {
+                closed: false,
+                families: 2,
+                channels: 2,
+                receivers: 3,
+            }
+        );
+        drop(a);
+        assert_eq!(bus.stats().receivers, 2);
+        assert!(bus.retire(TEST_BROADCAST.at(1)));
+        assert_eq!(
+            bus.stats(),
+            BusStats {
+                closed: false,
+                families: 1,
+                channels: 1,
+                receivers: 1,
+            }
+        );
+        drop((b, c));
+        assert_eq!(
+            bus.stats(),
+            BusStats {
+                closed: false,
+                families: 0,
+                channels: 0,
+                receivers: 0,
+            }
+        );
+        bus.close();
+        assert!(bus.stats().closed);
     }
 }

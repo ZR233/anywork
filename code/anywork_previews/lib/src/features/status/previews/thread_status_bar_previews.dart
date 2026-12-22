@@ -110,21 +110,34 @@ Widget _threadStatusBarPreview({VoidCallback? onOpenPlan, bool dark = false}) =>
                   input: const KnownCounter(
                     known: 2400000,
                     completeness: StatisticsCompleteness.complete,
+                    covered: 42,
+                    applicable: 42,
                   ),
                   output: const KnownCounter(
                     known: 128000,
                     completeness: StatisticsCompleteness.complete,
+                    covered: 42,
+                    applicable: 42,
                   ),
                   reasoning: const KnownCounter(
                     known: 32000,
                     completeness: StatisticsCompleteness.complete,
+                    covered: 42,
+                    applicable: 42,
                   ),
                   calls: const KnownCounter(
                     known: 42,
                     completeness: StatisticsCompleteness.complete,
+                    covered: 42,
+                    applicable: 42,
                   ),
                   native: true,
-                  cacheHitRate: .92,
+                  cacheUsage: const NativeCacheUsage(
+                    sampleCount: 42,
+                    applicableCount: 42,
+                    inputTokens: 1000,
+                    readTokens: 920,
+                  ),
                   costs: CostSummary(
                     standard: previewPriced('12.375'),
                     actual: previewZero,
@@ -174,3 +187,227 @@ Widget threadStatusBarNarrowPreview() => threadStatusBarLayoutFixture();
 
 @Preview(name: '底部状态栏 / 深色组件检查', group: 'Status · 底部状态栏', size: Size(800, 560))
 Widget threadStatusBarDarkPreview() => _threadStatusBarPreview(dark: true);
+
+Widget _summaryMatrixShell(
+  List<Widget> cards, {
+  Locale locale = const Locale('zh'),
+}) => MaterialApp(
+  debugShowCheckedModeBanner: false,
+  theme: pureStudioTheme(locale: locale),
+  locale: locale,
+  localizationsDelegates: [
+    AppLocalizations.delegate,
+    ...GlobalMaterialLocalizations.delegates,
+  ],
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: Scaffold(
+    body: SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Wrap(spacing: 16, runSpacing: 16, children: cards),
+    ),
+  ),
+);
+
+Widget _summaryCard(String title, ContextTechnicalSummary summary) => SizedBox(
+  width: 300,
+  child: Card(
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+          summary,
+        ],
+      ),
+    ),
+  ),
+);
+
+@Preview(
+  name: '字段覆盖矩阵 (S1/S2/S3/S4/S5/S7)',
+  group: 'Status · 上下文覆盖率',
+  size: Size(980, 680),
+)
+Widget contextCoverageMatrixPreview() => _summaryMatrixShell([
+  _summaryCard(
+    'S1 · 100/20/5, cache=None',
+    const ContextTechnicalSummary(
+      input: KnownCounter(
+        known: 100,
+        completeness: StatisticsCompleteness.complete,
+        covered: 1,
+        applicable: 1,
+      ),
+      output: KnownCounter(
+        known: 20,
+        completeness: StatisticsCompleteness.complete,
+        covered: 1,
+        applicable: 1,
+      ),
+      reasoning: KnownCounter(
+        known: 5,
+        completeness: StatisticsCompleteness.complete,
+        covered: 1,
+        applicable: 1,
+      ),
+      calls: KnownCounter(
+        known: 1,
+        completeness: StatisticsCompleteness.complete,
+        covered: 1,
+        applicable: 1,
+      ),
+      native: true,
+      cacheUsage: NativeCacheUsage(
+        sampleCount: 0,
+        applicableCount: 1,
+        unreportedCount: 1,
+        incomplete: true,
+        reasons: [CoverageReason.providerUnreported],
+      ),
+    ),
+  ),
+  _summaryCard(
+    'S2a · reasoning=None (Unknown)',
+    const ContextTechnicalSummary(
+      input: KnownCounter(
+        known: 100,
+        completeness: StatisticsCompleteness.complete,
+        covered: 2,
+        applicable: 2,
+      ),
+      output: KnownCounter(
+        known: 20,
+        completeness: StatisticsCompleteness.complete,
+        covered: 2,
+        applicable: 2,
+      ),
+      reasoning: KnownCounter(
+        applicable: 2,
+        reasons: [CoverageReason.providerUnreported],
+      ),
+      calls: KnownCounter(
+        known: 2,
+        completeness: StatisticsCompleteness.complete,
+        covered: 2,
+        applicable: 2,
+      ),
+      native: true,
+    ),
+  ),
+  _summaryCard(
+    'S2b · reasoning=0 (Complete)',
+    const ContextTechnicalSummary(
+      input: KnownCounter(
+        known: 100,
+        completeness: StatisticsCompleteness.complete,
+        covered: 1,
+        applicable: 1,
+      ),
+      output: KnownCounter(
+        known: 20,
+        completeness: StatisticsCompleteness.complete,
+        covered: 1,
+        applicable: 1,
+      ),
+      reasoning: KnownCounter(
+        known: 0,
+        completeness: StatisticsCompleteness.complete,
+        covered: 1,
+        applicable: 1,
+      ),
+      calls: KnownCounter(
+        known: 1,
+        completeness: StatisticsCompleteness.complete,
+        covered: 1,
+        applicable: 1,
+      ),
+      native: true,
+    ),
+  ),
+  _summaryCard(
+    'S3/S4 · Partial n/m + Cache 80%',
+    const ContextTechnicalSummary(
+      input: KnownCounter(
+        known: 250,
+        completeness: StatisticsCompleteness.partial,
+        covered: 2,
+        applicable: 3,
+        reasons: [CoverageReason.nonTerminal],
+      ),
+      output: KnownCounter(
+        known: 60,
+        completeness: StatisticsCompleteness.complete,
+        covered: 3,
+        applicable: 3,
+      ),
+      reasoning: KnownCounter(
+        known: 0,
+        completeness: StatisticsCompleteness.partial,
+        covered: 1,
+        applicable: 2,
+        reasons: [CoverageReason.providerUnreported],
+      ),
+      native: true,
+      cacheUsage: NativeCacheUsage(
+        sampleCount: 1,
+        applicableCount: 2,
+        inputTokens: 100,
+        readTokens: 80,
+        incomplete: true,
+        unreportedCount: 1,
+        reasons: [CoverageReason.providerUnreported],
+      ),
+    ),
+  ),
+  _summaryCard(
+    'S7a · Live gap (Totals Complete)',
+    const ContextTechnicalSummary(
+      input: KnownCounter(
+        known: 1200,
+        completeness: StatisticsCompleteness.complete,
+        covered: 4,
+        applicable: 4,
+      ),
+      output: KnownCounter(
+        known: 300,
+        completeness: StatisticsCompleteness.complete,
+        covered: 4,
+        applicable: 4,
+      ),
+      native: true,
+      liveGap: true,
+    ),
+  ),
+  _summaryCard(
+    'S7b · Admission gap + S5 dual cost',
+    ContextTechnicalSummary(
+      input: const KnownCounter(
+        known: 1200,
+        completeness: StatisticsCompleteness.partial,
+        covered: 4,
+        applicable: 4,
+        reasons: [CoverageReason.ledgerAdmissionGap],
+      ),
+      output: const KnownCounter(
+        known: 300,
+        completeness: StatisticsCompleteness.partial,
+        covered: 4,
+        applicable: 4,
+        reasons: [CoverageReason.ledgerAdmissionGap],
+      ),
+      native: true,
+      admissionGaps: const [
+        AdmissionGapSummary(
+          reason: AdmissionGapReason.queueFull,
+          count: 2,
+          firstAt: 1700000000,
+          lastAt: 1700000010,
+          recentRecordIds: ['inf-101', 'inf-102'],
+        ),
+      ],
+      costs: const CostSummary(standard: previewUnknown, actual: previewZero),
+    ),
+  ),
+]);

@@ -79,7 +79,7 @@ stateDiagram-v2
     Working --> Stopping : RunActivity(Stopping)
     Working --> Idle : TurnEnded / RunEnded / TurnReceiptRecorded / RunActivity(None)
 
-    StreamingText --> StreamingText : TextStreamDelta (16ms 节拍合并增量)
+    StreamingText --> StreamingText : TextStreamDelta (仅在有 dirty 文本时设一次性 deadline 合并增量)
     StreamingText --> Working : TextStreamEnded / Boundary (Turn 仍活跃 & 非 Stopping -> 清空旧流与推理缓冲并开新思考容器)
     StreamingText --> Compacting : CompactionStarted
     StreamingText --> Reconnecting : ModelRecovery(Repairing/Waiting/Retrying)
@@ -135,7 +135,7 @@ stateDiagram-v2
 ```mermaid
 sequenceDiagram
     participant Projection as 可靠对话交接
-    participant Bus as MetaEventBus
+    participant Presentation as ThreadPresentationSource
     participant Writer as HistoryStore
     participant SQLite as history.sqlite
     participant TL as TimelineDataLayer
@@ -146,7 +146,7 @@ sequenceDiagram
     Writer-->>TL: 提交后发布最新 seq
     TL->>SQLite: 按 seq 范围读取追加事件
     TL-->>UI: 发出输入补丁，按下一条边界封闭工作组
-    Bus-->>UI: 经 ConversationFeed 发布最新瞬态快照
+    Presentation-->>UI: 经 ConversationFeed (ObservationGate) 拉取最新瞬态快照
 ```
 
 上级智能体发给子会话的消息由收件箱接纳事件确定身份、来源和接收时间。翻译器恢复较早的接纳事件前，可能先看到消息已被本轮消费，此时仍由原始接纳事件生成唯一的历史记录。

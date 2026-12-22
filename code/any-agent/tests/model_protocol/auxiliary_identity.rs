@@ -70,13 +70,17 @@ impl ContextPreparationHook for CompactionAttempts {
         let previous = self.0.lock().unwrap().last().cloned();
         if let Some(original) = &previous {
             // Try the old body before the new original. A rejected replay must not occupy the slot.
-            port.publish(0, original.clone());
+            assert!(port.publish(0, original.clone()).is_err());
         }
         let tokens = if previous.is_none() { 3 } else { 8 };
         let original = settlement(&request.model.turn_id, &attempt_id, tokens);
-        port.publish(0, original.clone());
-        same_port.publish(0, original.clone());
-        same_port.publish(0, settlement(&request.model.turn_id, &attempt_id, 99));
+        assert!(port.publish(0, original.clone()).unwrap().is_some());
+        assert!(same_port.publish(0, original.clone()).unwrap().is_some());
+        assert!(
+            same_port
+                .publish(0, settlement(&request.model.turn_id, &attempt_id, 99))
+                .is_err()
+        );
         self.0.lock().unwrap().push(original);
         ContextPreparation::Unchanged
     }
@@ -86,8 +90,14 @@ impl ContextPreparationHook for CompactionAttempts {
 struct HostSettlements(Mutex<Vec<ApiCallEvent>>);
 
 impl ApiCallEventSink for HostSettlements {
-    fn publish(&self, event: ApiCallEvent) {
-        self.0.lock().unwrap().push(event);
+    fn try_admit_receipt(
+        &self,
+        event: ApiCallEvent,
+    ) -> Result<any_agent::model::ReceiptTicket, any_agent::model::ReceiptAdmissionError> {
+        let mut events = self.0.lock().unwrap();
+        let ticket = any_agent::model::ReceiptTicket(events.len() as u64 + 1);
+        events.push(event);
+        Ok(ticket)
     }
 }
 

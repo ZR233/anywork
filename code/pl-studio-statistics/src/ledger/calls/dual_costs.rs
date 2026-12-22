@@ -231,7 +231,7 @@ mod tests {
             ))
             .await?
             .context("calls metadata")?;
-        assert_eq!(metadata.try_get::<i64>("", "schema_version")?, 14);
+        assert_eq!(metadata.try_get::<i64>("", "schema_version")?, 15);
         let backup = std::fs::read_dir(directory.path())?
             .collect::<std::io::Result<Vec<_>>>()?
             .into_iter()
@@ -311,7 +311,7 @@ mod tests {
             .query_one_raw(statement("SELECT schema_version FROM calls_meta", vec![]))
             .await?
             .context("retried metadata")?;
-        assert_eq!(row.try_get::<i64>("", "schema_version")?, 14);
+        assert_eq!(row.try_get::<i64>("", "schema_version")?, 15);
         store.close().await
     }
 

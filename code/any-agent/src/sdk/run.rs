@@ -6,8 +6,8 @@ use std::{
 };
 
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
+use pl_bus::RecvError;
 use pl_model::completion::InferenceBillingRecord;
-use tokio::sync::broadcast::error::RecvError;
 
 use super::Agent;
 use crate::{
@@ -135,6 +135,8 @@ impl<'a> Prompt<'a> {
             blocked: None,
             live,
             live_open: true,
+            live_attempt_id: None,
+            live_items: BTreeSet::new(),
             input_id: accepted.input.id.clone(),
             items: VecDeque::from([TurnStreamItem::InputAccepted(accepted)]),
             turn_id: None,
@@ -209,6 +211,8 @@ struct TurnObserver {
     blocked: Option<(u64, TurnStreamError)>,
     live: LoopEventSubscription,
     live_open: bool,
+    live_attempt_id: Option<String>,
+    live_items: BTreeSet<String>,
     input_id: String,
     items: VecDeque<TurnStreamItem>,
     turn_id: Option<String>,
@@ -296,8 +300,19 @@ impl TurnObserver {
                 },
                 live = self.live.receiver.recv(), if self.live_open && self.turn_id.is_some() => {
                     match live {
-                        Ok(batch) => self.live(&batch),
-                        Err(RecvError::Lagged(_)) => {},
+                        Ok(batch) => {
+                            if batch.runtime_epoch != self.live.runtime_epoch
+                                || batch.is_resync_required()
+                            {
+                                self.resync_live();
+                            } else if batch.event_seq > self.live.last_event_seq {
+                                self.live.last_event_seq = batch.event_seq;
+                                self.live(&batch);
+                            }
+                        }
+                        Err(RecvError::Lagged { .. }) => {
+                            self.resync_live();
+                        }
                         Err(RecvError::Closed) => self.live_open = false,
                     }
                     Ok(())
@@ -443,8 +458,77 @@ impl TurnObserver {
         Ok(())
     }
 
+    fn clear_live_items(&mut self) {
+        self.live_attempt_id = None;
+        for item_id in std::mem::take(&mut self.live_items) {
+            self.items.push_back(TurnStreamItem::TextReplaced {
+                item_id,
+                text: String::new(),
+            });
+        }
+    }
+
+    fn resync_live(&mut self) {
+        if !self.live.resync() {
+            self.live_open = false;
+            self.clear_live_items();
+            return;
+        }
+        let Some(turn_id) = self.turn_id.as_deref() else {
+            return;
+        };
+        let Some(model) = &self.live.view.model_progress else {
+            self.clear_live_items();
+            return;
+        };
+        let belongs_to_turn = self
+            .live
+            .view
+            .attempts
+            .iter()
+            .rev()
+            .find(|attempt| attempt.attempt_id == model.attempt_id)
+            .is_some_and(|attempt| attempt.turn_id == turn_id);
+        if !belongs_to_turn {
+            self.clear_live_items();
+            return;
+        }
+        let mut next_items = std::collections::BTreeMap::new();
+        for event in self.live.live_baseline() {
+            if let CoreLiveEvent::TextStreamDelta {
+                attempt_id,
+                item_id,
+                text,
+                ..
+            } = event
+                && attempt_id == model.attempt_id
+            {
+                next_items.insert(item_id, text);
+            }
+        }
+        let attempt_changed = self.live_attempt_id.as_deref() != Some(model.attempt_id.as_str());
+        for old_item in std::mem::take(&mut self.live_items) {
+            if attempt_changed || !next_items.contains_key(&old_item) {
+                self.items.push_back(TurnStreamItem::TextReplaced {
+                    item_id: old_item,
+                    text: String::new(),
+                });
+            }
+        }
+        if next_items.is_empty() {
+            self.live_attempt_id = None;
+            return;
+        }
+        self.live_attempt_id = Some(model.attempt_id.clone());
+        for (item_id, text) in next_items {
+            self.live_items.insert(item_id.clone());
+            self.items
+                .push_back(TurnStreamItem::TextReplaced { item_id, text });
+        }
+    }
+
     fn live(&mut self, batch: &crate::thread::LoopEventBatch) {
-        let Some(turn_id) = &self.turn_id else {
+        let Some(turn_id) = self.turn_id.clone() else {
             return;
         };
         for event in &batch.events {
@@ -459,6 +543,11 @@ impl TurnObserver {
                 continue;
             };
             if batch.turn_for_attempt(attempt_id) == Some(turn_id.as_str()) {
+                if self.live_attempt_id.as_deref() != Some(attempt_id.as_str()) {
+                    self.clear_live_items();
+                    self.live_attempt_id = Some(attempt_id.clone());
+                }
+                self.live_items.insert(item_id.clone());
                 self.items.push_back(if *replace {
                     TurnStreamItem::TextReplaced {
                         item_id: item_id.clone(),
@@ -516,5 +605,104 @@ mod input_wait_tests {
             pending_input_error(&snapshot, id),
             Some(TurnStreamError::InputPaused { input_id }) if input_id == id
         ));
+    }
+
+    #[tokio::test]
+    async fn resync_live_clears_stale_text_on_empty_cut_and_attempt_switch() {
+        use crate::model::{
+            ActiveModelProgress, AggregateChannel, ModelProgress, ObservedPart,
+            ObservedPartIdentity,
+        };
+        use crate::thread::{AgentHost, AttemptStatus, RequestAttempt};
+
+        let host = AgentHost::start_current("sdk-resync-reset".into(), None).unwrap();
+        let (start, commits) = host.observe();
+        let mut observer = TurnObserver {
+            commits,
+            cursor: start.cursor,
+            snapshots: host.subscribe(),
+            snapshots_open: true,
+            blocked: None,
+            live: host.subscribe_events(),
+            live_open: true,
+            live_attempt_id: Some("attempt-1".into()),
+            live_items: BTreeSet::from(["item-old".into()]),
+            input_id: "input-1".into(),
+            items: VecDeque::new(),
+            turn_id: Some("turn-1".into()),
+            text: String::new(),
+            billing: Vec::new(),
+            inference_ids: BTreeSet::new(),
+            call_ids: BTreeSet::new(),
+            compaction_ids: BTreeSet::new(),
+            done: false,
+        };
+
+        // Case 1: authoritative cut has no active model progress (e.g., entered tool phase).
+        observer.resync_live();
+        match observer.items.pop_front() {
+            Some(TurnStreamItem::TextReplaced { item_id, text }) => {
+                assert_eq!(item_id, "item-old");
+                assert!(text.is_empty());
+            }
+            other => panic!("expected empty TextReplaced reset, got {other:?}"),
+        }
+        assert!(observer.live_items.is_empty());
+        assert!(observer.live_attempt_id.is_none());
+
+        // Case 2: switched attempt replaces cleanly and clears stale item from previous attempt.
+        observer.live_attempt_id = Some("attempt-1".into());
+        observer.live_items.insert("item-old".into());
+        let mut next_view = (*observer.live.view).clone();
+        next_view.attempts = Arc::from([RequestAttempt {
+            turn_id: "turn-1".into(),
+            attempt_id: "attempt-2".into(),
+            retry_of: Some("attempt-1".into()),
+            input_revision: 0,
+            status: AttemptStatus::Running,
+            usage: None,
+            facts: None,
+        }]);
+        next_view.model_progress = Some(ActiveModelProgress {
+            attempt_id: "attempt-2".into(),
+            progress: ModelProgress::new(
+                1,
+                vec![
+                    ObservedPart::new(ObservedPartIdentity::Aggregate {
+                        channel: AggregateChannel::Text,
+                    })
+                    .appended("fresh attempt text"),
+                ],
+            ),
+        });
+        let fresh_live = crate::thread::LoopEventBatch::new(
+            Arc::from("sdk-resync-reset"),
+            observer.live.runtime_epoch,
+            observer.live.last_event_seq + 1,
+            &next_view,
+            vec![CoreEvent::Live(CoreLiveEvent::TextStreamDelta {
+                attempt_id: "attempt-2".into(),
+                item_id: "item-new".into(),
+                generation: 0,
+                text: "fresh attempt text".into(),
+                replace: true,
+            })],
+        );
+        observer.live(&fresh_live);
+        match observer.items.pop_front() {
+            Some(TurnStreamItem::TextReplaced { item_id, text }) => {
+                assert_eq!(item_id, "item-old");
+                assert!(text.is_empty());
+            }
+            other => panic!("expected stale item clear on attempt switch, got {other:?}"),
+        }
+        match observer.items.pop_front() {
+            Some(TurnStreamItem::TextReplaced { item_id, text }) => {
+                assert_eq!(item_id, "item-new");
+                assert_eq!(text, "fresh attempt text");
+            }
+            other => panic!("expected new attempt text replacement, got {other:?}"),
+        }
+        host.close().await.unwrap();
     }
 }

@@ -553,9 +553,17 @@ impl Owner {
             &input.attempt_id,
             Arc::new(crate::model::ModelOutputPort::new(output_budget.clone())),
         );
-        let stream = stream.with_telemetry(Arc::new(
-            self.api_stats.bind(&input.turn_id, &input.attempt_id),
-        ));
+        let context_size_tokens = match self.capacity {
+            ContextCapacity::Unbounded => None,
+            ContextCapacity::RequireExact { max_input_tokens }
+            | ContextCapacity::AcceptApproximate { max_input_tokens }
+            | ContextCapacity::AllowUnknown { max_input_tokens } => Some(max_input_tokens),
+        };
+        let stream = stream.with_telemetry(Arc::new(self.observation.bind_foreground(
+            &input.turn_id,
+            &input.attempt_id,
+            context_size_tokens,
+        )));
         self.model_progress = Some((input.attempt_id.clone(), observations));
         let (members, member_receiver) =
             crate::model::MemberAdmissionSender::channel(&input.turn_id, &input.attempt_id);
@@ -926,6 +934,7 @@ impl Owner {
         self.progress_tracker
             .finish_attempt(&input.attempt_id, &self.event_bus);
         self.model_progress = None;
+        self.observation.clear_foreground(&input.attempt_id);
         let published = self.publish();
         published?;
         if steer == SamplingSteer::Requested {
@@ -951,6 +960,7 @@ impl Owner {
         self.progress_tracker
             .finish_attempt(attempt_id, &self.event_bus);
         self.model_progress = None;
+        self.observation.clear_foreground(attempt_id);
         self.model_members = None;
         self.state.model_execution = None;
         self.current_snapshot_missing = false;

@@ -13,12 +13,63 @@ use serde_json::{Value, json};
 
 use super::conversation_feed::SessionMetaLayer;
 use super::live_status_layer::{LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL};
-use super::meta_bus::MetaEventBus;
 use super::models::{
     ConversationEvent, LiveStatusPhase, MemberHeadKind, TimelineItem, TimelinePatch,
     WorkGroupMember, WorkMemberHead,
 };
+use super::presentation_source::ThreadPresentationSource;
 use super::test_events::{make_text_event, make_tool_event, prepare_event};
+
+async fn admit_test_history(
+    source: &ThreadPresentationSource,
+    events: Vec<HistoryEvent>,
+) -> Result<Vec<u64>> {
+    let positions = source.history().accept_batch(&events).await?;
+    source.observe_effect(None, &events, 0);
+    Ok(positions)
+}
+
+fn snapshot_with_text(attempt_id: &str, text: &str) -> any_agent::thread::ThreadSnapshot {
+    use any_agent::model::{
+        ActiveModelProgress, AggregateChannel, ModelProgress, ObservedPart, ObservedPartIdentity,
+    };
+    any_agent::thread::ThreadSnapshot {
+        model_progress: Some(ActiveModelProgress {
+            attempt_id: attempt_id.into(),
+            progress: ModelProgress::new(
+                1,
+                vec![
+                    ObservedPart::new(ObservedPartIdentity::Aggregate {
+                        channel: AggregateChannel::Text,
+                    })
+                    .appended(text),
+                ],
+            ),
+        }),
+        ..Default::default()
+    }
+}
+
+fn snapshot_with_reasoning(attempt_id: &str, text: &str) -> any_agent::thread::ThreadSnapshot {
+    use any_agent::model::{
+        ActiveModelProgress, AggregateChannel, ModelProgress, ObservedPart, ObservedPartIdentity,
+    };
+    any_agent::thread::ThreadSnapshot {
+        model_progress: Some(ActiveModelProgress {
+            attempt_id: attempt_id.into(),
+            progress: ModelProgress::new(
+                1,
+                vec![
+                    ObservedPart::new(ObservedPartIdentity::Aggregate {
+                        channel: AggregateChannel::Reasoning,
+                    })
+                    .appended(text),
+                ],
+            ),
+        }),
+        ..Default::default()
+    }
+}
 
 fn payload_ref(payload: &str, pointer: &str) -> Result<ResourceReference> {
     let event: Value = serde_json::from_str(payload)?;
@@ -61,11 +112,11 @@ async fn member_detail(
 pub(super) async fn open_test_feed(
     thread_id: impl Into<String>,
     reader: crate::history::HistoryReader,
-    bus: Option<super::MetaEventBus>,
+    source: Option<ThreadPresentationSource>,
     meta: super::SessionMetaSnapshot,
     limit: u32,
 ) -> Result<super::ConversationFeed> {
-    let (_publisher, updates) = tokio::sync::watch::channel(bus);
+    let (_publisher, updates) = tokio::sync::watch::channel(source);
     super::ConversationFeed::open(
         thread_id,
         reader,
@@ -174,7 +225,11 @@ fn live_work_keeps_forwarded_bodies_and_hides_the_internal_receipt() -> Result<(
     );
     layer.on_history_record(&started.to_record()).unwrap();
     layer.on_history_record(&question.to_record());
-    layer.replace_from_baseline(&[]);
+    let closed = any_agent::thread::ThreadSnapshot {
+        lifecycle: any_agent::thread::ThreadLifecycle::Closed,
+        ..Default::default()
+    };
+    layer.update_from_snapshot(&closed);
     layer.on_history_record(&started.to_record()).unwrap();
     let first = layer.on_history_record(&healthy.to_record()).unwrap();
     layer.on_history_record(&parent.to_record()).unwrap();
@@ -354,14 +409,14 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-1", HistoryLimits::default()).await?;
     let resources = FileResourceStore::new(db_path.with_file_name("resources"));
-    let bus = MetaEventBus::open(
+    let source = ThreadPresentationSource::open(
         store.clone(),
         any_agent::thread::current::RuntimeEpoch::new(),
     );
 
     let meta = SessionMetaLayer::empty("thread-1").snapshot();
     let reader = HistoryStore::open_reader(&db_path, "thread-1", HistoryLimits::default()).await?;
-    let feed = open_test_feed("thread-1", reader, Some(bus.clone()), meta, 64).await?;
+    let feed = open_test_feed("thread-1", reader, Some(source.clone()), meta, 64).await?;
 
     // Drain initial Reset + SessionMeta + LiveStatus(Idle).
     let reset = feed.next_event().await.unwrap();
@@ -381,7 +436,7 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
         "turn-1",
         &resources,
     )?;
-    bus.admit_history(vec![user_ev]).await?;
+    admit_test_history(&source, vec![user_ev]).await?;
     assert_eq!(store.durable_head(), 1);
 
     let mut live_items = Vec::new();
@@ -429,18 +484,11 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
         "turn-1",
         &resources,
     )?;
-    let seqs = bus.admit_history(vec![work1, work2, work3]).await?;
+    let seqs = admit_test_history(&source, vec![work1, work2, work3]).await?;
     let first_work_seq = seqs[0];
 
-    // 3. TextStreamStarted only changes live status; Work stays pending until Boundary.
-    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
-        CoreLiveEvent::TextStreamStarted {
-            attempt_id: "att-1".into(),
-            item_id: "text-1".into(),
-            generation: 0,
-        },
-    ))
-    .await;
+    // 3. Streaming text only changes live status; Work stays pending until Boundary.
+    source.update_from_snapshot(&snapshot_with_text("att-1", ""));
 
     // The status frame is an ordering barrier: no Timeline patch may precede it.
     loop {
@@ -464,7 +512,7 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
         "turn-1",
         &resources,
     )?;
-    bus.admit_history(vec![ans]).await?;
+    admit_test_history(&source, vec![ans]).await?;
     loop {
         match tokio::time::timeout(Duration::from_secs(2), feed.next_event()).await? {
             Some(ConversationEvent::Timeline(TimelinePatch::Append { items })) => {
@@ -511,7 +559,7 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
 
     // Reopen SQLite and assert that live and rebuilt timeline IDs agree.
     feed.close().await;
-    bus.close().await;
+    source.close();
     store.close().await?;
 
     let reopened = HistoryStore::open(&db_path, "thread-1", HistoryLimits::default()).await?;
@@ -623,7 +671,7 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-pages", HistoryLimits::default()).await?;
     let resources = FileResourceStore::new(db_path.with_file_name("resources"));
-    let bus = MetaEventBus::open(
+    let source = ThreadPresentationSource::open(
         store.clone(),
         any_agent::thread::current::RuntimeEpoch::new(),
     );
@@ -673,9 +721,9 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
         "turn-2",
         &resources,
     )?;
-    bus.admit_history(vec![b1, w1, b2]).await?;
+    admit_test_history(&source, vec![b1, w1, b2]).await?;
     store.flush().await?;
-    bus.admit_history(vec![w2, b3]).await?;
+    admit_test_history(&source, vec![w2, b3]).await?;
     let mut layer = super::timeline_layer::TimelineDataLayer::new();
     let reader = store.reader();
     let expected = match layer.load_initial_page(&reader, 64).await? {
@@ -714,7 +762,7 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
         "paging across a work group boundary must match the full page"
     );
     reader.close().await;
-    bus.close().await;
+    source.close();
     store.close().await?;
 
     // Cold open with limit = 1 boundary (gets [B3]), then load_older(1) (must get [B2, WorkGroup(W2)])!
@@ -802,7 +850,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-multi", HistoryLimits::default()).await?;
     let resources = FileResourceStore::new(db_path.with_file_name("resources"));
-    let bus = MetaEventBus::open(
+    let source = ThreadPresentationSource::open(
         store.clone(),
         any_agent::thread::current::RuntimeEpoch::new(),
     );
@@ -810,7 +858,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     let feed1 = open_test_feed(
         "thread-multi",
         store.reader(),
-        Some(bus.clone()),
+        Some(source.clone()),
         SessionMetaLayer::empty("thread-multi").snapshot(),
         64,
     )
@@ -818,7 +866,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     let feed2 = open_test_feed(
         "thread-multi",
         store.reader(),
-        Some(bus.clone()),
+        Some(source.clone()),
         SessionMetaLayer::empty("thread-multi").snapshot(),
         64,
     )
@@ -831,45 +879,24 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         }
     }
 
-    // Check dual-feed coalesced StreamingText delivery.
-    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
-        CoreLiveEvent::TextStreamStarted {
-            attempt_id: "att-1".into(),
-            item_id: "item-1".into(),
-            generation: 0,
-        },
-    ))
-    .await;
-    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
-        CoreLiveEvent::TextStreamDelta {
-            attempt_id: "att-1".into(),
-            item_id: "item-1".into(),
-            generation: 0,
-            text: "abc".into(),
-            replace: false,
-        },
-    ))
-    .await;
+    // Check dual-feed coalesced StreamingText delivery driven by one-shot dirty deadline.
+    assert!(source.next_flush_deadline().is_none());
+    source.update_from_snapshot(&snapshot_with_text("att-1", ""));
+    source.update_from_snapshot(&snapshot_with_text("att-1", "abc"));
+    let deadline = source
+        .next_flush_deadline()
+        .expect("dirty streaming text must arm one-shot flush deadline");
+    tokio::time::sleep_until(deadline).await;
+    source.flush_pending_text();
+    assert!(source.next_flush_deadline().is_none());
+
     for f in [&feed1, &feed2] {
-        let mut saw_stream = false;
-        let mut saw_delta = false;
-        for _ in 0..4 {
-            if let Ok(Some(ConversationEvent::LiveStatus(snap))) =
-                tokio::time::timeout(Duration::from_millis(200), f.next_event()).await
-            {
-                if matches!(snap.phase, LiveStatusPhase::StreamingText { .. }) {
-                    saw_stream = true;
-                }
-                if matches!(&snap.phase, LiveStatusPhase::StreamingText { text, .. } if text == "abc")
-                {
-                    saw_delta = true;
-                    break;
-                }
-            }
-        }
+        let snap = tokio::time::timeout(Duration::from_millis(200), f.next_event())
+            .await?
+            .expect("latest coalesced StreamingText");
         assert!(
-            saw_stream && saw_delta,
-            "each feed must receive coalesced StreamingText"
+            matches!(snap, ConversationEvent::LiveStatus(s) if matches!(&s.phase, LiveStatusPhase::StreamingText { text, .. } if text == "abc")),
+            "each feed must receive latest coalesced StreamingText"
         );
     }
 
@@ -884,23 +911,19 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         "turn-1",
         &resources,
     )?;
-    bus.admit_history(vec![w_t1]).await?;
-    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
-        CoreLiveEvent::TextStreamStarted {
-            attempt_id: "att-2".into(),
-            item_id: "item-2".into(),
-            generation: 0,
-        },
-    ))
-    .await;
-    bus.admit_history(vec![make_text_event(
-        "ans-t1",
-        HistoryEventKind::TextCompleted,
-        Some(ThreadTextChannel::Final),
-        "turn 1 done",
-        "turn-1",
-        &resources,
-    )?])
+    admit_test_history(&source, vec![w_t1]).await?;
+    source.update_from_snapshot(&snapshot_with_text("att-2", ""));
+    admit_test_history(
+        &source,
+        vec![make_text_event(
+            "ans-t1",
+            HistoryEventKind::TextCompleted,
+            Some(ThreadTextChannel::Final),
+            "turn 1 done",
+            "turn-1",
+            &resources,
+        )?],
+    )
     .await?;
 
     let wg = loop {
@@ -924,7 +947,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         "turn-2",
         &resources,
     )?;
-    let seqs_t2 = bus.admit_history(vec![w_t2]).await?;
+    let seqs_t2 = admit_test_history(&source, vec![w_t2]).await?;
     let w_t2_seq = seqs_t2[0];
 
     // Expanding `wg` MUST only return `call-t1` (using latest head + bounded `before_boundary_seq`), never `call-t2`!
@@ -955,7 +978,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         &resources,
     )?;
     // Admit another Turn 2 work item + mid-turn cold open scenario after a fresh Boundary:
-    bus.admit_history(vec![ans1]).await?;
+    admit_test_history(&source, vec![ans1]).await?;
     let w_t3 = make_tool_event(
         "w-t3",
         "call-t3",
@@ -966,35 +989,19 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         "turn-3",
         &resources,
     )?;
-    let seqs_t3 = bus.admit_history(vec![w_t3]).await?;
+    let seqs_t3 = admit_test_history(&source, vec![w_t3]).await?;
     let w_t3_seq = seqs_t3[0];
 
     // Mid-turn cold open while `LiveStatusPhase::Working` merges pre-open & post-open work into ONE WorkGroup.
-    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
-        CoreLiveEvent::ReasoningDelta {
-            attempt_id: "att-3".into(),
-            item_id: "reason-3".into(),
-            generation: 0,
-            text: "thinking".into(),
-            replace: false,
-            is_summary: false,
-        },
-    ))
-    .await;
-    // Wait until LiveStatus becomes Working before opening feed3.
-    loop {
-        if matches!(
-            bus.live_status().snapshot().phase,
-            LiveStatusPhase::Working { .. }
-        ) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    source.update_from_snapshot(&snapshot_with_reasoning("att-3", "thinking"));
+    assert!(matches!(
+        source.live_status().snapshot().phase,
+        LiveStatusPhase::Working { .. }
+    ));
     let feed3 = open_test_feed(
         "thread-multi",
         store.reader(),
-        Some(bus.clone()),
+        Some(source.clone()),
         SessionMetaLayer::empty("thread-multi").snapshot(),
         64,
     )
@@ -1024,23 +1031,19 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         "turn-2",
         &resources,
     )?;
-    bus.admit_history(vec![w_t2_b]).await?;
-    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
-        CoreLiveEvent::TextStreamStarted {
-            attempt_id: "att-3".into(),
-            item_id: "item-3".into(),
-            generation: 0,
-        },
-    ))
-    .await;
-    bus.admit_history(vec![make_text_event(
-        "ans-t3",
-        HistoryEventKind::TextCompleted,
-        Some(ThreadTextChannel::Final),
-        "turn 3 done",
-        "turn-3",
-        &resources,
-    )?])
+    admit_test_history(&source, vec![w_t2_b]).await?;
+    source.update_from_snapshot(&snapshot_with_text("att-3", ""));
+    admit_test_history(
+        &source,
+        vec![make_text_event(
+            "ans-t3",
+            HistoryEventKind::TextCompleted,
+            Some(ThreadTextChannel::Final),
+            "turn 3 done",
+            "turn-3",
+            &resources,
+        )?],
+    )
     .await?;
     let sealed_mid = loop {
         match tokio::time::timeout(Duration::from_secs(2), feed3.next_event()).await? {
@@ -1072,7 +1075,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     feed1.close().await;
     feed2.close().await;
     feed3.close().await;
-    bus.close().await;
+    source.close();
     store.close().await?;
     Ok(())
 }
@@ -2029,6 +2032,7 @@ fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> R
     let ended = CoreLiveEvent::ExecutionEnded {
         execution_id: "exec-1".into(),
     };
+    let late_progress_payload = progress.clone();
     let late_progress = CoreLiveEvent::ToolProgress {
         task_id: "task-sed".into(),
         call_id: "call-sed".into(),
@@ -2039,8 +2043,12 @@ fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> R
     assert!(matches!(idle.phase, LiveStatusPhase::Idle));
     assert!(layer.on_live_event(&late_progress).is_none());
     assert!(matches!(layer.snapshot().phase, LiveStatusPhase::Idle));
-    let rebased = layer.replace_from_baseline(&[ended, late_progress]);
-    assert!(matches!(rebased.phase, LiveStatusPhase::Idle));
+    let mut late_snapshot = any_agent::thread::ThreadSnapshot::default();
+    late_snapshot
+        .tool_progress
+        .insert("task-sed".into(), late_progress_payload);
+    assert!(layer.update_from_snapshot(&late_snapshot).is_none());
+    assert!(matches!(layer.snapshot().phase, LiveStatusPhase::Idle));
     Ok(())
 }
 
@@ -3492,4 +3500,181 @@ fn live_status_projects_typed_model_recovery_metadata() {
             && fb == "http"
             && rk == "connectionLimitReached"
     ));
+}
+
+#[tokio::test]
+async fn snapshot_projection_recovers_after_skipped_updates_and_terminal_appears_once_in_history()
+-> Result<()> {
+    use any_agent::model::{
+        ActiveModelProgress, AggregateChannel, ModelProgress, ObservedPart, ObservedPartIdentity,
+    };
+    use any_agent::thread::{ActiveExecution, ExecutionPhase, ThreadSnapshot};
+
+    let temp = tempfile::tempdir()?;
+    let db_path = temp.path().join("history.sqlite");
+    let store = HistoryStore::open(&db_path, "lag-recovery", HistoryLimits::default()).await?;
+    let resources = FileResourceStore::new(db_path.with_file_name("resources"));
+    let source = ThreadPresentationSource::open(
+        store.clone(),
+        any_agent::thread::current::RuntimeEpoch::new(),
+    );
+
+    let mut snap = ThreadSnapshot {
+        execution: Some(ActiveExecution {
+            id: "exec-1".into(),
+            phase: ExecutionPhase::Running,
+            turn_id: Some("turn-1".into()),
+        }),
+        model_progress: Some(ActiveModelProgress {
+            attempt_id: "att-1".into(),
+            progress: ModelProgress::new(
+                1,
+                vec![
+                    ObservedPart::new(ObservedPartIdentity::Aggregate {
+                        channel: AggregateChannel::Text,
+                    })
+                    .appended("hello "),
+                ],
+            ),
+        }),
+        ..Default::default()
+    };
+    source.update_from_snapshot(&snap);
+
+    // Simulate skipping 200 intermediate streaming snapshots (full text is authoritative).
+    snap.model_progress = Some(ActiveModelProgress {
+        attempt_id: "att-1".into(),
+        progress: ModelProgress::new(
+            1,
+            vec![
+                ObservedPart::new(ObservedPartIdentity::Aggregate {
+                    channel: AggregateChannel::Text,
+                })
+                .appended("hello world final draft"),
+            ],
+        ),
+    });
+    source.update_from_snapshot(&snap);
+    source.flush_pending_text();
+    assert!(matches!(
+        &source.live_status().snapshot().phase,
+        LiveStatusPhase::StreamingText { text, .. } if text == "hello world final draft"
+    ));
+
+    // Execution finishes and durable terminal text is committed once.
+    let final_ev = make_text_event(
+        "final-1",
+        HistoryEventKind::TextCompleted,
+        Some(ThreadTextChannel::Final),
+        "hello world final draft",
+        "turn-1",
+        &resources,
+    )?;
+    admit_test_history(&source, vec![final_ev]).await?;
+    snap.execution = None;
+    snap.model_progress = None;
+    source.update_from_snapshot(&snap);
+    assert!(matches!(
+        source.live_status().snapshot().phase,
+        LiveStatusPhase::Idle
+    ));
+    assert!(source.next_flush_deadline().is_none());
+
+    // History timeline contains the terminal item exactly once.
+    let reader = store.reader();
+    let mut layer = super::timeline_layer::TimelineDataLayer::new();
+    let TimelinePatch::Reset { items, .. } = layer.load_initial_page(&reader, 64).await? else {
+        panic!("expected Reset patch");
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id(), "msg:1");
+
+    source.close();
+    store.close().await?;
+    Ok(())
+}
+
+#[test]
+fn presentation_source_arms_one_shot_deadline_only_when_dirty() {
+    let layer = LiveStatusDataLayer::new();
+    assert!(layer.next_flush_deadline().is_none());
+
+    // First streaming frame transitions immediately and does NOT arm an idle timer.
+    let first = layer.update_from_snapshot(&snapshot_with_text("att-1", "a"));
+    assert!(matches!(
+        first.map(|s| s.phase),
+        Some(LiveStatusPhase::StreamingText { text, .. }) if text == "a"
+    ));
+    assert!(layer.next_flush_deadline().is_none());
+
+    // Subsequent text updates coalesce behind a single one-shot deadline.
+    assert!(
+        layer
+            .update_from_snapshot(&snapshot_with_text("att-1", "ab"))
+            .is_none()
+    );
+    let deadline = layer
+        .next_flush_deadline()
+        .expect("dirty streaming text must arm deadline");
+    assert!(
+        layer
+            .update_from_snapshot(&snapshot_with_text("att-1", "abc"))
+            .is_none()
+    );
+    assert_eq!(
+        layer.next_flush_deadline(),
+        Some(deadline),
+        "burst updates must not push back the armed deadline"
+    );
+
+    // Flushing clears dirty state and removes the deadline (zero idle wakeups).
+    let flushed = layer.flush_coalesced().expect("dirty text must flush");
+    assert!(matches!(
+        flushed.phase,
+        LiveStatusPhase::StreamingText { text, .. } if text == "abc"
+    ));
+    assert!(layer.next_flush_deadline().is_none());
+    assert!(layer.flush_coalesced().is_none());
+}
+
+#[test]
+fn snapshot_projection_implicitly_ends_previous_execution_on_switch_or_clear() {
+    use any_agent::thread::{ActiveExecution, ExecutionPhase, ThreadSnapshot};
+
+    let layer = LiveStatusDataLayer::new();
+    let mut snap = ThreadSnapshot {
+        execution: Some(ActiveExecution {
+            id: "exec-old".into(),
+            phase: ExecutionPhase::Stopping,
+            turn_id: Some("turn-old".into()),
+        }),
+        ..Default::default()
+    };
+    let stopping = layer.update_from_snapshot(&snap).expect("enter stopping");
+    assert!(matches!(stopping.phase, LiveStatusPhase::Stopping { .. }));
+
+    // Switching straight to a new execution retires `exec-old` and enters Working for `exec-new`.
+    snap.execution = Some(ActiveExecution {
+        id: "exec-new".into(),
+        phase: ExecutionPhase::Running,
+        turn_id: Some("turn-new".into()),
+    });
+    let switched = layer.update_from_snapshot(&snap).expect("switch execution");
+    assert!(matches!(switched.phase, LiveStatusPhase::Working { .. }));
+
+    // A late receipt for the stopped old turn must be ignored.
+    let mut old_receipt = HistoryEvent::new(
+        "old:receipt",
+        HistoryEventKind::TurnReceiptRecorded,
+        HistoryTimelineRole::Boundary,
+        2_000,
+    );
+    old_receipt.turn_id = Some("turn-old".into());
+    assert!(layer.on_history_record(&old_receipt.to_record()).is_none());
+
+    // Clearing `execution` in the authoritative snapshot implicitly ends `exec-new` -> Idle.
+    snap.execution = None;
+    let idle = layer.update_from_snapshot(&snap).expect("implicit end");
+    assert!(matches!(idle.phase, LiveStatusPhase::Idle));
+    assert!(layer.next_flush_deadline().is_none());
 }

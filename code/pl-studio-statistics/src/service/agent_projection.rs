@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use crate::ActiveStatistics;
 use crate::{
-    AgentKey, AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics, ContextObservation,
-    ContextStatistics, CostSummary, LiveIgnoredReason, LiveObservation, LiveRateReducer,
-    LiveSampleOutcome, StatisticsGapKind, StatisticsHealth, StatisticsRecordKind,
+    AdmissionGapSummary, AgentKey, AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics,
+    ContextObservation, ContextStatistics, CostSummary, LiveIgnoredReason, LiveObservation,
+    LiveRateReducer, LiveSampleOutcome, StatisticsGapKind, StatisticsHealth, StatisticsRecordKind,
 };
 use any_agent::thread::UsageSummary;
 use tokio::sync::{Notify, watch};
@@ -61,6 +61,7 @@ struct Committed {
     revision: u64,
     totals: AgentUsageTotals,
     statistics_gap: bool,
+    admission_gaps: Vec<AdmissionGapSummary>,
     cost: CostSummary,
     last_completed: Option<CompletedStatistics>,
     completed_run: Option<CompletedRun>,
@@ -244,8 +245,11 @@ impl AgentSlot {
             totals: self.committed.totals,
             costs: self.committed.cost.clone(),
             health: StatisticsHealth {
-                statistics_gap: self.health.statistics_gap || self.committed.statistics_gap,
-                ..self.health
+                statistics_gap: self.health.statistics_gap
+                    || self.committed.statistics_gap
+                    || !self.committed.admission_gaps.is_empty(),
+                admission_gaps: self.committed.admission_gaps.clone(),
+                ..self.health.clone()
             },
         }
     }
@@ -488,6 +492,45 @@ impl AgentProjection {
         self.publish(slot, agent, true);
     }
 
+    /// Clears the active live rate baseline when the foreground `ApiLiveCut` clears or
+    /// clears. Does not affect cumulative usage or durable gaps.
+    pub(super) fn clear_live_attempt(&self, agent: &AgentKey, instance_id: &str) {
+        let mut slots = self.lock();
+        let Some(slot) = slots.get_mut(agent) else {
+            return;
+        };
+        if slot.instance.as_deref() != Some(instance_id) {
+            return;
+        }
+        if let Some(active) = slot.live.active().cloned() {
+            slot.live
+                .finish_attempt(active.instance_id.as_str(), active.run_id.as_str());
+            self.publish(slot, agent, true);
+        }
+    }
+
+    /// Resets the live rate reducer when the observed Native `runtime_epoch` changes.
+    pub(super) fn reset_live_epoch(&self, agent: &AgentKey, instance_id: &str) {
+        let mut slots = self.lock();
+        let Some(slot) = slots.get_mut(agent) else {
+            return;
+        };
+        if slot.instance.as_deref() != Some(instance_id) {
+            return;
+        }
+        slot.live.start_execution(instance_id);
+        self.publish(slot, agent, true);
+    }
+
+    /// Returns agents currently holding active observers (for on-demand live sample attachment).
+    pub(super) fn observed_agents(&self) -> Vec<AgentKey> {
+        self.lock()
+            .iter()
+            .filter(|(_, slot)| slot.observed())
+            .map(|(agent, _)| agent.clone())
+            .collect()
+    }
+
     /// 生产者侧或受理失败的缺口；永久标记不因之后的成功读取而清除。
     pub(super) fn mark_gap(&self, agent: &AgentKey, kind: StatisticsGapKind) {
         let mut slots = self.lock();
@@ -571,9 +614,15 @@ impl AgentProjection {
         if !material.exists && material.committed_revision == 0 {
             // A first empty query leaves the unobserved live baseline in memory.
             slot.refreshed = true;
-            let health = slot.health;
+            let health = slot.health.clone();
             slot.health.read_failed = false;
-            if health != slot.health || native_changed {
+            slot.health.gaps_stale = material.gaps_stale;
+            let gaps_changed = slot.committed.admission_gaps != material.admission_gaps;
+            slot.committed.admission_gaps = material.admission_gaps.clone();
+            if material.gaps_stale {
+                slot.read_retry_at = Some(Instant::now() + Duration::from_millis(50));
+            }
+            if health != slot.health || native_changed || gaps_changed {
                 self.publish(slot, agent, true);
             }
             return;
@@ -592,9 +641,14 @@ impl AgentProjection {
         slot.committed.revision = material.committed_revision;
         slot.committed.totals = material.totals;
         slot.committed.statistics_gap = committed_gap(material);
+        slot.committed.admission_gaps = material.admission_gaps.clone();
         slot.committed.cost = material.cost.clone();
         slot.health.read_failed = false;
+        slot.health.gaps_stale = material.gaps_stale;
         slot.refreshed = true;
+        if material.gaps_stale {
+            slot.read_retry_at = Some(Instant::now() + Duration::from_millis(50));
+        }
         if let (Some(active), Some(run)) = (slot.live.active().cloned(), completed_run.as_ref())
             && run.covers(&active.instance_id, &active.run_id)
         {
@@ -626,7 +680,7 @@ impl AgentProjection {
             .iter_mut()
             .filter_map(|(agent, slot)| {
                 slot.release_expired_thread_usage();
-                let health = slot.health;
+                let health = slot.health.clone();
                 let dirty = self.sync_progress(slot);
                 if health != slot.health {
                     self.publish(slot, agent, true);
@@ -656,7 +710,7 @@ impl AgentProjection {
     pub(super) fn current(&self, agent: &AgentKey) -> Option<(Arc<AgentStatisticsSnapshot>, bool)> {
         let mut slots = self.lock();
         let slot = slots.get_mut(agent)?;
-        let health = slot.health;
+        let health = slot.health.clone();
         let dirty = self.sync_progress(slot);
         let unobserved_context_changed = !slot.observed()
             && slot
@@ -839,6 +893,18 @@ impl AgentProjection {
             .calls
             .agent_progress(&storage_key(agent)?)
             .committed_revision;
+        if observed {
+            let slots = self.lock();
+            if let Some(slot) = slots.get(agent)
+                && Arc::ptr_eq(&slot.refresh_lock, &refresh_lock)
+                && slot.refreshed
+                && slot.loaded_commit >= commit
+                && !slot.health.read_failed
+                && (native.is_none() || slot.native_usage.is_some())
+            {
+                return Ok(Some(slot.committed.revision > 0));
+            }
+        }
         let result = read(native.clone()).await;
         let mut slots = self.lock();
         // 删除或释放后即使同键已重新建槽，旧读取的成功和失败都只属于原槽。
@@ -873,6 +939,7 @@ impl AgentProjection {
 fn committed_gap(material: &AgentMaterial) -> bool {
     material.usage_overflow
         || material.cost_source_gap
+        || !material.admission_gaps.is_empty()
         || material.cost.standard.coverage.arithmetic_gap
         || material.cost.actual.coverage.arithmetic_gap
 }
@@ -900,6 +967,8 @@ pub(super) fn cold_snapshot(
         costs: material.cost.clone(),
         health: StatisticsHealth {
             statistics_gap: committed_gap(material),
+            gaps_stale: material.gaps_stale,
+            admission_gaps: material.admission_gaps.clone(),
             ..StatisticsHealth::default()
         },
     }

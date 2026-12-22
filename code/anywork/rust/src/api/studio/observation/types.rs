@@ -1,6 +1,8 @@
 //! Explicit FRB wire types for ordinary Studio observations.
 
-use crate::api::studio::statistics::types::agent::{BridgeAgentKey, BridgeTokenSpeedSnapshot};
+use crate::api::studio::statistics::types::agent::{
+    BridgeAgentKey, BridgeAgentStatisticsSnapshot, BridgeTokenSpeedSnapshot,
+};
 use crate::api::studio::types::{
     BridgeAgentDirectoryState, BridgeAgentProfilesStateSnapshot, BridgeBotsStateSnapshot,
     BridgeChildInteractionsState, BridgeLspStateSnapshot, BridgeMcpCatalogSnapshot, BridgeMcpScope,
@@ -13,6 +15,7 @@ use crate::api::studio::types::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeObservationRequest {
+    AgentStatistics(BridgeAgentKey),
     TokenSpeed(BridgeAgentKey),
     RecoveryState,
     ProjectDirectory,
@@ -37,6 +40,7 @@ pub enum BridgeObservationRequest {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeObservationValue {
+    AgentStatistics(Box<BridgeAgentStatisticsSnapshot>),
     TokenSpeed(BridgeTokenSpeedSnapshot),
     RecoveryState(BridgeRecoveryStateSnapshot),
     ProjectDirectory(BridgeProjectDirectoryState),

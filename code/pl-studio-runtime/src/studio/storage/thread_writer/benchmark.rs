@@ -17,6 +17,7 @@ struct ActiveThread {
 pub(crate) struct WriterFixture {
     store: StudioStore,
     calls: CallsStore,
+    bus: pl_bus::Bus,
     threads: Vec<ActiveThread>,
 }
 
@@ -27,11 +28,15 @@ impl WriterFixture {
             "a benchmark writer needs an active Thread"
         );
         let store = StudioStore::open(root.join("data/studio.sqlite")).await?;
-        let calls = CallsStore::prepare(&store.paths().calls_database()).await?;
+        let bus = pl_bus::Bus::new();
+        let calls =
+            CallsStore::prepare_with_bus(&store.product().paths().calls_database(), bus.clone())
+                .await?;
         calls.start().await;
         let mut fixture = Self {
             store,
             calls,
+            bus,
             threads: Vec::new(),
         };
         let setup = async {
@@ -65,7 +70,11 @@ impl WriterFixture {
                 }
                 delta.agent_upserts.push(agent);
             }
-            fixture.store.persist_directory_summaries(&delta).await?;
+            fixture
+                .store
+                .product()
+                .persist_directory_summaries(&delta)
+                .await?;
             for thread in threads {
                 let sink = ThreadStorageSink::new(fixture.store.clone(), thread.clone()).await?;
                 let mut projection = LiveProjection::new();
@@ -94,7 +103,7 @@ impl WriterFixture {
         Ok(fixture)
     }
 
-    pub(crate) fn calls(&self) -> &super::pl_studio_statistics::ledger::calls::CallsStore {
+    pub(crate) fn calls(&self) -> &CallsStore {
         &self.calls
     }
 
@@ -195,9 +204,10 @@ impl WriterFixture {
         if let Err(error) = self.calls.close().await {
             failures.push(error.to_string());
         }
-        if let Err(error) = self.store.close().await {
+        if let Err(error) = self.store.product().close().await {
             failures.push(error.to_string());
         }
+        self.bus.close();
         ensure!(
             failures.is_empty(),
             "benchmark writer close: {}",

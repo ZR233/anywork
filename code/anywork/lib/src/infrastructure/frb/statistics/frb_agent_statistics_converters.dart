@@ -148,6 +148,16 @@ AgentUsageTotals usageTotalsFromFrb(frb.BridgeAgentUsageTotals value) =>
         inputTokens: value.nativeCacheUsage.inputTokens.toInt(),
         readTokens: value.nativeCacheUsage.readTokens.toInt(),
         incomplete: value.nativeCacheUsage.incomplete,
+        applicableCount: value.nativeCacheUsage.applicableCount.toInt(),
+        nonTerminalCount: value.nativeCacheUsage.nonTerminalCount.toInt(),
+        invalidCount: value.nativeCacheUsage.invalidCount.toInt(),
+        unreportedCount: value.nativeCacheUsage.unreportedCount.toInt(),
+        legacyUnknownCount: value.nativeCacheUsage.legacyUnknownCount.toInt(),
+        overflow: value.nativeCacheUsage.overflow,
+        reasons: [
+          for (final reason in value.nativeCacheUsage.reasons)
+            coverageReasonFromFrb(reason),
+        ],
       ),
       acpPrompts: outcomeCountsFromFrb(value.acpPrompts),
       knownInternalApiCalls: knownCounterFromFrb(value.knownInternalApiCalls),
@@ -160,6 +170,10 @@ StatisticsHealth healthFromFrb(frb.BridgeStatisticsHealth value) =>
       statisticsGap: value.statisticsGap,
       readFailed: value.readFailed,
       measurementUnavailable: value.measurementUnavailable,
+      gapsStale: value.gapsStale,
+      admissionGaps: [
+        for (final gap in value.admissionGaps) admissionGapSummaryFromFrb(gap),
+      ],
     );
 
 TerminalObservation terminalObservationFromFrb(
@@ -194,6 +208,13 @@ TerminalObservation terminalObservationFromFrb(
   evidence: evidenceFromFrb(value.evidence),
   costs: usageCostsFromFrb(value.costs),
   acpCostScope: acpPromptCostScopeFromFrb(value.acpCostScope),
+  fieldIssues: [
+    for (final issue in value.fieldIssues)
+      FieldDiagnostic(
+        field: usageFieldFromFrb(issue.field),
+        reason: coverageReasonFromFrb(issue.reason),
+      ),
+  ],
 );
 
 TokenCounters tokenCountersFromFrb(frb.BridgeTokenCounters value) =>
@@ -203,11 +224,89 @@ TokenCounters tokenCountersFromFrb(frb.BridgeTokenCounters value) =>
       cacheReadTokens: knownCounterFromFrb(value.cacheReadTokens),
       cacheWriteTokens: knownCounterFromFrb(value.cacheWriteTokens),
       reasoningTokens: knownCounterFromFrb(value.reasoningTokens),
+      totalTokens: knownCounterFromFrb(value.totalTokens),
     );
 
 KnownCounter knownCounterFromFrb(frb.BridgeKnownCounter value) => KnownCounter(
   known: value.known.toInt(),
   completeness: completenessFromFrb(value.completeness),
+  covered: value.covered.toInt(),
+  applicable: value.applicable.toInt(),
+  reasons: [for (final reason in value.reasons) coverageReasonFromFrb(reason)],
+  overflow: value.overflow,
+);
+
+CoverageReason coverageReasonFromFrb(frb.BridgeCoverageReason value) =>
+    switch (value) {
+      frb.BridgeCoverageReason.providerUnreported =>
+        CoverageReason.providerUnreported,
+      frb.BridgeCoverageReason.notApplicable => CoverageReason.notApplicable,
+      frb.BridgeCoverageReason.nonTerminal => CoverageReason.nonTerminal,
+      frb.BridgeCoverageReason.cancelledBeforeUsage =>
+        CoverageReason.cancelledBeforeUsage,
+      frb.BridgeCoverageReason.invalid => CoverageReason.invalid,
+      frb.BridgeCoverageReason.legacyUnknown => CoverageReason.legacyUnknown,
+      frb.BridgeCoverageReason.ledgerAdmissionGap =>
+        CoverageReason.ledgerAdmissionGap,
+      frb.BridgeCoverageReason.overflow => CoverageReason.overflow,
+    };
+
+UsageField usageFieldFromFrb(frb.BridgeUsageField value) => switch (value) {
+  frb.BridgeUsageField.input => UsageField.input,
+  frb.BridgeUsageField.output => UsageField.output,
+  frb.BridgeUsageField.cacheRead => UsageField.cacheRead,
+  frb.BridgeUsageField.cacheWrite => UsageField.cacheWrite,
+  frb.BridgeUsageField.reasoning => UsageField.reasoning,
+  frb.BridgeUsageField.total => UsageField.total,
+  frb.BridgeUsageField.inferenceCount => UsageField.inferenceCount,
+  frb.BridgeUsageField.cachePair => UsageField.cachePair,
+  frb.BridgeUsageField.throughputPair => UsageField.throughputPair,
+};
+
+frb.BridgeUsageField? usageFieldToFrb(UsageField? value) => switch (value) {
+  null => null,
+  UsageField.input => frb.BridgeUsageField.input,
+  UsageField.output => frb.BridgeUsageField.output,
+  UsageField.cacheRead => frb.BridgeUsageField.cacheRead,
+  UsageField.cacheWrite => frb.BridgeUsageField.cacheWrite,
+  UsageField.reasoning => frb.BridgeUsageField.reasoning,
+  UsageField.total => frb.BridgeUsageField.total,
+  UsageField.inferenceCount => frb.BridgeUsageField.inferenceCount,
+  UsageField.cachePair => frb.BridgeUsageField.cachePair,
+  UsageField.throughputPair => frb.BridgeUsageField.throughputPair,
+};
+
+AdmissionGapReason admissionGapReasonFromFrb(
+  frb.BridgeAdmissionGapReason value,
+) => switch (value) {
+  frb.BridgeAdmissionGapReason.queueFull => AdmissionGapReason.queueFull,
+  frb.BridgeAdmissionGapReason.queueBytes => AdmissionGapReason.queueBytes,
+  frb.BridgeAdmissionGapReason.writerClosed => AdmissionGapReason.writerClosed,
+  frb.BridgeAdmissionGapReason.unattributed => AdmissionGapReason.unattributed,
+  frb.BridgeAdmissionGapReason.invalid => AdmissionGapReason.invalid,
+  frb.BridgeAdmissionGapReason.conflict => AdmissionGapReason.conflict,
+  frb.BridgeAdmissionGapReason.overflow => AdmissionGapReason.overflow,
+  frb.BridgeAdmissionGapReason.writerPanic => AdmissionGapReason.writerPanic,
+  frb.BridgeAdmissionGapReason.postLeaseRejected =>
+    AdmissionGapReason.postLeaseRejected,
+};
+
+AdmissionGapScope admissionGapScopeFromFrb(frb.BridgeAdmissionGapScope value) =>
+    switch (value) {
+      frb.BridgeAdmissionGapScope.agent => AdmissionGapScope.agent,
+      frb.BridgeAdmissionGapScope.session => AdmissionGapScope.session,
+      frb.BridgeAdmissionGapScope.global => AdmissionGapScope.global,
+    };
+
+AdmissionGapSummary admissionGapSummaryFromFrb(
+  frb.BridgeAdmissionGapSummary value,
+) => AdmissionGapSummary(
+  scope: admissionGapScopeFromFrb(value.scope),
+  reason: admissionGapReasonFromFrb(value.reason),
+  count: value.count.toInt(),
+  firstAt: value.firstAt.toInt(),
+  lastAt: value.lastAt.toInt(),
+  recentRecordIds: List.unmodifiable(value.recentRecordIds),
 );
 
 OutcomeCounts outcomeCountsFromFrb(frb.BridgeOutcomeCounts value) =>

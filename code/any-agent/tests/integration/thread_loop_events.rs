@@ -190,13 +190,14 @@ async fn fair_event_loop_settles_concurrent_commands_under_event_backlog() {
         result.unwrap();
     }
 
-    let durable: Vec<_> = support::drain_loop_events(&mut subscription)
-        .into_iter()
-        .filter_map(|event| match event {
-            CoreEvent::Durable(commit) => Some(commit),
-            CoreEvent::Live(_) => None,
-        })
-        .collect();
+    let live_events = support::drain_loop_events(&mut subscription);
+    assert!(
+        live_events
+            .iter()
+            .all(|event| matches!(event, CoreEvent::Live(_))),
+        "lossy domain ring must not retain full Durable commits"
+    );
+    let durable = thread.effects().await.unwrap();
     assert!(
         durable.iter().any(|commit| commit
             .interactions
@@ -298,6 +299,12 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
     assert_eq!(completion.outcome, TurnOutcome::Completed);
 
     let events = support::drain_loop_events(&mut subscription);
+    assert!(
+        events
+            .iter()
+            .all(|event| matches!(event, CoreEvent::Live(_))),
+        "lossy domain ring must not retain full Durable commits"
+    );
     let run_started_pos = events
         .iter()
         .position(|e| {
@@ -323,36 +330,10 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
         .iter()
         .position(|e| matches!(e, CoreEvent::Live(CoreLiveEvent::TextStreamEnded { .. })))
         .expect("TextStreamEnded emitted");
-    let first_attempt_commit_pos = events
-        .iter()
-        .position(|e| {
-            matches!(
-                e,
-                CoreEvent::Durable(commit)
-                    if commit
-                        .attempt
-                        .as_ref()
-                        .is_some_and(|a| matches!(a.outcome, AttemptOutcome::Committed(_)))
-            )
-        })
-        .expect("AttemptCommitted durable event emitted");
     let tool_progress_pos = events
         .iter()
         .position(|e| matches!(e, CoreEvent::Live(CoreLiveEvent::ToolProgress { .. })))
         .expect("ToolProgress emitted");
-    let turn_finished_pos = events
-        .iter()
-        .position(|e| {
-            matches!(
-                e,
-                CoreEvent::Durable(commit)
-                    if commit
-                        .turn
-                        .as_ref()
-                        .is_some_and(|t| t.state == TurnState::Finished(TurnOutcome::Completed))
-            )
-        })
-        .expect("TurnFinished durable event emitted");
     let CoreEvent::Live(CoreLiveEvent::RunActivity {
         execution: Some(started),
     }) = &events[run_started_pos]
@@ -374,13 +355,131 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
     assert!(reasoning_pos <= text_start_pos);
     assert!(text_start_pos < text_delta_pos);
     assert!(text_delta_pos < text_end_pos);
-    assert!(
-        text_end_pos < first_attempt_commit_pos,
-        "TextStreamEnded must precede AttemptCommitted durable commit"
-    );
-    assert!(tool_progress_pos < turn_finished_pos);
-    assert!(turn_finished_pos <= run_cleared_pos);
+    assert!(text_end_pos < tool_progress_pos);
+    assert!(tool_progress_pos < run_cleared_pos);
+
+    let durable = thread.effects().await.unwrap();
+    let first_attempt_commit_pos = durable
+        .iter()
+        .position(|commit| {
+            commit
+                .attempt
+                .as_ref()
+                .is_some_and(|a| matches!(a.outcome, AttemptOutcome::Committed(_)))
+        })
+        .expect("AttemptCommitted durable commit emitted");
+    let turn_finished_pos = durable
+        .iter()
+        .position(|commit| {
+            commit
+                .turn
+                .as_ref()
+                .is_some_and(|t| t.state == TurnState::Finished(TurnOutcome::Completed))
+        })
+        .expect("TurnFinished durable commit emitted");
+    assert!(first_attempt_commit_pos < turn_finished_pos);
 
     let _ = ModelMemberError::Closed;
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn shared_bus_survives_first_owner_close_and_reclaims_key_on_drop() {
+    let bus = pl_bus::Bus::new();
+    let first =
+        any_agent::AgentHost::start_current_with_bus("shared-bus-first".into(), None, bus.clone())
+            .unwrap();
+    let second =
+        any_agent::AgentHost::start_current_with_bus("shared-bus-second".into(), None, bus.clone())
+            .unwrap();
+    let first_key = first.execution_key();
+    let second_key = second.execution_key();
+    assert_ne!(first_key.runtime_epoch, second_key.runtime_epoch);
+
+    let mut first_sub = first.subscribe_events();
+    let mut first_sig = first.subscribe_api_live_signal().unwrap();
+    first_sig.mark_current();
+    let mut second_sub = second.subscribe_events();
+    assert!(bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(first_key.clone())));
+    assert!(bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(second_key.clone())));
+
+    // Buffer an unread frame on `first_sub` right before close: close().await must already
+    // have retired both keys before returning Ok(()).
+    first
+        .send_message(ThreadMessage {
+            id: "buffered-before-close".into(),
+            source_id: "test".into(),
+            kind: Default::default(),
+            payload: OpaquePayload::text("stale"),
+            context: vec![],
+        })
+        .await
+        .unwrap();
+
+    first.close().await.unwrap();
+    assert!(matches!(
+        first_sub.receiver.try_recv(),
+        Err(pl_bus::TryRecvError::Closed)
+    ));
+    assert!(matches!(
+        first_sub.receiver.recv().await,
+        Err(pl_bus::RecvError::Closed)
+    ));
+    assert_eq!(first_sig.changed().await, Err(pl_bus::RecvError::Closed));
+    assert!(!bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(first_key)));
+    drop((first_sub, first_sig));
+
+    // Second owner sharing the same Bus continues delivering events cleanly.
+    second
+        .send_message(ThreadMessage {
+            id: "after-first-close".into(),
+            source_id: "test".into(),
+            kind: Default::default(),
+            payload: OpaquePayload::text("still alive"),
+            context: vec![],
+        })
+        .await
+        .unwrap();
+    let batch = second_sub.receiver.recv().await.unwrap();
+    assert_eq!(batch.runtime_epoch, second_key.runtime_epoch);
+    assert!(batch.event_seq > second_sub.last_event_seq);
+
+    drop(second_sub);
+    assert!(!bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(second_key)));
+    second.close().await.unwrap();
+    bus.close();
+}
+
+#[tokio::test]
+async fn slow_subscriber_lags_past_ring_512_without_blocking_owner_or_fast_reader() {
+    let thread = crate::support::start_current("lag-isolation".into(), None)
+        .await
+        .unwrap();
+    let mut slow = thread.subscribe_events();
+    let mut fast = thread.subscribe_events();
+
+    for index in 0..560usize {
+        thread
+            .send_message(ThreadMessage {
+                id: format!("burst-{index}"),
+                source_id: "test".into(),
+                kind: Default::default(),
+                payload: OpaquePayload::text("x"),
+                context: vec![],
+            })
+            .await
+            .unwrap();
+        let batch = fast.receiver.recv().await.unwrap();
+        assert_eq!(batch.event_seq, fast.last_event_seq + 1);
+        fast.last_event_seq = batch.event_seq;
+    }
+
+    assert!(matches!(
+        slow.receiver.try_recv(),
+        Err(pl_bus::TryRecvError::Lagged { .. })
+    ));
+    assert!(slow.resync());
+    assert_eq!(slow.view.inbox.len(), 560);
+    assert!(thread.api_live_cut().sample.is_none());
     thread.close().await.unwrap();
 }

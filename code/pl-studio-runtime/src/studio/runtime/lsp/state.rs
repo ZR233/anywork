@@ -73,7 +73,9 @@ impl LspStateRuntime {
         cancellation: CancellationToken,
         runtime_cancellation: CancellationToken,
     ) -> LatestObservation<crate::StudioThreadLspStateSnapshot> {
-        let signal = self.subscribe_thread(thread_id.clone());
+        let signal = crate::studio::runtime::latest_observation::OptionalBusSignal::from(
+            self.subscribe_thread(thread_id.clone()),
+        );
         let owner = self.clone();
         LatestObservation::open(
             signal,
@@ -85,7 +87,7 @@ impl LspStateRuntime {
         )
     }
 
-    pub(in crate::studio::runtime) fn new() -> Self {
+    pub(in crate::studio::runtime) fn new(bus: pl_bus::Bus) -> Self {
         Self {
             command_lock: Arc::new(Mutex::new(())),
             probe_locks: pl_lifecycle::KeyedMutex::new(),
@@ -93,7 +95,7 @@ impl LspStateRuntime {
                 state: ObservedResource::uninitialized(unix_seconds()),
             })),
             updates: Arc::new(tokio::sync::watch::Sender::new(0u64)),
-            thread_updates: pl_bus::Bus::new(),
+            thread_updates: bus,
             threads: Arc::new(StateCell::new(ThreadLspStates::default())),
             thread_refresh_lock: Arc::new(Mutex::new(())),
         }
@@ -120,10 +122,8 @@ impl LspStateRuntime {
     pub(in crate::studio::runtime) fn subscribe_thread(
         &self,
         thread_id: String,
-    ) -> pl_bus::Subscription<(), pl_bus::Signal> {
-        self.thread_updates
-            .subscribe(THREAD_LSP.at(thread_id))
-            .expect("LSP owner does not explicitly close its bus")
+    ) -> Option<pl_bus::Subscription<(), pl_bus::Signal>> {
+        self.thread_updates.subscribe(THREAD_LSP.at(thread_id)).ok()
     }
 
     pub(in crate::studio::runtime) async fn read(&self) -> StudioLspStateSnapshot {

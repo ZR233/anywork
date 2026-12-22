@@ -1,33 +1,57 @@
 //! Native 适配的共享边界：Agent 身份到存储层身份的转换、绑定 sink 交付原生
-//! `ApiCallEventSink` 的入口，以及每个物化 Native 执行的低层 Live 转发任务。
+//! `ApiCallEventSink` 的入口，以及按需观察 `API_LIVE_CHANGED`（`Signal`）与读取 `ApiLiveCut` 的窄接口。
 //!
-//! 原生终态与 ACP 共用 `CallsStore` 的有界队列与唯一 writer（`kind='native'`，身份随回执进入
-//! 账本行、累计摘要与样本）。Live 不由 GUI 或 ThreadObservation 计算：统计适配器为每个
-//! 物化执行拥有一个订阅 Core `ApiTelemetryBus` 的转发任务，订阅先于执行建立，收到
-//! `ApiStatsBatch` 后转成 `StatisticsInput::Live`；`Lagged` 清除本实例的差分基线并标记
-//! live gap，后续两条有效同 attempt 观测重新计算。任务随执行实例关闭。
+//! `LiveForwarder` 及其每执行转发任务已完全删除。Native 终态与 ACP 事实统一经过
+//! [`StatisticsSink::try_submit_fact`] 进入 `CallsStore` 唯一有界队列与 writer。
+//! Live 速率仅在该 Agent 存在活跃观察者时按需订阅 `API_LIVE_CHANGED`（`Signal`）并拉取
+//! Owner `api_live_cut()` 基线，无观察者零订阅零开销；`Lagged` 只清除 `LiveRateReducer`
+//! 基线并标 `health.live_gap`，永不写入 `statistics_admission_gaps` 或污染 `FieldCoverage`。
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use crate::{
     AgentExecutionKey, AgentKey, Evidence, LiveObservation, StatisticsAdmissionError,
-    StatisticsGapKind, StatisticsInput, StatisticsPhase,
+    StatisticsFact, StatisticsPhase,
 };
-use tokio::sync::broadcast;
-use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
 
 use any_agent::model::ApiCallEvent;
-use any_agent::thread::{
-    AgentHost, ApiCallEventSink, ApiStatsBatch, ApiStatsObservation, ApiStatsSubscription,
-};
-use any_agent::usage::{UsageStatus, analyze_usage};
+use any_agent::thread::{AgentHost, ApiCallEventSink, ApiLivePhase, ApiLiveSample};
 use anyhow::Context as _;
+use pl_model_types::model::session::{ReceiptAdmissionError, ReceiptTicket};
 
-use crate::ledger::calls::{CallAgentKey, CallIdentity, NativeCallSink};
+use crate::ledger::calls::{CallAgentKey, CallIdentity};
 
-use super::sink::{Lease, StatisticsSink};
-use super::{ServiceInner, StatisticsService, new_instance_id};
+use super::sink::StatisticsSink;
+use super::{StatisticsService, new_instance_id};
+
+use any_agent::thread::ApiLiveCut;
+
+/// Narrow on-demand source for a Native execution's authoritative foreground [`ApiLiveCut`].
+///
+/// The statistics service attaches a coalescing `Signal` subscription on `API_LIVE_CHANGED`
+/// only while the bound agent has active observers — zero forwarding tasks, zero dual `Latest`
+/// cache, and zero work when unobserved.
+pub trait NativeLiveSource: Send + Sync + std::fmt::Debug {
+    /// Reads the owner's single authoritative foreground [`ApiLiveCut`] synchronously.
+    fn api_live_cut(&self) -> ApiLiveCut;
+    /// Registers a coalescing `Signal` subscription on `API_LIVE_CHANGED`.
+    /// Call before `mark_current()` + [`Self::api_live_cut`] to avoid missing a concurrent transition.
+    fn subscribe_api_live_signal(
+        &self,
+    ) -> Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed>;
+}
+
+impl NativeLiveSource for AgentHost {
+    fn api_live_cut(&self) -> ApiLiveCut {
+        AgentHost::api_live_cut(self)
+    }
+
+    fn subscribe_api_live_signal(
+        &self,
+    ) -> Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed> {
+        AgentHost::subscribe_api_live_signal(self)
+    }
+}
 
 /// 合同身份 → 账本身份；`SessionId`/`AgentId` 的构造已保证非空，这里只保留存储层的校验。
 pub(super) fn call_agent_key(agent: &AgentKey) -> Result<CallAgentKey, StatisticsAdmissionError> {
@@ -69,41 +93,40 @@ pub(super) fn isolated_identity(persisted_id: &str) -> anyhow::Result<AgentExecu
     })
 }
 
-/// Core 收据入口沿用所属执行的准入租约，在线程回调中只入队。
-#[derive(Debug)]
+/// Core receipt admission port delegating straight to [`StatisticsSink::try_submit_fact`].
+///
+/// Converges Native receipts with ACP facts onto one admission path and never swallows errors.
+#[derive(Debug, Clone)]
 pub struct NativeStatisticsSink {
-    lease: Weak<Lease>,
-    storage: NativeCallSink,
+    sink: StatisticsSink,
+    run_id: Option<Arc<str>>,
 }
 
 impl ApiCallEventSink for NativeStatisticsSink {
-    fn publish(&self, receipt: ApiCallEvent) {
-        let Some(lease) = self.lease.upgrade() else {
-            self.storage.record_rejected_receipt();
-            return;
-        };
-        let Some(service) = lease.service.upgrade() else {
-            self.storage.record_rejected_receipt();
-            return;
-        };
-        let lifecycle = service
-            .lifecycle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state = lease.state();
-        if !lifecycle.closed && !state.ended && state.rejection.is_none() {
-            self.storage.publish(receipt);
-        } else {
-            self.storage.record_rejected_receipt();
-        }
+    fn try_admit_receipt(
+        &self,
+        receipt: ApiCallEvent,
+    ) -> Result<ReceiptTicket, ReceiptAdmissionError> {
+        self.sink
+            .try_submit_fact(StatisticsFact::NativeReceipt {
+                receipt,
+                run_id: self.run_id.clone(),
+            })
+            .map(|ticket| ReceiptTicket(ticket.0))
+            .map_err(|error| match error {
+                StatisticsAdmissionError::QueueFull => ReceiptAdmissionError::QueueFull,
+                StatisticsAdmissionError::Closed => ReceiptAdmissionError::Closed,
+                StatisticsAdmissionError::Unattributed { reason }
+                | StatisticsAdmissionError::Invalid { reason }
+                | StatisticsAdmissionError::Conflict { reason } => {
+                    ReceiptAdmissionError::Rejected { reason }
+                }
+            })
     }
 }
 
 impl StatisticsSink {
-    /// 为同一执行实例交付原生 `ApiCallEventSink`：root/thread 来自绑定身份，身份随终态
-    /// 一起进入账本、累计摘要与样本；服务已关闭时不再交付。
-    ///
-    /// 原始回执与 ACP 事实共用同一有界队列，由唯一 writer 解析并提交。
+    /// Delivers the narrow `ApiCallEventSink` delegating straight to [`Self::try_submit_fact`].
     pub(crate) fn native_call_sink(
         &self,
         run_id: Option<Arc<str>>,
@@ -123,46 +146,42 @@ impl StatisticsSink {
         if ended || service.closed() {
             return Err(StatisticsAdmissionError::Closed);
         }
-        let identity = call_identity(lease.execution())?;
+        let _ = call_identity(lease.execution())?;
         Ok(NativeStatisticsSink {
-            lease: Arc::downgrade(lease),
-            storage: service.calls.native_call_sink_for_agent(
-                lease.root_thread_id().as_str(),
-                lease.execution().thread_id.as_str(),
-                run_id,
-                Some(identity),
-            ),
+            sink: self.clone(),
+            run_id,
         })
     }
 }
 
 impl StatisticsService {
-    /// 为一次物化 Native 执行绑定：登记租约、在该 Core owner 上建立 Live 订阅转发，并交付
-    /// 带身份的原生回执入口。调用方在允许执行前调用；订阅先于任何模型调用建立。
+    /// Binds one materialized Native execution: registers the lease, records the on-demand
+    /// [`NativeLiveSource`] (NO forwarding task is spawned!), and returns the unified
+    /// [`NativeStatisticsSink`].
     ///
     /// # Errors
     ///
-    /// 服务已关闭或执行身份非法时返回 [`StatisticsAdmissionError`]，不交付任何入口。
+    /// Returns [`StatisticsAdmissionError`] if the service is closed or the identity is invalid.
     pub fn bind_native_execution(
         &self,
         execution: AgentExecutionKey,
         thread: &AgentHost,
         run_id: Option<Arc<str>>,
     ) -> Result<NativeStatisticsSink, StatisticsAdmissionError> {
+        self.bind_native_execution_with_source(execution, Arc::new(thread.clone()), run_id)
+    }
+
+    /// Same as [`Self::bind_native_execution`], accepting any [`NativeLiveSource`].
+    pub fn bind_native_execution_with_source(
+        &self,
+        execution: AgentExecutionKey,
+        live_source: Arc<dyn NativeLiveSource>,
+        run_id: Option<Arc<str>>,
+    ) -> Result<NativeStatisticsSink, StatisticsAdmissionError> {
         let sink = self.bind(execution);
+        sink.lease().set_live_source(Some(live_source));
         let native = sink.native_call_sink(run_id)?;
-        if let Some(service) = sink.lease().service.upgrade() {
-            let forwarder = LiveForwarder::start(
-                Arc::downgrade(sink.lease()),
-                Arc::downgrade(&service),
-                thread,
-            );
-            *sink
-                .lease()
-                .forwarder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(forwarder);
-        }
+        self.inner.wake.notify_one();
         Ok(native)
     }
 
@@ -175,13 +194,8 @@ impl StatisticsService {
         isolated_identity(persisted_id)
     }
 
-    /// 执行实例关闭：先撤销租约——停止该执行的 Live 转发、结束前台状态、关闭准入并移除
-    /// 登记——再等待转发任务真实退出。
-    ///
-    /// 撤销不跨任何等待，在首次 poll 内同步完成：调用方即使在等待转发退出时被取消，租约
-    /// 也已经结束，迟到输入被拒绝且不复活前台状态，重试是幂等 no-op，不丢任何收尾。转发
-    /// 任务在等待开始前已收到取消令牌，脱离等待后自行退出，不需要任何一方补做 join。
-    /// 未知或已结束的执行是 no-op；统计任务自身的问题只记录，不改变调用方的关闭结论。
+    /// Synchronously retires one Native execution lease, clears its on-demand live source,
+    /// and ends foreground live state. No forwarding task exists to join.
     pub async fn end_native_execution(&self, execution: &AgentExecutionKey) {
         let Some(lease) = self
             .inner
@@ -193,140 +207,49 @@ impl StatisticsService {
         else {
             return;
         };
-        let forwarder = lease
-            .forwarder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let _ = self.inner.submit(&lease, StatisticsInput::ExecutionEnded);
-        if let Some(forwarder) = forwarder {
-            forwarder.join().await;
-        }
+        lease.set_live_source(None);
+        let _ = self
+            .inner
+            .submit(&lease, crate::StatisticsInput::ExecutionEnded);
     }
 }
 
-/// 统计适配器拥有的低层订阅转发任务；`Drop` 取消，`join` 等待真实退出。
+/// Converts a foreground [`ApiLiveSample`] into a [`LiveObservation`] for `LiveRateReducer`.
 ///
-/// 任务只持租约与服务的弱引用：租约由服务登记表拥有，任务不会把执行实例留在内存里。
-/// 等待被取消时任务已带取消令牌，下一次 poll 即退出，不需要任何一方补做 join。
-pub(crate) struct LiveForwarder {
-    cancellation: CancellationToken,
-    task: Option<JoinHandle<()>>,
-}
-
-impl LiveForwarder {
-    /// 先在该 owner 的 `ApiTelemetryBus` 登记读者，再启动任务；调用返回后执行才被允许开始。
-    fn start(lease: Weak<Lease>, service: Weak<ServiceInner>, thread: &AgentHost) -> Self {
-        let subscription = thread.subscribe_api_stats();
-        let cancellation = CancellationToken::new();
-        let task = tokio::spawn(forward(lease, service, subscription, cancellation.clone()));
-        Self {
-            cancellation,
-            task: Some(task),
-        }
-    }
-
-    /// 取消先于等待：即使等待方被取消，任务也会自行退出。
-    async fn join(mut self) {
-        self.cancellation.cancel();
-        if let Some(task) = self.task.take()
-            && let Err(error) = task.await
-        {
-            tracing::warn!(%error, "Native live statistics forwarding task panicked");
-        }
-    }
-}
-
-impl Drop for LiveForwarder {
-    fn drop(&mut self) {
-        self.cancellation.cancel();
-    }
-}
-
-/// 把 Core 的传输层批量观测转成统计输入。
-///
-/// 服务或租约已释放即退出；订阅 `Lagged` 只作废本实例的差分基线并标记 live gap；Core
-/// owner 关闭（订阅结束）意味着这次执行不会再有回执，任务自行结束租约后退出。
-pub(super) async fn forward(
-    lease: Weak<Lease>,
-    service: Weak<ServiceInner>,
-    mut stats: ApiStatsSubscription,
-    cancellation: CancellationToken,
-) {
-    loop {
-        let batch = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => break,
-            received = stats.receiver.recv() => match received {
-                Ok(batch) => batch,
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    let (Some(lease), Some(service)) = (lease.upgrade(), service.upgrade()) else {
-                        break;
-                    };
-                    tracing::debug!(
-                        skipped,
-                        thread = %lease.execution().thread_id,
-                        "Native live samples lagged; dropping the differential baseline",
-                    );
-                    service.producer_gap(&lease, StatisticsGapKind::LiveGap);
-                    continue;
-                }
-                Err(broadcast::error::RecvError::Closed) => {
-                    if let (Some(lease), Some(service)) = (lease.upgrade(), service.upgrade()) {
-                        let _ = service.submit(&lease, StatisticsInput::ExecutionEnded);
-                    }
-                    break;
-                }
-            },
-        };
-        let (Some(lease), Some(service)) = (lease.upgrade(), service.upgrade()) else {
-            break;
-        };
-        let Some(observation) = live_observation(lease.execution(), &batch) else {
-            continue;
-        };
-        if service.submit(&lease, StatisticsInput::Live(observation))
-            == Err(StatisticsAdmissionError::Closed)
-        {
-            break;
-        }
-    }
-}
-
-/// 一条传输层观测 → 前台 Live 事实。
-///
-/// 只转发非终态用量样本：终态由原生回执经账本落为 Terminal，`Finished` 不伪造事实；
-/// 生产者报告无效用量时沿用原 reducer 口径直接忽略。`run_id` 是 domain 请求（物理 transport
-/// sub-attempt 由 `transport_attempt` 分隔），差分因此不会跨越重试；Native 辅助调用不发布
-/// 传输层遥测，`purpose` 恒为前台。
-pub(crate) fn live_observation(
+/// Returns `None` for non-foreground samples, finished attempts, or invalid usage (which should
+/// clear the differential baseline instead of feeding a bogus sample).
+pub(crate) fn live_sample_observation(
     execution: &AgentExecutionKey,
-    batch: &ApiStatsBatch,
+    sample: &ApiLiveSample,
 ) -> Option<LiveObservation> {
-    let ApiStatsObservation::Usage {
-        totals,
-        terminal: false,
-    } = &batch.observation
-    else {
-        return None;
-    };
-    let analysis = analyze_usage(totals);
-    if analysis.status == UsageStatus::Invalid {
+    if !sample.foreground || matches!(sample.phase, ApiLivePhase::Finished(_)) {
         return None;
     }
+    let usage_status = sample
+        .usage_status
+        .map(crate::usage_report_status)
+        .unwrap_or(crate::UsageReportStatus::Missing);
+    if usage_status == crate::UsageReportStatus::Invalid {
+        return None;
+    }
+    let phase = match sample.phase {
+        ApiLivePhase::Connecting | ApiLivePhase::Submitted => StatisticsPhase::Preparing,
+        ApiLivePhase::FirstOutput(_) | ApiLivePhase::Streaming => StatisticsPhase::Running,
+        ApiLivePhase::Finished(_) => return None,
+    };
     Some(LiveObservation {
         instance_id: execution.instance_id.clone(),
-        run_id: batch.request_id.to_string(),
-        turn_id: Some(batch.turn_id.to_string()),
+        run_id: sample.request_id.to_string(),
+        turn_id: Some(sample.turn_id.to_string()),
         purpose: None,
-        transport_attempt: batch.transport_attempt,
-        source_sequence: batch.api_seq,
-        elapsed_ms: batch.elapsed_ms,
-        output_tokens: totals.output_tokens,
-        context_used_tokens: analysis.total_tokens,
-        context_size_tokens: None,
-        phase: StatisticsPhase::Running,
-        usage_status: crate::usage_report_status(analysis.status),
+        transport_attempt: sample.transport_attempt,
+        source_sequence: sample.api_seq,
+        elapsed_ms: sample.elapsed_ms,
+        output_tokens: sample.cumulative_output_tokens,
+        context_used_tokens: sample.context_used_tokens,
+        context_size_tokens: sample.context_size_tokens,
+        phase,
+        usage_status,
         evidence: Evidence::Measured,
     })
 }

@@ -3425,11 +3425,329 @@ abstract class AppLocalizations {
   /// **'Cache hit rate'**
   String get contextCacheHitRate;
 
+  /// No description provided for @contextTotalTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Total'**
+  String get contextTotalTokens;
+
   /// No description provided for @contextPartial.
   ///
   /// In en, this message translates to:
   /// **'Partial'**
   String get contextPartial;
+
+  /// No description provided for @contextNotApplicable.
+  ///
+  /// In en, this message translates to:
+  /// **'N/A'**
+  String get contextNotApplicable;
+
+  /// No description provided for @contextNoSamples.
+  ///
+  /// In en, this message translates to:
+  /// **'No samples'**
+  String get contextNoSamples;
+
+  /// No description provided for @contextCoverageRatio.
+  ///
+  /// In en, this message translates to:
+  /// **'{covered}/{applicable}'**
+  String contextCoverageRatio(String covered, String applicable);
+
+  /// No description provided for @contextLiveGap.
+  ///
+  /// In en, this message translates to:
+  /// **'Live rate interrupted'**
+  String get contextLiveGap;
+
+  /// No description provided for @contextAdmissionGap.
+  ///
+  /// In en, this message translates to:
+  /// **'Ledger gap ({count})'**
+  String contextAdmissionGap(String count);
+
+  /// No description provided for @contextAdmissionGapIds.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent IDs: {ids}'**
+  String contextAdmissionGapIds(String ids);
+
+  /// No description provided for @coverageReasonProviderUnreported.
+  ///
+  /// In en, this message translates to:
+  /// **'Unreported'**
+  String get coverageReasonProviderUnreported;
+
+  /// No description provided for @coverageReasonNotApplicable.
+  ///
+  /// In en, this message translates to:
+  /// **'N/A'**
+  String get coverageReasonNotApplicable;
+
+  /// No description provided for @coverageReasonNonTerminal.
+  ///
+  /// In en, this message translates to:
+  /// **'Non-terminal'**
+  String get coverageReasonNonTerminal;
+
+  /// No description provided for @coverageReasonCancelledBeforeUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled before usage'**
+  String get coverageReasonCancelledBeforeUsage;
+
+  /// No description provided for @coverageReasonInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid'**
+  String get coverageReasonInvalid;
+
+  /// No description provided for @coverageReasonLegacyUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Legacy unknown'**
+  String get coverageReasonLegacyUnknown;
+
+  /// No description provided for @coverageReasonLedgerAdmissionGap.
+  ///
+  /// In en, this message translates to:
+  /// **'Ledger gap'**
+  String get coverageReasonLedgerAdmissionGap;
+
+  /// No description provided for @coverageReasonOverflow.
+  ///
+  /// In en, this message translates to:
+  /// **'Overflow'**
+  String get coverageReasonOverflow;
+
+  /// No description provided for @admissionGapQueueFull.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue full'**
+  String get admissionGapQueueFull;
+
+  /// No description provided for @admissionGapQueueBytes.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue bytes limit'**
+  String get admissionGapQueueBytes;
+
+  /// No description provided for @admissionGapWriterClosed.
+  ///
+  /// In en, this message translates to:
+  /// **'Writer closed'**
+  String get admissionGapWriterClosed;
+
+  /// No description provided for @admissionGapUnattributed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unattributed'**
+  String get admissionGapUnattributed;
+
+  /// No description provided for @admissionGapInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid record'**
+  String get admissionGapInvalid;
+
+  /// No description provided for @admissionGapConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'Record conflict'**
+  String get admissionGapConflict;
+
+  /// No description provided for @admissionGapOverflow.
+  ///
+  /// In en, this message translates to:
+  /// **'Counter overflow'**
+  String get admissionGapOverflow;
+
+  /// No description provided for @admissionGapWriterPanic.
+  ///
+  /// In en, this message translates to:
+  /// **'Writer panic'**
+  String get admissionGapWriterPanic;
+
+  /// No description provided for @admissionGapPostLeaseRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Rejected after lease'**
+  String get admissionGapPostLeaseRejected;
+
+  /// No description provided for @admissionGapScopeSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Session'**
+  String get admissionGapScopeSession;
+
+  /// No description provided for @admissionGapScopeGlobal.
+  ///
+  /// In en, this message translates to:
+  /// **'Global'**
+  String get admissionGapScopeGlobal;
+
+  /// No description provided for @contextGapsStale.
+  ///
+  /// In en, this message translates to:
+  /// **'Gap summary refreshing'**
+  String get contextGapsStale;
+
+  /// No description provided for @statsHistoryDiagnostics.
+  ///
+  /// In en, this message translates to:
+  /// **'Call diagnostics'**
+  String get statsHistoryDiagnostics;
+
+  /// No description provided for @statsHistoryMissingOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Issues only'**
+  String get statsHistoryMissingOnly;
+
+  /// No description provided for @statsHistoryAllFields.
+  ///
+  /// In en, this message translates to:
+  /// **'All fields'**
+  String get statsHistoryAllFields;
+
+  /// No description provided for @statsHistoryLoadMore.
+  ///
+  /// In en, this message translates to:
+  /// **'Load more'**
+  String get statsHistoryLoadMore;
+
+  /// No description provided for @statsHistoryEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching calls'**
+  String get statsHistoryEmpty;
+
+  /// No description provided for @statsHistoryRecordId.
+  ///
+  /// In en, this message translates to:
+  /// **'Record'**
+  String get statsHistoryRecordId;
+
+  /// No description provided for @statsHistoryOutcome.
+  ///
+  /// In en, this message translates to:
+  /// **'Outcome'**
+  String get statsHistoryOutcome;
+
+  /// No description provided for @statsHistoryAccountModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Account / Model'**
+  String get statsHistoryAccountModel;
+
+  /// No description provided for @statsHistoryPurpose.
+  ///
+  /// In en, this message translates to:
+  /// **'Purpose'**
+  String get statsHistoryPurpose;
+
+  /// No description provided for @statsHistoryCompletedAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed'**
+  String get statsHistoryCompletedAt;
+
+  /// No description provided for @statsHistoryIssues.
+  ///
+  /// In en, this message translates to:
+  /// **'Issues'**
+  String get statsHistoryIssues;
+
+  /// No description provided for @statsFieldInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Input'**
+  String get statsFieldInput;
+
+  /// No description provided for @statsFieldOutput.
+  ///
+  /// In en, this message translates to:
+  /// **'Output'**
+  String get statsFieldOutput;
+
+  /// No description provided for @statsFieldCacheRead.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache read'**
+  String get statsFieldCacheRead;
+
+  /// No description provided for @statsFieldCacheWrite.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache write'**
+  String get statsFieldCacheWrite;
+
+  /// No description provided for @statsFieldReasoning.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning'**
+  String get statsFieldReasoning;
+
+  /// No description provided for @statsFieldTotal.
+  ///
+  /// In en, this message translates to:
+  /// **'Total'**
+  String get statsFieldTotal;
+
+  /// No description provided for @statsFieldInferenceCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Calls'**
+  String get statsFieldInferenceCount;
+
+  /// No description provided for @statsFieldCachePair.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache pair'**
+  String get statsFieldCachePair;
+
+  /// No description provided for @statsFieldThroughputPair.
+  ///
+  /// In en, this message translates to:
+  /// **'Throughput'**
+  String get statsFieldThroughputPair;
+
+  /// No description provided for @statsOutcomeSucceeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Succeeded'**
+  String get statsOutcomeSucceeded;
+
+  /// No description provided for @statsOutcomeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get statsOutcomeFailed;
+
+  /// No description provided for @statsOutcomeCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled'**
+  String get statsOutcomeCancelled;
+
+  /// No description provided for @statsOutcomeUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown'**
+  String get statsOutcomeUnknown;
+
+  /// No description provided for @statsHistoryRecentGapIds.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent gap IDs'**
+  String get statsHistoryRecentGapIds;
+
+  /// No description provided for @statsHistoryShowAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All calls'**
+  String get statsHistoryShowAll;
 
   /// No description provided for @statusContextLabel.
   ///

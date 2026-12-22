@@ -165,10 +165,14 @@ impl Case {
                 .map(|fixture| Fixture::Publication(Box::new(fixture))),
             _ => {
                 async {
-                    let calls =
-                        CallsStore::prepare(&directory.path().join("calls/calls.sqlite")).await?;
+                    let bus = pl_bus::Bus::new();
+                    let calls = CallsStore::prepare_with_bus(
+                        &directory.path().join("calls/calls.sqlite"),
+                        bus.clone(),
+                    )
+                    .await?;
                     calls.start().await;
-                    Ok(Fixture::Calls(calls))
+                    Ok(Fixture::Calls(calls, bus))
                 }
                 .await
             }
@@ -198,7 +202,7 @@ impl Case {
 }
 
 enum Fixture {
-    Calls(CallsStore),
+    Calls(CallsStore, pl_bus::Bus),
     Writer(Box<WriterFixture>),
     Publication(Box<PublicationFixture>),
 }
@@ -206,18 +210,27 @@ enum Fixture {
 struct PublicationFixture {
     store: StudioStore,
     calls: CallsStore,
+    bus: pl_bus::Bus,
     owner: GlobalStatisticsProjection,
 }
 
 impl PublicationFixture {
     async fn open(root: &Path) -> Result<Self> {
         let store = StudioStore::open(root.join("data/studio.sqlite")).await?;
-        let calls = CallsStore::prepare(&store.paths().calls_database()).await?;
+        let bus = pl_bus::Bus::new();
+        let calls =
+            CallsStore::prepare_with_bus(&store.product().paths().calls_database(), bus.clone())
+                .await?;
         calls.start().await;
-        let owner = GlobalStatisticsProjection::new(calls.clone(), "statistics-benchmark".into());
+        let owner = GlobalStatisticsProjection::with_bus(
+            calls.clone(),
+            "statistics-benchmark".into(),
+            bus.clone(),
+        );
         Ok(Self {
             store,
             calls,
+            bus,
             owner,
         })
     }
@@ -297,7 +310,7 @@ pub struct Measurement {
 impl PreparedCase {
     fn calls(&self) -> &CallsStore {
         match self.fixture.as_ref().expect("open benchmark fixture") {
-            Fixture::Calls(calls) => calls,
+            Fixture::Calls(calls, _) => calls,
             Fixture::Writer(writer) => writer.calls(),
             Fixture::Publication(fixture) => &fixture.calls,
         }
@@ -442,11 +455,17 @@ impl PreparedCase {
 
     async fn shutdown(&mut self) -> Result<()> {
         match self.fixture.take() {
-            Some(Fixture::Calls(calls)) => calls.close().await,
+            Some(Fixture::Calls(calls, bus)) => {
+                let result = calls.close().await;
+                bus.close();
+                result
+            }
             Some(Fixture::Writer(writer)) => writer.close().await,
             Some(Fixture::Publication(fixture)) => {
                 fixture.owner.close().await?;
-                fixture.store.close().await
+                let result = fixture.store.product().close().await;
+                fixture.bus.close();
+                result
             }
             None => Ok(()),
         }
@@ -694,8 +713,7 @@ fn fixture_costs(currency: &str, count: usize) -> pl_model::model::UsageCosts {
 }
 
 async fn seed_costs(calls: &CallsStore, roots: usize) -> Result<()> {
-    use any_agent::model::ApiCallEvent;
-    use any_agent::thread::ApiCallEventSink;
+    use any_agent::model::{ApiCallEvent, ApiCallEventSink};
     use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
     use pl_model::runtime::{ModelSubAttemptReceipt, SETTLEMENT_VERSION, model_sub_attempt_id};
 
@@ -735,7 +753,7 @@ async fn seed_costs(calls: &CallsStore, roots: usize) -> Result<()> {
                         message: None,
                         billing,
                     };
-                    sink.publish(ApiCallEvent {
+                    sink.try_admit_receipt(ApiCallEvent {
                         turn_id: None,
                         attempt_id,
                         generation: 0,
@@ -744,7 +762,7 @@ async fn seed_costs(calls: &CallsStore, roots: usize) -> Result<()> {
                             SETTLEMENT_VERSION,
                             serde_json::to_string(&receipt)?,
                         )?,
-                    });
+                    })?;
                 }
             }
         }

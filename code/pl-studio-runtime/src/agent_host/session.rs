@@ -122,7 +122,7 @@ impl ComposedAgentSession {
         // 字节互不相同），经唯一统计服务绑定；订阅先于任何模型调用建立。
         let execution = statistics.isolated_execution(&id)?;
         let native = statistics
-            .bind_native_execution(execution.clone(), &thread, None)
+            .bind_native_execution_with_source(execution.clone(), Arc::new(thread.clone()), None)
             .map_err(|error| {
                 anyhow::Error::from(error).context("bind isolated Native statistics sink")
             })?;
@@ -418,12 +418,9 @@ fn text_content(content: &[ContextContent]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use any_agent::{
-        model::{
-            DynModelSession, Model, ModelError, ModelFactory, ModelRequest, ModelSession,
-            ModelStepOutput, PreparedModelCall,
-        },
-        thread::CoreEvent,
+    use any_agent::model::{
+        DynModelSession, Model, ModelError, ModelFactory, ModelRequest, ModelSession,
+        ModelStepOutput, PreparedModelCall,
     };
     use std::{sync::atomic::Ordering, time::Duration};
 
@@ -621,7 +618,7 @@ mod tests {
         let thread = session.thread.clone();
         let channel = session.channel.clone();
         let (initial, mut behind) = thread.observe();
-        let mut published = thread.subscribe_events();
+        let (_, mut published) = thread.observe();
         let input_id = "original-input";
         let result = tokio::time::timeout(Duration::from_secs(10), async {
             let turn = session.run(
@@ -638,14 +635,12 @@ mod tests {
             // Leave `run` unpolled while the model commits and the real writer persists the cut.
             model.release.cancel();
             let terminal = loop {
-                let batch = published.receiver.recv().await?;
-                if let Some(sequence) = batch.events.iter().find_map(|event| match event {
-                    CoreEvent::Durable(commit) if terminal_turn(commit, input_id).is_some() => {
-                        Some(commit.sequence)
-                    }
-                    _ => None,
-                }) {
-                    break sequence;
+                let commit = published
+                    .next()
+                    .await?
+                    .context("committed stream closed before terminal")?;
+                if terminal_turn(&commit.effect, input_id).is_some() {
+                    break commit.effect.sequence;
                 }
             };
             channel.await_admitted_durable("held-session", terminal).await?;

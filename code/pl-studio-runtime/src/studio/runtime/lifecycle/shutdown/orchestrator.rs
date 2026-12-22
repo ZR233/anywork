@@ -1113,6 +1113,10 @@ impl StudioRuntime {
             collector.record_stage(result);
         }
 
+        // Close the single shared bus only after retiring execution owners, closing observations,
+        // and completing store shutdown; individual owners never close it.
+        self.lifecycle.bus.close();
+
         // External consumers enter as structured reports. The current
         // upstream issue-only input is conservative: unknown release retains
         // the instance without blocking independent resource close.

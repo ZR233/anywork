@@ -469,10 +469,13 @@ async fn durable_terminal_recovers_before_first_recipient_pending_flush() -> Res
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
     // The reopen below restores an existing installation, which requires both databases.
     let paths = crate::studio::paths::StudioPaths::from_home(temp.path().to_owned());
-    pl_studio_statistics::ledger::calls::CallsStore::prepare(&paths.calls_database())
-        .await?
-        .close()
-        .await?;
+    pl_studio_statistics::ledger::calls::CallsStore::prepare_with_bus(
+        &paths.calls_database(),
+        pl_bus::Bus::new(),
+    )
+    .await?
+    .close()
+    .await?;
     let parent = Fixture::protocol("parent", None);
     let child = Fixture::protocol("child", Some("parent"));
     save_cold_thread(&store, &parent).await?;
@@ -647,10 +650,13 @@ async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_chan
     let store = StudioStore::open(path.clone()).await?;
     // The reopen below reads an existing installation, which requires both databases.
     let paths = crate::studio::paths::StudioPaths::from_home(temp.path().to_owned());
-    pl_studio_statistics::ledger::calls::CallsStore::prepare(&paths.calls_database())
-        .await?
-        .close()
-        .await?;
+    pl_studio_statistics::ledger::calls::CallsStore::prepare_with_bus(
+        &paths.calls_database(),
+        pl_bus::Bus::new(),
+    )
+    .await?
+    .close()
+    .await?;
     let parent = Fixture::protocol("parent", None);
     let child = Fixture::protocol("child", Some("parent"));
     save_cold_thread(&store, &parent).await?;

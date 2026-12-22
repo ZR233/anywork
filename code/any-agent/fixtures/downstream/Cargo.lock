@@ -76,6 +76,7 @@ dependencies = [
  "icu_segmenter",
  "imbl",
  "pl-agent-tool",
+ "pl-bus",
  "pl-model",
  "pl-model-types",
  "pl-protocol",
@@ -2125,6 +2126,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "pl-bus"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

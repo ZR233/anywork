@@ -123,9 +123,9 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
     store.start().await;
     // 未绑定身份的 Native 写入：账本/摘要/用量/样本都落库，身份列留空。
     for thread in ["thread-a", "thread-b"] {
-        store
+        let _ = store
             .native_call_sink(thread, thread, None)
-            .publish(native_event(&format!("{thread}-call"), 10, 1.0)?);
+            .try_admit_receipt(native_event(&format!("{thread}-call"), 10, 1.0)?);
     }
     settle(&store).await?;
     // 新 ACP 终态在受理时就绑定 Agent 身份：账本行与文本估算样本一同归属，不再产生
@@ -290,9 +290,9 @@ async fn native_terminal_replay_settles_once_and_conflicting_facts_never_overwri
     );
     let replay = native_event("attempt-a", 12, 0.25)?;
     for _ in 0..100 {
-        sink.publish(replay.clone());
+        let _ = sink.try_admit_receipt(replay.clone());
     }
-    sink.publish(native_event("attempt-b", 30, 0.5)?);
+    let _ = sink.try_admit_receipt(native_event("attempt-b", 30, 0.5)?);
     settle(&store).await?;
     assert!(!store.statistics_gap(), "{:?}", store.last_error());
     let db = &store.writer.db;
@@ -347,7 +347,7 @@ async fn native_terminal_replay_settles_once_and_conflicting_facts_never_overwri
     }));
 
     // 同 record 不同事实：冲突并标记缺口，已结算账本与金额不变。
-    sink.publish(native_event("attempt-a", 99, 9.0)?);
+    let _ = sink.try_admit_receipt(native_event("attempt-a", 99, 9.0)?);
     settle(&store).await?;
     assert!(store.statistics_gap());
     assert!(
@@ -366,7 +366,7 @@ async fn native_terminal_replay_settles_once_and_conflicting_facts_never_overwri
             "instance-2",
         )?),
     );
-    other.publish(native_event("attempt-c", 5, 1.0)?);
+    let _ = other.try_admit_receipt(native_event("attempt-c", 5, 1.0)?);
     settle(&store).await?;
     assert!(store.last_error().unwrap().contains("already attributed"));
     assert_eq!(
@@ -447,6 +447,7 @@ fn generation_observation(
         evidence: crate::Evidence::Measured,
         costs: crate::UsageCosts::default(),
         acp_cost_scope: None,
+        field_issues: Vec::new(),
     })
 }
 
@@ -518,7 +519,7 @@ async fn invalid_terminal_is_rejected_in_its_savepoint_and_kind_owns_record_iden
         None,
         Some(CallIdentity::new(owner.clone(), "native")?),
     );
-    native.publish(native_event("same-id", 10, 0.25)?);
+    let _ = native.try_admit_receipt(native_event("same-id", 10, 0.25)?);
     let mut bad = acp_terminal("invalid", false)?;
     let mut evidence: TerminalObservation = serde_json::from_str(&bad.observation_json)?;
     evidence.record_id = "different".into();
@@ -755,14 +756,14 @@ async fn global_rollup_narrows_after_merging_at_decimal_capacity() -> Result<()>
     ] {
         let mut receipt = native_receipt(id, 10, 0.0)?;
         receipt.billing.accounting.costs = crate::test_support::estimated_usd(amount);
-        store
+        let _ = store
             .native_call_sink_for_agent(
                 session,
                 id,
                 None,
                 Some(CallIdentity::new(agent(session, id)?, "instance")?),
             )
-            .publish(receipt_event(receipt)?);
+            .try_admit_receipt(receipt_event(receipt)?);
     }
     assert!(flush_material(&store).await?.failures.is_empty());
     let rollups = store.session_cost_rollups().await?;
@@ -787,14 +788,14 @@ async fn global_rollup_narrows_after_merging_at_decimal_capacity() -> Result<()>
 
     let mut receipt = native_receipt("excess", 10, 0.0)?;
     receipt.billing.accounting.costs = crate::test_support::estimated_usd("1");
-    store
+    let _ = store
         .native_call_sink_for_agent(
             "a",
             "excess",
             None,
             Some(CallIdentity::new(agent("a", "base")?, "instance")?),
         )
-        .publish(receipt_event(receipt)?);
+        .try_admit_receipt(receipt_event(receipt)?);
     assert!(flush_material(&store).await?.failures.is_empty());
     for group_by in [
         None,
@@ -844,7 +845,7 @@ async fn agent_summary_retains_many_purpose_groups() -> Result<()> {
     for idx in 0..40 {
         let mut receipt = native_receipt(&format!("call-{idx}"), 10, 0.25)?;
         receipt.billing.purpose = Some(format!("purpose-{idx}"));
-        sink.publish(receipt_event(receipt)?);
+        let _ = sink.try_admit_receipt(receipt_event(receipt)?);
     }
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(&store.writer.db, &agent).await?;
@@ -936,7 +937,7 @@ async fn session_rollups_are_exact_through_multiple_agents_backfill_and_deletion
     let precise = "0.1234567890123456789012345678";
     let mut receipt = native_receipt("precise", 10, 0.125)?;
     receipt.billing.accounting.costs = crate::test_support::estimated_usd(precise);
-    sink("alpha-thread", alpha.clone())?.publish(receipt_event(receipt)?);
+    let _ = sink("alpha-thread", alpha.clone())?.try_admit_receipt(receipt_event(receipt)?);
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_session_rollup(&store, "session").await?;
     let first = store.session_cost_rollups().await?;
@@ -948,10 +949,10 @@ async fn session_rollups_are_exact_through_multiple_agents_backfill_and_deletion
 
     let mut other = native_receipt("beta", 10, 0.25)?;
     other.billing.purpose = Some("review".into());
-    sink("beta-thread", beta.clone())?.publish(receipt_event(other)?);
-    store
+    let _ = sink("beta-thread", beta.clone())?.try_admit_receipt(receipt_event(other)?);
+    let _ = store
         .native_call_sink("unbound", "legacy", None)
-        .publish(native_event("legacy", 10, 0.5)?);
+        .try_admit_receipt(native_event("legacy", 10, 0.5)?);
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_session_rollup(&store, "session").await?;
     assert_cold_session_rollup(&store, "unbound").await?;
@@ -1224,9 +1225,9 @@ async fn session_cost_cut_retains_registration_without_retaining_wake_channel() 
     let view = signal.progress_view();
     let initial = view.progress_cut()?;
     let id = CallIdentity::new(agent(session.as_str(), "root")?, "session-cost-view")?;
-    store
+    let _ = store
         .native_call_sink_for_agent("root", "root", None, Some(id))
-        .publish(native_event("view-call", 10, 0.25)?);
+        .try_admit_receipt(native_event("view-call", 10, 0.25)?);
     assert!(flush_material(&store).await?.failures.is_empty());
     let committed = store.read_session_cost_rollup(Some(&session)).await?;
     let pending = view.progress_cut()?;
@@ -1265,9 +1266,9 @@ async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Re
     let mut idle = store.subscribe_session_costs(&pl_protocol::SessionId::new("idle")?);
     for (session, id) in [("first", "alpha"), ("second", "beta"), ("first", "gamma")] {
         let identity = CallIdentity::new(agent(session, id)?, "instance")?;
-        store
+        let _ = store
             .native_call_sink_for_agent(session, id, None, Some(identity))
-            .publish(native_event(id, 10, 0.25)?);
+            .try_admit_receipt(native_event(id, 10, 0.25)?);
     }
     first.mark_current();
     second.mark_current();
@@ -1339,7 +1340,7 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
         scalar(db, "SELECT quote(schema_version) FROM calls_meta")
             .await?
             .as_deref(),
-        Some("14")
+        Some("15")
     );
     assert_cold_session_rollup(&store, "session").await?;
     assert_cold_session_rollup(&store, "unbound").await?;
@@ -1496,7 +1497,7 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
         Some(CallIdentity::new(agent.clone(), "instance-1")?),
     );
     let known = native_event("known", 12, 0.25)?;
-    sink.publish(known.clone());
+    let _ = sink.try_admit_receipt(known.clone());
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
 
@@ -1508,9 +1509,9 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
     };
     let mut unknown = native_receipt("unknown", 12, 0.0)?;
     unknown.billing.accounting.costs = Default::default();
-    sink.publish(receipt_event(zero)?);
-    sink.publish(receipt_event(unknown)?);
-    sink.publish(known);
+    let _ = sink.try_admit_receipt(receipt_event(zero)?);
+    let _ = sink.try_admit_receipt(receipt_event(unknown)?);
+    let _ = sink.try_admit_receipt(known);
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
     assert_eq!(
@@ -1613,10 +1614,10 @@ async fn thread_deletion_and_identity_backfill_move_committed_costs() -> Result<
         None,
         Some(CallIdentity::new(agent.clone(), "instance-1")?),
     );
-    sink.publish(native_event("initial", 12, 0.25)?);
-    store
+    let _ = sink.try_admit_receipt(native_event("initial", 12, 0.25)?);
+    let _ = store
         .native_call_sink("root", "legacy", None)
-        .publish(native_event("unbound", 12, 0.5)?);
+        .try_admit_receipt(native_event("unbound", 12, 0.5)?);
     assert!(flush_material(&store).await?.failures.is_empty());
 
     assert!(
@@ -1625,7 +1626,7 @@ async fn thread_deletion_and_identity_backfill_move_committed_costs() -> Result<
             .await?
             > 0
     );
-    sink.publish(native_event("after-backfill", 12, 0.1)?);
+    let _ = sink.try_admit_receipt(native_event("after-backfill", 12, 0.1)?);
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
 
@@ -1633,7 +1634,7 @@ async fn thread_deletion_and_identity_backfill_move_committed_costs() -> Result<
     // normal drain barrier before using the production deletion operation.
     advance_processed(&store.writer, store.admitted_ticket());
     store.delete_threads(&["legacy".into()]).await?;
-    sink.publish(native_event("after-delete", 12, 0.05)?);
+    let _ = sink.try_admit_receipt(native_event("after-delete", 12, 0.05)?);
     assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
     assert_eq!(
@@ -1667,14 +1668,14 @@ async fn appending_native_and_other_remote_costs_ignores_an_unrelated_head() -> 
     let mut different = cost(0.5, 2, Fresh, "USD", "target")?;
     different.observation.session.account_id = "other-account".into();
     store.admit_acp_cost(different)?;
-    store
+    let _ = store
         .native_call_sink_for_agent(
             "root",
             "native-thread",
             None,
             Some(CallIdentity::new(owner.clone(), "native")?),
         )
-        .publish(native_event("independent-native", 10, 0.125)?);
+        .try_admit_receipt(native_event("independent-native", 10, 0.125)?);
     assert!(flush_material(&store).await?.failures.is_empty());
     let summary = store.read_agent_material(&owner).await?;
     assert_eq!(summary.totals.measured.output_tokens.known, 10);
@@ -1900,7 +1901,7 @@ async fn native_and_acp_share_admission_capacity_including_the_in_flight_batch()
     );
     let receipt = native_event("replayed", 10, 1.0)?;
     for _ in 0..MAX_QUEUE_MUTATIONS {
-        native.publish(receipt.clone());
+        let _ = native.try_admit_receipt(receipt.clone());
     }
     let before = store.admitted_ticket();
     assert_eq!(before, MAX_QUEUE_MUTATIONS as u64);
@@ -1926,7 +1927,7 @@ async fn trimming_samples_keeps_the_full_ledger_and_accumulated_costs() -> Resul
     let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
     let sink = store.native_call_sink("root", "thread", None);
     for index in 0..(PERFORMANCE_SAMPLE_LIMIT + 5) {
-        sink.publish(native_event(&format!("call-{index:04}"), 10, 0.01)?);
+        let _ = sink.try_admit_receipt(native_event(&format!("call-{index:04}"), 10, 0.01)?);
     }
     settle(&store).await?;
     assert!(!store.statistics_gap(), "{:?}", store.last_error());
@@ -2039,7 +2040,7 @@ async fn native_append_reads_and_writes_bounded_material_at_each_history_size() 
         for id in 0..SAMPLES {
             let record = native_event(&format!("append-{id}"), 10, 0.25)?;
             let start = std::time::Instant::now();
-            sink.publish(record);
+            let _ = sink.try_admit_receipt(record);
             assert!(flush_material(&store).await?.failures.is_empty());
             append.push(start.elapsed().as_micros());
             let start = std::time::Instant::now();
@@ -2787,11 +2788,11 @@ async fn run_ledger_isolates_run_and_folds_committed_retry_receipts() -> Result<
     let mut failed = native_receipt("failed", 2, 0.02)?;
     failed.billing.attempt.as_mut().unwrap().outcome = InferenceAttemptOutcome::Failed;
     let failed = receipt_event(failed)?;
-    sink.publish(failed.clone());
-    sink.publish(failed);
-    sink.publish(native_event("success", 3, 0.03)?);
-    other_run.publish(native_event("other-run", 100, 1.0)?);
-    other_thread.publish(native_event("other-thread", 200, 2.0)?);
+    let _ = sink.try_admit_receipt(failed.clone());
+    let _ = sink.try_admit_receipt(failed);
+    let _ = sink.try_admit_receipt(native_event("success", 3, 0.03)?);
+    let _ = other_run.try_admit_receipt(native_event("other-run", 100, 1.0)?);
+    let _ = other_thread.try_admit_receipt(native_event("other-thread", 200, 2.0)?);
 
     store.stop_best_effort();
     store.join_stopped_writer().await?;
@@ -2876,9 +2877,32 @@ async fn generation_replay_is_a_no_op_and_a_settled_field_change_conflicts() -> 
             .any(|message| message.contains("conflicts with settled evidence")),
         "{failures:?}"
     );
+    let after_conflict = store.read_agent_material(&key).await?;
     assert_eq!(
-        store.read_agent_material(&key).await?.totals,
-        settled.totals
+        after_conflict.totals.measured.input_tokens.known,
+        settled.totals.measured.input_tokens.known
+    );
+    assert_eq!(
+        after_conflict.totals.measured.output_tokens.known,
+        settled.totals.measured.output_tokens.known
+    );
+    assert_eq!(
+        after_conflict.totals.measured.output_tokens.completeness,
+        crate::Completeness::Partial
+    );
+    assert!(
+        after_conflict
+            .totals
+            .measured
+            .output_tokens
+            .reasons
+            .contains(crate::CoverageReason::LedgerAdmissionGap)
+    );
+    assert!(
+        after_conflict
+            .admission_gaps
+            .iter()
+            .any(|gap| gap.reason == crate::AdmissionGapReason::Conflict && gap.count >= 1)
     );
     store.close().await
 }
@@ -3267,7 +3291,7 @@ async fn maintenance_five_adds_generation_columns_and_preserves_history() -> Res
         .query_one_raw(statement("PRAGMA user_version", vec![]))
         .await?
         .context("version")?;
-    assert_eq!(version.try_get::<i64>("", "user_version")?, 5);
+    assert_eq!(version.try_get::<i64>("", "user_version")?, 6);
     let rows = store
         .writer
         .db
@@ -3355,4 +3379,284 @@ async fn a_terminal_arriving_after_details_must_match_their_run() -> Result<()> 
         "{failures:?}"
     );
     store.close().await
+}
+
+#[tokio::test]
+async fn legacy_carry_survives_new_receipt_rebuild_and_retracts_on_thread_delete() -> Result<()> {
+    use any_agent::thread::ApiCallEventSink as _;
+
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    // Seed a Schema 14 database with an orphan legacy `call_usage_totals` row on `thread-old`
+    // (no raw ledger rows yet) and a normal raw row on sibling `thread-keep` of the same Agent.
+    let seed = sea_orm::Database::connect(
+        pl_studio_db_support::sqlite_file::sqlite_file_options(
+            &path,
+            pl_studio_db_support::sqlite_file::SqliteFileMode::Create,
+            |o| o,
+        )
+        .await?,
+    )
+    .await?;
+    schema::prepare_schema_14_v3(&seed, temp.path()).await?;
+    let mut legacy_summary = any_agent::thread::UsageSummary::default();
+    legacy_summary.totals.prompt_tokens = 200;
+    legacy_summary.totals.completion_tokens = 80;
+    legacy_summary.totals.inference_count = 2;
+    legacy_summary.cache.sample_count = 1;
+    legacy_summary.cache.input_tokens = 200;
+    legacy_summary.cache.read_tokens = 40;
+    legacy_summary.cache.incomplete = true;
+    seed.execute_raw(statement(
+        "INSERT INTO call_usage_totals(thread_id, summary_json, session_id, agent_id)
+         VALUES('thread-old', ?, 's', 'a')",
+        vec![serde_json::to_string(&legacy_summary)?.into()],
+    ))
+    .await?;
+    seed.execute_unprepared(
+        "UPDATE calls_meta SET schema_version=14 WHERE id=1;
+         DELETE FROM seaql_migrations WHERE version='m20261221_000013_calls_field_coverage';",
+    )
+    .await?;
+    seed.close().await?;
+
+    // Upgrade 14 -> 15: creates `legacy_usage_carry` with provenance='legacy_only' and backup.
+    let store = CallsStore::prepare(&path).await?;
+    let key = CallAgentKey::new("s", "a")?;
+    let prov: String = store
+        .writer
+        .db
+        .query_one_raw(statement(
+            "SELECT provenance FROM legacy_usage_carry WHERE thread_id='thread-old'",
+            vec![],
+        ))
+        .await?
+        .context("legacy_usage_carry row")?
+        .try_get("", "provenance")?;
+    assert_eq!(prov, "legacy_only");
+    let mat = store.read_agent_material(&key).await?;
+    assert_eq!(mat.totals.measured.input_tokens.known, 200);
+    assert_eq!(mat.totals.measured.output_tokens.known, 80);
+    assert_eq!(mat.totals.native_inference_calls.known, 2);
+    assert_eq!(
+        mat.totals.native_inference_calls.completeness,
+        crate::Completeness::Partial
+    );
+    assert!(
+        mat.totals
+            .measured
+            .input_tokens
+            .reasons
+            .contains(crate::CoverageReason::LegacyUnknown)
+    );
+    assert_eq!(mat.totals.native_api_attempts.succeeded, 0);
+    // Exact Thread read consistency immediately after migration (no double-count, full field_coverage & cache!).
+    let thread_after_mig = native::read_thread_usage(&store.writer.db, "thread-old").await?;
+    assert_eq!(thread_after_mig.totals.prompt_tokens, 200);
+    assert_eq!(thread_after_mig.totals.completion_tokens, 80);
+    assert_eq!(thread_after_mig.totals.inference_count, 2);
+    assert!(thread_after_mig.diagnostics.legacy_unknown);
+    assert_eq!(
+        thread_after_mig
+            .diagnostics
+            .field_coverage
+            .input
+            .legacy_unknown,
+        1
+    );
+    assert_eq!(
+        thread_after_mig
+            .diagnostics
+            .field_coverage
+            .output
+            .legacy_unknown,
+        1
+    );
+    assert_eq!(thread_after_mig.cache.sample_count, 1);
+    assert_eq!(thread_after_mig.cache.input_tokens, 200);
+    assert_eq!(thread_after_mig.cache.read_tokens, 40);
+    assert!(thread_after_mig.cache.incomplete);
+
+    // Add a new native receipt to BOTH `thread-old` and sibling `thread-keep`.
+    let old_sink = store.native_call_sink_for_agent(
+        "root",
+        "thread-old",
+        Some(Arc::from("run-new")),
+        Some(CallIdentity::new(agent("s", "a")?, "inst")?),
+    );
+    let keep_sink = store.native_call_sink_for_agent(
+        "root",
+        "thread-keep",
+        Some(Arc::from("run-keep")),
+        Some(CallIdentity::new(agent("s", "a")?, "inst")?),
+    );
+    old_sink
+        .try_admit_receipt(native_event("new-on-old", 50, 0.25)?)
+        .unwrap();
+    keep_sink
+        .try_admit_receipt(native_event("on-keep", 30, 0.15)?)
+        .unwrap();
+    assert!(flush_material(&store).await?.failures.is_empty());
+
+    let thread_after_add = native::read_thread_usage(&store.writer.db, "thread-old").await?;
+    let keep_after_add = native::read_thread_usage(&store.writer.db, "thread-keep").await?;
+    let combined = store.read_agent_material(&key).await?;
+    // Thread totals and Agent totals match EXACTLY (no loose >=!).
+    assert_eq!(
+        combined.totals.measured.input_tokens.known,
+        thread_after_add.totals.prompt_tokens + keep_after_add.totals.prompt_tokens
+    );
+    assert_eq!(
+        combined.totals.measured.output_tokens.known,
+        thread_after_add.totals.completion_tokens + keep_after_add.totals.completion_tokens
+    );
+    assert_eq!(
+        combined.totals.native_inference_calls.known,
+        thread_after_add.totals.inference_count + keep_after_add.totals.inference_count
+    );
+    assert_eq!(thread_after_add.totals.inference_count, 3);
+    assert!(thread_after_add.diagnostics.legacy_unknown);
+
+    // Re-run rebuild_from_ledger: must be 100% idempotent on BOTH Thread AND Agent reads.
+    let changed = usage::rebuild_from_ledger(&store.writer.db).await?;
+    assert!(!changed, "repeated rebuild must be strictly idempotent");
+    let thread_after_rebuild = native::read_thread_usage(&store.writer.db, "thread-old").await?;
+    assert_eq!(
+        thread_after_rebuild.totals.prompt_tokens,
+        thread_after_add.totals.prompt_tokens
+    );
+    assert_eq!(
+        thread_after_rebuild.totals.completion_tokens,
+        thread_after_add.totals.completion_tokens
+    );
+    assert_eq!(
+        thread_after_rebuild.totals.inference_count,
+        thread_after_add.totals.inference_count
+    );
+    assert!(thread_after_rebuild.diagnostics.legacy_unknown);
+    let after_rebuild = store.read_agent_material(&key).await?;
+    assert_eq!(
+        after_rebuild.totals.measured.input_tokens.known,
+        combined.totals.measured.input_tokens.known
+    );
+    assert_eq!(
+        after_rebuild.totals.measured.output_tokens.known,
+        combined.totals.measured.output_tokens.known
+    );
+    store.close().await?;
+
+    // Reopen with live writer and delete `thread-old`: MUST retract BOTH `new-on-old` AND
+    // `legacy_usage_carry`, even though `thread-old` now has raw native ledger rows! Sibling
+    // `thread-keep` remains exact!
+    let store = CallsStore::open(&path).await?;
+    store.delete_threads(&["thread-old".to_owned()]).await?;
+    let after_delete = store.read_agent_material(&key).await?;
+    let carry_left = store
+        .writer
+        .db
+        .query_one_raw(statement(
+            "SELECT 1 FROM legacy_usage_carry WHERE thread_id='thread-old'",
+            vec![],
+        ))
+        .await?;
+    assert!(carry_left.is_none());
+    assert_eq!(
+        after_delete.totals.measured.input_tokens.known,
+        keep_after_add.totals.prompt_tokens
+    );
+    assert_eq!(
+        after_delete.totals.measured.output_tokens.known,
+        keep_after_add.totals.completion_tokens
+    );
+    assert_eq!(after_delete.totals.native_api_attempts.succeeded, 1);
+    assert!(
+        !after_delete
+            .totals
+            .measured
+            .input_tokens
+            .reasons
+            .contains(crate::CoverageReason::LegacyUnknown)
+    );
+    assert!(
+        !after_delete
+            .totals
+            .measured
+            .output_tokens
+            .reasons
+            .contains(crate::CoverageReason::LegacyUnknown)
+    );
+    assert_eq!(after_delete.totals.native_inference_calls.known, 1);
+    assert_eq!(
+        after_delete.totals.native_inference_calls.completeness,
+        crate::Completeness::Complete
+    );
+
+    // Verify backup file exists from pre-upgrade backup (`backup_before_upgrade`).
+    let has_backup = std::fs::read_dir(temp.path())?
+        .filter_map(Result::ok)
+        .any(|entry| {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            s.ends_with(".bak") && (s.contains(".v13.") || s.contains(".v14."))
+        });
+    assert!(has_backup, "pre-upgrade migration must retain backup");
+    store.close().await
+}
+
+#[tokio::test]
+async fn shutdown_drains_gap_only_in_flight_and_pending_and_reports_unrecoverable_failure()
+-> Result<()> {
+    // (d) Unstarted writer with gap-only work (prior in_flight + pending) drains completely on close.
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    let store = CallsStore::prepare(&path).await?;
+    let a = agent("s", "gap-only")?;
+    {
+        let mut progress = store.writer.progress();
+        progress.gap_records.record(
+            Some(&a),
+            crate::AdmissionGapReason::QueueFull,
+            Some("g1"),
+            10,
+        );
+        let _ = progress.gap_records.take_batch().expect("in_flight batch");
+        progress.gap_records.record(
+            Some(&a),
+            crate::AdmissionGapReason::QueueFull,
+            Some("g2"),
+            20,
+        );
+    }
+    store.close().await?;
+
+    let reopened = CallsStore::open(&path).await?;
+    let mat = reopened.read_agent_material(&a).await?;
+    assert_eq!(mat.admission_gaps.len(), 1);
+    assert_eq!(mat.admission_gaps[0].count, 2);
+    reopened.close().await?;
+
+    // (e) Unrecoverable SQLite write failure during shutdown returns explicit Err (never clean!).
+    let temp2 = tempfile::tempdir()?;
+    let path2 = temp2.path().join("calls-fail.sqlite");
+    let failing = CallsStore::prepare(&path2).await?;
+    failing
+        .writer
+        .db
+        .execute_unprepared(
+            "CREATE TRIGGER reject_shutdown_gap BEFORE INSERT ON statistics_admission_gaps
+             BEGIN SELECT RAISE(ABORT, 'disk full during shutdown'); END;",
+        )
+        .await?;
+    failing.writer.record_admission_loss_detailed(
+        Some(&a),
+        None,
+        crate::AdmissionGapReason::WriterClosed,
+        Some("lost-1"),
+    );
+    let err = failing.close().await;
+    assert!(
+        err.is_err(),
+        "unrecoverable gap drain failure must return explicit Err on shutdown"
+    );
+    Ok(())
 }

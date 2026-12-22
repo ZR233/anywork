@@ -66,7 +66,7 @@ impl TimelineDataLayer {
     }
 
     /// Loads the latest page (`history.sqlite ∪ Pending`) anchored at a consistent `cut`
-    /// captured AFTER subscribing to `MetaEventBus`, preventing any miss or duplicate frame.
+    /// captured AFTER subscribing to `ThreadPresentationSource`, preventing any miss or duplicate frame.
     ///
     /// Trailing `Work` after the newest boundary always remains buffered until the next boundary,
     /// including idle subscriptions and process restarts. Live status does not determine grouping.

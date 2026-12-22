@@ -3,11 +3,13 @@ library;
 
 import 'models.dart';
 import 'src/observation/observation_binding.dart';
-import 'statistics.dart' show AgentKey, TokenSpeedSnapshot;
+import 'statistics.dart'
+    show AgentKey, AgentStatisticsSnapshot, TokenSpeedSnapshot;
 
 export 'src/observation/observation_binding.dart' show ObservationRequest;
 
 enum StudioObservation {
+  agentStatistics('statistics.agent.v1'),
   tokenSpeed('statistics.token_speed.v1'),
   recoveryState('recovery.state.v1'),
   projectDirectory('studio.project_directory.v1'),
@@ -50,6 +52,16 @@ enum StudioObservation {
       _bindings[this]!.requestFor(key);
 
   ObservationBinding<Object> _createBinding() => switch (this) {
+    agentStatistics => scopedBinding<AgentKey, AgentStatisticsSnapshot>(
+      id: exportId,
+      normalize: (key) {
+        _nonblank(key.sessionId);
+        _nonblank(key.agentId);
+        return key;
+      },
+      valueKey: (value) => value.agent,
+      keyParts: (key) => [key.sessionId, key.agentId],
+    ),
     tokenSpeed => scopedBinding<AgentKey, TokenSpeedSnapshot>(
       id: exportId,
       normalize: (key) {

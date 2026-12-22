@@ -1,10 +1,94 @@
-//! Atomic snapshot and bounded domain-event subscription for one owner incarnation.
+//! Lightweight live-event batch payload with conservative variable-length byte accounting,
+//! foreground attribution, and unified resync recovery.
+//!
+//! Full durable `ThreadEffectBatch` records are NEVER held in the lossy `THREAD_LIVE_EVENTS`
+//! broadcast ring: commits emit only the watermark (`commit_sequence`), `commit_updated`, and
+//! `commit_has_tool_calls`. Consumers that need durable commit bodies read from `CommittedEvents`
+//! (`AgentHost::observe()`) or `AgentHost::effects()`.
 
-use super::{CoreEvent, CoreLiveEvent, ThreadSnapshot, current::RuntimeEpoch};
-use std::sync::{Arc, Mutex};
-use tokio::sync::broadcast;
+use super::observation_bus::OwnerObservation;
+use super::{AttemptOutcome, CoreEvent, CoreLiveEvent, ThreadSnapshot, current::RuntimeEpoch};
+use crate::model::ModelRecoveryStatus;
+use std::sync::{Arc, Weak};
 
-const CAPACITY: usize = 512;
+/// `THREAD_LIVE_EVENTS` ring slot count per active owner incarnation.
+///
+/// Tightened from 512 to 128 to keep worst-case buffering across 100 active agents bounded
+/// without masking slow readers, while absorbing normal streaming bursts.
+pub const LOOP_EVENT_RING_CAPACITY: usize = 128;
+
+/// Conservative byte budget for live event payloads, source IDs, and container overhead inside
+/// one `LoopEventBatch` frame. This bounds normal ring residency without claiming to be an
+/// exact allocator-level heap cap. Oversized batches emit a tiny `resync_required: true` marker
+/// while preserving `commit_sequence`, `commit_updated`, and `commit_has_tool_calls`.
+pub const MAX_LOOP_EVENT_BATCH_BYTES: usize = 16 * 1024;
+
+fn recovery_status_bytes(status: &ModelRecoveryStatus) -> usize {
+    status.message.as_ref().map_or(0, String::capacity)
+        + status.transport.as_ref().map_or(0, String::capacity)
+        + status
+            .fallback_transport
+            .as_ref()
+            .map_or(0, String::capacity)
+}
+
+fn live_event_bytes(event: &CoreLiveEvent) -> usize {
+    let variable = match event {
+        CoreLiveEvent::TextStreamStarted {
+            attempt_id,
+            item_id,
+            ..
+        }
+        | CoreLiveEvent::TextStreamEnded {
+            attempt_id,
+            item_id,
+            ..
+        } => attempt_id.capacity() + item_id.capacity(),
+        CoreLiveEvent::TextStreamDelta {
+            attempt_id,
+            item_id,
+            text,
+            ..
+        }
+        | CoreLiveEvent::ReasoningDelta {
+            attempt_id,
+            item_id,
+            text,
+            ..
+        } => attempt_id.capacity() + item_id.capacity() + text.capacity(),
+        CoreLiveEvent::ToolProgress {
+            task_id,
+            call_id,
+            tool_id,
+            progress,
+        } => {
+            task_id.capacity()
+                + call_id.capacity()
+                + tool_id.capacity()
+                + progress
+                    .parts()
+                    .iter()
+                    .map(|part| {
+                        std::mem::size_of::<crate::model::ToolProgressPart>()
+                            + part.id().len()
+                            + part.len()
+                    })
+                    .sum::<usize>()
+        }
+        CoreLiveEvent::CompactionStarted { turn_id, .. } => {
+            turn_id.as_ref().map_or(0, String::capacity)
+        }
+        CoreLiveEvent::ModelRecovery { attempt_id, status } => {
+            attempt_id.capacity() + recovery_status_bytes(status)
+        }
+        CoreLiveEvent::ModelRecoveryCleared { attempt_id } => attempt_id.capacity(),
+        CoreLiveEvent::RunActivity { execution } => execution.as_ref().map_or(0, |exec| {
+            exec.id.capacity() + exec.turn_id.as_ref().map_or(0, String::capacity)
+        }),
+        CoreLiveEvent::ExecutionEnded { execution_id } => execution_id.capacity(),
+    };
+    std::mem::size_of::<CoreEvent>().saturating_add(variable)
+}
 
 #[derive(Debug)]
 pub struct LoopEventBatch {
@@ -12,7 +96,17 @@ pub struct LoopEventBatch {
     pub runtime_epoch: RuntimeEpoch,
     pub event_seq: u64,
     pub commit_sequence: u64,
+    /// True when one or more durable commits occurred at or before `commit_sequence`.
+    /// Full commit records live in `CommittedEvents` / `effects()`, never inside this ring.
+    pub commit_updated: bool,
+    /// True when a durable commit in this batch recorded an accepted model attempt with tool calls
+    /// (allowing preview consumers to clear live text without retaining `ThreadEffectBatch`).
+    pub commit_has_tool_calls: bool,
+    /// Live events only (durable facts are never retained in the lossy ring).
     pub events: Vec<CoreEvent>,
+    /// True when the live payload + source metadata exceeded [`MAX_LOOP_EVENT_BATCH_BYTES`];
+    /// consumers must resynchronize from the authoritative Owner cut.
+    pub resync_required: bool,
     sources: Vec<AttemptSource>,
 }
 
@@ -21,6 +115,14 @@ struct AttemptSource {
     attempt_id: String,
     turn_id: String,
     foreground: bool,
+}
+
+impl AttemptSource {
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.attempt_id.capacity())
+            .saturating_add(self.turn_id.capacity())
+    }
 }
 
 impl CoreLiveEvent {
@@ -38,8 +140,11 @@ impl CoreLiveEvent {
 }
 
 impl LoopEventBatch {
-    /// Keep only the identities needed to attribute this batch's streaming callbacks.
-    /// A slow receiver must never keep a chain of historical snapshots alive.
+    /// Builds a bounded live-only batch with lightweight commit invalidation metadata.
+    ///
+    /// Full `CoreEvent::Durable` commits are dropped after extracting `commit_updated` and
+    /// `commit_has_tool_calls` (no `serde_json` encoding inside `publication_gate`, and no
+    /// durable commit bodies pinned in the ring).
     pub fn new(
         thread_id: Arc<str>,
         runtime_epoch: RuntimeEpoch,
@@ -47,9 +152,71 @@ impl LoopEventBatch {
         view: &ThreadSnapshot,
         events: Vec<CoreEvent>,
     ) -> Self {
+        Self::with_budget(
+            thread_id,
+            runtime_epoch,
+            event_seq,
+            view,
+            events,
+            MAX_LOOP_EVENT_BATCH_BYTES,
+        )
+    }
+
+    pub(crate) fn with_budget(
+        thread_id: Arc<str>,
+        runtime_epoch: RuntimeEpoch,
+        event_seq: u64,
+        view: &ThreadSnapshot,
+        events: Vec<CoreEvent>,
+        budget_bytes: usize,
+    ) -> Self {
+        let mut commit_updated = false;
+        let mut commit_has_tool_calls = false;
+        let mut live_events = Vec::new();
+        let mut used = std::mem::size_of::<Self>().saturating_add(thread_id.len());
+        let mut over_budget = used > budget_bytes;
+
+        for event in events {
+            match event {
+                CoreEvent::Durable(commit) => {
+                    commit_updated = true;
+                    if commit.attempt.as_ref().is_some_and(|step| {
+                        matches!(&step.outcome, AttemptOutcome::Committed(output) if !output.tool_calls.is_empty())
+                    }) {
+                        commit_has_tool_calls = true;
+                    }
+                }
+                CoreEvent::Live(live) => {
+                    if !over_budget {
+                        used = used.saturating_add(live_event_bytes(&live));
+                        if used > budget_bytes {
+                            over_budget = true;
+                            live_events.clear();
+                        } else {
+                            live_events.push(CoreEvent::Live(live));
+                        }
+                    }
+                }
+            }
+        }
+
+        if over_budget {
+            return Self {
+                thread_id,
+                runtime_epoch,
+                event_seq,
+                commit_sequence: view.commit_sequence,
+                commit_updated,
+                commit_has_tool_calls,
+                events: Vec::new(),
+                resync_required: true,
+                sources: Vec::new(),
+            };
+        }
+
         let active = view.execution.as_ref().and_then(|run| run.turn_id.as_ref());
         let mut sources: Vec<AttemptSource> = Vec::new();
-        for event in &events {
+        for event in &live_events {
             if let CoreEvent::Live(event) = event
                 && let Some(id) = event.model_attempt()
                 && !sources.iter().any(|source| source.attempt_id == id)
@@ -59,21 +226,46 @@ impl LoopEventBatch {
                     .rev()
                     .find(|attempt| attempt.attempt_id == id)
             {
-                sources.push(AttemptSource {
+                let source = AttemptSource {
                     attempt_id: attempt.attempt_id.clone(),
                     turn_id: attempt.turn_id.clone(),
                     foreground: active == Some(&attempt.turn_id),
-                });
+                };
+                used = used.saturating_add(source.retained_bytes());
+                if used > budget_bytes {
+                    return Self {
+                        thread_id,
+                        runtime_epoch,
+                        event_seq,
+                        commit_sequence: view.commit_sequence,
+                        commit_updated,
+                        commit_has_tool_calls,
+                        events: Vec::new(),
+                        resync_required: true,
+                        sources: Vec::new(),
+                    };
+                }
+                sources.push(source);
             }
         }
+
+        live_events.shrink_to_fit();
+        sources.shrink_to_fit();
         Self {
             thread_id,
             runtime_epoch,
             event_seq,
             commit_sequence: view.commit_sequence,
-            events,
+            commit_updated,
+            commit_has_tool_calls,
+            events: live_events,
+            resync_required: false,
             sources,
         }
+    }
+
+    pub fn is_resync_required(&self) -> bool {
+        self.resync_required
     }
 
     pub fn turn_for_attempt(&self, id: &str) -> Option<&str> {
@@ -99,10 +291,29 @@ pub struct LoopEventSubscription {
     pub runtime_epoch: RuntimeEpoch,
     pub last_event_seq: u64,
     pub view: Arc<ThreadSnapshot>,
-    pub receiver: broadcast::Receiver<Arc<LoopEventBatch>>,
+    pub receiver: pl_bus::Subscription<LoopEventBatch, pl_bus::Broadcast>,
+    pub(super) owner: Weak<OwnerObservation>,
 }
 
 impl LoopEventSubscription {
+    /// Atomically re-registers on `THREAD_LIVE_EVENTS` and refreshes the authoritative
+    /// Owner cut (`view`, `last_event_seq`, `runtime_epoch`).
+    ///
+    /// Shared recovery path for `RecvError::Lagged`, `batch.resync_required`, and epoch
+    /// mismatches. Returns `false` if the Owner has already closed or been dropped.
+    pub fn resync(&mut self) -> bool {
+        let Some(owner) = self.owner.upgrade() else {
+            self.receiver = pl_bus::Subscription::closed();
+            return false;
+        };
+        if owner.is_closed() {
+            self.receiver = pl_bus::Subscription::closed();
+            return false;
+        }
+        *self = owner.subscribe_events();
+        !owner.is_closed()
+    }
+
     /// Reconstructs the currently visible live activity after an observation gap.
     pub fn live_baseline(&self) -> Vec<super::CoreLiveEvent> {
         let mut baseline = vec![CoreLiveEvent::RunActivity {
@@ -143,159 +354,5 @@ impl LoopEventSubscription {
             );
         }
         baseline
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct LoopEventBus {
-    thread_id: Arc<str>,
-    epoch: RuntimeEpoch,
-    state: Mutex<Publication>,
-}
-
-#[derive(Debug)]
-struct Publication {
-    view: Arc<ThreadSnapshot>,
-    sequence: u64,
-    sender: Option<broadcast::Sender<Arc<LoopEventBatch>>>,
-}
-
-impl LoopEventBus {
-    pub(super) fn new(thread_id: &str, epoch: RuntimeEpoch, view: Arc<ThreadSnapshot>) -> Self {
-        let (sender, _) = broadcast::channel(CAPACITY);
-        Self {
-            thread_id: Arc::from(thread_id),
-            epoch,
-            state: Mutex::new(Publication {
-                view,
-                sequence: 0,
-                sender: Some(sender),
-            }),
-        }
-    }
-
-    pub(super) fn subscribe(&self) -> LoopEventSubscription {
-        let current = self.state.lock().expect("loop publication is not poisoned");
-        LoopEventSubscription {
-            runtime_epoch: self.epoch,
-            last_event_seq: current.sequence,
-            view: Arc::clone(&current.view),
-            receiver: current
-                .sender
-                .as_ref()
-                .map_or_else(|| broadcast::channel(1).1, broadcast::Sender::subscribe),
-        }
-    }
-
-    pub(super) fn publish(&self, view: Arc<ThreadSnapshot>, events: Vec<CoreEvent>) {
-        let mut current = self.state.lock().expect("loop publication is not poisoned");
-        current.sequence = current
-            .sequence
-            .checked_add(1)
-            .expect("loop sequence exhausted");
-        current.view = view;
-        if let Some(sender) = &current.sender
-            && sender.receiver_count() > 0
-        {
-            let _ = sender.send(Arc::new(LoopEventBatch::new(
-                Arc::clone(&self.thread_id),
-                self.epoch,
-                current.sequence,
-                &current.view,
-                events,
-            )));
-        }
-    }
-
-    pub(super) fn close(&self) {
-        self.state
-            .lock()
-            .expect("loop publication is not poisoned")
-            .sender
-            .take();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::thread::{ApiStatsObservation, api_stats::ApiTelemetryBus};
-
-    #[test]
-    fn subscription_starts_at_one_atomic_cut() {
-        let domain = LoopEventBus::new("thread", RuntimeEpoch::new(), Arc::default());
-        let previous = Arc::new(ThreadSnapshot {
-            commit_sequence: 1,
-            ..Default::default()
-        });
-        domain.publish(Arc::clone(&previous), vec![]);
-        let mut subscription = domain.subscribe();
-        assert_eq!(subscription.last_event_seq, 1);
-        assert!(Arc::ptr_eq(&subscription.view, &previous));
-
-        let updated = Arc::new(ThreadSnapshot {
-            commit_sequence: 2,
-            ..Default::default()
-        });
-        domain.publish(Arc::clone(&updated), vec![]);
-        let next = subscription.receiver.try_recv().unwrap();
-        assert_eq!(next.event_seq, subscription.last_event_seq + 1);
-        assert_eq!(next.runtime_epoch, subscription.runtime_epoch);
-        assert_eq!(next.commit_sequence, updated.commit_sequence);
-        let released = Arc::downgrade(&updated);
-        drop(updated);
-        domain.publish(Arc::default(), vec![]);
-        assert!(
-            released.upgrade().is_none(),
-            "a retained frame pinned the old view"
-        );
-    }
-
-    #[test]
-    fn lagged_readers_do_not_interfere_across_lanes() {
-        let epoch = RuntimeEpoch::new();
-        let view = Arc::new(ThreadSnapshot::default());
-        let domain = LoopEventBus::new("thread", epoch, Arc::clone(&view));
-        let telemetry = Arc::new(ApiTelemetryBus::new("thread", epoch));
-        let stats_sink = telemetry.bind("turn", "logical-request");
-        let mut domain_rx = domain.subscribe().receiver;
-        let mut stats_rx = telemetry.subscribe().receiver;
-
-        for time in 0..(2 * CAPACITY as u64) {
-            stats_sink.publish(1, time, ApiStatsObservation::Submitted);
-        }
-        domain.publish(Arc::clone(&view), vec![]);
-        assert!(matches!(
-            stats_rx.try_recv(),
-            Err(broadcast::error::TryRecvError::Lagged(_))
-        ));
-        assert_eq!(domain_rx.try_recv().unwrap().event_seq, 1);
-
-        let mut stats_rx = telemetry.subscribe().receiver;
-        for _ in 0..(2 * CAPACITY) {
-            domain.publish(Arc::clone(&view), vec![]);
-        }
-        stats_sink.publish(2, 0, ApiStatsObservation::Submitted);
-        assert!(matches!(
-            domain_rx.try_recv(),
-            Err(broadcast::error::TryRecvError::Lagged(_))
-        ));
-        let sample = stats_rx.try_recv().unwrap();
-        assert_eq!(&*sample.request_id, "logical-request");
-        assert_eq!(sample.transport_attempt, 2);
-        assert_eq!(sample.runtime_epoch, epoch);
-
-        let fresh = domain.subscribe();
-        let mut final_rx = fresh.receiver;
-        domain.close();
-        telemetry.close();
-        assert!(matches!(
-            final_rx.try_recv(),
-            Err(broadcast::error::TryRecvError::Closed)
-        ));
-        assert!(matches!(
-            stats_rx.try_recv(),
-            Err(broadcast::error::TryRecvError::Closed)
-        ));
     }
 }

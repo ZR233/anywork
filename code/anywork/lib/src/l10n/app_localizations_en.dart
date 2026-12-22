@@ -1849,7 +1849,172 @@ class AppLocalizationsEn extends AppLocalizations {
   String get contextCacheHitRate => 'Cache hit rate';
 
   @override
+  String get contextTotalTokens => 'Total';
+
+  @override
   String get contextPartial => 'Partial';
+
+  @override
+  String get contextNotApplicable => 'N/A';
+
+  @override
+  String get contextNoSamples => 'No samples';
+
+  @override
+  String contextCoverageRatio(String covered, String applicable) {
+    return '$covered/$applicable';
+  }
+
+  @override
+  String get contextLiveGap => 'Live rate interrupted';
+
+  @override
+  String contextAdmissionGap(String count) {
+    return 'Ledger gap ($count)';
+  }
+
+  @override
+  String contextAdmissionGapIds(String ids) {
+    return 'Recent IDs: $ids';
+  }
+
+  @override
+  String get coverageReasonProviderUnreported => 'Unreported';
+
+  @override
+  String get coverageReasonNotApplicable => 'N/A';
+
+  @override
+  String get coverageReasonNonTerminal => 'Non-terminal';
+
+  @override
+  String get coverageReasonCancelledBeforeUsage => 'Cancelled before usage';
+
+  @override
+  String get coverageReasonInvalid => 'Invalid';
+
+  @override
+  String get coverageReasonLegacyUnknown => 'Legacy unknown';
+
+  @override
+  String get coverageReasonLedgerAdmissionGap => 'Ledger gap';
+
+  @override
+  String get coverageReasonOverflow => 'Overflow';
+
+  @override
+  String get admissionGapQueueFull => 'Queue full';
+
+  @override
+  String get admissionGapQueueBytes => 'Queue bytes limit';
+
+  @override
+  String get admissionGapWriterClosed => 'Writer closed';
+
+  @override
+  String get admissionGapUnattributed => 'Unattributed';
+
+  @override
+  String get admissionGapInvalid => 'Invalid record';
+
+  @override
+  String get admissionGapConflict => 'Record conflict';
+
+  @override
+  String get admissionGapOverflow => 'Counter overflow';
+
+  @override
+  String get admissionGapWriterPanic => 'Writer panic';
+
+  @override
+  String get admissionGapPostLeaseRejected => 'Rejected after lease';
+
+  @override
+  String get admissionGapScopeSession => 'Session';
+
+  @override
+  String get admissionGapScopeGlobal => 'Global';
+
+  @override
+  String get contextGapsStale => 'Gap summary refreshing';
+
+  @override
+  String get statsHistoryDiagnostics => 'Call diagnostics';
+
+  @override
+  String get statsHistoryMissingOnly => 'Issues only';
+
+  @override
+  String get statsHistoryAllFields => 'All fields';
+
+  @override
+  String get statsHistoryLoadMore => 'Load more';
+
+  @override
+  String get statsHistoryEmpty => 'No matching calls';
+
+  @override
+  String get statsHistoryRecordId => 'Record';
+
+  @override
+  String get statsHistoryOutcome => 'Outcome';
+
+  @override
+  String get statsHistoryAccountModel => 'Account / Model';
+
+  @override
+  String get statsHistoryPurpose => 'Purpose';
+
+  @override
+  String get statsHistoryCompletedAt => 'Completed';
+
+  @override
+  String get statsHistoryIssues => 'Issues';
+
+  @override
+  String get statsFieldInput => 'Input';
+
+  @override
+  String get statsFieldOutput => 'Output';
+
+  @override
+  String get statsFieldCacheRead => 'Cache read';
+
+  @override
+  String get statsFieldCacheWrite => 'Cache write';
+
+  @override
+  String get statsFieldReasoning => 'Reasoning';
+
+  @override
+  String get statsFieldTotal => 'Total';
+
+  @override
+  String get statsFieldInferenceCount => 'Calls';
+
+  @override
+  String get statsFieldCachePair => 'Cache pair';
+
+  @override
+  String get statsFieldThroughputPair => 'Throughput';
+
+  @override
+  String get statsOutcomeSucceeded => 'Succeeded';
+
+  @override
+  String get statsOutcomeFailed => 'Failed';
+
+  @override
+  String get statsOutcomeCancelled => 'Cancelled';
+
+  @override
+  String get statsOutcomeUnknown => 'Unknown';
+
+  @override
+  String get statsHistoryRecentGapIds => 'Recent gap IDs';
+
+  @override
+  String get statsHistoryShowAll => 'All calls';
 
   @override
   String get statusContextLabel => 'Context';

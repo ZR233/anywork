@@ -140,13 +140,17 @@ mod projection {
         use crate::studio::runtime::statistics;
         use pl_studio_statistics::ledger::calls::CallsStore;
         let store = StudioStore::open_memory().await?;
+        let bus = pl_bus::Bus::new();
         let events = StudioDirectoryState::new(
             store.clone(),
             ThreadWriteBehindWriter::new(store.product().clone()),
+            bus.clone(),
         );
-        let calls = CallsStore::open(&store.product().paths().calls_database()).await?;
+        let calls =
+            CallsStore::open_with_bus(&store.product().paths().calls_database(), bus.clone())
+                .await?;
         let statistics =
-            statistics::new_statistics_service(calls, events, "projection-test".into());
+            statistics::new_statistics_service(calls, events, "projection-test".into(), bus);
         Ok(Projection {
             models: DelegationModels {
                 config,

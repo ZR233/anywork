@@ -91,15 +91,101 @@ pub enum BridgeStatisticsCompleteness {
     Unknown,
 }
 
-/// A counter that distinguishes "known to be zero" from "never reported".
+/// Finite reason explaining why a usage field or cache pair is not `Complete`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeCoverageReason {
+    ProviderUnreported,
+    NotApplicable,
+    NonTerminal,
+    CancelledBeforeUsage,
+    Invalid,
+    LegacyUnknown,
+    LedgerAdmissionGap,
+    Overflow,
+}
+
+/// Identifies a usage field in diagnostics and filtered history queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeUsageField {
+    Input,
+    Output,
+    CacheRead,
+    CacheWrite,
+    Reasoning,
+    Total,
+    InferenceCount,
+    CachePair,
+    ThroughputPair,
+}
+
+/// One per-field diagnostic entry explaining why a field is missing, invalid, non-terminal, or legacy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeFieldDiagnostic {
+    pub field: BridgeUsageField,
+    pub reason: BridgeCoverageReason,
+}
+
+/// Durable admission-gap reason persisted in `statistics_admission_gaps` (never `liveGap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeAdmissionGapReason {
+    QueueFull,
+    QueueBytes,
+    WriterClosed,
+    Unattributed,
+    Invalid,
+    Conflict,
+    Overflow,
+    WriterPanic,
+    PostLeaseRejected,
+}
+
+/// Scope at which a durable admission-gap summary was aggregated.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeAdmissionGapScope {
+    #[default]
+    Agent,
+    Session,
+    Global,
+}
+
+/// Bounded durable admission-gap summary for one `(scope, reason)` bucket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeAdmissionGapSummary {
+    #[serde(default)]
+    pub scope: BridgeAdmissionGapScope,
+    pub reason: BridgeAdmissionGapReason,
+    pub count: u64,
+    pub first_at: i64,
+    pub last_at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_record_ids: Vec<String>,
+}
+
+/// A counter that distinguishes "known to be zero" from "never reported" with per-field coverage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeKnownCounter {
     pub known: u64,
     pub completeness: BridgeStatisticsCompleteness,
+    #[serde(default)]
+    pub covered: u64,
+    #[serde(default)]
+    pub applicable: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<BridgeCoverageReason>,
+    #[serde(default)]
+    pub overflow: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeTokenCounters {
     pub input_tokens: BridgeKnownCounter,
@@ -107,6 +193,7 @@ pub struct BridgeTokenCounters {
     pub cache_read_tokens: BridgeKnownCounter,
     pub cache_write_tokens: BridgeKnownCounter,
     pub reasoning_tokens: BridgeKnownCounter,
+    pub total_tokens: BridgeKnownCounter,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,17 +205,31 @@ pub struct BridgeOutcomeCounts {
     pub unknown: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeNativeCacheUsage {
     pub sample_count: u64,
     pub input_tokens: u64,
     pub read_tokens: u64,
     pub incomplete: bool,
+    #[serde(default)]
+    pub applicable_count: u64,
+    #[serde(default)]
+    pub non_terminal_count: u64,
+    #[serde(default)]
+    pub invalid_count: u64,
+    #[serde(default)]
+    pub unreported_count: u64,
+    #[serde(default)]
+    pub legacy_unknown_count: u64,
+    #[serde(default)]
+    pub overflow: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<BridgeCoverageReason>,
 }
 
 /// Known usage of one agent; an ACP prompt is never counted as an API request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeAgentUsageTotals {
     pub measured: BridgeTokenCounters,
@@ -220,6 +321,9 @@ pub struct BridgeTerminalObservation {
     pub evidence: BridgeStatisticsEvidence,
     pub costs: BridgeUsageCosts,
     pub acp_cost_scope: Option<BridgeAcpPromptCostScope>,
+    /// Derived per-field diagnostics (never raw API payload).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_issues: Vec<BridgeFieldDiagnostic>,
 }
 
 /// Most recent terminal of the agent; a late measurement may upgrade the same record in place.
@@ -240,7 +344,7 @@ pub struct BridgeCompletedStatistics {
     pub evidence: BridgeStatisticsEvidence,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeStatisticsHealth {
     pub live_gap: bool,
@@ -249,6 +353,12 @@ pub struct BridgeStatisticsHealth {
     pub statistics_gap: bool,
     pub read_failed: bool,
     pub measurement_unavailable: bool,
+    /// True when watermark-synchronized gap reads exhausted bounded retries.
+    #[serde(default)]
+    pub gaps_stale: bool,
+    /// Bounded persisted admission/writer gap summaries (never includes `live_gap`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admission_gaps: Vec<BridgeAdmissionGapSummary>,
 }
 
 /// Most recent absolute context occupancy, retaining exact decimal counts.
@@ -313,18 +423,4 @@ pub struct BridgeAgentStatisticsPage {
     pub items: Vec<BridgeAgentStatisticsRecord>,
     /// Position after the last item; `None` when the history is exhausted.
     pub next_cursor: Option<BridgeHistoryCursor>,
-}
-
-/// One pull frame of an agent statistics feed. Errors use the typed bridge result and a closed
-/// feed is represented by `None`; only a permanent deletion is an explicit frame.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
-pub enum BridgeAgentStatisticsFeedEvent {
-    Snapshot {
-        snapshot: Box<BridgeAgentStatisticsSnapshot>,
-    },
-    Deleted {
-        agent: BridgeAgentKey,
-        revision: u64,
-    },
 }

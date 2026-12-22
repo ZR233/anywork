@@ -325,8 +325,17 @@ impl ModelRuntime {
                     if let Some(current) = current.as_deref_mut() {
                         current.settle(payload.clone());
                     }
-                    if let Some(port) = &context.call_port {
-                        port.publish(generation, payload.clone());
+                    if let Some(port) = &context.call_port
+                        && let Err(error) = port.publish(generation, payload.clone())
+                    {
+                        tracing::warn!(
+                            thread_id = port.thread_id(),
+                            turn_id = port.turn_id(),
+                            attempt_id = port.attempt_id(),
+                            generation,
+                            %error,
+                            "terminal API call receipt admission rejected"
+                        );
                     }
                     report.settlements.push(payload);
                     match result {

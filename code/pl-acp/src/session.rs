@@ -836,7 +836,7 @@ fn make_channel<O>(
         completed_compactions: HashSet::new(),
         context_generation: 0,
         on_text_performance: request.on_text_performance.clone(),
-        on_statistics_observation: request.on_statistics_observation.clone(),
+        statistics_port: request.statistics.clone(),
         statistics,
         next_run: 0,
         permission_policy: AutomaticPermissionPolicy::Manual,
@@ -1084,7 +1084,7 @@ pub(crate) struct State {
     completed_compactions: HashSet<CompactionId>,
     context_generation: u64,
     on_text_performance: Option<OnTextPerformance>,
-    on_statistics_observation: Option<OnStatisticsObservation>,
+    statistics_port: Option<Arc<dyn AcpStatisticsPort>>,
     /// Statistics hook settlement: claims are counted under this lock and
     /// completions are published by the delivering task; see [`PendingStatistics`].
     statistics: watch::Sender<StatisticsSettlement>,
@@ -1259,7 +1259,7 @@ impl State {
         &self,
         observation: impl FnOnce() -> StatisticsObservation,
     ) -> Option<PendingStatistics> {
-        let observer = self.on_statistics_observation.clone()?;
+        let observer = self.statistics_port.clone()?;
         self.statistics
             .send_modify(|settlement| settlement.in_flight += 1);
         Some(PendingStatistics {

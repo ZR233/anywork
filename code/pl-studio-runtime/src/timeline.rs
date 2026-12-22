@@ -7,11 +7,12 @@ use anyhow::Result;
 pub use pl_studio_session::timeline::models::*;
 pub(crate) use pl_studio_session::timeline::resource_read_error;
 pub use pl_studio_session::timeline::{
-    ConversationFeed, FeedCloseHandle, LiveStatusDataLayer, MetaEventBus,
-    STREAMING_TEXT_COALESCE_INTERVAL, SessionDetailKind, SessionDetailWindow, SessionMetaLayer,
+    ConversationFeed, FeedCloseHandle, LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL,
+    SessionDetailKind, SessionDetailWindow, SessionMetaLayer, ThreadPresentationSource,
     TimelineDataLayer, boundary_item_id, conversation_feed, decode_boundary_item,
     decode_work_group_member, decoder, latest_reasoning_summary_preview, live_status_layer,
-    member_decoder, merge_work_group_member, meta_bus, models, timeline_layer, work_group_item_id,
+    member_decoder, merge_work_group_member, models, presentation_source, timeline_layer,
+    work_group_item_id,
 };
 use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference, resource_key};
 use tokio::sync::watch;
@@ -24,7 +25,7 @@ pub(crate) async fn open_conversation_feed(
     store: StudioStore,
     thread_id: impl Into<String>,
     reader: HistoryReader,
-    bus_rx: watch::Receiver<Option<MetaEventBus>>,
+    source_rx: watch::Receiver<Option<ThreadPresentationSource>>,
     meta: SessionMetaSnapshot,
     limit: u32,
     sessions: WeakSessionTable,
@@ -32,7 +33,7 @@ pub(crate) async fn open_conversation_feed(
     ConversationFeed::open(
         thread_id,
         reader,
-        bus_rx,
+        source_rx,
         meta,
         limit,
         std::sync::Arc::new(move |reader, thread_id, resource_id| {

@@ -312,6 +312,8 @@ impl StudioRuntime {
             config_store
         };
         observer(StudioStartupStage::WaitingForSteps);
+        // One shared observation bus for the entire StudioRuntime lifetime.
+        let bus = pl_bus::Bus::new();
         // join! deliberately waits for both results: a failing config cannot detach a database open.
         let (storage, config) = tokio::join!(
             async {
@@ -319,8 +321,9 @@ impl StudioRuntime {
                 let store = StudioStore::prepare_database(&resolved.paths.database())
                     .await
                     .map_err(|error| StudioStartupError::input("prepare_storage", error))?;
-                match pl_studio_statistics::ledger::calls::CallsStore::prepare(
+                match pl_studio_statistics::ledger::calls::CallsStore::prepare_with_bus(
                     &resolved.paths.calls_database(),
+                    bus.clone(),
                 )
                 .await
                 {
@@ -354,24 +357,34 @@ impl StudioRuntime {
                 .map_err(|error| {
                     StudioStartupError::input("prepare_configuration", input_error(error))
                 })
-            }
+            },
         );
         let ((store, calls), config) = match (storage, config) {
             (Ok(storage), Ok(config)) => (storage, config),
             (Ok((store, calls)), Err(error)) => {
                 observer(StudioStartupStage::ClosingResources);
-                return Err(close_startup_resources(&calls, &store, error).await);
+                let result = close_startup_resources(&calls, &store, error).await;
+                bus.close();
+                return Err(result);
             }
-            (Err(storage), Err(config)) => return Err(prefer_environment(storage, config)),
-            (Err(error), Ok(_)) => return Err(error),
+            (Err(storage), Err(config)) => {
+                bus.close();
+                return Err(prefer_environment(storage, config));
+            }
+            (Err(error), Ok(_)) => {
+                bus.close();
+                return Err(error);
+            }
         };
         let config = config
             .with_subagents_disabled(resolved.disable_subagents)
             .with_run_budget(resolved.run_budget.clone());
         let calls_for_cleanup = calls.clone();
+        let bus_for_cleanup = bus.clone();
         let assembled = Self::assemble(super::builder::RuntimeAssemblyParts {
             store: store.clone(),
             calls,
+            bus,
             config_runtime: config,
             thread_modes,
             builtin: builtin.clone(),
@@ -388,7 +401,9 @@ impl StudioRuntime {
             Ok(runtime) => runtime,
             Err(error) => {
                 let error = StudioStartupError::input("assemble", error);
-                return Err(close_startup_resources(&calls_for_cleanup, &store, error).await);
+                let result = close_startup_resources(&calls_for_cleanup, &store, error).await;
+                bus_for_cleanup.close();
+                return Err(result);
             }
         };
         let prepared = runtime
@@ -653,6 +668,8 @@ impl StudioRuntime {
                 "Session resources have not closed; storage retained"
             ))
         };
+        // Close the shared bus after retiring execution owners and closing observations.
+        self.lifecycle.bus.close();
         catalogs.map_err(|error| internal("stop_model_catalogs", error))?;
         usage.map_err(|error| internal("stop_account_usage", error))?;
         for result in [results.0, results.1, acp_cleanup.0, acp_cleanup.1] {

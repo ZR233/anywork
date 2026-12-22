@@ -4,7 +4,7 @@ use super::{SessionReadOwner, StudioRuntime};
 use anyhow::Result;
 
 impl SessionReadOwner {
-    /// Reads a point-in-time `ThreadSnapshot` derived from live `MetaEventBus` / `AgentHost`
+    /// Reads a point-in-time `ThreadSnapshot` derived from live `ThreadPresentationSource` / `AgentHost`
     /// state (pure RAM) or cold `Thread` directory + `HistoryReader` metadata.
     pub(in crate::studio::runtime) async fn thread_snapshot(
         &self,
@@ -19,7 +19,7 @@ impl SessionReadOwner {
 }
 
 impl StudioRuntime {
-    /// Reads a point-in-time `ThreadSnapshot` derived from live `MetaEventBus` / `AgentHost`
+    /// Reads a point-in-time `ThreadSnapshot` derived from live `ThreadPresentationSource` / `AgentHost`
     /// state (pure RAM) or cold `Thread` directory + `HistoryReader` metadata.
     pub async fn thread_snapshot(&self, thread_id: &str) -> Result<crate::ThreadSnapshot> {
         self.session_commands.reads.thread_snapshot(thread_id).await

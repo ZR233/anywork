@@ -20,6 +20,12 @@ pub(super) async fn supervise_writer(shared: Arc<CallsWriter>) {
                 if let Some(first) = progress.processed.checked_add(1) {
                     progress.losses.record(None, Some(first));
                 }
+                progress.gap_records.record(
+                    None,
+                    crate::AdmissionGapReason::WriterPanic,
+                    None,
+                    crate::unix_seconds(),
+                );
             }
             update_last_error(&shared, true, message);
         } else {
@@ -33,10 +39,60 @@ pub(super) async fn supervise_writer(shared: Arc<CallsWriter>) {
             break;
         }
     }
+    const MAX_SHUTDOWN_GAP_RETRIES: usize = 5;
+    let mut shutdown_retries = 0usize;
+    if shared.progress().shutdown_gap_error.is_none() {
+        while shared.progress().gap_records.has_unflushed() {
+            match flush_pending_gaps(&shared).await {
+                Ok(()) => {
+                    shutdown_retries = 0;
+                }
+                Err(error) => {
+                    shutdown_retries = shutdown_retries.saturating_add(1);
+                    if shutdown_retries >= MAX_SHUTDOWN_GAP_RETRIES {
+                        let message =
+                            format!("failed to drain admission gaps during shutdown: {error}");
+                        tracing::error!(%message);
+                        shared.progress().shutdown_gap_error = Some(message.clone());
+                        update_last_error(&shared, true, message);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20u64 << shutdown_retries.min(4)))
+                        .await;
+                }
+            }
+        }
+    }
     drop(diagnostics);
     if let Err(error) = diagnostic_worker.await {
         tracing::warn!(%error, "call diagnostics worker stopped");
     }
+}
+
+async fn flush_pending_gaps(shared: &CallsWriter) -> Result<()> {
+    let Some(batch) = shared.progress().gap_records.take_batch() else {
+        return Ok(());
+    };
+    let tx = shared
+        .db
+        .begin_with_config(None, Some(sea_orm::AccessMode::ReadWrite))
+        .await?;
+    let deleted = shared
+        .deleted_agents
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let _ = gaps::flush_batch_in_tx(&tx, &batch, |s, a| {
+        deleted.contains(&(s.to_owned(), a.to_owned()))
+    })
+    .await?;
+    tx.commit().await?;
+    let mut progress = shared.progress();
+    progress.gap_records.ack_flushed(batch.flush_id);
+    if !progress.gap_records.has_unflushed() {
+        progress.shutdown_gap_error = None;
+    }
+    Ok(())
 }
 
 /// 调用库写入循环按批推进已提交材料和处理水位。
@@ -45,10 +101,41 @@ async fn run_writer(
     diagnostics: tokio::sync::mpsc::Sender<Vec<PreparedRecord>>,
 ) {
     let mut retries = 0usize;
+    let mut gap_retries = 0usize;
     loop {
         let stopping = shared.stopping.load(Ordering::Acquire);
         let pressure = queue_pressure(&shared);
         if pressure.mutations == 0 {
+            if shared.progress().gap_records.has_unflushed() {
+                match flush_pending_gaps(&shared).await {
+                    Ok(()) => {
+                        gap_retries = 0;
+                        // Re-check immediately so newly appended pending gaps drain without waiting.
+                        continue;
+                    }
+                    Err(error) => {
+                        gap_retries = gap_retries.saturating_add(1);
+                        tracing::warn!(%error, gap_retries, "failed to flush pending statistics admission gaps; retaining immutable batch for retry");
+                        if stopping && gap_retries >= 5 {
+                            let message =
+                                format!("failed to drain admission gaps during shutdown: {error}");
+                            shared.progress().shutdown_gap_error = Some(message.clone());
+                            update_last_error(&shared, true, message);
+                            return;
+                        }
+                        let delay_ms = if stopping {
+                            (20u64 << gap_retries.min(4)).min(200)
+                        } else {
+                            (50u64 << gap_retries.min(6)).min(2_000)
+                        };
+                        tokio::select! {
+                            () = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                            () = shared.work_notify.notified() => {}
+                        }
+                        continue;
+                    }
+                }
+            }
             if stopping {
                 return;
             }

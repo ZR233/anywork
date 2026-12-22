@@ -8,8 +8,7 @@ use crate::studio::{
 use any_agent::{
     context::{ContextContent, ResourceReader, ResourceReference},
     thread::{
-        AgentHost, CoreEvent, ModelStepLimit, ThreadError, ToolOutcome, TurnInput, TurnOutcome,
-        TurnState,
+        AgentHost, ModelStepLimit, ThreadError, ToolOutcome, TurnInput, TurnOutcome, TurnState,
         task::{TaskKind, TaskRecord},
     },
 };
@@ -104,7 +103,7 @@ async fn submit_read_program(
     owner: &AgentHost,
     input_id: &str,
 ) -> Result<TaskRecord> {
-    let mut events = owner.subscribe_events().receiver;
+    let (_, mut events) = owner.observe();
     let mut programs = Vec::new();
     let mut program_deliveries = Vec::new();
     runtime
@@ -121,59 +120,58 @@ async fn submit_read_program(
         .await
         .context("submit explicit user input for the PID query")?;
     loop {
-        let batch = events.recv().await?;
-        for event in batch.events.iter() {
-            let CoreEvent::Durable(effect) = event else {
-                continue;
-            };
-            program_deliveries.extend(
-                effect
-                    .deliveries
-                    .iter()
-                    .filter(|delivery| delivery.tool_id == "run_code")
-                    .cloned(),
-            );
-            programs.extend(
-                effect
-                    .tasks
-                    .iter()
-                    .filter(|task| {
-                        task.kind == TaskKind::Program
-                            && task.tool_id == "run_code"
-                            && task.status.is_terminal()
-                            && effect
-                                .deliveries
-                                .iter()
-                                .any(|delivery| delivery.call_id == task.call_id)
-                    })
-                    .cloned(),
-            );
-            let Some(turn) = effect.turn.as_ref().filter(|turn| {
-                turn.input_id.as_deref() == Some(input_id) && turn.state != TurnState::Running
-            }) else {
-                continue;
-            };
-            ensure!(
-                turn.state == TurnState::Finished(TurnOutcome::Completed),
-                "explicit PID query {input_id} did not finish: {:?}; Program deliveries: {program_deliveries:?}",
-                turn.state,
-            );
-            let mut matching = programs
-                .into_iter()
-                .filter(|task| task.turn_id == turn.turn_id);
-            let program = matching
-                .next()
-                .context("no terminal Program for the explicit PID query")?;
-            ensure!(
-                matching.next().is_none(),
-                "more than one Program for the explicit PID query"
-            );
-            runtime
-                .require_session(thread_id)?
-                .synchronize_observation(thread_id)
-                .await?;
-            return Ok(program);
-        }
+        let export = events
+            .next()
+            .await?
+            .context("committed stream closed before PID query finished")?;
+        let effect = &export.effect;
+        program_deliveries.extend(
+            effect
+                .deliveries
+                .iter()
+                .filter(|delivery| delivery.tool_id == "run_code")
+                .cloned(),
+        );
+        programs.extend(
+            effect
+                .tasks
+                .iter()
+                .filter(|task| {
+                    task.kind == TaskKind::Program
+                        && task.tool_id == "run_code"
+                        && task.status.is_terminal()
+                        && effect
+                            .deliveries
+                            .iter()
+                            .any(|delivery| delivery.call_id == task.call_id)
+                })
+                .cloned(),
+        );
+        let Some(turn) = effect.turn.as_ref().filter(|turn| {
+            turn.input_id.as_deref() == Some(input_id) && turn.state != TurnState::Running
+        }) else {
+            continue;
+        };
+        ensure!(
+            turn.state == TurnState::Finished(TurnOutcome::Completed),
+            "explicit PID query {input_id} did not finish: {:?}; Program deliveries: {program_deliveries:?}",
+            turn.state,
+        );
+        let mut matching = programs
+            .into_iter()
+            .filter(|task| task.turn_id == turn.turn_id);
+        let program = matching
+            .next()
+            .context("no terminal Program for the explicit PID query")?;
+        ensure!(
+            matching.next().is_none(),
+            "more than one Program for the explicit PID query"
+        );
+        runtime
+            .require_session(thread_id)?
+            .synchronize_observation(thread_id)
+            .await?;
+        return Ok(program);
     }
 }
 
@@ -248,7 +246,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             true,
         );
         let mut history_status = channel.subscribe();
-        let mut commits = owner.subscribe_events().receiver;
+        let (_, mut commits) = owner.observe();
         let fault = async {
             loop {
                 let status = history_status.borrow_and_update().clone();
@@ -278,19 +276,23 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
                 .is_some_and(|error| error.contains("hold original Process terminal")),
             "expected SQLite terminal write fault, got {blocked:?}"
         );
-        let task = 'original: loop {
-            let batch = commits.recv().await?;
-            for event in batch.events.iter() {
-                if let CoreEvent::Durable(commit) = event
-                    && let Some(task) = commit
-                        .tasks
-                        .iter()
-                        .find(|task| task.kind == TaskKind::Process && task.status.is_terminal())
-                {
-                    break 'original task.clone();
+        let task =
+            loop {
+                match commits.next().await {
+                    Ok(Some(export)) => {
+                        if let Some(task) = export.effect.tasks.iter().find(|task| {
+                            task.kind == TaskKind::Process && task.status.is_terminal()
+                        }) {
+                            break task.clone();
+                        }
+                    }
+                    Ok(None) => anyhow::bail!("committed stream closed before process terminal"),
+                    Err(any_agent::thread::EventReadError::EventGap { next_available, .. }) => {
+                        commits.seek(next_available.saturating_sub(1));
+                    }
+                    Err(error) => return Err(error.into()),
                 }
-            }
-        };
+            };
         ensure!(
             tool_task::read(&reader, &resources, &task.id)
                 .await?
@@ -503,42 +505,41 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             "original command observed",
             true,
         );
-        let mut commits = owner.subscribe_events().receiver;
+        let (_, mut commits) = owner.observe();
         let invocation = owner.run_turn(turn("archive-fault-turn"));
         tokio::pin!(invocation);
         let mut observed_turn = None;
         let (task, sequence) = {
             let terminal = async {
                 loop {
-                    let batch = commits.recv().await?;
-                    for event in batch.events.iter() {
-                        let CoreEvent::Durable(commit) = event else {
-                            continue;
-                        };
-                        for task in commit
-                            .tasks
-                            .iter()
-                            .filter(|task| task.kind == TaskKind::Process)
-                        {
-                            if task.status.is_terminal() {
-                                return Ok::<_, anyhow::Error>((task.clone(), commit.sequence));
-                            }
-                            if parked_stdout.is_none() {
-                                processes.wait_for_registration(&task.id).await?;
-                                let snapshot = processes
-                                    .snapshot(&task.id, 0)
-                                    .await
-                                    .context("original capture paths")?;
-                                let path = snapshot.capture_file;
-                                let parked = path.with_extension("fixture-parked");
-                                // The local executor opened both capture files before registration.
-                                // Keep fd 1's inode intact but make its later archive open fail.
-                                std::fs::rename(&path, &parked)?;
-                                parked_stdout = Some((path, parked));
-                                processes
-                                    .write(&task.id, 0, b"release\n", None, Default::default())
-                                    .await?;
-                            }
+                    let export = commits
+                        .next()
+                        .await?
+                        .context("committed stream closed before archive fault terminal")?;
+                    let commit = &export.effect;
+                    for task in commit
+                        .tasks
+                        .iter()
+                        .filter(|task| task.kind == TaskKind::Process)
+                    {
+                        if task.status.is_terminal() {
+                            return Ok::<_, anyhow::Error>((task.clone(), commit.sequence));
+                        }
+                        if parked_stdout.is_none() {
+                            processes.wait_for_registration(&task.id).await?;
+                            let snapshot = processes
+                                .snapshot(&task.id, 0)
+                                .await
+                                .context("original capture paths")?;
+                            let path = snapshot.capture_file;
+                            let parked = path.with_extension("fixture-parked");
+                            // The local executor opened both capture files before registration.
+                            // Keep fd 1's inode intact but make its later archive open fail.
+                            std::fs::rename(&path, &parked)?;
+                            parked_stdout = Some((path, parked));
+                            processes
+                                .write(&task.id, 0, b"release\n", None, Default::default())
+                                .await?;
                         }
                     }
                 }

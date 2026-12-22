@@ -1,12 +1,12 @@
-//! Unified Native timeline, live status state machine, and MetaEventBus data layer.
+//! Unified Native timeline, live status state machine, and presentation read-model layer.
 
 pub mod conversation_feed;
 pub mod decoder;
 pub mod live_status_layer;
 pub mod member_decoder;
 pub use member_decoder::decode_execution;
-pub mod meta_bus;
 pub mod models;
+pub mod presentation_source;
 mod session_detail;
 pub mod timeline_layer;
 
@@ -24,8 +24,8 @@ pub use live_status_layer::{
     LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL, latest_reasoning_summary_preview,
 };
 pub use member_decoder::{decode_work_group_member, merge_work_group_member};
-pub use meta_bus::MetaEventBus;
 pub use models::*;
+pub use presentation_source::ThreadPresentationSource;
 pub use session_detail::{SessionDetailKind, SessionDetailWindow};
 pub use timeline_layer::TimelineDataLayer;
 pub use timeline_layer::resource_read_error;

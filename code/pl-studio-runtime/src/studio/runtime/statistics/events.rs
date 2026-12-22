@@ -1,11 +1,10 @@
-//! 统计 Owner 的公开观察导出：`TokenSpeed` 窄投影（#802 §6.2 / §8）。
+//! 统计 Owner 的公开观察导出：[`AgentStatisticsObservation`] 与 [`TokenSpeedObservation`]。
 //!
-//! 本模块提供 Owner 侧的 DTO、纯投影，以及供 FRB 观察句柄使用的最新值入口。
+//! 两者直接复用同一个权威 `AgentSlot` 的 [`AgentStatisticsWatch`] 与共享 [`ObservationGate`]：
+//! 不再引入 `AgentStatisticsFeed` / `Pending` 中间适配层、第二 reducer 或仅供速度的 Bus family。
 //!
-//! 生命周期与单在途由共享的 [`ObservationGate`] 承担：先登记信号、读取前消费
-//! 当前唤醒、关闭先撤销准入并唤醒等待者，`close` 再 join 已接纳读取并 drop
-//! 自己的接收端；不取消业务 Owner。每次 `next` 都先经门控准入：并发调用返回
-//! `Busy`，不存在绕过单在途判定的 gate 外终态短路。
+//! 生命周期与单在途由 [`ObservationGate`] 承担：先登记信号、读取前经 `mark_current` 消费当前唤醒、
+//! 关闭先撤销准入并唤醒等待者，`close` 再 join 已接纳读取并 drop 自己的接收端；不取消业务 Owner。
 
 use std::sync::Arc;
 
@@ -15,7 +14,7 @@ use pl_studio_statistics::{AgentKey, AgentStatisticsSnapshot, Evidence};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AgentStatisticsEvent, AgentStatisticsFeed, StatisticsService, studio_error_from_statistics,
+    AgentStatisticsEvent, AgentStatisticsWatch, StatisticsService, studio_error_from_statistics,
 };
 use crate::studio::runtime::state_cell::StateCell;
 use crate::{StudioError, StudioErrorCode, StudioResult};
@@ -69,15 +68,33 @@ impl TokenSpeed {
     }
 }
 
-/// 观察帧的印章：owner epoch 与 revision，随帧交付而不进入 [`TokenSpeed`] 值。
+/// 观察帧的印章：owner epoch 与 revision，随帧交付而不进入值本身。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TokenSpeedStamp {
+pub struct AgentStatisticsStamp {
     pub owner_epoch: String,
     pub revision: u64,
 }
 
-/// owner-backed latest 观察的一帧。
+/// `TokenSpeed` 观察印章（与 [`AgentStatisticsStamp`] 同构）。
+pub type TokenSpeedStamp = AgentStatisticsStamp;
+
+/// 直接基于 `AgentSlot` watch 的完整 Agent 统计观察帧。
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentStatisticsFrame {
+    /// 权威基线或后续更新。
+    Snapshot {
+        stamp: AgentStatisticsStamp,
+        value: Arc<AgentStatisticsSnapshot>,
+    },
+    /// 领域终态：Agent 统计被永久删除；作为最后一帧交付，交付后门控原子封闭。
+    Deleted {
+        revision: u64,
+        stamp: Option<AgentStatisticsStamp>,
+    },
+}
+
+/// owner-backed latest 观察的一帧（`TokenSpeed` 窄投影）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenSpeedFrame {
     /// 权威基线或后续更新。
@@ -85,66 +102,66 @@ pub enum TokenSpeedFrame {
         stamp: TokenSpeedStamp,
         value: TokenSpeed,
     },
-    /// 领域终态：Agent 统计被永久删除；作为最后一帧交付，交付后本观察结束。
-    /// 删除事件本身只携带 revision，`stamp` 仅在本次观察已交付过快照（已知
-    /// owner epoch）时为 `Some`。
+    /// 领域终态：Agent 统计被永久删除；作为最后一帧交付，交付后门控原子封闭。
     Deleted {
         revision: u64,
         stamp: Option<TokenSpeedStamp>,
     },
 }
 
-/// 统计 feed 适配为拉取信号：等待期间只取下一事件，读取期间到达的事件仍留在
-/// feed 中未读。
-struct AgentStatisticsSignal {
-    feed: AgentStatisticsFeed,
-    pending: Arc<StateCell<Option<Pending>>>,
+enum WatchSource {
+    Live(AgentStatisticsWatch),
+    #[cfg(test)]
+    Test(tokio::sync::watch::Receiver<AgentStatisticsEvent>),
 }
 
-enum Pending {
-    Event(AgentStatisticsEvent),
-    Failed(StudioError),
-}
-
-impl AgentStatisticsSignal {
-    fn store(&self, pending: Pending) {
-        *self.pending.lock() = Some(pending);
-    }
-}
-
-impl PullSignal for AgentStatisticsSignal {
+impl WatchSource {
     async fn changed(&mut self) -> Result<(), SignalClosed> {
-        match self.feed.next().await {
-            Ok(Some(event)) => {
-                self.store(Pending::Event(event));
-                Ok(())
-            }
-            // Owner 侧终态（Deleted 之后或订阅关闭）：信号结束，观察随之结束。
-            Ok(None) => Err(SignalClosed),
-            Err(error) => {
-                self.store(Pending::Failed(error.into()));
-                Ok(())
-            }
+        match self {
+            Self::Live(watch) => watch.changed().await.map_err(|_| SignalClosed),
+            #[cfg(test)]
+            Self::Test(receiver) => receiver.changed().await.map_err(|_| SignalClosed),
         }
     }
 
-    fn mark_current(&mut self) {
-        // 唤醒已由 `changed` 消费为 pending 事件；读取期间的新事件仍留在 feed 未读。
+    fn mark_current(&mut self) -> AgentStatisticsEvent {
+        match self {
+            Self::Live(watch) => watch.mark_current(),
+            #[cfg(test)]
+            Self::Test(receiver) => receiver.borrow_and_update().clone(),
+        }
     }
 }
 
-struct TokenSpeedState {
-    pending: Arc<StateCell<Option<Pending>>>,
-    delivered: Option<(TokenSpeedStamp, TokenSpeed)>,
+/// 直接把 `AgentStatisticsWatch` 适配为 `PullSignal`；不经过 `AgentStatisticsFeed` 或错误状态机。
+struct AgentWatchSignal {
+    watch: WatchSource,
+    latest: Arc<StateCell<Option<AgentStatisticsEvent>>>,
 }
 
-/// 一个 Agent 的 `TokenSpeed` 观察：复用统计 Owner 的登记、基线与 watch。
-pub struct TokenSpeedObservation {
+impl PullSignal for AgentWatchSignal {
+    async fn changed(&mut self) -> Result<(), SignalClosed> {
+        self.watch.changed().await
+    }
+
+    fn mark_current(&mut self) {
+        let event = self.watch.mark_current();
+        *self.latest.lock() = Some(event);
+    }
+}
+
+struct AgentStatisticsState {
+    latest: Arc<StateCell<Option<AgentStatisticsEvent>>>,
+    delivered: Option<AgentStatisticsStamp>,
+}
+
+/// 一个 Agent 的完整统计观察：直接复用统计 Owner 的 `AgentStatisticsWatch` 与 `ObservationGate`。
+pub struct AgentStatisticsObservation {
     agent: AgentKey,
-    gate: ObservationGate<AgentStatisticsSignal, TokenSpeedState>,
+    gate: ObservationGate<AgentWatchSignal, AgentStatisticsState>,
 }
 
-impl TokenSpeedObservation {
+impl AgentStatisticsObservation {
     /// 本观察所属的 Agent。
     pub fn agent(&self) -> &AgentKey {
         &self.agent
@@ -152,59 +169,56 @@ impl TokenSpeedObservation {
 
     /// 等待下一帧。
     ///
-    /// `Ok(None)` 表示本观察已关闭、已取消，或领域终态之后结束；`Deleted` 作为
-    /// 最后一帧交付，交付后的 `next` 由 Owner 侧终态结束。错误不参与值去重。
-    /// 并发调用先经门控准入，返回 `Busy`。
-    pub async fn next(&self) -> StudioResult<Option<TokenSpeedFrame>> {
+    /// `Ok(None)` 表示本观察已关闭、已取消，或领域终态 `Deleted` 已交付；并发调用返回 `Busy`。
+    pub async fn next(&self) -> StudioResult<Option<AgentStatisticsFrame>> {
         self.gate
-            .next(
+            .next_async_with_terminal(
                 StudioError::new(
                     StudioErrorCode::Busy,
-                    "A TokenSpeed observation read is already in flight",
+                    "An AgentStatistics observation read is already in flight",
                     true,
                 ),
-                Self::step,
+                |state| {
+                    let event = state.latest.lock().take();
+                    std::future::ready(Ok(event))
+                },
+                |state, event| {
+                    let Some(event) = event else {
+                        return Ok(PullStep::WaitAgain);
+                    };
+                    match event {
+                        AgentStatisticsEvent::Snapshot(snapshot) => {
+                            let stamp = AgentStatisticsStamp {
+                                owner_epoch: snapshot.owner_epoch.clone(),
+                                revision: snapshot.revision,
+                            };
+                            if let Some(last) = &state.delivered
+                                && last.owner_epoch == stamp.owner_epoch
+                                && last.revision >= stamp.revision
+                            {
+                                return Ok(PullStep::WaitAgain);
+                            }
+                            state.delivered = Some(stamp.clone());
+                            Ok(PullStep::Deliver(AgentStatisticsFrame::Snapshot {
+                                stamp,
+                                value: snapshot,
+                            }))
+                        }
+                        AgentStatisticsEvent::Deleted { revision, .. } => {
+                            let stamp = state.delivered.as_ref().map(|last| AgentStatisticsStamp {
+                                owner_epoch: last.owner_epoch.clone(),
+                                revision,
+                            });
+                            Ok(PullStep::Deliver(AgentStatisticsFrame::Deleted {
+                                revision,
+                                stamp,
+                            }))
+                        }
+                    }
+                },
+                |frame| matches!(frame, AgentStatisticsFrame::Deleted { .. }),
             )
             .await
-    }
-
-    fn step(state: &mut TokenSpeedState) -> Result<PullStep<TokenSpeedFrame>, StudioError> {
-        let pending = state.pending.lock().take();
-        let Some(pending) = pending else {
-            return Ok(PullStep::WaitAgain);
-        };
-        match pending {
-            Pending::Failed(error) => Err(error),
-            Pending::Event(AgentStatisticsEvent::Snapshot(snapshot)) => {
-                let value = TokenSpeed::from_snapshot(&snapshot);
-                let stamp = TokenSpeedStamp {
-                    owner_epoch: snapshot.owner_epoch.clone(),
-                    revision: snapshot.revision,
-                };
-                // 值去重只比较速度、evidence 与来源；owner epoch 改变必须可见。
-                if let Some((last_stamp, last_value)) = &state.delivered
-                    && last_stamp.owner_epoch == stamp.owner_epoch
-                    && *last_value == value
-                {
-                    return Ok(PullStep::WaitAgain);
-                }
-                state.delivered = Some((stamp.clone(), value));
-                Ok(PullStep::Deliver(TokenSpeedFrame::Snapshot {
-                    stamp,
-                    value,
-                }))
-            }
-            Pending::Event(AgentStatisticsEvent::Deleted { revision, .. }) => {
-                let stamp = state.delivered.as_ref().map(|(stamp, _)| TokenSpeedStamp {
-                    owner_epoch: stamp.owner_epoch.clone(),
-                    revision,
-                });
-                Ok(PullStep::Deliver(TokenSpeedFrame::Deleted {
-                    revision,
-                    stamp,
-                }))
-            }
-        }
     }
 
     /// 同步封闭本观察并唤醒等待者；不取消业务 Owner，也不影响其他观察者。
@@ -219,29 +233,137 @@ impl TokenSpeedObservation {
     }
 }
 
-/// 打开一个 Agent 的 `TokenSpeed` 观察。
-///
-/// 经统计 Owner 的唯一装配入口取得订阅（先登记接收者、刷新并取同 revision 的
-/// 权威基线），之后复用同一 AgentSlot/watch；不创建仅供速度的 Bus family、第二
-/// reducer 或常驻中转，也不持有整套 Runtime。`cancellation` 只作为本观察的父
-/// 令牌：关闭只取消本观察自己的子令牌。
+struct TokenSpeedState {
+    latest: Arc<StateCell<Option<AgentStatisticsEvent>>>,
+    delivered: Option<(TokenSpeedStamp, TokenSpeed)>,
+}
+
+/// 一个 Agent 的 `TokenSpeed` 观察：与 [`AgentStatisticsObservation`] 共用同一 `AgentSlot` watch。
+pub struct TokenSpeedObservation {
+    agent: AgentKey,
+    gate: ObservationGate<AgentWatchSignal, TokenSpeedState>,
+}
+
+impl TokenSpeedObservation {
+    /// 本观察所属的 Agent。
+    pub fn agent(&self) -> &AgentKey {
+        &self.agent
+    }
+
+    /// 等待下一帧。
+    ///
+    /// `Ok(None)` 表示本观察已关闭、已取消，或领域终态 `Deleted` 已交付；并发调用返回 `Busy`。
+    pub async fn next(&self) -> StudioResult<Option<TokenSpeedFrame>> {
+        self.gate
+            .next_async_with_terminal(
+                StudioError::new(
+                    StudioErrorCode::Busy,
+                    "A TokenSpeed observation read is already in flight",
+                    true,
+                ),
+                |state| {
+                    let event = state.latest.lock().take();
+                    std::future::ready(Ok(event))
+                },
+                |state, event| {
+                    let Some(event) = event else {
+                        return Ok(PullStep::WaitAgain);
+                    };
+                    match event {
+                        AgentStatisticsEvent::Snapshot(snapshot) => {
+                            let value = TokenSpeed::from_snapshot(&snapshot);
+                            let stamp = TokenSpeedStamp {
+                                owner_epoch: snapshot.owner_epoch.clone(),
+                                revision: snapshot.revision,
+                            };
+                            // 值去重只比较速度、evidence 与来源；owner epoch 改变必须可见。
+                            if let Some((last_stamp, last_value)) = &state.delivered
+                                && last_stamp.owner_epoch == stamp.owner_epoch
+                                && *last_value == value
+                            {
+                                return Ok(PullStep::WaitAgain);
+                            }
+                            state.delivered = Some((stamp.clone(), value));
+                            Ok(PullStep::Deliver(TokenSpeedFrame::Snapshot {
+                                stamp,
+                                value,
+                            }))
+                        }
+                        AgentStatisticsEvent::Deleted { revision, .. } => {
+                            let stamp =
+                                state.delivered.as_ref().map(|(stamp, _)| TokenSpeedStamp {
+                                    owner_epoch: stamp.owner_epoch.clone(),
+                                    revision,
+                                });
+                            Ok(PullStep::Deliver(TokenSpeedFrame::Deleted {
+                                revision,
+                                stamp,
+                            }))
+                        }
+                    }
+                },
+                |frame| matches!(frame, TokenSpeedFrame::Deleted { .. }),
+            )
+            .await
+    }
+
+    /// 同步封闭本观察并唤醒等待者；不取消业务 Owner，也不影响其他观察者。
+    pub fn request_close(&self) {
+        self.gate.request_close();
+    }
+
+    /// 封闭本观察：join 已接纳读取并 drop 自己的接收端；可重复调用。
+    pub async fn close(&self) -> StudioResult<()> {
+        self.gate.close().await;
+        Ok(())
+    }
+}
+
+/// 打开一个 Agent 的完整统计观察（直接复用 `AgentStatisticsWatch` + `ObservationGate`）。
+pub(crate) async fn observe_agent_statistics(
+    owner: &StatisticsService,
+    key: AgentKey,
+    cancellation: CancellationToken,
+    runtime_cancellation: CancellationToken,
+) -> StudioResult<AgentStatisticsObservation> {
+    let watch = owner
+        .subscribe_agent_watch(key.clone())
+        .await
+        .map_err(studio_error_from_statistics)?;
+    let latest = Arc::new(StateCell::new(None));
+    let signal = AgentWatchSignal {
+        watch: WatchSource::Live(watch),
+        latest: Arc::clone(&latest),
+    };
+    let state = AgentStatisticsState {
+        latest,
+        delivered: None,
+    };
+    Ok(AgentStatisticsObservation {
+        agent: key,
+        gate: ObservationGate::open(signal, state, cancellation.child_token())
+            .with_runtime_cancellation(runtime_cancellation),
+    })
+}
+
+/// 打开一个 Agent 的 `TokenSpeed` 观察（直接复用同一 `AgentStatisticsWatch` + `ObservationGate`）。
 pub(crate) async fn observe_token_speed(
     owner: &StatisticsService,
     key: AgentKey,
     cancellation: CancellationToken,
     runtime_cancellation: CancellationToken,
 ) -> StudioResult<TokenSpeedObservation> {
-    let feed = owner
-        .open_agent_statistics_feed(key.clone())
+    let watch = owner
+        .subscribe_agent_watch(key.clone())
         .await
         .map_err(studio_error_from_statistics)?;
-    let pending = Arc::new(StateCell::new(None));
-    let signal = AgentStatisticsSignal {
-        feed,
-        pending: Arc::clone(&pending),
+    let latest = Arc::new(StateCell::new(None));
+    let signal = AgentWatchSignal {
+        watch: WatchSource::Live(watch),
+        latest: Arc::clone(&latest),
     };
     let state = TokenSpeedState {
-        pending,
+        latest,
         delivered: None,
     };
     Ok(TokenSpeedObservation {
@@ -256,7 +378,6 @@ mod tests {
     use super::*;
     use crate::studio::StudioStore;
     use pl_protocol::{AgentId, SessionId};
-    use pl_studio_statistics::service::test_support::{StatisticsPublisher, agent_feed};
     use pl_studio_statistics::{
         ActiveStatistics, CompletedStatistics, LiveRate, ObservationUnit, Outcome, Source,
         StatisticsPhase, UsageCosts, UsageCounters, UsageReportStatus,
@@ -312,15 +433,34 @@ mod tests {
         }
     }
 
+    struct TestPublisher(tokio::sync::watch::Sender<AgentStatisticsEvent>);
+
+    impl TestPublisher {
+        fn snapshot(&self, value: AgentStatisticsSnapshot) {
+            self.0
+                .send_replace(AgentStatisticsEvent::Snapshot(Arc::new(value)));
+        }
+
+        fn deleted(&self, revision: u64) {
+            self.0.send_replace(AgentStatisticsEvent::Deleted {
+                agent: agent(),
+                revision,
+            });
+        }
+
+        fn receiver_count(&self) -> usize {
+            self.0.receiver_count()
+        }
+    }
+
     struct Harness {
-        sender: Option<StatisticsPublisher>,
+        sender: Option<TestPublisher>,
         observation: TokenSpeedObservation,
         caller: CancellationToken,
         runtime: CancellationToken,
     }
 
     impl Harness {
-        /// AgentSlot 的下一次发布。
         fn publish(&self, snapshot: AgentStatisticsSnapshot) {
             self.sender
                 .as_ref()
@@ -335,30 +475,27 @@ mod tests {
                 .deleted(revision);
         }
 
-        /// 领域终态之后槽被释放、发布端退役：`AgentStatisticsFeed` 稳定返回
-        /// `Ok(None)`，观察随之结束。
         fn end_domain(&mut self) {
             self.sender = None;
         }
     }
 
-    /// 以真实订阅类型与共享门控装配观察；发布源是 AgentSlot 实际使用的同一
-    /// watch 通道。
     fn harness(baseline: AgentStatisticsSnapshot) -> Harness {
-        let (sender, feed) = agent_feed(baseline);
-        let pending = Arc::new(StateCell::new(None));
-        let signal = AgentStatisticsSignal {
-            feed,
-            pending: Arc::clone(&pending),
+        let (sender, receiver) =
+            tokio::sync::watch::channel(AgentStatisticsEvent::Snapshot(Arc::new(baseline)));
+        let latest = Arc::new(StateCell::new(None));
+        let signal = AgentWatchSignal {
+            watch: WatchSource::Test(receiver),
+            latest: Arc::clone(&latest),
         };
         let state = TokenSpeedState {
-            pending,
+            latest,
             delivered: None,
         };
         let caller = CancellationToken::new();
         let runtime = CancellationToken::new();
         Harness {
-            sender: Some(sender),
+            sender: Some(TestPublisher(sender)),
             observation: TokenSpeedObservation {
                 agent: agent(),
                 gate: ObservationGate::open(signal, state, caller.child_token())
@@ -367,6 +504,69 @@ mod tests {
             caller,
             runtime,
         }
+    }
+
+    fn agent_harness(
+        baseline: AgentStatisticsSnapshot,
+    ) -> (TestPublisher, AgentStatisticsObservation) {
+        let (sender, receiver) =
+            tokio::sync::watch::channel(AgentStatisticsEvent::Snapshot(Arc::new(baseline)));
+        let latest = Arc::new(StateCell::new(None));
+        let signal = AgentWatchSignal {
+            watch: WatchSource::Test(receiver),
+            latest: Arc::clone(&latest),
+        };
+        let state = AgentStatisticsState {
+            latest,
+            delivered: None,
+        };
+        (
+            TestPublisher(sender),
+            AgentStatisticsObservation {
+                agent: agent(),
+                gate: ObservationGate::open(signal, state, CancellationToken::new()),
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn agent_statistics_observation_delivers_baseline_dedups_revision_and_seals_deleted() {
+        let (publisher, obs) = agent_harness(snapshot("epoch-1", 3));
+        match obs.next().await.expect("baseline").expect("frame") {
+            AgentStatisticsFrame::Snapshot { stamp, value } => {
+                assert_eq!(stamp.owner_epoch, "epoch-1");
+                assert_eq!(stamp.revision, 3);
+                assert_eq!(value.revision, 3);
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+
+        // Same epoch and older/equal revision is skipped.
+        publisher.snapshot(snapshot("epoch-1", 3));
+        let mut waiting = Box::pin(obs.next());
+        assert!(futures::poll!(&mut waiting).is_pending());
+        publisher.snapshot(snapshot("epoch-1", 4));
+        match waiting.await.expect("update").expect("frame") {
+            AgentStatisticsFrame::Snapshot { stamp, .. } => assert_eq!(stamp.revision, 4),
+            other => panic!("unexpected frame: {other:?}"),
+        }
+
+        // Deleted seals the gate atomically; subsequent next() returns Ok(None).
+        publisher.deleted(5);
+        match obs.next().await.expect("deleted").expect("frame") {
+            AgentStatisticsFrame::Deleted { revision, stamp } => {
+                assert_eq!(revision, 5);
+                assert_eq!(
+                    stamp,
+                    Some(AgentStatisticsStamp {
+                        owner_epoch: "epoch-1".into(),
+                        revision: 5,
+                    })
+                );
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+        assert!(obs.next().await.expect("after deleted").is_none());
     }
 
     #[test]
@@ -379,21 +579,18 @@ mod tests {
         assert_eq!(projected.tokens_per_second, Some(12.5));
         assert_eq!(projected.evidence, Some(Evidence::Estimated));
 
-        // active 存在但尚无 live rate：回退最近终态。
         current.active = Some(active(None));
         let projected = TokenSpeed::from_snapshot(&current);
         assert_eq!(projected.source, TokenSpeedSource::LastCompleted);
         assert_eq!(projected.tokens_per_second, Some(9.0));
         assert_eq!(projected.evidence, Some(Evidence::Measured));
 
-        // 终态没有有效速率：未知，不伪造 0。
         current.last_completed = Some(completed(None, Evidence::Measured));
         let projected = TokenSpeed::from_snapshot(&current);
         assert_eq!(projected.source, TokenSpeedSource::Unavailable);
         assert_eq!(projected.tokens_per_second, None);
         assert_eq!(projected.evidence, None);
 
-        // 完全没有统计：同样未知。
         assert_eq!(
             TokenSpeed::from_snapshot(&snapshot("epoch-1", 2)),
             TokenSpeed {
@@ -442,7 +639,6 @@ mod tests {
             Some(TokenSpeedFrame::Snapshot { .. })
         ));
 
-        // 同 epoch、投影未变（revision 变化）：不得重复交付。
         let mut same = baseline;
         same.revision = 2;
         harness.publish(same);
@@ -461,7 +657,6 @@ mod tests {
         let harness = harness(baseline.clone());
         let _ = harness.observation.next().await.expect("owner read");
 
-        // 数值相同但 evidence 变化（estimated → measured）必须可见。
         let mut upgraded = baseline.clone();
         upgraded.revision = 2;
         upgraded.active = Some(active(Some((3.0, Evidence::Measured))));
@@ -478,7 +673,6 @@ mod tests {
         assert_eq!(stamp.revision, 2);
         assert_eq!(value.evidence, Some(Evidence::Measured));
 
-        // 数值与 evidence 相同但来源变化（live → lastCompleted）必须可见。
         let mut switched = baseline;
         switched.revision = 3;
         switched.active = Some(active(None));
@@ -545,7 +739,6 @@ mod tests {
             }
             other => panic!("unexpected frame: {other:?}"),
         }
-        // 领域终态之后发布端退役：feed 稳定返回 `Ok(None)`，观察结束。
         harness.end_domain();
         assert!(
             harness
@@ -563,7 +756,6 @@ mod tests {
         let _ = harness.observation.next().await.expect("owner read");
         let mut first = Box::pin(harness.observation.next());
         assert!(futures::poll!(&mut first).is_pending());
-        // 单在途优先：另一个 next 必须先经门控准入并得到 Busy。
         match harness.observation.next().await {
             Err(error) => assert_eq!(error.code, StudioErrorCode::Busy),
             Ok(frame) => panic!("concurrent read must be busy, got {frame:?}"),

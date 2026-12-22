@@ -1,32 +1,19 @@
-import 'frb_billing_converters.dart';
-
 import 'package:anywork_client/statistics.dart';
 import 'package:anywork_client/statistics_ports.dart';
 
 import '../../../rust/api/studio/statistics/agent.dart' as frb_statistics;
-import '../../../rust/api/studio/statistics/types/agent.dart' as frb_types;
 import '../../../rust/api/studio/types/error.dart' as frb_error;
 import 'frb_agent_statistics_converters.dart';
+import 'frb_billing_converters.dart';
 import 'frb_statistics_bridge.dart';
 
-/// Native per-agent statistics adapter over the typed query and feed
-/// entrances. It only translates: every answer is the committed or live fact
-/// of the runtime owner, and an identity the runtime does not know is
-/// [AgentStatisticsNotFound] rather than a failure.
+/// Native per-agent statistics adapter over the typed read-only query
+/// entrances. Live observation goes exclusively through
+/// `open_observation(BridgeObservationRequest.agentStatistics(..))`.
 final class FrbAgentStatisticsPort implements AgentStatisticsPort {
   const FrbAgentStatisticsPort({this.ensureReady});
 
   final Future<void> Function()? ensureReady;
-
-  @override
-  Future<AgentStatisticsQueryResult<AgentStatisticsFeed>> openFeed(
-    AgentKey agent,
-  ) => _answer(
-    agent,
-    () async => FrbAgentStatisticsFeed(
-      await frb_statistics.openAgentStatisticsFeed(agent: agentKeyToFrb(agent)),
-    ),
-  );
 
   @override
   Future<AgentStatisticsQueryResult<AgentStatisticsSnapshot>> readSnapshot(
@@ -58,6 +45,8 @@ final class FrbAgentStatisticsPort implements AgentStatisticsPort {
         agent: agentKeyToFrb(agent),
         cursor: historyCursorToFrb(query.cursor),
         limit: query.limit,
+        missingOnly: query.missingOnly,
+        field: usageFieldToFrb(query.field),
       ),
     ),
   );
@@ -73,99 +62,5 @@ final class FrbAgentStatisticsPort implements AgentStatisticsPort {
       if (isStatisticsNotFound(error)) return AgentStatisticsNotFound(agent);
       throw statisticsFailureFromBridge(error);
     }
-  }
-}
-
-/// One opened bridge feed; the SDK repository is its only consumer.
-///
-/// [requestClose] seals local admission synchronously, so [events] ends when
-/// its in-flight pull wakes. [close] joins the bridge
-/// close of this exact handle; a failed close keeps the handle for a retry and
-/// never opens a replacement.
-final class FrbAgentStatisticsFeed implements AgentStatisticsFeed {
-  FrbAgentStatisticsFeed(this._feed);
-
-  frb_statistics.BridgeAgentStatisticsFeed? _feed;
-  bool _closeRequested = false;
-  bool _eventsStarted = false;
-  Future<void>? _closing;
-
-  @override
-  Stream<AgentStatisticsEvent> events() async* {
-    final feed = _requireFeed();
-    if (_eventsStarted) {
-      throw StatisticsFailure.local(
-        category: StatisticsFailureCategory.protocol,
-        code: StudioFailureCode.invalidArgument,
-        message:
-            'Agent statistics feed event stream can only be listened to once',
-        retryable: false,
-      );
-    }
-    _eventsStarted = true;
-    while (true) {
-      final event = await statisticsBridgeCall(feed.next);
-      // A sealed feed never delivers: the repository has retired this
-      // attempt and the next observer reads a fresh baseline.
-      if (_closeRequested || event == null) return;
-      switch (event) {
-        case frb_types.BridgeAgentStatisticsFeedEvent_Snapshot(:final snapshot):
-          yield AgentStatisticsSnapshotEvent(agentSnapshotFromFrb(snapshot));
-        case frb_types.BridgeAgentStatisticsFeedEvent_Deleted(
-          :final agent,
-          :final revision,
-        ):
-          yield AgentStatisticsDeletedEvent(
-            agent: agentKeyFromFrb(agent),
-            revision: revision.toInt(),
-          );
-      }
-    }
-  }
-
-  @override
-  void requestClose() {
-    final feed = _feed;
-    if (feed == null || _closeRequested) return;
-    _closeRequested = true;
-    feed.requestClose();
-  }
-
-  @override
-  Future<void> close() {
-    final closing = _closing;
-    if (closing != null) return closing;
-    final next = _close();
-    _closing = next;
-    return next;
-  }
-
-  Future<void> _close() async {
-    final feed = _feed;
-    if (feed == null) return;
-    requestClose();
-    try {
-      await statisticsBridgeCall(feed.close);
-      _feed = null;
-      feed.dispose();
-    } on Object {
-      // Keep the same opaque owner and make this close attempt explicitly
-      // retryable.
-      _closing = null;
-      rethrow;
-    }
-  }
-
-  frb_statistics.BridgeAgentStatisticsFeed _requireFeed() {
-    final feed = _feed;
-    if (feed == null || _closeRequested) {
-      throw StatisticsFailure.local(
-        category: StatisticsFailureCategory.closed,
-        code: StudioFailureCode.runtimeStopped,
-        message: 'Agent statistics feed is closing',
-        retryable: false,
-      );
-    }
-    return feed;
   }
 }

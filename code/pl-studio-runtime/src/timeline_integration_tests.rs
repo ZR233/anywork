@@ -1,17 +1,46 @@
-use any_agent::thread::{CoreEvent, CoreLiveEvent};
 use anyhow::Result;
 use tokio::time::Duration;
 
 use super::{
-    ConversationEvent, LiveStatusPhase, MemberHeadKind, MetaEventBus, SessionMetaLayer,
+    ConversationEvent, LiveStatusPhase, MemberHeadKind, SessionMetaLayer, ThreadPresentationSource,
     TimelineItem, TimelinePatch, WorkMemberHead,
 };
 use crate::ThreadTextChannel;
-use crate::history::{HistoryEventKind, HistoryLimits, HistoryStore};
+use crate::history::{HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore};
 
 #[path = "../../pl-studio-session/src/timeline/test_events.rs"]
 mod test_events;
 use test_events::{make_text_event, make_tool_event};
+
+async fn admit_test_history(
+    source: &ThreadPresentationSource,
+    events: Vec<HistoryEvent>,
+) -> Result<Vec<u64>> {
+    let positions = source.history().accept_batch(&events).await?;
+    source.observe_effect(None, &events, 0);
+    Ok(positions)
+}
+
+fn snapshot_with_text(attempt_id: &str, text: &str) -> any_agent::thread::ThreadSnapshot {
+    use any_agent::model::{
+        ActiveModelProgress, AggregateChannel, ModelProgress, ObservedPart, ObservedPartIdentity,
+    };
+    any_agent::thread::ThreadSnapshot {
+        model_progress: Some(ActiveModelProgress {
+            attempt_id: attempt_id.into(),
+            progress: ModelProgress::new(
+                1,
+                vec![
+                    ObservedPart::new(ObservedPartIdentity::Aggregate {
+                        channel: AggregateChannel::Text,
+                    })
+                    .appended(text),
+                ],
+            ),
+        }),
+        ..Default::default()
+    }
+}
 
 #[tokio::test]
 async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<()> {
@@ -22,7 +51,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     let resources = studio.product().session_resources("thread-cold-live")?;
 
     // Seed one completed user turn while still cold.
-    let prior_bus = MetaEventBus::open(
+    let prior_source = ThreadPresentationSource::open(
         store.clone(),
         any_agent::thread::current::RuntimeEpoch::new(),
     );
@@ -42,19 +71,17 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
         "turn-old",
         &resources,
     )?;
-    prior_bus
-        .admit_history(vec![prior_input, prior_reply])
-        .await?;
+    admit_test_history(&prior_source, vec![prior_input, prior_reply]).await?;
     store.flush().await?;
-    prior_bus.close().await;
+    prior_source.close();
 
-    // Open ConversationFeed while no bus is active (bus_tx = None).
-    let (bus_tx, bus_rx) = tokio::sync::watch::channel(None);
+    // Open ConversationFeed while no live source is active (source_tx = None).
+    let (source_tx, source_rx) = tokio::sync::watch::channel(None);
     let feed = crate::timeline::open_conversation_feed(
         studio,
         "thread-cold-live",
         HistoryStore::open_reader(&db_path, "thread-cold-live", HistoryLimits::default()).await?,
-        bus_rx,
+        source_rx,
         SessionMetaLayer::empty("thread-cold-live").snapshot(),
         1,
         Default::default(),
@@ -74,9 +101,9 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     let _ = feed.next_event().await.unwrap(); // initial SessionMeta
     let _ = feed.next_event().await.unwrap(); // initial Idle LiveStatus
 
-    // Now start a live bus, admit an early commit BEFORE sending bus on watch (testing catchup!),
-    // then attach it and emit a live streaming event.
-    let live_bus = MetaEventBus::open(
+    // Now start a live source, admit an early commit BEFORE sending source on watch (testing catchup!),
+    // then attach it and push a live snapshot projection.
+    let live_source = ThreadPresentationSource::open(
         store.clone(),
         any_agent::thread::current::RuntimeEpoch::new(),
     );
@@ -92,16 +119,8 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     // This transaction is already committed before the live owner becomes visible.
     store.flush().await?;
     assert!(store.durable_head() >= early_seq);
-    bus_tx.send(Some(live_bus.clone()))?;
-    live_bus
-        .emit_core_event(any_agent::thread::CoreEvent::Live(
-            CoreLiveEvent::TextStreamStarted {
-                attempt_id: "att-live".into(),
-                item_id: "item-live".into(),
-                generation: 0,
-            },
-        ))
-        .await;
+    source_tx.send(Some(live_source.clone()))?;
+    live_source.update_from_snapshot(&snapshot_with_text("att-live", ""));
 
     let mut saw_new_user = false;
     let mut saw_stream = false;
@@ -148,7 +167,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
         "turn-new",
         &resources,
     )?;
-    let sequences = live_bus.admit_history(vec![work, reply]).await?;
+    let sequences = admit_test_history(&live_source, vec![work, reply]).await?;
     store.flush().await?;
     let (members, body_ref) = loop {
         let event = tokio::time::timeout(Duration::from_secs(2), feed.next_event())
@@ -197,7 +216,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
             matches!(item, TimelineItem::UserMessage { text, .. } if text == "hello"))
     ));
 
-    bus_tx.send(None)?;
+    source_tx.send(None)?;
     let idle_revision = loop {
         if let Some(ConversationEvent::LiveStatus(snapshot)) =
             tokio::time::timeout(Duration::from_secs(2), feed.next_event()).await?
@@ -206,22 +225,16 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
             break snapshot.revision;
         }
     };
-    let restarted_bus = MetaEventBus::open(
+    let restarted_source = ThreadPresentationSource::open(
         store.clone(),
         any_agent::thread::current::RuntimeEpoch::new(),
     );
-    bus_tx.send(Some(restarted_bus.clone()))?;
-    restarted_bus
-        .emit_core_event(CoreEvent::Live(CoreLiveEvent::TextStreamStarted {
-            attempt_id: "att-restarted".into(),
-            item_id: "item-restarted".into(),
-            generation: 0,
-        }))
-        .await;
+    source_tx.send(Some(restarted_source.clone()))?;
+    restarted_source.update_from_snapshot(&snapshot_with_text("att-restarted", ""));
     loop {
         if let Some(ConversationEvent::LiveStatus(snapshot)) =
             tokio::time::timeout(Duration::from_secs(2), feed.next_event()).await?
-            && matches!(snapshot.phase, LiveStatusPhase::StreamingText { item_id, .. } if item_id == "item-restarted")
+            && matches!(snapshot.phase, LiveStatusPhase::StreamingText { .. })
         {
             assert!(snapshot.revision > idle_revision);
             break;
@@ -229,8 +242,8 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     }
 
     feed.close().await;
-    restarted_bus.close().await;
-    live_bus.close().await;
+    restarted_source.close();
+    live_source.close();
     store.close().await?;
     Ok(())
 }

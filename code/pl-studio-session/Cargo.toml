@@ -22,6 +22,7 @@ imbl = { workspace = true }
 pl-agent-tool = { workspace = true }
 pl-bus = { workspace = true }
 pl-lifecycle = { workspace = true }
+pl-observation = { path = "../pl-observation" }
 pl-model = { workspace = true }
 pl-protocol = { workspace = true }
 pl-studio-config = { workspace = true }

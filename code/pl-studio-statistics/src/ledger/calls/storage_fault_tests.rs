@@ -1368,12 +1368,14 @@ async fn calls_write_target_preserves_a_committed_prefix_and_scopes_rejected_fac
     let unknown = store.native_call_sink("root", "unknown", None);
     let mut invalid = super::native_call_fixture("bad", 11, 1.0)?;
     invalid.payload = any_agent::context::OpaquePayload::new("not-a-receipt", 1, "{}")?;
-    healthy.publish(super::native_call_fixture("committed", 23, 1.0)?);
+    healthy
+        .try_admit_receipt(super::native_call_fixture("committed", 23, 1.0)?)
+        .unwrap();
     let committed = store.freeze_write_target();
-    failing.publish(invalid.clone());
+    failing.try_admit_receipt(invalid.clone()).unwrap();
     let isolated_run = store.freeze_run_write_target("run-healthy");
     let failed_run = store.freeze_run_write_target("run-failing");
-    unknown.publish(invalid);
+    unknown.try_admit_receipt(invalid).unwrap();
     let unknown_scope = store.freeze_run_write_target("run-healthy");
     let other = CallsStore::prepare(&temp.path().join("other/calls.sqlite")).await?;
     assert!(matches!(

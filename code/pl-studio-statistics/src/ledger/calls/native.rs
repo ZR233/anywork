@@ -1,6 +1,7 @@
 use super::*;
 use any_agent::model::ApiCallEvent;
 use any_agent::thread::ApiCallEventSink;
+use pl_model_types::model::session::{ReceiptAdmissionError, ReceiptTicket};
 
 #[derive(Debug)]
 pub(super) struct NativeCall {
@@ -8,7 +9,7 @@ pub(super) struct NativeCall {
     pub(super) thread_id: Arc<str>,
     pub(super) run_id: Option<Arc<str>>,
     pub(super) identity: Option<CallIdentity>,
-    receipt: ApiCallEvent,
+    pub(super) receipt: ApiCallEvent,
 }
 
 #[derive(Clone)]
@@ -30,14 +31,15 @@ impl std::fmt::Debug for NativeCallSink {
 }
 
 impl NativeCallSink {
-    /// A terminal receipt was presented after its execution lease stopped admitting.
-    pub(crate) fn record_rejected_receipt(&self) {
-        self.writer.record_admission_loss(self.run_id.as_deref());
-    }
-}
-
-impl ApiCallEventSink for NativeCallSink {
-    fn publish(&self, receipt: ApiCallEvent) {
+    /// Synchronously admits one Native receipt into the single `CallsWriter` queue.
+    ///
+    /// Never awaits and never silently drops rejections: failures are recorded in the bounded
+    /// gap buffer and returned explicitly.
+    pub(crate) fn try_admit_native(
+        &self,
+        receipt: ApiCallEvent,
+    ) -> Result<u64, crate::StatisticsAdmissionError> {
+        let record_id = receipt.attempt_id.clone();
         let event = NativeCall {
             root_thread_id: self.root_thread_id.clone(),
             thread_id: self.thread_id.clone(),
@@ -45,9 +47,43 @@ impl ApiCallEventSink for NativeCallSink {
             identity: self.identity.clone(),
             receipt,
         };
-        let _ = self
-            .writer
-            .admit_mutation(CallMutation::Native(Box::new(event)));
+        self.writer
+            .admit_mutation(CallMutation::Native(Box::new(event)))
+            .map_err(|error| {
+                let reason = if self.writer.stopping.load(Ordering::Acquire)
+                    || error.to_string().contains("deleted")
+                {
+                    crate::StatisticsAdmissionError::Closed
+                } else {
+                    crate::StatisticsAdmissionError::QueueFull
+                };
+                tracing::warn!(
+                    record_id,
+                    thread_id = %self.thread_id,
+                    %error,
+                    "native call receipt admission rejected"
+                );
+                reason
+            })
+    }
+}
+
+impl ApiCallEventSink for NativeCallSink {
+    fn try_admit_receipt(
+        &self,
+        receipt: ApiCallEvent,
+    ) -> Result<ReceiptTicket, ReceiptAdmissionError> {
+        self.try_admit_native(receipt)
+            .map(ReceiptTicket)
+            .map_err(|error| match error {
+                crate::StatisticsAdmissionError::QueueFull => ReceiptAdmissionError::QueueFull,
+                crate::StatisticsAdmissionError::Closed => ReceiptAdmissionError::Closed,
+                crate::StatisticsAdmissionError::Unattributed { reason }
+                | crate::StatisticsAdmissionError::Invalid { reason }
+                | crate::StatisticsAdmissionError::Conflict { reason } => {
+                    ReceiptAdmissionError::Rejected { reason }
+                }
+            })
     }
 }
 
@@ -147,39 +183,132 @@ pub(super) async fn read_thread_usage(
             vec![thread_id.into()],
         ))
         .await?;
-    row.map(|row| {
-        Ok(serde_json::from_str(
-            &row.try_get::<String>("", "summary_json")?,
-        )?)
-    })
-    .transpose()
-    .map(Option::unwrap_or_default)
+    let mut summary: any_agent::thread::UsageSummary = row
+        .map(|row| {
+            Ok::<_, anyhow::Error>(serde_json::from_str(
+                &row.try_get::<String>("", "summary_json")?,
+            )?)
+        })
+        .transpose()?
+        .unwrap_or_default();
+    if let Some(carry_row) = db
+        .query_one_raw(statement(
+            "SELECT carry_json FROM legacy_usage_carry WHERE thread_id=?",
+            vec![thread_id.into()],
+        ))
+        .await?
+    {
+        let carry: crate::UsageContribution =
+            serde_json::from_str(&carry_row.try_get::<String>("", "carry_json")?)?;
+        let mut acc = crate::AgentUsageAccumulator::default();
+        acc.apply_change(None, Some(&carry))?;
+        let (totals, overflow) = acc.snapshot();
+        summary.totals.prompt_tokens = summary
+            .totals
+            .prompt_tokens
+            .saturating_add(totals.measured.input_tokens.known);
+        summary.totals.completion_tokens = summary
+            .totals
+            .completion_tokens
+            .saturating_add(totals.measured.output_tokens.known);
+        summary.totals.cached_prompt_tokens = summary
+            .totals
+            .cached_prompt_tokens
+            .saturating_add(totals.measured.cache_read_tokens.known);
+        summary.totals.cache_write_tokens = summary
+            .totals
+            .cache_write_tokens
+            .saturating_add(totals.measured.cache_write_tokens.known);
+        summary.totals.reasoning_tokens = summary
+            .totals
+            .reasoning_tokens
+            .saturating_add(totals.measured.reasoning_tokens.known);
+        summary.totals.total_tokens = summary
+            .totals
+            .total_tokens
+            .saturating_add(totals.measured.total_tokens.known);
+        summary.totals.inference_count = summary
+            .totals
+            .inference_count
+            .saturating_add(totals.native_inference_calls.known);
+        summary
+            .diagnostics
+            .field_coverage
+            .input
+            .merge(&carry.measured.input);
+        summary
+            .diagnostics
+            .field_coverage
+            .output
+            .merge(&carry.measured.output);
+        summary
+            .diagnostics
+            .field_coverage
+            .total
+            .merge(&carry.measured.total);
+        summary
+            .diagnostics
+            .field_coverage
+            .cache_read
+            .merge(&carry.measured.cache_read);
+        summary
+            .diagnostics
+            .field_coverage
+            .cache_write
+            .merge(&carry.measured.cache_write);
+        summary
+            .diagnostics
+            .field_coverage
+            .reasoning
+            .merge(&carry.measured.reasoning);
+        if carry.cache.sample_count > 0
+            || carry.cache.input_tokens > 0
+            || carry.cache.read_tokens > 0
+            || carry.cache.legacy_unknown_count > 0
+        {
+            summary.cache.sample_count = summary
+                .cache
+                .sample_count
+                .saturating_add(u64::try_from(carry.cache.sample_count).unwrap_or(u64::MAX));
+            summary.cache.input_tokens = summary
+                .cache
+                .input_tokens
+                .saturating_add(u64::try_from(carry.cache.input_tokens).unwrap_or(u64::MAX));
+            summary.cache.read_tokens = summary
+                .cache
+                .read_tokens
+                .saturating_add(u64::try_from(carry.cache.read_tokens).unwrap_or(u64::MAX));
+            if carry.cache.legacy_unknown_count > 0 {
+                summary.cache.incomplete = true;
+            }
+        }
+        summary.diagnostics.legacy_unknown = true;
+        if overflow {
+            summary.diagnostics.counts_overflowed = true;
+        }
+    }
+    Ok(summary)
 }
 
+/// Folds one Native receipt into `call_usage_totals` and returns its exact single-receipt
+/// [`usage::UsageChange`] for `agent_statistics` (never re-folding the thread summary).
 pub(super) async fn add_thread_usage(
     tx: &DatabaseTransaction,
     thread_id: &str,
     receipt: &pl_model::runtime::ModelSubAttemptReceipt,
+    run_id: Option<String>,
     identity: Option<&CallIdentity>,
 ) -> Result<Option<usage::UsageChange>> {
     let row = tx
         .query_one_raw(statement(
-            "SELECT summary_json, session_id FROM call_usage_totals WHERE thread_id=?",
+            "SELECT summary_json FROM call_usage_totals WHERE thread_id=?",
             vec![thread_id.into()],
         ))
         .await?;
-    let (mut summary, attributed) = if let Some(row) = row {
-        (
-            serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?,
-            row.try_get::<Option<String>>("", "session_id")?.is_some(),
-        )
+    let mut summary = if let Some(row) = row {
+        serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?
     } else {
-        (any_agent::thread::UsageSummary::default(), false)
-    };
-    let before = if attributed && identity.is_some() {
-        Some(usage::thread_contribution(&summary)?)
-    } else {
-        None
+        any_agent::thread::UsageSummary::default()
     };
     fold_receipt(&mut summary, thread_id, receipt);
     tx.execute_raw(statement(
@@ -199,17 +328,44 @@ pub(super) async fn add_thread_usage(
         ],
     ))
     .await?;
-    identity
-        .map(|_| {
-            Ok(usage::UsageChange {
-                before,
-                after: Some(usage::thread_contribution(&summary)?),
-            })
-        })
-        .transpose()
+    Ok(identity.map(|_| usage::UsageChange::native_receipt(receipt, run_id)))
 }
 
-fn fold_receipt(
+/// Folds a normalized V1/V2 [`TerminalObservation`] into a thread [`UsageSummary`] during rebuild.
+pub(super) fn fold_terminal(
+    summary: &mut any_agent::thread::UsageSummary,
+    thread_id: &str,
+    terminal: &crate::TerminalObservation,
+    is_terminal: Option<bool>,
+) {
+    use any_agent::usage::{UsageOutcome, UsageSource};
+    let outcome = match terminal.outcome {
+        crate::Outcome::Succeeded => UsageOutcome::Succeeded,
+        crate::Outcome::Failed => UsageOutcome::Failed,
+        crate::Outcome::Cancelled => UsageOutcome::Cancelled,
+        crate::Outcome::Unknown => UsageOutcome::Interrupted,
+    };
+    let source = UsageSource {
+        thread_id: thread_id.to_owned(),
+        call_id: terminal.record_id.clone(),
+        turn_id: terminal.correlation.turn_id.clone(),
+        effect_sequence: 0,
+        observed_at: terminal.completed_at,
+        purpose: terminal.purpose.clone(),
+        outcome,
+    };
+    let usage = pl_model_types::model::ModelUsage {
+        input_tokens: terminal.usage.input_tokens,
+        output_tokens: terminal.usage.output_tokens,
+        cache_read_tokens: terminal.usage.cache_read_tokens,
+        cache_write_tokens: terminal.usage.cache_write_tokens,
+        reasoning_tokens: terminal.usage.reasoning_tokens,
+        total_tokens: terminal.usage.total_tokens,
+    };
+    summary.add_usage_sample(&usage, source, false, None, is_terminal);
+}
+
+pub(super) fn fold_receipt(
     summary: &mut any_agent::thread::UsageSummary,
     thread_id: &str,
     receipt: &pl_model::runtime::ModelSubAttemptReceipt,
@@ -258,6 +414,10 @@ fn fold_receipt(
 }
 
 impl NativeCall {
+    pub(super) fn record_id(&self) -> &str {
+        &self.receipt.attempt_id
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         self.receipt.payload.content().len()
     }

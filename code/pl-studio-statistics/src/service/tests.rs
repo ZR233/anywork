@@ -10,8 +10,9 @@ use crate::{
     AgentStatisticsSnapshot, AgentUsageTotals, Completeness, CostCompleteness, CostEvidence,
     Currency, Decimal, Evidence, HistoryQuery, LiveIgnoredReason, LiveObservation,
     LiveSampleOutcome, ObservationUnit, Outcome, ReportedCostKind, RunCorrelation, Source,
-    StatisticsAdmissionError, StatisticsError, StatisticsGapKind, StatisticsInput, StatisticsPhase,
-    TerminalObservation, TimingObservation, UsageCosts, UsageCounters, UsageReportStatus,
+    StatisticsAdmissionError, StatisticsError, StatisticsFact, StatisticsGapKind, StatisticsInput,
+    StatisticsPhase, TerminalObservation, TimingObservation, UsageCosts, UsageCounters,
+    UsageReportStatus,
 };
 
 use anyhow::{Result, bail};
@@ -125,8 +126,12 @@ async fn fixture(members: &[Member]) -> Result<Fixture> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(member.agent.clone());
     }
-    let service =
-        StatisticsService::with_owner(calls.clone(), "statistics-test".into(), directory.clone());
+    let service = StatisticsService::with_owner(
+        calls.clone(),
+        "statistics-test".into(),
+        directory.clone(),
+        pl_bus::Bus::new(),
+    );
     Ok(Fixture {
         service,
         calls,
@@ -216,7 +221,7 @@ async fn failed_thread_statistics_reads_keep_the_scope_and_retry_while_idle() ->
     fixture
         .service
         .set_thread_read_control(thread, CallReadControl::Fail);
-    sink.publish(native_call_fixture("after-baseline", 10, 0.25)?);
+    let _ = sink.try_admit_receipt(native_call_fixture("after-baseline", 10, 0.25)?);
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut saw_failure = false;
         loop {
@@ -281,7 +286,7 @@ async fn paused_thread_read_does_not_hold_back_another_agents_ledger_or_live_rat
             None,
             Some(CallIdentity::new(b.storage_key(), "ledger-b")?),
         );
-        calls.publish(native_call_fixture("b-while-a-paused", 10, 0.25)?);
+        let _ = calls.try_admit_receipt(native_call_fixture("b-while-a-paused", 10, 0.25)?);
         live.try_submit(StatisticsInput::Live(live_at("live-b", 1, 1_000, 10, 1)))?;
         wait_for(&mut b_observer, |frame| {
             frame.committed_revision > 0
@@ -361,7 +366,7 @@ async fn ledger_commits_while_statistics_read_connections_are_occupied() -> Resu
             None,
             Some(CallIdentity::new(a.storage_key(), "writer-during-read")?),
         );
-        sink.publish(native_call_fixture("durable-while-reads-held", 18, 0.5)?);
+        let _ = sink.try_admit_receipt(native_call_fixture("durable-while-reads-held", 18, 0.5)?);
         settle_native(&fixture.calls, before, 1).await?;
         let committed = calls.agent_progress(&a.storage_key()).committed_revision;
         assert!(committed > 0);
@@ -426,6 +431,7 @@ async fn foreground_history_and_background_statistics_preserve_the_writers_conne
     let query = || HistoryQuery {
         limit: 10,
         cursor: None,
+        ..Default::default()
     };
     let result = tokio::time::timeout(Duration::from_secs(15), async {
         background_entered.cancelled().await;
@@ -443,7 +449,7 @@ async fn foreground_history_and_background_statistics_preserve_the_writers_conne
                 None,
                 Some(CallIdentity::new(member.storage_key(), "write-with-readers")?),
             );
-            sink.publish(native_call_fixture(member.thread_id.as_str(), 10, 0.25)?);
+            let _ = sink.try_admit_receipt(native_call_fixture(member.thread_id.as_str(), 10, 0.25)?);
         }
         settle_native(&fixture.calls, admitted_before, 2).await?;
         let committed = calls.agent_progress(&background.storage_key()).committed_revision;
@@ -505,7 +511,7 @@ async fn thread_usage_demand_ends_with_its_last_handle_and_rejects_retired_read(
             None,
             Some(CallIdentity::new(target.storage_key(), "scope-demand")?),
         );
-        calls.publish(native_call_fixture("ordinary-only", 10, 0.25)?);
+        let _ = calls.try_admit_receipt(native_call_fixture("ordinary-only", 10, 0.25)?);
         let ordinary_frame = wait_for(&mut ordinary, |frame| frame.committed_revision > 0).await?;
         assert_eq!(projection.native_reads(), reads_before);
         fixture.service.set_thread_read_control(
@@ -658,6 +664,7 @@ fn terminal(record: &str, output_tokens: u64, response_millis: u64) -> TerminalO
         evidence: Evidence::Estimated,
         costs: UsageCosts::default(),
         acp_cost_scope: None,
+        field_issues: Vec::new(),
     }
 }
 
@@ -842,19 +849,32 @@ async fn live_samples_publish_the_differential_rate_and_end_with_the_execution()
         Err(StatisticsAdmissionError::Closed)
     );
     assert_eq!(
-        sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+        sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
             "acp:gen:1",
             1,
             1
         )))),
         Err(StatisticsAdmissionError::Closed)
     );
+    // Rejecting a durable AcpTerminal after ExecutionEnded records a durable PostLeaseRejected gap.
+    let gap_frame = wait_for(&mut subscription, |snapshot| snapshot.health.statistics_gap).await?;
+    assert!(gap_frame.health.statistics_gap);
     settle(&fixture.calls).await?;
     let material = fixture
         .calls
         .read_agent_material(&member.storage_key())
         .await?;
     assert!(!material.exists, "rejected inputs never reach the ledger");
+    assert!(
+        material
+            .admission_gaps
+            .iter()
+            .any(|gap| gap.reason == crate::AdmissionGapReason::PostLeaseRejected),
+        "actual gaps: {:?}, agent={:?}, progress_gap={}",
+        material.admission_gaps,
+        member.storage_key(),
+        fixture.calls.agent_progress(&member.storage_key()).gap
+    );
 
     // 租约释放不结束订阅流；状态没有变化时不发布新帧。
     drop(sink);
@@ -865,6 +885,16 @@ async fn live_samples_publish_the_differential_rate_and_end_with_the_execution()
         "an unchanged state publishes nothing"
     );
     fixture.close().await?;
+    // Close publishes the final refreshed snapshot containing the persisted PostLeaseRejected gap.
+    let final_snapshot = wait_for(&mut subscription, |snapshot| {
+        snapshot
+            .health
+            .admission_gaps
+            .iter()
+            .any(|gap| gap.reason == crate::AdmissionGapReason::PostLeaseRejected)
+    })
+    .await?;
+    assert!(final_snapshot.health.statistics_gap);
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(10), subscription.next()).await??,
         None,
@@ -914,7 +944,7 @@ async fn context_readings_survive_prompt_completion_and_ignore_old_executions() 
             .as_deref(),
         Some("40000")
     );
-    old.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    old.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:old:1",
         1,
         1,
@@ -1003,7 +1033,7 @@ async fn live_reducer_drops_its_baseline_on_lag_attempt_change_and_stale_samples
     let health = || {
         projection
             .current(&member.agent)
-            .map(|(snapshot, _)| snapshot.health)
+            .map(|(snapshot, _)| snapshot.health.clone())
             .expect("bound slot")
     };
 
@@ -1047,7 +1077,7 @@ async fn live_reducer_drops_its_baseline_on_lag_attempt_change_and_stale_samples
         observation.completed_at = completed_at;
         observation
     };
-    sink.try_submit(StatisticsInput::Terminal(Box::new(commit(
+    sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(commit(
         "acp:gen:other",
         "run-other",
         1_700_000_000,
@@ -1059,7 +1089,7 @@ async fn live_reducer_drops_its_baseline_on_lag_attempt_change_and_stale_samples
         LiveSampleOutcome::Accepted,
         "a terminal of another run does not end this attempt"
     );
-    sink.try_submit(StatisticsInput::Terminal(Box::new(commit(
+    sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(commit(
         "acp:gen:live",
         "run-live",
         1_700_000_001,
@@ -1123,7 +1153,9 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         },
         interval: Some(AcpCostInterval { start: 1, end: 2 }),
     });
-    sink.try_submit(StatisticsInput::Terminal(Box::new(settled_prompt.clone())))?;
+    sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(
+        settled_prompt.clone(),
+    )))?;
     settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(!snapshot.health.statistics_pending);
@@ -1156,7 +1188,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
     let committed_revision = snapshot.revision;
 
     // 对端累计费用：接管会话的首个报告是 baseline，之后的报告按累计差归属。
-    sink.try_submit(StatisticsInput::AcpCost(cost("instance-1", 1, "1.5", true)))?;
+    sink.try_submit_fact(StatisticsFact::AcpCost(cost("instance-1", 1, "1.5", true)))?;
     settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(
@@ -1176,12 +1208,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         fixture.service.query_cost(member.agent.clone()).await?,
         snapshot.costs
     );
-    sink.try_submit(StatisticsInput::AcpCost(cost(
-        "instance-1",
-        2,
-        "2.5",
-        false,
-    )))?;
+    sink.try_submit_fact(StatisticsFact::AcpCost(cost("instance-1", 2, "2.5", false)))?;
     settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     let usd = &snapshot.costs.actual.amounts[0];
@@ -1195,13 +1222,8 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
     let before_replay = snapshot.clone();
 
     // 同一事实重放：金额与材料不变，revision 只随可见状态（pending 往返）前进。
-    sink.try_submit(StatisticsInput::Terminal(Box::new(settled_prompt)))?;
-    sink.try_submit(StatisticsInput::AcpCost(cost(
-        "instance-1",
-        3,
-        "2.5",
-        false,
-    )))?;
+    sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(settled_prompt)))?;
+    sink.try_submit_fact(StatisticsFact::AcpCost(cost("instance-1", 3, "2.5", false)))?;
     settle(&fixture.calls).await?;
     let replayed = fixture.service.query_agent(member.agent.clone()).await?;
     assert_eq!(replayed.totals, before_replay.totals);
@@ -1225,7 +1247,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
     );
 
     // 同一 record 的不同事实：冲突成为缺口，已结算记录不被覆盖。
-    sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:gen:1",
         999,
         2_000,
@@ -1262,7 +1284,7 @@ async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
         let record_id = format!("acp:{instance}:{sequence}");
         let mut observation = terminal(&record_id, sequence, 1_000);
         observation.correlation.run_id = Some(format!("7:{sequence}"));
-        sink.try_submit(StatisticsInput::Terminal(Box::new(observation)))
+        sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(observation)))
     };
     let observe = |sequence: u64, run: u64| {
         let mut sample = live_at(instance, sequence, 1_000, 20, 1);
@@ -1324,7 +1346,7 @@ async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
     assert_eq!(observe(4, 11), LiveSampleOutcome::Accepted);
 
     let older = generation(agent, "acp:acp-instance:9", 0, 120, "7:9");
-    sink.try_submit(StatisticsInput::AcpGeneration(Box::new(older)))?;
+    sink.try_submit_fact(StatisticsFact::AcpGeneration(Box::new(older)))?;
     settle(&fixture.calls).await?;
     let snapshot = fixture.service.query_agent(agent.clone()).await?;
     assert_eq!(
@@ -1376,7 +1398,7 @@ async fn a_generation_retracts_the_estimate_and_books_its_own_row() -> Result<()
     let member = member("session-a", "agent-1", "thread-1", "root-1");
     let fixture = fixture(std::slice::from_ref(&member)).await?;
     let sink = fixture.service.bind(member.execution("instance-1"));
-    sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:gen:1",
         80,
         2_000,
@@ -1386,7 +1408,7 @@ async fn a_generation_retracts_the_estimate_and_books_its_own_row() -> Result<()
     assert_eq!(estimated.totals.estimated.output_tokens.known, 80);
 
     // 生成完成即可入账：撤回该轮估算并写入自己的行，轮次计数不变。
-    sink.try_submit(StatisticsInput::AcpGeneration(Box::new(generation(
+    sink.try_submit_fact(StatisticsFact::AcpGeneration(Box::new(generation(
         &member.agent,
         "acp:gen:1",
         0,
@@ -1407,7 +1429,7 @@ async fn a_generation_retracts_the_estimate_and_books_its_own_row() -> Result<()
         agent_id: pl_protocol::AgentId::new("agent-2")?,
     };
     assert!(matches!(
-        sink.try_submit(StatisticsInput::AcpGeneration(Box::new(foreign))),
+        sink.try_submit_fact(StatisticsFact::AcpGeneration(Box::new(foreign))),
         Err(StatisticsAdmissionError::Conflict { .. })
     ));
 
@@ -1415,15 +1437,15 @@ async fn a_generation_retracts_the_estimate_and_books_its_own_row() -> Result<()
     let mut derived = generation(&member.agent, "acp:gen:1", 2, 120, "run-1");
     derived.record_id = "agy:agy:conversation-uuid:99".into();
     assert!(matches!(
-        sink.try_submit(StatisticsInput::AcpGeneration(Box::new(derived))),
+        sink.try_submit_fact(StatisticsFact::AcpGeneration(Box::new(derived))),
         Err(StatisticsAdmissionError::Invalid { .. })
     ));
 
     // 取消的轮次不撤销已确认的生成：明细仍按自身证据入账。
     let mut cancelled = terminal("acp:cancelled", 0, 0);
     cancelled.outcome = Outcome::Cancelled;
-    sink.try_submit(StatisticsInput::Terminal(Box::new(cancelled)))?;
-    sink.try_submit(StatisticsInput::AcpGeneration(Box::new(generation(
+    sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(cancelled)))?;
+    sink.try_submit_fact(StatisticsFact::AcpGeneration(Box::new(generation(
         &member.agent,
         "acp:cancelled",
         3,
@@ -1459,16 +1481,16 @@ async fn agents_with_distinct_identity_bytes_never_share_material() -> Result<()
     let parent_sink = fixture.service.bind(parent.execution("instance-1"));
     let child_sink = fixture.service.bind(child.execution("instance-1"));
     let other_sink = fixture.service.bind(other.execution("instance-1"));
-    parent_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    parent_sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:p:1", 10, 1_000,
     ))))?;
-    child_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    child_sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:c:1", 20, 2_000,
     ))))?;
-    child_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    child_sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:c:2", 30, 3_000,
     ))))?;
-    other_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    other_sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:o:1", 40, 4_000,
     ))))?;
     settle(&fixture.calls).await?;
@@ -1545,7 +1567,7 @@ async fn history_pages_by_keyset_without_gaps_or_repeats_within_one_second() -> 
     let fixture = fixture(std::slice::from_ref(&member)).await?;
     let sink = fixture.service.bind(member.execution("instance-1"));
     for index in 1..=5u64 {
-        sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+        sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
             &format!("acp:gen:{index}"),
             index * 10,
             1_000,
@@ -1576,6 +1598,7 @@ async fn history_pages_by_keyset_without_gaps_or_repeats_within_one_second() -> 
                 HistoryQuery {
                     cursor: cursor.clone(),
                     limit: 2,
+                    ..Default::default()
                 },
             )
             .await?;
@@ -1618,7 +1641,8 @@ async fn history_pages_by_keyset_without_gaps_or_repeats_within_one_second() -> 
                     member.agent.clone(),
                     HistoryQuery {
                         cursor: None,
-                        limit
+                        limit,
+                        ..Default::default()
                     }
                 )
                 .await,
@@ -1639,7 +1663,7 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
 
     // 永久删除：先撤销租约，再删除账本；已受理未提交的事实被墓碑丢弃，迟到写入不复活。
     let sink = fixture.service.bind(member.execution("instance-1"));
-    sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:gen:1",
         80,
         2_000,
@@ -1660,25 +1684,37 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
         .await?;
     settle(&fixture.calls).await?;
     let admitted = fixture.calls.admitted_ticket();
-    native.publish(native_event("attempt-late", 5, "0.5")?);
+    assert!(
+        native
+            .try_admit_receipt(native_event("attempt-late", 5, "0.5")?)
+            .is_err()
+    );
     assert_eq!(fixture.calls.admitted_ticket(), admitted);
-    for input in [
-        StatisticsInput::Terminal(Box::new(terminal("acp:gen:2", 1, 1))),
-        StatisticsInput::Live(live_at("instance-1", 1, 1, 1, 1)),
-        StatisticsInput::AcpCost(cost("instance-1", 1, "1.0", false)),
+    for fact in [
+        StatisticsFact::AcpTerminal(Box::new(terminal("acp:gen:2", 1, 1))),
+        StatisticsFact::AcpCost(cost("instance-1", 1, "1.0", false)),
     ] {
         assert_eq!(
-            sink.try_submit(input),
+            sink.try_submit_fact(fact),
             Err(StatisticsAdmissionError::Closed)
         );
     }
+    assert_eq!(
+        sink.try_submit(StatisticsInput::Live(live_at("instance-1", 1, 1, 1, 1))),
+        Err(StatisticsAdmissionError::Closed)
+    );
+    let deleted_material = fixture
+        .calls
+        .read_agent_material(&member.storage_key())
+        .await?;
     assert!(
-        !fixture
-            .calls
-            .read_agent_material(&member.storage_key())
-            .await?
-            .exists,
+        !deleted_material.exists,
         "neither the admitted terminal nor the late native receipt landed"
+    );
+    assert!(
+        deleted_material.admission_gaps.is_empty(),
+        "late rejections for a permanently deleted agent must not resurrect gap rows: {:?}",
+        deleted_material.admission_gaps
     );
     assert_eq!(
         fixture
@@ -1697,7 +1733,7 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
     // 删除之后的新绑定同样被墓碑拒绝。
     let rebound = fixture.service.bind(member.execution("instance-2"));
     assert_eq!(
-        rebound.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+        rebound.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
             "acp:gen:3",
             1,
             1
@@ -1714,7 +1750,7 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
     fixture.service.request_close();
     fixture.service.request_close();
     assert_eq!(
-        rebound.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+        rebound.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
             "acp:gen:4",
             1,
             1
@@ -1816,7 +1852,7 @@ async fn writes_without_observers_never_read_the_database() -> Result<()> {
     let reads = || fixture.service.inner.projection.reads();
 
     assert_eq!(reads(), 0);
-    watched_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    watched_sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:w:1", 10, 1_000,
     ))))?;
     settle(&fixture.calls).await?;
@@ -1834,7 +1870,7 @@ async fn writes_without_observers_never_read_the_database() -> Result<()> {
     let cached = fixture.service.query_agent(watched.agent.clone()).await?;
     assert_eq!(cached.revision, snapshot.revision);
     assert_eq!(reads(), 1);
-    unwatched_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    unwatched_sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:u:1", 10, 1_000,
     ))))?;
     settle(&fixture.calls).await?;
@@ -1855,13 +1891,14 @@ async fn writes_without_observers_never_read_the_database() -> Result<()> {
         .await?;
     let _ = next_snapshot(&mut other).await?;
     assert_eq!(reads(), 3);
-    watched_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+    watched_sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
         "acp:w:2", 20, 1_000,
     ))))?;
     let updated = wait_for(&mut subscription, |snapshot| {
         snapshot.totals.acp_prompts.succeeded == 2 && !snapshot.health.statistics_pending
     })
     .await?;
+    let reads_before_unwatched = reads();
     assert_eq!(updated.totals.estimated.output_tokens.known, 30);
     assert_eq!(
         fixture
@@ -1873,7 +1910,11 @@ async fn writes_without_observers_never_read_the_database() -> Result<()> {
             .succeeded,
         1
     );
-    assert_eq!(reads(), 4, "only the changed Agent's material is read");
+    assert_eq!(
+        reads(),
+        4,
+        "only the changed Agent's material is read (before_unwatched={reads_before_unwatched})"
+    );
 
     let other_baseline = fixture.service.query_agent(unwatched.agent.clone()).await?;
     let mut current = updated;
@@ -1883,7 +1924,7 @@ async fn writes_without_observers_never_read_the_database() -> Result<()> {
     for index in 0..100 {
         let tokens = (index * 31 + 25) % 121;
         output += tokens;
-        watched_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+        watched_sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
             &format!("acp:watched:{index}"),
             tokens,
             1_000,
@@ -1926,7 +1967,7 @@ async fn subscribers_register_before_the_baseline_and_merge_live_samples() -> Re
 
     // 快速连续终态：最终状态必达，revision 单调，不丢最后一条。
     for index in 1..=3u64 {
-        sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+        sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
             &format!("acp:gen:{index}"),
             index * 10,
             1_000,
@@ -2077,7 +2118,7 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
     assert_eq!(sink.execution(), &execution);
     let native = sink.native_call_sink(Some("run-1".into()))?;
     let admitted_before = fixture.calls.admitted_ticket();
-    native.publish(native_event("attempt-1", 40, "0.4")?);
+    let _ = native.try_admit_receipt(native_event("attempt-1", 40, "0.4")?);
     tokio::time::timeout(Duration::from_secs(60), async {
         while fixture.calls.admitted_ticket() <= admitted_before {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -2157,12 +2198,12 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     let sink = fixture.service.bind(member.execution("instance-1"));
     let native = sink.native_call_sink(Some("run-1".into()))?;
     let admitted = fixture.calls.admitted_ticket();
-    native.publish(native_generation_event("attempt-1", 0, 40, "0.4")?);
-    native.publish(native_generation_event("attempt-1", 1, 48, "0.5")?);
+    let _ = native.try_admit_receipt(native_generation_event("attempt-1", 0, 40, "0.4")?);
+    let _ = native.try_admit_receipt(native_generation_event("attempt-1", 1, 48, "0.5")?);
     for _ in 0..100 {
-        native.publish(native_generation_event("attempt-1", 0, 40, "0.4")?);
+        let _ = native.try_admit_receipt(native_generation_event("attempt-1", 0, 40, "0.4")?);
     }
-    native.publish(native_generation_event("attempt-1", 1, 48, "9.9")?);
+    let _ = native.try_admit_receipt(native_generation_event("attempt-1", 1, 48, "9.9")?);
     settle_native(&fixture.calls, admitted, 103).await?;
     assert_eq!(
         fixture.calls.admitted_ticket(),
@@ -2175,7 +2216,22 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     assert_eq!(snapshot.totals.measured.output_tokens.known, 88);
     assert_eq!(
         snapshot.totals.measured.output_tokens.completeness,
-        Completeness::Complete
+        Completeness::Partial
+    );
+    assert!(
+        snapshot
+            .totals
+            .measured
+            .output_tokens
+            .reasons
+            .contains(crate::CoverageReason::LedgerAdmissionGap)
+    );
+    assert!(
+        snapshot
+            .health
+            .admission_gaps
+            .iter()
+            .any(|gap| gap.reason == crate::AdmissionGapReason::Conflict)
     );
     let usd = &snapshot.costs.standard.amounts[0];
     assert_eq!(usd.estimated_amount, Some(Decimal::from_str_exact("0.9")?));
@@ -2266,8 +2322,8 @@ impl any_agent::model::ModelSession for TelemetryScript {
         request: any_agent::model::ModelRequest,
     ) -> Result<any_agent::model::PreparedModelCall, any_agent::model::ModelError> {
         use any_agent::model::{ApiStatsObservation, ModelStepOutput};
-        let telemetry = request
-            .stream
+        let stream = request.stream;
+        let telemetry = stream
             .as_ref()
             .and_then(|stream| stream.api_telemetry().cloned());
         *self
@@ -2279,8 +2335,18 @@ impl any_agent::model::ModelSession for TelemetryScript {
         let mut release = self.release.take();
         let samples = std::mem::take(&mut self.samples);
         Ok(any_agent::model::PreparedModelCall::new(async move {
+            let _keep_stream = stream;
+            let mut last_attempt: Option<u32> = None;
             for (transport_attempt, elapsed_ms, output_tokens) in samples {
                 if let Some(telemetry) = &telemetry {
+                    if last_attempt != Some(transport_attempt) {
+                        telemetry.publish(
+                            transport_attempt,
+                            elapsed_ms,
+                            ApiStatsObservation::Submitted,
+                        );
+                        last_attempt = Some(transport_attempt);
+                    }
                     telemetry.publish(
                         transport_attempt,
                         elapsed_ms,
@@ -2344,6 +2410,12 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
             .service
             .bind_native_execution(execution.clone(), &thread, Some("run-1".into()))?;
     thread.install_api_call_sink(Arc::new(native));
+    // With on-demand API_LIVE_CHANGED observation, live samples attach while observed.
+    assert!(fixture.service.observe_thread("thread-unknown")?.is_none());
+    let mut subscription = fixture
+        .service
+        .observe_thread(member.thread_id.as_str())?
+        .expect("directory member");
     let run = tokio::spawn({
         let thread = thread.clone();
         async move {
@@ -2372,11 +2444,9 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
     );
     assert_eq!(first.transport_attempt, 0);
     assert!(first.live_rate.is_none());
-    assert_eq!(first.context_used_tokens, Some(112));
     release.send(()).await?;
     let second = wait_live(&fixture, agent, |active| active.elapsed_ms == 2_000).await?;
     assert!(rate_is(&second, 24, 1_000));
-    assert_eq!(second.context_used_tokens, Some(136));
     assert!(second.source_sequence > first.source_sequence);
     release.send(()).await?;
     let third = wait_live(&fixture, agent, |active| {
@@ -2398,8 +2468,7 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
         .await?
         .expect("turn task")?;
 
-    // Live 只在内存：没有订阅者、没有 GUI，也没有任何账本写入。无观察者时读端不发布 Live
-    // 快照，但 reducer 已持有最新前台状态（订阅一建立即作为基线交付）。
+    // Live 只在内存：没有写账本。
     assert!(
         !fixture
             .calls
@@ -2408,37 +2477,10 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
             .exists
     );
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
-    assert!(
-        snapshot.active.is_none(),
-        "Live is published to observers only"
-    );
     assert!(snapshot.last_completed.is_none());
     assert!(!snapshot.health.live_gap);
-    let collected = fixture
-        .service
-        .inner
-        .projection
-        .live_active(agent)
-        .expect("collected without observers");
-    assert!(rate_is(&collected, 8, 100));
-    assert_eq!(collected.context_used_tokens, Some(116));
 
-    // 目录是 thread → Agent 的权威解析：按 thread 订阅得到同一前台状态；未知 thread 不伪造订阅。
-    assert!(fixture.service.observe_thread("thread-unknown")?.is_none());
-    let mut subscription = fixture
-        .service
-        .observe_thread(member.thread_id.as_str())?
-        .expect("directory member");
-    let observed = subscription
-        .next()
-        .await
-        .context("thread baseline")?
-        .statistics;
-    let active = observed.active.as_ref().expect("foreground state");
-    assert!(rate_is(active, 8, 100));
-    assert_eq!(active.context_used_tokens, Some(116));
-
-    // 执行实例关闭：转发任务停止、前台状态清除；租约结束后 Live 输入被拒绝且不复活前台。
+    // 执行实例关闭：前台状态清除；租约结束后 Live 输入被拒绝且不复活前台。
     let sink = StatisticsSink::new(
         fixture
             .service
@@ -2547,19 +2589,16 @@ async fn native_execution_end_revokes_the_lease_before_the_cancellable_join() ->
             "the execution is registered and live before it ends"
         );
 
-        // 单次 poll、不让出执行器：转发任务收到取消令牌后还没有机会被重新 poll，等待因此一定
-        // Pending（`#[tokio::test]` 的 current_thread 运行时）；此时租约必须已经结束。
+        // LiveForwarder is deleted: end_native_execution revokes the lease and clears foreground
+        // state synchronously on its very first poll with no background join to await.
         let waker = futures::task::noop_waker();
         let mut cx = std::task::Context::from_waker(&waker);
         let mut end = Box::pin(fixture.service.end_native_execution(&execution));
         assert!(
-            end.as_mut().poll(&mut cx).is_pending(),
-            "only the forwarder join is awaited"
+            end.as_mut().poll(&mut cx).is_ready(),
+            "revocation completes synchronously with no forwarder task to join"
         );
-        assert!(
-            !registered(),
-            "the lease is revoked before the join completes"
-        );
+        assert!(!registered(), "the lease is revoked synchronously");
         assert!(!live(), "the foreground state ended with the lease");
         drop(end);
 
@@ -2590,99 +2629,141 @@ async fn native_execution_end_revokes_the_lease_before_the_cancellable_join() ->
 }
 
 #[tokio::test]
-async fn native_forwarder_drops_the_baseline_on_lag_and_ends_when_the_bus_closes() -> Result<()> {
+async fn native_live_source_subscribes_only_while_observed_and_isolates_live_gap() -> Result<()> {
     use any_agent::thread::current::RuntimeEpoch;
-    use any_agent::thread::{ApiStatsBatch, ApiStatsObservation, ApiStatsSubscription};
-    use tokio::sync::broadcast;
-    use tokio_util::sync::CancellationToken;
+    use any_agent::thread::{
+        API_LIVE_CHANGED, ApiLiveCut, ApiLivePhase, ApiLiveSample, ThreadExecutionKey,
+    };
+    use std::sync::Mutex;
+
+    #[derive(Debug)]
+    struct MockLiveSource {
+        bus: pl_bus::Bus,
+        key: ThreadExecutionKey,
+        cut: Mutex<ApiLiveCut>,
+    }
+
+    impl MockLiveSource {
+        fn publish(&self, sample: ApiLiveSample) {
+            {
+                let mut guard = self.cut.lock().unwrap();
+                guard.revision = guard.revision.saturating_add(1);
+                guard.sample = Some(Arc::new(sample));
+            }
+            let _ = self.bus.notify(API_LIVE_CHANGED.at(self.key.clone()));
+        }
+
+        fn clear(&self) {
+            {
+                let mut guard = self.cut.lock().unwrap();
+                guard.revision = guard.revision.saturating_add(1);
+                guard.sample = None;
+            }
+            let _ = self.bus.notify(API_LIVE_CHANGED.at(self.key.clone()));
+        }
+    }
+
+    impl native::NativeLiveSource for MockLiveSource {
+        fn api_live_cut(&self) -> ApiLiveCut {
+            self.cut.lock().unwrap().clone()
+        }
+
+        fn subscribe_api_live_signal(
+            &self,
+        ) -> Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed> {
+            self.bus.subscribe(API_LIVE_CHANGED.at(self.key.clone()))
+        }
+    }
 
     let member = member("session-a", "agent-1", "thread-1", "root-1");
     let fixture = fixture(std::slice::from_ref(&member)).await?;
-    let sink = fixture.service.bind(member.execution("instance-1"));
-    let (telemetry, receiver) = broadcast::channel::<Arc<ApiStatsBatch>>(1);
-    let forwarder = tokio::spawn(native::forward(
-        Arc::downgrade(sink.lease()),
-        Arc::downgrade(&fixture.service.inner),
-        ApiStatsSubscription {
-            runtime_epoch: RuntimeEpoch::new(),
-            last_api_seq: 0,
-            receiver,
-        },
-        CancellationToken::new(),
-    ));
-    let publish = |api_seq: u64, elapsed_ms: u64, output_tokens: u64| {
-        let _ = telemetry.send(Arc::new(ApiStatsBatch {
-            thread_id: member.thread_id.as_str().into(),
-            runtime_epoch: RuntimeEpoch::new(),
-            turn_id: "turn-1".into(),
-            request_id: "attempt-1".into(),
-            transport_attempt: 0,
-            api_seq,
-            elapsed_ms,
-            observation: ApiStatsObservation::Usage {
-                totals: live_usage(output_tokens),
-                terminal: false,
-            },
-        }));
+    let bus = pl_bus::Bus::new();
+    let epoch = RuntimeEpoch::new();
+    let key = ThreadExecutionKey::new(Arc::from(member.thread_id.as_str()), epoch);
+    let source = Arc::new(MockLiveSource {
+        bus: bus.clone(),
+        key: key.clone(),
+        cut: Mutex::new(ApiLiveCut {
+            runtime_epoch: epoch,
+            revision: 0,
+            sample: None,
+        }),
+    });
+
+    let _native = fixture.service.bind_native_execution_with_source(
+        member.execution("instance-1"),
+        source.clone(),
+        Some(Arc::from("run-1")),
+    )?;
+    // Zero observers => zero live subscriptions on pl-bus.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!bus.has_subscribers(&API_LIVE_CHANGED.at(key.clone())));
+
+    let sample_at = |api_seq: u64, elapsed_ms: u64, output_tokens: u64| ApiLiveSample {
+        thread_id: Arc::from(member.thread_id.as_str()),
+        runtime_epoch: epoch,
+        turn_id: Arc::from("turn-1"),
+        request_id: Arc::from("attempt-1"),
+        transport_attempt: 0,
+        api_seq,
+        phase: ApiLivePhase::Streaming,
+        elapsed_ms,
+        cumulative_output_tokens: Some(output_tokens),
+        context_used_tokens: None,
+        context_size_tokens: None,
+        usage_status: Some(any_agent::usage::UsageStatus::Partial),
+        foreground: true,
     };
-    let health = || {
-        fixture
-            .service
-            .inner
-            .projection
-            .current(&member.agent)
-            .map(|(snapshot, _)| snapshot.health)
-            .expect("bound slot")
-    };
-    let agent = &member.agent;
 
-    publish(1, 1_000, 1_000);
-    let first = wait_live(&fixture, agent, |active| active.elapsed_ms == 1_000).await?;
-    assert!(first.live_rate.is_none());
-    assert!(!health().live_gap);
-
-    // 转发任务停在 recv 上时一次灌满并溢出容量 1 的总线：它先收到 Lagged，再只拿到最新一条。
-    for api_seq in 2..=201 {
-        publish(api_seq, 2_000, 40);
-    }
-    let retained = wait_live(&fixture, agent, |active| active.elapsed_ms == 2_000).await?;
-    assert!(
-        retained.live_rate.is_none(),
-        "the sample after a lag only rebuilds the baseline"
-    );
-    assert!(health().live_gap);
-    publish(202, 2_100, 50);
-    let recomputed = wait_live(&fixture, agent, |active| active.elapsed_ms == 2_100).await?;
-    assert!(rate_is(&recomputed, 10, 100));
-    assert_eq!(recomputed.source_sequence, 202);
-
-    drop(telemetry);
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while sink.try_submit(StatisticsInput::Live(live_at(
-            "instance-1",
-            300,
-            3_000,
-            60,
-            0,
-        ))) != Err(StatisticsAdmissionError::Closed)
-        {
-            tokio::time::sleep(Duration::from_millis(2)).await;
+    // Baseline sample published before anyone observes is picked up on demand when watch attaches.
+    source.publish(sample_at(1, 1_000, 100));
+    let mut watch = fixture
+        .service
+        .subscribe_agent_watch(member.agent.clone())
+        .await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !bus.has_subscribers(&API_LIVE_CHANGED.at(key.clone())) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await?;
-    assert!(
-        fixture
+    let first = wait_live(&fixture, &member.agent, |active| active.elapsed_ms == 1_000).await?;
+    assert!(first.live_rate.is_none());
+
+    source.publish(sample_at(2, 1_100, 110));
+    let second = wait_live(&fixture, &member.agent, |active| active.elapsed_ms == 1_100).await?;
+    assert!(rate_is(&second, 10, 100));
+
+    // Explicit `None` cut clears foreground state and differential baseline with no stale speed.
+    source.clear();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture
             .service
             .inner
             .projection
             .live_active(&member.agent)
-            .is_none(),
-        "a closed bus ends the execution's live state"
-    );
-    tokio::time::timeout(Duration::from_secs(10), forwarder)
-        .await?
-        .expect("forwarding task");
-    drop(sink);
+            .is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+
+    // Dropping the last observer releases the on-demand Signal subscription immediately.
+    let _ = watch.mark_current();
+    drop(watch);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while bus.has_subscribers(&API_LIVE_CHANGED.at(key.clone())) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+
+    // Live gap never leaks into durable admission_gaps or statistics_gap.
+    let snap = fixture.service.query_agent(member.agent.clone()).await?;
+    assert!(!snap.health.statistics_gap);
+    assert!(snap.health.admission_gaps.is_empty());
+
     fixture.close().await
 }
 
@@ -2728,9 +2809,9 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
         .bind(second.clone())
         .native_call_sink(Some("run-b".into()))?;
     let admitted = fixture.calls.admitted_ticket();
-    native_first.publish(native_event("attempt-a", 10, "0.1")?);
-    native_second.publish(native_event("attempt-b-1", 20, "0.2")?);
-    native_second.publish(native_event("attempt-b-2", 30, "0.3")?);
+    let _ = native_first.try_admit_receipt(native_event("attempt-a", 10, "0.1")?);
+    let _ = native_second.try_admit_receipt(native_event("attempt-b-1", 20, "0.2")?);
+    let _ = native_second.try_admit_receipt(native_event("attempt-b-2", 30, "0.3")?);
     settle_native(&fixture.calls, admitted, 3).await?;
 
     let first_key = CallAgentKey::new(
@@ -2817,5 +2898,172 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
             .count(),
         1
     );
+    fixture.close().await
+}
+
+#[tokio::test]
+async fn shutdown_records_writer_closed_once_and_invalid_live_clears_baseline() -> Result<()> {
+    use any_agent::thread::current::RuntimeEpoch;
+    use any_agent::thread::{
+        API_LIVE_CHANGED, ApiLiveCut, ApiLivePhase, ApiLiveSample, ThreadExecutionKey,
+    };
+    use std::sync::Mutex;
+
+    #[derive(Debug)]
+    struct MockSource {
+        bus: pl_bus::Bus,
+        key: ThreadExecutionKey,
+        cut: Mutex<ApiLiveCut>,
+    }
+
+    impl MockSource {
+        fn publish(&self, sample: ApiLiveSample) {
+            {
+                let mut guard = self.cut.lock().unwrap();
+                guard.revision = guard.revision.saturating_add(1);
+                guard.sample = Some(Arc::new(sample));
+            }
+            let _ = self.bus.notify(API_LIVE_CHANGED.at(self.key.clone()));
+        }
+    }
+
+    impl native::NativeLiveSource for MockSource {
+        fn api_live_cut(&self) -> ApiLiveCut {
+            self.cut.lock().unwrap().clone()
+        }
+
+        fn subscribe_api_live_signal(
+            &self,
+        ) -> Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed> {
+            self.bus.subscribe(API_LIVE_CHANGED.at(self.key.clone()))
+        }
+    }
+
+    let member = member("session-a", "agent-ver", "thread-ver", "root-ver");
+    let fixture = fixture(std::slice::from_ref(&member)).await?;
+    let bus = pl_bus::Bus::new();
+    let epoch = RuntimeEpoch::new();
+    let key = ThreadExecutionKey::new(Arc::from(member.thread_id.as_str()), epoch);
+    let source = Arc::new(MockSource {
+        bus: bus.clone(),
+        key: key.clone(),
+        cut: Mutex::new(ApiLiveCut {
+            runtime_epoch: epoch,
+            revision: 0,
+            sample: None,
+        }),
+    });
+    let execution = member.execution("inst-ver");
+    let _native = fixture.service.bind_native_execution_with_source(
+        execution.clone(),
+        source.clone(),
+        Some(Arc::from("run-ver")),
+    )?;
+    let sink = StatisticsSink::new(
+        fixture
+            .service
+            .inner
+            .leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&execution)
+            .cloned()
+            .expect("registered lease"),
+    );
+    let watch = fixture
+        .service
+        .subscribe_agent_watch(member.agent.clone())
+        .await?;
+    let mut committed_wake = fixture
+        .service
+        .inner
+        .wake_bus
+        .subscribe(wake::StatisticsWakeScope::Committed)?;
+    // Wait for on-demand subscription attach.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !bus.has_subscribers(&API_LIVE_CHANGED.at(key.clone())) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+
+    let sample = |api_seq, elapsed_ms, output_tokens, status| ApiLiveSample {
+        thread_id: Arc::from(member.thread_id.as_str()),
+        runtime_epoch: epoch,
+        turn_id: Arc::from("t1"),
+        request_id: Arc::from("r1"),
+        transport_attempt: 0,
+        api_seq,
+        phase: ApiLivePhase::Streaming,
+        elapsed_ms,
+        cumulative_output_tokens: Some(output_tokens),
+        context_used_tokens: None,
+        context_size_tokens: None,
+        usage_status: Some(status),
+        foreground: true,
+    };
+    source.publish(sample(1, 1_000, 10, any_agent::usage::UsageStatus::Partial));
+    let _ = wait_live(&fixture, &member.agent, |a| a.elapsed_ms == 1_000).await?;
+    source.publish(sample(2, 1_100, 20, any_agent::usage::UsageStatus::Partial));
+    let second = wait_live(&fixture, &member.agent, |a| a.elapsed_ms == 1_100).await?;
+    assert!(rate_is(&second, 10, 100));
+
+    // Item 4: Invalid usage_status clears the differential baseline.
+    source.publish(sample(
+        3,
+        1_200,
+        999,
+        any_agent::usage::UsageStatus::Invalid,
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture
+            .service
+            .inner
+            .projection
+            .live_active(&member.agent)
+            .is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+
+    // Drain any prior wake before checking watch drop does NOT emit Committed wake (Item 5).
+    committed_wake.mark_current();
+    drop(watch);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while bus.has_subscribers(&API_LIVE_CHANGED.at(key.clone())) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), committed_wake.changed())
+            .await
+            .is_err(),
+        "dropping AgentStatisticsWatch must not emit a spurious Committed wake"
+    );
+
+    // Item 2: Shutdown rejection records WriterClosed once, never double-records PostLeaseRejected.
+    fixture.service.request_close();
+    assert_eq!(
+        sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(terminal(
+            "acp:shutdown:1",
+            5,
+            100,
+        )))),
+        Err(StatisticsAdmissionError::Closed)
+    );
+    let material = fixture
+        .calls
+        .read_agent_material(&member.storage_key())
+        .await?;
+    assert_eq!(material.admission_gaps.len(), 1);
+    assert_eq!(
+        material.admission_gaps[0].reason,
+        crate::AdmissionGapReason::WriterClosed
+    );
+    assert_eq!(material.admission_gaps[0].count, 1);
+
     fixture.close().await
 }

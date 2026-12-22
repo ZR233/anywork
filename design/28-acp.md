@@ -271,7 +271,7 @@ ACP 显示继续观察协议会话和所属 Agent 的统计值。ACP 账本提�
 ACP 和 Native 的统计入口最终进入同一 `StatisticsService`。ACP 保留实际接入、估算与对端报送的证据边界。会话费用按 `SessionId` 读取调用库已提交的主键汇总和费用事实修订，全局模型性能独立物化。两者均无需枚举或激活 ACP 成员。原 ACP 观测及双维账本事实继续由原写入路径持有。 调用写入器在同一次事务中保留报告与价格事实，并更新目标智能体和会话的有效累计。远端会话的当前费用状态保存费率证据、累计基线、最近顺序守卫、覆盖及缺口。追加报告只读取对应远端会话的当前状态，历史金额变动留给显式分析。归属明确的普通提示词按现有覆盖分别决定标准费用和实际费用贡献。已接受的金额或证据变化以累计基线与当前值更新本报告贡献。同一覆盖范围、同等级证据的同额报告只推进顺序守卫，改报金额须有更强证据或新增覆盖；覆盖或归属发生变化时才重选受影响的区间或远端。归属未知的提示词保有自身贡献，若可能与同账号远端报告重叠，则调整对应规则的阻断计数。只有从无阻断变成有阻断，或最后一个阻断解除时，才重新选择已有提示词。等额模型补证更新分析归属与会话费用修订，纯用量或计时补证沿用原费用修订。
 
 
-`pl-acp` 通过可选的 `OpenRequest.on_statistics_observation`（`OnStatisticsObservation`）交付协议边界的原始统计事实。会话在锁内确定事实归属，在锁外交付。回调使用 `try_send` 等非阻塞的有界受理方式。消费者按 run 匹配事实，首条用量或终态可以早于 `PromptStarted` 到达。User 和 Host 发给对端的 prompt 都产生统计记录。
+`pl-acp` 通过可选的 `OpenRequest.statistics`（`Arc<dyn AcpStatisticsPort>`）交付协议边界的类型化原始统计事实，不再暴露任意同步回调 hook。会话在锁内确定事实归属，在锁外调用对应方法；终态与关闭方法返回 `Result<(), AcpAdmissionError>`，受理拒绝以结构化日志与缺口记录保留，绝不阻塞或中断对端协议。消费者按 run 匹配事实，首条用量或终态可以早于 `PromptStarted` 到达。User 和 Host 发给对端的 prompt 都产生统计记录。
 
 | 事实 | 含义 |
 | --- | --- |
@@ -285,7 +285,7 @@ ACP 和 Native 的统计入口最终进入同一 `StatisticsService`。ACP 保�
 
 终态回调在原运行身份仍可证明时冻结 model、effort、account、run、完成时间与对应的提示身份；不使用 `watch<latest completion>` 作为唯一终态采集通道，因为快速连续的 prompt 可能被合并。原 owner 继续保留协议所需的 `latest_usage`、`latest_cost` 与 `latest_text_performance`，会话信息快照（`AcpSessionInfoSnapshot`）在运行期维护最近一次读数，重新附着驻留会话时由 `Accepted.infoSnapshot` 和 `AcpBusinessSnapshot` 交付；这些快照只承担协议自身的上下文与费用读数，冷启动或冷恢复从当前实例重新采集，不再从已识别服务读取实测速度，也不作为吞吐来源。
 
-Studio 为每个 ACP 执行实例绑定一个统计适配器，把上述事实转换为统一统计输入，经绑定 Agent 身份的写端交给唯一统计服务：`TextProgress` 成为 `Evidence::Estimated` 的 Live（正文继续按每四个 Unicode 标量约计一个词元，向上取整），`UsageUpdate` 只带上下文 used/size 的 Live 与 `AcpCost`，`PromptCompleted`/`SessionClosed` 成为每个 prompt 恰好一条的 `Terminal`（`record_id = acp:{generation}:{sequence}`，`generation` 全局唯一且实例内稳定；`SessionClosed` 在本地发出过取消时为 Cancelled，否则为 Unknown，绝不是成功）。成功且有正文时，终态携带正文估算的输出词元与 prompt 响应时间（从发出 prompt 到收到响应）；`configured_model` 只是配置身份，`sent_model`/`reported_model`、缓存与输入词元保持未知，`call_count` 在没有实测时为未知。受理失败只标记该 Agent 的统计健康缺口，绝不中断 prompt。
+Studio 为每个 ACP 执行实例绑定一个统计适配器（实现 `AcpStatisticsPort`），把上述事实转换为统一准入契约，经绑定 Agent 身份的写端交给唯一统计服务：`TextProgress` 成为 `Evidence::Estimated` 的 Live（正文继续按每四个 Unicode 标量约计一个词元，向上取整），`UsageUpdate` 只带上下文 used/size 的 Live 与 `StatisticsFact::AcpCost`，`PromptCompleted`/`SessionClosed` 成为每个 prompt 恰好一条的 `StatisticsFact::AcpTerminal`（`record_id = acp:{generation}:{sequence}`，`generation` 全局唯一且实例内稳定；`SessionClosed` 在本地发出过取消时为 Cancelled，否则为 Unknown，绝不是成功），AGY 实测经 `StatisticsFact::AcpGeneration` 受理。所有持久事实经 `try_submit_fact` 返回 `Result<AdmissionTicket, StatisticsAdmissionError>`。成功且有正文时，终态携带正文估算的输出词元与 prompt 响应时间（从发出 prompt 到收到响应）；`configured_model` 只是配置身份，`sent_model`/`reported_model`、缓存与输入词元保持未知，`call_count` 在没有实测时为未知。受理失败显式记录该 Agent 的持久化准入缺口（`statistics_admission_gaps`），绝不中断 prompt。
 
 ACP 账号在配置 v36 中同样支持显式 `billing_policy` 配置，其费用在双维账本中严格区分标准与实际口径（服务商对端上报成本属于 `Actual` 确认/上报证据，绝不冒充官方标准目录费率，也不把 Native 估算与 ACP 上报混算相加）。ACP 费用按真实账号、远端会话与币种分组，归属规则在唯一 writer 内按持久化状态完成。已确认新建的远端会话 baseline 为零，全部对端报告归本 Agent；加载或接管的远端会话在本地没有先前状态时，首个有效报告成为 baseline（保留 reported 金额），之前的费用留给对端、历史标为不完整；本地已有状态则继续同一累计流，不重设 baseline。归属金额为 `reported − baseline`；重复或省略不增加，同一来源金额倒退保留上次有效结果并标记不完整，不猜测重置；更换币种独立记录并标记无法判断是否重叠的缺口，不同币种不相加；另一 Agent 已绑定的远端会话拒绝重复归属；已结束执行实例的迟到报告被拒绝。没有报告而有调用时费用为未知，不按 Native 价格估算。对端累计金额可能包含外部使用，在费用明细中单独展示为「对端累计报告」。ACP 状态栏读取智能体统计快照中已提交的分币种归属金额，缺失或不完整时明确标记。
 

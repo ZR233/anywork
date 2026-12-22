@@ -62,8 +62,14 @@ impl Drop for PerformanceObserver {
 }
 
 impl GlobalStatisticsProjection {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(calls: CallsStore, owner_epoch: String) -> Self {
-        Self::with_wake(calls, owner_epoch, StatisticsWakeBus::new())
+        Self::with_bus(calls, owner_epoch, pl_bus::Bus::new())
+    }
+
+    /// Constructs the global projection over a caller-owned shared [`pl_bus::Bus`].
+    pub fn with_bus(calls: CallsStore, owner_epoch: String, bus: pl_bus::Bus) -> Self {
+        Self::with_wake(calls, owner_epoch, StatisticsWakeBus::new(bus))
     }
 
     /// The owner's wake bus: committed material wakes this projection, published material
@@ -277,7 +283,6 @@ impl GlobalStatisticsProjection {
             tracing::warn!(%error, "failed to finish call statistics before final publication");
         }
         self.publish_projection().await;
-        self.wake.close();
         Ok(())
     }
 

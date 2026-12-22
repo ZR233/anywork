@@ -7,6 +7,9 @@ Future<ObservationSource> _openFrbObservation(
   ClientResourceId resourceId,
 ) async {
   final bridgeRequest = switch (StudioObservation.of(request)) {
+    StudioObservation.agentStatistics => _Request.agentStatistics(
+      agentKeyToFrb(request.key as AgentKey),
+    ),
     StudioObservation.tokenSpeed => _Request.tokenSpeed(
       agentKeyToFrb(request.key as AgentKey),
     ),
@@ -144,6 +147,11 @@ Object decodeFrbObservationValue(
   ObservationRequest<Object?> request,
   BridgeObservationValue value,
 ) => switch ((StudioObservation.of(request), value)) {
+  (
+    StudioObservation.agentStatistics,
+    BridgeObservationValue_AgentStatistics(:final field0),
+  ) =>
+    agentSnapshotFromFrb(field0),
   (
     StudioObservation.tokenSpeed,
     BridgeObservationValue_TokenSpeed(:final field0),

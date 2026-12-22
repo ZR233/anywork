@@ -89,7 +89,7 @@ impl Agent {
         AgentBuilder::new(target)
     }
 
-    /// Starts an empty owner. A host can install a model later using a runtime bundle.
+    /// Starts an empty owner with a private `pl-bus`. A host can install a model later using a runtime bundle.
     pub fn start_without_model(id: String) -> Result<Self, CurrentError> {
         AgentHost::start_current(id, None).map(|host| Self {
             host,
@@ -97,9 +97,34 @@ impl Agent {
         })
     }
 
-    /// Restores a paused owner without opening a model session or starting saved work.
+    /// Starts an empty owner attached to a caller-owned shared `pl-bus` (`owns_bus = false`).
+    /// The owner retires only its own keys on close and never closes the shared bus.
+    pub fn start_without_model_with_bus(
+        id: String,
+        bus: pl_bus::Bus,
+    ) -> Result<Self, CurrentError> {
+        AgentHost::start_current_with_bus(id, None, bus).map(|host| Self {
+            host,
+            limits: RunLimits::default(),
+        })
+    }
+
+    /// Restores a paused owner with a private `pl-bus` without opening a model session or starting saved work.
     pub fn restore_without_model(state: AgentState) -> Result<Self, CurrentError> {
         AgentHost::restore_current(state.into_current(), None).map(|host| Self {
+            host,
+            limits: RunLimits::default(),
+        })
+    }
+
+    /// Restores a paused owner attached to a caller-owned shared `pl-bus` (`owns_bus = false`)
+    /// without opening a model session or starting saved work.
+    /// The owner retires only its own keys on close and never closes the shared bus.
+    pub fn restore_without_model_with_bus(
+        state: AgentState,
+        bus: pl_bus::Bus,
+    ) -> Result<Self, CurrentError> {
+        AgentHost::restore_current_with_bus(state.into_current(), None, bus).map(|host| Self {
             host,
             limits: RunLimits::default(),
         })

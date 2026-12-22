@@ -141,6 +141,7 @@ pub async fn fixture(
     let events = StudioDirectoryState::new(
         store,
         writer,
+        pl_bus::Bus::new(),
         crate::directory_state::test_support::validate_lease,
     );
     events.initialize_directories().await?;

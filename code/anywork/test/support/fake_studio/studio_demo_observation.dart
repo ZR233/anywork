@@ -159,6 +159,10 @@ extension on DemoStudioTransport {
     });
 
     final source = switch (observation) {
+      _Topic.agentStatistics => _DemoLatestSource(
+        resourceId,
+        _agentStatisticsFrame(request),
+      ),
       _Topic.tokenSpeed => _DemoLatestSource(
         resourceId,
         _tokenSpeedFrame(request),
@@ -232,6 +236,25 @@ extension on DemoStudioTransport {
     };
     if (lspActivityLoop && observation == _Topic.lsp) _startLspActivityLoop();
     return source;
+  }
+
+  ObservationRawFrame _agentStatisticsFrame(
+    ObservationRequest<Object?> request,
+  ) {
+    final key = request.key as AgentKey;
+    final snapshot = DemoAgentStatisticsPort.buildFixtureSnapshot(
+      key,
+      readRuntime: statisticsRuntime,
+      ownerEpoch: _ownerEpoch,
+    );
+    if (snapshot == null) {
+      return _observationDeleted(request.resourceKey);
+    }
+    return _observationSnapshot(
+      request.resourceKey,
+      snapshot.revision,
+      snapshot,
+    );
   }
 
   ObservationRawFrame _tokenSpeedFrame(ObservationRequest<Object?> request) {

@@ -2,6 +2,7 @@
 //! query contract. The types only carry data; every fold lives in [`crate::reducer`].
 
 use pl_model_types::model::{CostKind, Currency, Decimal, UsageCosts, decimal_string};
+use pl_model_types::usage::{CoverageReason, CoverageReasons, FieldCoverage, UsageField};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentKey;
@@ -115,50 +116,96 @@ pub struct CompletedStatistics {
     pub evidence: Evidence,
 }
 
-/// How much of a value is actually known; `Partial` always means "a known part".
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Completeness {
-    Complete,
-    Partial,
-    /// Nothing was ever reported; `known` is not a zero and must not be displayed as one.
-    #[default]
-    Unknown,
+pub use pl_model_types::usage::Completeness;
+
+fn reasons_empty(reasons: &CoverageReasons) -> bool {
+    reasons.is_empty()
 }
 
-/// A counter that distinguishes "known to be zero" from "never reported".
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+/// A counter that distinguishes "known to be zero" from "never reported" with per-field coverage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnownCounter {
-    /// Sum of the reported values; meaningful only when `completeness` is not `Unknown`.
+    /// Exact representable sum of reported (and non-terminal lower-bound) values;
+    /// `0` when `completeness` is `Unknown` or when `overflow` is `true` (never saturated).
     pub known: u64,
     pub completeness: Completeness,
-    /// An observation without this field was already folded; the next reported value makes the
-    /// counter partial instead of complete.
-    #[serde(skip)]
-    pub(crate) unreported: bool,
+    /// Count of valid final measured observations (including explicit `0`).
+    #[serde(default)]
+    pub covered: u64,
+    /// Denominator of applicable observations (excluding `not_applicable` and `estimated`).
+    #[serde(default)]
+    pub applicable: u64,
+    /// Finite sorted reasons explaining why this counter is not `Complete`.
+    #[serde(default, skip_serializing_if = "reasons_empty")]
+    pub reasons: CoverageReasons,
+    /// `true` when the exact `u128` sum cannot be represented as `u64` (never saturated).
+    #[serde(default)]
+    pub overflow: bool,
 }
 
 impl KnownCounter {
-    /// Builds a counter from persisted material; [`KnownCounter::record`] derives the
-    /// completeness of newly folded observations.
+    /// Builds a simple counter for unit counts or test fixtures.
     pub const fn new(known: u64, completeness: Completeness) -> Self {
+        let count = if matches!(completeness, Completeness::Unknown) {
+            0
+        } else {
+            1
+        };
         Self {
             known,
             completeness,
-            unreported: matches!(completeness, Completeness::Partial),
+            covered: count,
+            applicable: count,
+            reasons: CoverageReasons::EMPTY,
+            overflow: false,
         }
     }
-}
 
-/// Equality covers the published value only; the fold bookkeeping is not part of it.
-impl PartialEq for KnownCounter {
-    fn eq(&self, other: &Self) -> bool {
-        self.known == other.known && self.completeness == other.completeness
+    /// Projects a [`FieldCoverage`] accumulator into a public counter without saturating.
+    pub fn from_coverage(coverage: &FieldCoverage, has_admission_gap: bool) -> Self {
+        let (known, overflow) = coverage.known_u64();
+        let covered = coverage.covered();
+        let applicable = coverage.applicable();
+        let effective_gap =
+            has_admission_gap && (applicable > 0 || covered > 0 || coverage.non_terminal > 0);
+        let mut reasons = coverage.reasons(effective_gap);
+        let completeness = if overflow {
+            reasons.insert(CoverageReason::Overflow);
+            if covered > 0 || coverage.non_terminal > 0 {
+                Completeness::Partial
+            } else {
+                Completeness::Unknown
+            }
+        } else {
+            coverage.completeness(effective_gap)
+        };
+        Self {
+            known: if completeness == Completeness::Unknown || overflow {
+                0
+            } else {
+                known
+            },
+            completeness,
+            covered,
+            applicable,
+            reasons,
+            overflow,
+        }
+    }
+
+    /// Attaches `LedgerAdmissionGap` and demotes `Complete` to `Partial` without altering known values.
+    pub fn with_admission_gap(mut self) -> Self {
+        if self.applicable == 0 && self.completeness == Completeness::Unknown {
+            return self;
+        }
+        self.reasons.insert(CoverageReason::LedgerAdmissionGap);
+        if self.completeness == Completeness::Complete {
+            self.completeness = Completeness::Partial;
+        }
+        self
     }
 }
-
-impl Eq for KnownCounter {}
 
 /// Known token counters of one evidence population.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +216,8 @@ pub struct TokenCounters {
     pub cache_read_tokens: KnownCounter,
     pub cache_write_tokens: KnownCounter,
     pub reasoning_tokens: KnownCounter,
+    #[serde(default)]
+    pub total_tokens: KnownCounter,
 }
 
 /// Observation counts of one unit, classified by outcome.
@@ -181,7 +230,10 @@ pub struct OutcomeCounts {
     pub unknown: u64,
 }
 
-/// Native prompt-cache totals from samples with a comparable input/read pair.
+/// Native prompt-cache totals from valid final same-receipt `(input, cache_read)` pairs.
+///
+/// Missing `reasoning` or `cache_write` never contaminates this metric. Non-terminal and
+/// invalid pairs (`read + write > input`) are excluded from the trusted ratio.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeCacheUsage {
@@ -189,6 +241,38 @@ pub struct NativeCacheUsage {
     pub input_tokens: u64,
     pub read_tokens: u64,
     pub incomplete: bool,
+    #[serde(default)]
+    pub applicable_count: u64,
+    #[serde(default)]
+    pub non_terminal_count: u64,
+    #[serde(default)]
+    pub invalid_count: u64,
+    #[serde(default)]
+    pub unreported_count: u64,
+    #[serde(default)]
+    pub legacy_unknown_count: u64,
+    #[serde(default)]
+    pub overflow: bool,
+    #[serde(default, skip_serializing_if = "reasons_empty")]
+    pub reasons: CoverageReasons,
+}
+
+impl NativeCacheUsage {
+    /// Trusted hit ratio `read_tokens / input_tokens`, never `> 1.0`.
+    pub fn hit_rate(&self) -> Option<f64> {
+        (!self.overflow && self.input_tokens > 0 && self.read_tokens <= self.input_tokens)
+            .then(|| self.read_tokens as f64 / self.input_tokens as f64)
+    }
+
+    /// Marks durable admission gap on cache pair coverage without altering valid sums.
+    pub fn with_admission_gap(mut self) -> Self {
+        if self.applicable_count == 0 && self.sample_count == 0 {
+            return self;
+        }
+        self.incomplete = true;
+        self.reasons.insert(CoverageReason::LedgerAdmissionGap);
+        self
+    }
 }
 
 /// Known usage of one agent. Measured and estimated tokens are accumulated separately, and an
@@ -425,11 +509,92 @@ impl StatisticsGapKind {
     }
 }
 
+/// Bounded reason label persisted in `statistics_admission_gaps`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AdmissionGapReason {
+    QueueFull,
+    QueueBytes,
+    WriterClosed,
+    Unattributed,
+    Invalid,
+    Conflict,
+    Overflow,
+    WriterPanic,
+    PostLeaseRejected,
+}
+
+impl AdmissionGapReason {
+    /// Total number of distinct durable admission gap reasons (bounds fixed Global overflow buckets).
+    pub const COUNT: usize = 9;
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::QueueFull => "queueFull",
+            Self::QueueBytes => "queueBytes",
+            Self::WriterClosed => "writerClosed",
+            Self::Unattributed => "unattributed",
+            Self::Invalid => "invalid",
+            Self::Conflict => "conflict",
+            Self::Overflow => "overflow",
+            Self::WriterPanic => "writerPanic",
+            Self::PostLeaseRejected => "postLeaseRejected",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "queueFull" => Some(Self::QueueFull),
+            "queueBytes" => Some(Self::QueueBytes),
+            "writerClosed" => Some(Self::WriterClosed),
+            "unattributed" => Some(Self::Unattributed),
+            "invalid" => Some(Self::Invalid),
+            "conflict" => Some(Self::Conflict),
+            "overflow" => Some(Self::Overflow),
+            "writerPanic" => Some(Self::WriterPanic),
+            "postLeaseRejected" => Some(Self::PostLeaseRejected),
+            _ => None,
+        }
+    }
+}
+
+/// Attribution scope of a persisted admission-gap bucket.
+///
+/// Exact per-agent losses stay [`Self::Agent`]. Under extreme key/byte pressure, overflow
+/// collapses first to [`Self::Session`] and finally to fixed O(1) [`Self::Global`] buckets
+/// so memory stays strictly bounded without ever silently dropping a gap or attributing a
+/// shared count to an individual agent.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum AdmissionGapScope {
+    #[default]
+    Agent,
+    Session,
+    Global,
+}
+
+/// Bounded durable admission-gap summary for one `(scope, reason)` bucket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdmissionGapSummary {
+    #[serde(default)]
+    pub scope: AdmissionGapScope,
+    pub reason: AdmissionGapReason,
+    pub count: u64,
+    pub first_at: i64,
+    pub last_at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_record_ids: Vec<String>,
+}
+
 /// Independent health flags of one agent.
 ///
-/// A lost live sample is not a lost usage source, a pending commit is not a read failure, and a
-/// permanent loss is never cleared by a later successful read.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// A lost live sample (`live_gap`) is not a lost usage source (`statistics_gap` /
+/// `admission_gaps`), a pending commit is not a read failure, and a permanent loss is never
+/// cleared by a later successful read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatisticsHealth {
     pub live_gap: bool,
@@ -438,6 +603,19 @@ pub struct StatisticsHealth {
     pub statistics_gap: bool,
     pub read_failed: bool,
     pub measurement_unavailable: bool,
+    /// Transient uncertainty: durable gap watermark read retries exhausted; cleared on next fresh read.
+    #[serde(default)]
+    pub gaps_stale: bool,
+    /// Bounded persisted admission/writer gap summaries applicable to this agent (never includes `live_gap`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admission_gaps: Vec<AdmissionGapSummary>,
+}
+
+impl StatisticsHealth {
+    /// Whether this agent has a durable ledger admission/writer gap (never `live_gap`).
+    pub fn has_admission_gap(&self) -> bool {
+        !self.admission_gaps.is_empty()
+    }
 }
 
 /// Keyset-paged history request; no offset is accepted.
@@ -448,6 +626,12 @@ pub struct HistoryQuery {
     pub cursor: Option<HistoryCursor>,
     /// Page size between 1 and [`MAX_HISTORY_LIMIT`].
     pub limit: u32,
+    /// Return only calls that have missing/invalid/non-terminal/legacy field diagnostics.
+    #[serde(default)]
+    pub missing_only: bool,
+    /// Restrict results to calls with an issue affecting this specific usage field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<UsageField>,
 }
 
 impl Default for HistoryQuery {
@@ -455,6 +639,8 @@ impl Default for HistoryQuery {
         Self {
             cursor: None,
             limit: DEFAULT_HISTORY_LIMIT,
+            missing_only: false,
+            field: None,
         }
     }
 }

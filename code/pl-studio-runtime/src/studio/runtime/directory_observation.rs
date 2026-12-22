@@ -241,7 +241,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
         let writer = ThreadWriteBehindWriter::new(store.product().clone());
-        let events = StudioDirectoryState::new(store, writer);
+        let events = StudioDirectoryState::new(store, writer, pl_bus::Bus::new());
         events.initialize_directories().await?;
         Ok((temp, events))
     }

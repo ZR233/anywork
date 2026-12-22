@@ -5,7 +5,7 @@ use crate::studio::{StudioDirectoryState, StudioStore};
 use any_agent::thread::AgentHost;
 use anyhow::{Context, Result, bail};
 use pl_studio_session::native_delivery::{NativeObservation, ObservationSlot};
-use pl_studio_session::timeline::MetaEventBus;
+use pl_studio_session::timeline::ThreadPresentationSource;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -164,11 +164,11 @@ impl ConversationSource {
     }
 
     /// Borrows the registered projection's source without activating execution or waiting for disk.
-    pub(in crate::studio) async fn ready_bus(
+    pub(in crate::studio) async fn ready_source(
         &self,
         id: &str,
-        bus: &mut watch::Receiver<Option<MetaEventBus>>,
-    ) -> Result<Option<MetaEventBus>> {
+        source: &mut watch::Receiver<Option<ThreadPresentationSource>>,
+    ) -> Result<Option<ThreadPresentationSource>> {
         let owner = self.owner()?;
         let mut display_requested = None;
         loop {
@@ -190,7 +190,7 @@ impl ConversationSource {
                     pause.resume.cancelled().await;
                 }
             }
-            let current = bus.borrow_and_update().clone();
+            let current = source.borrow_and_update().clone();
             // A reader's old Arc does not prevent close and a new incarnation. Do not apply the
             // old owner's finished/error state to a source published while sampling the bus.
             let same_observation = {
@@ -252,7 +252,7 @@ impl ConversationSource {
                 biased;
                 () = owner.0.delivery_closed.cancelled() => bail!("Thread observation delivery closed"),
                 () = observation.deleted() => bail!("Thread observation deleted"),
-                changed = bus.changed() => changed.context("Thread observation source closed")?,
+                changed = source.changed() => changed.context("Thread observation source closed")?,
                 changed = request.failure.changed() => changed.context("Thread display attempts closed")?,
                 changed = progress.changed() => changed.context("Thread observation progress closed")?,
                 joined = observation.join() => joined?,
@@ -311,14 +311,17 @@ impl ThreadObservations {
         }))
     }
 
-    /// The live `MetaEventBus` of one observed Thread, if its projection owner was installed.
-    pub(in crate::studio) fn meta_bus(&self, id: &str) -> Option<MetaEventBus> {
+    /// The live `ThreadPresentationSource` of one observed Thread, if its projection owner was installed.
+    pub(in crate::studio) fn presentation_source(
+        &self,
+        id: &str,
+    ) -> Option<ThreadPresentationSource> {
         self.0
             .live
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
-            .and_then(|slot| slot.meta_bus())
+            .and_then(|slot| slot.presentation_source())
     }
 
     pub(in crate::studio) fn conversation_source(&self) -> ConversationSource {
@@ -332,8 +335,8 @@ impl ThreadObservations {
     }
 
     fn close_delivery(&self, id: &str) {
-        if let Some(bus) = self.meta_bus(id) {
-            self.observation_slot(id).retire_bus(&bus);
+        if let Some(source) = self.presentation_source(id) {
+            self.observation_slot(id).retire_source(&source);
         }
     }
 
@@ -410,12 +413,12 @@ impl ThreadObservations {
                 }
             }
         }
-        if let Some(bus) = slot.meta_bus() {
-            slot.retire_bus(&bus);
-            bus.close().await;
+        if let Some(source) = slot.presentation_source() {
+            slot.retire_source(&source);
+            source.close();
         }
         for observation in &observations {
-            observation.close_bus().await;
+            observation.close_presentation();
         }
         Ok(())
     }

@@ -1010,6 +1010,7 @@ impl Owner {
                 };
                 self.publish_snapshot();
                 self.handoff_final_current();
+                self.observation.close();
                 self.settle_drain_waiters();
                 reply_close_waiters(waiters, Ok(()));
                 return Ok(false);

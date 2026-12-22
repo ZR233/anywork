@@ -12,8 +12,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use any_agent::model::{ModelRecoveryPhase, ToolProgress};
-use any_agent::thread::{CoreLiveEvent, ExecutionPhase};
+use any_agent::model::{
+    AggregateChannel, ModelRecoveryPhase, ModelRecoveryStatus, ObservedPartIdentity,
+    ObservedPartKind, ToolProgress,
+};
+use any_agent::thread::{CoreLiveEvent, ExecutionPhase, ThreadLifecycle, ThreadSnapshot};
 
 use crate::history::{HistoryEventKind, HistoryEventRecord, HistoryTimelineRole};
 
@@ -59,6 +62,8 @@ struct State {
     stream_item_id: Option<String>,
     stream_started_at_ms: Option<i64>,
     stream_dirty: bool,
+    model_generation: u32,
+    coalesce_deadline: Option<tokio::time::Instant>,
     turn_active: bool,
     execution: Option<any_agent::thread::ActiveExecution>,
     owner_activity_observed: bool,
@@ -79,6 +84,19 @@ impl State {
         }
     }
 
+    fn arm_coalesce_deadline(&mut self) {
+        if self.coalesce_deadline.is_none() {
+            self.coalesce_deadline =
+                Some(tokio::time::Instant::now() + STREAMING_TEXT_COALESCE_INTERVAL);
+        }
+    }
+
+    fn sync_coalesce_deadline(&mut self) {
+        if !self.stream_dirty && !self.reasoning_dirty {
+            self.coalesce_deadline = None;
+        }
+    }
+
     fn clear_working_container(&mut self) {
         self.working_items.clear();
         self.positions.clear();
@@ -86,6 +104,7 @@ impl State {
         self.reasoning_buffers.clear();
         self.reasoning_dirty = false;
         self.working_started_at_ms = None;
+        self.sync_coalesce_deadline();
     }
 
     fn clear_stream_buffer(&mut self) {
@@ -94,6 +113,7 @@ impl State {
         self.stream_item_id = None;
         self.stream_started_at_ms = None;
         self.stream_dirty = false;
+        self.sync_coalesce_deadline();
     }
 
     fn enter_working(&mut self, now_ms: i64) {
@@ -121,6 +141,7 @@ impl State {
     fn enter_stopping(&mut self, now_ms: i64) {
         self.clear_working_container();
         self.clear_stream_buffer();
+        self.model_generation = 0;
         let started = match self.phase {
             Some(LiveStatusPhase::Stopping { started_at_ms }) => started_at_ms.or(Some(now_ms)),
             _ => Some(now_ms),
@@ -134,7 +155,297 @@ impl State {
         self.phase = Some(LiveStatusPhase::Idle);
         self.clear_working_container();
         self.clear_stream_buffer();
+        self.model_generation = 0;
         self.turn_active = false;
+    }
+
+    fn record_execution_ended(&mut self, run: any_agent::thread::ActiveExecution) {
+        if run.phase == ExecutionPhase::Stopping
+            && let Some(turn_id) = run.turn_id
+        {
+            self.stopped_turns.push_back(turn_id);
+            if self.stopped_turns.len() > 32 {
+                self.stopped_turns.pop_front();
+            }
+        }
+        self.ended_executions.push_back(run.id);
+        if self.ended_executions.len() > 32 {
+            self.ended_executions.pop_front();
+        }
+    }
+
+    fn apply_execution_ended(&mut self, execution_id: &str) -> bool {
+        if !self
+            .execution
+            .as_ref()
+            .is_some_and(|run| run.id == execution_id)
+        {
+            return false;
+        }
+        let run = self.execution.take().expect("matched live execution");
+        self.record_execution_ended(run);
+        self.enter_idle();
+        true
+    }
+
+    fn apply_run_activity(
+        &mut self,
+        exec: &any_agent::thread::ActiveExecution,
+        now_ms: i64,
+    ) -> bool {
+        self.owner_activity_observed = true;
+        if self.ended_executions.contains(&exec.id) {
+            return false;
+        }
+        let same = self
+            .execution
+            .as_ref()
+            .is_some_and(|current| current.id == exec.id);
+        if same && self.stopping() && exec.phase != ExecutionPhase::Stopping {
+            return false;
+        }
+        let already_stopping = same && self.stopping();
+        if !same && let Some(previous) = self.execution.take() {
+            self.record_execution_ended(previous);
+            self.clear_stream_buffer();
+            self.clear_working_container();
+            self.model_generation = 0;
+        }
+        self.execution = Some(exec.clone());
+        if exec.phase == ExecutionPhase::Stopping {
+            self.turn_active = true;
+            if already_stopping {
+                return false;
+            }
+            self.enter_stopping(now_ms);
+            true
+        } else if exec.phase == ExecutionPhase::AwaitingStorage {
+            // Storage-paused execution must not enter or restart `Working` ("思考中").
+            if matches!(self.current_phase(), LiveStatusPhase::Idle) && !self.turn_active {
+                return false;
+            }
+            self.enter_idle();
+            true
+        } else if !same || matches!(self.current_phase(), LiveStatusPhase::Idle) {
+            self.turn_active = true;
+            self.clear_stream_buffer();
+            self.enter_fresh_working(now_ms);
+            true
+        } else {
+            self.turn_active = true;
+            false
+        }
+    }
+
+    fn apply_model_recovery(
+        &mut self,
+        attempt_id: &str,
+        status: &ModelRecoveryStatus,
+        now_ms: i64,
+    ) -> bool {
+        match status.phase {
+            ModelRecoveryPhase::Repairing
+            | ModelRecoveryPhase::Waiting
+            | ModelRecoveryPhase::Retrying => {
+                let prev_started = match &self.phase {
+                    Some(LiveStatusPhase::Reconnecting { started_at_ms, .. }) => *started_at_ms,
+                    _ => None,
+                };
+                let next_phase = LiveStatusPhase::Reconnecting {
+                    attempt_id: attempt_id.to_owned(),
+                    message: status.message.clone().unwrap_or_default(),
+                    retry_after_ms: status.retry_after_ms,
+                    attempt: status.retry,
+                    max_attempts: status.max_retries,
+                    transport: status.transport.clone(),
+                    fallback_transport: status.fallback_transport.clone(),
+                    reason_kind: status.reason_kind.map(|kind| kind.as_str().to_owned()),
+                    started_at_ms: status.started_at_ms.or(prev_started).or(Some(now_ms)),
+                };
+                if self.phase.as_ref() == Some(&next_phase) {
+                    return false;
+                }
+                self.clear_stream_buffer();
+                self.clear_working_container();
+                self.phase = Some(next_phase);
+                true
+            }
+            ModelRecoveryPhase::Recovered
+            | ModelRecoveryPhase::Exhausted
+            | ModelRecoveryPhase::Failed
+            | ModelRecoveryPhase::Cancelled => {
+                self.clear_stream_buffer();
+                if self.turn_active {
+                    self.enter_fresh_working(now_ms);
+                } else {
+                    self.enter_idle();
+                }
+                true
+            }
+        }
+    }
+
+    fn clear_reconnecting(&mut self, now_ms: i64) -> bool {
+        if matches!(self.phase, Some(LiveStatusPhase::Reconnecting { .. })) {
+            if self.turn_active {
+                self.enter_fresh_working(now_ms);
+            } else {
+                self.enter_idle();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn apply_tool_progress_entry(
+        &mut self,
+        call_id: &str,
+        tool_id: &str,
+        progress: &ToolProgress,
+        now_ms: i64,
+    ) -> bool {
+        if !matches!(self.phase, Some(LiveStatusPhase::Working { .. })) {
+            return false;
+        }
+        let tail = tool_progress_tail(progress);
+        let observed_execution = progress.execution();
+        let index = self.working_items.iter().position(|member| {
+            matches!(member, WorkGroupMember::ToolCall { call_id: existing, .. } if existing == call_id)
+        });
+        let mut changed = false;
+        if let Some(WorkGroupMember::ToolCall {
+            result_preview,
+            execution,
+            ..
+        }) = index.and_then(|index| self.working_items.get_mut(index))
+        {
+            if execution.is_none()
+                && let Some(observed_execution) = observed_execution
+            {
+                *execution = Some(Box::new(observed_execution.clone()));
+                changed = true;
+            }
+            if let Some(tail) = tail
+                && result_preview.as_deref() != Some(tail.as_str())
+            {
+                *result_preview = Some(tail);
+                changed = true;
+            }
+        } else {
+            self.push_member(WorkGroupMember::ToolCall {
+                id: format!("call:{call_id}"),
+                seq: 0,
+                call_id: call_id.to_owned(),
+                turn_id: None,
+                tool_name: tool_id.to_owned(),
+                presentation_contract: None,
+                execution: observed_execution.cloned().map(Box::new),
+                status: "running".into(),
+                summary: tool_id.to_owned(),
+                arguments: None,
+                result_preview: tail,
+                payload_json: String::new(),
+                wait_json: None,
+                started_at_ms: Some(now_ms),
+                finished_at_ms: None,
+            });
+            changed = true;
+        }
+        if changed {
+            self.enter_working(now_ms);
+        }
+        changed
+    }
+
+    fn apply_reasoning_content(
+        &mut self,
+        attempt_id: &str,
+        item_id: &str,
+        text: &str,
+        replace: bool,
+        is_summary: bool,
+        now_ms: i64,
+    ) -> (bool, bool) {
+        let idx = if let Some(existing_idx) = self
+            .reasoning_buffers
+            .iter()
+            .position(|b| b.attempt_id == attempt_id && b.item_id == item_id && !b.settled)
+        {
+            existing_idx
+        } else {
+            let work_item_id = format!("reasoning:{attempt_id}:{item_id}");
+            self.reasoning_buffers.push(LiveReasoningBuffer {
+                attempt_id: attempt_id.to_owned(),
+                item_id: item_id.to_owned(),
+                work_item_id,
+                summary_text: String::new(),
+                body_text: String::new(),
+                started_at_ms: now_ms,
+                settled: false,
+            });
+            self.reasoning_buffers.len() - 1
+        };
+
+        let (content_changed, work_item_id, started_at_ms, body_text, summary_preview) = {
+            let buf = &mut self.reasoning_buffers[idx];
+            let target = if is_summary {
+                &mut buf.summary_text
+            } else {
+                &mut buf.body_text
+            };
+            let content_changed = if replace {
+                if *target != text {
+                    *target = text.to_owned();
+                    true
+                } else {
+                    false
+                }
+            } else if !text.is_empty() {
+                target.push_str(text);
+                true
+            } else {
+                false
+            };
+            (
+                content_changed,
+                buf.work_item_id.clone(),
+                buf.started_at_ms,
+                buf.body_text.clone(),
+                buf.preview(),
+            )
+        };
+
+        if !content_changed && replace {
+            return (false, false);
+        }
+
+        if let Some(active_preview) = self.latest_active_reasoning_preview() {
+            self.reasoning_preview = Some(active_preview);
+        }
+        self.turn_active = true;
+
+        self.upsert_work_member(WorkGroupMember::Reasoning {
+            id: work_item_id,
+            seq: 0,
+            text: body_text,
+            summary: summary_preview.unwrap_or_default(),
+            content_ref: None,
+            payload_json: "{}".into(),
+            outcome: "running".into(),
+            started_at_ms: Some(started_at_ms),
+            finished_at_ms: None,
+        });
+
+        if !matches!(self.phase, Some(LiveStatusPhase::Working { .. })) {
+            self.reasoning_dirty = false;
+            self.sync_coalesce_deadline();
+            self.enter_working(now_ms);
+            (true, true)
+        } else {
+            self.reasoning_dirty = true;
+            self.arm_coalesce_deadline();
+            (true, false)
+        }
     }
 
     fn push_member(&mut self, member: WorkGroupMember) {
@@ -451,24 +762,271 @@ impl LiveStatusDataLayer {
         }
     }
 
-    pub(super) fn replace_from_baseline(&self, events: &[CoreLiveEvent]) -> LiveStatusSnapshot {
-        let replacement = Self::default();
-        for event in events {
-            replacement.on_live_event(event);
-        }
-        replacement.flush_coalesced();
-        let mut replacement = replacement
+    /// Returns the one-shot deadline for pending coalesced text/reasoning updates, or `None`
+    /// when idle (no polling timer should be armed when `None`).
+    #[must_use]
+    pub fn next_flush_deadline(&self) -> Option<tokio::time::Instant> {
+        let state = self
             .state
-            .into_inner()
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.stopping() || (!state.stream_dirty && !state.reasoning_dirty) {
+            return None;
+        }
+        state.coalesce_deadline
+    }
+
+    /// Projects the authoritative `ThreadSnapshot` directly into the live status state machine.
+    ///
+    /// Replaces delta accumulation for all ephemeral live overlays (`execution`,
+    /// `active_context_compaction`, `model_progress`, and `tool_progress`), making lag recovery
+    /// and steady-state updates follow the exact same single path.
+    pub fn update_from_snapshot(&self, snapshot: &ThreadSnapshot) -> Option<LiveStatusSnapshot> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        replacement.revision = state.revision.saturating_add(1);
-        // The ephemeral Core baseline does not replay completed question receipts.
-        *state = replacement;
-        state.snapshot()
+        let now_ms = now_millis();
+        let mut changed = false;
+
+        match snapshot.execution.as_ref() {
+            Some(exec) => {
+                changed |= state.apply_run_activity(exec, now_ms);
+            }
+            None => {
+                if let Some(run) = state.execution.take() {
+                    state.owner_activity_observed = true;
+                    state.record_execution_ended(run);
+                    state.enter_idle();
+                    changed = true;
+                } else if snapshot.lifecycle == ThreadLifecycle::Closed
+                    && (!matches!(state.current_phase(), LiveStatusPhase::Idle)
+                        || state.turn_active
+                        || state.stream_dirty
+                        || state.reasoning_dirty)
+                {
+                    state.enter_idle();
+                    changed = true;
+                }
+            }
+        }
+
+        if state.stopping()
+            || snapshot
+                .execution
+                .as_ref()
+                .is_some_and(|run| run.phase == ExecutionPhase::AwaitingStorage)
+        {
+            state.sync_coalesce_deadline();
+            if changed {
+                state.revision += 1;
+                return Some(state.snapshot());
+            }
+            return None;
+        }
+
+        if let Some(compaction) = snapshot.active_context_compaction.as_ref() {
+            let manual = compaction.turn_id.is_none();
+            if !matches!(
+                state.phase,
+                Some(LiveStatusPhase::Compacting { manual: current, .. }) if current == manual
+            ) {
+                state.clear_working_container();
+                state.clear_stream_buffer();
+                state.phase = Some(LiveStatusPhase::Compacting {
+                    manual,
+                    started_at_ms: Some(now_ms),
+                });
+                changed = true;
+            }
+            state.sync_coalesce_deadline();
+            if changed {
+                state.revision += 1;
+                return Some(state.snapshot());
+            }
+            return None;
+        } else if matches!(state.phase, Some(LiveStatusPhase::Compacting { .. })) {
+            if state.turn_active {
+                state.enter_fresh_working(now_ms);
+            } else {
+                state.enter_idle();
+            }
+            changed = true;
+        }
+
+        let foreground_model = snapshot.model_progress.as_ref().filter(|active| {
+            let Some(active_turn) = snapshot
+                .execution
+                .as_ref()
+                .and_then(|run| run.turn_id.as_ref())
+            else {
+                return true;
+            };
+            match snapshot
+                .attempts
+                .iter()
+                .rev()
+                .find(|attempt| attempt.attempt_id == active.attempt_id)
+            {
+                Some(attempt) => &attempt.turn_id == active_turn,
+                None => true,
+            }
+        });
+
+        if let Some(active) = foreground_model {
+            let attempt_id = active.attempt_id.as_str();
+            let generation = active.progress.observation().generation;
+            if state
+                .stream_attempt_id
+                .as_deref()
+                .is_some_and(|id| id != attempt_id)
+                || (generation != state.model_generation && state.stream_item_id.is_some())
+            {
+                state.clear_stream_buffer();
+                state.reasoning_buffers.clear();
+                state.reasoning_dirty = false;
+                if state.turn_active {
+                    state.enter_fresh_working(now_ms);
+                } else {
+                    state.enter_idle();
+                }
+                changed = true;
+            }
+            state.model_generation = generation;
+
+            if let Some(recovery) = active.progress.observation().recovery.as_ref() {
+                changed |= state.apply_model_recovery(attempt_id, recovery, now_ms);
+                if matches!(state.phase, Some(LiveStatusPhase::Reconnecting { .. })) {
+                    state.sync_coalesce_deadline();
+                    if changed {
+                        state.revision += 1;
+                        return Some(state.snapshot());
+                    }
+                    return None;
+                }
+            } else {
+                changed |= state.clear_reconnecting(now_ms);
+            }
+
+            let mut active_text_keys = std::collections::BTreeMap::<String, String>::new();
+            let mut reasoning_parts = Vec::<(String, String, bool)>::new();
+            for part in active.progress.parts().iter() {
+                match part.identity() {
+                    ObservedPartIdentity::Aggregate {
+                        channel: AggregateChannel::Text,
+                    } => {
+                        active_text_keys.insert("aggregate:text".to_owned(), part.text());
+                    }
+                    ObservedPartIdentity::Aggregate {
+                        channel: AggregateChannel::Reasoning,
+                    } => {
+                        reasoning_parts.push((
+                            "aggregate:reasoning".to_owned(),
+                            part.text(),
+                            false,
+                        ));
+                    }
+                    ObservedPartIdentity::Provider(identity) => match identity.part {
+                        ObservedPartKind::OutputText => {
+                            let key = format!("{}:{}", identity.item_id, identity.content_index);
+                            active_text_keys.insert(key, part.text());
+                        }
+                        ObservedPartKind::ReasoningText | ObservedPartKind::SummaryText => {
+                            let item_id =
+                                format!("{}:{}", identity.item_id, identity.content_index);
+                            let is_summary = matches!(identity.part, ObservedPartKind::SummaryText);
+                            reasoning_parts.push((item_id, part.text(), is_summary));
+                        }
+                    },
+                }
+            }
+
+            let active_text_part = if let Some(existing_item) = state.stream_item_id.as_deref()
+                && let Some(text) = active_text_keys.get(existing_item)
+            {
+                Some((existing_item.to_owned(), text.clone()))
+            } else {
+                active_text_keys.into_iter().next_back()
+            };
+
+            if active_text_part.is_none() {
+                for (item_id, text, is_summary) in reasoning_parts {
+                    let (updated, immediate) = state.apply_reasoning_content(
+                        attempt_id, &item_id, &text, true, is_summary, now_ms,
+                    );
+                    if immediate {
+                        changed |= updated;
+                    }
+                }
+            }
+
+            if let Some((item_id, text)) = active_text_part {
+                let same_stream = state.stream_attempt_id.as_deref() == Some(attempt_id)
+                    && state.stream_item_id.as_deref() == Some(item_id.as_str())
+                    && matches!(state.phase, Some(LiveStatusPhase::StreamingText { .. }));
+                state.turn_active = true;
+                if !same_stream {
+                    state.clear_working_container();
+                    state.stream_attempt_id = Some(attempt_id.to_owned());
+                    state.stream_item_id = Some(item_id.clone());
+                    state.stream_text = text.clone();
+                    state.stream_started_at_ms = Some(now_ms);
+                    state.stream_dirty = false;
+                    state.sync_coalesce_deadline();
+                    state.phase = Some(LiveStatusPhase::StreamingText {
+                        attempt_id: attempt_id.to_owned(),
+                        item_id,
+                        text,
+                        started_at_ms: state.stream_started_at_ms,
+                    });
+                    changed = true;
+                } else if state.stream_text != text {
+                    state.stream_text = text;
+                    state.stream_dirty = true;
+                    state.arm_coalesce_deadline();
+                }
+            } else if state.stream_attempt_id.is_some() {
+                state.clear_stream_buffer();
+                if state.turn_active {
+                    state.enter_fresh_working(now_ms);
+                } else {
+                    state.enter_idle();
+                }
+                changed = true;
+            }
+        } else {
+            changed |= state.clear_reconnecting(now_ms);
+            if state.stream_attempt_id.is_some() {
+                state.clear_stream_buffer();
+                if state.turn_active {
+                    state.enter_fresh_working(now_ms);
+                } else {
+                    state.enter_idle();
+                }
+                changed = true;
+            }
+        }
+
+        if matches!(state.phase, Some(LiveStatusPhase::Working { .. })) {
+            for (task_id, progress) in &snapshot.tool_progress {
+                if let Some(task) = snapshot.tasks.get(task_id) {
+                    changed |= state.apply_tool_progress_entry(
+                        &task.call_id,
+                        &task.tool_id,
+                        progress,
+                        now_ms,
+                    );
+                }
+            }
+        }
+
+        state.sync_coalesce_deadline();
+        if changed {
+            state.revision += 1;
+            Some(state.snapshot())
+        } else {
+            None
+        }
     }
 
     /// Applies an ephemeral `CoreLiveEvent`. Returns `Some(snapshot)` if listeners should be
@@ -484,42 +1042,11 @@ impl LiveStatusDataLayer {
             CoreLiveEvent::RunActivity {
                 execution: Some(exec),
             } => {
-                state.owner_activity_observed = true;
-                if state.ended_executions.contains(&exec.id) {
-                    return None;
+                if state.apply_run_activity(exec, now_ms) {
+                    state.revision += 1;
+                    return Some(state.snapshot());
                 }
-                let same = state
-                    .execution
-                    .as_ref()
-                    .is_some_and(|current| current.id == exec.id);
-                if same && state.stopping() && exec.phase != ExecutionPhase::Stopping {
-                    return None;
-                }
-                let already_stopping = same && state.stopping();
-                state.execution = Some(exec.clone());
-                if exec.phase == ExecutionPhase::Stopping {
-                    state.turn_active = true;
-                    if already_stopping {
-                        return None;
-                    }
-                    state.enter_stopping(now_ms);
-                } else if exec.phase == ExecutionPhase::AwaitingStorage {
-                    // Storage-paused execution must not enter or restart `Working` ("思考中").
-                    if matches!(state.current_phase(), LiveStatusPhase::Idle) && !state.turn_active
-                    {
-                        return None;
-                    }
-                    state.enter_idle();
-                } else if !same || matches!(state.current_phase(), LiveStatusPhase::Idle) {
-                    state.turn_active = true;
-                    state.clear_stream_buffer();
-                    state.enter_fresh_working(now_ms);
-                } else {
-                    state.turn_active = true;
-                    return None;
-                }
-                state.revision += 1;
-                return Some(state.snapshot());
+                return None;
             }
             // An empty baseline is not evidence that a currently tracked execution ended.
             CoreLiveEvent::RunActivity { execution: None } => {
@@ -527,29 +1054,11 @@ impl LiveStatusDataLayer {
                 return None;
             }
             CoreLiveEvent::ExecutionEnded { execution_id } => {
-                if !state
-                    .execution
-                    .as_ref()
-                    .is_some_and(|run| &run.id == execution_id)
-                {
-                    return None;
+                if state.apply_execution_ended(execution_id) {
+                    state.revision += 1;
+                    return Some(state.snapshot());
                 }
-                let run = state.execution.take().expect("matched live execution");
-                if run.phase == ExecutionPhase::Stopping
-                    && let Some(turn_id) = run.turn_id
-                {
-                    state.stopped_turns.push_back(turn_id);
-                    if state.stopped_turns.len() > 32 {
-                        state.stopped_turns.pop_front();
-                    }
-                }
-                state.ended_executions.push_back(run.id);
-                if state.ended_executions.len() > 32 {
-                    state.ended_executions.pop_front();
-                }
-                state.enter_idle();
-                state.revision += 1;
-                return Some(state.snapshot());
+                return None;
             }
             _ => {}
         }
@@ -570,6 +1079,7 @@ impl LiveStatusDataLayer {
                 state.stream_text.clear();
                 state.stream_started_at_ms = Some(now_ms);
                 state.stream_dirty = false;
+                state.sync_coalesce_deadline();
                 state.turn_active = true;
                 state.phase = Some(LiveStatusPhase::StreamingText {
                     attempt_id: attempt_id.clone(),
@@ -611,10 +1121,12 @@ impl LiveStatusDataLayer {
                         started_at_ms: started,
                     });
                     state.stream_dirty = false;
+                    state.sync_coalesce_deadline();
                     state.revision += 1;
                     Some(state.snapshot())
                 } else {
                     state.stream_dirty = true;
+                    state.arm_coalesce_deadline();
                     None
                 }
             }
@@ -636,68 +1148,18 @@ impl LiveStatusDataLayer {
                 is_summary,
                 ..
             } => {
-                let idx = if let Some(existing_idx) = state.reasoning_buffers.iter().position(|b| {
-                    b.attempt_id == *attempt_id && b.item_id == *item_id && !b.settled
-                }) {
-                    existing_idx
-                } else {
-                    let work_item_id = format!("reasoning:{attempt_id}:{item_id}");
-                    state.reasoning_buffers.push(LiveReasoningBuffer {
-                        attempt_id: attempt_id.clone(),
-                        item_id: item_id.clone(),
-                        work_item_id,
-                        summary_text: String::new(),
-                        body_text: String::new(),
-                        started_at_ms: now_ms,
-                        settled: false,
-                    });
-                    state.reasoning_buffers.len() - 1
-                };
-
-                let (work_item_id, started_at_ms, body_text, summary_preview) = {
-                    let buf = &mut state.reasoning_buffers[idx];
-                    let target = if *is_summary {
-                        &mut buf.summary_text
-                    } else {
-                        &mut buf.body_text
-                    };
-                    if *replace {
-                        *target = text.clone();
-                    } else {
-                        target.push_str(text);
-                    }
-                    (
-                        buf.work_item_id.clone(),
-                        buf.started_at_ms,
-                        buf.body_text.clone(),
-                        buf.preview(),
-                    )
-                };
-
-                if let Some(active_preview) = state.latest_active_reasoning_preview() {
-                    state.reasoning_preview = Some(active_preview);
-                }
-                state.turn_active = true;
-
-                state.upsert_work_member(WorkGroupMember::Reasoning {
-                    id: work_item_id,
-                    seq: 0,
-                    text: body_text,
-                    summary: summary_preview.unwrap_or_default(),
-                    content_ref: None,
-                    payload_json: "{}".into(),
-                    outcome: "running".into(),
-                    started_at_ms: Some(started_at_ms),
-                    finished_at_ms: None,
-                });
-
-                if !matches!(state.phase, Some(LiveStatusPhase::Working { .. })) {
-                    state.reasoning_dirty = false;
-                    state.enter_working(now_ms);
+                let (updated, immediate) = state.apply_reasoning_content(
+                    attempt_id,
+                    item_id,
+                    text,
+                    *replace,
+                    *is_summary,
+                    now_ms,
+                );
+                if updated && immediate {
                     state.revision += 1;
                     Some(state.snapshot())
                 } else {
-                    state.reasoning_dirty = true;
                     None
                 }
             }
@@ -707,52 +1169,12 @@ impl LiveStatusDataLayer {
                 progress,
                 ..
             } => {
-                // Detached work can still report progress after the foreground ends.
-                if !matches!(state.phase, Some(LiveStatusPhase::Working { .. })) {
-                    return None;
-                }
-                let tail = tool_progress_tail(progress);
-                let observed_execution = progress.execution();
-                let index = state.working_items.iter().position(|member| {
-                    matches!(member, WorkGroupMember::ToolCall { call_id: existing, .. } if existing == call_id)
-                });
-                if let Some(WorkGroupMember::ToolCall {
-                    result_preview,
-                    execution,
-                    ..
-                }) = index.and_then(|index| state.working_items.get_mut(index))
-                {
-                    if execution.is_none()
-                        && let Some(observed_execution) = observed_execution
-                    {
-                        *execution = Some(Box::new(observed_execution.clone()));
-                    }
-                    if let Some(tail) = tail {
-                        *result_preview = Some(tail);
-                    }
+                if state.apply_tool_progress_entry(call_id, tool_id, progress, now_ms) {
+                    state.revision += 1;
+                    Some(state.snapshot())
                 } else {
-                    state.push_member(WorkGroupMember::ToolCall {
-                        id: format!("call:{call_id}"),
-                        seq: 0,
-                        call_id: call_id.clone(),
-                        turn_id: None,
-                        tool_name: tool_id.clone(),
-                        presentation_contract: None,
-                        execution: observed_execution.cloned().map(Box::new),
-                        status: "running".into(),
-                        summary: tool_id.clone(),
-                        arguments: None,
-                        result_preview: tail,
-                        payload_json: String::new(),
-                        wait_json: None,
-                        started_at_ms: Some(now_ms),
-                        finished_at_ms: None,
-                    });
+                    None
                 }
-
-                state.enter_working(now_ms);
-                state.revision += 1;
-                Some(state.snapshot())
             }
             CoreLiveEvent::CompactionStarted { manual, .. } => {
                 state.clear_working_container();
@@ -765,55 +1187,20 @@ impl LiveStatusDataLayer {
                 Some(state.snapshot())
             }
             CoreLiveEvent::ModelRecovery { attempt_id, status } => {
-                state.clear_stream_buffer();
-                match status.phase {
-                    ModelRecoveryPhase::Repairing
-                    | ModelRecoveryPhase::Waiting
-                    | ModelRecoveryPhase::Retrying => {
-                        let prev_started = match &state.phase {
-                            Some(LiveStatusPhase::Reconnecting { started_at_ms, .. }) => {
-                                *started_at_ms
-                            }
-                            _ => None,
-                        };
-                        state.clear_working_container();
-                        state.phase = Some(LiveStatusPhase::Reconnecting {
-                            attempt_id: attempt_id.clone(),
-                            message: status.message.clone().unwrap_or_default(),
-                            retry_after_ms: status.retry_after_ms,
-                            attempt: status.retry,
-                            max_attempts: status.max_retries,
-                            transport: status.transport.clone(),
-                            fallback_transport: status.fallback_transport.clone(),
-                            reason_kind: status.reason_kind.map(|kind| kind.as_str().to_owned()),
-                            started_at_ms: status.started_at_ms.or(prev_started).or(Some(now_ms)),
-                        });
-                    }
-                    ModelRecoveryPhase::Recovered
-                    | ModelRecoveryPhase::Exhausted
-                    | ModelRecoveryPhase::Failed
-                    | ModelRecoveryPhase::Cancelled => {
-                        if state.turn_active {
-                            state.enter_fresh_working(now_ms);
-                        } else {
-                            state.enter_idle();
-                        }
-                    }
+                if state.apply_model_recovery(attempt_id, status, now_ms) {
+                    state.revision += 1;
+                    Some(state.snapshot())
+                } else {
+                    None
                 }
-                state.revision += 1;
-                Some(state.snapshot())
             }
             CoreLiveEvent::ModelRecoveryCleared { .. } => {
-                if matches!(state.phase, Some(LiveStatusPhase::Reconnecting { .. })) {
-                    if state.turn_active {
-                        state.enter_fresh_working(now_ms);
-                    } else {
-                        state.enter_idle();
-                    }
+                if state.clear_reconnecting(now_ms) {
                     state.revision += 1;
-                    return Some(state.snapshot());
+                    Some(state.snapshot())
+                } else {
+                    None
                 }
-                None
             }
             CoreLiveEvent::RunActivity { .. } | CoreLiveEvent::ExecutionEnded { .. } => {
                 unreachable!()
@@ -821,7 +1208,8 @@ impl LiveStatusDataLayer {
         }
     }
 
-    /// Flushes coalesced `StreamingText` and `ReasoningDelta` updates (called on the 16ms ticker).
+    /// Flushes coalesced `StreamingText` and `ReasoningDelta` updates when the one-shot
+    /// deadline fires. Clears the deadline once flushed so idle loops never wake.
     pub fn flush_coalesced(&self) -> Option<LiveStatusSnapshot> {
         let mut state = self
             .state
@@ -830,8 +1218,10 @@ impl LiveStatusDataLayer {
         if state.stopping() {
             state.stream_dirty = false;
             state.reasoning_dirty = false;
+            state.coalesce_deadline = None;
             return None;
         }
+        let mut changed = false;
         if state.stream_dirty {
             state.stream_dirty = false;
             if let (Some(attempt_id), Some(item_id)) = (
@@ -846,8 +1236,7 @@ impl LiveStatusDataLayer {
                     text,
                     started_at_ms,
                 });
-                state.revision += 1;
-                return Some(state.snapshot());
+                changed = true;
             }
         }
         if state.reasoning_dirty {
@@ -855,9 +1244,13 @@ impl LiveStatusDataLayer {
             if matches!(state.phase, Some(LiveStatusPhase::Working { .. })) {
                 let now_ms = state.working_started_at_ms.unwrap_or_else(now_millis);
                 state.enter_working(now_ms);
-                state.revision += 1;
-                return Some(state.snapshot());
+                changed = true;
             }
+        }
+        state.coalesce_deadline = None;
+        if changed {
+            state.revision += 1;
+            return Some(state.snapshot());
         }
         None
     }

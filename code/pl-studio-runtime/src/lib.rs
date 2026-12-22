@@ -84,14 +84,15 @@ pub use studio::LocationPreviewSnapshot;
 pub use studio::StudioBotsHandle;
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
-    AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, AttachmentStorage, BranchInfoDto,
-    DesktopAction, DesktopFileRequest, DesktopFileResult, DisplayDownloadOutcome,
-    DisplayDownloadRequest, DraftAcpSelection, DraftAttachment, DraftBackend, PersistenceState,
-    PersistenceStateSnapshot, RepositoryBranchListingDto, SessionDraft, SessionDraftContent,
-    SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate, SshServerRuntimeEntry,
-    StudioAccountsHandle, StudioAcpHandle, StudioConfigurationSource, StudioDelegationHandle,
-    StudioDirectoryState, StudioFilesHandle, StudioHostKind, StudioInstance, StudioInstanceLease,
-    StudioLspHandle, StudioMcpHandle, StudioModesHandle, StudioReadyUpdate, StudioRecoveryImpact,
+    AgentStatisticsEvent, AgentStatisticsFrame, AgentStatisticsObservation, AgentStatisticsStamp,
+    AgentStatisticsWatch, AttachmentRecord, AttachmentStorage, BranchInfoDto, DesktopAction,
+    DesktopFileRequest, DesktopFileResult, DisplayDownloadOutcome, DisplayDownloadRequest,
+    DraftAcpSelection, DraftAttachment, DraftBackend, PersistenceState, PersistenceStateSnapshot,
+    RepositoryBranchListingDto, SessionDraft, SessionDraftContent, SkillSearchResult,
+    SkillsStateSnapshot, SshPasswordUpdate, SshServerRuntimeEntry, StudioAccountsHandle,
+    StudioAcpHandle, StudioConfigurationSource, StudioDelegationHandle, StudioDirectoryState,
+    StudioFilesHandle, StudioHostKind, StudioInstance, StudioInstanceLease, StudioLspHandle,
+    StudioMcpHandle, StudioModesHandle, StudioReadyUpdate, StudioRecoveryImpact,
     StudioRecoveryIssue, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
     StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner, StudioRuntime,
     StudioRuntimeLifecycleState, StudioRuntimeOptions, StudioRuntimeSnapshot,
@@ -154,10 +155,12 @@ pub(crate) use pl_protocol::{
     AgentReviewBaseline, AgentReviewFeedback, AgentReviewTargetSnapshot, AgentWorktreeSnapshot,
 };
 pub use pl_studio_statistics::{
-    AgentKey, AgentStatisticsPage, AgentStatisticsSnapshot, CostGroup, CostGroupBy, CostGroupKey,
-    CostProjection, CostQuery, CostScope, CostSummary, DEFAULT_HISTORY_LIMIT, Evidence,
-    HistoryCursor, HistoryQuery, MetricAvailability, ModelMatchState, ObservationUnit, Source,
-    StatisticsRecordKind, UsageReportStatus,
+    AdmissionGapReason, AdmissionGapScope, AdmissionGapSummary, AgentKey, AgentStatisticsPage,
+    AgentStatisticsSnapshot, CostGroup, CostGroupBy, CostGroupKey, CostProjection, CostQuery,
+    CostScope, CostSummary, CoverageReason, CoverageReasons, DEFAULT_HISTORY_LIMIT, Evidence,
+    FieldDiagnostic, HistoryCursor, HistoryQuery, KnownCounter, MetricAvailability,
+    ModelMatchState, NativeCacheUsage, ObservationUnit, Source, StatisticsHealth,
+    StatisticsRecordKind, TerminalObservation, UsageField, UsageReportStatus,
 };
 /// Half-open interval in UTC Unix seconds for a committed cost query.
 pub type CostTimeRange = std::ops::Range<i64>;

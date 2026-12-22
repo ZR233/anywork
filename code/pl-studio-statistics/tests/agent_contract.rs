@@ -7,9 +7,9 @@ use pl_studio_statistics::{
     AgentStatisticsSnapshot, AgentUsageTotals, Completeness, CostAssessment, CostCompleteness,
     CostEvidence, CostValue, Currency, DEFAULT_HISTORY_LIMIT, Decimal, Evidence, HistoryCursor,
     HistoryQuery, MAX_HISTORY_LIMIT, Money, ObservationUnit, Outcome, RunCorrelation, SessionId,
-    Source, StatisticsAdmissionError, StatisticsError, StatisticsGapKind, StatisticsHealth,
-    StatisticsInput, StatisticsPhase, StatisticsRecordKind, TerminalObservation, ThreadId,
-    TimingObservation, UsageCosts, UsageCounters, UsageReportStatus,
+    Source, StatisticsAdmissionError, StatisticsError, StatisticsFact, StatisticsGapKind,
+    StatisticsHealth, StatisticsInput, StatisticsPhase, StatisticsRecordKind, TerminalObservation,
+    ThreadId, TimingObservation, UsageCosts, UsageCounters, UsageReportStatus,
 };
 
 fn agent_key() -> AgentKey {
@@ -53,6 +53,7 @@ fn acp_prompt(record_id: &str) -> TerminalObservation {
         evidence: Evidence::Estimated,
         costs: UsageCosts::default(),
         acp_cost_scope: None,
+        field_issues: Vec::new(),
     }
 }
 
@@ -158,13 +159,13 @@ fn invalid_facts_are_rejected_before_admission() {
     let mut blank = acp_prompt("acp:7:3");
     blank.record_id = "  ".into();
     assert_eq!(
-        StatisticsInput::Terminal(Box::new(blank)).validate(),
+        StatisticsFact::AcpTerminal(Box::new(blank)).validate(),
         Err(StatisticsAdmissionError::Invalid {
             reason: "terminal record id is empty",
         })
     );
     assert_eq!(
-        StatisticsInput::Terminal(Box::new(acp_prompt("acp:7:3"))).validate(),
+        StatisticsFact::AcpTerminal(Box::new(acp_prompt("acp:7:3"))).validate(),
         Ok(())
     );
     assert_eq!(StatisticsInput::ExecutionEnded.validate(), Ok(()));
@@ -191,7 +192,7 @@ fn invalid_facts_are_rejected_before_admission() {
     let mut blank_identity = generation("agy:account:conversation-uuid:0", "account");
     blank_identity.record_id = "  ".into();
     assert_eq!(
-        StatisticsInput::AcpGeneration(Box::new(blank_identity)).validate(),
+        StatisticsFact::AcpGeneration(Box::new(blank_identity)).validate(),
         Err(StatisticsAdmissionError::Invalid {
             reason: "generation identity is empty",
         })
@@ -199,7 +200,7 @@ fn invalid_facts_are_rejected_before_admission() {
     let mut zero_output = generation("agy:account:conversation-uuid:0", "account");
     zero_output.usage.output_tokens = Some(0);
     assert_eq!(
-        StatisticsInput::AcpGeneration(Box::new(zero_output)).validate(),
+        StatisticsFact::AcpGeneration(Box::new(zero_output)).validate(),
         Err(StatisticsAdmissionError::Invalid {
             reason: "generation output tokens must be positive",
         })
@@ -207,13 +208,13 @@ fn invalid_facts_are_rejected_before_admission() {
     let mut unpaired = generation("agy:account:conversation-uuid:0", "account");
     unpaired.timing.response_millis = Some(0);
     assert_eq!(
-        StatisticsInput::AcpGeneration(Box::new(unpaired)).validate(),
+        StatisticsFact::AcpGeneration(Box::new(unpaired)).validate(),
         Err(StatisticsAdmissionError::Invalid {
             reason: "generation timing cannot pair with its output tokens",
         })
     );
     assert_eq!(
-        StatisticsInput::AcpGeneration(Box::new(generation(
+        StatisticsFact::AcpGeneration(Box::new(generation(
             "agy:account:conversation-uuid:0",
             "account"
         )))
@@ -303,7 +304,8 @@ fn history_query_is_keyset_only_and_bounded() {
         assert_eq!(
             HistoryQuery {
                 cursor: None,
-                limit
+                limit,
+                ..Default::default()
             }
             .validate(),
             Err(StatisticsError::InvalidPageLimit)
@@ -313,7 +315,8 @@ fn history_query_is_keyset_only_and_bounded() {
         assert_eq!(
             HistoryQuery {
                 cursor: None,
-                limit
+                limit,
+                ..Default::default()
             }
             .validate(),
             Ok(())
@@ -346,6 +349,7 @@ fn history_query_is_keyset_only_and_bounded() {
         HistoryQuery {
             cursor: Some(cursor.clone()),
             limit: 64,
+            ..Default::default()
         }
         .validate(),
         Ok(())
@@ -357,6 +361,7 @@ fn history_query_is_keyset_only_and_bounded() {
                 ..cursor
             }),
             limit: 64,
+            ..Default::default()
         }
         .validate(),
         Err(StatisticsError::InvalidReference)
@@ -403,6 +408,8 @@ fn health_flags_are_independent_and_permanent_gaps_are_known() {
             statistics_gap: false,
             read_failed: true,
             measurement_unavailable: true,
+            gaps_stale: false,
+            admission_gaps: Vec::new(),
         }
     );
     for kind in [
@@ -478,22 +485,14 @@ fn statistics_enums_keep_their_stable_camel_case_labels() {
     .unwrap();
     assert_eq!(live["live"]["instanceId"], "instance");
     assert_eq!(live["live"]["outputTokens"], serde_json::Value::Null);
-    // The box is representation only: the wire shape of a terminal is unchanged.
-    let terminal =
-        serde_json::to_value(StatisticsInput::Terminal(Box::new(acp_prompt("acp:7:3")))).unwrap();
-    assert_eq!(terminal["terminal"]["recordId"], "acp:7:3");
+    let terminal = serde_json::to_value(acp_prompt("acp:7:3")).unwrap();
+    assert_eq!(terminal["recordId"], "acp:7:3");
+    assert_eq!(terminal["costs"]["standard"]["value"]["kind"], "unknown");
+    assert_eq!(terminal["costs"]["actual"]["value"]["kind"], "unknown");
+    assert_eq!(terminal["correlation"]["runId"], "run-3");
     assert_eq!(
-        terminal["terminal"]["costs"]["standard"]["value"]["kind"],
-        "unknown"
-    );
-    assert_eq!(
-        terminal["terminal"]["costs"]["actual"]["value"]["kind"],
-        "unknown"
-    );
-    assert_eq!(terminal["terminal"]["correlation"]["runId"], "run-3");
-    assert_eq!(
-        serde_json::from_value::<StatisticsInput>(terminal).unwrap(),
-        StatisticsInput::Terminal(Box::new(acp_prompt("acp:7:3")))
+        serde_json::from_value::<TerminalObservation>(terminal).unwrap(),
+        acp_prompt("acp:7:3")
     );
     assert_eq!(
         serde_json::to_value(TerminalObservation {

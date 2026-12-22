@@ -177,22 +177,45 @@ pub struct OpenRequest {
     /// Called once for a successful text sample. The callback must only enqueue
     /// data and must not call back into the session.
     pub on_text_performance: Option<OnTextPerformance>,
-    /// Optional raw statistics hook; see [`StatisticsObservation`]. The callback
-    /// must only enqueue data and must not call back into the session.
-    pub on_statistics_observation: Option<OnStatisticsObservation>,
+    /// Optional typed statistics admission port; see [`AcpStatisticsPort`]. Every
+    /// method must be nonblocking and must not call back into the session.
+    pub statistics: Option<Arc<dyn AcpStatisticsPort>>,
 }
 
 pub type OnTextPerformance =
     Arc<dyn Fn(RunId, TextPerformance, Option<String>, Option<String>) + Send + Sync>;
 
-/// Receives every [`StatisticsObservation`] of this session in the driver or SDK
-/// callback task after the session lock has been released. Observations from
-/// different tasks are not ordered against each other; a consumer that needs
-/// the start of a run before its usage tolerates a late start. The hook must
-/// be nonblocking (bounded admission such as `try_send`): it runs on the task
-/// that drives the protocol, so waiting there delays prompts, notifications
-/// and cancellation, and it must not call back into the session.
-pub type OnStatisticsObservation = Arc<dyn Fn(StatisticsObservation) + Send + Sync>;
+/// Explicit synchronous rejection when an ACP statistics port cannot admit a terminal fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpAdmissionError {
+    QueueFull,
+    Closed,
+    Rejected { reason: &'static str },
+}
+
+impl fmt::Display for AcpAdmissionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::QueueFull => write!(f, "ACP statistics admission queue is full"),
+            Self::Closed => write!(f, "ACP statistics admission port is closed"),
+            Self::Rejected { reason } => write!(f, "ACP statistics fact rejected: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for AcpAdmissionError {}
+
+/// Narrow typed statistics admission port for this session, invoked in the driver or SDK callback
+/// task after the session lock has been released. Observations from different tasks are not
+/// ordered against each other; every method must be nonblocking and must not call back into the
+/// session.
+pub trait AcpStatisticsPort: Send + Sync + fmt::Debug {
+    fn prompt_started(&self, event: PromptStarted);
+    fn text_progress(&self, event: TimedTextPerformance);
+    fn usage_update(&self, event: UsageObservation);
+    fn prompt_completed(&self, event: Box<PromptCompleted>) -> Result<(), AcpAdmissionError>;
+    fn session_closed(&self, event: SessionClosed) -> Result<(), AcpAdmissionError>;
+}
 
 /// Settlement of this session's statistics hook deliveries. Claims are counted
 /// under the session lock; completion is published by the delivering task
@@ -559,14 +582,41 @@ pub struct SessionClosed {
 /// session lock, so a drop under the lock cannot self-deadlock.
 pub(crate) struct PendingStatistics {
     pub(super) settlement: watch::Sender<StatisticsSettlement>,
-    pub(super) observer: OnStatisticsObservation,
+    pub(super) observer: Arc<dyn AcpStatisticsPort>,
     pub(super) observation: Option<StatisticsObservation>,
 }
 
 impl PendingStatistics {
     pub(crate) fn deliver(mut self) {
-        if let Some(observation) = self.observation.take() {
-            (self.observer)(observation);
+        let Some(observation) = self.observation.take() else {
+            return;
+        };
+        match observation {
+            StatisticsObservation::PromptStarted(event) => self.observer.prompt_started(event),
+            StatisticsObservation::TextProgress(event) => self.observer.text_progress(event),
+            StatisticsObservation::UsageUpdate(event) => self.observer.usage_update(event),
+            StatisticsObservation::PromptCompleted(event) => {
+                let run = event.run;
+                if let Err(error) = self.observer.prompt_completed(event) {
+                    tracing::warn!(
+                        instance = run.instance,
+                        sequence = run.sequence,
+                        %error,
+                        "ACP prompt_completed statistics admission rejected"
+                    );
+                }
+            }
+            StatisticsObservation::SessionClosed(event) => {
+                let run = event.run;
+                if let Err(error) = self.observer.session_closed(event) {
+                    tracing::warn!(
+                        instance = run.instance,
+                        sequence = run.sequence,
+                        %error,
+                        "ACP session_closed statistics admission rejected"
+                    );
+                }
+            }
         }
     }
 }

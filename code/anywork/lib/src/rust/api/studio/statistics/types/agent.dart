@@ -9,10 +9,8 @@ import '../../types/cost.dart';
 import '../../types/thread_stream.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
-import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
-part 'agent.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `cmp`, `cmp`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `partial_cmp`, `partial_cmp`, `partial_cmp`
 
 class BridgeActiveStatistics {
   final String instanceId;
@@ -71,6 +69,69 @@ class BridgeActiveStatistics {
           elapsedMs == other.elapsedMs;
 }
 
+/// Durable admission-gap reason persisted in `statistics_admission_gaps` (never `liveGap`).
+enum BridgeAdmissionGapReason {
+  queueFull,
+  queueBytes,
+  writerClosed,
+  unattributed,
+  invalid,
+  conflict,
+  overflow,
+  writerPanic,
+  postLeaseRejected,
+}
+
+/// Scope at which a durable admission-gap summary was aggregated.
+enum BridgeAdmissionGapScope {
+  agent,
+  session,
+  global;
+
+  static Future<BridgeAdmissionGapScope> default_() => RustLib.instance.api
+      .crateApiStudioStatisticsTypesAgentBridgeAdmissionGapScopeDefault();
+}
+
+/// Bounded durable admission-gap summary for one `(scope, reason)` bucket.
+class BridgeAdmissionGapSummary {
+  final BridgeAdmissionGapScope scope;
+  final BridgeAdmissionGapReason reason;
+  final BigInt count;
+  final PlatformInt64 firstAt;
+  final PlatformInt64 lastAt;
+  final List<String> recentRecordIds;
+
+  const BridgeAdmissionGapSummary({
+    required this.scope,
+    required this.reason,
+    required this.count,
+    required this.firstAt,
+    required this.lastAt,
+    required this.recentRecordIds,
+  });
+
+  @override
+  int get hashCode =>
+      scope.hashCode ^
+      reason.hashCode ^
+      count.hashCode ^
+      firstAt.hashCode ^
+      lastAt.hashCode ^
+      recentRecordIds.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeAdmissionGapSummary &&
+          runtimeType == other.runtimeType &&
+          scope == other.scope &&
+          reason == other.reason &&
+          count == other.count &&
+          firstAt == other.firstAt &&
+          lastAt == other.lastAt &&
+          recentRecordIds == other.recentRecordIds;
+}
+
 /// Identity of one session member the statistics are keyed by; a session id, an agent id and a
 /// thread id are different identities even when their bytes are equal.
 class BridgeAgentKey {
@@ -89,20 +150,6 @@ class BridgeAgentKey {
           runtimeType == other.runtimeType &&
           sessionId == other.sessionId &&
           agentId == other.agentId;
-}
-
-@freezed
-sealed class BridgeAgentStatisticsFeedEvent
-    with _$BridgeAgentStatisticsFeedEvent {
-  const BridgeAgentStatisticsFeedEvent._();
-
-  const factory BridgeAgentStatisticsFeedEvent.snapshot({
-    required BridgeAgentStatisticsSnapshot snapshot,
-  }) = BridgeAgentStatisticsFeedEvent_Snapshot;
-  const factory BridgeAgentStatisticsFeedEvent.deleted({
-    required BridgeAgentKey agent,
-    required BigInt revision,
-  }) = BridgeAgentStatisticsFeedEvent_Deleted;
 }
 
 /// One page of agent history, newest first.
@@ -353,6 +400,37 @@ class BridgeContextStatistics {
           observedAt == other.observedAt;
 }
 
+/// Finite reason explaining why a usage field or cache pair is not `Complete`.
+enum BridgeCoverageReason {
+  providerUnreported,
+  notApplicable,
+  nonTerminal,
+  cancelledBeforeUsage,
+  invalid,
+  legacyUnknown,
+  ledgerAdmissionGap,
+  overflow,
+}
+
+/// One per-field diagnostic entry explaining why a field is missing, invalid, non-terminal, or legacy.
+class BridgeFieldDiagnostic {
+  final BridgeUsageField field;
+  final BridgeCoverageReason reason;
+
+  const BridgeFieldDiagnostic({required this.field, required this.reason});
+
+  @override
+  int get hashCode => field.hashCode ^ reason.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeFieldDiagnostic &&
+          runtimeType == other.runtimeType &&
+          field == other.field &&
+          reason == other.reason;
+}
+
 /// Stable keyset position of one history record.
 class BridgeHistoryCursor {
   /// Storage time in UTC seconds.
@@ -379,15 +457,32 @@ class BridgeHistoryCursor {
           recordId == other.recordId;
 }
 
-/// A counter that distinguishes "known to be zero" from "never reported".
+/// A counter that distinguishes "known to be zero" from "never reported" with per-field coverage.
 class BridgeKnownCounter {
   final BigInt known;
   final BridgeStatisticsCompleteness completeness;
+  final BigInt covered;
+  final BigInt applicable;
+  final List<BridgeCoverageReason> reasons;
+  final bool overflow;
 
-  const BridgeKnownCounter({required this.known, required this.completeness});
+  const BridgeKnownCounter({
+    required this.known,
+    required this.completeness,
+    required this.covered,
+    required this.applicable,
+    required this.reasons,
+    required this.overflow,
+  });
 
   @override
-  int get hashCode => known.hashCode ^ completeness.hashCode;
+  int get hashCode =>
+      known.hashCode ^
+      completeness.hashCode ^
+      covered.hashCode ^
+      applicable.hashCode ^
+      reasons.hashCode ^
+      overflow.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -395,7 +490,11 @@ class BridgeKnownCounter {
       other is BridgeKnownCounter &&
           runtimeType == other.runtimeType &&
           known == other.known &&
-          completeness == other.completeness;
+          completeness == other.completeness &&
+          covered == other.covered &&
+          applicable == other.applicable &&
+          reasons == other.reasons &&
+          overflow == other.overflow;
 }
 
 /// Throughput between two cumulative live samples of one attempt.
@@ -435,12 +534,26 @@ class BridgeNativeCacheUsage {
   final BigInt inputTokens;
   final BigInt readTokens;
   final bool incomplete;
+  final BigInt applicableCount;
+  final BigInt nonTerminalCount;
+  final BigInt invalidCount;
+  final BigInt unreportedCount;
+  final BigInt legacyUnknownCount;
+  final bool overflow;
+  final List<BridgeCoverageReason> reasons;
 
   const BridgeNativeCacheUsage({
     required this.sampleCount,
     required this.inputTokens,
     required this.readTokens,
     required this.incomplete,
+    required this.applicableCount,
+    required this.nonTerminalCount,
+    required this.invalidCount,
+    required this.unreportedCount,
+    required this.legacyUnknownCount,
+    required this.overflow,
+    required this.reasons,
   });
 
   static Future<BridgeNativeCacheUsage> default_() => RustLib.instance.api
@@ -451,7 +564,14 @@ class BridgeNativeCacheUsage {
       sampleCount.hashCode ^
       inputTokens.hashCode ^
       readTokens.hashCode ^
-      incomplete.hashCode;
+      incomplete.hashCode ^
+      applicableCount.hashCode ^
+      nonTerminalCount.hashCode ^
+      invalidCount.hashCode ^
+      unreportedCount.hashCode ^
+      legacyUnknownCount.hashCode ^
+      overflow.hashCode ^
+      reasons.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -461,7 +581,14 @@ class BridgeNativeCacheUsage {
           sampleCount == other.sampleCount &&
           inputTokens == other.inputTokens &&
           readTokens == other.readTokens &&
-          incomplete == other.incomplete;
+          incomplete == other.incomplete &&
+          applicableCount == other.applicableCount &&
+          nonTerminalCount == other.nonTerminalCount &&
+          invalidCount == other.invalidCount &&
+          unreportedCount == other.unreportedCount &&
+          legacyUnknownCount == other.legacyUnknownCount &&
+          overflow == other.overflow &&
+          reasons == other.reasons;
 }
 
 class BridgeOutcomeCounts {
@@ -536,12 +663,20 @@ class BridgeStatisticsHealth {
   final bool readFailed;
   final bool measurementUnavailable;
 
+  /// True when watermark-synchronized gap reads exhausted bounded retries.
+  final bool gapsStale;
+
+  /// Bounded persisted admission/writer gap summaries (never includes `live_gap`).
+  final List<BridgeAdmissionGapSummary> admissionGaps;
+
   const BridgeStatisticsHealth({
     required this.liveGap,
     required this.statisticsPending,
     required this.statisticsGap,
     required this.readFailed,
     required this.measurementUnavailable,
+    required this.gapsStale,
+    required this.admissionGaps,
   });
 
   static Future<BridgeStatisticsHealth> default_() => RustLib.instance.api
@@ -553,7 +688,9 @@ class BridgeStatisticsHealth {
       statisticsPending.hashCode ^
       statisticsGap.hashCode ^
       readFailed.hashCode ^
-      measurementUnavailable.hashCode;
+      measurementUnavailable.hashCode ^
+      gapsStale.hashCode ^
+      admissionGaps.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -564,7 +701,9 @@ class BridgeStatisticsHealth {
           statisticsPending == other.statisticsPending &&
           statisticsGap == other.statisticsGap &&
           readFailed == other.readFailed &&
-          measurementUnavailable == other.measurementUnavailable;
+          measurementUnavailable == other.measurementUnavailable &&
+          gapsStale == other.gapsStale &&
+          admissionGaps == other.admissionGaps;
 }
 
 enum BridgeStatisticsOutcome { succeeded, failed, cancelled, unknown }
@@ -625,6 +764,9 @@ class BridgeTerminalObservation {
   final BridgeUsageCosts costs;
   final BridgeAcpPromptCostScope? acpCostScope;
 
+  /// Derived per-field diagnostics (never raw API payload).
+  final List<BridgeFieldDiagnostic> fieldIssues;
+
   const BridgeTerminalObservation({
     required this.recordId,
     required this.unit,
@@ -647,6 +789,7 @@ class BridgeTerminalObservation {
     required this.evidence,
     required this.costs,
     this.acpCostScope,
+    required this.fieldIssues,
   });
 
   @override
@@ -671,7 +814,8 @@ class BridgeTerminalObservation {
       usageStatus.hashCode ^
       evidence.hashCode ^
       costs.hashCode ^
-      acpCostScope.hashCode;
+      acpCostScope.hashCode ^
+      fieldIssues.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -698,7 +842,8 @@ class BridgeTerminalObservation {
           usageStatus == other.usageStatus &&
           evidence == other.evidence &&
           costs == other.costs &&
-          acpCostScope == other.acpCostScope;
+          acpCostScope == other.acpCostScope &&
+          fieldIssues == other.fieldIssues;
 }
 
 class BridgeTimingObservation {
@@ -738,6 +883,7 @@ class BridgeTokenCounters {
   final BridgeKnownCounter cacheReadTokens;
   final BridgeKnownCounter cacheWriteTokens;
   final BridgeKnownCounter reasoningTokens;
+  final BridgeKnownCounter totalTokens;
 
   const BridgeTokenCounters({
     required this.inputTokens,
@@ -745,6 +891,7 @@ class BridgeTokenCounters {
     required this.cacheReadTokens,
     required this.cacheWriteTokens,
     required this.reasoningTokens,
+    required this.totalTokens,
   });
 
   @override
@@ -753,7 +900,8 @@ class BridgeTokenCounters {
       outputTokens.hashCode ^
       cacheReadTokens.hashCode ^
       cacheWriteTokens.hashCode ^
-      reasoningTokens.hashCode;
+      reasoningTokens.hashCode ^
+      totalTokens.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -764,7 +912,8 @@ class BridgeTokenCounters {
           outputTokens == other.outputTokens &&
           cacheReadTokens == other.cacheReadTokens &&
           cacheWriteTokens == other.cacheWriteTokens &&
-          reasoningTokens == other.reasoningTokens;
+          reasoningTokens == other.reasoningTokens &&
+          totalTokens == other.totalTokens;
 }
 
 /// The owner's narrow output-speed value. Identity and stamps belong to the frame.
@@ -834,4 +983,17 @@ class BridgeUsageCounters {
           cacheWriteTokens == other.cacheWriteTokens &&
           reasoningTokens == other.reasoningTokens &&
           totalTokens == other.totalTokens;
+}
+
+/// Identifies a usage field in diagnostics and filtered history queries.
+enum BridgeUsageField {
+  input,
+  output,
+  cacheRead,
+  cacheWrite,
+  reasoning,
+  total,
+  inferenceCount,
+  cachePair,
+  throughputPair,
 }

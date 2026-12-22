@@ -4,9 +4,27 @@ use std::sync::Arc;
 use super::{ApiCallEvent, CancellationToken};
 use crate::context::OpaquePayload;
 
+/// Ticket returned synchronously when a receipt is admitted by an execution owner's sink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ReceiptTicket(pub u64);
+
+/// Explicit synchronous rejection when a receipt sink cannot admit a terminal API call receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ReceiptAdmissionError {
+    #[error("receipt admission queue is full")]
+    QueueFull,
+    #[error("receipt admission sink is closed")]
+    Closed,
+    #[error("receipt rejected: {reason}")]
+    Rejected { reason: &'static str },
+}
+
 /// Accepts a terminal API call receipt without waiting on storage or a consumer.
 pub trait ApiCallEventSink: std::fmt::Debug + Send + Sync {
-    fn publish(&self, event: ApiCallEvent);
+    fn try_admit_receipt(
+        &self,
+        receipt: ApiCallEvent,
+    ) -> Result<ReceiptTicket, ReceiptAdmissionError>;
 }
 
 type CallEvents = Arc<std::sync::OnceLock<Arc<dyn ApiCallEventSink>>>;
@@ -75,14 +93,21 @@ impl ModelCallPort {
         self.stop.as_ref()
     }
 
-    pub fn publish(&self, generation: u32, payload: OpaquePayload) {
-        if let Some(events) = self.events.get() {
-            events.publish(ApiCallEvent {
+    pub fn publish(
+        &self,
+        generation: u32,
+        payload: OpaquePayload,
+    ) -> Result<Option<ReceiptTicket>, ReceiptAdmissionError> {
+        let Some(events) = self.events.get() else {
+            return Ok(None);
+        };
+        events
+            .try_admit_receipt(ApiCallEvent {
                 turn_id: self.turn_id.clone(),
                 attempt_id: self.attempt_id.clone(),
                 generation,
                 payload,
-            });
-        }
+            })
+            .map(Some)
     }
 }

@@ -84,10 +84,15 @@ async fn prepare_inner(paths: &StudioPaths) -> Result<()> {
     // Publish a complete layout. Statistics owns its database separately, but a reopened
     // layout requires both databases. No writer or statistics service starts in staging.
     let calls_result = async {
-        let calls =
-            pl_studio_statistics::ledger::calls::CallsStore::prepare(&stage.calls_database())
-                .await?;
-        calls.close().await?;
+        let staging_bus = pl_bus::Bus::new();
+        let calls = pl_studio_statistics::ledger::calls::CallsStore::prepare_with_bus(
+            &stage.calls_database(),
+            staging_bus.clone(),
+        )
+        .await?;
+        let close = calls.close().await;
+        staging_bus.close();
+        close?;
         Ok::<_, anyhow::Error>(())
     }
     .await;

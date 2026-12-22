@@ -221,7 +221,7 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
                 .committed_sequence
                 >= progress.handoff
         );
-        assert!(slot.meta_bus().is_none());
+        assert!(slot.presentation_source().is_none());
         let epoch = owner.runtime_epoch();
         runtime
             .store
@@ -249,7 +249,7 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
             "{error:#}"
         );
         assert!(observer.progress().borrow().error.is_none());
-        assert!(slot.meta_bus().is_none());
+        assert!(slot.presentation_source().is_none());
 
         slot.fail_initial_display.store(false, Ordering::Relaxed);
         let feed = runtime.open_conversation_feed(id, 8).await?;
@@ -645,7 +645,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                 )?),
             );
             let started = Instant::now();
-            sink.publish(native_call_fixture("observation-ledger", 12, 0.25)?);
+            sink.try_admit_receipt(native_call_fixture("observation-ledger", 12, 0.25)?)?;
             tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
                     let frame = feed.next_event().await.context("target observation ended")?;
@@ -822,16 +822,16 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
     assert!(poll!(preparing.as_mut()).is_pending());
     let owner = runtime.ensure_thread_owner(&thread.id).await?;
     let slot = runtime.thread_observations.observation_slot(&thread.id);
-    let mut source = slot.subscribe_bus();
+    let mut source = slot.subscribe_source();
     let conversations = runtime.thread_observations.conversation_source();
-    let pending = conversations.ready_bus(&thread.id, &mut source);
+    let pending = conversations.ready_source(&thread.id, &mut source);
     tokio::pin!(pending);
     assert!(
         poll!(pending.as_mut()).is_pending(),
         "initializing execution must not become a cold read"
     );
     assert!(
-        slot.meta_bus().is_none(),
+        slot.presentation_source().is_none(),
         "unprepared source must stay private"
     );
     release.cancel();
@@ -885,7 +885,7 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
         runtime
             .thread_observations
             .conversation_source()
-            .ready_bus(&thread.id, &mut slot.subscribe_bus())
+            .ready_source(&thread.id, &mut slot.subscribe_source())
             .await
             .is_err()
     );
@@ -915,9 +915,9 @@ async fn closing_delivery_ends_an_initialization_wait() -> Result<()> {
     assert!(poll!(preparing.as_mut()).is_pending());
     runtime.ensure_thread_owner(&thread.id).await?;
     let slot = runtime.thread_observations.observation_slot(&thread.id);
-    let mut source = slot.subscribe_bus();
+    let mut source = slot.subscribe_source();
     let conversations = runtime.thread_observations.conversation_source();
-    let pending = conversations.ready_bus(&thread.id, &mut source);
+    let pending = conversations.ready_source(&thread.id, &mut source);
     tokio::pin!(pending);
     assert!(poll!(pending.as_mut()).is_pending());
     runtime.thread_observations.close_deliveries();
@@ -961,7 +961,12 @@ async fn closing_thread_with_synchronized_live_observation_closes_bus_and_finish
             .pop()
             .expect("synchronized observation")
             .1;
-        assert!(runtime.thread_observations.meta_bus(&thread.id).is_some());
+        assert!(
+            runtime
+                .thread_observations
+                .presentation_source(&thread.id)
+                .is_some()
+        );
         let feed = runtime.open_conversation_feed(&thread.id, 8).await?;
         let close = feed.close_handle();
         assert!(!close.is_closed());
@@ -976,8 +981,11 @@ async fn closing_thread_with_synchronized_live_observation_closes_bus_and_finish
             "retiring execution must preserve the independent cold History reader"
         );
         assert!(
-            runtime.thread_observations.meta_bus(&thread.id).is_none(),
-            "draining observation must retire its registered bus"
+            runtime
+                .thread_observations
+                .presentation_source(&thread.id)
+                .is_none(),
+            "draining observation must retire its registered presentation source"
         );
         feed.close().await;
         assert!(close.is_closed());

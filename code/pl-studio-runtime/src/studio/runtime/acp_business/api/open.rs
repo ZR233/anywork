@@ -65,7 +65,7 @@ struct MemberProtocol<'a> {
     intent: AcpOpenIntent,
     requested_mode: Option<crate::mode::ThreadModeId>,
     expected_server_version: Option<String>,
-    on_statistics_observation: Option<sdk::OnStatisticsObservation>,
+    statistics: Option<Arc<dyn sdk::AcpStatisticsPort>>,
     frozen_root: Option<(
         Arc<crate::studio::runtime::session_draft::DraftStart>,
         SessionDirectoryRecord,
@@ -406,7 +406,7 @@ impl AcpBusinessOwner {
                             intent,
                             requested_mode,
                             expected_server_version: prepared.expected_version,
-                            on_statistics_observation: resources.bind_statistics(
+                            statistics: resources.bind_statistics(
                                 &business.statistics,
                                 &identity,
                                 &definition,
@@ -758,7 +758,7 @@ impl AcpBusinessOwner {
             intent,
             requested_mode,
             expected_server_version,
-            on_statistics_observation,
+            statistics,
             frozen_root,
         } = member;
         let res_dir = self
@@ -785,6 +785,7 @@ impl AcpBusinessOwner {
                 config: &self.config,
                 store: &self.store,
                 instructions: self.factory.instructions(),
+                bus: self.factory.bus().clone(),
             },
         )
         .await
@@ -822,7 +823,7 @@ impl AcpBusinessOwner {
                 prepare: Some(prepare),
                 expected_server_version,
                 on_text_performance: None,
-                on_statistics_observation,
+                statistics,
                 cleanup: pl_acp::auth::CleanupBudget::new(std::time::Duration::from_secs(5)),
             })
             .await

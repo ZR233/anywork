@@ -9,10 +9,7 @@ pub use accounting::model_committed_sub_attempt_billing;
 mod admission;
 pub use admission::TurnAdmissionHold;
 mod api_stats;
-pub use api_stats::{
-    ApiAttemptOutcome, ApiFirstOutput, ApiStatsBatch, ApiStatsObservation, ApiStatsSubscription,
-    ApiTelemetrySink,
-};
+pub use api_stats::{ApiAttemptOutcome, ApiFirstOutput, ApiStatsObservation, ApiTelemetrySink};
 pub(crate) mod background;
 mod cancellation;
 pub mod cold;
@@ -35,9 +32,16 @@ pub mod input;
 pub mod interactions;
 pub mod journal;
 mod loop_events;
-pub use loop_events::{LoopEventBatch, LoopEventSubscription};
+pub use loop_events::{
+    LOOP_EVENT_RING_CAPACITY, LoopEventBatch, LoopEventSubscription, MAX_LOOP_EVENT_BATCH_BYTES,
+};
 mod observation;
 pub use observation::{AgentCommittedEvent, AgentSnapshot, CommittedEvents, EventReadError};
+mod observation_bus;
+pub use observation_bus::{
+    API_LIVE_CHANGED, ApiLiveCut, ApiLivePhase, ApiLiveSample, THREAD_LIVE_EVENTS,
+    ThreadExecutionKey,
+};
 pub mod observe;
 pub use observe::{
     DeliverySubscription, JoinCondition, Observation, ObservationQuery, ObservationReason,

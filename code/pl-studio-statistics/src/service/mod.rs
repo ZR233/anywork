@@ -29,9 +29,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::{
-    AgentExecutionKey, AgentKey, AgentStatisticsPage, AgentStatisticsRecord,
-    AgentStatisticsSnapshot, ContextObservation, CostSummary, HistoryQuery,
-    StatisticsAdmissionError, StatisticsError, StatisticsFeed, StatisticsInput,
+    AdmissionGapReason, AdmissionTicket, AgentExecutionKey, AgentKey, AgentStatisticsPage,
+    AgentStatisticsRecord, AgentStatisticsSnapshot, ContextObservation, CostSummary, HistoryQuery,
+    StatisticsAdmissionError, StatisticsError, StatisticsFact, StatisticsFeed, StatisticsInput,
 };
 use anyhow::{Context, Result};
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -44,6 +44,7 @@ use crate::ledger::calls::{CALLS_READ_CONNECTIONS, CallAgentKey, CallsStore, Thr
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::ledger::calls::CallReadControl;
 pub use global_projection::GlobalStatisticsProjection;
+pub use native::{NativeLiveSource, NativeStatisticsSink};
 pub use sink::StatisticsSink;
 
 use agent_projection::{
@@ -101,9 +102,61 @@ pub enum AgentStatisticsEvent {
     Deleted { agent: AgentKey, revision: u64 },
 }
 
+/// Direct handle to the single authoritative `AgentSlot` watch channel.
+///
+/// Shared by `TokenSpeedObservation` and FRB `AgentStatistics` observation adapters (never holds
+/// a `watch::Ref` across `await`).
+pub struct AgentStatisticsWatch {
+    agent: AgentKey,
+    receiver: tokio::sync::watch::Receiver<Publication>,
+    wake: Arc<Notify>,
+}
+
+impl AgentStatisticsWatch {
+    pub fn agent(&self) -> &AgentKey {
+        &self.agent
+    }
+
+    /// Marks the current value as seen and returns a cloned [`AgentStatisticsEvent`].
+    pub fn mark_current(&mut self) -> AgentStatisticsEvent {
+        let publication = self.receiver.borrow_and_update().clone();
+        self.convert(publication)
+    }
+
+    /// Reads the current value without clearing the pending notification bit.
+    pub fn current(&self) -> AgentStatisticsEvent {
+        let publication = self.receiver.borrow().clone();
+        self.convert(publication)
+    }
+
+    /// Waits until the authoritative `AgentSlot` publishes a newer state or closes.
+    pub async fn changed(&mut self) -> Result<(), tokio::sync::watch::error::RecvError> {
+        self.receiver.changed().await
+    }
+
+    fn convert(&self, publication: Publication) -> AgentStatisticsEvent {
+        match publication {
+            Publication::Snapshot(snapshot, _) => AgentStatisticsEvent::Snapshot(snapshot),
+            Publication::Deleted(revision) => AgentStatisticsEvent::Deleted {
+                agent: self.agent.clone(),
+                revision,
+            },
+        }
+    }
+}
+
+impl Drop for AgentStatisticsWatch {
+    fn drop(&mut self) {
+        // Wake projection loop so on-demand `API_LIVE_CHANGED` subscriptions are dropped promptly
+        // once the last observer leaves.
+        self.wake.notify_one();
+    }
+}
+
 /// 一个 Agent 的 latest-value 订阅：首帧是注册时同 revision 的完整基线，之后只推送
 /// 更新的快照；中间 Live 可合并，最后状态不丢，关闭后返回 `None`。
-pub struct AgentStatisticsSubscription {
+#[cfg(test)]
+pub(crate) struct AgentStatisticsSubscription {
     agent: AgentKey,
     receiver: tokio::sync::watch::Receiver<Publication>,
     baseline: Option<Arc<AgentStatisticsSnapshot>>,
@@ -136,53 +189,7 @@ impl ThreadStatisticsObservation {
     }
 }
 
-/// 一个 Agent 的 latest-value 只读订阅句柄：首帧是注册时同 revision 的完整基线，之后只
-/// 推送更新的快照，永久删除以 `Deleted` 结束。关闭或释放句柄只结束本订阅，不取消 Agent、
-/// 采集、持久化或其他订阅。
-#[derive(Clone)]
-pub struct AgentStatisticsFeed {
-    inner: Arc<AgentStatisticsFeedInner>,
-}
-
-struct AgentStatisticsFeedInner {
-    agent: AgentKey,
-    subscription: tokio::sync::Mutex<Option<AgentStatisticsSubscription>>,
-    cancellation: CancellationToken,
-}
-
-impl AgentStatisticsFeed {
-    /// 本订阅观察的 Agent。
-    pub fn agent(&self) -> &AgentKey {
-        &self.inner.agent
-    }
-
-    /// 等待下一帧；`Ok(None)` 表示订阅已关闭、运行时已关闭或已收到 `Deleted`。
-    pub async fn next(&self) -> Result<Option<AgentStatisticsEvent>, StatisticsError> {
-        let mut subscription = self.inner.subscription.lock().await;
-        tokio::select! {
-            biased;
-            () = self.inner.cancellation.cancelled() => Ok(None),
-            event = async {
-                match subscription.as_mut() {
-                    Some(subscription) => subscription.next().await,
-                    None => Ok(None),
-                }
-            } => event,
-        }
-    }
-
-    /// 同步封闭本订阅并唤醒等待者；之后的 `next` 返回 `None`。
-    pub fn request_close(&self) {
-        self.inner.cancellation.cancel();
-    }
-
-    /// 封闭并释放订阅；可重复调用。
-    pub async fn close(&self) {
-        self.request_close();
-        self.inner.subscription.lock().await.take();
-    }
-}
-
+#[cfg(test)]
 impl AgentStatisticsSubscription {
     pub(crate) fn take_baseline(&mut self) -> Option<Arc<AgentStatisticsSnapshot>> {
         let baseline = self.baseline.take()?;
@@ -252,6 +259,8 @@ struct ServiceInner {
     bindings: Mutex<HashMap<ThreadId, AgentKey>>,
     lifecycle: Mutex<Lifecycle>,
     wake: Arc<Notify>,
+    /// Observer-count-only wakeup (attaching/dropping `API_LIVE_CHANGED` without waking global `Committed` readers).
+    reclaim_wake: Arc<Notify>,
     cancellation: CancellationToken,
     /// 测试确定性接缝；不分配给生产读路径。
     #[cfg(any(test, feature = "test-support"))]
@@ -275,7 +284,136 @@ impl ServiceInner {
             .closed
     }
 
-    /// 同步受理；失败已在槽上标记 `AdmissionFailed`，生产者只需处理业务侧。
+    /// Synchronously admits one durable [`StatisticsFact`] bound to this lease.
+    ///
+    /// Never awaits SQL or executes callbacks. Rejections record a bounded non-blocking
+    /// admission gap with the exact reason and record ID (never masquerading as `LiveGap`).
+    fn submit_fact(
+        &self,
+        lease: &Arc<Lease>,
+        fact: StatisticsFact,
+    ) -> Result<AdmissionTicket, StatisticsAdmissionError> {
+        let agent = lease.execution().agent.clone();
+        let instance_id = lease.execution().instance_id.clone();
+        let storage_agent = storage_key(&agent).ok();
+        let record_id = fact_record_id(&fact).map(str::to_owned);
+        let run_id = fact_run_id(&fact).map(str::to_owned);
+        let record_gap = |reason: AdmissionGapReason| {
+            self.calls.record_admission_gap(
+                storage_agent.as_ref(),
+                run_id.as_deref(),
+                reason,
+                record_id.as_deref(),
+            );
+            self.projection
+                .mark_gap(&agent, crate::StatisticsGapKind::AdmissionFailed);
+            self.wake.notify_one();
+        };
+        if let Some(key) = &storage_agent
+            && self.calls.is_agent_deleted(key)
+        {
+            return Err(StatisticsAdmissionError::Closed);
+        }
+        if let Err(error) = fact.validate() {
+            record_gap(admission_error_reason(error));
+            return Err(error);
+        }
+        if self.closed() {
+            record_gap(AdmissionGapReason::WriterClosed);
+            return Err(StatisticsAdmissionError::Closed);
+        }
+        {
+            let state = lease.state();
+            if let Some(rejection) = state.rejection {
+                record_gap(admission_error_reason(rejection));
+                return Err(rejection);
+            }
+            if state.ended {
+                record_gap(AdmissionGapReason::PostLeaseRejected);
+                return Err(StatisticsAdmissionError::Closed);
+            }
+        }
+        let admitted = match fact {
+            StatisticsFact::NativeReceipt { receipt, run_id } => {
+                let identity = match native::call_identity(lease.execution()) {
+                    Ok(identity) => identity,
+                    Err(error) => {
+                        record_gap(AdmissionGapReason::Unattributed);
+                        return Err(error);
+                    }
+                };
+                self.admit_for_execution(lease, run_id.as_deref(), record_id.as_deref(), || {
+                    self.ingress.native_receipt(
+                        lease.root_thread_id().as_str(),
+                        lease.execution().thread_id.as_str(),
+                        run_id.clone(),
+                        Some(identity),
+                        receipt,
+                    )
+                })
+            }
+            StatisticsFact::AcpTerminal(observation) => {
+                let fact = match acp::terminal_fact(lease, &observation) {
+                    Ok(fact) => fact,
+                    Err(error) => {
+                        record_gap(admission_error_reason(error));
+                        return Err(error);
+                    }
+                };
+                self.admit_for_execution(lease, run_id.as_deref(), record_id.as_deref(), || {
+                    self.ingress.terminal(fact)
+                })
+            }
+            StatisticsFact::AcpGeneration(generation) => {
+                let fact = match acp::generation_fact(lease, &generation) {
+                    Ok(fact) => fact,
+                    Err(error) => {
+                        record_gap(admission_error_reason(error));
+                        return Err(error);
+                    }
+                };
+                self.admit_for_execution(lease, run_id.as_deref(), record_id.as_deref(), || {
+                    self.ingress.generation(fact)
+                })
+            }
+            StatisticsFact::AcpCost(observation) => {
+                let fact = match acp::cost_fact(lease, &observation) {
+                    Ok(fact) => fact,
+                    Err(error) => {
+                        record_gap(admission_error_reason(error));
+                        return Err(error);
+                    }
+                };
+                self.admit_for_execution(lease, run_id.as_deref(), record_id.as_deref(), || {
+                    self.projection
+                        .for_current_execution(&agent, &instance_id, || self.ingress.cost(fact))
+                })
+            }
+        };
+        match admitted {
+            Ok(ticket) => {
+                self.wake.notify_one();
+                Ok(AdmissionTicket(ticket))
+            }
+            Err(error) => {
+                // Pre-queue rejections (`lifecycle.closed`, `state.ended`, `state.rejection`) and
+                // writer-queue rejections (`QueueFull`, `QueueBytes`, `WriterClosed`) have already
+                // recorded their exact gap once. Deleted-agent rejections intentionally record no
+                // gap so permanent deletion never resurrects a gap row.
+                let is_deleted = storage_agent
+                    .as_ref()
+                    .is_some_and(|key| self.calls.is_agent_deleted(key));
+                if !is_deleted {
+                    self.projection
+                        .mark_gap(&agent, crate::StatisticsGapKind::AdmissionFailed);
+                    self.wake.notify_one();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// 同步受理非持久化观测（`Live` / `Context` / `ExecutionEnded`）。
     fn submit(
         &self,
         lease: &Arc<Lease>,
@@ -316,47 +454,20 @@ impl ServiceInner {
         {
             return Err(StatisticsAdmissionError::Closed);
         }
-        let admitted = match input {
+        match input {
             StatisticsInput::Live(_) => {
                 self.wake.notify_one();
-                return Ok(());
+                Ok(())
             }
             StatisticsInput::Context(observation) => {
                 self.projection
                     .observe_context(&agent, &instance_id, observation);
                 self.wake.notify_one();
-                return Ok(());
+                Ok(())
             }
             StatisticsInput::ExecutionEnded => {
                 self.end_execution(lease);
-                return Ok(());
-            }
-            StatisticsInput::Terminal(observation) => {
-                let fact = acp::terminal_fact(lease, &observation)?;
-                self.admit_for_execution(lease, || self.ingress.terminal(fact))
-            }
-            StatisticsInput::AcpGeneration(generation) => {
-                let fact = acp::generation_fact(lease, &generation)?;
-                self.admit_for_execution(lease, || self.ingress.generation(fact))
-            }
-            StatisticsInput::AcpCost(observation) => {
-                let fact = acp::cost_fact(lease, &observation)?;
-                self.admit_for_execution(lease, || {
-                    self.projection
-                        .for_current_execution(&agent, &instance_id, || self.ingress.cost(fact))
-                })
-            }
-        };
-        match admitted {
-            Ok(_) => {
-                self.wake.notify_one();
                 Ok(())
-            }
-            Err(error) => {
-                self.projection
-                    .mark_gap(&agent, crate::StatisticsGapKind::AdmissionFailed);
-                self.wake.notify_one();
-                Err(error)
             }
         }
     }
@@ -366,6 +477,8 @@ impl ServiceInner {
     fn admit_for_execution(
         &self,
         lease: &Lease,
+        run_id: Option<&str>,
+        record_id: Option<&str>,
         admit: impl FnOnce() -> Result<u64, StatisticsAdmissionError>,
     ) -> Result<u64, StatisticsAdmissionError> {
         let lifecycle = self
@@ -374,9 +487,29 @@ impl ServiceInner {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = lease.state();
         if lifecycle.closed || state.ended {
+            let agent = storage_key(&lease.execution().agent).ok();
+            let is_deleted = agent
+                .as_ref()
+                .is_some_and(|key| self.calls.is_agent_deleted(key));
+            if !is_deleted {
+                let reason = if lifecycle.closed {
+                    AdmissionGapReason::WriterClosed
+                } else {
+                    AdmissionGapReason::PostLeaseRejected
+                };
+                self.calls
+                    .record_admission_gap(agent.as_ref(), run_id, reason, record_id);
+            }
             return Err(StatisticsAdmissionError::Closed);
         }
         if let Some(error) = state.rejection {
+            let agent = storage_key(&lease.execution().agent).ok();
+            self.calls.record_admission_gap(
+                agent.as_ref(),
+                run_id,
+                admission_error_reason(error),
+                record_id,
+            );
             return Err(error);
         }
         admit()
@@ -430,13 +563,15 @@ pub struct StatisticsService {
 }
 
 impl StatisticsService {
-    /// Construct the single statistics owner around the already prepared calls ledger.
+    /// Construct the single statistics owner around the already prepared calls ledger and shared
+    /// [`pl_bus::Bus`]. The owner never closes the shared bus; the runtime closes it on shutdown.
     pub fn with_owner(
         calls: CallsStore,
         owner_epoch: String,
         directory: Arc<dyn AgentDirectory>,
+        bus: pl_bus::Bus,
     ) -> Self {
-        let wake_bus = StatisticsWakeBus::new();
+        let wake_bus = StatisticsWakeBus::new(bus);
         let global = GlobalStatisticsProjection::with_wake(
             calls.clone(),
             owner_epoch.clone(),
@@ -456,6 +591,7 @@ impl StatisticsService {
                 task: None,
             }),
             wake: Arc::new(Notify::new()),
+            reclaim_wake: Arc::new(Notify::new()),
             cancellation: CancellationToken::new(),
             #[cfg(any(test, feature = "test-support"))]
             after_cost_sql: Mutex::new(None),
@@ -470,24 +606,6 @@ impl StatisticsService {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .task = Some(task);
         Self { inner }
-    }
-
-    /// 打开一个 Agent 的 latest-value 只读订阅；首帧是注册时同 revision 的完整基线。
-    ///
-    /// 唯一装配入口：Runtime 与 Owner 侧观察导出都经此构造句柄，不出现第二条
-    /// 构造路径。
-    pub async fn open_agent_statistics_feed(
-        &self,
-        agent: AgentKey,
-    ) -> Result<AgentStatisticsFeed, StatisticsQueryError> {
-        let subscription = self.subscribe_agent(agent.clone()).await?;
-        Ok(AgentStatisticsFeed {
-            inner: Arc::new(AgentStatisticsFeedInner {
-                agent,
-                subscription: tokio::sync::Mutex::new(Some(subscription)),
-                cancellation: CancellationToken::new(),
-            }),
-        })
     }
 
     /// 读取故障注入接缝：仅测试装配使用，生产路径不得调用。
@@ -686,7 +804,8 @@ impl StatisticsService {
     }
 
     /// 注册订阅：先登记接收者，再在同一 revision 上读取基线，之后只等待更新。
-    pub async fn subscribe_agent(
+    #[cfg(test)]
+    pub(crate) async fn subscribe_agent(
         &self,
         agent: AgentKey,
     ) -> Result<AgentStatisticsSubscription, StatisticsQueryError> {
@@ -696,6 +815,7 @@ impl StatisticsService {
         if !self.known(&agent, exists) {
             return Err(Self::not_found(&agent));
         }
+        self.inner.wake.notify_one();
         let baseline = match &*receiver.borrow_and_update() {
             Publication::Snapshot(snapshot, _) => Arc::clone(snapshot),
             Publication::Deleted(_) => return Err(Self::not_found(&agent)),
@@ -705,6 +825,31 @@ impl StatisticsService {
             receiver,
             baseline: Some(baseline),
             last_revision: None,
+        })
+    }
+
+    /// Registers a direct watch handle over the single authoritative `AgentSlot`.
+    ///
+    /// Shared by `TokenSpeedObservation` and FRB `AgentStatistics` adapters. Wakes the
+    /// projection loop so any active Native execution's `API_LIVE_CHANGED` is attached on demand.
+    pub async fn subscribe_agent_watch(
+        &self,
+        agent: AgentKey,
+    ) -> Result<AgentStatisticsWatch, StatisticsQueryError> {
+        self.ensure_open()?;
+        let receiver = self.inner.projection.subscribe(&agent);
+        let exists = self.inner.projection.refresh(&agent).await?;
+        if !self.known(&agent, exists) {
+            return Err(Self::not_found(&agent));
+        }
+        if matches!(&*receiver.borrow(), Publication::Deleted(_)) {
+            return Err(Self::not_found(&agent));
+        }
+        self.inner.reclaim_wake.notify_one();
+        Ok(AgentStatisticsWatch {
+            agent,
+            receiver,
+            wake: self.inner.reclaim_wake.clone(),
         })
     }
 
@@ -782,7 +927,7 @@ impl StatisticsService {
         Ok(material.cost)
     }
 
-    /// Keyset 历史页：稳定排序，cursor 为最后一条，limit 默认 64、上限 128。
+    /// Keyset 历史页：稳定排序，支持 `missing_only` 和按字段过滤诊断问题。
     pub async fn query_history(
         &self,
         agent: AgentKey,
@@ -795,12 +940,17 @@ impl StatisticsService {
             return Err(Self::not_found(&agent));
         }
         let key = storage_key(&agent)?;
-        let rows = self
+        let (rows, has_more) = self
             .inner
             .calls
-            .read_agent_history(&key, query.cursor.as_ref(), query.limit)
+            .read_agent_history_filtered(
+                &key,
+                query.cursor.as_ref(),
+                query.limit,
+                query.missing_only,
+                query.field,
+            )
             .await?;
-        let full_page = rows.len() == query.limit as usize;
         let items: Vec<AgentStatisticsRecord> = rows
             .into_iter()
             .map(|row| AgentStatisticsRecord {
@@ -809,7 +959,8 @@ impl StatisticsService {
                 observation: row.observation,
             })
             .collect();
-        let next_cursor = full_page.then(|| items.last().expect("full page").cursor());
+        let next_cursor =
+            has_more.then(|| items.last().expect("has_more implies non-empty").cursor());
         Ok(AgentStatisticsPage { items, next_cursor })
     }
 
@@ -847,6 +998,8 @@ impl StatisticsService {
     }
 
     /// 关闭准入、撤销租约并通知投影任务收束；可重复调用。
+    ///
+    /// Never closes the injected shared `pl_bus::Bus`; the owning runtime closes it on shutdown.
     pub fn request_close(&self) {
         {
             let mut lifecycle = self
@@ -865,13 +1018,13 @@ impl StatisticsService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for lease in leases.values() {
+            lease.set_live_source(None);
             lease.state().ended = true;
         }
         leases.clear();
         drop(leases);
         self.inner.cancellation.cancel();
         self.inner.wake.notify_one();
-        self.inner.wake_bus.close();
         self.inner.global.request_close();
     }
 
@@ -909,14 +1062,182 @@ impl StatisticsService {
     }
 }
 
-/// 投影循环：Live 最新值合并、ticket 结算、脏槽按观察者批量读库、Live 节流发布。
+fn fact_record_id(fact: &StatisticsFact) -> Option<&str> {
+    match fact {
+        StatisticsFact::NativeReceipt { receipt, .. } => Some(receipt.attempt_id.as_str()),
+        StatisticsFact::AcpTerminal(observation) => Some(observation.record_id.as_str()),
+        StatisticsFact::AcpGeneration(generation) => Some(generation.record_id.as_str()),
+        StatisticsFact::AcpCost(_) => None,
+    }
+}
+
+fn fact_run_id(fact: &StatisticsFact) -> Option<&str> {
+    match fact {
+        StatisticsFact::NativeReceipt { run_id, .. } => run_id.as_deref(),
+        StatisticsFact::AcpTerminal(observation) => observation.correlation.run_id.as_deref(),
+        StatisticsFact::AcpGeneration(generation) => Some(generation.run_id.as_str()),
+        StatisticsFact::AcpCost(_) => None,
+    }
+}
+
+fn admission_error_reason(error: StatisticsAdmissionError) -> AdmissionGapReason {
+    match error {
+        StatisticsAdmissionError::QueueFull => AdmissionGapReason::QueueFull,
+        StatisticsAdmissionError::Closed => AdmissionGapReason::WriterClosed,
+        StatisticsAdmissionError::Unattributed { .. } => AdmissionGapReason::Unattributed,
+        StatisticsAdmissionError::Invalid { .. } => AdmissionGapReason::Invalid,
+        StatisticsAdmissionError::Conflict { .. } => AdmissionGapReason::Conflict,
+    }
+}
+
+struct ActiveLiveSub {
+    attachment_id: u64,
+    execution: AgentExecutionKey,
+    source: Arc<dyn NativeLiveSource>,
+    last_cut: Option<(any_agent::thread::current::RuntimeEpoch, u64)>,
+    sub: pl_bus::Subscription<(), pl_bus::Signal>,
+    cancel: CancellationToken,
+}
+
+type LiveRecvResult = (ActiveLiveSub, Option<Result<(), pl_bus::RecvError>>);
+
+async fn spawn_live_recv(mut entry: ActiveLiveSub) -> LiveRecvResult {
+    let result = tokio::select! {
+        biased;
+        () = entry.cancel.cancelled() => None,
+        changed = entry.sub.changed() => Some(changed),
+    };
+    (entry, result)
+}
+
+fn apply_live_cut(
+    inner: &ServiceInner,
+    entry: &mut ActiveLiveSub,
+    cut: any_agent::thread::ApiLiveCut,
+) {
+    if let Some((prev_epoch, prev_rev)) = entry.last_cut {
+        if prev_epoch != cut.runtime_epoch {
+            inner
+                .projection
+                .reset_live_epoch(&entry.execution.agent, &entry.execution.instance_id);
+        } else if cut.revision <= prev_rev {
+            // Duplicate or stale cut: ignore without disturbing baseline.
+            return;
+        }
+    }
+    entry.last_cut = Some((cut.runtime_epoch, cut.revision));
+    let Some(sample) = cut.sample else {
+        // Explicit `None` cut clears foreground state and differential rate baseline synchronously.
+        inner
+            .projection
+            .clear_live_attempt(&entry.execution.agent, &entry.execution.instance_id);
+        return;
+    };
+    let usage_invalid = sample.usage_status.is_some_and(|status| {
+        crate::usage_report_status(status) == crate::UsageReportStatus::Invalid
+    });
+    if usage_invalid {
+        inner
+            .projection
+            .clear_live_attempt(&entry.execution.agent, &entry.execution.instance_id);
+        return;
+    }
+    if let Some(observation) = native::live_sample_observation(&entry.execution, &sample) {
+        inner
+            .projection
+            .observe_live(&entry.execution.agent, &observation);
+    } else if !sample.foreground
+        || matches!(sample.phase, any_agent::thread::ApiLivePhase::Finished(_))
+    {
+        inner
+            .projection
+            .clear_live_attempt(&entry.execution.agent, &entry.execution.instance_id);
+    }
+}
+
+/// Keeps on-demand `API_LIVE_CHANGED` `Signal` subscriptions attached ONLY while an agent has
+/// active observers and a bound Native execution source. Zero observers = zero subscriptions.
+fn reconcile_live_subscriptions(
+    inner: &ServiceInner,
+    next_attachment_id: &mut u64,
+    active_instances: &mut HashMap<AgentKey, (u64, String, CancellationToken)>,
+    live_reads: &mut FuturesUnordered<
+        Pin<Box<dyn std::future::Future<Output = LiveRecvResult> + Send>>,
+    >,
+) {
+    let observed: HashSet<AgentKey> = inner.projection.observed_agents().into_iter().collect();
+    // Collect desired `(agent, execution, live_source)` pairs without holding the leases lock.
+    let desired: Vec<(AgentExecutionKey, Arc<dyn NativeLiveSource>)> = {
+        let leases = inner
+            .leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        leases
+            .values()
+            .filter(|lease| observed.contains(&lease.execution().agent))
+            .filter_map(|lease| {
+                let source = lease.live_source()?;
+                Some((lease.execution().clone(), source))
+            })
+            .collect()
+    };
+    let desired_keys: HashMap<&AgentKey, &str> = desired
+        .iter()
+        .map(|(exec, _)| (&exec.agent, exec.instance_id.as_str()))
+        .collect();
+    // Cancel & remove unobserved or replaced agents immediately so `pl-bus` reclaims the channel.
+    active_instances.retain(|agent, (_, instance_id, cancel)| {
+        let keep = desired_keys
+            .get(agent)
+            .is_some_and(|want| *want == instance_id.as_str());
+        if !keep {
+            cancel.cancel();
+        }
+        keep
+    });
+    for (execution, source) in desired {
+        if active_instances
+            .get(&execution.agent)
+            .is_some_and(|(_, existing, _)| existing == &execution.instance_id)
+        {
+            continue;
+        }
+        // Register Signal -> mark_current -> read authoritative Owner ApiLiveCut.
+        let Ok(mut sub) = source.subscribe_api_live_signal() else {
+            continue;
+        };
+        sub.mark_current();
+        let cut = source.api_live_cut();
+        let cancel = CancellationToken::new();
+        let attachment_id = *next_attachment_id;
+        *next_attachment_id = next_attachment_id.wrapping_add(1).max(1);
+        let mut entry = ActiveLiveSub {
+            attachment_id,
+            execution: execution.clone(),
+            source,
+            last_cut: None,
+            sub,
+            cancel: cancel.clone(),
+        };
+        apply_live_cut(inner, &mut entry, cut);
+        active_instances.insert(
+            execution.agent,
+            (attachment_id, execution.instance_id, cancel),
+        );
+        live_reads.push(Box::pin(spawn_live_recv(entry)));
+    }
+}
+
+/// 投影循环：Live 最新值合并、按需 `API_LIVE_CHANGED` 切面拉取、ticket 结算、脏槽按观察者读库、
+/// Live 节流发布。
 ///
 /// 任务只持 `Weak`：服务释放即退出，不留下持有已关闭数据库的后台任务。
 async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToken) {
-    let Some((mut materials, wake, wake_bus)) = weak.upgrade().map(|inner| {
+    let Some((mut materials, wake, reclaim_wake, wake_bus)) = weak.upgrade().map(|inner| {
         (
             inner.calls.subscribe_materials(),
             inner.wake.clone(),
+            inner.reclaim_wake.clone(),
             inner.wake_bus.clone(),
         )
     }) else {
@@ -926,6 +1247,12 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
     let mut live_deadline: Option<std::time::Instant> = None;
     let mut refreshing = HashSet::new();
     let mut reads = FuturesUnordered::new();
+    let mut next_attachment_id: u64 = 1;
+    let mut active_live_instances: HashMap<AgentKey, (u64, String, CancellationToken)> =
+        HashMap::new();
+    let mut live_reads: FuturesUnordered<
+        Pin<Box<dyn std::future::Future<Output = LiveRecvResult> + Send>>,
+    > = FuturesUnordered::new();
     loop {
         let live_wait = async {
             match &mut timer {
@@ -933,16 +1260,23 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
                 None => std::future::pending::<()>().await,
             }
         };
-        let flush_live = tokio::select! {
+        let (flush_live, live_event) = tokio::select! {
             _ = cancellation.cancelled() => break,
             _ = wake.notified() => {
                 // 受理与状态变化同样是本 owner 的提交事实：按域唤醒全局读端。
                 wake_bus.notify(StatisticsWakeScope::Committed);
-                false
+                (false, None)
+            }
+            _ = reclaim_wake.notified() => {
+                // Observer attach/drop only reconciles on-demand `API_LIVE_CHANGED` subscriptions.
+                (false, None)
             }
             Some(agent) = reads.next(), if !reads.is_empty() => {
                 refreshing.remove(&agent);
-                false
+                (false, None)
+            }
+            Some(event) = live_reads.next(), if !live_reads.is_empty() => {
+                (false, Some(event))
             }
             changed = materials.changed() => {
                 if changed.is_err() {
@@ -951,13 +1285,57 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
                 materials.borrow_and_update();
                 // 写入器完成实际事务后按域唤醒；信号可合并，不携带事实。
                 wake_bus.notify(StatisticsWakeScope::Committed);
-                false
+                (false, None)
             }
-            _ = live_wait => live_deadline.is_some_and(|deadline| deadline <= std::time::Instant::now()),
+            _ = live_wait => (
+                live_deadline.is_some_and(|deadline| deadline <= std::time::Instant::now()),
+                None,
+            ),
         };
         let Some(inner) = weak.upgrade() else {
             break;
         };
+        if let Some((mut entry, Some(result))) = live_event {
+            let still_active = active_live_instances
+                .get(&entry.execution.agent)
+                .is_some_and(|(active_id, instance_id, cancel)| {
+                    *active_id == entry.attachment_id
+                        && instance_id == &entry.execution.instance_id
+                        && !cancel.is_cancelled()
+                });
+            if still_active {
+                match result {
+                    Ok(()) => {
+                        entry.sub.mark_current();
+                        let cut = entry.source.api_live_cut();
+                        apply_live_cut(&inner, &mut entry, cut);
+                        live_reads.push(Box::pin(spawn_live_recv(entry)));
+                    }
+                    Err(pl_bus::RecvError::Lagged { .. }) => {
+                        entry.sub.mark_current();
+                        inner
+                            .projection
+                            .mark_lag(&entry.execution.agent, &entry.execution.instance_id);
+                        let cut = entry.source.api_live_cut();
+                        apply_live_cut(&inner, &mut entry, cut);
+                        live_reads.push(Box::pin(spawn_live_recv(entry)));
+                    }
+                    Err(pl_bus::RecvError::Closed) => {
+                        active_live_instances.remove(&entry.execution.agent);
+                        inner.projection.clear_live_attempt(
+                            &entry.execution.agent,
+                            &entry.execution.instance_id,
+                        );
+                    }
+                }
+            }
+        }
+        reconcile_live_subscriptions(
+            &inner,
+            &mut next_attachment_id,
+            &mut active_live_instances,
+            &mut live_reads,
+        );
         if flush_live {
             inner.projection.flush_due();
         }
@@ -992,6 +1370,7 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
             break;
         }
     }
+    drop(live_reads);
     // Storage remains owned by this service until every admitted read has returned.
     while reads.next().await.is_some() {}
 }

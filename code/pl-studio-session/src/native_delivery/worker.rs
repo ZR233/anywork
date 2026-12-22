@@ -3,8 +3,8 @@
 use super::live_owner::{DisplayInputs, HandoffMode, LiveOwner, PendingHandoff};
 use super::slot::ObservationSlot;
 use super::{NativeDelivery, TerminalDelivery};
+use crate::thread_projection::status;
 use crate::{ThreadRuntimeLiveUsage, ThreadRuntimeUsageState};
-use crate::{thread_projection::status, timeline::MetaEventBus};
 use any_agent::thread::{
     AgentHost, AttemptStatus, ExecutionPhase, HistoryExport, ThreadLifecycle, ThreadSnapshot,
     ToolCleanupFailure,
@@ -105,7 +105,7 @@ pub(super) struct WorkerState {
     /// Explicit reconciliation is observation only, even when it catches a newly committed Turn.
     pub(super) reconciliation_through: Arc<std::sync::atomic::AtomicU64>,
     pub(super) observed_before_execution: bool,
-    pub(super) bus: std::sync::Mutex<Option<MetaEventBus>>,
+    pub(super) presentation: std::sync::Mutex<Option<crate::timeline::ThreadPresentationSource>>,
 }
 fn product_revision(
     snapshot: &ThreadSnapshot,
@@ -408,6 +408,10 @@ pub(super) async fn run(
             continue;
         }
         loop {
+            let flush_deadline = worker
+                .live
+                .as_ref()
+                .and_then(|live| live.presentation.next_flush_deadline());
             tokio::select! {
                 () = worker.state.retry.notified() => {
                     current = worker.thread.snapshot_shared();
@@ -426,6 +430,17 @@ pub(super) async fn run(
                         None => std::future::pending::<()>().await,
                     }
                 } => {}
+                () = async {
+                    match flush_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    if let Some(live) = worker.live.as_ref() {
+                        live.presentation.flush_pending_text();
+                    }
+                    continue;
+                }
                 event = async { agent_statistics.as_mut()?.next().await }, if agent_statistics.is_some() => {
                     statistics = event;
                     if statistics.is_none() {

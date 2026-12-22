@@ -21,6 +21,7 @@ import '../../conversation/acp/view_models/acp_session_view_model.dart'
 import '../../conversation/timeline/connectors/timeline_media_connector.dart';
 import '../agent_info_views.dart';
 import '../view_models/agent_info_view_model.dart';
+import '../widgets/agent_statistics_history_dialog.dart';
 
 typedef AgentInfoStopAction = Future<void> Function();
 
@@ -264,14 +265,24 @@ class _AgentCostDetails extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final costs = ref.watch(
-      agentStatisticsStateProvider(threadId)
-          .select((state) => state?.snapshot?.costs),
+    final agentKey = ref.watch(agentKeyForThreadProvider(threadId));
+    final stats = ref.watch(
+      agentStatisticsStateProvider(threadId).select((state) {
+        final snapshot = state?.snapshot;
+        if (snapshot == null) return null;
+        return (
+          costs: snapshot.costs,
+          admissionGaps: snapshot.health.admissionGaps,
+        );
+      }),
     );
-    if (costs == null || costs == CostSummary.empty) {
+    final costs = stats?.costs;
+    final admissionGaps = stats?.admissionGaps ?? const [];
+    final hasCosts = costs != null && costs != CostSummary.empty;
+    if (!hasCosts && admissionGaps.isEmpty && agentKey == null) {
       return const SizedBox.shrink();
     }
-    final pricing = native
+    final pricing = native && hasCosts
         ? ref.watch(
             threadSessionStoreProvider(threadId)
                 .select((state) => state.meta?.usage.pricing),
@@ -280,16 +291,30 @@ class _AgentCostDetails extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        CostDetails(
-          costs: costs,
-          standardCacheSavings: pricing?.standard.cacheSavings ?? const [],
-          actualCacheSavings: pricing?.actual.cacheSavings ?? const [],
-        ),
-        ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          title: Text(context.l10n.costLatestCall),
-          children: [_LatestCallCosts(threadId: threadId)],
-        ),
+        if (hasCosts) ...[
+          CostDetails(
+            costs: costs,
+            standardCacheSavings: pricing?.standard.cacheSavings ?? const [],
+            actualCacheSavings: pricing?.actual.cacheSavings ?? const [],
+          ),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: Text(context.l10n.costLatestCall),
+            children: [_LatestCallCosts(threadId: threadId)],
+          ),
+        ],
+        if (agentKey != null)
+          TextButton.icon(
+            onPressed: () => unawaited(
+              showAgentStatisticsHistoryDialog(
+                context,
+                agent: agentKey,
+                admissionGaps: admissionGaps,
+              ),
+            ),
+            icon: const Icon(Icons.troubleshoot_outlined, size: 16),
+            label: Text(context.l10n.statsHistoryDiagnostics),
+          ),
       ],
     );
   }

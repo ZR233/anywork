@@ -118,9 +118,10 @@ pub use ssh::{SshPasswordUpdate, SshServerRuntimeEntry, StudioSshHandle};
 pub(crate) use statistics::GlobalStatisticsProjection;
 pub(crate) use statistics::StatisticsService;
 pub use statistics::events::{
-    TokenSpeed, TokenSpeedFrame, TokenSpeedObservation, TokenSpeedSource, TokenSpeedStamp,
+    AgentStatisticsFrame, AgentStatisticsObservation, AgentStatisticsStamp, TokenSpeed,
+    TokenSpeedFrame, TokenSpeedObservation, TokenSpeedSource, TokenSpeedStamp,
 };
-pub use statistics::{AgentStatisticsEvent, AgentStatisticsFeed, StudioStatisticsHandle};
+pub use statistics::{AgentStatisticsEvent, AgentStatisticsWatch, StudioStatisticsHandle};
 pub use statistics::{
     CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,
 };
@@ -213,6 +214,8 @@ struct AppLifecycle {
     run_export: Option<std::sync::Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
     startup_recovery: Option<crate::StudioStartupRecovery>,
     observations: std::sync::Arc<observation_lifecycle::RuntimeObservationOwner>,
+    /// 进程级唯一共享观察总线；所有 owner 借用克隆，仅在 Runtime 关机末尾 close。
+    bus: pl_bus::Bus,
     instance_lock: super::runtime_lock::RuntimeLockOwner,
     shutdown_progress: ShutdownProgressBus,
     runtime_state: StudioRuntimeState,
@@ -283,6 +286,12 @@ impl StudioRuntime {
         &self,
     ) -> &pl_studio_session::SessionService<impl pl_studio_session::SessionGeneration> {
         &self.session_commands.domain
+    }
+
+    /// Read-only snapshot of the single shared runtime observation bus (`families`, `channels`,
+    /// `receivers`, `closed`) for benchmark and soak telemetry.
+    pub fn bus_stats(&self) -> pl_bus::BusStats {
+        self.lifecycle.bus.stats()
     }
 
     /// The narrow cross-session read owner shared with external readers; it exposes none of

@@ -49,7 +49,7 @@ mod channel;
 mod family;
 mod subscription;
 
-pub use bus::Bus;
+pub use bus::{Bus, BusStats};
 pub use channel::{Policy, ValuePolicy};
 pub use family::{Broadcast, ChannelFamily, ChannelKey, Latest, Signal};
 pub use subscription::Subscription;

@@ -70,6 +70,52 @@ impl<A: PullSignal, B: PullSignal> PullSignal for EitherSignal<A, B> {
     }
 }
 
+/// Optional `pl_bus` signal subscription: ends immediately with [`SignalClosed`] if the shared
+/// runtime bus is already closed instead of panicking on shutdown races.
+pub(crate) enum OptionalBusSignal {
+    Registered(pl_bus::Subscription<(), pl_bus::Signal>),
+    Closed,
+}
+
+impl From<Option<pl_bus::Subscription<(), pl_bus::Signal>>> for OptionalBusSignal {
+    fn from(registration: Option<pl_bus::Subscription<(), pl_bus::Signal>>) -> Self {
+        match registration {
+            Some(subscription) => Self::Registered(subscription),
+            None => Self::Closed,
+        }
+    }
+}
+
+impl From<Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed>>
+    for OptionalBusSignal
+{
+    fn from(
+        registration: Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed>,
+    ) -> Self {
+        match registration {
+            Ok(subscription) => Self::Registered(subscription),
+            Err(_) => Self::Closed,
+        }
+    }
+}
+
+impl PullSignal for OptionalBusSignal {
+    async fn changed(&mut self) -> Result<(), SignalClosed> {
+        match self {
+            Self::Registered(subscription) => {
+                subscription.changed().await.map_err(|_| SignalClosed)
+            }
+            Self::Closed => Err(SignalClosed),
+        }
+    }
+
+    fn mark_current(&mut self) {
+        if let Self::Registered(subscription) = self {
+            subscription.mark_current();
+        }
+    }
+}
+
 pub(super) fn busy() -> StudioError {
     StudioError::new(
         StudioErrorCode::Busy,

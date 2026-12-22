@@ -15,7 +15,7 @@ pl-studio-cli → pl-studio-run-export → pl-studio-protocol
 pl-studio-run-export → any-agent / pl-model / pl-studio-update / pl-tool
 pl-studio-connectors → pl-studio-config / pl-studio-protocol / pl-studio-storage / any-agent / pl-model / pl-tool
 pl-studio-runtime → pl-studio-session
-pl-studio-session → pl-studio-config / pl-studio-protocol / pl-studio-statistics（ledger） / pl-studio-storage / pl-bus / pl-lifecycle / pl-protocol / any-agent / pl-agent-tool / pl-model / pl-tool / pl-tool-plan / sea-orm
+pl-studio-session → pl-studio-config / pl-studio-protocol / pl-studio-statistics（ledger） / pl-studio-storage / pl-bus / pl-observation / pl-lifecycle / pl-protocol / any-agent / pl-agent-tool / pl-model / pl-tool / pl-tool-plan / sea-orm
 pl-studio-statistics（ledger）→ pl-studio-db-support / pl-bus / any-agent / pl-model / pl-model-wire / pl-tool / sea-orm / sea-orm-migration
 pl-studio-db-support → sea-orm / tokio
 pl-acp-install → pl-studio-protocol / pl-studio-update / pl-acp / pl-lifecycle / any-agent / pl-tool
@@ -36,7 +36,7 @@ pl-model-runtime → pl-model-types / pl-model-wire / pl-model-openai-wire
 pl-studio-runtime → pl-model-auth
 pl-tool → any-agent / pl-model
 pl-tool → 独立工具 crate → pl-agent-tool / 最小领域支持
-any-agent → pl-model / pl-model-types / pl-agent-tool / pl-protocol
+any-agent → pl-bus / pl-model / pl-model-types / pl-agent-tool / pl-protocol
 pl-model / pl-tool / pl-studio-runtime → pl-agent-tool
 pl-agent-tool（macros 特性）→ pl-agent-tool-macros
 pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch

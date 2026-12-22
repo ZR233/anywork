@@ -151,7 +151,7 @@ void main() {
         expect(find.textContaining(r'$'), findsNothing);
 
         final agent = h.agentKeyOf('thread');
-        final feed = await h.agentStatistics.waitForFeed(agent);
+        final feed = await h.tokenSpeed.waitForAgentStatistics(agent);
         h.update(_usage(0, 100, amount: '0'));
         await tester.pumpAndSettle();
         expect(
@@ -277,7 +277,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final agent = h.agentKeyOf('thread');
-    final feed = await h.agentStatistics.waitForFeed(agent);
+    final feed = await h.tokenSpeed.waitForAgentStatistics(agent);
     feed.emitSnapshot(_agentSnapshot(agent, context: _context(25, 100)));
     await tester.pumpAndSettle();
     final container = ProviderScope.containerOf(
@@ -483,7 +483,7 @@ void main() {
     expect(find.text(r'$2.00'), findsNothing);
     expect(find.text('≈ 40 词元/秒'), findsOneWidget);
     expect(h.port.calls.where((call) => call.$1 == 'open'), hasLength(1));
-    expect(h.agentStatistics.openCalls[agent], 1);
+    expect(h.tokenSpeed.agentStatisticsOpenCount(agent), 1);
   });
 
   for (final end in ['eof', 'failure']) {
@@ -501,7 +501,7 @@ void main() {
       // A measured completed prompt of the agent is the last known speed;
       // it outlives the conversation stream.
       final agent = h.agentKeyOf('thread');
-      final feed = await h.agentStatistics.waitForFeed(agent);
+      final feed = await h.tokenSpeed.waitForAgentStatistics(agent);
       feed.emitSnapshot(
         _agentSnapshot(
           agent,
@@ -558,7 +558,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final firstKey = first.agentKeyOf('thread');
-    final firstFeed = await first.agentStatistics.waitForFeed(firstKey);
+    final firstFeed = await first.tokenSpeed.waitForAgentStatistics(firstKey);
     firstFeed.emitSnapshot(
       _agentSnapshot(firstKey, context: _context(25, 100), cost: _cost('1')),
     );
@@ -587,7 +587,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final secondKey = first.agentKeyOf('second');
-    final secondFeed = await first.agentStatistics.waitForFeed(secondKey);
+    final secondFeed = await first.tokenSpeed.waitForAgentStatistics(secondKey);
     secondFeed.emitSnapshot(
       _agentSnapshot(secondKey, context: _context(80, 100), cost: _cost('3')),
     );
@@ -599,7 +599,10 @@ void main() {
     );
     thread.value = 'thread';
     await tester.pumpAndSettle();
-    final reopenedFeed = await first.agentStatistics.waitForFeed(firstKey, 2);
+    final reopenedFeed = await first.tokenSpeed.waitForAgentStatistics(
+      firstKey,
+      2,
+    );
     reopenedFeed.emitSnapshot(
       _agentSnapshot(
         firstKey,
@@ -924,25 +927,36 @@ void main() {
       expect(find.byType(AcpContextDetailView), findsNothing);
 
       final agent = h.agentKeyOf('thread');
-      final feed = await h.agentStatistics.waitForFeed(agent);
+      final feed = await h.tokenSpeed.waitForAgentStatistics(agent);
       const totals = AgentUsageTotals(
         measured: TokenCounters(
           inputTokens: KnownCounter(
             known: 183400,
             completeness: StatisticsCompleteness.partial,
+            covered: 1,
+            applicable: 2,
+            reasons: [CoverageReason.providerUnreported],
           ),
           outputTokens: KnownCounter(
             known: 24500,
             completeness: StatisticsCompleteness.complete,
+            covered: 2,
+            applicable: 2,
           ),
           reasoningTokens: KnownCounter(
             known: 121,
             completeness: StatisticsCompleteness.partial,
+            covered: 1,
+            applicable: 2,
+            reasons: [CoverageReason.providerUnreported],
           ),
         ),
         knownInternalApiCalls: KnownCounter(
           known: 20,
           completeness: StatisticsCompleteness.partial,
+          covered: 1,
+          applicable: 2,
+          reasons: [CoverageReason.providerUnreported],
         ),
       );
       feed.emitSnapshot(
@@ -981,10 +995,12 @@ void main() {
       expect(find.text('32%'), findsOneWidget);
       expect(find.text('剩余可用 135.5k'), findsOneWidget);
 
-      expect(find.text('183.4k · 部分 / 24.5k'), findsOneWidget);
-      expect(find.text('121 · 部分'), findsOneWidget);
+      expect(find.text('183.4k'), findsOneWidget);
+      expect(find.text('24.5k'), findsOneWidget);
+      expect(find.text('121'), findsOneWidget);
       expect(find.text('已核实的内部调用'), findsOneWidget);
-      expect(find.text('20 · 部分'), findsOneWidget);
+      expect(find.text('20'), findsOneWidget);
+      expect(find.text('1/2 · 未报告'), findsNWidgets(3));
       expect(find.text(r'$0.00'), findsOneWidget);
       expect(find.text('缓存命中率'), findsNothing);
       feed.emitSnapshot(
@@ -1006,7 +1022,7 @@ void main() {
       );
       expect(h.agentStatistics.historyQueries, isEmpty);
       expect(h.agentStatistics.costReads, 0);
-      expect(h.agentStatistics.openCalls[agent], 1);
+      expect(h.tokenSpeed.agentStatisticsOpenCount(agent), 1);
 
       // Only the committed agent totals are used.
       expect(
@@ -1143,7 +1159,7 @@ void main() {
       final trigger = find.byKey(ValueKey(AcpViewKeyValues.cost('thread')));
       expect(trigger, findsNothing);
       final agent = h.agentKeyOf('thread');
-      final feed = await h.agentStatistics.waitForFeed(agent);
+      final feed = await h.tokenSpeed.waitForAgentStatistics(agent);
       feed.emitSnapshot(
         _agentSnapshot(agent, cost: _cost('0.15', partial: true)),
       );

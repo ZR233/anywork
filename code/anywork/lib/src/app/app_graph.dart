@@ -75,16 +75,17 @@ class AppGraph {
         (transport is ObservationTransport
             ? transport as ObservationTransport
             : null);
+    final observationClient = observationPort != null
+        ? composeObservationClient(
+            bindings: createStudioObservationBindings(),
+            transport: observationPort,
+            scope: clientScope.child('observations'),
+            owner: instanceId,
+          )
+        : null;
     client = AnyworkClient(
       scope: clientScope,
-      observations: observationPort != null
-          ? composeObservationClient(
-              bindings: createStudioObservationBindings(),
-              transport: observationPort,
-              scope: clientScope.child('observations'),
-              owner: instanceId,
-            )
-          : null,
+      observations: observationClient,
       transport: transport,
       clientId: instanceId,
       mutationBoard: mutations,
@@ -105,6 +106,7 @@ class AppGraph {
     agentStatisticsRepository = createAgentStatisticsRepository(
       port: agentStatistics,
       owner: client.clientId,
+      observations: observationClient,
     );
     client.updates.attach();
     timeline = TimelineSessionOwner(client: client);

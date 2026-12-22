@@ -14,9 +14,8 @@ use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
 
 /// 用于一次性回填的 Native 线程摘要与 ACP 账本终态。
 #[derive(Debug, Default)]
+#[cfg(test)]
 pub(super) struct AgentTotalsRow {
-    /// 该 Agent 各 thread 的 Native 累计用量（含辅助调用与失败/取消的已报告用量）。
-    pub(crate) native_threads: Vec<any_agent::thread::UsageSummary>,
     /// 账本中每条 ACP 终态的最新 observation（文本估算或 AGY 补全后）。
     pub(crate) acp_terminals: Vec<TerminalObservation>,
 }
@@ -54,6 +53,8 @@ pub(crate) struct AgentMaterial {
     pub(crate) native_thread_usage: Option<Arc<any_agent::thread::UsageSummary>>,
     pub(crate) cost: crate::CostSummary,
     pub(crate) completed: Option<AgentLatestRow>,
+    pub(crate) gaps_stale: bool,
+    pub(crate) admission_gaps: Vec<crate::AdmissionGapSummary>,
 }
 
 /// 账本历史严格位于游标之后的三元组谓词：`(recorded_at DESC, kind ASC, record_id DESC)`。
@@ -80,11 +81,14 @@ pub(super) async fn exists(db: &impl ConnectionTrait, agent: &CallAgentKey) -> R
         .query_one_raw(statement(
             "SELECT 1 AS present FROM api_call_ledger WHERE session_id=? AND agent_id=?
              UNION ALL SELECT 1 FROM legacy_call_usage_summary WHERE session_id=? AND agent_id=?
+             UNION ALL SELECT 1 FROM legacy_usage_carry WHERE session_id=? AND agent_id=?
              UNION ALL SELECT 1 FROM call_usage_totals WHERE session_id=? AND agent_id=?
              UNION ALL SELECT 1 FROM performance_samples WHERE session_id=? AND agent_id=?
              UNION ALL SELECT 1 FROM acp_cost_owners WHERE session_id=? AND agent_id=?
              LIMIT 1",
             [
+                agent.session_id.clone().into(),
+                agent.agent_id.clone().into(),
                 agent.session_id.clone().into(),
                 agent.agent_id.clone().into(),
                 agent.session_id.clone().into(),
@@ -103,21 +107,11 @@ pub(super) async fn exists(db: &impl ConnectionTrait, agent: &CallAgentKey) -> R
 }
 
 /// 仅在升级数据库时回放既有事实。
+#[cfg(test)]
 pub(super) async fn read_agent_totals(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
 ) -> Result<AgentTotalsRow> {
-    let native_threads = db
-        .query_all_raw(statement(
-            "SELECT summary_json FROM call_usage_totals WHERE session_id=? AND agent_id=?",
-            agent_values(agent),
-        ))
-        .await?
-        .iter()
-        .map(|row| {
-            serde_json::from_str(&row.try_get::<String>("", "summary_json")?).map_err(Into::into)
-        })
-        .collect::<Result<Vec<_>>>()?;
     let acp_terminals = db
         .query_all_raw(statement(
             "SELECT COALESCE(effective_observation_json,observation_json) AS observation_json FROM api_call_ledger
@@ -131,10 +125,7 @@ pub(super) async fn read_agent_totals(
                 .map_err(Into::into)
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(AgentTotalsRow {
-        native_threads,
-        acp_terminals,
-    })
+    Ok(AgentTotalsRow { acp_terminals })
 }
 
 /// Rebuild one Agent's selection from indexed facts.
@@ -329,7 +320,7 @@ impl AgentCostState {
         thread_id: pl_protocol::ThreadId,
         report: crate::AcpCostObservation,
     ) -> Result<bool, crate::StatisticsAdmissionError> {
-        use crate::{AgentExecutionKey, StatisticsInput};
+        use crate::{AgentExecutionKey, StatisticsFact};
         let execution = AgentExecutionKey {
             agent: self.key.clone(),
             thread_id,
@@ -340,11 +331,11 @@ impl AgentCostState {
             self.execution = Some(execution.clone());
         }
         self.reducer
-            .apply(&execution, StatisticsInput::AcpCost(report))
+            .apply(&execution, StatisticsFact::AcpCost(report))
     }
 
     pub(super) fn apply_terminal(&mut self, terminal: TerminalObservation) -> Result<()> {
-        use crate::{AgentExecutionKey, StatisticsInput};
+        use crate::{AgentExecutionKey, StatisticsFact};
         if self.execution.is_none() {
             let lease = AgentExecutionKey {
                 agent: self.key.clone(),
@@ -358,7 +349,7 @@ impl AgentCostState {
             self.execution
                 .as_ref()
                 .expect("terminal replay has a lease"),
-            StatisticsInput::Terminal(Box::new(terminal)),
+            StatisticsFact::AcpTerminal(Box::new(terminal)),
         )?;
         Ok(())
     }
@@ -697,7 +688,81 @@ async fn latest_round_row(
 /// 账本行与遗留的 ACP 文本估算样本各取最多 `limit` 条后归并；遗留样本只在不存在同 key
 /// 账本记录时出现，标为 `legacy`，且永远不计入真实调用数。游标两侧都是索引范围读取，
 /// 不扫描其他 Agent 的行，也不读取 JSONL。
+#[cfg(test)]
 pub(super) async fn read_agent_history(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+    cursor: Option<&HistoryCursor>,
+    limit: u32,
+) -> Result<Vec<AgentHistoryRow>> {
+    Ok(
+        read_agent_history_filtered(db, agent, cursor, limit, false, None)
+            .await?
+            .0,
+    )
+}
+
+/// Keyset history query with optional `missing_only` and `field` diagnostic filters.
+///
+/// Uses the existing `api_call_ledger_by_agent` keyset index in bounded pages so callers can
+/// drill straight to offending calls without adding any offset scan or payload copy.
+pub(super) async fn read_agent_history_filtered(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+    cursor: Option<&HistoryCursor>,
+    limit: u32,
+    missing_only: bool,
+    field: Option<crate::UsageField>,
+) -> Result<(Vec<AgentHistoryRow>, bool)> {
+    let filtering = missing_only || field.is_some();
+    let target = limit as usize;
+    let mut matched = Vec::with_capacity(target);
+    let mut current_cursor = cursor.cloned();
+    // Bounded page size prevents unbounded memory while draining through clean rows.
+    let batch_limit = if filtering {
+        crate::MAX_HISTORY_LIMIT
+    } else {
+        limit
+            .saturating_add(1)
+            .min(crate::MAX_HISTORY_LIMIT.saturating_add(1))
+    };
+    loop {
+        let page = read_history_page(db, agent, current_cursor.as_ref(), batch_limit).await?;
+        let exhausted = page.len() < batch_limit as usize;
+        if page.is_empty() {
+            return Ok((matched, false));
+        }
+        let mut last_scanned: Option<HistoryCursor> = None;
+        for row in page {
+            last_scanned = Some(HistoryCursor {
+                recorded_at: row.recorded_at,
+                kind: row.kind,
+                record_id: row.observation.record_id.clone(),
+            });
+            let keep = if !filtering {
+                true
+            } else {
+                let issues = &row.observation.field_issues;
+                match field {
+                    Some(target_field) => issues.iter().any(|issue| issue.field == target_field),
+                    None => !issues.is_empty(),
+                }
+            };
+            if keep {
+                if matched.len() >= target {
+                    return Ok((matched, true));
+                }
+                matched.push(row);
+            }
+        }
+        if exhausted {
+            return Ok((matched, false));
+        }
+        current_cursor = last_scanned;
+    }
+}
+
+async fn read_history_page(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
     cursor: Option<&HistoryCursor>,
@@ -816,6 +881,7 @@ pub(super) async fn read_unattributed_threads(db: &impl ConnectionTrait) -> Resu
         .query_all_raw(statement(
             "SELECT DISTINCT thread_id FROM api_call_ledger WHERE session_id IS NULL
              UNION SELECT DISTINCT thread_id FROM legacy_call_usage_summary WHERE session_id IS NULL
+             UNION SELECT DISTINCT thread_id FROM legacy_usage_carry WHERE session_id IS NULL
              UNION SELECT DISTINCT thread_id FROM call_usage_totals WHERE session_id IS NULL
              UNION SELECT DISTINCT thread_id FROM performance_samples WHERE session_id IS NULL",
             vec![],
@@ -826,49 +892,117 @@ pub(super) async fn read_unattributed_threads(db: &impl ConnectionTrait) -> Resu
         .collect()
 }
 
+/// Shared Native row decoder used identically by history reads, migration `14 -> 15`, and thread
+/// deletion. Returns `(terminal_observation, usage_is_terminal, optional_v3_receipt)`.
+pub(super) fn native_row_decoded(
+    row: &QueryResult,
+) -> Result<(
+    TerminalObservation,
+    Option<bool>,
+    Option<pl_model::runtime::ModelSubAttemptReceipt>,
+)> {
+    let inference_id: String = row.try_get("", "inference_id")?;
+    let run_id: Option<String> = row.try_get("", "run_id")?;
+    let recorded_at: i64 = row.try_get("", "recorded_at")?;
+    let billing_json: Option<String> = row.try_get("", "billing_json")?;
+    let receipt = billing_json
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<OpaquePayload>(json).ok());
+    let Some(payload) = receipt else {
+        return Ok((
+            legacy_unknown_terminal(inference_id, run_id, recorded_at),
+            None,
+            None,
+        ));
+    };
+    if matches!(payload.version(), 1 | 2) {
+        return match legacy_native_terminal_with_flag(
+            &payload,
+            &inference_id,
+            run_id.clone(),
+            recorded_at,
+        ) {
+            Ok((obs, is_terminal)) => Ok((obs, is_terminal, None)),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    record = %inference_id,
+                    "legacy native ledger row is not decodable"
+                );
+                Ok((
+                    legacy_unknown_terminal(inference_id, run_id, recorded_at),
+                    None,
+                    None,
+                ))
+            }
+        };
+    }
+    match pl_model::runtime::model_saved_sub_attempt_receipt(&payload) {
+        Ok(receipt) if receipt.billing.inference_id == inference_id => {
+            let is_terminal = receipt
+                .billing
+                .attempt
+                .as_ref()
+                .map(|attempt| attempt.usage_is_terminal);
+            let mut obs = native_receipt_terminal(&receipt, run_id);
+            obs.populate_field_issues(is_terminal);
+            Ok((obs, is_terminal, Some(receipt)))
+        }
+        Ok(_) => {
+            tracing::warn!(
+                record = %inference_id,
+                "ledger receipt identity does not match its payload"
+            );
+            Ok((
+                legacy_unknown_terminal(inference_id, run_id, recorded_at),
+                None,
+                None,
+            ))
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                record = %inference_id,
+                "native ledger row is not a decodable receipt"
+            );
+            Ok((
+                legacy_unknown_terminal(inference_id, run_id, recorded_at),
+                None,
+                None,
+            ))
+        }
+    }
+}
+
+pub(super) fn native_row_with_terminal(
+    row: &QueryResult,
+) -> Result<(TerminalObservation, Option<bool>)> {
+    let (obs, is_terminal, _) = native_row_decoded(row)?;
+    Ok((obs, is_terminal))
+}
+
 /// 账本行 → 归一化终态。ACP 行直接解码已版本化的 observation；Native 行从原始回执派生，
 /// 不重复持久化第二份正文，并核对账本身份。
 pub(super) fn ledger_row(row: &QueryResult) -> Result<AgentLedgerRow> {
     let kind: String = row.try_get("", "kind")?;
     let inference_id: String = row.try_get("", "inference_id")?;
-    let run_id: Option<String> = row.try_get("", "run_id")?;
     let recorded_at: i64 = row.try_get("", "recorded_at")?;
     let (kind, observation) = match kind.as_str() {
         "acp" => {
             let json: String = row
                 .try_get::<Option<String>>("", "observation_json")?
                 .context("ACP ledger row is missing its observation")?;
-            let observation: TerminalObservation = serde_json::from_str(&json)?;
+            let mut observation: TerminalObservation = serde_json::from_str(&json)?;
             ensure!(
                 observation.record_id == inference_id,
                 "ACP ledger row {inference_id} carries observation {}",
                 observation.record_id
             );
+            observation.populate_field_issues(None);
             (StatisticsRecordKind::Acp, observation)
         }
         "native" => {
-            // 旧聚合回执或原始字节不是可解码的子尝试回执：保留为"来源未知"的终态，
-            // 历史不丢行、分页不偏移，也不把它们猜成任何用量或性能样本。
-            let billing_json: Option<String> = row.try_get("", "billing_json")?;
-            let receipt = billing_json
-                .as_deref()
-                .and_then(|json| serde_json::from_str::<OpaquePayload>(json).ok());
-            let observation = match receipt {
-                Some(payload) => {
-                    match native_terminal(&payload, &inference_id, run_id.clone(), recorded_at) {
-                        Ok(observation) => observation,
-                        Err(error) => {
-                            tracing::warn!(
-                                %error,
-                                record = %inference_id,
-                                "native ledger row is not a decodable receipt"
-                            );
-                            legacy_unknown_terminal(inference_id.clone(), run_id, recorded_at)
-                        }
-                    }
-                }
-                None => legacy_unknown_terminal(inference_id.clone(), run_id, recorded_at),
-            };
+            let (observation, _, _) = native_row_decoded(row)?;
             (StatisticsRecordKind::Native, observation)
         }
         other => bail!("unsupported ledger kind {other}"),
@@ -899,7 +1033,8 @@ pub(super) fn native_terminal(
     recorded_at: i64,
 ) -> Result<TerminalObservation> {
     if matches!(payload.version(), 1 | 2) {
-        return legacy_native_terminal(payload, inference_id, run_id, recorded_at);
+        return legacy_native_terminal_with_flag(payload, inference_id, run_id, recorded_at)
+            .map(|(obs, _)| obs);
     }
     let receipt = pl_model::runtime::model_saved_sub_attempt_receipt(payload)?;
     ensure!(
@@ -930,7 +1065,7 @@ pub(super) fn native_receipt_terminal(
     {
         costs.standard = CostAssessment::unknown(CostUnknownReason::UnknownModel);
     }
-    TerminalObservation {
+    let mut terminal = TerminalObservation {
         record_id: billing.inference_id.clone(),
         unit: ObservationUnit::ApiAttempt,
         source: Source::NativeApi,
@@ -955,15 +1090,22 @@ pub(super) fn native_receipt_terminal(
         evidence: Evidence::Measured,
         costs,
         acp_cost_scope: None,
-    }
+        field_issues: Vec::new(),
+    };
+    let is_terminal = billing
+        .attempt
+        .as_ref()
+        .map(|attempt| attempt.usage_is_terminal);
+    terminal.populate_field_issues(is_terminal);
+    terminal
 }
 
-fn legacy_native_terminal(
+fn legacy_native_terminal_with_flag(
     payload: &OpaquePayload,
     inference_id: &str,
     run_id: Option<String>,
     recorded_at: i64,
-) -> Result<TerminalObservation> {
+) -> Result<(TerminalObservation, Option<bool>)> {
     use pl_model::runtime::decode_legacy_sub_attempt_receipt;
 
     let receipt = decode_legacy_sub_attempt_receipt(payload)?;
@@ -979,6 +1121,7 @@ fn legacy_native_terminal(
     let metadata = billing.metadata;
     let field = |name: &str| metadata.get(name).map(Box::as_ref);
     let attempt: Option<InferenceAttemptMetadata> = decode_field(field("attempt"))?;
+    let is_terminal = attempt.as_ref().map(|attempt| attempt.usage_is_terminal);
     terminal.outcome = attempt_outcome(attempt.as_ref());
     terminal.completed_at = decode_field(field("recordedAt"))?.unwrap_or(recorded_at);
     terminal.purpose = decode_field(field("purpose"))?;
@@ -1001,7 +1144,8 @@ fn legacy_native_terminal(
     terminal.costs = pl_model_wire::completion::legacy_billing::legacy_receipt_costs(
         &billing.accounting.pricing,
     );
-    Ok(terminal)
+    terminal.populate_field_issues(is_terminal);
+    Ok((terminal, is_terminal))
 }
 
 fn decode_field<T: serde::de::DeserializeOwned>(
@@ -1049,7 +1193,7 @@ pub(super) fn legacy_unknown_terminal(
     run_id: Option<String>,
     recorded_at: i64,
 ) -> TerminalObservation {
-    TerminalObservation {
+    let mut terminal = TerminalObservation {
         record_id,
         unit: ObservationUnit::ApiAttempt,
         source: Source::LegacyUnknown,
@@ -1080,7 +1224,10 @@ pub(super) fn legacy_unknown_terminal(
             actual: CostAssessment::unknown(CostUnknownReason::LegacyUnknown),
         },
         acp_cost_scope: None,
-    }
+        field_issues: Vec::new(),
+    };
+    terminal.populate_field_issues(None);
+    terminal
 }
 
 /// 旧 ACP 文本估算样本 → 终态：只是估算，用量状态沿用样本记录，来源与证据明确标为估算。
@@ -1129,6 +1276,7 @@ fn legacy_estimate_row(row: &QueryResult) -> Result<AgentHistoryRow> {
             evidence: Evidence::Estimated,
             costs: UsageCosts::default(),
             acp_cost_scope: None,
+            field_issues: Vec::new(),
         },
     })
 }
@@ -1291,6 +1439,7 @@ mod tests {
             evidence: Evidence::Estimated,
             costs: UsageCosts::default(),
             acp_cost_scope: None,
+            field_issues: Vec::new(),
         })
         .expect("serializable terminal")
     }

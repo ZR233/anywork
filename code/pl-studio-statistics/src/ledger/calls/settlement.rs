@@ -83,19 +83,46 @@ pub enum CallsWriteError {
 }
 
 impl CallsWriter {
+    #[cfg(any(test, feature = "benchmarks"))]
     pub(super) fn record_admission_loss(&self, run_id: Option<&str>) {
+        self.record_admission_loss_detailed(
+            None,
+            run_id,
+            crate::AdmissionGapReason::PostLeaseRejected,
+            None,
+        );
+    }
+
+    /// Synchronously records a durable admission gap without awaiting SQL on the caller thread.
+    ///
+    /// Flushed lazily on the next writer batch commit and explicitly during shutdown drain.
+    pub(super) fn record_admission_loss_detailed(
+        &self,
+        agent: Option<&CallAgentKey>,
+        run_id: Option<&str>,
+        reason: crate::AdmissionGapReason,
+        record_id: Option<&str>,
+    ) {
         let exhausted = {
             let _queue = self
                 .queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut progress = self.progress();
+            if let Some(agent) = agent {
+                progress.agents.entry(agent.clone()).or_default().gap = true;
+            }
+            progress
+                .gap_records
+                .record(agent, reason, record_id, crate::unix_seconds());
             progress.losses.record(run_id, None);
             let error = progress.last_error.clone();
             progress.update_health(true, error)
         };
         publish_status(self);
         self.wake_observation_exhaustion(exhausted);
+        self.materials.send_modify(|_| {});
+        self.work_notify.notify_one();
     }
 }
 
@@ -229,7 +256,8 @@ impl CallsStore {
         ensure!(self.is_stopping(), "calls writer has not been sealed");
         let mut task = self.task.lock().await;
         if task.joined.is_none() {
-            if task.running.is_none() && self.admitted_ticket() != 0 {
+            let has_gap_work = self.writer.progress().gap_records.has_unflushed();
+            if task.running.is_none() && (self.admitted_ticket() != 0 || has_gap_work) {
                 task.running = Some(self.spawn_writer());
             }
             task.joined = Some(match task.running.as_mut() {
@@ -243,7 +271,16 @@ impl CallsStore {
             .as_ref()
             .expect("join result retained")
             .clone()
-            .context("failed to join calls writer")
+            .context("failed to join calls writer")?;
+        let progress = self.writer.progress();
+        if let Some(error) = &progress.shutdown_gap_error {
+            bail!("{error}");
+        }
+        ensure!(
+            !progress.gap_records.has_unflushed(),
+            "calls writer retains unflushed admission gaps after join"
+        );
+        Ok(())
     }
 
     /// Compatibility for projection publication while the runtime still controls sealing.
@@ -268,6 +305,10 @@ impl CallsStore {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_empty(),
             "calls writer retains unprocessed mutations after join"
+        );
+        ensure!(
+            !self.writer.progress().gap_records.has_unflushed(),
+            "calls writer retains unflushed admission gaps before closing databases"
         );
         let mut log = self.writer.log.lock().await;
         if self.writer.db.get_sqlite_connection_pool().is_closed() {

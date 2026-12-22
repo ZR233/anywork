@@ -51,7 +51,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | 项目、目录、配置、模型目录、服务状态 | Rust 对应领域所有者 | 各领域只读模型归约器（reducer） | 各自 `ResourceStamp`；领域关闭或应用退出 |
 | 模型统计汇总、推理强度和请求速度档位细分与调用历史 | Rust 统计所有者 | 独立 `StatisticsRepository` 归约器 | 所有者／统计材料来源；绑定页面可见需求与应用关闭（见 [§25.13](#2513-独立统计领域与呈现模块)） |
-| 按 Agent 的用量、实时速度、费用与调用历史 | Rust 唯一统计服务 | Client `AgentStatisticsRepository`（每个 `AgentKey` 一条按需共享的读 feed） | `AgentKey` 与快照 `ownerEpoch`/`revision`；最后一个观察者离开即关闭 feed，不取消采集（见 [§25.13](#2513-独立统计领域与呈现模块)） |
+| 按 Agent 的用量、实时速度、费用与调用历史 | Rust 唯一统计服务（与 `TokenSpeed` 共享 `AgentStatisticsWatch`） | Client `AgentStatisticsRepository`（复用 `ObservationClient` / `open_observation` 按 `AgentKey` 共享租约） | `AgentKey` 与快照 `ownerEpoch`/`revision`；最后一个观察者离开即释放租约，不取消采集（见 [§25.13](#2513-独立统计领域与呈现模块)） |
 | 轮次、活动、用量、交互与运行时元数据 | Rust 会话（`Thread`）所有者与 `SessionMetaLayer` | Client 单一 `ConversationSession` 归约器；页面派生操作资格，不维护第二份停止或恢复事实 | 会话 ID 与 `owner epoch`；选择切换结束观察，不终止轮次；执行与输入边界见 [14.6.1](./14-runtime-host.md#1461-会话执行输入与恢复的状态边界) |
 | 已提交 History 的时间线、封组 `WorkRange` 与 Flyer 增量补丁 | Rust `HistoryStore` + `TimelineDataLayer` | SDK 机械转发；Flutter `TimelineSessionOwner` 串行驱动 `InMemoryChatController` | `database_id`、稳定 `msg:<seq>`/`work:<first_seq>` 行身份、阅读代次 |
 | Native 已受理消息的待处理状态 | Core 持久输入事实及 Rust 运行元数据投影 | Client 转发；Flutter 按 [26.3.1](./26-timeline-content.md#2631-实时状态栏状态机livestatusdatalayer) 关联原消息行，不回写 History 或维护第二份输入队列 | `inputId`；消息呈现、请求准入与对端接收相互区分 |
@@ -275,7 +275,7 @@ ChatController、焦点、滚动、ConversationFeed 句柄、任务、附件和�
 
 源内已准入的读取或采纳若实际产生错误，应原样传播，不能因并发关闭改成正常结束；尚未准入时取消则无需执行读取。关闭需要等待已准入的源读取收束，再释放原 receiver 及相关视图，但不能依赖调用方析构已经 Ready 的 Future 才完成。源内逻辑交付不等于跨桥交付：桥接层在自身交付前收到关闭仍可抑制成功帧，但已准入读取实际返回的错误不得被转换成正常结束，资源释放错误也必须保留；桥接层仍须等待原读取并释放同一源。
 
-全部 20 个普通 FRB 观察（含 `TokenSpeed` 与 `RecoveryState`）已完成迁移并接入 `ObservationClient`：同一 Client、导出身份、归一类型化键与必要查询共享一个观察；跨 FRB 只有异步打开（`open_observation`）和单一原生句柄（`BridgeObservationHandle`）的异步读取与异步关闭，均为共享借用。Dart `requestClose` 只同步封闭本地 epoch 与需求，并立即启动、缓存该次原生异步关闭，不等待挂起读取。关闭等待原生收束及旧读取任务，成功后才释放句柄；失败保留原句柄重试，不能同时打开替代资源。仍有需求时源意外关闭可按有界退避重连，新代次必须重新取得权威基线；本地关闭和 `Deleted` 不无限重连。后加入 latest 消费者获得当前权威值，patch 消费者先获得基线或显式重同步提示。旧 `ProductTopicRegistry` 平行路径已移除。
+普通 FRB 观察（含 `AgentStatistics`、`TokenSpeed` 与 `RecoveryState`）已统一迁移并接入 `ObservationClient`：同一 Client、导出身份、归一类型化键与必要查询共享一个观察；跨 FRB 只有异步打开（`open_observation`）和单一原生句柄（`BridgeObservationHandle`）的异步读取与异步关闭，均为共享借用。不再保留独立的 `open_agent_statistics_feed`、`BridgeAgentStatisticsFeed` 或 `FrbAgentStatisticsFeed` 订阅生命周期。Dart `requestClose` 只同步封闭本地 epoch 与需求，并立即启动、缓存该次原生异步关闭，不等待挂起读取。关闭等待原生收束及旧读取任务，成功后才释放句柄；失败保留原句柄重试，不能同时打开替代资源。仍有需求时源意外关闭可按有界退避重连，新代次必须重新取得权威基线；本地关闭和 `Deleted` 不无限重连。后加入 latest 消费者获得当前权威值，patch 消费者先获得基线或显式重同步提示。旧 `ProductTopicRegistry` 平行路径已移除。
 
 普通观察的资源身份由导出身份及类型化键确定；原生侧返回的身份必须来自实际打开的观察源，Client 则从规范化后的请求独立计算期望身份，再核对返回帧。不能用请求中的期望键覆盖返回身份，否则会掩盖资源串线。键由有序字符串组成时，SDK 可用 `jsonEncode([exportId, ...keyParts])` 表达 `ResourceKey`：无键资源仅包含导出身份，Agent 资源依次包含导出身份、会话 ID 和 Agent ID，原字符串不作裁剪。该编码只用于 SDK 的身份比较，不是通用事件载荷协议；其他类型的键由声明明确其编码。资源身份、一次受管资源的 `ClientResourceId` 和用于拒收迟到结果的本地打开代次各有职责，不能互相代替。
 
@@ -453,15 +453,15 @@ SSH 产品状态只表达当前显式连接：disconnected、connecting、ready�
 
 统计材料只在实际变化时冻结为不可变集合；状态头部更新共享原材料，不重新复制全量历史。呈现层在历史材料与筛选条件均未变化时复用筛选结果，调用行以真实 Thread/调用复合身份保持稳定，不按模型与列表索引猜身份。原因、用途和观测来源消费类型化领域值，不解析原始日志或调用 ID 字符串。
 
-会话总费用的已知金额和完整性分别呈现。Client 与桥接保留后端明确交付的 `hasIncompleteUsage`，总览在显示金额的同时提示用量不完整，不把可估价视作计数已终结；无价格、统计待写入和读取故障沿各自状态展示。前端不重新计算完整性、不增加计费定时器，也不在当前格式读取时把缺失标志默认成完整。已保存摘要与旧格式维护的边界见 [17](./17-studio-storage.md)。
+会话总费用的已知金额和完整性分别呈现。Client 与桥接保留后端明确交付的 `hasIncompleteUsage` 以及按字段独立的 `FieldCoverage`（`covered`、`applicable`、`reasons`、`overflow`）与 `admissionGaps`；总览在显示金额与累计用量时分别呈现各字段完整度与原因（显式 `0` 为实测，未上报显示未知而非 `0`，不把可估价视作计数已终结），并区分仅影响实时速度的 `liveGap` 与持久化账本准入缺口（`ledgerAdmissionGap`）。无价格、统计待写入和读取故障沿各自状态展示。前端不重新计算完整性、不增加计费定时器，也不在当前格式读取时把缺失标志默认成完整。已保存摘要与旧格式维护的边界见 [17](./17-studio-storage.md)。
 
-按 Agent 的统计读模型与全局模型统计并列于同一统计领域：`anywork_client` 的 `AgentStatisticsPort` 由 FRB 适配器实现，提供 `openFeed`、`readSnapshot`、`readCost` 与 `readHistory`；每个 `AppGraph` 装配一个 `AgentStatisticsRepository`。同一个 `AgentKey` 在至少一个观察者持有期间只有一条共享读 feed：首个观察者打开、最后一个离开时关闭，所有观察者收到同一 latest-value 状态；取消观察只释放自身需求，绝不取消 Agent、采集或其他订阅。每次 feed 尝试在首个 `await` 前绑定资源，迟到的打开、事件或关闭只能结算该尝试。查询返回「已知」或「未找到」两种值：未找到是预期业务结果而非异常；已知的 Agent 没有数据时得到空快照与未知用量、未知费用，从不显示零消耗。冷 Agent 直接从已保存事实回答而不被激活；一次性读取与 `refresh` 只读已提交材料，不触发网络、保存或执行。事实来源与快照字段见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)。
+按 Agent 的统计读模型与全局模型统计并列于同一统计领域：`anywork_client` 的 `AgentStatisticsPort` 保留只读查询 `readSnapshot`、`readCost` 与 `readHistory`（支持 `missingOnly` 与 `field` 过滤用于定位缺口调用，不暴露原始 API 载荷），实时观察统一复用 `ObservationClient` / `open_observation`（`AgentStatistics`），不再保留独立的 `openFeed`、`BridgeAgentStatisticsFeed` 或 `FrbAgentStatisticsFeed`。每个 `AppGraph` 装配一个 `AgentStatisticsRepository`。同一个 `AgentKey` 在至少一个观察者持有期间由 `ObservationRegistry` 共享单一租约（后端与 `TokenSpeed` 共用同一份 `AgentStatisticsWatch` 与 `ObservationGate`）：首个观察者打开、最后一个离开时关闭，所有观察者收到同一 latest-value 状态；取消观察只释放自身需求，绝不取消 Agent、采集或其他订阅。每次观察尝试在首个 `await` 前绑定资源，迟到的打开、事件或关闭只能结算该尝试。查询返回「已知」或「未找到」两种值：未找到是预期业务结果而非异常；已知的 Agent 没有数据时得到空快照与未知用量、未知费用，从不显示零消耗。冷 Agent 直接从已保存事实回答而不被激活；一次性读取与 `refresh` 只读已提交材料，不触发网络、保存或执行。事实来源与快照字段见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)。
 
-全局和按 Agent 的统计 feed 在 FRB 复用 `BridgePullObservation` 的受管读取与关闭，Dart 适配器仍向 SDK 提供单订阅 `Stream`。读取首帧作为基线；全局统计保留原 ACK、不可变读取作用域和分页，按 Agent 保留显式删除。取消先请求关闭以唤醒在途读取，再等待该作用域收束；可靠结果和历史仍通过独立查询与交付，不由最新值观察保存。
+全局模型统计 feed 继续在 FRB 复用 `BridgePullObservation` 的受管读取、冻结读取作用域、分页与连续 ACK；按 Agent 的统计观察与 `TokenSpeed` 统一走 `open_observation` / `BridgeObservationHandle`（`next` / `close`），保留显式 `Deleted` 与 transport `Closed` 的区分。取消先请求关闭以唤醒在途读取，再等待该作用域收束；可靠结果和历史仍通过独立查询与交付，不由最新值观察保存。
 
 ACP 上下文圆环和明细从智能体统计快照读取占用与容量。协议会话状态仍可决定读数的连接状态，重放的协议通知不会替换产品统计读数。未报告的容量显示未知。
 
-feed 的首帧是注册时同一 revision 的完整基线，之后只接纳更新的快照。基线固定本 feed 的 `ownerEpoch`；此后另一 epoch 的事件是上一 owner 的迟到事件，重复或更低的 revision 是当前域内的陈旧事件，另一 Agent 的快照是误投递，三者都不发布。`Deleted` 只在 agent key 匹配时结束 feed 并发布无快照的 `deleted` 状态，其他 Agent 的删除是误投递。`notFound` 与 `deleted` 不携带快照；`reconnecting`、`failed` 与 `closed` 保留上一份完整快照并说明它为何不是就绪值。Widget、Riverpod 与连接器只做格式化、本地筛选与呈现：不做 token 差分、不累加费用、不特判 AGY 实测、不保存第二份历史；Native 与 ACP 的状态栏都从这里读取速度、累计用量、费用与上下文。切换 Agent 先解除旧订阅，迟到事件由 `ownerEpoch` 与 agent key 双重核对；冷 Agent 同样可展示已保存统计。
+观察的首帧是注册时同一 revision 的完整基线，之后只接纳更新的快照。基线固定本观察的 `ownerEpoch`；此后另一 epoch 的事件是上一 owner 的迟到事件，重复或更低的 revision 是当前域内的陈旧事件，另一 Agent 的快照是误投递，三者都不发布。`Deleted` 只在 agent key 匹配时结束观察并发布无快照的 `deleted` 状态，其他 Agent 的删除是误投递。`notFound` 与 `deleted` 不携带快照；`reconnecting`、`failed` 与 `closed` 保留上一份完整快照并说明它为何不是就绪值。Widget、Riverpod 与连接器只做格式化、本地筛选与呈现：不做 token 差分、不累加费用、不特判 AGY 实测、不保存第二份历史；Native 与 ACP 的状态栏都从这里读取速度、累计用量、费用与上下文。切换 Agent 先解除旧订阅，迟到事件由 `ownerEpoch` 与 agent key 双重核对；冷 Agent 同样可展示已保存统计。
 
 ## 25.14 账号分域与可预览呈现
 

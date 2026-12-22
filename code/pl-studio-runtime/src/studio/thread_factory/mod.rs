@@ -68,6 +68,7 @@ pub(in crate::studio) struct StudioThreadServices {
     pub bot_tools: Option<Arc<dyn BotToolProvider>>,
     pub run_export: Option<Arc<dyn pl_studio_protocol::run_capture::RunCapture>>,
     pub non_interactive: bool,
+    pub bus: pl_bus::Bus,
 }
 
 /// Connector-backed capabilities used during native Thread preparation.
@@ -324,7 +325,13 @@ impl StudioThreadFactory {
         &self.services.instructions
     }
 
+    /// 进程级唯一共享观察总线，供同一运行时内的 ACP Program owner 等借用。
+    pub(in crate::studio) fn bus(&self) -> &pl_bus::Bus {
+        &self.services.bus
+    }
+
     pub(in crate::studio) fn new(services: StudioThreadServices) -> Self {
+        let mcp_index = Arc::new(mcp_index::ThreadMcpIndex::new(services.bus.clone()));
         Self {
             services: Arc::new(services),
             #[cfg(test)]
@@ -333,7 +340,7 @@ impl StudioThreadFactory {
             child_git_removal_pause: Default::default(),
             lsp_binding_updates: Arc::new(tokio::sync::Notify::new()),
             native_admissions: Default::default(),
-            mcp_index: Default::default(),
+            mcp_index,
             scopes: Default::default(),
             initial_routes: Default::default(),
         }
