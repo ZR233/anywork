@@ -3660,3 +3660,48 @@ async fn shutdown_drains_gap_only_in_flight_and_pending_and_reports_unrecoverabl
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn concurrent_delete_and_gap_flush_never_hits_sqlite_busy() -> Result<()> {
+    use any_agent::thread::ApiCallEventSink as _;
+
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("concurrent-busy.sqlite");
+    let store = Arc::new(CallsStore::open(&path).await?);
+
+    // Hammer concurrent thread deletes, receipt admissions, and gap flushes across 32 agents
+    // sharing the same SQLite writer pool — must NEVER fail with SQLITE_BUSY!
+    let mut handles = Vec::new();
+    for i in 0..32u32 {
+        let store = Arc::clone(&store);
+        handles.push(tokio::spawn(async move {
+            let sid = format!("s-{i}");
+            let aid = format!("a-{i}");
+            let tid = format!("t-{i}");
+            let key = CallAgentKey::new(&sid, &aid)?;
+            let sink = store.native_call_sink_for_agent(
+                &tid,
+                &tid,
+                Some(Arc::from(format!("r-{i}"))),
+                Some(CallIdentity::new(key.clone(), "inst")?),
+            );
+            sink.try_admit_receipt(native_event(&format!("rec-{i}"), 10, 0.1)?)
+                .unwrap();
+            store.writer.record_admission_loss_detailed(
+                Some(&key),
+                None,
+                crate::AdmissionGapReason::QueueFull,
+                Some(&format!("gap-{i}")),
+            );
+            store.writer.work_notify.notify_one();
+            store
+                .delete_threads_and_agents(&[tid], std::slice::from_ref(&key))
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        }));
+    }
+    for handle in handles {
+        handle.await??;
+    }
+    store.close().await
+}

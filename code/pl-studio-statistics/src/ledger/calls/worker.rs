@@ -73,10 +73,7 @@ async fn flush_pending_gaps(shared: &CallsWriter) -> Result<()> {
     let Some(batch) = shared.progress().gap_records.take_batch() else {
         return Ok(());
     };
-    let tx = shared
-        .db
-        .begin_with_config(None, Some(sea_orm::AccessMode::ReadWrite))
-        .await?;
+    let tx = begin_immediate(&shared.db).await?;
     let deleted = shared
         .deleted_agents
         .lock()
@@ -328,7 +325,7 @@ pub(super) async fn persist_diagnostics(
     }
 
     // No diagnostic file I/O is performed while the locator transaction is open.
-    let tx = shared.db.begin().await?;
+    let tx = begin_immediate(&shared.db).await?;
     for (record, outcome) in appended {
         prune_index(&tx, &outcome.removed).await?;
         #[cfg(feature = "benchmarks")]
@@ -353,7 +350,7 @@ pub(super) async fn maintenance(db: &DatabaseConnection, log: &mut CallLog) -> R
     log.repair_pending_index(db).await?;
     let outcome = log.cleanup(crate::unix_seconds()).await;
     if !outcome.removed.is_empty() {
-        let tx = db.begin().await?;
+        let tx = begin_immediate(db).await?;
         prune_index(&tx, &outcome.removed).await?;
         tx.commit().await?;
     }

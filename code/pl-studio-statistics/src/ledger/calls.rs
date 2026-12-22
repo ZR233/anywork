@@ -807,7 +807,7 @@ impl CallsStore {
             async move {
                 let mut log = writer.log.lock().await;
                 log.delete_threads(&writer.db, &ids).await?;
-                let tx = writer.db.begin().await?;
+                let tx = begin_immediate(&writer.db).await?;
                 let mut affected_agents = BTreeSet::new();
                 let mut affected_roots = BTreeSet::new();
                 let mut cost_batch = cost_material::CostBatch::default();
@@ -1616,6 +1616,17 @@ fn outcome_usage(outcome: &AttemptOutcome) -> Option<&ModelUsage> {
 
 fn opt_i64(value: u64) -> Option<i64> {
     i64::try_from(value).ok()
+}
+
+/// Opens a SQLite `BEGIN IMMEDIATE` write transaction so concurrent writers wait for
+/// `busy_timeout` instead of hitting instant `SQLITE_BUSY` on a `DEFERRED` read-to-write upgrade.
+pub(super) async fn begin_immediate(db: &DatabaseConnection) -> Result<DatabaseTransaction> {
+    Ok(db
+        .begin_with_options(sea_orm::TransactionOptions {
+            sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
+            ..Default::default()
+        })
+        .await?)
 }
 
 fn statement(sql: &str, values: Vec<Value>) -> Statement {

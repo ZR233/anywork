@@ -372,7 +372,7 @@ impl CallLog {
                         segment = %segment.name,
                         "call-log segment disappeared before deletion"
                     );
-                    let tx = db.begin().await?;
+                    let tx = super::begin_immediate(db).await?;
                     super::prune_index(&tx, std::slice::from_ref(&segment.name)).await?;
                     tx.commit().await?;
                     self.total_bytes = self.total_bytes.saturating_sub(segment.len);
@@ -418,7 +418,7 @@ impl CallLog {
                 // but never leave old offsets pointing into a different retained record.
                 // The caller owns the log lock until the replacement task has finished.
                 self.unindexed_segments.insert(segment.name.clone());
-                let tx = db.begin().await?;
+                let tx = super::begin_immediate(db).await?;
                 super::prune_index(&tx, std::slice::from_ref(&segment.name)).await?;
                 tx.commit().await?;
                 let retained_len = retained.len() as u64;
@@ -431,7 +431,7 @@ impl CallLog {
                     .await??;
                 }
                 self.total_bytes = self.total_bytes.saturating_sub(segment.len - retained_len);
-                let tx = db.begin().await?;
+                let tx = super::begin_immediate(db).await?;
                 for (record, offset, length) in locators {
                     super::index_locator(
                         &tx,
@@ -463,7 +463,7 @@ impl CallLog {
                 "oversized diagnostic segment"
             );
             let bytes = tokio::fs::read(path).await?;
-            let tx = db.begin().await?;
+            let tx = super::begin_immediate(db).await?;
             super::prune_index(&tx, std::slice::from_ref(&segment)).await?;
             for line in scan_locators(&segment, &bytes) {
                 let Some(record) = line.record else { continue };
@@ -491,7 +491,7 @@ impl CallLog {
     pub(super) async fn rebuild_index(&self, db: &DatabaseConnection) -> Result<()> {
         let mut segments = list_segments(&self.dir).await?;
         segments.sort_by_key(|segment| (segment.day, segment.seq));
-        let tx = db.begin().await?;
+        let tx = super::begin_immediate(db).await?;
         tx.execute_unprepared("DELETE FROM call_log_index").await?;
         for segment in segments {
             ensure!(

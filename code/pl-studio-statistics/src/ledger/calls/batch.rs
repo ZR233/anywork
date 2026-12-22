@@ -36,13 +36,7 @@ pub(super) async fn apply_material_batch(
     shared: &CallsWriter,
     pending: &VecDeque<QueuedCallMutation>,
 ) -> Result<AppliedBatch> {
-    let tx = shared
-        .db
-        .begin_with_options(TransactionOptions {
-            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
-            ..Default::default()
-        })
-        .await?;
+    let tx = begin_immediate(&shared.db).await?;
     let revision = summary::projection_revision(&tx).await?;
     // ACP report admission state belongs to this transaction and is never kept across commits.
     let mut report_states = BTreeMap::new();
