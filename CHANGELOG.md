@@ -22,6 +22,20 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.109.0](https://github.com/ZR233/anywork/compare/v6.108.0...v6.109.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **model-auth:** 统一 GPT 订阅至官方 SIWC 开源客户端协议 ([#970](https://github.com/ZR233/anywork/issues/970))
+* **runtime:** 移除内部旧观察总线与订阅接口（`LoopEventBus`、`ApiTelemetryBus`、`MetaEventBus`、`OnStatisticsObservation`、`LiveForwarder`、`BridgeAgentStatisticsFeed`、`open_agent_statistics_feed`、`record_native_thread`、`ApiCallEventSink::publish`），无兼容别名或双路径；`calls.sqlite` 升级至 Schema 15（`PRAGMA user_version = 6`），迁移前自动备份 `.v14.*.bak`。
+
+### Refactoring
+
+* **model-auth:** 统一 GPT 订阅至官方 SIWC 开源客户端协议 ([#970](https://github.com/ZR233/anywork/issues/970)) ([cb35436](https://github.com/ZR233/anywork/commit/cb35436d591c76d4f6a57292f5911142d323cc02))
+* **runtime:** 统一 Agent Loop/API/ACP 状态与事件观察并重构字段级统计证据 ([#968](https://github.com/ZR233/anywork/issues/968)) ([7b6718d](https://github.com/ZR233/anywork/commit/7b6718d5b9b8f8af7941d6a3bd540b9e41542b03))
+* **studio:** 重构 ACP 会话时间线界面并统一复用 Normal 共享组件 ([#966](https://github.com/ZR233/anywork/issues/966)) ([88dbd0e](https://github.com/ZR233/anywork/commit/88dbd0e431018a65d70e100df1c5b51aa33e779e))
+
 ## [6.108.0](https://github.com/ZR233/anywork/compare/v6.107.0...v6.108.0) (2026-12-21)
 
 
