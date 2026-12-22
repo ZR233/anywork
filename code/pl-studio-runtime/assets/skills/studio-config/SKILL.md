@@ -30,7 +30,9 @@ routes stay in place. See the [Native account example](references/main-config.md
 
 Use [Sign in with ChatGPT](references/main-config.md#chatgpt-subscription-sign-in)
 in Settings to connect an OpenAI subscription or reconnect a migrated account.
-ChatGPT subscriptions use text summaries, not native remote compaction.
+The first successful plan enablement shows a one-time plan confirmation, remembered
+in the app-maintained `[ui].chat_gpt_plan_acknowledged_users` list; do not edit that
+list by hand. ChatGPT subscriptions use text summaries, not native remote compaction.
 For other Responses accounts, set `remote_compaction_policy` on the Native
 account, not the runtime or an individual model. See
 [Remote compaction policy](references/main-config.md#remote-compaction-policy).

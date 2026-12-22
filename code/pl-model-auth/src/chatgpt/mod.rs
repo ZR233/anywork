@@ -17,6 +17,19 @@ const AUTHORIZE: &str = "https://auth.openai.com/api/accounts/authorize";
 const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const DIRECT_SCOPE: &str = "chatgpt.tokens.use.direct";
 const DYNAMIC_CLIENT_ID: &str = "dynamic_agent_client";
+// Historical public Codex client, never an issued SIWC registration.
+const REJECTED_LEGACY_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+
+/// Check a server-issued registration ID without assuming a format for the opaque ID.
+pub fn validate_issued_client_id(id: &str) -> Result<(), ChatGptAuthError> {
+    if id.is_empty()
+        || matches!(id, DYNAMIC_CLIENT_ID | REJECTED_LEGACY_CLIENT_ID)
+        || id.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(ChatGptAuthError::InvalidIdentity);
+    }
+    Ok(())
+}
 
 /// Intentionally does not retain transport errors, callback URLs, bodies or tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

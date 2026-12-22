@@ -34,6 +34,7 @@ class ComposerContentView extends StatefulWidget {
     required this.actions,
     this.compact = false,
     this.onAddProject,
+    this.onManageChatGptUsage,
     super.key,
   });
 
@@ -42,6 +43,7 @@ class ComposerContentView extends StatefulWidget {
   final ComposerViewModel actions;
   final bool compact;
   final VoidCallback? onAddProject;
+  final VoidCallback? onManageChatGptUsage;
 
   @override
   State<ComposerContentView> createState() => _ComposerContentViewState();
@@ -272,6 +274,7 @@ class _ComposerContentViewState extends State<ComposerContentView> {
           blockedReason: blockedReason,
           onExplain: (message) => setState(() => _notice = message),
           onModelSelected: actions.setModel,
+          onManageChatGptUsage: widget.onManageChatGptUsage,
           onEffortSelected: actions.setEffort,
           onServiceTierSelected: actions.setServiceTier,
         ),

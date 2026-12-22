@@ -19265,8 +19265,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeGeneralSettingsDto dco_decode_bridge_general_settings_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return BridgeGeneralSettingsDto(
       language: dco_decode_bridge_ui_language(arr[0]),
       followActiveTurn: dco_decode_bool(arr[1]),
@@ -19274,6 +19274,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       sidebarWidth: dco_decode_opt_box_autoadd_u_16(arr[3]),
       pinnedThreadIds: dco_decode_list_String(arr[4]),
       pinnedProjectIds: dco_decode_list_String(arr[5]),
+      chatGptPlanAcknowledgedUsers: dco_decode_list_String(arr[6]),
     );
   }
 
@@ -28446,68 +28447,72 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           value: dco_decode_bool(raw[2]),
         );
       case 18:
+        return SettingsFieldInput_ChatGptPlanAcknowledged(
+          userKey: dco_decode_String(raw[1]),
+        );
+      case 19:
         return SettingsFieldInput_WebSearchMode(
           value: dco_decode_String(raw[1]),
         );
-      case 19:
+      case 20:
         return SettingsFieldInput_WebSearchContextSize(
           value: dco_decode_opt_String(raw[1]),
         );
-      case 20:
+      case 21:
         return SettingsFieldInput_WebSearchAllowedDomains(
           value: dco_decode_list_String(raw[1]),
         );
-      case 21:
+      case 22:
         return SettingsFieldInput_WebSearchCountry(
           value: dco_decode_opt_String(raw[1]),
         );
-      case 22:
+      case 23:
         return SettingsFieldInput_WebSearchRegion(
           value: dco_decode_opt_String(raw[1]),
         );
-      case 23:
+      case 24:
         return SettingsFieldInput_WebSearchCity(
           value: dco_decode_opt_String(raw[1]),
         );
-      case 24:
+      case 25:
         return SettingsFieldInput_WebSearchTimezone(
           value: dco_decode_opt_String(raw[1]),
         );
-      case 25:
+      case 26:
         return SettingsFieldInput_DeepSeekWebSearchEnabled(
           value: dco_decode_bool(raw[1]),
         );
-      case 26:
+      case 27:
         return SettingsFieldInput_DeepSeekWebFetchEnabled(
           value: dco_decode_bool(raw[1]),
         );
-      case 27:
+      case 28:
         return SettingsFieldInput_ModeModel(
           modeId: dco_decode_String(raw[1]),
           accountId: dco_decode_String(raw[2]),
           modelId: dco_decode_String(raw[3]),
         );
-      case 28:
+      case 29:
         return SettingsFieldInput_ModeReasoningEffort(
           modeId: dco_decode_String(raw[1]),
           effort: dco_decode_opt_String(raw[2]),
         );
-      case 29:
+      case 30:
         return SettingsFieldInput_RoleModel(
           role: dco_decode_String(raw[1]),
           accountId: dco_decode_String(raw[2]),
           modelId: dco_decode_String(raw[3]),
         );
-      case 30:
+      case 31:
         return SettingsFieldInput_RoleReasoningEffort(
           role: dco_decode_String(raw[1]),
           effort: dco_decode_opt_String(raw[2]),
         );
-      case 31:
+      case 32:
         return SettingsFieldInput_DelegationMode(
           value: dco_decode_bridge_delegation_mode(raw[1]),
         );
-      case 32:
+      case 33:
         return SettingsFieldInput_DelegationPreference(
           value: dco_decode_bridge_delegation_preference(raw[1]),
         );
@@ -39391,6 +39396,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_sidebarWidth = sse_decode_opt_box_autoadd_u_16(deserializer);
     var var_pinnedThreadIds = sse_decode_list_String(deserializer);
     var var_pinnedProjectIds = sse_decode_list_String(deserializer);
+    var var_chatGptPlanAcknowledgedUsers = sse_decode_list_String(deserializer);
     return BridgeGeneralSettingsDto(
       language: var_language,
       followActiveTurn: var_followActiveTurn,
@@ -39398,6 +39404,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       sidebarWidth: var_sidebarWidth,
       pinnedThreadIds: var_pinnedThreadIds,
       pinnedProjectIds: var_pinnedProjectIds,
+      chatGptPlanAcknowledgedUsers: var_chatGptPlanAcknowledgedUsers,
     );
   }
 
@@ -52089,33 +52096,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_value = sse_decode_bool(deserializer);
         return SettingsFieldInput_ProjectPinned(id: var_id, value: var_value);
       case 18:
+        var var_userKey = sse_decode_String(deserializer);
+        return SettingsFieldInput_ChatGptPlanAcknowledged(userKey: var_userKey);
+      case 19:
         var var_value = sse_decode_String(deserializer);
         return SettingsFieldInput_WebSearchMode(value: var_value);
-      case 19:
+      case 20:
         var var_value = sse_decode_opt_String(deserializer);
         return SettingsFieldInput_WebSearchContextSize(value: var_value);
-      case 20:
+      case 21:
         var var_value = sse_decode_list_String(deserializer);
         return SettingsFieldInput_WebSearchAllowedDomains(value: var_value);
-      case 21:
-        var var_value = sse_decode_opt_String(deserializer);
-        return SettingsFieldInput_WebSearchCountry(value: var_value);
       case 22:
         var var_value = sse_decode_opt_String(deserializer);
-        return SettingsFieldInput_WebSearchRegion(value: var_value);
+        return SettingsFieldInput_WebSearchCountry(value: var_value);
       case 23:
         var var_value = sse_decode_opt_String(deserializer);
-        return SettingsFieldInput_WebSearchCity(value: var_value);
+        return SettingsFieldInput_WebSearchRegion(value: var_value);
       case 24:
         var var_value = sse_decode_opt_String(deserializer);
-        return SettingsFieldInput_WebSearchTimezone(value: var_value);
+        return SettingsFieldInput_WebSearchCity(value: var_value);
       case 25:
-        var var_value = sse_decode_bool(deserializer);
-        return SettingsFieldInput_DeepSeekWebSearchEnabled(value: var_value);
+        var var_value = sse_decode_opt_String(deserializer);
+        return SettingsFieldInput_WebSearchTimezone(value: var_value);
       case 26:
         var var_value = sse_decode_bool(deserializer);
-        return SettingsFieldInput_DeepSeekWebFetchEnabled(value: var_value);
+        return SettingsFieldInput_DeepSeekWebSearchEnabled(value: var_value);
       case 27:
+        var var_value = sse_decode_bool(deserializer);
+        return SettingsFieldInput_DeepSeekWebFetchEnabled(value: var_value);
+      case 28:
         var var_modeId = sse_decode_String(deserializer);
         var var_accountId = sse_decode_String(deserializer);
         var var_modelId = sse_decode_String(deserializer);
@@ -52124,14 +52134,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           accountId: var_accountId,
           modelId: var_modelId,
         );
-      case 28:
+      case 29:
         var var_modeId = sse_decode_String(deserializer);
         var var_effort = sse_decode_opt_String(deserializer);
         return SettingsFieldInput_ModeReasoningEffort(
           modeId: var_modeId,
           effort: var_effort,
         );
-      case 29:
+      case 30:
         var var_role = sse_decode_String(deserializer);
         var var_accountId = sse_decode_String(deserializer);
         var var_modelId = sse_decode_String(deserializer);
@@ -52140,17 +52150,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           accountId: var_accountId,
           modelId: var_modelId,
         );
-      case 30:
+      case 31:
         var var_role = sse_decode_String(deserializer);
         var var_effort = sse_decode_opt_String(deserializer);
         return SettingsFieldInput_RoleReasoningEffort(
           role: var_role,
           effort: var_effort,
         );
-      case 31:
+      case 32:
         var var_value = sse_decode_bridge_delegation_mode(deserializer);
         return SettingsFieldInput_DelegationMode(value: var_value);
-      case 32:
+      case 33:
         var var_value = sse_decode_bridge_delegation_preference(deserializer);
         return SettingsFieldInput_DelegationPreference(value: var_value);
       default:
@@ -61808,6 +61818,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_u_16(self.sidebarWidth, serializer);
     sse_encode_list_String(self.pinnedThreadIds, serializer);
     sse_encode_list_String(self.pinnedProjectIds, serializer);
+    sse_encode_list_String(self.chatGptPlanAcknowledgedUsers, serializer);
   }
 
   @protected
@@ -72169,39 +72180,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_i_32(17, serializer);
         sse_encode_String(id, serializer);
         sse_encode_bool(value, serializer);
-      case SettingsFieldInput_WebSearchMode(value: final value):
+      case SettingsFieldInput_ChatGptPlanAcknowledged(userKey: final userKey):
         sse_encode_i_32(18, serializer);
+        sse_encode_String(userKey, serializer);
+      case SettingsFieldInput_WebSearchMode(value: final value):
+        sse_encode_i_32(19, serializer);
         sse_encode_String(value, serializer);
       case SettingsFieldInput_WebSearchContextSize(value: final value):
-        sse_encode_i_32(19, serializer);
+        sse_encode_i_32(20, serializer);
         sse_encode_opt_String(value, serializer);
       case SettingsFieldInput_WebSearchAllowedDomains(value: final value):
-        sse_encode_i_32(20, serializer);
+        sse_encode_i_32(21, serializer);
         sse_encode_list_String(value, serializer);
       case SettingsFieldInput_WebSearchCountry(value: final value):
-        sse_encode_i_32(21, serializer);
-        sse_encode_opt_String(value, serializer);
-      case SettingsFieldInput_WebSearchRegion(value: final value):
         sse_encode_i_32(22, serializer);
         sse_encode_opt_String(value, serializer);
-      case SettingsFieldInput_WebSearchCity(value: final value):
+      case SettingsFieldInput_WebSearchRegion(value: final value):
         sse_encode_i_32(23, serializer);
         sse_encode_opt_String(value, serializer);
-      case SettingsFieldInput_WebSearchTimezone(value: final value):
+      case SettingsFieldInput_WebSearchCity(value: final value):
         sse_encode_i_32(24, serializer);
         sse_encode_opt_String(value, serializer);
-      case SettingsFieldInput_DeepSeekWebSearchEnabled(value: final value):
+      case SettingsFieldInput_WebSearchTimezone(value: final value):
         sse_encode_i_32(25, serializer);
+        sse_encode_opt_String(value, serializer);
+      case SettingsFieldInput_DeepSeekWebSearchEnabled(value: final value):
+        sse_encode_i_32(26, serializer);
         sse_encode_bool(value, serializer);
       case SettingsFieldInput_DeepSeekWebFetchEnabled(value: final value):
-        sse_encode_i_32(26, serializer);
+        sse_encode_i_32(27, serializer);
         sse_encode_bool(value, serializer);
       case SettingsFieldInput_ModeModel(
         modeId: final modeId,
         accountId: final accountId,
         modelId: final modelId,
       ):
-        sse_encode_i_32(27, serializer);
+        sse_encode_i_32(28, serializer);
         sse_encode_String(modeId, serializer);
         sse_encode_String(accountId, serializer);
         sse_encode_String(modelId, serializer);
@@ -72209,7 +72223,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         modeId: final modeId,
         effort: final effort,
       ):
-        sse_encode_i_32(28, serializer);
+        sse_encode_i_32(29, serializer);
         sse_encode_String(modeId, serializer);
         sse_encode_opt_String(effort, serializer);
       case SettingsFieldInput_RoleModel(
@@ -72217,7 +72231,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         accountId: final accountId,
         modelId: final modelId,
       ):
-        sse_encode_i_32(29, serializer);
+        sse_encode_i_32(30, serializer);
         sse_encode_String(role, serializer);
         sse_encode_String(accountId, serializer);
         sse_encode_String(modelId, serializer);
@@ -72225,14 +72239,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         role: final role,
         effort: final effort,
       ):
-        sse_encode_i_32(30, serializer);
+        sse_encode_i_32(31, serializer);
         sse_encode_String(role, serializer);
         sse_encode_opt_String(effort, serializer);
       case SettingsFieldInput_DelegationMode(value: final value):
-        sse_encode_i_32(31, serializer);
+        sse_encode_i_32(32, serializer);
         sse_encode_bridge_delegation_mode(value, serializer);
       case SettingsFieldInput_DelegationPreference(value: final value):
-        sse_encode_i_32(32, serializer);
+        sse_encode_i_32(33, serializer);
         sse_encode_bridge_delegation_preference(value, serializer);
     }
   }

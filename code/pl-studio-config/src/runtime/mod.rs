@@ -713,6 +713,16 @@ impl ConfigRuntime {
         self.store.document.chatgpt_host_id()
     }
 
+    pub fn chatgpt_login_state(
+        &self,
+        account_id: &str,
+        generation: &str,
+    ) -> Result<pl_model_auth::chatgpt::ChatGptCredentialState> {
+        self.store
+            .document
+            .chatgpt_login_state(account_id, generation)
+    }
+
     pub fn load_chatgpt_pending_registration(
         &self,
         account_id: &str,

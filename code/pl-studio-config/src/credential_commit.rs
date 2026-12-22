@@ -5,7 +5,9 @@ use crate::current_document::main::{parse_current_config, serialize_persisted_co
 use crate::desired::StudioConfig;
 use crate::ports::AgentDefinitionCatalog;
 use pl_model::config::AccountAuthenticationMethod;
-use pl_model_auth::chatgpt::{ChatGptAccountInfo, ChatGptCredentialRecord};
+use pl_model_auth::chatgpt::{
+    ChatGptAccountInfo, ChatGptCredentialRecord, ChatGptCredentialState, validate_issued_client_id,
+};
 use pl_protocol::{PureError, Result};
 use pl_studio_protocol::AccountAuthenticationIntent;
 use serde::{Deserialize, Serialize};
@@ -399,12 +401,10 @@ impl CredentialDocument {
     }
 
     pub fn hydrate_credentials(&self, config: &mut StudioConfig) -> Result<()> {
-        let _locks = self
-            .files()
-            .lock_accounts(config.models.accounts.keys().map(ToString::to_string))?;
+        let files = self.files();
+        let _locks = files.lock_accounts(config.models.accounts.keys().map(ToString::to_string))?;
         for (account_id, account) in &mut config.models.accounts {
-            self.files()
-                .ensure_credential_available(account_id.as_str())?;
+            files.ensure_credential_available(account_id.as_str())?;
             if account.authentication == AccountAuthenticationMethod::ChatGpt {
                 account.bearer_token = None;
                 account.chatgpt_session = None;
@@ -418,6 +418,10 @@ impl CredentialDocument {
                     }
                     continue;
                 }
+                if let Some(identity) = &account.chatgpt_account {
+                    validate_issued_client_id(&identity.issued_client_id)
+                        .map_err(|error| PureError::ConfigError(error.to_string()))?;
+                }
                 let Some(payload) = payload else {
                     // A previously verified registration without a usable record still
                     // supplies an identity hint for reauthorization, not an OAuth lease.
@@ -426,7 +430,7 @@ impl CredentialDocument {
                     }
                     continue;
                 };
-                let record: ChatGptCredentialRecord = serde_json::from_str(&payload)
+                let mut record: ChatGptCredentialRecord = serde_json::from_str(&payload)
                     .map_err(|_| PureError::ConfigError("ChatGPT credential is invalid".into()))?;
                 record
                     .validate()
@@ -441,8 +445,27 @@ impl CredentialDocument {
                         "ChatGPT credential identity conflicts with account".into(),
                     ));
                 }
-                account.chatgpt_session = Some(self.chatgpt_session(account_id.as_str(), &record)?);
                 account.chatgpt_account = Some(identity.clone());
+                // The account lock spans the read and terminal write. A live revoke worker
+                // holds it throughout its attempt, so an observed marker is interrupted.
+                if record.state == ChatGptCredentialState::SigningOut {
+                    if self.writable {
+                        record
+                            .end_interrupted_sign_out()
+                            .map_err(|error| PureError::ConfigError(error.to_string()))?;
+                        let terminal = serde_json::to_string(&record).map_err(|_| stale())?;
+                        files.write_account(account_id.as_str(), Some(&terminal), true)?;
+                    } else {
+                        // A transient reader cannot settle another owner's credential.
+                        record.redact_signing_out();
+                    }
+                }
+                if record.state.sign_out_result().is_none()
+                    && record.state != ChatGptCredentialState::SigningOut
+                {
+                    account.chatgpt_session =
+                        Some(self.chatgpt_session(account_id.as_str(), &record)?);
+                }
                 account.chatgpt_credentials = Some(record);
             } else {
                 let secret = self.credentials.load(account_id.as_str())?;
@@ -554,6 +577,16 @@ impl CredentialDocument {
                 Intent::Replace(value) => value,
                 Intent::Delete => None,
             };
+            if old_oauth
+                && old.as_deref().is_some_and(|payload| {
+                    serde_json::from_str::<ChatGptCredentialRecord>(payload)
+                        .is_ok_and(|record| record.state == ChatGptCredentialState::SigningOut)
+                })
+            {
+                return Err(PureError::ConfigError(
+                    "ChatGPT sign-out is unfinished; reload configuration before replacing or deleting this account".into(),
+                ));
+            }
             if new == old {
                 continue;
             }
@@ -1422,6 +1455,174 @@ mod tests {
             credentials.load_strict(id).unwrap().as_deref(),
             Some(active.as_str())
         );
+    }
+
+    #[test]
+    fn legacy_client_id_cannot_be_saved_or_loaded_as_pending_registration() {
+        let home = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(MemoryCredentialStore::default());
+        let owner = owner(home.path(), credentials.clone());
+        let id = "pending-legacy";
+        let alias = format!("chatgpt-pending:{}", digest(id.as_bytes()));
+        let host = owner.chatgpt_host_id().unwrap();
+        let legacy = "app_EMoamEEZ73f0CkXaXp7hrann";
+        assert!(ChatGptCredentialRecord::pending(legacy.into(), host.clone()).is_err());
+        let mut pending = ChatGptCredentialRecord::pending("issued-client".into(), host).unwrap();
+        pending.issued_client_id = legacy.into();
+        assert!(
+            owner
+                .save_chatgpt_pending_registration(id, &pending)
+                .is_err()
+        );
+        assert!(credentials.read_transaction(&alias).unwrap().is_none());
+
+        credentials
+            .write_transaction(&alias, &serde_json::to_string(&pending).unwrap())
+            .unwrap();
+        assert!(owner.load_chatgpt_pending_registration(id).is_err());
+        assert!(credentials.load_strict(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn reopening_a_signing_out_account_cannot_publish_a_session_or_claim_remote_success() {
+        use pl_model_auth::chatgpt::ChatGptSignOut;
+
+        let home = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(MemoryCredentialStore::default());
+        let id = "prepared-recovery-test";
+        let key = AccountId::new(id).unwrap();
+        let mut pending = record("same-generation");
+        pending.state = ChatGptCredentialState::SigningOut;
+        let bytes = persisted_config("same-generation");
+        let parse = || {
+            parse_current_config(std::str::from_utf8(&bytes).unwrap(), || {
+                Ok(Default::default())
+            })
+            .unwrap()
+        };
+        let payload = serde_json::to_string(&pending).unwrap();
+        credentials.save_strict(id, &payload).unwrap();
+
+        let reader = CredentialDocument::new(
+            home.path().to_owned(),
+            false,
+            credentials.clone(),
+            Arc::new(EmptyAgents),
+            recovery_allowed,
+        );
+        let mut read_only = parse();
+        reader.hydrate_credentials(&mut read_only).unwrap();
+        assert!(reader.chatgpt_login_state(id, "same-generation").is_err());
+        let account = &read_only.models.accounts[&key];
+        let projection = account.chatgpt_credentials.as_ref().unwrap();
+        assert_eq!(projection.state, ChatGptCredentialState::SigningOut);
+        assert!(projection.access_token.is_none());
+        assert!(projection.refresh_token.is_none());
+        assert!(projection.id_token.is_none());
+        assert!(account.chatgpt_session.is_none());
+        assert_eq!(credentials.load_strict(id).unwrap(), Some(payload));
+
+        let mut writable = parse();
+        let reopened = owner(home.path(), credentials.clone());
+        reopened.hydrate_credentials(&mut writable).unwrap();
+        assert_eq!(
+            reopened
+                .chatgpt_login_state(id, "same-generation")
+                .unwrap()
+                .sign_out_result(),
+            Some(ChatGptSignOut::LocalOnly)
+        );
+        let saved: ChatGptCredentialRecord =
+            serde_json::from_str(&credentials.load_strict(id).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            saved.state.sign_out_result(),
+            Some(ChatGptSignOut::LocalOnly)
+        );
+        assert_eq!(saved.credential_generation, pending.credential_generation);
+        assert_eq!(saved.issued_client_id, pending.issued_client_id);
+        assert_eq!(saved.ext_agent_host_id, pending.ext_agent_host_id);
+        assert!(saved.access_token.is_none());
+        assert!(saved.refresh_token.is_none());
+        assert!(saved.id_token.is_none());
+        let account = &writable.models.accounts[&key];
+        assert_eq!(account.chatgpt_credentials.as_ref(), Some(&saved));
+        assert!(account.chatgpt_session.is_none());
+        assert!(pl_model::protocol::discovery::ModelCatalogQuery::for_account(account).is_err());
+
+        // A completed and recorded confirmation is authoritative, even after a reopen.
+        let confirmed = ChatGptCredentialRecord {
+            state: ChatGptCredentialState::SignedOutRemoteConfirmed,
+            ..saved
+        };
+        credentials
+            .save_strict(id, &serde_json::to_string(&confirmed).unwrap())
+            .unwrap();
+        let mut writable = parse();
+        reopened.hydrate_credentials(&mut writable).unwrap();
+        assert_eq!(
+            writable.models.accounts[&key].chatgpt_credentials,
+            Some(confirmed)
+        );
+    }
+
+    #[test]
+    fn a_pending_sign_out_cannot_be_discarded_by_account_replacement_or_deletion() {
+        let home = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(MemoryCredentialStore::default());
+        let owner = owner(home.path(), credentials.clone());
+        let id = "prepared-recovery-test";
+        let key = AccountId::new(id).unwrap();
+        let bytes = persisted_config("same-generation");
+        atomic(&owner.main_file, &bytes).unwrap();
+        let mut baseline = parse_current_config(std::str::from_utf8(&bytes).unwrap(), || {
+            Ok(Default::default())
+        })
+        .unwrap();
+        let record = record("same-generation");
+        baseline
+            .models
+            .accounts
+            .get_mut(&key)
+            .unwrap()
+            .chatgpt_credentials = Some(record.clone());
+        let marked = ChatGptCredentialRecord {
+            state: ChatGptCredentialState::SigningOut,
+            ..record
+        };
+        let payload = serde_json::to_string(&marked).unwrap();
+        credentials.save_strict(id, &payload).unwrap();
+
+        let mut replaced = baseline.clone();
+        replaced
+            .models
+            .accounts
+            .get_mut(&key)
+            .unwrap()
+            .chatgpt_credentials
+            .as_mut()
+            .unwrap()
+            .credential_generation = "fresh-login".into();
+        let mut deleted = baseline.clone();
+        deleted.models.accounts.remove(&key);
+        let intent = CredentialIntents::for_account(
+            id,
+            &AccountAuthenticationIntent::ChatGpt {
+                login_id: "login".into(),
+                editor_id: "editor".into(),
+            },
+        );
+        for candidate in [replaced, deleted] {
+            let error = owner.commit(&baseline, &candidate, &intent).unwrap_err();
+            assert!(
+                error.to_string().contains("ChatGPT sign-out is unfinished"),
+                "{error}"
+            );
+            assert_eq!(
+                credentials.load_strict(id).unwrap().as_deref(),
+                Some(payload.as_str())
+            );
+            assert_eq!(file_bytes(&owner.main_file).unwrap().unwrap(), bytes);
+        }
     }
 
     #[test]

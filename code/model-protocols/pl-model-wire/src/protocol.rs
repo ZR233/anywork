@@ -521,6 +521,14 @@ impl ProtocolEndpoint {
         model_headers: &HashMap<String, String>,
     ) -> crate::Result<reqwest::header::HeaderMap> {
         self.validate_chatgpt_headers(model_headers)?;
+        if self.chatgpt_subscription().is_some() {
+            // Every permitted SIWC header is transport-owned. Do not merge the API-key
+            // custom layers into the selected registration's credential.
+            let token = token.ok_or_else(|| {
+                crate::PureError::ConfigError("ChatGPT access token is missing".into())
+            })?;
+            return crate::headers(Some(token), None, &HashMap::new());
+        }
         let mut headers = crate::headers_with_scheme(
             self.api_key_header,
             token,

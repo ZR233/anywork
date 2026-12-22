@@ -44,6 +44,8 @@ impl ModelRuntime {
         dispatch: &AttemptDispatch<'_>,
     ) -> impl std::future::Future<Output = Result<OpenedCompletionStream>> + Send {
         let http_client = self.http_client.clone();
+        #[cfg(test)]
+        let http_fixture_origin = self.http_fixture_origin.clone();
         let api_base = self.resolve_base_url();
         let endpoint = self.endpoint.clone();
         let codec = self.codec;
@@ -143,6 +145,9 @@ impl ModelRuntime {
                 .header("accept", "text/event-stream")
                 .build()
                 .map_err(crate::runtime::transport::reqwest_error_to_pure)?;
+            if endpoint.chatgpt_subscription().is_some() {
+                pl_model_wire::protocol::chatgpt::validate_responses_request(&request)?;
+            }
             if cancellation.is_cancelled() {
                 return Err(PureError::LlmError(
                     "model invocation cancelled before HTTP send".into(),
@@ -153,6 +158,17 @@ impl ModelRuntime {
             }
             validate_subscription_catalog()?;
             dispatch.submitting()?;
+            #[cfg(test)]
+            let request = {
+                let mut request = request;
+                if let Some(mut origin) = http_fixture_origin {
+                    // Substitute only the transport destination after policy checks.
+                    origin.set_path(request.url().path());
+                    origin.set_query(request.url().query());
+                    *request.url_mut() = origin;
+                }
+                request
+            };
             let stream = match crate::runtime::transport::sse_frames(
                 reqwest::RequestBuilder::from_parts(http_client, request),
                 prepared.sse_content_type,

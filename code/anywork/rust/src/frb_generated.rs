@@ -18495,6 +18495,7 @@ impl SseDecode for crate::api::studio::types::settings::BridgeGeneralSettingsDto
         let mut var_sidebarWidth = <Option<u16>>::sse_decode(deserializer);
         let mut var_pinnedThreadIds = <Vec<String>>::sse_decode(deserializer);
         let mut var_pinnedProjectIds = <Vec<String>>::sse_decode(deserializer);
+        let mut var_chatGptPlanAcknowledgedUsers = <Vec<String>>::sse_decode(deserializer);
         return crate::api::studio::types::settings::BridgeGeneralSettingsDto {
             language: var_language,
             follow_active_turn: var_followActiveTurn,
@@ -18502,6 +18503,7 @@ impl SseDecode for crate::api::studio::types::settings::BridgeGeneralSettingsDto
             sidebar_width: var_sidebarWidth,
             pinned_thread_ids: var_pinnedThreadIds,
             pinned_project_ids: var_pinnedProjectIds,
+            chat_gpt_plan_acknowledged_users: var_chatGptPlanAcknowledgedUsers,
         };
     }
 }
@@ -32404,50 +32406,54 @@ impl SseDecode for crate::api::studio::types::settings::SettingsFieldInput {
                 };
             }
             18 => {
+                let mut var_userKey = <String>::sse_decode(deserializer);
+                return crate::api::studio::types::settings::SettingsFieldInput::ChatGptPlanAcknowledged{user_key: var_userKey};
+            }
+            19 => {
                 let mut var_value = <String>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::WebSearchMode {
                     value: var_value,
                 };
             }
-            19 => {
+            20 => {
                 let mut var_value = <Option<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::WebSearchContextSize{value: var_value};
             }
-            20 => {
+            21 => {
                 let mut var_value = <Vec<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::WebSearchAllowedDomains{value: var_value};
             }
-            21 => {
+            22 => {
                 let mut var_value = <Option<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::WebSearchCountry {
                     value: var_value,
                 };
             }
-            22 => {
+            23 => {
                 let mut var_value = <Option<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::WebSearchRegion {
                     value: var_value,
                 };
             }
-            23 => {
+            24 => {
                 let mut var_value = <Option<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::WebSearchCity {
                     value: var_value,
                 };
             }
-            24 => {
+            25 => {
                 let mut var_value = <Option<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::WebSearchTimezone{value: var_value};
             }
-            25 => {
+            26 => {
                 let mut var_value = <bool>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::DeepSeekWebSearchEnabled{value: var_value};
             }
-            26 => {
+            27 => {
                 let mut var_value = <bool>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::DeepSeekWebFetchEnabled{value: var_value};
             }
-            27 => {
+            28 => {
                 let mut var_modeId = <String>::sse_decode(deserializer);
                 let mut var_accountId = <String>::sse_decode(deserializer);
                 let mut var_modelId = <String>::sse_decode(deserializer);
@@ -32457,12 +32463,12 @@ impl SseDecode for crate::api::studio::types::settings::SettingsFieldInput {
                     model_id: var_modelId,
                 };
             }
-            28 => {
+            29 => {
                 let mut var_modeId = <String>::sse_decode(deserializer);
                 let mut var_effort = <Option<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::ModeReasoningEffort{mode_id: var_modeId, effort: var_effort};
             }
-            29 => {
+            30 => {
                 let mut var_role = <String>::sse_decode(deserializer);
                 let mut var_accountId = <String>::sse_decode(deserializer);
                 let mut var_modelId = <String>::sse_decode(deserializer);
@@ -32472,12 +32478,12 @@ impl SseDecode for crate::api::studio::types::settings::SettingsFieldInput {
                     model_id: var_modelId,
                 };
             }
-            30 => {
+            31 => {
                 let mut var_role = <String>::sse_decode(deserializer);
                 let mut var_effort = <Option<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::SettingsFieldInput::RoleReasoningEffort{role: var_role, effort: var_effort};
             }
-            31 => {
+            32 => {
                 let mut var_value =
                     <crate::api::studio::types::delegation::BridgeDelegationMode>::sse_decode(
                         deserializer,
@@ -32486,7 +32492,7 @@ impl SseDecode for crate::api::studio::types::settings::SettingsFieldInput {
                     value: var_value,
                 };
             }
-            32 => {
+            33 => {
                 let mut var_value =
                     <crate::api::studio::types::delegation::BridgeDelegationPreference>::sse_decode(
                         deserializer,
@@ -43568,6 +43574,9 @@ impl flutter_rust_bridge::IntoDart
             self.sidebar_width.into_into_dart().into_dart(),
             self.pinned_thread_ids.into_into_dart().into_dart(),
             self.pinned_project_ids.into_into_dart().into_dart(),
+            self.chat_gpt_plan_acknowledged_users
+                .into_into_dart()
+                .into_dart(),
         ]
         .into_dart()
     }
@@ -54846,41 +54855,43 @@ value.into_into_dart().into_dart()].into_dart() }
 crate::api::studio::types::settings::SettingsFieldInput::ProjectPinned{id,value} => { [17.into_dart(),
 id.into_into_dart().into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchMode{value} => { [18.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::ChatGptPlanAcknowledged{user_key} => { [18.into_dart(),
+user_key.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchMode{value} => { [19.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchContextSize{value} => { [19.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchContextSize{value} => { [20.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchAllowedDomains{value} => { [20.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchAllowedDomains{value} => { [21.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchCountry{value} => { [21.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchCountry{value} => { [22.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchRegion{value} => { [22.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchRegion{value} => { [23.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchCity{value} => { [23.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchCity{value} => { [24.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchTimezone{value} => { [24.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchTimezone{value} => { [25.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::DeepSeekWebSearchEnabled{value} => { [25.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::DeepSeekWebSearchEnabled{value} => { [26.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::DeepSeekWebFetchEnabled{value} => { [26.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::DeepSeekWebFetchEnabled{value} => { [27.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::ModeModel{mode_id,account_id,model_id} => { [27.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::ModeModel{mode_id,account_id,model_id} => { [28.into_dart(),
 mode_id.into_into_dart().into_dart(),
 account_id.into_into_dart().into_dart(),
 model_id.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::ModeReasoningEffort{mode_id,effort} => { [28.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::ModeReasoningEffort{mode_id,effort} => { [29.into_dart(),
 mode_id.into_into_dart().into_dart(),
 effort.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::RoleModel{role,account_id,model_id} => { [29.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::RoleModel{role,account_id,model_id} => { [30.into_dart(),
 role.into_into_dart().into_dart(),
 account_id.into_into_dart().into_dart(),
 model_id.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::RoleReasoningEffort{role,effort} => { [30.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::RoleReasoningEffort{role,effort} => { [31.into_dart(),
 role.into_into_dart().into_dart(),
 effort.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::DelegationMode{value} => { [31.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::DelegationMode{value} => { [32.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::settings::SettingsFieldInput::DelegationPreference{value} => { [32.into_dart(),
+crate::api::studio::types::settings::SettingsFieldInput::DelegationPreference{value} => { [33.into_dart(),
 value.into_into_dart().into_dart()].into_dart() }
  _ => { unimplemented!(""); }}
     }
@@ -62329,6 +62340,7 @@ impl SseEncode for crate::api::studio::types::settings::BridgeGeneralSettingsDto
         <Option<u16>>::sse_encode(self.sidebar_width, serializer);
         <Vec<String>>::sse_encode(self.pinned_thread_ids, serializer);
         <Vec<String>>::sse_encode(self.pinned_project_ids, serializer);
+        <Vec<String>>::sse_encode(self.chat_gpt_plan_acknowledged_users, serializer);
     }
 }
 
@@ -73240,41 +73252,43 @@ crate::api::studio::types::settings::SettingsFieldInput::ThreadPinned{id,value} 
 crate::api::studio::types::settings::SettingsFieldInput::ProjectPinned{id,value} => { <i32>::sse_encode(17, serializer); <String>::sse_encode(id, serializer);
 <bool>::sse_encode(value, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchMode{value} => { <i32>::sse_encode(18, serializer); <String>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::ChatGptPlanAcknowledged{user_key} => { <i32>::sse_encode(18, serializer); <String>::sse_encode(user_key, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchContextSize{value} => { <i32>::sse_encode(19, serializer); <Option<String>>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchMode{value} => { <i32>::sse_encode(19, serializer); <String>::sse_encode(value, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchAllowedDomains{value} => { <i32>::sse_encode(20, serializer); <Vec<String>>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchContextSize{value} => { <i32>::sse_encode(20, serializer); <Option<String>>::sse_encode(value, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchCountry{value} => { <i32>::sse_encode(21, serializer); <Option<String>>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchAllowedDomains{value} => { <i32>::sse_encode(21, serializer); <Vec<String>>::sse_encode(value, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchRegion{value} => { <i32>::sse_encode(22, serializer); <Option<String>>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchCountry{value} => { <i32>::sse_encode(22, serializer); <Option<String>>::sse_encode(value, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchCity{value} => { <i32>::sse_encode(23, serializer); <Option<String>>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchRegion{value} => { <i32>::sse_encode(23, serializer); <Option<String>>::sse_encode(value, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::WebSearchTimezone{value} => { <i32>::sse_encode(24, serializer); <Option<String>>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchCity{value} => { <i32>::sse_encode(24, serializer); <Option<String>>::sse_encode(value, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::DeepSeekWebSearchEnabled{value} => { <i32>::sse_encode(25, serializer); <bool>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::WebSearchTimezone{value} => { <i32>::sse_encode(25, serializer); <Option<String>>::sse_encode(value, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::DeepSeekWebFetchEnabled{value} => { <i32>::sse_encode(26, serializer); <bool>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::DeepSeekWebSearchEnabled{value} => { <i32>::sse_encode(26, serializer); <bool>::sse_encode(value, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::ModeModel{mode_id,account_id,model_id} => { <i32>::sse_encode(27, serializer); <String>::sse_encode(mode_id, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::DeepSeekWebFetchEnabled{value} => { <i32>::sse_encode(27, serializer); <bool>::sse_encode(value, serializer);
+ }
+crate::api::studio::types::settings::SettingsFieldInput::ModeModel{mode_id,account_id,model_id} => { <i32>::sse_encode(28, serializer); <String>::sse_encode(mode_id, serializer);
 <String>::sse_encode(account_id, serializer);
 <String>::sse_encode(model_id, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::ModeReasoningEffort{mode_id,effort} => { <i32>::sse_encode(28, serializer); <String>::sse_encode(mode_id, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::ModeReasoningEffort{mode_id,effort} => { <i32>::sse_encode(29, serializer); <String>::sse_encode(mode_id, serializer);
 <Option<String>>::sse_encode(effort, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::RoleModel{role,account_id,model_id} => { <i32>::sse_encode(29, serializer); <String>::sse_encode(role, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::RoleModel{role,account_id,model_id} => { <i32>::sse_encode(30, serializer); <String>::sse_encode(role, serializer);
 <String>::sse_encode(account_id, serializer);
 <String>::sse_encode(model_id, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::RoleReasoningEffort{role,effort} => { <i32>::sse_encode(30, serializer); <String>::sse_encode(role, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::RoleReasoningEffort{role,effort} => { <i32>::sse_encode(31, serializer); <String>::sse_encode(role, serializer);
 <Option<String>>::sse_encode(effort, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::DelegationMode{value} => { <i32>::sse_encode(31, serializer); <crate::api::studio::types::delegation::BridgeDelegationMode>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::DelegationMode{value} => { <i32>::sse_encode(32, serializer); <crate::api::studio::types::delegation::BridgeDelegationMode>::sse_encode(value, serializer);
  }
-crate::api::studio::types::settings::SettingsFieldInput::DelegationPreference{value} => { <i32>::sse_encode(32, serializer); <crate::api::studio::types::delegation::BridgeDelegationPreference>::sse_encode(value, serializer);
+crate::api::studio::types::settings::SettingsFieldInput::DelegationPreference{value} => { <i32>::sse_encode(33, serializer); <crate::api::studio::types::delegation::BridgeDelegationPreference>::sse_encode(value, serializer);
  }
  _ => { unimplemented!(""); }}
     }

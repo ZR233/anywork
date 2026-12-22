@@ -183,6 +183,9 @@ pub enum SettingsFieldInput {
         id: String,
         value: bool,
     },
+    ChatGptPlanAcknowledged {
+        user_key: String,
+    },
     WebSearchMode {
         value: String,
     },
@@ -280,6 +283,9 @@ impl From<SettingsFieldInput> for pl_studio_runtime::SettingsFieldUpdate {
             }
             SettingsFieldInput::ThreadPinned { id, value } => Update::ThreadPinned { id, value },
             SettingsFieldInput::ProjectPinned { id, value } => Update::ProjectPinned { id, value },
+            SettingsFieldInput::ChatGptPlanAcknowledged { user_key } => {
+                Update::ChatGptPlanAcknowledged { user_key }
+            }
             SettingsFieldInput::WebSearchMode { value } => Update::WebSearchMode { value },
             SettingsFieldInput::WebSearchContextSize { value } => {
                 Update::WebSearchContextSize { value }
@@ -663,6 +669,8 @@ pub struct BridgeGeneralSettingsDto {
     pub pinned_thread_ids: Vec<String>,
     #[serde(default)]
     pub pinned_project_ids: Vec<String>,
+    #[serde(default)]
+    pub chat_gpt_plan_acknowledged_users: Vec<String>,
 }
 
 impl Default for BridgeGeneralSettingsDto {
@@ -674,6 +682,7 @@ impl Default for BridgeGeneralSettingsDto {
             sidebar_width: None,
             pinned_thread_ids: Vec::new(),
             pinned_project_ids: Vec::new(),
+            chat_gpt_plan_acknowledged_users: Vec::new(),
         }
     }
 }

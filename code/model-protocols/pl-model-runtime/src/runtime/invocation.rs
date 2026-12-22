@@ -4,6 +4,9 @@ mod connection;
 mod prepare;
 mod recovery;
 mod timing;
+
+#[cfg(test)]
+mod chatgpt_wire_tests;
 pub(crate) use recovery::InvocationReport;
 
 use super::{ModelInvocationContext, ModelRuntime};

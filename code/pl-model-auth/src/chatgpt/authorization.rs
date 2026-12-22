@@ -1,7 +1,7 @@
 use super::ChatGptAccountInfo;
 use super::{
     CHATGPT_ISSUER, CHATGPT_RESOURCE, ChatGptAuthError, DYNAMIC_CLIENT_ID, exchange, now,
-    oauth_client, session::ChatGptCredentialRecord,
+    oauth_client, session::ChatGptCredentialRecord, validate_issued_client_id,
 };
 use oauth2::TokenResponse as _;
 use oauth2::{
@@ -32,10 +32,6 @@ impl std::fmt::Debug for ChatGptRegistrationHint {
     }
 }
 
-pub(super) fn valid_client_id(id: &str) -> bool {
-    !id.is_empty() && id == id.trim() && id != DYNAMIC_CLIENT_ID
-}
-
 /// One pending authorization owns its loopback socket and one-use PKCE material.
 /// Dropping the future/socket cancels all IO; no worker is detached by this layer.
 pub struct ChatGptAuthorization {
@@ -61,20 +57,9 @@ impl ChatGptAuthorization {
         host_id: String,
         previous: Option<ChatGptRegistrationHint>,
     ) -> Result<Self, ChatGptAuthError> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .map_err(|_| ChatGptAuthError::Network)?;
-        Self::with_listener(host_id, previous, listener)
-    }
-
-    fn with_listener(
-        host_id: String,
-        previous: Option<ChatGptRegistrationHint>,
-        listener: TcpListener,
-    ) -> Result<Self, ChatGptAuthError> {
         if !host_id.starts_with("urn:uuid:")
             || previous.as_ref().is_some_and(|info| {
-                !valid_client_id(&info.issued_client_id)
+                validate_issued_client_id(&info.issued_client_id).is_err()
                     || (info.id_token_hint.is_some() && info.account.is_none())
                     || info.account.as_ref().is_some_and(|account| {
                         account.issuer != CHATGPT_ISSUER
@@ -85,6 +70,9 @@ impl ChatGptAuthorization {
         {
             return Err(ChatGptAuthError::InvalidIdentity);
         }
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|_| ChatGptAuthError::Network)?;
         let port = listener
             .local_addr()
             .map_err(|_| ChatGptAuthError::Network)?
@@ -181,6 +169,7 @@ impl ChatGptAuthorization {
         let (code, client_id) = tokio::time::timeout_at(self.deadline, self.callback())
             .await
             .map_err(|_| ChatGptAuthError::Expired)??;
+        validate_issued_client_id(&client_id)?;
         if tokio::time::Instant::now() >= self.deadline {
             return Err(ChatGptAuthError::Expired);
         }
@@ -375,15 +364,9 @@ impl ChatGptAuthorization {
                 }
                 previous.issued_client_id.clone()
             }
-            None => {
-                // Reject the historical public client only at the new-registration
-                // boundary; it is not a valid dynamically issued SIWC client.
-                const REJECTED_LEGACY_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-                callback_client
-                    .filter(|id| valid_client_id(id) && id.as_str() != REJECTED_LEGACY_CLIENT_ID)
-                    .ok_or(ChatGptAuthError::InvalidIdentity)?
-            }
+            None => callback_client.ok_or(ChatGptAuthError::InvalidIdentity)?,
         };
+        validate_issued_client_id(&client_id)?;
         let code = params
             .remove("code")
             .filter(|code| !code.is_empty())
@@ -584,32 +567,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn new_registration_rejects_the_legacy_public_client() {
-        let auth = ChatGptAuthorization::prepare(
-            "urn:uuid:00000000-0000-4000-8000-000000000001".into(),
-            None,
-        )
-        .await
-        .unwrap();
+    async fn callback_and_returning_authorization_reject_non_issued_client_ids() {
+        let host_id = "urn:uuid:00000000-0000-4000-8000-000000000001";
+        let auth = ChatGptAuthorization::prepare(host_id.into(), None)
+            .await
+            .unwrap();
         let params: BTreeMap<_, _> = auth.url.query_pairs().into_owned().collect();
-        for (client_id, expected) in [
-            (
-                "app_EMoamEEZ73f0CkXaXp7hrann",
-                Err(ChatGptAuthError::InvalidIdentity),
-            ),
-            (
-                "issued-client",
-                Ok(("abc".to_owned(), "issued-client".to_owned())),
-            ),
+        for client_id in [
+            super::super::REJECTED_LEGACY_CLIENT_ID,
+            DYNAMIC_CLIENT_ID,
+            "",
+            "embedded space",
+            "control\u{007f}character",
+            "trailing\u{2003}",
         ] {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("state", &params["state"])
+                .append_pair("code", "abc")
+                .append_pair("client_id", client_id)
+                .finish();
             let request = hyper::Request::builder()
-                .uri(format!(
-                    "/auth/callback?state={}&code=abc&client_id={client_id}",
-                    params["state"]
-                ))
+                .uri(format!("/auth/callback?{query}"))
                 .body(())
                 .unwrap();
-            assert_eq!(auth.parse_callback(&request), Some(expected));
+            assert_eq!(
+                auth.parse_callback(&request),
+                Some(Err(ChatGptAuthError::InvalidIdentity))
+            );
+            let hint = ChatGptRegistrationHint {
+                issued_client_id: client_id.into(),
+                account: None,
+                id_token_hint: None,
+                request_plan_consent: false,
+            };
+            assert_eq!(
+                ChatGptAuthorization::prepare(host_id.into(), Some(hint))
+                    .await
+                    .unwrap_err(),
+                ChatGptAuthError::InvalidIdentity
+            );
         }
     }
 
@@ -618,11 +614,11 @@ mod tests {
         previous: Option<ChatGptRegistrationHint>,
     ) -> Result<ChatGptCredentialRecord, ChatGptAuthError> {
         let returning = previous.is_some();
-        let authorization = ChatGptAuthorization::with_listener(
+        let authorization = ChatGptAuthorization::prepare(
             "urn:uuid:00000000-0000-4000-8000-000000000001".into(),
             previous,
-            TcpListener::bind(("127.0.0.1", 0)).await.unwrap(),
         )
+        .await
         .unwrap();
         let params: BTreeMap<_, _> = authorization
             .url

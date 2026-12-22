@@ -255,13 +255,10 @@ impl ModelCatalogQuery {
             .resolve_bearer_token()
             .await
             .map_err(|_| ModelCatalogQueryError::Authentication)?;
-        let headers = if self.subscription {
-            pl_model_wire::headers(token.as_deref(), None, &HashMap::new())
-        } else {
-            self.endpoint
-                .request_headers(token.as_deref(), &HashMap::new())
-        }
-        .map_err(|_| ModelCatalogQueryError::Configuration)?;
+        let headers = self
+            .endpoint
+            .request_headers(token.as_deref(), &HashMap::new())
+            .map_err(|_| ModelCatalogQueryError::Configuration)?;
         let previous_etag = previous.and_then(|cache| cache.etag.as_deref());
         let response = if self.subscription {
             pl_model_wire::catalog_http::fetch_chatgpt(

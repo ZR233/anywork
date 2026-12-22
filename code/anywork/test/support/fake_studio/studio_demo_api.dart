@@ -1276,6 +1276,14 @@ class DemoStudioTransport extends StudioTransport
   InstructionsSettingsView _instructions = const InstructionsSettingsView();
   SkillsSettingsView _skills = const SkillsSettingsView();
   GeneralSettingsView _general = const GeneralSettingsView();
+
+  /// Seeds the persistent settings fixture before a fresh Client starts.
+  void restoreChatGptPlanAcknowledgements(List<String> users) {
+    _general = _general.copyWith(
+      chatGptPlanAcknowledgedUsers: List.unmodifiable(users),
+    );
+  }
+
   DelegationSettingsView _delegation = const DelegationSettingsView();
   WebSearchSettingsView _webSearch = const WebSearchSettingsView(
     effectiveMode: 'disabled',
@@ -3825,7 +3833,8 @@ class DemoStudioTransport extends StudioTransport
         GeneralLanguageCommand() ||
         GeneralSidebarWidthCommand() ||
         ThreadPinnedCommand() ||
-        ProjectPinnedCommand() => EffectPoint.immediate,
+        ProjectPinnedCommand() ||
+        ChatGptPlanAcknowledgedCommand() => EffectPoint.immediate,
         _ => EffectPoint.futureSession,
       };
 
@@ -3899,6 +3908,7 @@ class DemoStudioTransport extends StudioTransport
       s.general.sidebarWidth,
       s.general.pinnedThreadIds,
       s.general.pinnedProjectIds,
+      s.general.chatGptPlanAcknowledgedUsers,
     ],
     [
       s.webSearch.configuredMode,
@@ -4324,6 +4334,13 @@ class DemoStudioTransport extends StudioTransport
           items.remove(id);
         }
         _general = _general.copyWith(pinnedProjectIds: items.toList()..sort());
+      case ChatGptPlanAcknowledgedCommand(:final userKey):
+        _general = _general.copyWith(
+          chatGptPlanAcknowledgedUsers: {
+            ..._general.chatGptPlanAcknowledgedUsers,
+            userKey,
+          }.toList()..sort(),
+        );
       case WebSearchModeCommand(:final value):
         _webSearch = _webSearch.withConfiguredValues(
           configuredMode: value,

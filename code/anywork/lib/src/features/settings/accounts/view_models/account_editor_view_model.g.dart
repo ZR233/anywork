@@ -59,7 +59,7 @@ final class AccountEditorViewModelProvider
 }
 
 String _$accountEditorViewModelHash() =>
-    r'e33a120e0d8bd379088640f7884b68969d733d86';
+    r'ed7b51e508f9f0344b08b5cf001792b4c940e59c';
 
 /// One form owns raw input, baseline, dirty and revision. No Widget controller
 /// or canonical mirror is used to decide whether a save completed this draft.

@@ -273,7 +273,7 @@ async fn cancelling_one_turn_never_poisons_the_account_rotation() {
 }
 
 #[tokio::test]
-async fn revoking_during_a_rotation_never_publishes_the_rotated_record() {
+async fn revoking_during_a_rotation_keeps_only_the_rotated_record_for_revocation() {
     let directory = tempfile::tempdir().unwrap();
     let storage = storage(0);
     let session = ChatGptSession::new(
@@ -319,9 +319,13 @@ async fn revoking_during_a_rotation_never_publishes_the_rotated_record() {
         Err(ChatGptAuthError::Revoked)
     );
     let stored = storage.record.lock().unwrap().clone();
-    assert!(stored.refresh_in_flight);
-    assert_eq!(stored.access_token.as_deref(), Some("old-access"));
-    assert_eq!(storage.writes.load(Ordering::SeqCst), 1);
+    // The rotation already happened remotely. Its replacement stays durable so sign-out can
+    // revoke it, but the fenced owner never publishes it to inference: the caller gets
+    // Revoked and no new access token leaves this turn.
+    assert!(!stored.refresh_in_flight);
+    assert_eq!(stored.access_token.as_deref(), Some("new-access"));
+    assert_eq!(stored.refresh_token.as_deref(), Some("rotated-refresh"));
+    assert_eq!(storage.writes.load(Ordering::SeqCst), 2);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
@@ -798,9 +802,82 @@ async fn refresh_errors_distinguish_invalid_grant_invalid_client_and_unknown_res
     }
 }
 
+fn revocation_response(
+    request: oauth2::HttpRequest,
+    expected_token: &str,
+    status: u16,
+    body: Vec<u8>,
+) -> oauth2::HttpResponse {
+    if request.method() == oauth2::http::Method::GET {
+        assert_eq!(
+            request.uri().to_string(),
+            "https://auth.openai.com/.well-known/openid-configuration"
+        );
+        return oauth2::http::Response::builder()
+            .status(200)
+            .body(
+                serde_json::to_vec(&json!({
+                    "issuer": CHATGPT_ISSUER,
+                    "revocation_endpoint": "https://auth.openai.com/api/accounts/revoke"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    assert_eq!(request.method(), oauth2::http::Method::POST);
+    assert_eq!(
+        request.uri().to_string(),
+        "https://auth.openai.com/api/accounts/revoke"
+    );
+    assert_eq!(
+        request.headers()["content-type"],
+        "application/x-www-form-urlencoded"
+    );
+    let form: std::collections::BTreeMap<_, _> = url::form_urlencoded::parse(request.body())
+        .into_owned()
+        .collect();
+    assert_eq!(form["token"], expected_token);
+    assert_eq!(form["token_type_hint"], "refresh_token");
+    assert_eq!(form["client_id"], "fixture-client");
+    oauth2::http::Response::builder()
+        .status(status)
+        .body(body)
+        .unwrap()
+}
+
+fn no_http(
+    _: oauth2::HttpRequest,
+) -> std::future::Ready<Result<oauth2::HttpResponse, ChatGptAuthError>> {
+    panic!("no HTTP must run")
+}
+
+fn assert_terminal(record: &ChatGptCredentialRecord, result: ChatGptSignOut) {
+    assert_eq!(record.state.sign_out_result(), Some(result));
+    assert_eq!(record.issued_client_id, "fixture-client");
+    assert_eq!(record.ext_agent_host_id, self::record().ext_agent_host_id);
+    assert!(record.access_token.is_none());
+    assert!(record.refresh_token.is_none());
+    assert!(record.id_token.is_none());
+    assert!(!record.refresh_in_flight);
+    record.validate().unwrap();
+}
+
 #[tokio::test]
-async fn sign_out_clears_local_tokens_regardless_of_remote_confirmation() {
-    for status in [200_u16, 503] {
+async fn sign_out_durably_fences_before_http_and_records_the_bounded_result() {
+    use ChatGptSignOut::{LocalOnly, RemoteConfirmed};
+
+    for (responses, expected, expected_posts) in [
+        (&[Some((200, false))][..], RemoteConfirmed, 1),
+        (
+            &[Some((503, false)), Some((200, false))][..],
+            RemoteConfirmed,
+            2,
+        ),
+        (&[Some((503, false))][..], LocalOnly, 3),
+        (&[None][..], LocalOnly, 3),
+        (&[Some((200, true))][..], LocalOnly, 1),
+        (&[Some((204, false))][..], LocalOnly, 1),
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let storage = storage(0);
         let session = ChatGptSession::new(
@@ -809,68 +886,252 @@ async fn sign_out_clears_local_tokens_regardless_of_remote_confirmation() {
             directory.path().join("account.lock"),
         )
         .unwrap();
-        let calls = Arc::new(AtomicUsize::new(0));
+        let posts = Arc::new(AtomicUsize::new(0));
         let http = {
-            let calls = calls.clone();
+            let responses = responses.to_vec();
+            let posts = posts.clone();
+            let storage = storage.clone();
             Arc::new(move |request: oauth2::HttpRequest| {
-                let calls = calls.clone();
-                async move {
-                    if request.method() == oauth2::http::Method::GET {
-                        assert_eq!(
-                            request.uri().to_string(),
-                            "https://auth.openai.com/.well-known/openid-configuration"
-                        );
-                        return Ok(oauth2::http::Response::builder().status(200)
-                            .body(serde_json::to_vec(&json!({
-                                "issuer": CHATGPT_ISSUER,
-                                "revocation_endpoint": "https://auth.openai.com/api/accounts/revoke"
-                            })).unwrap()).unwrap());
-                    }
-                    assert_eq!(
-                        request.uri().to_string(),
-                        "https://auth.openai.com/api/accounts/revoke"
-                    );
-                    let form: std::collections::BTreeMap<_, _> =
-                        url::form_urlencoded::parse(request.body())
-                            .into_owned()
-                            .collect();
-                    assert_eq!(form["token"], "one-use-refresh");
-                    assert_eq!(form["token_type_hint"], "refresh_token");
-                    assert_eq!(form["client_id"], "fixture-client");
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(oauth2::http::Response::builder()
-                        .status(status)
-                        .body(Vec::new())
-                        .unwrap())
-                }
+                let saved = storage.load().unwrap();
+                assert_eq!(saved.state, ChatGptCredentialState::SigningOut);
+                assert_eq!(saved.refresh_token.as_deref(), Some("one-use-refresh"));
+                let response = if request.method() == oauth2::http::Method::POST {
+                    let post = posts.fetch_add(1, Ordering::SeqCst);
+                    let response = responses[post.min(responses.len() - 1)];
+                    let (status, has_body) = response.unwrap_or((503, false));
+                    let body = if has_body {
+                        b"not a confirmation".to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    let reply = revocation_response(request, "one-use-refresh", status, body);
+                    response.map(|_| reply).ok_or(ChatGptAuthError::Network)
+                } else {
+                    Ok(revocation_response(
+                        request,
+                        "one-use-refresh",
+                        200,
+                        Vec::new(),
+                    ))
+                };
+                std::future::ready(response)
             })
         };
-        let result = session.sign_out_with_http(http.clone()).await.unwrap();
+        assert_eq!(session.sign_out_with_http(http).await.unwrap(), expected);
+        assert_eq!(posts.load(Ordering::SeqCst), expected_posts);
+        assert_terminal(&storage.load().unwrap(), expected);
         assert_eq!(
-            result,
-            if status == 200 {
-                ChatGptSignOut::RemoteConfirmed
-            } else {
-                ChatGptSignOut::LocalOnly
-            }
+            session.sign_out_with_http(Arc::new(no_http)).await.unwrap(),
+            expected
         );
         assert_eq!(
-            calls.load(Ordering::SeqCst),
-            if status == 200 { 1 } else { 3 }
-        );
-        let saved = storage.record.lock().unwrap().clone();
-        assert_eq!(saved.state, ChatGptCredentialState::SignedOut);
-        assert_eq!(saved.issued_client_id, "fixture-client");
-        assert!(
-            saved.access_token.is_none()
-                && saved.refresh_token.is_none()
-                && saved.id_token.is_none()
-        );
-        assert_eq!(
-            session.access_token_with_http(http).await,
+            session.access_token_with_http(Arc::new(no_http)).await,
             Err(ChatGptAuthError::Revoked)
         );
     }
+}
+
+#[tokio::test]
+async fn invalid_saved_client_id_is_rejected_before_grant_or_revocation_discovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = storage(0);
+    let path = directory.path().join("account.lock");
+    let session = ChatGptSession::new(&record(), storage.clone(), path.clone()).unwrap();
+    let mut invalid = record();
+    invalid.issued_client_id = super::super::REJECTED_LEGACY_CLIENT_ID.into();
+    invalid.account.as_mut().unwrap().issued_client_id = invalid.issued_client_id.clone();
+    assert_eq!(invalid.validate(), Err(ChatGptAuthError::InvalidIdentity));
+    *storage.record.lock().unwrap() = invalid.clone();
+    assert_eq!(
+        ChatGptSession::new(&invalid, storage.clone(), path).unwrap_err(),
+        ChatGptAuthError::InvalidIdentity
+    );
+    assert_eq!(
+        session.access_token_with_http(Arc::new(no_http)).await,
+        Err(ChatGptAuthError::InvalidIdentity)
+    );
+    assert_eq!(
+        session.sign_out_with_http(Arc::new(no_http)).await,
+        Err(ChatGptAuthError::InvalidIdentity)
+    );
+    assert_eq!(storage.load().unwrap(), invalid);
+}
+
+#[tokio::test]
+async fn interrupted_sign_out_can_resume_but_can_never_issue_access() {
+    for remote_responded in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = storage(if remote_responded { 2 } else { 0 });
+        let path = directory.path().join("account.lock");
+        let session = ChatGptSession::new(&record(), storage.clone(), path.clone()).unwrap();
+        let posts = Arc::new(AtomicUsize::new(0));
+        let http = {
+            let posts = posts.clone();
+            Arc::new(move |request: oauth2::HttpRequest| {
+                if !remote_responded {
+                    // Simulate abrupt worker loss before it can contact the issuer.
+                    panic!("simulated worker loss after the durable marker");
+                }
+                if request.method() == oauth2::http::Method::POST {
+                    posts.fetch_add(1, Ordering::SeqCst);
+                }
+                std::future::ready(Ok(revocation_response(
+                    request,
+                    "one-use-refresh",
+                    200,
+                    Vec::new(),
+                )))
+            })
+        };
+        assert_eq!(
+            session.sign_out_with_http(http).await,
+            Err(ChatGptAuthError::Storage)
+        );
+        assert_eq!(posts.load(Ordering::SeqCst), usize::from(remote_responded));
+        drop(session);
+
+        let saved = storage.load().unwrap();
+        assert_eq!(saved.state, ChatGptCredentialState::SigningOut);
+        assert_eq!(saved.refresh_token.as_deref(), Some("one-use-refresh"));
+        let reopened = ChatGptSession::new(&saved, storage.clone(), path).unwrap();
+        assert_eq!(
+            reopened.access_token_with_http(Arc::new(no_http)).await,
+            Err(ChatGptAuthError::Revoked)
+        );
+        let resumed_http = Arc::new(|request| {
+            std::future::ready(Ok(revocation_response(
+                request,
+                "one-use-refresh",
+                200,
+                Vec::new(),
+            )))
+        });
+        // Only the successful terminal store can confirm the result to callers.
+        assert_eq!(
+            reopened.sign_out_with_http(resumed_http).await.unwrap(),
+            ChatGptSignOut::RemoteConfirmed
+        );
+        assert_terminal(&storage.load().unwrap(), ChatGptSignOut::RemoteConfirmed);
+    }
+}
+
+#[tokio::test]
+async fn sign_out_continues_when_its_waiter_is_cancelled() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = storage(0);
+    let path = directory.path().join("account.lock");
+    let session = ChatGptSession::new(&record(), storage.clone(), path.clone()).unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let proceed = Arc::new(tokio::sync::Notify::new());
+    let http = {
+        let entered = entered.clone();
+        let proceed = proceed.clone();
+        Arc::new(move |request: oauth2::HttpRequest| {
+            let entered = entered.clone();
+            let proceed = proceed.clone();
+            async move {
+                if request.method() == oauth2::http::Method::POST {
+                    entered.notify_one();
+                    proceed.notified().await;
+                }
+                Ok(revocation_response(
+                    request,
+                    "one-use-refresh",
+                    200,
+                    Vec::new(),
+                ))
+            }
+        })
+    };
+    let waiter = tokio::spawn(async move { session.sign_out_with_http(http).await });
+    settle(entered.notified()).await;
+    assert_eq!(
+        storage.load().unwrap().state,
+        ChatGptCredentialState::SigningOut
+    );
+    waiter.abort();
+    assert!(settle(waiter).await.unwrap_err().is_cancelled());
+    proceed.notify_one();
+    let lock = wait_for_free_lock(&path).await;
+    assert_terminal(&storage.load().unwrap(), ChatGptSignOut::RemoteConfirmed);
+    drop(lock);
+}
+
+#[tokio::test]
+async fn sign_out_during_refresh_revokes_the_replacement_or_marks_unknown_local_only() {
+    for rotated in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = storage(0);
+        let path = directory.path().join("account.lock");
+        let session = ChatGptSession::new(&record(), storage.clone(), path).unwrap();
+        let refresh_started = Arc::new(tokio::sync::Notify::new());
+        let finish_refresh = Arc::new(tokio::sync::Notify::new());
+        let refresh_http = {
+            let refresh_started = refresh_started.clone();
+            let finish_refresh = finish_refresh.clone();
+            Arc::new(move |request| {
+                let refresh_started = refresh_started.clone();
+                let finish_refresh = finish_refresh.clone();
+                async move {
+                    refresh_started.notify_one();
+                    finish_refresh.notified().await;
+                    if rotated {
+                        Ok(self::refresh_http(&AtomicUsize::new(0), request))
+                    } else {
+                        Err(ChatGptAuthError::Network)
+                    }
+                }
+            })
+        };
+        let refresh_owner = session.clone();
+        let refresh =
+            tokio::spawn(async move { refresh_owner.access_token_with_http(refresh_http).await });
+        settle(refresh_started.notified()).await;
+        assert!(storage.load().unwrap().refresh_in_flight);
+        // Studio fences publication before beginning to settle its in-flight work.
+        session.revoke_local();
+        finish_refresh.notify_one();
+        let revoke_http = Arc::new(move |request| {
+            assert!(
+                rotated,
+                "an ambiguous refresh must never revoke the old token"
+            );
+            std::future::ready(Ok(revocation_response(
+                request,
+                "rotated-refresh",
+                200,
+                Vec::new(),
+            )))
+        });
+        let expected = if rotated {
+            ChatGptSignOut::RemoteConfirmed
+        } else {
+            ChatGptSignOut::LocalOnly
+        };
+        let (result, refreshed) =
+            settle(async { tokio::join!(session.sign_out_with_http(revoke_http), refresh) }).await;
+        assert_eq!(result.unwrap(), expected);
+        assert_eq!(refreshed.unwrap(), Err(ChatGptAuthError::Revoked));
+        assert_terminal(&storage.load().unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn sign_out_without_a_refresh_token_is_local_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = storage(0);
+    storage.record.lock().unwrap().refresh_token = None;
+    let session = ChatGptSession::new(
+        &storage.load().unwrap(),
+        storage.clone(),
+        directory.path().join("account.lock"),
+    )
+    .unwrap();
+    assert_eq!(
+        session.sign_out_with_http(Arc::new(no_http)).await.unwrap(),
+        ChatGptSignOut::LocalOnly
+    );
+    assert_terminal(&storage.load().unwrap(), ChatGptSignOut::LocalOnly);
 }
 
 #[tokio::test]
@@ -905,30 +1166,33 @@ async fn pending_and_expired_nonrenewable_sessions_remain_valid_registrations() 
     );
 }
 
+struct FileStorage(std::path::PathBuf);
+impl ChatGptCredentialStorage for FileStorage {
+    fn load(&self) -> Result<ChatGptCredentialRecord, ChatGptAuthError> {
+        let bytes = std::fs::read(&self.0).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => ChatGptAuthError::Revoked,
+            _ => ChatGptAuthError::Storage,
+        })?;
+        serde_json::from_slice(&bytes).map_err(|_| ChatGptAuthError::Storage)
+    }
+    fn persist(
+        &self,
+        expected: &str,
+        record: &ChatGptCredentialRecord,
+    ) -> Result<(), ChatGptAuthError> {
+        if self.load()?.credential_generation != expected {
+            return Err(ChatGptAuthError::Revoked);
+        }
+        std::fs::write(
+            &self.0,
+            serde_json::to_vec(record).map_err(|_| ChatGptAuthError::Storage)?,
+        )
+        .map_err(|_| ChatGptAuthError::Storage)
+    }
+}
+
 #[test]
 fn cross_process_refresh_is_serialized() {
-    struct FileStorage(std::path::PathBuf);
-    impl ChatGptCredentialStorage for FileStorage {
-        fn load(&self) -> Result<ChatGptCredentialRecord, ChatGptAuthError> {
-            let bytes = std::fs::read(&self.0).map_err(|_| ChatGptAuthError::Storage)?;
-            serde_json::from_slice(&bytes).map_err(|_| ChatGptAuthError::Storage)
-        }
-        fn persist(
-            &self,
-            expected: &str,
-            record: &ChatGptCredentialRecord,
-        ) -> Result<(), ChatGptAuthError> {
-            if self.load()?.credential_generation != expected {
-                return Err(ChatGptAuthError::Revoked);
-            }
-            std::fs::write(
-                &self.0,
-                serde_json::to_vec(record).map_err(|_| ChatGptAuthError::Storage)?,
-            )
-            .map_err(|_| ChatGptAuthError::Storage)
-        }
-    }
-
     fn run_owner(directory: &std::path::Path) {
         let storage = Arc::new(FileStorage(directory.join("credential.json")));
         let session =
@@ -991,6 +1255,109 @@ fn cross_process_refresh_is_serialized() {
             .count(),
         1
     );
+}
+
+#[test]
+fn signing_out_is_not_a_lease_in_another_process() {
+    const CHILD: &str = "PL_MODEL_AUTH_SIGN_OUT_TEST_CHILD";
+    if let Some(directory) = std::env::var_os(CHILD) {
+        let directory = std::path::PathBuf::from(directory);
+        let storage = Arc::new(FileStorage(directory.join("credential.json")));
+        // A process may already hold a session constructed from a previous snapshot.
+        let session =
+            ChatGptSession::new(&record(), storage.clone(), directory.join("account.lock"))
+                .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                assert_eq!(
+                    storage.load().unwrap().state,
+                    ChatGptCredentialState::SigningOut
+                );
+                assert_eq!(
+                    session.access_token_with_http(Arc::new(no_http)).await,
+                    Err(ChatGptAuthError::Revoked)
+                );
+            });
+        std::fs::write(directory.join("child-ran"), b"yes").unwrap();
+        return;
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut saved = record();
+    saved.expires_at = Some(now() + 3600);
+    saved.state = ChatGptCredentialState::SigningOut;
+    std::fs::write(
+        directory.path().join("credential.json"),
+        serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "chatgpt::session::tests::signing_out_is_not_a_lease_in_another_process",
+        ])
+        .env(CHILD, directory.path())
+        .status()
+        .unwrap();
+    assert!(child.success());
+    assert!(directory.path().join("child-ran").is_file());
+    assert_eq!(
+        FileStorage(directory.path().join("credential.json"))
+            .load()
+            .unwrap(),
+        saved
+    );
+}
+
+#[tokio::test]
+async fn stale_sign_out_cannot_revoke_or_change_replaced_or_deleted_generation() {
+    for replace in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("account.lock");
+        let payload = directory.path().join("credential.json");
+        let old = record();
+        std::fs::write(&payload, serde_json::to_vec(&old).unwrap()).unwrap();
+        let storage = Arc::new(FileStorage(payload.clone()));
+        let session = ChatGptSession::new(&old, storage.clone(), path.clone()).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        fs4::FileExt::try_lock(&lock).unwrap();
+        let caller = session.clone();
+        let sign_out =
+            tokio::spawn(async move { caller.sign_out_with_http(Arc::new(no_http)).await });
+        settle(async {
+            while !session.inner.revoked.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+
+        let mut new = old;
+        new.credential_generation = "new-generation".into();
+        new.refresh_token = Some("new-generation-refresh".into());
+        if replace {
+            std::fs::write(&payload, serde_json::to_vec(&new).unwrap()).unwrap();
+        } else {
+            std::fs::remove_file(&payload).unwrap();
+        }
+        drop(lock);
+        assert_eq!(
+            settle(sign_out).await.unwrap(),
+            Err(ChatGptAuthError::Revoked)
+        );
+        if replace {
+            assert_eq!(storage.load().unwrap(), new);
+        } else {
+            assert!(!payload.exists());
+        }
+    }
 }
 
 #[tokio::test]

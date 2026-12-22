@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../l10n/app_localizations.dart';
 import '../../../../app/routing/app_route.dart';
+import '../../../../platform/chatgpt_usage_launcher.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_state.dart';
 import '../view_models/account_details_view_model.dart';
@@ -155,14 +156,7 @@ class _AccountDetailsConnectorState
           onEnabledChanged: (enabled) =>
               accounts.setEnabled(widget.account, enabled),
           onRefreshUsage: owner.refreshUsage,
-          onOpenChatGptUsage: () => unawaited(
-            openAccountLink(
-              context,
-              ref,
-              chatGptManageUsageUrl,
-              AppLocalizations.of(context).accountsChatGptOpenUsageFailed,
-            ),
-          ),
+          onOpenChatGptUsage: () => unawaited(openChatGptUsage(context, ref)),
           onBillingChanged: owner.setBilling,
           onResetBilling: () => owner.setBilling(null),
           onSyncModels: () => ref

@@ -3,6 +3,7 @@ import 'package:anywork_client/models.dart'
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
+import '../../../../shared/widgets/account_brand.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
 import '../widgets/account_models_view.dart';
@@ -371,7 +372,11 @@ class _ChatGptConnection extends StatelessWidget {
               OutlinedButton.icon(
                 key: const ValueKey('chatgpt-login-start'),
                 onPressed: canAct ? onStart : null,
-                icon: const Icon(Icons.login),
+                icon: const AccountBrandMark(
+                  fallbackName: 'ChatGPT',
+                  iconKey: 'openai',
+                  size: 18,
+                ),
                 label: Text(startLabel),
               ),
             if (!inLogin &&

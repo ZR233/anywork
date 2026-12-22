@@ -57,6 +57,15 @@ final class TimelineFailureDetails {
 
   bool get isRetryable => retryKind == 'retryable';
 
+  bool get isChatGptUsageLimit =>
+      providerKind == 'quota' &&
+      switch (code) {
+        'subscription_sharing_usage_limit_exceeded' ||
+        'subscription_sharing_workplace_individual_usage_limit_exceeded' =>
+          true,
+        _ => false,
+      };
+
   BigInt? get retryAfterSeconds {
     final millis = retryAfterMs;
     if (millis == null || millis <= BigInt.zero) return null;

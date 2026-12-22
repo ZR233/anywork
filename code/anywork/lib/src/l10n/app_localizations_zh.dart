@@ -6413,7 +6413,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsAuthChatGpt => 'ChatGPT 订阅';
 
   @override
-  String get accountsChatGptLogin => '使用 ChatGPT 登录';
+  String get accountsChatGptLogin => '使用 ChatGPT 继续';
 
   @override
   String get accountsChatGptNotConnected => '未注册';
@@ -6483,7 +6483,32 @@ class AppLocalizationsZh extends AppLocalizations {
       '允许糊来帮使用你的 ChatGPT 订阅发起模型请求。请求可能计入订阅用量，或消耗你在 ChatGPT 中授权使用的积分。';
 
   @override
-  String get accountsChatGptAuthorize => '前往 ChatGPT 授权';
+  String get accountsChatGptAuthorize => '使用 ChatGPT 继续';
+
+  @override
+  String get accountsChatGptPlanConfirmed => '你正在使用 ChatGPT 订阅';
+
+  @override
+  String get accountsChatGptPlanConfirmedDetails =>
+      '符合条件的请求将使用订阅额度，或消耗你在 ChatGPT 中授权使用的积分。';
+
+  @override
+  String get accountsChatGptPlanGotIt => '知道了';
+
+  @override
+  String get accountsChatGptPlanConfirmationSaveFailed => '无法保存你的确认。';
+
+  @override
+  String get modelUsingChatGptPlan => '正在使用 ChatGPT 订阅';
+
+  @override
+  String get chatGptPlanUsageSummary => 'ChatGPT 订阅用量';
+
+  @override
+  String get chatGptPlanLimitReached => '已达到 ChatGPT 订阅用量上限';
+
+  @override
+  String get chatGptPlanLimitManageHint => '请先在 ChatGPT 中管理用量，再刷新模型以重新检查使用资格。';
 
   @override
   String get accountsChatGptReauthorize => '重新授权';

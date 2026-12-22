@@ -6742,7 +6742,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountsAuthChatGpt => 'ChatGPT subscription';
 
   @override
-  String get accountsChatGptLogin => 'Sign in with ChatGPT';
+  String get accountsChatGptLogin => 'Continue with ChatGPT';
 
   @override
   String get accountsChatGptNotConnected => 'Not registered';
@@ -6819,7 +6819,34 @@ class AppLocalizationsEn extends AppLocalizations {
       'Allow anywork to use your ChatGPT plan for model requests. Requests may count against your plan limits or use credits you authorize in ChatGPT.';
 
   @override
-  String get accountsChatGptAuthorize => 'Continue to ChatGPT';
+  String get accountsChatGptAuthorize => 'Continue with ChatGPT';
+
+  @override
+  String get accountsChatGptPlanConfirmed => 'You\'re using your ChatGPT plan';
+
+  @override
+  String get accountsChatGptPlanConfirmedDetails =>
+      'Eligible requests use your plan allowance or credits you authorize in ChatGPT.';
+
+  @override
+  String get accountsChatGptPlanGotIt => 'Got it';
+
+  @override
+  String get accountsChatGptPlanConfirmationSaveFailed =>
+      'Could not save your acknowledgement.';
+
+  @override
+  String get modelUsingChatGptPlan => 'Using ChatGPT plan';
+
+  @override
+  String get chatGptPlanUsageSummary => 'ChatGPT plan usage';
+
+  @override
+  String get chatGptPlanLimitReached => 'ChatGPT plan usage limit reached';
+
+  @override
+  String get chatGptPlanLimitManageHint =>
+      'Manage usage in ChatGPT before refreshing models to check access again.';
 
   @override
   String get accountsChatGptReauthorize => 'Reauthorize';

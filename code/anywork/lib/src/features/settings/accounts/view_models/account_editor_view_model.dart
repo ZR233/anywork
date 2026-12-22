@@ -12,6 +12,7 @@ import 'package:anywork_client/accounts.dart'
     as account_domain
     show
         AccountAuthenticationMethod,
+        ChatGptConnectionState,
         ChatGptLoginFailureCode,
         ChatGptLoginPhase,
         ChatGptLoginSnapshot,
@@ -111,9 +112,29 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
   _chatGptLoginValue;
   Observation? _chatGptLoginWatch;
   account_domain.ChatGptLoginSnapshot? _chatGptLoginSnapshot;
+  ({String issuer, String subject})? _submittedChatGptPlanUser;
   Future<void>? _chatGptLoginStart;
   String? _authenticationError;
   bool _chatGptAccountCommandPending = false;
+
+  /// Intersects the submitted login with the account owner's committed result.
+  /// The saved connection, not the OAuth callback alone, establishes access.
+  ({String issuer, String subject})? readCommittedChatGptPlanUser() {
+    final submitted = _submittedChatGptPlanUser;
+    if (submitted == null) return null;
+    final state = _accounts.state.value;
+    if (!state.loaded || state.stale) return null;
+    final saved = state.account(domainIdentity(_key.target));
+    final info = saved?.chatgptAccount;
+    return saved?.chatgptConnection ==
+                account_domain
+                    .ChatGptConnectionState
+                    .connectedWithSubscription &&
+            info?.issuer == submitted.issuer &&
+            info?.subject == submitted.subject
+        ? submitted
+        : null;
+  }
 
   @override
   FutureOr<AccountEditorViewState> build(AccountEditorKey key) {
@@ -999,6 +1020,13 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
     if (!_derive().canSave || _saving || _finished) return false;
     final revision = _revision;
     final raw = _raw;
+    final chatGptLogin = _currentChatGptLogin;
+    final chatGptAccount =
+        raw?.loginId != null &&
+            raw?.loginId == chatGptLogin?.loginId &&
+            chatGptLogin?.phase == account_domain.ChatGptLoginPhase.succeeded
+        ? chatGptLogin?.account
+        : null;
     final baseline = _baseline;
     final acpName = _acpName;
     final acpKey = _acpKey;
@@ -1031,6 +1059,16 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                   draft: stamp,
                 );
           if (!await _accept(result)) return false;
+          if (raw.loginId != null ||
+              raw.authentication ==
+                  account_domain.AccountAuthenticationMethod.apiKey) {
+            _submittedChatGptPlanUser = chatGptAccount == null
+                ? null
+                : (
+                    issuer: chatGptAccount.issuer,
+                    subject: chatGptAccount.subject,
+                  );
+          }
           _created = true;
           final savedRows = [for (final row in raw.rows) row.saved()];
           // Mark only declaration identity, never replace newer field contents.

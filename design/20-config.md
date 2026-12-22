@@ -107,6 +107,8 @@ Antigravity 是普通定义的内置启动模板，其受管安装、固定发�
 
 界面语言由 `[ui].language` 唯一持久化，取值为 `system | zh | en`，默认及缺失字段均为 `system`。`system` 表示跟随宿主系统语言，`zh` 与 `en` 表示显式选择中文或英文；未知值作为配置错误处理，不静默改写。语言偏好通过携带设置修订号的类型化命令更新，并在权威设置快照的 `general.language` 中发布；它只影响界面本地化，不改变模型指令、消息或会话内容。该字段为具有默认值的增量配置；28 → 29 移除旧技能目录配置时保留已发布的显式语言值，缺失字段继续采用 `system`，不重置其他用户配置。
 
+`[ui].chat_gpt_plan_acknowledged_users`（默认空，空列表不写入 TOML）记录已经看过「首次启用 ChatGPT plan」确认的用户，由设置字段命令 `ChatGptPlanAcknowledged` 追加：键是已验证 `issuer + subject` 的 SHA-256 小写十六进制摘要，不含邮箱、授权范围或令牌；仅追加、重复提交无变化（`NoChange`）、上限 64 条，非法键与超额都返回配置错误且不静默改写。该偏好只是界面已提示过的事实，不复制授权 scope 或会话权限。
+
 ### 20.2.1 账号与模型启用、计费类别及分发默认设置
 
 - **Native 账号启用（`enabled`）**：位于单个账号配置，省略为 `true`，`false` 禁止使用该账号执行模型请求但保留配置、凭据与选择。设置写入复用账号配置的原所有者和修订校验，仅提交账号启用意图，不批量改写单模型覆盖。保存后账号观察和有效模型选择资格均更新；现有会话的下一次模型调用也受此约束（见 [模型选择资格](./06-model.md#模型启用状态与统一选择资格)）。ACP 沿用独立的连接准入规则。
@@ -419,6 +421,12 @@ Studio home 的 `lsp/host/<server-id>.toml` 是本地默认配置，格式相同
 - 成熟 OIDC/JWKS 组件校验 ID token 的签名、issuer、issued client audience、有效期、nonce、非空 subject 与存在时的 access-token hash；回调 scope 不代表 grant，以令牌响应的 scopes 为准。身份有效但缺少 `chatgpt.tokens.use.direct` 时保存身份并禁用订阅推理；缺少 `offline_access` 导致没有 refresh token 时不得伪造刷新或把身份判为无效，仅在访问令牌实际有效期内使用，到期需重新登录。授权被拒绝则不创建可用会话。
 - 对已有注册重新授权时复用原 issued client ID、当前 host ID 与新的 state/nonce/PKCE，省略 `agent_name_hint`，可用仍有效的 ID token 作为 `id_token_hint`、已验证 email 作为 `login_hint`；回调缺少 client ID 可使用待验证注册的旧 ID，带有则必须相等，并校验 issuer、subject 与 issued ID 一致才替换；失败或取消不覆盖 active。只有用户主动开启此前被拒绝的 plan usage 才再次申请完整 scopes，普通重新登录不强制 consent。
 
+### SIWC 请求头与身份标记
+
+- ChatGPT 账号的 `http_headers` 与模型级 `headers` 使用同一个大小写无关的校验器，配置入口与最终 HTTP 请求双层调用：`User-Agent`、`Authorization`、`Host`、OpenAI account/organization/project、转发身份，以及 `originator`、`client_version`、`x-codex-*`、`x-openai-internal-*` 等未由公开规范确认的私有身份或路由标记（含大小写、下划线与重复变体）一律拒绝。不通过自定义 `User-Agent`、`originator=anywork` 或目录 `client_version` 查询参数表达产品身份，也不复制其他客户端的 client ID、私有头或私有后端。
+- 目录请求只允许应用提供的单一 `Authorization: Bearer …` 与可选 `If-None-Match`；推理请求只允许单一 Bearer、`Content-Type: application/json` 与 `Accept: text/event-stream`。HTTP 库自动生成的标准传输头不属于应用层声明。目录保持 `GET https://api.openai.com/v1/models`，不带 `client_version` 查询参数，也不按版本自动探测或回退。
+- **启用**的 ChatGPT 账号（含尚未完成注册的）在配置入口即按上述规则拒绝自定义头；`chatgpt_needs_migration` 或禁用账号保留的旧别名声明属惰性意图，不阻止配置加载，重新启用或保存为启用连接时由同一校验器拒绝。API Key 账号与其他 provider 的自定义头能力不变。
+
 ### 凭据、刷新、退出与执行
 
 - access、refresh、ID token、granted scopes 和到期信息只存于 Rust 受保护记录，复用系统凭据库与 `account:<id>` 关联，不写入配置、数据库、DTO 或日志。耐久保存和进程凭据租约必须可区分，不能把 lease 回读当持久化成功。API 凭据与订阅凭据不得混用，禁止自动降为收费 API Key 或尝试 Codex 专用端点。
@@ -426,6 +434,7 @@ Studio home 的 `lsp/host/<server-id>.toml` 是本地默认配置，格式相同
 - 轮换记录整体耐久提交并回读后才发布新 token，遵循 `earliest_refresh_at`。明确未发出请求的暂时失败可释放在途标记后退避；明确无效（`invalid_grant`、`invalid_refresh_token`、`token_expired` 等）清除失效 token、保留 issued 注册映射并要求重新授权；`invalid_client` 属于配置错误，不循环登录；服务端 5xx 或网络中断导致无法确认轮换结果时维持在途标记并报告需恢复或重新登录，不盲目重放。不能把所有错误一律归为令牌失效，更不因未知结果清空已验证注册。
 - 同一账号重叠的令牌解析由凭据所有者合并执行。取消某个回合仅撤销该回合的等待，不中断已启动的轮换；文件锁与凭据存储操作不占用异步执行线程；跨进程使用同一锁与严格回读，不依赖进程内缓存判断账号是否已替换。账号替换或删除撤销旧所有者，迟到刷新不得覆盖新连接。
 - 退出登录先停止所选所有者接受新请求、取消并结算相关在途推理、隔离迟到刷新，再由同一所有者读取当前 refresh token，调用 discovery 的 `revocation_endpoint`（校验 HTTPS、官方 issuer 与允许主机，表单含 `token_type_hint=refresh_token` 与 issued client ID）；空 HTTP 200（包括已失效的 token）即确认成功，暂时网络或 5xx 有界退避。远端未确认时仍结束本地使用并明确提示用户在 ChatGPT settings 中中断连接；清除 token 与 ID hint、保留注册和 Host ID，其他注册不受影响；删除账号才按用户明确操作清除本地映射。切换回 API Key 不沿用订阅凭据。
+- 退出意图本身持久化在唯一的受保护凭据记录上：在同一代际下先原子写入并回读 `SigningOut`，此时推理、目录与刷新都被栅栏拒绝，只有登出 worker 能读取 refresh token；收到空 200 记为 `SignedOutRemoteConfirmed`，有界尝试耗尽或无法确认记为 `SignedOut`（本地已清除、远端未确认），终态保留 issued client 映射、Host ID 与账号身份。并发刷新若已确认拿到 replacement，先在同一代际下持久化该 replacement 供撤销，永不发布给推理。可写配置加载把中断的 `SigningOut` 收尾为未确认退出，只读加载不改写存储，也不向 UI 或 FRB 投影待撤销令牌。
 - 订阅继续走唯一模型运行时：推理只发往 `https://api.openai.com/v1/responses`，目录只发往 `https://api.openai.com/v1/models`，Bearer 均为所选账号自身令牌；工具、参数、禁用字段与终态限制见 [6.4](./06-model.md#chatgpt-订阅的-responses-请求契约)，不推定 Files、Images、独立搜索或其他传输能力，目录成功不证明推理成功。
 - 当前官方订阅接入没有已验证的额度窗口查询：不请求 `backend-api/wham/usage`，不展示剩余百分比、重置时间或套餐推断，只展示真实连接状态、订阅权限、最近错误与限额原因，并提供官方「Manage usage」入口 `https://chatgpt.com/settings/usage`。用量发布沿用已有共享 `subscription` 形态，Runtime、FRB 与 Client 的 `zhipuCodingPlan` 命名替换为 `subscription`，历史存档只在原迁移边界解码。订阅成本缺少服务端凭证时标记为未知或未报告，不伪造扣款或一概为零；API 等效标准参考价与历史成本保持原样。
 - 目录与用量缓存的私有查询身份包含注册身份与凭据代次，不包含访问令牌或刷新令牌。换账号或注册变更清理对应身份，同一注册内的正常刷新不串用资格缓存；权限失效、退出或注册变更不得使用旧快照。

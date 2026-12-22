@@ -36,6 +36,7 @@ class ChatItemView extends StatefulWidget {
     required this.item,
     this.bodyBuilder,
     this.attachmentBuilder,
+    this.onManageChatGptUsage,
     this.monotonicMicros,
     this.onContentLayout,
     this.onCurrentContentLayout,
@@ -50,6 +51,7 @@ class ChatItemView extends StatefulWidget {
   final ChatItemPresentation item;
   final Widget Function(String id, String text)? bodyBuilder;
   final Widget Function(ChatItemPresentation item)? attachmentBuilder;
+  final VoidCallback? onManageChatGptUsage;
   final int Function()? monotonicMicros;
   final void Function(String itemId, int layoutCompletedMicros)?
   onContentLayout;
@@ -390,6 +392,7 @@ class _ChatItemViewState extends State<ChatItemView> {
         itemId: item.id,
         summary: summary,
         rawRecord: rawRecord,
+        onManageChatGptUsage: widget.onManageChatGptUsage,
       );
     }
     if (state == 'budgetLimited') {

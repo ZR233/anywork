@@ -44,6 +44,7 @@ class TimelineView extends StatefulWidget {
     required this.onEnterHistory,
     required this.onRetryConnection,
     required this.onLink,
+    this.onManageChatGptUsage,
     required this.isSafeLink,
     required this.remoteImageBuilder,
     this.planSummary,
@@ -68,6 +69,7 @@ class TimelineView extends StatefulWidget {
   final VoidCallback onEnterHistory;
   final VoidCallback onRetryConnection;
   final ValueChanged<String> onLink;
+  final VoidCallback? onManageChatGptUsage;
   final bool Function(String) isSafeLink;
   final Widget Function(BuildContext, String) remoteImageBuilder;
   final Widget? planSummary;
@@ -124,6 +126,7 @@ class _TimelineViewState extends State<TimelineView> {
       'A new generation requires a new Chat subtree key',
     );
     if (widget.onLink != oldWidget.onLink ||
+        widget.onManageChatGptUsage != oldWidget.onManageChatGptUsage ||
         widget.isSafeLink != oldWidget.isSafeLink ||
         widget.remoteImageBuilder != oldWidget.remoteImageBuilder ||
         widget.attachmentBuilder != oldWidget.attachmentBuilder ||
@@ -369,6 +372,7 @@ class _TimelineViewState extends State<TimelineView> {
       inputStatus: inputStatus,
       bodyBuilder: _body,
       attachmentBuilder: widget.attachmentBuilder,
+      onManageChatGptUsage: widget.onManageChatGptUsage,
       monotonicMicros: widget.monotonicMicros,
       onContentLayout: widget.onContentLayout,
       onCurrentContentLayout: widget.onCurrentContentLayout,

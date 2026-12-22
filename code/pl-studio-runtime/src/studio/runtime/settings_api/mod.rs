@@ -31,6 +31,10 @@ pub(crate) use view::{
 };
 use view::{normalized_optional, normalized_string_list, settings_config_snapshot};
 
+// Local UI history: allow many identities on one installation but bound config growth.
+// On overflow, reject the new entry rather than forgetting an existing acknowledgment.
+const MAX_CHAT_GPT_PLAN_ACKNOWLEDGED_USERS: usize = 64;
+
 fn set_list_membership(list: &mut Vec<String>, id: String, present: bool) {
     let id = id.trim();
     if present && !id.is_empty() && !list.iter().any(|item| item == id) {
@@ -164,7 +168,8 @@ impl StudioSettingsHandle<'_> {
             | SettingsFieldUpdate::GeneralLanguage { .. }
             | SettingsFieldUpdate::GeneralSidebarWidth { .. }
             | SettingsFieldUpdate::ThreadPinned { .. }
-            | SettingsFieldUpdate::ProjectPinned { .. } => CommandEffectPoint::Immediate,
+            | SettingsFieldUpdate::ProjectPinned { .. }
+            | SettingsFieldUpdate::ChatGptPlanAcknowledged { .. } => CommandEffectPoint::Immediate,
             _ => CommandEffectPoint::FutureSession,
         };
         let (state, changed) = self
@@ -614,6 +619,24 @@ impl crate::studio::runtime::AccountServices {
                             return Err(crate::PureError::ConfigError(
                                 "at most 64 pinned projects are supported".to_string(),
                             ));
+                        }
+                    }
+                    SettingsFieldUpdate::ChatGptPlanAcknowledged { user_key } => {
+                        if user_key.len() != 64
+                            || !user_key
+                                .bytes()
+                                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                        {
+                            return Err(crate::PureError::ConfigError(
+                                "ChatGPT plan acknowledgment user key must be a 64-character lowercase hexadecimal SHA-256 digest".into(),
+                            ));
+                        }
+                        let users = &mut config.ui.chat_gpt_plan_acknowledged_users;
+                        set_list_membership(users, user_key, true);
+                        if users.len() > MAX_CHAT_GPT_PLAN_ACKNOWLEDGED_USERS {
+                            return Err(crate::PureError::ConfigError(format!(
+                                "at most {MAX_CHAT_GPT_PLAN_ACKNOWLEDGED_USERS} ChatGPT plan acknowledgments are supported"
+                            )));
                         }
                     }
                     SettingsFieldUpdate::WebSearchMode { value } => {
@@ -1134,5 +1157,104 @@ mod tests {
         assert_eq!(runtime.settings().read()?.config.settings, before.settings);
         runtime.shutdown_runtime().await?;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_gpt_plan_acknowledgment_is_bounded_idempotent_and_projected() -> Result<()> {
+        use crate::{CommandDisposition, ConfigRuntimeError, PureError};
+
+        let home = tempfile::tempdir()?;
+        let store = ConfigStore::new(
+            ConfigPaths::from_config_dir(home.path()),
+            crate::config::test_config_environment(),
+        );
+        let mut config = StudioConfig::default_config()?;
+        // Start one entry below the limit rather than requiring 64 separate commits.
+        let mut expected = (0..63)
+            .map(|index| format!("{index:064x}"))
+            .collect::<Vec<_>>();
+        config.ui.chat_gpt_plan_acknowledged_users = expected.clone();
+        store.save(&config)?;
+        let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
+            studio_home: Some(home.path().to_owned()),
+            host: StudioHostKind::Test,
+            ..StudioRuntimeOptions::desktop()
+        })
+        .await?;
+        let result = async {
+            let submit = |operation_id: &str, user_key: String| {
+                runtime.settings().apply_field(UpdateSettingsFieldRequest {
+                    operation_id: operation_id.into(),
+                    update: SettingsFieldUpdate::ChatGptPlanAcknowledged { user_key },
+                })
+            };
+            let before = runtime.settings().read()?.config;
+            for (index, invalid_key) in [
+                "a".repeat(63),
+                "a".repeat(65),
+                "A".repeat(64),
+                "g".repeat(64),
+                format!("{} ", "a".repeat(63)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let error = submit(&format!("ack-invalid-{index}"), invalid_key)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(
+                        error.downcast_ref::<ConfigRuntimeError>(),
+                        Some(ConfigRuntimeError::Core(PureError::ConfigError(message)))
+                            if message.contains("lowercase hexadecimal SHA-256")
+                    ),
+                    "{error}"
+                );
+            }
+            assert_eq!(runtime.settings().read()?.config, before);
+            assert_eq!(store.load()?.ui.chat_gpt_plan_acknowledged_users, expected);
+
+            let key = "a1".repeat(32);
+            expected.push(key.clone());
+            let reply = submit("ack-new", key.clone()).await?;
+            assert_eq!(reply.receipt.disposition, CommandDisposition::Applied);
+            assert_eq!(reply.receipt.effect, CommandEffectPoint::Immediate);
+            assert!(reply.receipt.durable);
+            assert_eq!(
+                reply
+                    .snapshot
+                    .config
+                    .settings
+                    .general
+                    .chat_gpt_plan_acknowledged_users,
+                expected
+            );
+            let duplicate = submit("ack-duplicate", key).await?;
+            assert_eq!(duplicate.receipt.disposition, CommandDisposition::NoChange);
+            let error = submit("ack-overflow", "b2".repeat(32)).await.unwrap_err();
+            assert!(
+                matches!(
+                    error.downcast_ref::<ConfigRuntimeError>(),
+                    Some(ConfigRuntimeError::Core(PureError::ConfigError(message)))
+                        if message.contains("at most 64")
+                ),
+                "{error}"
+            );
+            assert_eq!(
+                runtime
+                    .settings()
+                    .read()?
+                    .config
+                    .settings
+                    .general
+                    .chat_gpt_plan_acknowledged_users,
+                expected
+            );
+            assert_eq!(store.load()?.ui.chat_gpt_plan_acknowledged_users, expected);
+            Ok(())
+        }
+        .await;
+        runtime.shutdown_runtime().await?;
+        result
     }
 }

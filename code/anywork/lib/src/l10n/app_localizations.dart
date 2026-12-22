@@ -12102,7 +12102,7 @@ abstract class AppLocalizations {
   /// No description provided for @accountsChatGptLogin.
   ///
   /// In en, this message translates to:
-  /// **'Sign in with ChatGPT'**
+  /// **'Continue with ChatGPT'**
   String get accountsChatGptLogin;
 
   /// No description provided for @accountsChatGptNotConnected.
@@ -12240,8 +12240,56 @@ abstract class AppLocalizations {
   /// No description provided for @accountsChatGptAuthorize.
   ///
   /// In en, this message translates to:
-  /// **'Continue to ChatGPT'**
+  /// **'Continue with ChatGPT'**
   String get accountsChatGptAuthorize;
+
+  /// No description provided for @accountsChatGptPlanConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'You\'re using your ChatGPT plan'**
+  String get accountsChatGptPlanConfirmed;
+
+  /// No description provided for @accountsChatGptPlanConfirmedDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Eligible requests use your plan allowance or credits you authorize in ChatGPT.'**
+  String get accountsChatGptPlanConfirmedDetails;
+
+  /// No description provided for @accountsChatGptPlanGotIt.
+  ///
+  /// In en, this message translates to:
+  /// **'Got it'**
+  String get accountsChatGptPlanGotIt;
+
+  /// No description provided for @accountsChatGptPlanConfirmationSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save your acknowledgement.'**
+  String get accountsChatGptPlanConfirmationSaveFailed;
+
+  /// No description provided for @modelUsingChatGptPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Using ChatGPT plan'**
+  String get modelUsingChatGptPlan;
+
+  /// No description provided for @chatGptPlanUsageSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT plan usage'**
+  String get chatGptPlanUsageSummary;
+
+  /// No description provided for @chatGptPlanLimitReached.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT plan usage limit reached'**
+  String get chatGptPlanLimitReached;
+
+  /// No description provided for @chatGptPlanLimitManageHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage usage in ChatGPT before refreshing models to check access again.'**
+  String get chatGptPlanLimitManageHint;
 
   /// No description provided for @accountsChatGptReauthorize.
   ///

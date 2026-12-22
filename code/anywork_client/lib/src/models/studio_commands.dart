@@ -165,6 +165,12 @@ class ProjectPinnedCommand extends SettingsFieldCommand {
   final bool value;
 }
 
+class ChatGptPlanAcknowledgedCommand extends SettingsFieldCommand {
+  const ChatGptPlanAcknowledgedCommand(this.userKey);
+
+  final String userKey;
+}
+
 class WebSearchModeCommand extends SettingsFieldCommand {
   const WebSearchModeCommand(this.value);
   final String value;

@@ -1,6 +1,7 @@
 use super::ChatGptAccountInfo;
 use super::{
     CHATGPT_ISSUER, CHATGPT_RESOURCE, ChatGptAuthError, TokenResponse, exchange, now, oauth_client,
+    validate_issued_client_id,
 };
 use oauth2::TokenResponse as _;
 use std::path::PathBuf;
@@ -21,7 +22,29 @@ pub enum ChatGptCredentialState {
     PendingVerification,
     Connected,
     ReauthorizationRequired,
+    /// Durable inference/refresh fence; only the sign-out worker can use the refresh token.
+    SigningOut,
+    /// Local sign-out without remote confirmation (also the conservative legacy interpretation).
     SignedOut,
+    SignedOutRemoteConfirmed,
+}
+
+impl ChatGptCredentialState {
+    /// Terminal state corresponding to an already completed sign-out.
+    pub fn signed_out(result: ChatGptSignOut) -> Self {
+        match result {
+            ChatGptSignOut::LocalOnly => Self::SignedOut,
+            ChatGptSignOut::RemoteConfirmed => Self::SignedOutRemoteConfirmed,
+        }
+    }
+
+    pub fn sign_out_result(self) -> Option<ChatGptSignOut> {
+        match self {
+            Self::SignedOut => Some(ChatGptSignOut::LocalOnly),
+            Self::SignedOutRemoteConfirmed => Some(ChatGptSignOut::RemoteConfirmed),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,9 +154,9 @@ impl ChatGptCredentialRecord {
     }
 
     pub fn validate(&self) -> Result<(), ChatGptAuthError> {
+        validate_issued_client_id(&self.issued_client_id)?;
         if self.schema_version != 2
             || self.credential_generation.is_empty()
-            || !super::authorization::valid_client_id(&self.issued_client_id)
             || !self.ext_agent_host_id.starts_with("urn:uuid:")
             || self.account.as_ref().is_some_and(|account| {
                 account.issuer != CHATGPT_ISSUER
@@ -155,18 +178,20 @@ impl ChatGptCredentialRecord {
                     && self.id_token.is_none()
                     && self.expires_at.is_none()
                     && !self.refresh_in_flight => {}
-            ChatGptCredentialState::Connected
+            ChatGptCredentialState::Connected | ChatGptCredentialState::SigningOut
                 if self.account.is_some()
                     && self.access_token.is_some()
                     && self.id_token.is_some()
                     && self.expires_at.is_some() => {}
             ChatGptCredentialState::ReauthorizationRequired
+            | ChatGptCredentialState::SigningOut
                 if self.account.is_some()
                     && self.access_token.is_none()
                     && self.refresh_token.is_none()
                     && self.expires_at.is_none()
                     && !self.refresh_in_flight => {}
             ChatGptCredentialState::SignedOut
+            | ChatGptCredentialState::SignedOutRemoteConfirmed
                 if self.account.is_some()
                     && self.access_token.is_none()
                     && self.refresh_token.is_none()
@@ -176,6 +201,28 @@ impl ChatGptCredentialRecord {
             _ => return Err(ChatGptAuthError::InvalidIdentity),
         }
         Ok(())
+    }
+
+    /// A host reopening an interrupted sign-out may choose to end it without remote
+    /// confirmation. The host must hold the account lock and durably commit the result.
+    pub fn end_interrupted_sign_out(&mut self) -> Result<(), ChatGptAuthError> {
+        self.validate()?;
+        if self.state != ChatGptCredentialState::SigningOut {
+            return Err(ChatGptAuthError::InvalidIdentity);
+        }
+        self.finish_sign_out(ChatGptSignOut::LocalOnly);
+        Ok(())
+    }
+
+    /// Strip signing-out secrets from a read-only projection without claiming completion.
+    pub fn redact_signing_out(&mut self) {
+        if self.state == ChatGptCredentialState::SigningOut {
+            self.clear_session(ChatGptCredentialState::SigningOut, false);
+        }
+    }
+
+    fn finish_sign_out(&mut self, result: ChatGptSignOut) {
+        self.clear_session(ChatGptCredentialState::signed_out(result), false);
     }
 
     fn clear_session(&mut self, state: ChatGptCredentialState, retain_id_hint: bool) {
@@ -299,6 +346,9 @@ impl SlotGuard {
         self.owner.release(&self.resolution);
         self.published = true;
         self.resolution.outcome.send_replace(Some(match outcome {
+            ResolutionOutcome::Token(_) if self.owner.revoked.load(Ordering::Acquire) => {
+                Err(ChatGptAuthError::Revoked)
+            }
             ResolutionOutcome::Token(token) => Ok(token),
             ResolutionOutcome::Failed(error) => Err(error),
             // No caller can observe this: abandoning requires zero registered waiters
@@ -411,14 +461,14 @@ impl ChatGptSession {
         })
     }
 
-    /// Stops this owner immediately and completes local cleanup even if its caller drops
     /// Local-only invalidation for sessions replaced by another owner. Late refreshes
     /// from this owner must not publish, but no remote revocation is attempted here.
     pub fn revoke_local(&self) {
         self.inner.revoked.store(true, Ordering::Release);
     }
 
-    /// the future after the task has started. Other owners serialize on the same file lock.
+    /// Fence this owner and run the durable sign-out even if the caller stops waiting.
+    /// Other owners serialize refresh, sign-out and replacement on the same file lock.
     pub async fn sign_out(&self) -> Result<ChatGptSignOut, ChatGptAuthError> {
         self.sign_out_with_http(Arc::new(exchange)).await
     }
@@ -459,22 +509,25 @@ impl ChatGptSession {
             {
                 return Err(ChatGptAuthError::Revoked);
             }
-            // A previously dispatched rotating refresh has an unknown result; its old
-            // token cannot establish whether the remote replacement was revoked.
-            let refresh_token = if !record.refresh_in_flight {
-                record.refresh_token.clone()
-            } else {
-                None
-            };
-            let issued_client_id = record.issued_client_id.clone();
-            // Commit local sign-out before network I/O so a crash cannot reactivate it.
-            record.clear_session(ChatGptCredentialState::SignedOut, false);
-            persist_and_read(&lock, &owner, record).await?;
-            if let Some(token) = refresh_token {
-                Ok(revoke_remote(http.clone(), &issued_client_id, &token).await)
-            } else {
-                Ok(ChatGptSignOut::LocalOnly)
+            if let Some(result) = record.state.sign_out_result() {
+                return Ok(result);
             }
+            // The lock is also the settlement boundary for a dispatched refresh: a known
+            // replacement has been persisted; an unknown result still has its marker.
+            if record.state != ChatGptCredentialState::SigningOut {
+                record.state = ChatGptCredentialState::SigningOut;
+                record.validate()?;
+                persist_and_read(&lock, &owner, record.clone()).await?;
+            }
+
+            let result = match (record.refresh_in_flight, record.refresh_token.as_deref()) {
+                (false, Some(token)) => revoke_remote(http, &record.issued_client_id, token).await,
+                // Never repeat a one-use refresh or claim revocation using a stale token.
+                _ => ChatGptSignOut::LocalOnly,
+            };
+            record.finish_sign_out(result);
+            persist_and_read(&lock, &owner, record).await?;
+            Ok(result)
         })
         .await
         .map_err(|_| ChatGptAuthError::Storage)?
@@ -507,6 +560,9 @@ impl ChatGptSession {
             + Send
             + 'static,
     {
+        if self.inner.revoked.load(Ordering::Acquire) {
+            return Err(ChatGptAuthError::Revoked);
+        }
         let (resolution, leader) = self.inner.join_or_start();
         let waiter = Waiter {
             resolution: resolution.clone(),
@@ -543,6 +599,7 @@ where
         + 'static,
 {
     let operation = async {
+        validate_issued_client_id(client_id)?;
         let mut discovery_response = None;
         for attempt in 0..3 {
             let discovery = oauth2::http::Request::builder()
@@ -592,6 +649,12 @@ where
                 let response = (revoke_client.as_ref())(request).await?;
                 if response.status().is_server_error() {
                     Err(ChatGptAuthError::Network)
+                } else if response.status().is_success()
+                    && (response.status() != oauth2::http::StatusCode::OK
+                        || !response.body().is_empty())
+                {
+                    // oauth2 treats revocation as status-only. SIWC confirms with an empty 200.
+                    Err(ChatGptAuthError::InvalidIdentity)
                 } else {
                     Ok(response)
                 }
@@ -605,7 +668,9 @@ where
                 .map_err(|_| ChatGptAuthError::InvalidIdentity)?;
             match result.request_async(&checked_http).await {
                 Ok(()) => return Ok(()),
-                Err(oauth2::RequestTokenError::Request(_)) if attempt < 2 => {
+                Err(oauth2::RequestTokenError::Request(
+                    ChatGptAuthError::Network | ChatGptAuthError::RequestNotSent,
+                )) if attempt < 2 => {
                     tokio::time::sleep(Duration::from_millis(100 * (1 << attempt))).await;
                 }
                 Err(_) => return Err(ChatGptAuthError::Network),
@@ -649,16 +714,19 @@ where
     }
     let mut record = match blocking_io(&account_lock, {
         let storage = owner.storage.clone();
-        move || storage.load()
+        move || {
+            let mut record = storage.load()?;
+            record.validate()?;
+            // Never pass the revoke worker's retained tokens into the lease path.
+            record.redact_signing_out();
+            Ok(record)
+        }
     })
     .await
     {
         Ok(Ok(record)) => record,
         Ok(Err(error)) | Err(error) => return ResolutionOutcome::Failed(error),
     };
-    if let Err(error) = record.validate() {
-        return ResolutionOutcome::Failed(error);
-    }
     if record.credential_generation != owner.registration
         || record
             .account
@@ -668,10 +736,12 @@ where
     {
         return ResolutionOutcome::Failed(ChatGptAuthError::Revoked);
     }
-    if record.refresh_in_flight {
-        return ResolutionOutcome::Failed(ChatGptAuthError::ReauthorizationRequired);
+    if record.state == ChatGptCredentialState::SigningOut
+        || record.state.sign_out_result().is_some()
+    {
+        return ResolutionOutcome::Failed(ChatGptAuthError::Revoked);
     }
-    if record.state != ChatGptCredentialState::Connected {
+    if record.refresh_in_flight || record.state != ChatGptCredentialState::Connected {
         return ResolutionOutcome::Failed(ChatGptAuthError::ReauthorizationRequired);
     }
     if !record
@@ -711,9 +781,20 @@ where
     if owner.abandon_if_unobserved(resolution) {
         return ResolutionOutcome::Abandoned;
     }
+    if owner.revoked.load(Ordering::Acquire) {
+        return ResolutionOutcome::Failed(ChatGptAuthError::Revoked);
+    }
     record.refresh_in_flight = true;
     if let Err(error) = persist_and_read(&account_lock, owner, record.clone()).await {
         return ResolutionOutcome::Failed(error);
+    }
+    if owner.revoked.load(Ordering::Acquire) {
+        // The request is provably unsent. Keep the old refresh available for revocation.
+        record.refresh_in_flight = false;
+        if let Err(error) = persist_and_read(&account_lock, owner, record).await {
+            return ResolutionOutcome::Failed(error);
+        }
+        return ResolutionOutcome::Failed(ChatGptAuthError::Revoked);
     }
     // Cancellation after this point also leaves the durable one-use marker intact.
     owner.failed.store(true, Ordering::Release);
@@ -849,13 +930,15 @@ where
         }
     };
     next.credential_generation = owner.registration.clone();
-    if owner.revoked.load(Ordering::Acquire) {
-        return ResolutionOutcome::Failed(ChatGptAuthError::Revoked);
-    }
+    // The rotation has already happened remotely. Persist it while we still own this
+    // generation, even when sign-out has fenced publication and is waiting on the lock.
     if let Err(error) = persist_and_read(&account_lock, owner, next.clone()).await {
         return ResolutionOutcome::Failed(error);
     }
     owner.failed.store(false, Ordering::Release);
+    if owner.revoked.load(Ordering::Acquire) {
+        return ResolutionOutcome::Failed(ChatGptAuthError::Revoked);
+    }
     if next.state != ChatGptCredentialState::Connected {
         return ResolutionOutcome::Failed(ChatGptAuthError::ReauthorizationRequired);
     }

@@ -411,23 +411,25 @@ impl AccountConfig {
                 "invalid ChatGPT account binding".into(),
             ));
         }
+        // Inactive legacy model declarations are only retained intent. Validate these
+        // request overrides when the SIWC binding is made active, not during migration.
+        if self.chatgpt_needs_migration || !self.enabled {
+            return Ok(());
+        }
         if let Some(headers) = &self.http_headers {
             crate::protocol::chatgpt::validate_headers(headers)?;
         }
-        // Inactive legacy model declarations are only retained intent. Validate these
-        // request overrides when the SIWC binding is made active, not during migration.
-        if self.subscription_registration().is_err() {
-            return Ok(());
-        }
+        let registered = self.subscription_registration().is_ok();
         for model in self.editable_models()? {
             crate::protocol::chatgpt::validate_headers(&model.extra.binding.request.headers)?;
-            if model
-                .extra
-                .binding
-                .request
-                .api_model
-                .as_deref()
-                .is_some_and(|id| id != model.base.slug)
+            if registered
+                && model
+                    .extra
+                    .binding
+                    .request
+                    .api_model
+                    .as_deref()
+                    .is_some_and(|id| id != model.base.slug)
             {
                 return Err(PureError::ConfigError(
                     "ChatGPT model overrides must keep the official catalog slug".into(),

@@ -30,6 +30,7 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
   int queries = 0;
   CreateAccountCommand? created;
   PatchAccountCommand? patched;
+  bool failNextPatch = false;
 
   static AccountCatalogView _catalog() {
     const catalog = demoAccountCatalogFixture;
@@ -301,6 +302,14 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
   }
 
   @override
+  Future<SettingsCommandReply> applySettingsField(
+    SettingsFieldCommand command, {
+    required OperationId operationId,
+  }) async => _committed(
+    await super.applySettingsField(command, operationId: operationId),
+  );
+
+  @override
   Future<SettingsCommandReply> createAccount(
     int revision,
     CreateAccountCommand command, {
@@ -322,6 +331,15 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
     PatchAccountCommand command, {
     required OperationId operationId,
   }) async {
+    if (failNextPatch) {
+      failNextPatch = false;
+      throw const StudioFailure(
+        code: StudioFailureCode.permissionDenied,
+        message: 'Could not save credentials',
+        retryable: true,
+        correlationId: 'chatgpt-test-storage-failure',
+      );
+    }
     patched = command;
     if (command.authentication is SelectApiKeyAuthentication) {
       authenticated.remove(command.identity.accountId);

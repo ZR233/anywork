@@ -448,7 +448,9 @@ pub(super) fn connection_state(account: &AccountConfig) -> Option<ChatGptConnect
     Some(match account.chatgpt_credentials.as_ref() {
         Some(record) => match record.state {
             State::PendingVerification => Connection::PendingVerification,
-            State::SignedOut => Connection::SignedOut,
+            State::SignedOut | State::SigningOut | State::SignedOutRemoteConfirmed => {
+                Connection::SignedOut
+            }
             State::ReauthorizationRequired => Connection::ReauthorizationRequired,
             State::Connected
                 if record.refresh_in_flight
@@ -545,8 +547,10 @@ impl super::StudioAccountsHandle<'_> {
                     || matches!(existing.task.try_join(), Some(Ok(value)) if value.is_ok()))
             {
                 Arc::clone(&existing.task)
-            } else if record.state == ChatGptCredentialState::SignedOut {
-                return Ok(ChatGptSignOutResult::LocalOnly);
+            } else if let Some(result) = record.state.sign_out_result() {
+                // A durable terminal state is the only evidence of a completed sign-out;
+                // report what was recorded instead of revoking the registration again.
+                return Ok(sign_out_result(result));
             } else {
                 let session = account.chatgpt_session.clone().ok_or_else(|| {
                     StudioError::invalid_argument("No live ChatGPT credential owner")
@@ -570,14 +574,14 @@ impl super::StudioAccountsHandle<'_> {
                         .await?;
                     worker.catalog.models.cancel_account(&worker_id).await?;
                     settle_account_turns(&worker, &worker_id).await?;
-                    let result = sign_out_result(session.sign_out().await?);
+                    let outcome = session.sign_out().await?;
                     let config = worker.config_runtime.clone();
                     let generation = session.registration_id().to_owned();
                     tokio::task::spawn_blocking(move || {
-                        publish_sign_out(&config, &worker_id, &generation)
+                        publish_sign_out(&config, &worker_id, &generation, outcome)
                     })
                     .await??;
-                    Ok(result)
+                    Ok(sign_out_result(outcome))
                 });
                 sign_outs.retain(
                     key,
@@ -610,6 +614,7 @@ fn publish_sign_out(
     config: &crate::config::ConfigRuntime,
     id: &AccountId,
     generation: &str,
+    outcome: ChatGptSignOut,
 ) -> Result<()> {
     config.update_with_effective(None, |desired, _| {
         let mut next = desired.clone();
@@ -626,7 +631,7 @@ fn publish_sign_out(
         // sign_out has already persisted and read back this transition. Config keeps
         // the protected payload when its binding/generation is unchanged; only its
         // projection is changed here so unrelated credential owners remain in place.
-        record.state = ChatGptCredentialState::SignedOut;
+        record.state = ChatGptCredentialState::signed_out(outcome);
         record.access_token = None;
         record.refresh_token = None;
         record.id_token = None;
@@ -718,7 +723,22 @@ impl crate::studio::runtime::AccountServices {
             )
             .into());
         }
-        let verified = verified_registration_hint(saved, input.request_plan_consent);
+        let mut verified = verified_registration_hint(saved, input.request_plan_consent);
+        if let Some(hint) = verified.as_mut()
+            && let Some(generation) = saved
+                .and_then(|account| account.chatgpt_credentials.as_ref())
+                .map(|record| record.credential_generation.clone())
+        {
+            // The snapshot may lag another owner's durable transition. Do not open a browser
+            // for an unfinished sign-out or a replaced generation, and never reuse an
+            // ID-token hint the credential store has already cleared.
+            let state = self
+                .config_runtime
+                .chatgpt_login_state(&input.account_id, &generation)?;
+            if state.sign_out_result().is_some() {
+                hint.id_token_hint = None;
+            }
+        }
         let mut registry = self.chatgpt_auth.inner.lock();
         if self.chatgpt_auth.signing_out(&id) {
             return Err(StudioError::invalid_argument("ChatGPT sign-out is in progress").into());

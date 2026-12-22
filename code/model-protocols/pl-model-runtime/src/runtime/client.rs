@@ -24,6 +24,8 @@ pub struct ModelRuntime {
     pub(super) account_id: String,
     pub(super) endpoint: ProtocolEndpoint,
     pub(super) http_client: reqwest::Client,
+    #[cfg(test)]
+    pub(super) http_fixture_origin: Option<reqwest::Url>,
     pub(super) model: ModelDefinition,
     pub(super) codec: &'static dyn WireCodec,
     pub(super) error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
@@ -170,6 +172,8 @@ impl ModelRuntime {
             account_id: account_id.clone(),
             endpoint,
             http_client,
+            #[cfg(test)]
+            http_fixture_origin: None,
             files: Arc::new(files),
             location_resolver: None,
             run_budget: None,

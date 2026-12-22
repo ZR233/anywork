@@ -71,6 +71,9 @@ pub enum SettingsFieldUpdate {
         id: String,
         value: bool,
     },
+    ChatGptPlanAcknowledged {
+        user_key: String,
+    },
     WebSearchMode {
         value: String,
     },

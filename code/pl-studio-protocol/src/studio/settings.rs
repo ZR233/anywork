@@ -343,6 +343,8 @@ pub struct StudioGeneralSettings {
     pub pinned_thread_ids: Vec<String>,
     #[serde(default)]
     pub pinned_project_ids: Vec<String>,
+    #[serde(default)]
+    pub chat_gpt_plan_acknowledged_users: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

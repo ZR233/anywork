@@ -2,6 +2,7 @@
 
 use super::{ApiKeyHeaderScheme, ProtocolEndpoint};
 use crate::{PureError, Result};
+use reqwest::{Method, Request, header};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -179,31 +180,86 @@ impl ChatGptSubscription {
     }
 }
 
+/// All SIWC request headers are transport-owned; none are configurable.
 pub fn validate_headers(headers: &HashMap<String, String>) -> Result<()> {
-    for name in headers.keys() {
-        let normalized = name.to_ascii_lowercase();
-        if matches!(
-            normalized.as_str(),
-            "authorization"
-                | "proxy-authorization"
-                | "host"
-                | "originator"
-                | "openai-organization"
-                | "openai-project"
-                | "openai-account"
-                | "openai-account-id"
-                | "chatgpt-account-id"
-                | "x-account-id"
-                | "x-openai-account-id"
-                | "x-chatgpt-account-id"
-                | "x-forwarded-host"
-                | "x-codex-beta-features"
-                | "x-openai-internal-codex-responses-lite"
-        ) {
+    validate_header_names(headers.keys().map(String::as_str), &[])
+}
+
+fn validate_header_names<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    allowed: &[&str],
+) -> Result<()> {
+    let mut seen = HashSet::new();
+    for name in names {
+        let Some(allowed) = allowed.iter().find(|item| name.eq_ignore_ascii_case(item)) else {
             return Err(PureError::ConfigError(format!(
-                "ChatGPT does not permit overriding header {name}"
+                "ChatGPT does not permit header {name:?}"
+            )));
+        };
+        if !seen.insert(allowed) {
+            return Err(PureError::ConfigError(format!(
+                "ChatGPT does not permit duplicate header {name:?}"
             )));
         }
+    }
+    Ok(())
+}
+
+/// Check the final application-supplied headers and official destination before inference.
+/// The HTTP client still supplies ordinary framing and connection headers.
+pub fn validate_responses_request(request: &Request) -> Result<()> {
+    if request.method() != Method::POST
+        || request.url().as_str().strip_prefix(RESOURCE) != Some("/responses")
+    {
+        return Err(PureError::ConfigError(
+            "ChatGPT requires the official Responses HTTP inference endpoint".into(),
+        ));
+    }
+    validate_wire_headers(request, &["authorization", "accept", "content-type"])?;
+    let headers = request.headers();
+    if headers
+        .get(header::ACCEPT)
+        .is_none_or(|value| value != "text/event-stream")
+        || headers
+            .get(header::CONTENT_TYPE)
+            .is_none_or(|value| value != "application/json")
+    {
+        return Err(PureError::ConfigError(
+            "ChatGPT Responses requires JSON input and an event stream".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_catalog_request(request: &Request) -> Result<()> {
+    if request.method() != Method::GET
+        || request.url().as_str().strip_prefix(RESOURCE) != Some("/models")
+    {
+        return Err(PureError::ConfigError(
+            "ChatGPT requires the official Models HTTP catalog endpoint".into(),
+        ));
+    }
+    validate_wire_headers(request, &["authorization", "if-none-match"])
+}
+
+fn validate_wire_headers(request: &Request, allowed: &[&str]) -> Result<()> {
+    let headers = request.headers();
+    // Iteration visits every value, not just one entry per name.
+    validate_header_names(headers.iter().map(|(name, _)| name.as_str()), allowed)?;
+    if !headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|token| {
+            !token.is_empty()
+                && !token
+                    .bytes()
+                    .any(|byte| byte.is_ascii_whitespace() || byte == b',')
+        })
+    {
+        return Err(PureError::ConfigError(
+            "ChatGPT requires a single bearer credential".into(),
+        ));
     }
     Ok(())
 }

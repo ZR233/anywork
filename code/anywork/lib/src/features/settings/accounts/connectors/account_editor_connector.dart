@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../l10n/app_localizations.dart';
 import '../../../../app/routing/app_route.dart';
+import '../../../../platform/chatgpt_usage_launcher.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_state.dart';
 import '../view_models/account_editor_view_model.dart';
@@ -18,6 +19,7 @@ import '../widgets/account_template_selector.dart';
 import 'account_actions.dart';
 import 'account_navigation.dart';
 import 'account_strings.dart';
+import 'chatgpt_plan_confirmation.dart';
 
 class AccountEditorConnector extends ConsumerStatefulWidget {
   const AccountEditorConnector({
@@ -137,6 +139,7 @@ class _AccountEditorConnectorState
     if (!_isCurrent(session, source, owner, sourceRoute)) return;
     final token = owner.leaveToken();
     if (!await owner.save() ||
+        !mounted ||
         !_isCurrent(session, source, owner, sourceRoute) ||
         !owner.matchesLeaveToken(token)) {
       return;
@@ -151,6 +154,10 @@ class _AccountEditorConnectorState
         owner.hasUnconfirmedSave()) {
       return;
     }
+    bool isCurrent() =>
+        _isCurrent(session, source, owner, sourceRoute) &&
+        owner.matchesLeaveToken(token);
+    await confirmSavedChatGptPlan(context, ref, owner, isCurrent: isCurrent);
     if (!mounted ||
         !_isCurrent(session, source, owner, sourceRoute) ||
         !owner.matchesLeaveToken(token)) {
@@ -508,12 +515,7 @@ class _AccountEditorConnectorState
                           onPressed: () {
                             if (mounted) {
                               unawaited(
-                                openAccountLink(
-                                  context,
-                                  ref,
-                                  'https://chatgpt.com/#settings',
-                                  l10n.accountsChatGptOpenSettingsFailed,
-                                ),
+                                openChatGptConnectionSettings(context, ref),
                               );
                             }
                           },
@@ -524,14 +526,7 @@ class _AccountEditorConnectorState
             },
             onOpenChatGptUsage: () {
               if (isCurrentEditor()) {
-                unawaited(
-                  openAccountLink(
-                    context,
-                    ref,
-                    chatGptManageUsageUrl,
-                    l10n.accountsChatGptOpenUsageFailed,
-                  ),
-                );
+                unawaited(openChatGptUsage(context, ref));
               }
             },
             onTemplateChanged: _switchTemplate,

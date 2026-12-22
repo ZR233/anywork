@@ -197,9 +197,16 @@ means OpenAI's official Sign in with ChatGPT (SIWC) for open-source clients. The
 account is bound to `base_url = "https://api.openai.com/v1"`: inference uses
 Responses over HTTP (`/v1/responses`), and model discovery uses `/v1/models`
 without a client-version parameter. There is no Codex endpoint or API Key
-fallback. Custom URLs, `bearer_token`, `bearer_token_env`, and `Authorization`
-overrides at either account or model level are rejected. Use a separate API Key
-connection when you need an API credential or custom endpoint.
+fallback. Custom URLs, `bearer_token` and `bearer_token_env` are rejected. For an
+enabled `chatGpt` account, `http_headers` and model `headers` accept no custom
+entries at all: identity, routing and private client markers (`User-Agent`,
+`Authorization`, `Host`, OpenAI account/organization/project, forwarding headers,
+`originator`, `client_version`, `x-codex-*`, `x-openai-internal-*`, and case or
+underscore variants) are refused, and no query parameter is added to `/v1/models`.
+Declarations on a disabled or `chatgpt_needs_migration` account stay inert so the
+file still loads; enabling the account or saving a connected one reports the same
+error. Use a separate API Key connection when you need an API credential or custom
+endpoint.
 
 In Settings, open or add a Native OpenAI account and start **Sign in with ChatGPT**.
 Complete authorization in the system browser on the Studio host. The app chooses
@@ -216,6 +223,10 @@ the account's current official catalog does not include it. A successful list
 refresh alone does not prove inference works. anywork does not query or display
 remaining subscription quota, reset times, or an inferred plan tier. Use
 [Manage usage](https://chatgpt.com/settings/usage) to check usage with ChatGPT.
+Reasoning levels in the composer come from the catalog declaration of the selected
+model, so a level such as `persistent` appears only for model versions that declare
+it. After a usage-limit pause, only an explicit model-list refresh can check
+eligibility again.
 
 #### Reconnect after upgrading
 
@@ -611,7 +622,10 @@ role.
 `[ui]` accepts `language = "system" | "zh" | "en"` (default `system`),
 `follow_active_turn = true`, `compact_timeline = false`, optional integer
 `sidebar_width`, and `pinned_thread_ids` / `pinned_project_ids` (default `[]`).
-Pin arrays contain stable IDs. The application uses a fixed light theme.
+Pin arrays contain stable IDs. `chat_gpt_plan_acknowledged_users` (default `[]`) is
+the app-maintained list of SHA-256 user keys that already saw the one-time ChatGPT
+plan confirmation; settings commands only append valid keys and refuse anything
+else, so do not edit it by hand. The application uses a fixed light theme.
 
 `[web_search]` configures OpenAI standalone search: `mode` is `disabled`, `cached`
 (default), `indexed` or `live`; optional `context_size` is `low`, `medium` or `high`;

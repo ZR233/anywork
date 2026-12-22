@@ -304,6 +304,7 @@ class ModelRoleSelector extends StatelessWidget {
     required this.modelId,
     required this.effort,
     this.onModelSelected,
+    this.onManageChatGptUsage,
     this.enabled = true,
     this.inMenu = false,
     this.pending = false,
@@ -321,6 +322,7 @@ class ModelRoleSelector extends StatelessWidget {
   final String? effort;
 
   final ModelSelectionChanged? onModelSelected;
+  final VoidCallback? onManageChatGptUsage;
   final bool enabled;
 
   /// Kept in the projection for status/optimistic rendering. Selection stays
@@ -352,6 +354,7 @@ class ModelRoleSelector extends StatelessWidget {
       filterMessage: filterMessage,
       selector: ModelRouteSelector(
         inMenu: inMenu,
+        onManageChatGptUsage: warning ? null : onManageChatGptUsage,
         selectorKey: StudioDriverKeys.model,
         options: options,
         accountId: accountId,

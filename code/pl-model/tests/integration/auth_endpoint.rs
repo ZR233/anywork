@@ -1,6 +1,6 @@
 use pl_model::config::{
-    AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelRouteAvailability,
-    ModelRouteConfig, RemoteCompactionPolicy, builtin_account_catalog,
+    AccountConfig, AccountId, AccountModelCatalogConfig, AgentModelConfig, AgentRoleId,
+    ModelRouteAvailability, ModelRouteConfig, RemoteCompactionPolicy, builtin_account_catalog,
 };
 use pl_model::model::{ModelDefinition, ModelTransportProfile};
 use pl_model::protocol::discovery::ModelCatalogQuery;
@@ -232,6 +232,70 @@ fn subscription_rejects_header_and_url_overrides_and_caps_native_services() {
         account.base_url = base.into();
         assert!(account.to_endpoint().is_err());
         assert!(ModelCatalogQuery::for_account(&account).is_err());
+    }
+}
+
+#[test]
+fn subscription_config_rejects_custom_headers_in_account_and_model_declarations() {
+    let temp = tempfile::tempdir().unwrap();
+    let binding = account(&temp.path().join("lock"), "client-1", "generation-1");
+    let account_id = AccountId::new("subscription").unwrap();
+    for names in [
+        &["User-Agent", "uSeR-aGeNt"][..],
+        &["AuThOrIzAtIoN", "authorization"],
+        &["user_agent"],
+        &["Forwarded"],
+        &["OpenAI-Project"],
+        &["Originator"],
+        &["Client_Version"],
+        &["x-CoDeX-Future"],
+        &["x-OpenAI-Internal-Future"],
+        &["Accept"],
+        &["Content-Type"],
+    ] {
+        let headers: HashMap<String, String> = names
+            .iter()
+            .map(|&name| (name.into(), "untrusted".into()))
+            .collect();
+        let mut account = binding.clone();
+        account.http_headers = Some(headers.clone());
+        assert!(
+            matches!(
+                account.validate_declarations(&account_id),
+                Err(PureError::ConfigError(message)) if message.contains("does not permit header")
+            ),
+            "account header {names:?}"
+        );
+        assert!(
+            ModelCatalogQuery::for_account(&account).is_err(),
+            "{names:?}"
+        );
+
+        let mut account = binding.clone();
+        let mut model = observed("configured");
+        model.extra.binding.request.headers = headers;
+        let AccountModelCatalogConfig::Bundled {
+            additional_models, ..
+        } = &mut account.catalog
+        else {
+            panic!("the OpenAI template has a bundled catalog")
+        };
+        additional_models.push(model.into());
+        assert!(
+            matches!(
+                account.validate_declarations(&account_id),
+                Err(PureError::ConfigError(message)) if message.contains("does not permit header")
+            ),
+            "model header {names:?}"
+        );
+        // A disabled declaration is inert retained intent: configuration still loads and the
+        // account stays unusable, while re-enabling it returns the same validator error.
+        account.enabled = false;
+        account.validate_declarations(&account_id).unwrap();
+        assert!(
+            ModelCatalogQuery::for_account(&account).is_err(),
+            "{names:?}"
+        );
     }
 }
 

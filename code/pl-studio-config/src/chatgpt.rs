@@ -50,6 +50,12 @@ impl ChatGptCredentialStorage for AccountStorage {
         {
             return Err(ChatGptAuthError::Revoked);
         }
+        if (current.state.sign_out_result().is_some() && current != *record)
+            || (current.state == ChatGptCredentialState::SigningOut
+                && record.state.sign_out_result().is_none())
+        {
+            return Err(ChatGptAuthError::Revoked);
+        }
         let payload = serde_json::to_string(record).map_err(|_| ChatGptAuthError::Storage)?;
         self.credentials
             .save_strict(&self.account_id, &payload)
@@ -141,14 +147,49 @@ impl CredentialDocument {
         std::fs::create_dir_all(path.parent().expect("credential lock has a directory"))?;
         ChatGptSession::new(
             record,
-            Arc::new(AccountStorage {
-                account_id: account_id.into(),
-                credentials: self.credentials.clone(),
-                pending_path: path.with_extension("pending.json"),
-            }),
+            Arc::new(self.chatgpt_account_storage(account_id, &path)),
             path,
         )
         .map_err(|error| PureError::ConfigError(error.to_string()))
+    }
+
+    /// Check the stored generation before opening a browser from a possibly stale config
+    /// snapshot. The caller must omit the ID-token hint when the durable state is signed out.
+    pub fn chatgpt_login_state(
+        &self,
+        account_id: &str,
+        generation: &str,
+    ) -> Result<ChatGptCredentialState> {
+        let files = self.files();
+        let _lock = files.lock_accounts([account_id.to_owned()])?;
+        let path = files.lock_path(account_id)?;
+        let record = self
+            .chatgpt_account_storage(account_id, &path)
+            .load()
+            .map_err(|error| PureError::ConfigError(error.to_string()))?;
+        if record.credential_generation != generation {
+            return Err(PureError::ConfigError(
+                "ChatGPT registration changed; reload configuration before signing in".into(),
+            ));
+        }
+        if record.state == ChatGptCredentialState::SigningOut {
+            return Err(PureError::ConfigError(
+                "ChatGPT sign-out is unfinished; retry sign-out or reload configuration before signing in".into(),
+            ));
+        }
+        Ok(record.state)
+    }
+
+    fn chatgpt_account_storage(
+        &self,
+        account_id: &str,
+        lock_path: &std::path::Path,
+    ) -> AccountStorage {
+        AccountStorage {
+            account_id: account_id.into(),
+            credentials: self.credentials.clone(),
+            pending_path: lock_path.with_extension("pending.json"),
+        }
     }
 
     pub fn chatgpt_host_id(&self) -> Result<String> {
