@@ -693,6 +693,11 @@ impl CallsStore {
             .acquire_timeout(Duration::from_secs(8))
             .sqlx_logging(false);
         let reads = Database::connect(read_options).await?;
+        let initial_gap_watermark = gaps::read_gap_watermark(&db).await?;
+        let mut initial_progress = CallsWriterProgress::default();
+        initial_progress
+            .gap_records
+            .init_watermark(initial_gap_watermark);
         let (processed_ticket, _) = watch::channel(0u64);
         let writer = Arc::new(CallsWriter {
             db,
@@ -700,7 +705,7 @@ impl CallsStore {
             observation: log.observation.clone(),
             log: tokio::sync::Mutex::new(log),
             queue: Mutex::new(MutationQueue::default()),
-            progress: Mutex::default(),
+            progress: Mutex::new(initial_progress),
             in_flight_mutations: AtomicU64::new(0),
             work_notify: Notify::new(),
             retry_notify: Notify::new(),
@@ -836,6 +841,7 @@ impl CallsStore {
                         "call_log_index",
                         "api_call_ledger",
                         "legacy_call_usage_summary",
+                        "legacy_usage_carry",
                         "call_usage_totals",
                         "performance_samples",
                         "legacy_call_fences",
@@ -1315,48 +1321,69 @@ impl CallsStore {
         agent: &CallAgentKey,
         thread_id: Option<&str>,
     ) -> Result<AgentMaterial> {
-        // Snapshot in-memory unacked gaps BEFORE starting the SQLite read snapshot so a concurrent
-        // `flush_pending_gaps` -> `ack_flushed` can never create a visibility hole.
-        let unacked_gaps = self
-            .writer
-            .progress()
-            .gap_records
-            .snapshot_unacked_for_agent(agent);
-        let tx = self.reads.begin().await?;
-        let exists = agent_read::exists(&tx, agent).await?;
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(thread) = thread_id
-            && let Some(control) =
-                self.take_read_control(ReadControlScope::Thread(thread.to_owned()))
-        {
-            Self::apply_read_control(control).await?;
+        const MAX_WATERMARK_RETRIES: usize = 4;
+        for attempt in 0..=MAX_WATERMARK_RETRIES {
+            let tx = self.reads.begin().await?;
+            let exists = agent_read::exists(&tx, agent).await?;
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(thread) = thread_id
+                && let Some(control) =
+                    self.take_read_control(ReadControlScope::Thread(thread.to_owned()))
+            {
+                Self::apply_read_control(control).await?;
+            }
+            let (totals, cost, committed_revision, cost_source_gap) =
+                cost_material::read_agent_aggregate(&tx, agent).await?;
+            let completed = if exists {
+                agent_read::read_agent_completed_sample(&tx, agent).await?
+            } else {
+                None
+            };
+            let persisted_gaps = gaps::read_agent_gaps(&tx, agent).await?;
+            let watermark_w = gaps::read_gap_watermark(&tx).await?;
+            let native_thread_usage = match thread_id {
+                Some(thread) => Some(Arc::new(native::read_thread_usage(&tx, thread).await?)),
+                None => None,
+            };
+            tx.commit().await?;
+            let snapshot_opt = self
+                .writer
+                .progress()
+                .gap_records
+                .snapshot_for_read(agent, watermark_w);
+            if let Some(unacked) = snapshot_opt {
+                let admission_gaps = gaps::merge_gap_snapshots(persisted_gaps, unacked);
+                let (totals, usage_overflow) = totals.snapshot_with_gap(!admission_gaps.is_empty());
+                return Ok(AgentMaterial {
+                    exists,
+                    totals,
+                    usage_overflow,
+                    cost_source_gap,
+                    committed_revision,
+                    native_thread_usage,
+                    cost,
+                    completed,
+                    admission_gaps,
+                });
+            }
+            if attempt == MAX_WATERMARK_RETRIES {
+                // Observer-side bounded retry exhausted: never block Agent Loop and never fake Complete.
+                let (totals, usage_overflow) = totals.snapshot_with_gap(true);
+                return Ok(AgentMaterial {
+                    exists,
+                    totals,
+                    usage_overflow,
+                    cost_source_gap: true,
+                    committed_revision,
+                    native_thread_usage,
+                    cost,
+                    completed,
+                    admission_gaps: persisted_gaps,
+                });
+            }
+            tokio::task::yield_now().await;
         }
-        let (totals, cost, committed_revision, cost_source_gap) =
-            cost_material::read_agent_aggregate(&tx, agent).await?;
-        let completed = if exists {
-            agent_read::read_agent_completed_sample(&tx, agent).await?
-        } else {
-            None
-        };
-        let persisted_gaps = gaps::read_agent_gaps(&tx, agent).await?;
-        let native_thread_usage = match thread_id {
-            Some(thread) => Some(Arc::new(native::read_thread_usage(&tx, thread).await?)),
-            None => None,
-        };
-        tx.commit().await?;
-        let admission_gaps = gaps::merge_gap_snapshots(persisted_gaps, unacked_gaps);
-        let (totals, usage_overflow) = totals.snapshot_with_gap(!admission_gaps.is_empty());
-        Ok(AgentMaterial {
-            exists,
-            totals,
-            usage_overflow,
-            cost_source_gap,
-            committed_revision,
-            native_thread_usage,
-            cost,
-            completed,
-            admission_gaps,
-        })
+        unreachable!("bounded watermark retry loop always returns")
     }
 
     #[cfg(any(test, feature = "test-support"))]

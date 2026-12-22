@@ -27,6 +27,7 @@ pub struct AdmissionTicket(pub u64);
 ///
 /// Reuses existing normalized receipt/observation types without parallel DTOs.
 #[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "ledger"), allow(clippy::large_enum_variant))]
 pub enum StatisticsFact {
     /// Native physical sub-attempt receipt with optional export run correlation.
     #[cfg(feature = "ledger")]

@@ -233,6 +233,40 @@ pub(super) async fn add_thread_usage(
     Ok(identity.map(|_| usage::UsageChange::native_receipt(receipt, run_id)))
 }
 
+/// Folds a normalized V1/V2 [`TerminalObservation`] into a thread [`UsageSummary`] during rebuild.
+pub(super) fn fold_terminal(
+    summary: &mut any_agent::thread::UsageSummary,
+    thread_id: &str,
+    terminal: &crate::TerminalObservation,
+    is_terminal: Option<bool>,
+) {
+    use any_agent::usage::{UsageOutcome, UsageSource};
+    let outcome = match terminal.outcome {
+        crate::Outcome::Succeeded => UsageOutcome::Succeeded,
+        crate::Outcome::Failed => UsageOutcome::Failed,
+        crate::Outcome::Cancelled => UsageOutcome::Cancelled,
+        crate::Outcome::Unknown => UsageOutcome::Interrupted,
+    };
+    let source = UsageSource {
+        thread_id: thread_id.to_owned(),
+        call_id: terminal.record_id.clone(),
+        turn_id: terminal.correlation.turn_id.clone(),
+        effect_sequence: 0,
+        observed_at: terminal.completed_at,
+        purpose: terminal.purpose.clone(),
+        outcome,
+    };
+    let usage = pl_model_types::model::ModelUsage {
+        input_tokens: terminal.usage.input_tokens,
+        output_tokens: terminal.usage.output_tokens,
+        cache_read_tokens: terminal.usage.cache_read_tokens,
+        cache_write_tokens: terminal.usage.cache_write_tokens,
+        reasoning_tokens: terminal.usage.reasoning_tokens,
+        total_tokens: terminal.usage.total_tokens,
+    };
+    summary.add_usage_sample(&usage, source, false, None, is_terminal);
+}
+
 pub(super) fn fold_receipt(
     summary: &mut any_agent::thread::UsageSummary,
     thread_id: &str,

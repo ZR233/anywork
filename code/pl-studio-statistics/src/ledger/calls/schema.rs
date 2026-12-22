@@ -749,9 +749,21 @@ async fn finish_summary_maintenance(db: &DatabaseConnection) -> Result<()> {
     }
     if revision < 6 {
         // Schema 15 / maintenance 6: keyset-batched rebuild of `call_usage_totals` and
-        // `agent_statistics.usage_json` from raw `api_call_ledger` JSON, leaving raw rows,
-        // costs, and legacy summaries untouched. Atomic inside this IMMEDIATE transaction.
+        // `agent_statistics.usage_json` from raw `api_call_ledger` JSON, preserving explicit
+        // per-thread `legacy_usage_carry` provenance and adding durable `gap_flush_watermark`.
+        let schema = SchemaManager::new(&tx);
+        if !schema
+            .has_column("calls_meta", "gap_flush_watermark")
+            .await?
+        {
+            tx.execute_unprepared(
+                "ALTER TABLE calls_meta ADD COLUMN gap_flush_watermark INTEGER NOT NULL DEFAULT 0;",
+            )
+            .await?;
+        }
         tx.execute_unprepared(gaps::CREATE_TABLE_SQL).await?;
+        tx.execute_unprepared(usage::CREATE_LEGACY_CARRY_TABLE_SQL)
+            .await?;
         if usage::rebuild_from_ledger(&tx).await? {
             summary::advance_projection_revision(&tx).await?;
         }

@@ -67,7 +67,6 @@ pub(super) async fn backfill(
                 .apply_uncovered(&tx, &mapping.agent, &terminal, false)
                 .await?;
         }
-        let mut saw_native_ledger = false;
         for row in tx
             .query_all_raw(statement(
                 "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,observation_json
@@ -77,7 +76,6 @@ pub(super) async fn backfill(
             ))
             .await?
         {
-            saw_native_ledger = true;
             let (terminal, is_terminal) = agent_read::native_row_with_terminal(&row)?;
             let contribution = crate::UsageContribution::from_terminal(&terminal, is_terminal);
             cost_batch
@@ -93,16 +91,16 @@ pub(super) async fn backfill(
                 .await?;
             changed_agents.insert(mapping.agent.clone());
         }
-        if !saw_native_ledger
-            && let Some(row) = tx
-                .query_one_raw(statement(
-                    "SELECT summary_json FROM call_usage_totals
-                     WHERE thread_id=? AND session_id IS NULL AND agent_id IS NULL",
-                    vec![mapping.thread_id.clone().into()],
-                ))
-                .await?
+        if let Some(row) = tx
+            .query_one_raw(statement(
+                "SELECT carry_json FROM legacy_usage_carry
+                 WHERE thread_id=? AND session_id IS NULL AND agent_id IS NULL",
+                vec![mapping.thread_id.clone().into()],
+            ))
+            .await?
         {
-            let summary = serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?;
+            let carry: crate::UsageContribution =
+                serde_json::from_str(&row.try_get::<String>("", "carry_json")?)?;
             cost_batch
                 .agents
                 .apply(
@@ -110,7 +108,7 @@ pub(super) async fn backfill(
                     &mapping.agent,
                     usage::UsageChange {
                         before: None,
-                        after: Some(crate::UsageContribution::from_legacy_summary(&summary)),
+                        after: Some(carry),
                     },
                 )
                 .await?;
@@ -119,6 +117,7 @@ pub(super) async fn backfill(
         for table in [
             "api_call_ledger",
             "legacy_call_usage_summary",
+            "legacy_usage_carry",
             "call_usage_totals",
             "performance_samples",
         ] {

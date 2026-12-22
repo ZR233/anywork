@@ -193,6 +193,7 @@ async fn handle_responses(State(state): State<Arc<FakeServerState>>, body: Strin
 
     let has_tool_output = body.contains("\"function_call_output\"");
     let wants_tool = body.contains("[bench:tool]") && !has_tool_output;
+    let wants_burst = body.contains("[bench:burst]") && !has_tool_output;
     let stall_gate = state.lookup_stall(&body);
     let chunk_delay = state.chunk_delay;
     let shutdown = state.shutdown.clone();
@@ -237,6 +238,11 @@ async fn handle_responses(State(state): State<Arc<FakeServerState>>, body: Strin
                 .to_string(),
             };
             responses_tool_calls(&resp_id, BENCH_MODEL, &[call])
+        } else if wants_burst {
+            let mut owned: Vec<String> = (0..600).map(|i| format!("b{i:03} ")).collect();
+            owned.push("L".repeat(18 * 1024));
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            responses_text_chunks(&refs, &resp_id, BENCH_MODEL)
         } else {
             let chunks = [
                 "Chunk-0 ", "Chunk-1 ", "Chunk-2 ", "Chunk-3 ", "Chunk-4 ", "Chunk-5 ", "Chunk-6 ",
@@ -869,6 +875,629 @@ async fn perf_hot_shutdown_under_multi_session_load() -> Result<()> {
     ensure!(
         shutdown_elapsed < Duration::from_secs(10),
         "hot shutdown under multi-session load took too long: {shutdown_elapsed:?}"
+    );
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ProcSnapshot {
+    rss_kib: u64,
+    hwm_kib: u64,
+    threads: u64,
+    cpu_ms: u64,
+}
+
+impl ProcSnapshot {
+    fn read() -> Self {
+        let mut snap = Self::default();
+        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:") {
+                    snap.rss_kib = parse_proc_u64(rest);
+                } else if let Some(rest) = line.strip_prefix("VmHWM:") {
+                    snap.hwm_kib = parse_proc_u64(rest);
+                } else if let Some(rest) = line.strip_prefix("Threads:") {
+                    snap.threads = parse_proc_u64(rest);
+                }
+            }
+        }
+        if let Ok(stat) = std::fs::read_to_string("/proc/self/stat")
+            && let Some(after_comm) = stat.rsplit_once(')').map(|(_, r)| r)
+        {
+            let fields: Vec<&str> = after_comm.split_whitespace().collect();
+            // After ')': index 0=state, 11=utime, 12=stime (in clock ticks, typically 100 Hz).
+            if let (Some(u), Some(s)) = (fields.get(11), fields.get(12)) {
+                let ticks = u.parse::<u64>().unwrap_or(0) + s.parse::<u64>().unwrap_or(0);
+                snap.cpu_ms = ticks * 10;
+            }
+        }
+        snap
+    }
+}
+
+fn parse_proc_u64(text: &str) -> u64 {
+    text.split_whitespace()
+        .next()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+async fn agent_key_for_thread(
+    runtime: &StudioRuntime,
+    thread_id: &str,
+) -> Result<pl_studio_runtime::AgentKey> {
+    let identity = runtime
+        .sessions()
+        .read_lease()
+        .directory_member_identity(thread_id)
+        .with_context(|| format!("missing directory member identity for {thread_id}"))?;
+    Ok(pl_studio_runtime::AgentKey {
+        session_id: identity.session_id,
+        agent_id: identity.agent_id,
+    })
+}
+
+async fn wait_turn_via_meta(
+    runtime: &StudioRuntime,
+    thread_id: &str,
+    input_id: &str,
+    started: Instant,
+    deadline: Duration,
+) -> Result<Duration> {
+    tokio::time::timeout(deadline, async {
+        loop {
+            let meta = runtime.thread_session_meta(thread_id).await?;
+            if let Some(turn) = meta.last_turn.as_ref()
+                && turn.input_id.as_deref() == Some(input_id)
+                && turn.state.is_terminal()
+            {
+                ensure!(
+                    matches!(turn.state, TurnState::Completed(_)),
+                    "input {input_id} ended in non-completed state: {:?}",
+                    turn.state
+                );
+                return Ok::<_, anyhow::Error>(started.elapsed());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("timed out waiting via meta for {input_id}"))?
+}
+
+struct ObserverHandle {
+    cancel: CancellationToken,
+    task: tokio::task::JoinHandle<usize>,
+}
+
+async fn spawn_observer(
+    runtime: Arc<StudioRuntime>,
+    thread_id: String,
+    agent_key: pl_studio_runtime::AgentKey,
+    lane: usize,
+) -> Result<ObserverHandle> {
+    let cancel = CancellationToken::new();
+    let child = cancel.clone();
+    let task = match lane % 5 {
+        0 => {
+            let feed = runtime.open_conversation_feed(&thread_id, 32).await?;
+            tokio::spawn(async move {
+                let mut seen = 0usize;
+                loop {
+                    tokio::select! {
+                        () = child.cancelled() => break,
+                        ev = feed.next_event() => {
+                            if ev.is_none() { break; }
+                            seen += 1;
+                        }
+                    }
+                }
+                feed.close().await;
+                seen
+            })
+        }
+        1 => {
+            let obs = runtime
+                .statistics()
+                .observe_agent_statistics(agent_key, child.clone())
+                .await?;
+            tokio::spawn(async move {
+                let mut seen = 0usize;
+                while let Ok(Some(_)) = obs.next().await {
+                    seen += 1;
+                }
+                let _ = obs.close().await;
+                seen
+            })
+        }
+        2 => {
+            let obs = runtime
+                .statistics()
+                .observe_token_speed(agent_key, child.clone())
+                .await?;
+            tokio::spawn(async move {
+                let mut seen = 0usize;
+                while let Ok(Some(_)) = obs.next().await {
+                    seen += 1;
+                }
+                let _ = obs.close().await;
+                seen
+            })
+        }
+        3 => {
+            let obs = runtime
+                .statistics()
+                .observe_session_costs(agent_key.session_id, child.clone());
+            tokio::spawn(async move {
+                let mut seen = 0usize;
+                while let Ok(Some(_)) = obs.next().await {
+                    seen += 1;
+                }
+                let _ = obs.close().await;
+                seen
+            })
+        }
+        _ => {
+            let obs = runtime
+                .statistics()
+                .observe_model_performance(child.clone());
+            tokio::spawn(async move {
+                let mut seen = 0usize;
+                while let Ok(Some(_)) = obs.next().await {
+                    seen += 1;
+                }
+                let _ = obs.close().await;
+                seen
+            })
+        }
+    };
+    Ok(ObserverHandle { cancel, task })
+}
+
+async fn sum_ledger_for_keys(
+    runtime: &StudioRuntime,
+    keys: &[pl_studio_runtime::AgentKey],
+) -> Result<(u64, u64, u64, usize, usize)> {
+    let mut attempts = 0u64;
+    let mut input_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let mut admission_gaps = 0usize;
+    let mut live_gaps = 0usize;
+    for key in keys {
+        let snap = runtime.statistics().query_agent(key.clone()).await?;
+        attempts += snap.totals.native_api_attempts.succeeded;
+        input_tokens += snap.totals.measured.input_tokens.known;
+        output_tokens += snap.totals.measured.output_tokens.known;
+        admission_gaps += snap.health.admission_gaps.len();
+        if snap.health.live_gap {
+            live_gaps += 1;
+        }
+        ensure!(
+            !snap.health.statistics_gap,
+            "unexpected statistics_gap for {:?}",
+            key
+        );
+    }
+    Ok((
+        attempts,
+        input_tokens,
+        output_tokens,
+        admission_gaps,
+        live_gaps,
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "manual Issue #965 observer scaling benchmark (0/1/10/100); not in CI"]
+async fn perf_observer_fanout_scaling() -> Result<()> {
+    const SESSIONS: usize = 4;
+    const TURNS: usize = 3;
+    let counts = [0usize, 1, 10, 100];
+
+    let mut baseline_ledger: Option<(u64, u64, u64)> = None;
+    let mut baseline_requests: Option<u64> = None;
+
+    println!("\n=== [Bench 5] Observer Fan-out Scaling (0 / 1 / 10 / 100) ===");
+    for observer_count in counts {
+        let cluster = Arc::new(BenchCluster::start(2, Duration::from_millis(2)).await?);
+        let cpu_before = ProcSnapshot::read();
+
+        let mut threads = Vec::with_capacity(SESSIONS);
+        let mut keys = Vec::with_capacity(SESSIONS);
+        for idx in 0..SESSIONS {
+            let tid = cluster
+                .create_session(
+                    idx % 2,
+                    &format!("Scale {observer_count}-{idx}"),
+                    &format!("[bench:tool] warmup {idx}"),
+                    &format!("in-scale-{observer_count}-{idx}-0"),
+                )
+                .await?;
+            keys.push(agent_key_for_thread(&cluster.runtime, &tid).await?);
+            threads.push(tid);
+        }
+        // Complete turn 0 before attaching steady-state observers so every tier measures the same 3 turns.
+        for (idx, tid) in threads.iter().enumerate() {
+            let inp = format!("in-scale-{observer_count}-{idx}-0");
+            wait_turn_via_meta(
+                &cluster.runtime,
+                tid,
+                &inp,
+                Instant::now(),
+                Duration::from_secs(60),
+            )
+            .await?;
+        }
+
+        let mut observers = Vec::with_capacity(observer_count);
+        for obs_idx in 0..observer_count {
+            let target = obs_idx % SESSIONS;
+            observers.push(
+                spawn_observer(
+                    Arc::clone(&cluster.runtime),
+                    threads[target].clone(),
+                    keys[target].clone(),
+                    obs_idx,
+                )
+                .await?,
+            );
+        }
+
+        let wall_start = Instant::now();
+        let mut turn_latencies = Vec::with_capacity(SESSIONS * TURNS);
+        for turn_idx in 1..=TURNS {
+            let mut futs = Vec::with_capacity(SESSIONS);
+            for (idx, tid) in threads.iter().enumerate() {
+                let cluster = Arc::clone(&cluster);
+                let tid = tid.clone();
+                let inp = format!("in-scale-{observer_count}-{idx}-{turn_idx}");
+                futs.push(tokio::spawn(async move {
+                    let started = Instant::now();
+                    cluster
+                        .submit_followup(&tid, &format!("scale turn {turn_idx}"), &inp)
+                        .await?;
+                    wait_turn_via_meta(
+                        &cluster.runtime,
+                        &tid,
+                        &inp,
+                        started,
+                        Duration::from_secs(60),
+                    )
+                    .await
+                }));
+            }
+            for f in futs {
+                turn_latencies.push(f.await??);
+            }
+        }
+        let wall_elapsed = wall_start.elapsed();
+        let mut observer_events = 0usize;
+        for obs in observers {
+            obs.cancel.cancel();
+            observer_events += obs.task.await?;
+        }
+
+        let api_requests = cluster.server.state.total_requests.load(Ordering::Relaxed);
+        let (attempts, in_tok, out_tok, admission_gaps, live_gaps) =
+            sum_ledger_for_keys(&cluster.runtime, &keys).await?;
+        let proc_after = ProcSnapshot::read();
+        let cluster = Arc::try_unwrap(cluster)
+            .map_err(|_| anyhow::anyhow!("bench cluster still has references"))?;
+        let shutdown_elapsed = cluster.shutdown().await?;
+
+        ensure!(
+            admission_gaps == 0,
+            "observer_count={observer_count} had {admission_gaps} admission gaps"
+        );
+        let ledger = (attempts, in_tok, out_tok);
+        if let Some(base) = baseline_ledger {
+            ensure!(
+                ledger == base,
+                "observer_count={observer_count} changed reliable ledger: got {ledger:?} vs base {base:?}"
+            );
+            ensure!(
+                Some(api_requests) == baseline_requests,
+                "observer_count={observer_count} changed API request count: got {api_requests} vs base {baseline_requests:?}"
+            );
+        } else {
+            baseline_ledger = Some(ledger);
+            baseline_requests = Some(api_requests);
+        }
+
+        println!(
+            "observers={observer_count:3} | wall={:6.1}ms | p50={:5.1}ms p95={:5.1}ms p99={:5.1}ms | api_req={api_requests} attempts={attempts} in={in_tok} out={out_tok} | obs_ev={observer_events} adm_gap={admission_gaps} live_gap={live_gaps} | cpu={}ms rss={:.1}MiB hwm={:.1}MiB | shutdown={:.1}ms",
+            wall_elapsed.as_secs_f64() * 1000.0,
+            percentile_ms(&turn_latencies, 0.50),
+            percentile_ms(&turn_latencies, 0.95),
+            percentile_ms(&turn_latencies, 1.0),
+            proc_after.cpu_ms.saturating_sub(cpu_before.cpu_ms),
+            proc_after.rss_kib as f64 / 1024.0,
+            proc_after.hwm_kib as f64 / 1024.0,
+            shutdown_elapsed.as_secs_f64() * 1000.0,
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "manual Issue #965 100-agent slow subscribers & burst benchmark; not in CI"]
+async fn perf_hundred_agents_slow_subscribers_and_burst() -> Result<()> {
+    const AGENTS: usize = 100;
+    const CREATE_CONCURRENCY: usize = 16;
+
+    // Part A: Direct shared-Bus 100-Agent burst (>512 ring + >16 KiB ResyncRequired) and retire wakeup.
+    let shared_bus = pl_bus::Bus::new();
+    let mut hosts = Vec::with_capacity(AGENTS);
+    let mut paused_subs = Vec::with_capacity(AGENTS / 4);
+    let mut paused_api_subs = Vec::with_capacity(AGENTS / 4);
+    let mut fast_subs = Vec::with_capacity(AGENTS);
+    for idx in 0..AGENTS {
+        let host = any_agent::thread::AgentHost::start_external_with_bus(
+            format!("burst-agent-{idx}"),
+            shared_bus.clone(),
+        )?;
+        let fast = host.subscribe_events();
+        fast_subs.push(fast);
+        if idx.is_multiple_of(4) {
+            paused_subs.push(host.subscribe_events());
+            paused_api_subs.push(host.subscribe_api_live_signal()?);
+        }
+        hosts.push(host);
+    }
+    // Close the first 25 hosts (25% retired) while their paused & empty subs are still registered.
+    let retire_start = Instant::now();
+    for idx in (0..AGENTS).step_by(4) {
+        hosts[idx].close().await?;
+    }
+    // Every retired paused subscription MUST immediately report Closed on its next poll.
+    let mut retired_closed = 0usize;
+    for sub in &mut paused_subs {
+        let closed = tokio::time::timeout(Duration::from_secs(2), sub.receiver.recv()).await?;
+        ensure!(
+            matches!(closed, Err(pl_bus::RecvError::Closed)),
+            "retired host live subscription must close immediately, got {closed:?}"
+        );
+        retired_closed += 1;
+    }
+    for sub in &mut paused_api_subs {
+        let closed = tokio::time::timeout(Duration::from_secs(2), sub.changed()).await?;
+        ensure!(
+            closed.is_err(),
+            "retired host API_LIVE_CHANGED signal must close immediately"
+        );
+    }
+    let retire_elapsed = retire_start.elapsed();
+    // Close remaining sibling hosts cleanly without closing the shared bus first.
+    for (idx, host) in hosts.into_iter().enumerate() {
+        if idx % 4 != 0 {
+            host.close().await?;
+        }
+    }
+    drop(fast_subs);
+    shared_bus.close();
+
+    // Part B: 100 real StudioRuntime sessions with 25% paused observers under [bench:burst] (>512 chunks + 18 KiB text).
+    let cluster = Arc::new(BenchCluster::start(4, Duration::ZERO).await?);
+    let proc_start = ProcSnapshot::read();
+    let wall_start = Instant::now();
+    let sem = Arc::new(tokio::sync::Semaphore::new(CREATE_CONCURRENCY));
+
+    let mut handles = Vec::with_capacity(AGENTS);
+    for idx in 0..AGENTS {
+        let cluster = Arc::clone(&cluster);
+        let sem = Arc::clone(&sem);
+        handles.push(tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await?;
+            let inp = format!("in-b100-{idx}");
+            let started = Instant::now();
+            let tid = cluster
+                .create_session(
+                    idx % 4,
+                    &format!("Burst100 {idx}"),
+                    &format!("[bench:burst] agent {idx}"),
+                    &inp,
+                )
+                .await?;
+            let key = agent_key_for_thread(&cluster.runtime, &tid).await?;
+            // 25% paused/slow observers hold open subscriptions without draining during the burst.
+            let paused_feed = if idx.is_multiple_of(4) {
+                Some(cluster.runtime.open_conversation_feed(&tid, 16).await?)
+            } else {
+                None
+            };
+            let paused_stat = if idx.is_multiple_of(4) {
+                Some(
+                    cluster
+                        .runtime
+                        .statistics()
+                        .observe_agent_statistics(key.clone(), CancellationToken::new())
+                        .await?,
+                )
+            } else {
+                None
+            };
+
+            let latency = wait_turn_via_meta(
+                &cluster.runtime,
+                &tid,
+                &inp,
+                started,
+                Duration::from_secs(90),
+            )
+            .await?;
+
+            if let Some(feed) = paused_feed {
+                feed.close().await;
+            }
+            if let Some(stat) = paused_stat {
+                let _ = stat.close().await;
+            }
+            Ok::<_, anyhow::Error>((key, latency))
+        }));
+    }
+
+    let mut keys = Vec::with_capacity(AGENTS);
+    let mut latencies = Vec::with_capacity(AGENTS);
+    for h in handles {
+        let (key, lat) = h.await??;
+        keys.push(key);
+        latencies.push(lat);
+    }
+    let wall_elapsed = wall_start.elapsed();
+    let (attempts, in_tok, out_tok, admission_gaps, live_gaps) =
+        sum_ledger_for_keys(&cluster.runtime, &keys).await?;
+    let proc_end = ProcSnapshot::read();
+    let api_requests = cluster.server.state.total_requests.load(Ordering::Relaxed);
+
+    let cluster = Arc::try_unwrap(cluster)
+        .map_err(|_| anyhow::anyhow!("bench cluster still has references"))?;
+    let shutdown_elapsed = cluster.shutdown().await?;
+
+    ensure!(
+        attempts >= AGENTS as u64,
+        "expected >= {AGENTS} committed attempts, got {attempts}"
+    );
+    ensure!(
+        admission_gaps == 0,
+        "expected 0 admission_gaps on non-fault burst, got {admission_gaps}"
+    );
+
+    println!("\n=== [Bench 6] 100 Agents + 25% Paused Subscribers + Burst (>512 / >16 KiB) ===");
+    println!(
+        "Shared-Bus retire wakeup: {retired_closed} paused subs closed in {:.1} ms",
+        retire_elapsed.as_secs_f64() * 1000.0
+    );
+    println!(
+        "100 real sessions: wall={:.1} ms | p50={:.1}ms p95={:.1}ms max={:.1}ms | api_req={api_requests} attempts={attempts} in={in_tok} out={out_tok} | adm_gap={admission_gaps} live_gap={live_gaps} | cpu={}ms rss={:.1}MiB hwm={:.1}MiB threads={} | shutdown={:.1} ms",
+        wall_elapsed.as_secs_f64() * 1000.0,
+        percentile_ms(&latencies, 0.50),
+        percentile_ms(&latencies, 0.95),
+        percentile_ms(&latencies, 1.0),
+        proc_end.cpu_ms.saturating_sub(proc_start.cpu_ms),
+        proc_end.rss_kib as f64 / 1024.0,
+        proc_end.hwm_kib as f64 / 1024.0,
+        proc_end.threads,
+        shutdown_elapsed.as_secs_f64() * 1000.0,
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "manual Issue #965 3-minute RSS soak benchmark; not in CI"]
+async fn perf_three_minute_rss_soak() -> Result<()> {
+    const POOL_SESSIONS: usize = 8;
+    const SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
+    let duration_secs: u64 = std::env::var("ANYWORK_SOAK_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(180);
+    let duration = Duration::from_secs(duration_secs);
+
+    let cluster = Arc::new(BenchCluster::start(2, Duration::from_millis(1)).await?);
+    let mut threads = Vec::with_capacity(POOL_SESSIONS);
+    let mut keys = Vec::with_capacity(POOL_SESSIONS);
+    for idx in 0..POOL_SESSIONS {
+        let inp = format!("in-soak-{idx}-0");
+        let tid = cluster
+            .create_session(idx % 2, &format!("Soak {idx}"), "soak warmup", &inp)
+            .await?;
+        keys.push(agent_key_for_thread(&cluster.runtime, &tid).await?);
+        wait_turn_via_meta(
+            &cluster.runtime,
+            &tid,
+            &inp,
+            Instant::now(),
+            Duration::from_secs(60),
+        )
+        .await?;
+        threads.push(tid);
+    }
+
+    let workers = tokio::runtime::Handle::current().metrics().num_workers();
+    let started = Instant::now();
+    let mut next_sample = started;
+    let mut iter = 0u64;
+    let mut turn_seq = 1u64;
+    let mut samples: Vec<(u64, ProcSnapshot, u64)> = Vec::new();
+    let cpu_start = ProcSnapshot::read().cpu_ms;
+
+    println!(
+        "\n=== [Bench 7] RSS Soak ({duration_secs}s, {POOL_SESSIONS} sessions, workers={workers}) ==="
+    );
+    while started.elapsed() < duration {
+        let idx = (iter as usize) % POOL_SESSIONS;
+        let tid = threads[idx].clone();
+        let key = keys[idx].clone();
+
+        // Repeated subscribe / switch / close churn on all live observation lanes.
+        let mut obs = Vec::with_capacity(4);
+        for lane in 0..4 {
+            obs.push(
+                spawn_observer(Arc::clone(&cluster.runtime), tid.clone(), key.clone(), lane)
+                    .await?,
+            );
+        }
+        // Every 4th iteration runs a real turn while observers are attached.
+        if iter.is_multiple_of(4) {
+            let inp = format!("in-soak-{idx}-{turn_seq}");
+            turn_seq += 1;
+            cluster.submit_followup(&tid, "soak turn", &inp).await?;
+            let _ = wait_turn_via_meta(
+                &cluster.runtime,
+                &tid,
+                &inp,
+                Instant::now(),
+                Duration::from_secs(60),
+            )
+            .await?;
+        } else {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for handle in obs {
+            handle.cancel.cancel();
+            let _ = handle.task.await?;
+        }
+        iter += 1;
+
+        if Instant::now() >= next_sample {
+            let snap = ProcSnapshot::read();
+            let elapsed_s = started.elapsed().as_secs();
+            println!(
+                "soak t={elapsed_s:3}s iter={iter:4} turns={turn_seq:4} rss={:.1}MiB hwm={:.1}MiB threads={} cpu_ms={}",
+                snap.rss_kib as f64 / 1024.0,
+                snap.hwm_kib as f64 / 1024.0,
+                snap.threads,
+                snap.cpu_ms.saturating_sub(cpu_start),
+            );
+            samples.push((elapsed_s, snap, iter));
+            next_sample = Instant::now() + SAMPLE_INTERVAL;
+        }
+    }
+
+    let final_snap = ProcSnapshot::read();
+    let (attempts, in_tok, out_tok, admission_gaps, live_gaps) =
+        sum_ledger_for_keys(&cluster.runtime, &keys).await?;
+    let cluster = Arc::try_unwrap(cluster)
+        .map_err(|_| anyhow::anyhow!("bench cluster still has references"))?;
+    let shutdown_elapsed = cluster.shutdown().await?;
+
+    let warmup_rss = samples
+        .iter()
+        .find(|(t, _, _)| *t >= 30)
+        .or_else(|| samples.first())
+        .map(|(_, s, _)| s.rss_kib)
+        .unwrap_or(final_snap.rss_kib);
+    let rss_delta_mib = (final_snap.rss_kib as f64 - warmup_rss as f64) / 1024.0;
+    println!(
+        "soak summary: iters={iter} attempts={attempts} in={in_tok} out={out_tok} adm_gap={admission_gaps} live_gap={live_gaps} | warmup_rss={:.1}MiB final_rss={:.1}MiB hwm={:.1}MiB delta={rss_delta_mib:+.1}MiB | shutdown={:.1}ms",
+        warmup_rss as f64 / 1024.0,
+        final_snap.rss_kib as f64 / 1024.0,
+        final_snap.hwm_kib as f64 / 1024.0,
+        shutdown_elapsed.as_secs_f64() * 1000.0,
+    );
+    ensure!(
+        admission_gaps == 0,
+        "expected 0 admission gaps during RSS soak, got {admission_gaps}"
     );
     Ok(())
 }

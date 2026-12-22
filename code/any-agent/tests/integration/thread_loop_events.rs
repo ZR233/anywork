@@ -398,14 +398,18 @@ async fn shared_bus_survives_first_owner_close_and_reclaims_key_on_drop() {
     let second_key = second.execution_key();
     assert_ne!(first_key.runtime_epoch, second_key.runtime_epoch);
 
-    let first_sub = first.subscribe_events();
+    let mut first_sub = first.subscribe_events();
     let mut second_sub = second.subscribe_events();
     assert!(bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(first_key.clone())));
     assert!(bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(second_key.clone())));
 
     first.close().await.unwrap();
-    drop(first_sub);
+    assert!(matches!(
+        first_sub.receiver.try_recv(),
+        Err(pl_bus::TryRecvError::Closed)
+    ));
     assert!(!bus.has_subscribers(&any_agent::thread::THREAD_LIVE_EVENTS.at(first_key)));
+    drop(first_sub);
 
     // Second owner sharing the same Bus continues delivering events cleanly.
     second
@@ -456,8 +460,8 @@ async fn slow_subscriber_lags_past_ring_512_without_blocking_owner_or_fast_reade
         slow.receiver.try_recv(),
         Err(pl_bus::TryRecvError::Lagged { .. })
     ));
-    let cold = thread.subscribe_events();
-    assert_eq!(cold.view.inbox.len(), 560);
-    assert!(thread.latest_api_sample().is_none());
+    assert!(slow.resync());
+    assert_eq!(slow.view.inbox.len(), 560);
+    assert!(thread.api_live_cut().sample.is_none());
     thread.close().await.unwrap();
 }

@@ -120,7 +120,8 @@ impl UsageContribution {
     }
 
     /// Builds a preserved lower-bound contribution from an orphan legacy `call_usage_totals`
-    /// summary that has NO matching raw `api_call_ledger` rows. Never used for new receipts.
+    /// summary that has NO matching raw `api_call_ledger` rows. Never fabricates verified API
+    /// calls or marks any field `Complete`. Never used for new receipts.
     #[cfg(feature = "ledger")]
     pub fn from_legacy_summary(summary: &any_agent::thread::UsageSummary) -> Self {
         let mut contribution = Self::default();
@@ -130,7 +131,6 @@ impl UsageContribution {
             let mut coverage = FieldCoverage::default();
             if has_known {
                 coverage.sum = u128::from(value);
-                coverage.non_terminal = 0;
             }
             // Mark legacy_unknown so we never claim Complete or fabricate 0 for missing fields.
             if has_calls || has_known {
@@ -138,13 +138,11 @@ impl UsageContribution {
             }
             coverage
         };
-        if has_calls || totals.prompt_tokens > 0 || totals.completion_tokens > 0 {
+        if has_calls {
             contribution.native_inference_calls = FieldCoverage {
                 sum: u128::from(totals.inference_count),
-                reported: u64::from(has_calls && !summary.diagnostics.counts_overflowed),
-                legacy_unknown: u64::from(
-                    summary.diagnostics.legacy_unknown || summary.diagnostics.counts_overflowed,
-                ),
+                reported: 0,
+                legacy_unknown: 1,
                 ..FieldCoverage::default()
             };
         }
@@ -165,35 +163,114 @@ impl UsageContribution {
                 ..CacheCoverageAccumulator::default()
             };
         }
-        for outcome in &summary.diagnostics.by_outcome {
-            match outcome.outcome {
-                UsageOutcome::Succeeded => {
-                    contribution.native_api_attempts.succeeded = contribution
-                        .native_api_attempts
-                        .succeeded
-                        .saturating_add(outcome.calls);
-                }
-                UsageOutcome::Failed => {
-                    contribution.native_api_attempts.failed = contribution
-                        .native_api_attempts
-                        .failed
-                        .saturating_add(outcome.calls);
-                }
-                UsageOutcome::Cancelled => {
-                    contribution.native_api_attempts.cancelled = contribution
-                        .native_api_attempts
-                        .cancelled
-                        .saturating_add(outcome.calls);
-                }
-                UsageOutcome::Rejected | UsageOutcome::Interrupted => {
-                    contribution.native_api_attempts.unknown = contribution
-                        .native_api_attempts
-                        .unknown
-                        .saturating_add(outcome.calls);
-                }
-            }
-        }
         contribution
+    }
+
+    /// Computes a non-negative `LegacyUsageCarry` lower-bound residual when a thread has BOTH
+    /// a legacy `call_usage_totals` summary AND raw `api_call_ledger` rows (`raw_sum`).
+    ///
+    /// - For each same-unit field where `old > raw`, preserves `old - raw` with
+    ///   `legacy_unknown = 1, reported = 0`, so `raw + carry == max(old, raw)` (confirmable
+    ///   lower bound without blind subtraction, double-counting, fabricated calls, or claiming
+    ///   `Complete`).
+    /// - When `has_undecodable_raw` is true, always returns a carry marking `legacy_unknown = 1`.
+    /// - Returns `None` only when raw ledger fully covers every legacy field and all raw rows
+    ///   decoded cleanly.
+    #[cfg(feature = "ledger")]
+    pub fn legacy_residual(
+        raw_sum: &Self,
+        summary: &any_agent::thread::UsageSummary,
+        has_undecodable_raw: bool,
+    ) -> Option<Self> {
+        let mut carry = Self::default();
+        let mut has_residual = has_undecodable_raw;
+        let residual_field = |raw: &FieldCoverage, old: u64, has_residual: &mut bool| {
+            let mut out = FieldCoverage::default();
+            let old_u128 = u128::from(old);
+            if old_u128 > raw.sum {
+                out.sum = old_u128 - raw.sum;
+                out.legacy_unknown = 1;
+                *has_residual = true;
+            }
+            out
+        };
+        let totals = &summary.totals;
+        carry.measured = PopulationCoverage {
+            input: residual_field(
+                &raw_sum.measured.input,
+                totals.prompt_tokens,
+                &mut has_residual,
+            ),
+            output: residual_field(
+                &raw_sum.measured.output,
+                totals.completion_tokens,
+                &mut has_residual,
+            ),
+            cache_read: residual_field(
+                &raw_sum.measured.cache_read,
+                totals.cached_prompt_tokens,
+                &mut has_residual,
+            ),
+            cache_write: residual_field(
+                &raw_sum.measured.cache_write,
+                totals.cache_write_tokens,
+                &mut has_residual,
+            ),
+            reasoning: residual_field(
+                &raw_sum.measured.reasoning,
+                totals.reasoning_tokens,
+                &mut has_residual,
+            ),
+            total: residual_field(
+                &raw_sum.measured.total,
+                totals.total_tokens,
+                &mut has_residual,
+            ),
+        };
+        let old_calls = u128::from(totals.inference_count);
+        if old_calls > raw_sum.native_inference_calls.sum {
+            carry.native_inference_calls = FieldCoverage {
+                sum: old_calls - raw_sum.native_inference_calls.sum,
+                reported: 0,
+                legacy_unknown: 1,
+                ..FieldCoverage::default()
+            };
+            has_residual = true;
+        }
+        if has_undecodable_raw && carry.native_inference_calls.legacy_unknown == 0 {
+            carry.native_inference_calls.legacy_unknown = 1;
+        }
+        if summary.cache.sample_count > 0
+            && u128::from(summary.cache.sample_count) > raw_sum.cache.sample_count
+        {
+            carry.cache = CacheCoverageAccumulator {
+                legacy_unknown_count: 1,
+                ..CacheCoverageAccumulator::default()
+            };
+            has_residual = true;
+        }
+        has_residual.then_some(carry)
+    }
+
+    /// Accumulates another contribution into `self` (used during ledger rebuild).
+    pub fn merge_from(&mut self, other: &Self) -> Result<(), StatisticsArithmeticError> {
+        let mut acc = AgentUsageAccumulator::default();
+        acc.apply_change(None, Some(self))?;
+        acc.apply_change(None, Some(other))?;
+        let to_counts = |o: Outcomes| OutcomeCounts {
+            succeeded: u64::try_from(o.succeeded).unwrap_or(u64::MAX),
+            failed: u64::try_from(o.failed).unwrap_or(u64::MAX),
+            cancelled: u64::try_from(o.cancelled).unwrap_or(u64::MAX),
+            unknown: u64::try_from(o.unknown).unwrap_or(u64::MAX),
+        };
+        self.native_api_attempts = to_counts(acc.native_api_attempts);
+        self.acp_prompts = to_counts(acc.acp_prompts);
+        self.measured = acc.measured;
+        self.estimated = acc.estimated;
+        self.native_inference_calls = acc.native_inference_calls;
+        self.internal_api_calls = acc.internal_api_calls;
+        self.cache = acc.native_cache_usage;
+        Ok(())
     }
 }
 

@@ -492,7 +492,7 @@ impl AgentProjection {
         self.publish(slot, agent, true);
     }
 
-    /// Clears the active live rate baseline when the foreground `API_LIVE_SAMPLE` finishes or
+    /// Clears the active live rate baseline when the foreground `ApiLiveCut` clears or
     /// clears. Does not affect cumulative usage or durable gaps.
     pub(super) fn clear_live_attempt(&self, agent: &AgentKey, instance_id: &str) {
         let mut slots = self.lock();

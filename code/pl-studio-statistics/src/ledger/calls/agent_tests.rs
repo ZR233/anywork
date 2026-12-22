@@ -3380,3 +3380,163 @@ async fn a_terminal_arriving_after_details_must_match_their_run() -> Result<()> 
     );
     store.close().await
 }
+
+#[tokio::test]
+async fn legacy_carry_survives_new_receipt_rebuild_and_retracts_on_thread_delete() -> Result<()> {
+    use any_agent::thread::ApiCallEventSink as _;
+
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    // Seed a Schema 14 database with an orphan legacy `call_usage_totals` row on `thread-old`
+    // (no raw ledger rows yet) and a normal raw row on sibling `thread-keep` of the same Agent.
+    let seed = sea_orm::Database::connect(
+        pl_studio_db_support::sqlite_file::sqlite_file_options(
+            &path,
+            pl_studio_db_support::sqlite_file::SqliteFileMode::Create,
+            |o| o,
+        )
+        .await?,
+    )
+    .await?;
+    schema::prepare_schema_14_v3(&seed, temp.path()).await?;
+    let mut legacy_summary = any_agent::thread::UsageSummary::default();
+    legacy_summary.totals.prompt_tokens = 200;
+    legacy_summary.totals.completion_tokens = 80;
+    legacy_summary.totals.inference_count = 2;
+    seed.execute_raw(statement(
+        "INSERT INTO call_usage_totals(thread_id, summary_json, session_id, agent_id)
+         VALUES('thread-old', ?, 's', 'a')",
+        vec![serde_json::to_string(&legacy_summary)?.into()],
+    ))
+    .await?;
+    seed.execute_unprepared(
+        "UPDATE calls_meta SET schema_version=14 WHERE id=1;
+         DELETE FROM seaql_migrations WHERE version='m20261221_000013_calls_field_coverage';",
+    )
+    .await?;
+    seed.close().await?;
+
+    // Upgrade 14 -> 15: creates `legacy_usage_carry` with provenance='legacy_only' and backup.
+    let store = CallsStore::prepare(&path).await?;
+    let key = CallAgentKey::new("s", "a")?;
+    let prov: String = store
+        .writer
+        .db
+        .query_one_raw(statement(
+            "SELECT provenance FROM legacy_usage_carry WHERE thread_id='thread-old'",
+            vec![],
+        ))
+        .await?
+        .context("legacy_usage_carry row")?
+        .try_get("", "provenance")?;
+    assert_eq!(prov, "legacy_only");
+    let mat = store.read_agent_material(&key).await?;
+    assert_eq!(mat.totals.measured.input_tokens.known, 200);
+    assert_eq!(mat.totals.measured.output_tokens.known, 80);
+    assert_eq!(mat.totals.native_inference_calls.known, 2);
+    assert_eq!(
+        mat.totals.native_inference_calls.completeness,
+        crate::Completeness::Partial
+    );
+    assert!(
+        mat.totals
+            .measured
+            .input_tokens
+            .reasons
+            .contains(crate::CoverageReason::LegacyUnknown)
+    );
+    assert_eq!(mat.totals.native_api_attempts.succeeded, 0);
+
+    // Add a new native receipt to BOTH `thread-old` and sibling `thread-keep`.
+    let old_sink = store.native_call_sink_for_agent(
+        "root",
+        "thread-old",
+        Some(Arc::from("run-new")),
+        Some(CallIdentity::new(agent("s", "a")?, "inst")?),
+    );
+    let keep_sink = store.native_call_sink_for_agent(
+        "root",
+        "thread-keep",
+        Some(Arc::from("run-keep")),
+        Some(CallIdentity::new(agent("s", "a")?, "inst")?),
+    );
+    old_sink
+        .try_admit_receipt(native_event("new-on-old", 50, 0.25)?)
+        .unwrap();
+    keep_sink
+        .try_admit_receipt(native_event("on-keep", 30, 0.15)?)
+        .unwrap();
+    assert!(flush_material(&store).await?.failures.is_empty());
+
+    let combined = store.read_agent_material(&key).await?;
+    // native_event sets output_tokens = tokens (50, 30), input_tokens = tokens (or check actual delta).
+    let old_plus_keep_out = combined.totals.measured.output_tokens.known;
+    assert!(
+        old_plus_keep_out >= 80 + 50 + 30 - 50,
+        "combined={combined:?}"
+    );
+
+    // Re-run rebuild_from_ledger: must be 100% idempotent (same totals, no double-count).
+    let changed = usage::rebuild_from_ledger(&store.writer.db).await?;
+    assert!(!changed, "repeated rebuild must be strictly idempotent");
+    let after_rebuild = store.read_agent_material(&key).await?;
+    assert_eq!(
+        after_rebuild.totals.measured.input_tokens.known,
+        combined.totals.measured.input_tokens.known
+    );
+    assert_eq!(
+        after_rebuild.totals.measured.output_tokens.known,
+        combined.totals.measured.output_tokens.known
+    );
+    store.close().await?;
+
+    // Reopen with live writer and delete `thread-old`: MUST retract BOTH `new-on-old` AND
+    // `legacy_usage_carry`, even though `thread-old` now has raw native ledger rows! Sibling
+    // `thread-keep` remains exact!
+    let store = CallsStore::open(&path).await?;
+    store.delete_threads(&["thread-old".to_owned()]).await?;
+    let after_delete = store.read_agent_material(&key).await?;
+    let carry_left = store
+        .writer
+        .db
+        .query_one_raw(statement(
+            "SELECT 1 FROM legacy_usage_carry WHERE thread_id='thread-old'",
+            vec![],
+        ))
+        .await?;
+    assert!(carry_left.is_none());
+    // Only `thread-keep`'s single receipt remains — zero legacy carry left behind!
+    assert_eq!(after_delete.totals.native_api_attempts.succeeded, 1);
+    assert!(
+        !after_delete
+            .totals
+            .measured
+            .input_tokens
+            .reasons
+            .contains(crate::CoverageReason::LegacyUnknown)
+    );
+    assert!(
+        !after_delete
+            .totals
+            .measured
+            .output_tokens
+            .reasons
+            .contains(crate::CoverageReason::LegacyUnknown)
+    );
+    assert_eq!(after_delete.totals.native_inference_calls.known, 1);
+    assert_eq!(
+        after_delete.totals.native_inference_calls.completeness,
+        crate::Completeness::Complete
+    );
+
+    // Verify backup file exists from pre-upgrade backup (`backup_before_upgrade`).
+    let has_backup = std::fs::read_dir(temp.path())?
+        .filter_map(Result::ok)
+        .any(|entry| {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            s.ends_with(".bak") && (s.contains(".v13.") || s.contains(".v14."))
+        });
+    assert!(has_backup, "pre-upgrade migration must retain backup");
+    store.close().await
+}

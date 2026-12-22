@@ -296,8 +296,19 @@ impl TurnObserver {
                 },
                 live = self.live.receiver.recv(), if self.live_open && self.turn_id.is_some() => {
                     match live {
-                        Ok(batch) => self.live(&batch),
-                        Err(RecvError::Lagged { .. }) => {},
+                        Ok(batch) => {
+                            if batch.runtime_epoch != self.live.runtime_epoch
+                                || batch.is_resync_required()
+                            {
+                                self.resync_live();
+                            } else if batch.event_seq > self.live.last_event_seq {
+                                self.live.last_event_seq = batch.event_seq;
+                                self.live(&batch);
+                            }
+                        }
+                        Err(RecvError::Lagged { .. }) => {
+                            self.resync_live();
+                        }
                         Err(RecvError::Closed) => self.live_open = false,
                     }
                     Ok(())
@@ -441,6 +452,43 @@ impl TurnObserver {
             self.done = true;
         }
         Ok(())
+    }
+
+    fn resync_live(&mut self) {
+        if !self.live.resync() {
+            self.live_open = false;
+            return;
+        }
+        let Some(turn_id) = &self.turn_id else {
+            return;
+        };
+        let Some(model) = &self.live.view.model_progress else {
+            return;
+        };
+        let belongs_to_turn = self
+            .live
+            .view
+            .attempts
+            .iter()
+            .rev()
+            .find(|attempt| attempt.attempt_id == model.attempt_id)
+            .is_some_and(|attempt| &attempt.turn_id == turn_id);
+        if !belongs_to_turn {
+            return;
+        }
+        for event in self.live.live_baseline() {
+            if let CoreLiveEvent::TextStreamDelta {
+                attempt_id,
+                item_id,
+                text,
+                ..
+            } = event
+                && attempt_id == model.attempt_id
+            {
+                self.items
+                    .push_back(TurnStreamItem::TextReplaced { item_id, text });
+            }
+        }
     }
 
     fn live(&mut self, batch: &crate::thread::LoopEventBatch) {

@@ -80,11 +80,14 @@ pub(super) async fn exists(db: &impl ConnectionTrait, agent: &CallAgentKey) -> R
         .query_one_raw(statement(
             "SELECT 1 AS present FROM api_call_ledger WHERE session_id=? AND agent_id=?
              UNION ALL SELECT 1 FROM legacy_call_usage_summary WHERE session_id=? AND agent_id=?
+             UNION ALL SELECT 1 FROM legacy_usage_carry WHERE session_id=? AND agent_id=?
              UNION ALL SELECT 1 FROM call_usage_totals WHERE session_id=? AND agent_id=?
              UNION ALL SELECT 1 FROM performance_samples WHERE session_id=? AND agent_id=?
              UNION ALL SELECT 1 FROM acp_cost_owners WHERE session_id=? AND agent_id=?
              LIMIT 1",
             [
+                agent.session_id.clone().into(),
+                agent.agent_id.clone().into(),
                 agent.session_id.clone().into(),
                 agent.agent_id.clone().into(),
                 agent.session_id.clone().into(),
@@ -877,6 +880,7 @@ pub(super) async fn read_unattributed_threads(db: &impl ConnectionTrait) -> Resu
         .query_all_raw(statement(
             "SELECT DISTINCT thread_id FROM api_call_ledger WHERE session_id IS NULL
              UNION SELECT DISTINCT thread_id FROM legacy_call_usage_summary WHERE session_id IS NULL
+             UNION SELECT DISTINCT thread_id FROM legacy_usage_carry WHERE session_id IS NULL
              UNION SELECT DISTINCT thread_id FROM call_usage_totals WHERE session_id IS NULL
              UNION SELECT DISTINCT thread_id FROM performance_samples WHERE session_id IS NULL",
             vec![],

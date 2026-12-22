@@ -39,23 +39,43 @@ pub(super) async fn supervise_writer(shared: Arc<CallsWriter>) {
             break;
         }
     }
-    flush_pending_gaps(&shared).await;
+    let _ = flush_pending_gaps(&shared).await;
     drop(diagnostics);
     if let Err(error) = diagnostic_worker.await {
         tracing::warn!(%error, "call diagnostics worker stopped");
     }
 }
 
-async fn flush_pending_gaps(shared: &CallsWriter) {
-    let dirty = shared.progress().gap_records.take_dirty();
-    if dirty.is_empty() {
-        return;
+async fn flush_pending_gaps(shared: &CallsWriter) -> bool {
+    let Some(batch) = shared.progress().gap_records.take_batch(Vec::new()) else {
+        return true;
+    };
+    let result = async {
+        let tx = shared
+            .db
+            .begin_with_config(None, Some(sea_orm::AccessMode::ReadWrite))
+            .await?;
+        let deleted = shared
+            .deleted_agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let _ = gaps::flush_batch_in_tx(&tx, &batch, |s, a| {
+            deleted.contains(&(s.to_owned(), a.to_owned()))
+        })
+        .await?;
+        tx.commit().await?;
+        Ok::<_, anyhow::Error>(())
     }
-    match gaps::upsert_gaps(&shared.db, &dirty).await {
-        Ok(()) => shared.progress().gap_records.ack_flushed(&dirty),
+    .await;
+    match result {
+        Ok(()) => {
+            shared.progress().gap_records.ack_flushed(batch.flush_id);
+            true
+        }
         Err(error) => {
-            tracing::warn!(%error, "failed to flush pending statistics admission gaps");
-            shared.progress().gap_records.restore_dirty(dirty);
+            tracing::warn!(%error, flush_id = batch.flush_id, "failed to flush pending statistics admission gaps; retaining immutable batch for retry");
+            false
         }
     }
 }
@@ -66,12 +86,26 @@ async fn run_writer(
     diagnostics: tokio::sync::mpsc::Sender<Vec<PreparedRecord>>,
 ) {
     let mut retries = 0usize;
+    let mut gap_retries = 0usize;
     loop {
         let stopping = shared.stopping.load(Ordering::Acquire);
         let pressure = queue_pressure(&shared);
         if pressure.mutations == 0 {
-            if shared.progress().gap_records.has_dirty() {
-                flush_pending_gaps(&shared).await;
+            if shared.progress().gap_records.has_unflushed() {
+                if flush_pending_gaps(&shared).await {
+                    gap_retries = 0;
+                } else {
+                    gap_retries = gap_retries.saturating_add(1);
+                    if stopping {
+                        return;
+                    }
+                    let delay_ms = (50u64 << gap_retries.min(6)).min(2_000);
+                    tokio::select! {
+                        () = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                        () = shared.work_notify.notified() => {}
+                    }
+                    continue;
+                }
             }
             if stopping {
                 return;

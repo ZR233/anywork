@@ -360,6 +360,25 @@ impl FeedReadState {
         self.attached_on_open = true;
     }
 
+    fn has_unseen_watch(&self, inner: &FeedInner) -> bool {
+        let Some(active) = self.current.as_ref() else {
+            return false;
+        };
+        let meta_newer = active.meta.borrow().as_ref().is_some_and(|snapshot| {
+            !self.attached_on_open || self.last_meta_rev.is_none_or(|rev| snapshot.revision > rev)
+        });
+        let live_newer = {
+            let cut = active.live.borrow();
+            (!self.attached_on_open || cut.status.revision > self.last_live_rev)
+                && inner.session_meta.qualifies_live(&cut)
+        };
+        meta_newer || live_newer
+    }
+
+    fn should_continue(&self, inner: &FeedInner) -> bool {
+        !self.staged.is_empty() || self.pending_through.is_some() || self.has_unseen_watch(inner)
+    }
+
     fn reset_attachment(&mut self, next: Option<ThreadPresentationSource>, inner: &FeedInner) {
         self.current = next
             .filter(|source| !source.is_closed())
@@ -737,7 +756,7 @@ impl ConversationFeed {
                 },
                 |state, read| match read {
                     FeedRead::Reset(event) => {
-                        if !state.staged.is_empty() || state.pending_through.is_some() {
+                        if state.should_continue(inner) {
                             inner.wake_pull();
                         }
                         PullStep::Deliver(*event)
@@ -747,7 +766,7 @@ impl ConversationFeed {
                             .staged
                             .pop_front()
                             .expect("checked non-empty staged queue");
-                        if !state.staged.is_empty() || state.pending_through.is_some() {
+                        if state.should_continue(inner) {
                             inner.wake_pull();
                         }
                         PullStep::Deliver(event)
@@ -757,8 +776,13 @@ impl ConversationFeed {
                         Ok(DrainOutcome::Emitted { events, through }) => {
                             state.pending_through = Some(through);
                             state.staged.extend(events);
+                            if detach_to.is_none() {
+                                state.stage_watches(inner);
+                            }
                             if let Some(event) = state.staged.pop_front() {
-                                inner.wake_pull();
+                                if state.should_continue(inner) {
+                                    inner.wake_pull();
+                                }
                                 PullStep::Deliver(event)
                             } else {
                                 PullStep::WaitAgain
@@ -781,7 +805,7 @@ impl ConversationFeed {
                                 state.stage_watches(inner);
                             }
                             if let Some(event) = state.staged.pop_front() {
-                                if !state.staged.is_empty() || state.pending_through.is_some() {
+                                if state.should_continue(inner) {
                                     inner.wake_pull();
                                 }
                                 PullStep::Deliver(event)
@@ -1601,6 +1625,78 @@ mod tests {
             .await??;
             writer.await??;
         }
+
+        feed.close().await;
+        source.close();
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn simultaneous_committed_boundary_and_meta_publish_delivers_both_without_extra_wake()
+    -> Result<()> {
+        use crate::history::{HistoryEvent, HistoryEventKind, HistoryTimelineRole};
+
+        let temp = tempfile::tempdir()?;
+        let id = "simultaneous-boundary-meta";
+        let store = HistoryStore::open(
+            &temp.path().join("history.sqlite"),
+            id,
+            HistoryLimits::default(),
+        )
+        .await?;
+        let source = ThreadPresentationSource::open(
+            store.clone(),
+            any_agent::thread::current::RuntimeEpoch::new(),
+        );
+        let mut meta = SessionMetaLayer::empty(id).snapshot();
+        meta.revision = 1;
+        meta.execution_present = true;
+        source.update_session_meta(meta.clone());
+        let feed = crate::timeline::tests::open_test_feed(
+            id,
+            store.reader(),
+            Some(source.clone()),
+            meta.clone(),
+            32,
+        )
+        .await?;
+        for _ in 0..3 {
+            assert!(feed.next_event().await.is_some());
+        }
+
+        // Publish both a committed Boundary row AND a newer SessionMeta before polling next_event().
+        let boundary = HistoryEvent::new(
+            "b-simultaneous",
+            HistoryEventKind::TextCompleted,
+            HistoryTimelineRole::Boundary,
+            10,
+        );
+        let _ = store.accept_batch(&[boundary]).await?;
+        store.flush().await?;
+        meta.revision = 2;
+        meta.execution_present = false;
+        source.update_session_meta(meta);
+
+        // First pull yields the TimelinePatch; the immediately following pull MUST yield
+        // the new SessionMeta within 1s with NO further backend publish.
+        let first = tokio::time::timeout(Duration::from_secs(1), feed.next_event()).await?;
+        assert!(
+            matches!(
+                first,
+                Some(ConversationEvent::Timeline(TimelinePatch::Append { .. }))
+            ),
+            "expected Timeline Append first, got {first:?}"
+        );
+        let second = tokio::time::timeout(Duration::from_secs(1), feed.next_event()).await?;
+        assert!(
+            matches!(
+                second,
+                Some(ConversationEvent::SessionMeta(ref snapshot))
+                    if snapshot.revision == 2 && !snapshot.execution_present
+            ),
+            "expected new SessionMeta immediately after Timeline Append, got {second:?}"
+        );
 
         feed.close().await;
         source.close();

@@ -222,67 +222,66 @@ async fn billed_retry_fixture() -> FixtureServer {
 
 #[tokio::test]
 async fn native_websocket_retry_publishes_two_attempts_for_one_domain_request() {
-    use any_agent::thread::{ApiAttemptOutcome, ApiStatsObservation, AttemptOutcome, CoreEvent};
+    use any_agent::thread::{AttemptOutcome, CoreEvent};
 
     let fixture = billed_retry_fixture().await;
     let thread = thread(&fixture).await;
     let mut domain = thread.subscribe_events();
-    let mut api = thread.subscribe_api_stats();
+    let mut live_signal = thread.subscribe_api_live_signal().unwrap();
+    live_signal.mark_current();
     let outcome = thread
         .run_turn(turn("billed retry", "billed", 1))
         .await
         .unwrap();
     assert_eq!(outcome.model_steps, 1);
 
-    let mut submitted = Vec::new();
-    let mut usage = Vec::new();
-    let mut finished = Vec::new();
-    while let Ok(batch) = api.receiver.try_recv() {
-        assert_eq!(&*batch.request_id, "billed:0");
-        assert_eq!(batch.runtime_epoch, api.runtime_epoch);
-        match &batch.observation {
-            ApiStatsObservation::Submitted => submitted.push(batch.transport_attempt),
-            ApiStatsObservation::Usage {
-                totals,
-                terminal: true,
-            } => {
-                usage.push((batch.transport_attempt, totals.total_tokens));
-            }
-            ApiStatsObservation::Finished(outcome) => {
-                finished.push((batch.transport_attempt, *outcome));
-            }
-            _ => {}
-        }
-    }
-    assert_eq!(submitted.len(), 2);
-    assert_ne!(submitted[0], submitted[1]);
-    assert_eq!(usage, [(submitted[0], Some(14)), (submitted[1], Some(8))]);
-    assert_eq!(
-        finished,
-        [
-            (submitted[0], ApiAttemptOutcome::Failed),
-            (submitted[1], ApiAttemptOutcome::Succeeded),
-        ]
-    );
+    // Foreground ApiLiveCut must have observed transitions and cleared synchronously on turn end.
+    assert!(live_signal.changed().await.is_ok());
+    let final_cut = thread.api_live_cut();
+    assert_eq!(final_cut.runtime_epoch, thread.observation_epoch());
+    assert!(final_cut.revision > 0);
+    assert!(final_cut.sample.is_none());
 
-    let mut commits = Vec::new();
+    let mut inline_commits = 0usize;
+    let mut saw_resync = false;
     while let Ok(batch) = domain.receiver.try_recv() {
+        if batch.is_resync_required() {
+            saw_resync = true;
+        }
         for event in &batch.events {
             if let CoreEvent::Durable(commit) = event
                 && let Some(attempt) = &commit.attempt
-                && let AttemptOutcome::Committed(output) = &attempt.outcome
+                && matches!(attempt.outcome, AttemptOutcome::Committed(_))
             {
-                commits.push(
-                    pl_model::runtime::model_response_receipt(output)
-                        .unwrap()
-                        .unwrap(),
-                );
+                inline_commits += 1;
             }
         }
     }
+    assert!(
+        inline_commits == 1 || saw_resync,
+        "domain stream must either carry the commit or mark resync_required"
+    );
+
+    let effects = thread.effects().await.unwrap();
+    let commits: Vec<_> = effects
+        .iter()
+        .filter_map(|commit| {
+            let attempt = commit.attempt.as_ref()?;
+            let AttemptOutcome::Committed(output) = &attempt.outcome else {
+                return None;
+            };
+            Some(
+                pl_model::runtime::model_response_receipt(output)
+                    .unwrap()
+                    .unwrap(),
+            )
+        })
+        .collect();
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0].response.content.as_deref(), Some("recovered"));
     assert_eq!(commits[0].response.accounting.usage.total_tokens, Some(8));
+    assert_eq!(commits[0].response.orchestration.transport_attempts, 2);
+    assert_eq!(commits[0].response.observation.failed.len(), 1);
 
     let mut summary = thread.snapshot().usage_summary.clone();
     assert_eq!(summary.totals.inference_count, 2);

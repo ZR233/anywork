@@ -1,10 +1,10 @@
 //! Native 适配的共享边界：Agent 身份到存储层身份的转换、绑定 sink 交付原生
-//! `ApiCallEventSink` 的入口，以及按需观察 `API_LIVE_SAMPLE`（`Latest`）的窄接口。
+//! `ApiCallEventSink` 的入口，以及按需观察 `API_LIVE_CHANGED`（`Signal`）与读取 `ApiLiveCut` 的窄接口。
 //!
 //! `LiveForwarder` 及其每执行转发任务已完全删除。Native 终态与 ACP 事实统一经过
 //! [`StatisticsSink::try_submit_fact`] 进入 `CallsStore` 唯一有界队列与 writer。
-//! Live 速率仅在该 Agent 存在活跃观察者时按需订阅 `API_LIVE_SAMPLE`（`Latest`）并读取
-//! `latest_api_sample()` 基线，无观察者零订阅零开销；`Lagged` 只清除 `LiveRateReducer`
+//! Live 速率仅在该 Agent 存在活跃观察者时按需订阅 `API_LIVE_CHANGED`（`Signal`）并拉取
+//! Owner `api_live_cut()` 基线，无观察者零订阅零开销；`Lagged` 只清除 `LiveRateReducer`
 //! 基线并标 `health.live_gap`，永不写入 `statistics_admission_gaps` 或污染 `FieldCoverage`。
 
 use std::sync::Arc;
@@ -24,29 +24,32 @@ use crate::ledger::calls::{CallAgentKey, CallIdentity};
 use super::sink::StatisticsSink;
 use super::{StatisticsService, new_instance_id};
 
-/// Narrow on-demand source for a Native execution's foreground `API_LIVE_SAMPLE` slot.
+use any_agent::thread::ApiLiveCut;
+
+/// Narrow on-demand source for a Native execution's authoritative foreground [`ApiLiveCut`].
 ///
-/// The statistics service attaches a `pl-bus` `Latest` subscription only while the bound agent
-/// has active observers — zero forwarding tasks and zero work when unobserved.
+/// The statistics service attaches a coalescing `Signal` subscription on `API_LIVE_CHANGED`
+/// only while the bound agent has active observers — zero forwarding tasks, zero dual `Latest`
+/// cache, and zero work when unobserved.
 pub trait NativeLiveSource: Send + Sync + std::fmt::Debug {
-    /// Reads the owner's current foreground `ApiLiveSample` synchronously.
-    fn latest_api_sample(&self) -> Option<Arc<ApiLiveSample>>;
-    /// Registers a `Latest` subscription on `API_LIVE_SAMPLE`.
-    /// Call before [`Self::latest_api_sample`] to avoid missing a concurrent update or clear.
-    fn subscribe_api_sample(
+    /// Reads the owner's single authoritative foreground [`ApiLiveCut`] synchronously.
+    fn api_live_cut(&self) -> ApiLiveCut;
+    /// Registers a coalescing `Signal` subscription on `API_LIVE_CHANGED`.
+    /// Call before `mark_current()` + [`Self::api_live_cut`] to avoid missing a concurrent transition.
+    fn subscribe_api_live_signal(
         &self,
-    ) -> Result<pl_bus::Subscription<ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed>;
+    ) -> Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed>;
 }
 
 impl NativeLiveSource for AgentHost {
-    fn latest_api_sample(&self) -> Option<Arc<ApiLiveSample>> {
-        AgentHost::latest_api_sample(self)
+    fn api_live_cut(&self) -> ApiLiveCut {
+        AgentHost::api_live_cut(self)
     }
 
-    fn subscribe_api_sample(
+    fn subscribe_api_live_signal(
         &self,
-    ) -> Result<pl_bus::Subscription<ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed> {
-        AgentHost::subscribe_api_sample(self)
+    ) -> Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed> {
+        AgentHost::subscribe_api_live_signal(self)
     }
 }
 

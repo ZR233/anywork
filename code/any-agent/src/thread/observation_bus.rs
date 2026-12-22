@@ -1,9 +1,9 @@
-//! Typed `pl-bus` channel families and atomic owner observation gate for one Thread incarnation.
+//! Owner-authoritative live observation cuts and typed `pl-bus` families for one Thread incarnation.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::api_stats::{ApiAttemptOutcome, ApiFirstOutput, ApiStatsBatch, ApiStatsSubscription};
+use super::api_stats::{ApiAttemptOutcome, ApiFirstOutput};
 use super::current::RuntimeEpoch;
 use super::loop_events::{LoopEventBatch, LoopEventSubscription};
 use super::{CoreEvent, ThreadSnapshot};
@@ -32,26 +32,19 @@ impl ThreadExecutionKey {
     }
 }
 
-// Ordered, lossy per-incarnation live and durable domain-event notifications.
-// Replaces the bespoke LoopEventBus broadcast::channel(512).
+// Ordered, lossy per-incarnation live and durable domain-event notifications with a per-frame
+// byte budget (`MAX_LOOP_EVENT_BATCH_BYTES`). Retired per-key when the Owner closes.
 pl_bus::channel_family!(
     pub THREAD_LIVE_EVENTS: ThreadExecutionKey => LoopEventBatch,
     Broadcast(512)
 );
 
-// Foreground active API transport latest sample (cumulative/absolute values only).
-// Auxiliary, compaction, and background calls must never overwrite this slot.
+// Coalescing wakeup signal emitted whenever the Owner's single authoritative `ApiLiveCut` changes
+// (including clearing `sample` to `None`). Consumers register Signal -> mark_current -> read
+// `AgentHost::api_live_cut()`, comparing `(runtime_epoch, revision)`.
 pl_bus::channel_family!(
-    pub API_LIVE_SAMPLE: ThreadExecutionKey => ApiLiveSample,
-    Latest
-);
-
-// Narrow diagnostic lane for exact per-attempt transport transitions (Submitted -> Usage -> Finished).
-// Retained for diagnostic consumers such as websocket_recovery tests; zero cost with 0 subscribers
-// because pl-bus allocates channels lazily.
-pl_bus::channel_family!(
-    pub API_TRANSIENT_EVENTS: ThreadExecutionKey => ApiStatsBatch,
-    Broadcast(128)
+    pub API_LIVE_CHANGED: ThreadExecutionKey => (),
+    Signal
 );
 
 /// Lifecycle phase of the foreground API transport attempt carried in [`ApiLiveSample`].
@@ -64,7 +57,7 @@ pub enum ApiLivePhase {
     Finished(ApiAttemptOutcome),
 }
 
-/// Immutable, bounded foreground API live sample shared via `Arc` on `pl-bus`.
+/// Immutable, bounded foreground API live sample owned by `OwnerObservation`.
 ///
 /// Carries only cumulative/absolute values (never fragment deltas) and no business handles,
 /// callbacks, or snapshot chains.
@@ -89,16 +82,37 @@ pub struct ApiLiveSample {
     pub foreground: bool,
 }
 
+/// Single authoritative cut of an owner incarnation's foreground API live state.
+///
+/// `sample: None` explicitly means there is no active foreground attempt; `revision` increments
+/// monotonically on every state transition (including clears to `None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiLiveCut {
+    pub runtime_epoch: RuntimeEpoch,
+    pub revision: u64,
+    pub sample: Option<Arc<ApiLiveSample>>,
+}
+
+#[derive(Debug)]
+struct ForegroundSlot {
+    turn_id: Arc<str>,
+    request_id: Arc<str>,
+    context_size_tokens: Option<u64>,
+    /// Highest `transport_attempt` accepted for this foreground request.
+    active_attempt: Option<u32>,
+    /// Once true, late telemetry from `active_attempt` is ignored; only a higher attempt's
+    /// `Connecting`/`Submitted` may start a retry on the same request.
+    attempt_finished: bool,
+}
+
 #[derive(Debug)]
 struct PublicationState {
     view: Arc<ThreadSnapshot>,
     event_seq: u64,
     api_seq: u64,
-    /// `(turn_id, request_id)` currently allowed to publish to the foreground `API_LIVE_SAMPLE` slot.
-    foreground_request: Option<(Arc<str>, Arc<str>)>,
-    /// Context window capacity captured when the current foreground request was bound.
-    foreground_context_size: Option<u64>,
-    /// Authoritative latest foreground API sample owned here (survives 0 subscribers and `Latest` overwrites).
+    api_live_revision: u64,
+    foreground: Option<ForegroundSlot>,
+    /// Single authoritative foreground API sample (no second copy in `pl-bus`).
     active_api_sample: Option<Arc<ApiLiveSample>>,
     closed: bool,
 }
@@ -107,7 +121,7 @@ struct PublicationState {
 #[derive(Debug, Default)]
 pub(super) struct ObservationMetrics {
     published_batches: AtomicU64,
-    published_api_samples: AtomicU64,
+    api_live_notifications: AtomicU64,
 }
 
 impl ObservationMetrics {
@@ -115,28 +129,27 @@ impl ObservationMetrics {
         self.published_batches.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(super) fn record_api_sample(&self) {
-        self.published_api_samples.fetch_add(1, Ordering::Relaxed);
+    pub(super) fn record_api_live_notify(&self) {
+        self.api_live_notifications.fetch_add(1, Ordering::Relaxed);
     }
 
     #[cfg(test)]
     pub(super) fn snapshot(&self) -> (u64, u64) {
         (
             self.published_batches.load(Ordering::Relaxed),
-            self.published_api_samples.load(Ordering::Relaxed),
+            self.api_live_notifications.load(Ordering::Relaxed),
         )
     }
 }
 
-/// Owner-side coordinator combining a shared/owned `pl_bus::Bus` with the short synchronous
-/// `publication_gate` required for atomic subscribe-then-baseline cuts.
+/// Owner-side authoritative observation state paired with a shared or owned `pl_bus::Bus`.
 ///
-/// Lock ordering invariant: always acquires `publication_gate` before calling into `pl_bus::Bus`
-/// (which acquires its internal registry mutex and returns immediately without callbacks).
-/// Never holds `publication_gate` across `.await`; old `Arc<ThreadSnapshot>` and `Arc<ApiLiveSample>`
-/// values are always dropped outside the lock.
+/// Lock ordering invariant: `publication_gate` is always acquired before calling into `pl_bus::Bus`
+/// (which acquires its internal registry mutex and returns without callbacks). Never holds
+/// `publication_gate` across `.await`; old `Arc<ThreadSnapshot>` and `Arc<ApiLiveSample>` values
+/// and `pl_bus::Bus::notify` / `retire` calls run outside the lock.
 #[derive(Debug)]
-pub(super) struct OwnerObservationBus {
+pub(super) struct OwnerObservation {
     bus: pl_bus::Bus,
     owns_bus: bool,
     key: ThreadExecutionKey,
@@ -144,7 +157,7 @@ pub(super) struct OwnerObservationBus {
     metrics: ObservationMetrics,
 }
 
-impl OwnerObservationBus {
+impl OwnerObservation {
     pub(super) fn new(
         thread_id: &str,
         runtime_epoch: RuntimeEpoch,
@@ -160,8 +173,8 @@ impl OwnerObservationBus {
                 view: initial_view,
                 event_seq: 0,
                 api_seq: 0,
-                foreground_request: None,
-                foreground_context_size: None,
+                api_live_revision: 0,
+                foreground: None,
                 active_api_sample: None,
                 closed: false,
             }),
@@ -177,43 +190,47 @@ impl OwnerObservationBus {
         self.key.runtime_epoch
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        self.publication_gate
+            .lock()
+            .unwrap_or_else(unlock_poisoned)
+            .closed
+    }
+
     #[cfg(test)]
     pub(super) fn metrics(&self) -> &ObservationMetrics {
         &self.metrics
     }
 
-    fn closed_subscription<K, T, P>(key: pl_bus::ChannelKey<K, T, P>) -> pl_bus::Subscription<T, P>
-    where
-        K: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
-        T: Send + Sync + 'static,
-        P: pl_bus::Policy,
-    {
-        let closed = pl_bus::Bus::new();
-        let sub = closed
-            .subscribe(key)
-            .expect("fresh local bus is open before close");
-        closed.close();
-        sub
+    fn notify_api_live_changed(&self) {
+        if self
+            .bus
+            .notify(API_LIVE_CHANGED.at(self.key.clone()))
+            .is_ok()
+        {
+            self.metrics.record_api_live_notify();
+        }
     }
 
     /// Registers on `THREAD_LIVE_EVENTS` before cloning the baseline snapshot and `event_seq`.
     /// Any batch with `event_seq <= last_event_seq` is already reflected in `view`; any batch
     /// with `event_seq > last_event_seq` is guaranteed to arrive on `receiver` in ascending order.
-    pub(super) fn subscribe_events(&self) -> LoopEventSubscription {
+    pub(super) fn subscribe_events(self: &Arc<Self>) -> LoopEventSubscription {
         let key = THREAD_LIVE_EVENTS.at(self.key.clone());
         let state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
         let receiver = if state.closed {
-            Self::closed_subscription(key)
+            pl_bus::Subscription::closed()
         } else {
             self.bus
-                .subscribe(key.clone())
-                .unwrap_or_else(|_| Self::closed_subscription(key))
+                .subscribe(key)
+                .unwrap_or_else(|_| pl_bus::Subscription::closed())
         };
         LoopEventSubscription {
             runtime_epoch: self.key.runtime_epoch,
             last_event_seq: state.event_seq,
             view: Arc::clone(&state.view),
             receiver,
+            owner: Arc::downgrade(self),
         }
     }
 
@@ -249,31 +266,12 @@ impl OwnerObservationBus {
         }
     }
 
-    /// Subscribes to the narrow diagnostic `API_TRANSIENT_EVENTS` lane.
-    pub(super) fn subscribe_api_stats(&self) -> ApiStatsSubscription {
-        let key = API_TRANSIENT_EVENTS.at(self.key.clone());
-        let state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
-        let receiver = if state.closed {
-            Self::closed_subscription(key)
-        } else {
-            self.bus
-                .subscribe(key.clone())
-                .unwrap_or_else(|_| Self::closed_subscription(key))
-        };
-        ApiStatsSubscription {
-            runtime_epoch: self.key.runtime_epoch,
-            last_api_seq: state.api_seq,
-            receiver,
-        }
-    }
-
-    /// Registers a `Latest` subscription on `API_LIVE_SAMPLE`.
-    /// Callers must call this *before* reading [`Self::latest_api_sample`] to avoid missing
-    /// a concurrent update or finish/clear transition.
-    pub(super) fn subscribe_api_sample(
+    /// Registers a coalescing `Signal` subscription on `API_LIVE_CHANGED`.
+    /// Callers must register -> `mark_current()` -> read [`Self::api_live_cut`].
+    pub(super) fn subscribe_api_live_signal(
         &self,
-    ) -> Result<pl_bus::Subscription<ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed> {
-        let key = API_LIVE_SAMPLE.at(self.key.clone());
+    ) -> Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed> {
+        let key = API_LIVE_CHANGED.at(self.key.clone());
         let state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
         if state.closed {
             return Err(pl_bus::BusClosed);
@@ -281,14 +279,18 @@ impl OwnerObservationBus {
         self.bus.subscribe(key)
     }
 
-    /// Reads the owner's current foreground `ApiLiveSample` synchronously.
-    pub(super) fn latest_api_sample(&self) -> Option<Arc<ApiLiveSample>> {
+    /// Reads the owner's single authoritative [`ApiLiveCut`] synchronously.
+    pub(super) fn api_live_cut(&self) -> ApiLiveCut {
         let state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
-        state.active_api_sample.clone()
+        ApiLiveCut {
+            runtime_epoch: self.key.runtime_epoch,
+            revision: state.api_live_revision,
+            sample: state.active_api_sample.clone(),
+        }
     }
 
     /// Marks `(turn_id, request_id)` as the active foreground request and clears any prior
-    /// foreground sample synchronously.
+    /// foreground sample synchronously (notifying `API_LIVE_CHANGED` if a sample was cleared).
     pub(super) fn bind_foreground(
         self: &Arc<Self>,
         turn_id: &str,
@@ -298,21 +300,37 @@ impl OwnerObservationBus {
         let turn_id: Arc<str> = Arc::from(turn_id);
         let request_id: Arc<str> = Arc::from(request_id);
         let old_sample;
+        let notify;
         {
             let mut state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
             old_sample = state.active_api_sample.take();
+            notify = old_sample.is_some() && !state.closed;
+            if notify {
+                state.api_live_revision = state
+                    .api_live_revision
+                    .checked_add(1)
+                    .expect("api live revision exhausted");
+            }
             if !state.closed {
-                state.foreground_request = Some((Arc::clone(&turn_id), Arc::clone(&request_id)));
-                state.foreground_context_size = context_size_tokens;
+                state.foreground = Some(ForegroundSlot {
+                    turn_id: Arc::clone(&turn_id),
+                    request_id: Arc::clone(&request_id),
+                    context_size_tokens,
+                    active_attempt: None,
+                    attempt_finished: false,
+                });
             }
         }
         drop(old_sample);
+        if notify {
+            self.notify_api_live_changed();
+        }
         super::api_stats::ApiTelemetrySink::new(Arc::downgrade(self), turn_id, request_id, true)
     }
 
     /// Creates a non-foreground telemetry sink (aux, compaction, background) that can never
-    /// overwrite `API_LIVE_SAMPLE` or `active_api_sample`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// modify the foreground `ApiLiveCut`.
+    #[cfg(test)]
     pub(super) fn bind_background(
         self: &Arc<Self>,
         turn_id: &str,
@@ -326,46 +344,70 @@ impl OwnerObservationBus {
         )
     }
 
-    /// Synchronously clears the foreground slot if it still belongs to `request_id`
-    /// (even with 0 subscribers or if a `Latest` bus value was overwritten).
+    /// Synchronously clears the foreground slot if it still belongs to `request_id`,
+    /// advancing `api_live_revision` and notifying `API_LIVE_CHANGED` if a sample was cleared.
     pub(super) fn clear_foreground(&self, request_id: &str) {
         let old_sample;
+        let notify;
         {
             let mut state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
             if state
-                .foreground_request
+                .foreground
                 .as_ref()
-                .is_some_and(|(_, active)| active.as_ref() == request_id)
+                .is_some_and(|slot| slot.request_id.as_ref() == request_id)
             {
-                state.foreground_request = None;
-                state.foreground_context_size = None;
+                state.foreground = None;
                 old_sample = state.active_api_sample.take();
+                notify = old_sample.is_some() && !state.closed;
+                if notify {
+                    state.api_live_revision = state
+                        .api_live_revision
+                        .checked_add(1)
+                        .expect("api live revision exhausted");
+                }
             } else {
                 old_sample = None;
+                notify = false;
             }
         }
         drop(old_sample);
+        if notify {
+            self.notify_api_live_changed();
+        }
     }
 
-    /// Synchronously clears the foreground slot on cancellation, close, or execution end.
+    /// Synchronously clears the foreground slot on cancellation, close, or execution end,
+    /// advancing `api_live_revision` and notifying `API_LIVE_CHANGED` if a sample was cleared.
     pub(super) fn clear_active_api_sample(&self) {
         let old_sample;
+        let notify;
         {
             let mut state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
-            state.foreground_request = None;
-            state.foreground_context_size = None;
+            state.foreground = None;
             old_sample = state.active_api_sample.take();
+            notify = old_sample.is_some() && !state.closed;
+            if notify {
+                state.api_live_revision = state
+                    .api_live_revision
+                    .checked_add(1)
+                    .expect("api live revision exhausted");
+            }
         }
         drop(old_sample);
+        if notify {
+            self.notify_api_live_changed();
+        }
     }
 
-    /// Publishes one transport telemetry observation.
+    /// Updates the owner's single authoritative foreground [`ApiLiveCut`].
     ///
-    /// - Diagnostic `API_TRANSIENT_EVENTS` is published only when subscribed (lazy zero-cost).
-    /// - Foreground `API_LIVE_SAMPLE` and `active_api_sample` are updated only when
-    ///   `foreground == true` and `(turn_id, request_id)` still owns the owner's foreground slot.
-    /// - On `Finished`, publishes the terminal sample to active subscribers and clears
-    ///   `active_api_sample` synchronously so cold readers never see a finished attempt.
+    /// - Non-foreground sinks (aux, compaction, background) are ignored.
+    /// - Strict `(turn_id, request_id, transport_attempt)` attribution ensures late callbacks
+    ///   from a superseded request or an already-finished attempt cannot resurrect cleared state.
+    /// - A retry on the same request begins only via a higher `transport_attempt`'s
+    ///   `Connecting` or `Submitted` observation.
+    /// - `Finished` clears `active_api_sample` to `None`, increments `api_live_revision`, and
+    ///   notifies `API_LIVE_CHANGED` outside the lock.
     pub(super) fn publish_api_telemetry(
         &self,
         turn_id: &Arc<str>,
@@ -375,29 +417,55 @@ impl OwnerObservationBus {
         elapsed_ms: u64,
         observation: ApiStatsObservation,
     ) {
-        let live_key = API_LIVE_SAMPLE.at(self.key.clone());
-        let transient_key = API_TRANSIENT_EVENTS.at(self.key.clone());
+        if !foreground {
+            return;
+        }
         let old_sample;
-        let mut published_sample = false;
+        let mut notify = false;
         {
             let mut state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
             if state.closed {
                 return;
             }
-            let Some(sequence) = state.api_seq.checked_add(1) else {
+            let Some(slot) = state.foreground.as_mut() else {
                 return;
             };
-            state.api_seq = sequence;
+            if slot.turn_id != *turn_id || slot.request_id != *request_id {
+                return;
+            }
+            let is_attempt_start = matches!(
+                observation,
+                ApiStatsObservation::Connecting | ApiStatsObservation::Submitted
+            );
+            match slot.active_attempt {
+                Some(active) if transport_attempt < active => return,
+                Some(active) if transport_attempt == active && slot.attempt_finished => return,
+                Some(active) if transport_attempt > active => {
+                    if !is_attempt_start {
+                        return;
+                    }
+                    slot.active_attempt = Some(transport_attempt);
+                    slot.attempt_finished = false;
+                }
+                Some(_) => {}
+                None => {
+                    slot.active_attempt = Some(transport_attempt);
+                    slot.attempt_finished = false;
+                }
+            }
+            let context_size_tokens = slot.context_size_tokens;
 
-            let is_active_foreground = foreground
-                && state
-                    .foreground_request
-                    .as_ref()
-                    .is_some_and(|(active_turn, active_req)| {
-                        active_turn == turn_id && active_req == request_id
-                    });
-
-            if is_active_foreground {
+            if matches!(observation, ApiStatsObservation::Finished(_)) {
+                slot.attempt_finished = true;
+                old_sample = state.active_api_sample.take();
+                if old_sample.is_some() {
+                    state.api_live_revision = state
+                        .api_live_revision
+                        .checked_add(1)
+                        .expect("api live revision exhausted");
+                    notify = true;
+                }
+            } else {
                 let prev_same_attempt = state.active_api_sample.as_deref().filter(|prev| {
                     prev.request_id == *request_id && prev.transport_attempt == transport_attempt
                 });
@@ -431,14 +499,28 @@ impl OwnerObservationBus {
                                 Some(analysis.status),
                             )
                         }
-                        ApiStatsObservation::Finished(outcome) => (
-                            ApiLivePhase::Finished(*outcome),
-                            prev_same_attempt.and_then(|p| p.cumulative_output_tokens),
-                            prev_same_attempt.and_then(|p| p.context_used_tokens),
-                            prev_same_attempt.and_then(|p| p.usage_status),
-                        ),
+                        ApiStatsObservation::Finished(_) => unreachable!("handled above"),
                     };
-                let is_finished = matches!(phase, ApiLivePhase::Finished(_));
+
+                let unchanged = prev_same_attempt.is_some_and(|prev| {
+                    prev.phase == phase
+                        && prev.elapsed_ms == elapsed_ms
+                        && prev.cumulative_output_tokens == cumulative_output_tokens
+                        && prev.context_used_tokens == context_used_tokens
+                        && prev.context_size_tokens == context_size_tokens
+                        && prev.usage_status == usage_status
+                });
+                if unchanged {
+                    return;
+                }
+                let Some(sequence) = state.api_seq.checked_add(1) else {
+                    return;
+                };
+                state.api_seq = sequence;
+                state.api_live_revision = state
+                    .api_live_revision
+                    .checked_add(1)
+                    .expect("api live revision exhausted");
                 let sample = ApiLiveSample {
                     thread_id: Arc::clone(&self.key.thread_id),
                     runtime_epoch: self.key.runtime_epoch,
@@ -450,60 +532,49 @@ impl OwnerObservationBus {
                     elapsed_ms,
                     cumulative_output_tokens,
                     context_used_tokens,
-                    context_size_tokens: state.foreground_context_size,
+                    context_size_tokens,
                     usage_status,
                     foreground: true,
                 };
-                if self.bus.has_subscribers(&live_key) {
-                    let _ = self.bus.publish(live_key, sample.clone());
-                    published_sample = true;
-                }
-                if is_finished {
-                    old_sample = state.active_api_sample.take();
-                } else {
-                    old_sample = state.active_api_sample.replace(Arc::new(sample));
-                }
-            } else {
-                old_sample = None;
-            }
-
-            if self.bus.has_subscribers(&transient_key) {
-                let batch = ApiStatsBatch {
-                    thread_id: Arc::clone(&self.key.thread_id),
-                    runtime_epoch: self.key.runtime_epoch,
-                    turn_id: Arc::clone(turn_id),
-                    request_id: Arc::clone(request_id),
-                    transport_attempt,
-                    api_seq: sequence,
-                    elapsed_ms,
-                    observation,
-                };
-                let _ = self.bus.publish(transient_key, batch);
+                old_sample = state.active_api_sample.replace(Arc::new(sample));
+                notify = true;
             }
         }
         drop(old_sample);
-        if published_sample {
-            self.metrics.record_api_sample();
+        if notify {
+            self.notify_api_live_changed();
         }
     }
 
     /// Closes this owner's observation endpoint.
     ///
-    /// Always marks `state.closed = true` and clears the foreground sample synchronously.
-    /// Calls `bus.close()` ONLY when `owns_bus == true` (standalone `AgentHost` instances).
-    /// Shared buses injected from `StudioRuntime` are closed only by `StudioRuntime` shutdown.
+    /// Marks `state.closed = true`, clears the foreground cut synchronously (advancing revision
+    /// if occupied), and retires this owner's own keys on the `pl-bus` so waiting and buffered
+    /// subscribers terminate immediately with `Closed`. Calls `bus.close()` ONLY when
+    /// `owns_bus == true` (standalone `AgentHost` instances).
     pub(super) fn close(&self) {
         let old_sample;
         {
             let mut state = self.publication_gate.lock().unwrap_or_else(unlock_poisoned);
+            if state.closed {
+                return;
+            }
             state.closed = true;
-            state.foreground_request = None;
-            state.foreground_context_size = None;
+            state.foreground = None;
             old_sample = state.active_api_sample.take();
+            if old_sample.is_some() {
+                state.api_live_revision = state
+                    .api_live_revision
+                    .checked_add(1)
+                    .expect("api live revision exhausted");
+            }
         }
         drop(old_sample);
         if self.owns_bus {
             self.bus.close();
+        } else {
+            self.bus.retire(THREAD_LIVE_EVENTS.at(self.key.clone()));
+            self.bus.retire(API_LIVE_CHANGED.at(self.key.clone()));
         }
     }
 }
@@ -513,11 +584,12 @@ mod tests {
     use super::*;
     use crate::model::ModelUsage;
     use pl_bus::{Bus, RecvError, TryRecvError};
+    use std::time::Duration;
 
     #[test]
     fn atomic_subscribe_then_publish_cut_drops_old_view_outside_lock() {
         let bus = Bus::new();
-        let owner = Arc::new(OwnerObservationBus::new(
+        let owner = Arc::new(OwnerObservation::new(
             "thread",
             RuntimeEpoch::new(),
             Arc::default(),
@@ -551,64 +623,109 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_one_owner_on_shared_bus_terminates_its_subscribers_immediately() {
+        let shared = Bus::new();
+        let view = Arc::new(ThreadSnapshot::default());
+        let owner_a = Arc::new(OwnerObservation::new(
+            "owner-a",
+            RuntimeEpoch::new(),
+            Arc::clone(&view),
+            shared.clone(),
+            false,
+        ));
+        let owner_b = Arc::new(OwnerObservation::new(
+            "owner-b",
+            RuntimeEpoch::new(),
+            Arc::clone(&view),
+            shared.clone(),
+            false,
+        ));
+
+        let mut a_wait = owner_a.subscribe_events();
+        let mut a_buf = owner_a.subscribe_events();
+        let mut a_sig = owner_a.subscribe_api_live_signal().unwrap();
+        let mut b_sub = owner_b.subscribe_events();
+
+        // Buffer one frame on A's slow subscriber while a_wait stays empty/pending.
+        owner_a.publish_events(Arc::clone(&view), vec![]);
+        assert_eq!(a_wait.receiver.recv().await.unwrap().event_seq, 1);
+        a_sig.mark_current();
+
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let waiters = tokio::spawn(async move {
+            let mut f1 = Box::pin(a_wait.receiver.recv());
+            let mut f2 = Box::pin(a_sig.changed());
+            assert!(futures::poll!(&mut f1).is_pending());
+            assert!(futures::poll!(&mut f2).is_pending());
+            ready_tx.send(()).unwrap();
+            (f1.await, f2.await)
+        });
+        ready_rx.await.unwrap();
+
+        owner_a.close();
+        let (r1, r2) = tokio::time::timeout(Duration::from_secs(5), waiters)
+            .await
+            .expect("owner close must wake all waiting subscriptions on shared Bus")
+            .unwrap();
+        assert_eq!(r1.err(), Some(RecvError::Closed));
+        assert_eq!(r2, Err(RecvError::Closed));
+        assert!(matches!(
+            a_buf.receiver.try_recv(),
+            Err(TryRecvError::Closed)
+        ));
+        // Owner A cannot revive or admit new subscriptions after close.
+        assert!(owner_a.subscribe_api_live_signal().is_err());
+        let mut post_close = owner_a.subscribe_events();
+        assert!(matches!(
+            post_close.receiver.try_recv(),
+            Err(TryRecvError::Closed)
+        ));
+        assert!(!post_close.resync());
+
+        // Owner B on the same shared Bus continues unaffected.
+        owner_b.publish_events(Arc::clone(&view), vec![]);
+        assert_eq!(b_sub.receiver.recv().await.unwrap().event_seq, 1);
+        owner_b.close();
+        shared.close();
+    }
+
     #[test]
-    fn lagged_readers_do_not_interfere_across_lanes_or_receivers() {
+    fn lagged_readers_do_not_interfere_across_receivers() {
         let bus = Bus::new();
         let epoch = RuntimeEpoch::new();
         let view = Arc::new(ThreadSnapshot::default());
-        let owner = Arc::new(OwnerObservationBus::new(
+        let owner = Arc::new(OwnerObservation::new(
             "thread",
             epoch,
             Arc::clone(&view),
             bus,
             true,
         ));
-        let stats_sink = owner.bind_foreground("turn", "logical-request", Some(4096));
         let mut domain_fast = owner.subscribe_events().receiver;
         let mut domain_slow = owner.subscribe_events().receiver;
-        let mut stats_rx = owner.subscribe_api_stats().receiver;
 
-        // Flood transient API lane beyond its 128-frame ring without touching domain lane.
-        for time in 0..300u64 {
-            stats_sink.publish(1, time, ApiStatsObservation::Submitted);
-        }
-        owner.publish_events(Arc::clone(&view), vec![]);
-        assert!(matches!(
-            stats_rx.try_recv(),
-            Err(TryRecvError::Lagged { .. })
-        ));
-        assert_eq!(domain_fast.try_recv().unwrap().event_seq, 1);
-        assert_eq!(domain_slow.try_recv().unwrap().event_seq, 1);
-
-        // Flood domain lane beyond its 512-frame ring: slow lags, fast stays exact.
-        let mut stats_rx = owner.subscribe_api_stats().receiver;
         for step in 0..600u64 {
             owner.publish_events(Arc::clone(&view), vec![]);
             let batch = domain_fast.try_recv().unwrap();
-            assert_eq!(batch.event_seq, step + 2);
+            assert_eq!(batch.event_seq, step + 1);
         }
-        stats_sink.publish(2, 0, ApiStatsObservation::Submitted);
         assert!(matches!(
             domain_slow.try_recv(),
             Err(TryRecvError::Lagged { .. })
         ));
-        let sample = stats_rx.try_recv().unwrap();
-        assert_eq!(&*sample.request_id, "logical-request");
-        assert_eq!(sample.transport_attempt, 2);
-        assert_eq!(sample.runtime_epoch, epoch);
 
         let fresh = owner.subscribe_events();
         let mut final_rx = fresh.receiver;
         owner.close();
         assert!(matches!(final_rx.try_recv(), Err(TryRecvError::Closed)));
-        assert!(matches!(stats_rx.try_recv(), Err(TryRecvError::Closed)));
     }
 
     #[tokio::test]
     async fn fanout_zero_one_ten_hundred_subscribers_and_reclaim_on_drop() {
         let bus = Bus::new();
         let view = Arc::new(ThreadSnapshot::default());
-        let owner = Arc::new(OwnerObservationBus::new(
+        let owner = Arc::new(OwnerObservation::new(
             "fanout",
             RuntimeEpoch::new(),
             Arc::clone(&view),
@@ -616,7 +733,6 @@ mod tests {
             false,
         ));
 
-        // 0 subscribers: no channel created, no batch published to bus.
         owner.publish_events(Arc::clone(&view), vec![]);
         assert_eq!(owner.metrics().snapshot().0, 0);
         assert!(!bus.has_subscribers(&THREAD_LIVE_EVENTS.at(owner.key().clone())));
@@ -636,39 +752,26 @@ mod tests {
             );
         }
 
-        // Shared bus stays open when non-owning owner closes.
         owner.close();
-        let other = Arc::new(OwnerObservationBus::new(
-            "other-thread",
-            RuntimeEpoch::new(),
-            Arc::clone(&view),
-            bus.clone(),
-            false,
-        ));
-        let mut other_sub = other.subscribe_events();
-        other.publish_events(Arc::clone(&view), vec![]);
-        assert_eq!(other_sub.receiver.recv().await.unwrap().event_seq, 1);
-        assert!(owner.subscribe_api_sample().is_err());
-        drop(other_sub);
-        other.close();
         bus.close();
     }
 
     #[tokio::test]
-    async fn api_live_sample_skips_to_latest_and_isolates_background_calls() {
+    async fn api_live_cut_single_source_strict_attribution_and_signal_recovery() {
         let bus = Bus::new();
-        let owner = Arc::new(OwnerObservationBus::new(
+        let epoch = RuntimeEpoch::new();
+        let owner = Arc::new(OwnerObservation::new(
             "sample-thread",
-            RuntimeEpoch::new(),
+            epoch,
             Arc::default(),
             bus,
             true,
         ));
-        let fg = owner.bind_foreground("turn-1", "req-fg", Some(8192));
+        let fg_a = owner.bind_foreground("turn-1", "req-a", Some(8192));
         let aux = owner.bind_background("turn-1", "req-aux");
 
-        // Cold updates with 0 subscribers still update owner's authoritative latest_api_sample.
-        fg.publish(
+        // Zero-observer update is visible on first read.
+        fg_a.publish(
             0,
             10,
             ApiStatsObservation::Usage {
@@ -681,16 +784,18 @@ mod tests {
                 terminal: false,
             },
         );
-        let cold = owner.latest_api_sample().expect("foreground sample kept");
-        assert_eq!(cold.cumulative_output_tokens, Some(25));
+        let cold = owner.api_live_cut();
+        assert_eq!(cold.runtime_epoch, epoch);
+        let cold_sample = cold.sample.expect("foreground sample kept");
+        assert_eq!(cold_sample.cumulative_output_tokens, Some(25));
         assert_eq!(
-            cold.context_used_tokens, None,
+            cold_sample.context_used_tokens, None,
             "non-terminal must not update context gauge"
         );
-        assert_eq!(cold.context_size_tokens, Some(8192));
-        assert!(cold.foreground);
+        assert_eq!(cold_sample.context_size_tokens, Some(8192));
+        let rev_after_usage = cold.revision;
 
-        // Background/aux calls MUST NOT overwrite the foreground slot.
+        // Background/aux calls never modify the foreground cut or notify.
         aux.publish(
             0,
             15,
@@ -704,59 +809,97 @@ mod tests {
                 terminal: true,
             },
         );
-        let still_fg = owner.latest_api_sample().unwrap();
-        assert_eq!(&*still_fg.request_id, "req-fg");
-        assert_eq!(still_fg.cumulative_output_tokens, Some(25));
+        assert_eq!(owner.api_live_cut().revision, rev_after_usage);
 
-        // Latest subscriber sees only the newest intermediate value after burst.
-        let mut sub = owner.subscribe_api_sample().unwrap();
-        for out in [30u64, 40, 50, 60] {
-            fg.publish(
-                0,
-                out,
-                ApiStatsObservation::Usage {
-                    totals: ModelUsage {
-                        input_tokens: Some(100),
-                        output_tokens: Some(out),
-                        total_tokens: Some(100 + out),
-                        ..Default::default()
-                    },
-                    terminal: false,
-                },
-            );
-        }
-        let latest = sub.recv().await.unwrap();
-        assert_eq!(latest.cumulative_output_tokens, Some(60));
-
-        // Finished emits terminal sample to subscriber and clears owner's active slot synchronously.
-        fg.publish(
+        // Register Signal -> mark_current -> read cut; clear advances revision and notifies.
+        let mut sig = owner.subscribe_api_live_signal().unwrap();
+        sig.mark_current();
+        fg_a.publish(
             0,
             70,
             ApiStatsObservation::Finished(ApiAttemptOutcome::Succeeded),
         );
-        assert!(owner.latest_api_sample().is_none());
-        let terminal = sub.recv().await.unwrap();
-        assert_eq!(
-            terminal.phase,
-            ApiLivePhase::Finished(ApiAttemptOutcome::Succeeded)
+        sig.changed().await.unwrap();
+        let cleared = owner.api_live_cut();
+        assert!(cleared.sample.is_none());
+        assert!(cleared.revision > rev_after_usage);
+
+        // Late callback from finished attempt 0 cannot resurrect state.
+        fg_a.publish(0, 75, ApiStatsObservation::Submitted);
+        assert!(owner.api_live_cut().sample.is_none());
+
+        // Higher attempt retry must start with Connecting/Submitted (not raw Usage).
+        fg_a.publish(
+            1,
+            80,
+            ApiStatsObservation::Usage {
+                totals: ModelUsage {
+                    output_tokens: Some(50),
+                    ..Default::default()
+                },
+                terminal: false,
+            },
         );
+        assert!(owner.api_live_cut().sample.is_none());
+        fg_a.publish(1, 81, ApiStatsObservation::Submitted);
+        let retry_cut = owner.api_live_cut();
+        assert_eq!(retry_cut.sample.as_ref().unwrap().transport_attempt, 1);
 
-        // Late sample after clear cannot resurrect foreground slot.
-        fg.publish(0, 80, ApiStatsObservation::Submitted);
-        assert!(owner.latest_api_sample().is_some()); // still same foreground request until clear_foreground
-        owner.clear_foreground("req-fg");
-        assert!(owner.latest_api_sample().is_none());
-        fg.publish(0, 90, ApiStatsObservation::Submitted);
-        assert!(owner.latest_api_sample().is_none());
+        // Bind request B clears A; late A callback cannot overwrite B or resurrect state.
+        sig.mark_current();
+        let fg_b = owner.bind_foreground("turn-1", "req-b", Some(16384));
+        sig.changed().await.unwrap();
+        let b_cleared = owner.api_live_cut();
+        assert!(b_cleared.sample.is_none());
+        fg_a.publish(2, 90, ApiStatsObservation::Submitted);
+        assert!(owner.api_live_cut().sample.is_none());
+        fg_b.publish(0, 1, ApiStatsObservation::Submitted);
+        let b_sample = owner.api_live_cut().sample.unwrap();
+        assert_eq!(&*b_sample.request_id, "req-b");
+        assert_eq!(b_sample.context_size_tokens, Some(16384));
 
+        // Identical duplicate update does not advance revision.
+        let before_dup = owner.api_live_cut().revision;
+        fg_b.publish(0, 1, ApiStatsObservation::Submitted);
+        assert_eq!(owner.api_live_cut().revision, before_dup);
+
+        // Close clears sample and terminates Signal immediately.
         owner.close();
-        assert_eq!(sub.recv().await, Err(RecvError::Closed));
+        assert!(owner.api_live_cut().sample.is_none());
+        assert_eq!(sig.changed().await, Err(RecvError::Closed));
+    }
+
+    #[test]
+    fn oversized_loop_event_batch_emits_resync_required_without_pinning_payload() {
+        let big = "x".repeat(super::super::loop_events::MAX_LOOP_EVENT_BATCH_BYTES + 128);
+        let batch = LoopEventBatch::new(
+            Arc::from("thread"),
+            RuntimeEpoch::new(),
+            7,
+            &ThreadSnapshot {
+                commit_sequence: 3,
+                ..Default::default()
+            },
+            vec![CoreEvent::Live(
+                super::super::CoreLiveEvent::TextStreamDelta {
+                    attempt_id: "a".into(),
+                    item_id: "i".into(),
+                    generation: 0,
+                    text: big,
+                    replace: false,
+                },
+            )],
+        );
+        assert!(batch.is_resync_required());
+        assert!(batch.events.is_empty());
+        assert_eq!(batch.event_seq, 7);
+        assert_eq!(batch.commit_sequence, 3);
     }
 
     #[test]
     fn concurrent_subscribe_and_publish_misses_no_event_seq() {
         let bus = Bus::new();
-        let owner = Arc::new(OwnerObservationBus::new(
+        let owner = Arc::new(OwnerObservation::new(
             "concurrent",
             RuntimeEpoch::new(),
             Arc::default(),
@@ -793,14 +936,14 @@ mod tests {
     #[test]
     fn distinct_observation_epochs_never_share_bus_channel() {
         let shared = Bus::new();
-        let first = Arc::new(OwnerObservationBus::new(
+        let first = Arc::new(OwnerObservation::new(
             "same-thread",
             RuntimeEpoch::new(),
             Arc::default(),
             shared.clone(),
             false,
         ));
-        let second = Arc::new(OwnerObservationBus::new(
+        let second = Arc::new(OwnerObservation::new(
             "same-thread",
             RuntimeEpoch::new(),
             Arc::default(),

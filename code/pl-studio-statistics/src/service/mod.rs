@@ -147,7 +147,7 @@ impl AgentStatisticsWatch {
 
 impl Drop for AgentStatisticsWatch {
     fn drop(&mut self) {
-        // Wake projection loop so on-demand `API_LIVE_SAMPLE` subscriptions are dropped promptly
+        // Wake projection loop so on-demand `API_LIVE_CHANGED` subscriptions are dropped promptly
         // once the last observer leaves.
         self.wake.notify_one();
     }
@@ -259,7 +259,7 @@ struct ServiceInner {
     bindings: Mutex<HashMap<ThreadId, AgentKey>>,
     lifecycle: Mutex<Lifecycle>,
     wake: Arc<Notify>,
-    /// Observer-count-only wakeup (attaching/dropping `API_LIVE_SAMPLE` without waking global `Committed` readers).
+    /// Observer-count-only wakeup (attaching/dropping `API_LIVE_CHANGED` without waking global `Committed` readers).
     reclaim_wake: Arc<Notify>,
     cancellation: CancellationToken,
     /// 测试确定性接缝；不分配给生产读路径。
@@ -831,7 +831,7 @@ impl StatisticsService {
     /// Registers a direct watch handle over the single authoritative `AgentSlot`.
     ///
     /// Shared by `TokenSpeedObservation` and FRB `AgentStatistics` adapters. Wakes the
-    /// projection loop so any active Native execution's `API_LIVE_SAMPLE` is attached on demand.
+    /// projection loop so any active Native execution's `API_LIVE_CHANGED` is attached on demand.
     pub async fn subscribe_agent_watch(
         &self,
         agent: AgentKey,
@@ -1091,40 +1091,48 @@ fn admission_error_reason(error: StatisticsAdmissionError) -> AdmissionGapReason
 }
 
 struct ActiveLiveSub {
+    attachment_id: u64,
     execution: AgentExecutionKey,
-    runtime_epoch: Option<any_agent::thread::current::RuntimeEpoch>,
-    sub: pl_bus::Subscription<any_agent::thread::ApiLiveSample, pl_bus::Latest>,
+    source: Arc<dyn NativeLiveSource>,
+    last_cut: Option<(any_agent::thread::current::RuntimeEpoch, u64)>,
+    sub: pl_bus::Subscription<(), pl_bus::Signal>,
     cancel: CancellationToken,
 }
 
-type LiveRecvResult = (
-    ActiveLiveSub,
-    Option<Result<Arc<any_agent::thread::ApiLiveSample>, pl_bus::RecvError>>,
-);
+type LiveRecvResult = (ActiveLiveSub, Option<Result<(), pl_bus::RecvError>>);
 
 async fn spawn_live_recv(mut entry: ActiveLiveSub) -> LiveRecvResult {
     let result = tokio::select! {
         biased;
         () = entry.cancel.cancelled() => None,
-        received = entry.sub.recv() => Some(received),
+        changed = entry.sub.changed() => Some(changed),
     };
     (entry, result)
 }
 
-fn apply_live_sample(
+fn apply_live_cut(
     inner: &ServiceInner,
     entry: &mut ActiveLiveSub,
-    sample: &any_agent::thread::ApiLiveSample,
+    cut: any_agent::thread::ApiLiveCut,
 ) {
-    if entry
-        .runtime_epoch
-        .is_some_and(|epoch| epoch != sample.runtime_epoch)
-    {
+    if let Some((prev_epoch, prev_rev)) = entry.last_cut {
+        if prev_epoch != cut.runtime_epoch {
+            inner
+                .projection
+                .reset_live_epoch(&entry.execution.agent, &entry.execution.instance_id);
+        } else if cut.revision <= prev_rev {
+            // Duplicate or stale cut: ignore without disturbing baseline.
+            return;
+        }
+    }
+    entry.last_cut = Some((cut.runtime_epoch, cut.revision));
+    let Some(sample) = cut.sample else {
+        // Explicit `None` cut clears foreground state and differential rate baseline synchronously.
         inner
             .projection
-            .reset_live_epoch(&entry.execution.agent, &entry.execution.instance_id);
-    }
-    entry.runtime_epoch = Some(sample.runtime_epoch);
+            .clear_live_attempt(&entry.execution.agent, &entry.execution.instance_id);
+        return;
+    };
     let usage_invalid = sample.usage_status.is_some_and(|status| {
         crate::usage_report_status(status) == crate::UsageReportStatus::Invalid
     });
@@ -1134,7 +1142,7 @@ fn apply_live_sample(
             .clear_live_attempt(&entry.execution.agent, &entry.execution.instance_id);
         return;
     }
-    if let Some(observation) = native::live_sample_observation(&entry.execution, sample) {
+    if let Some(observation) = native::live_sample_observation(&entry.execution, &sample) {
         inner
             .projection
             .observe_live(&entry.execution.agent, &observation);
@@ -1147,11 +1155,12 @@ fn apply_live_sample(
     }
 }
 
-/// Keeps on-demand `API_LIVE_SAMPLE` `Latest` subscriptions attached ONLY while an agent has
+/// Keeps on-demand `API_LIVE_CHANGED` `Signal` subscriptions attached ONLY while an agent has
 /// active observers and a bound Native execution source. Zero observers = zero subscriptions.
 fn reconcile_live_subscriptions(
     inner: &ServiceInner,
-    active_instances: &mut HashMap<AgentKey, (String, CancellationToken)>,
+    next_attachment_id: &mut u64,
+    active_instances: &mut HashMap<AgentKey, (u64, String, CancellationToken)>,
     live_reads: &mut FuturesUnordered<
         Pin<Box<dyn std::future::Future<Output = LiveRecvResult> + Send>>,
     >,
@@ -1177,7 +1186,7 @@ fn reconcile_live_subscriptions(
         .map(|(exec, _)| (&exec.agent, exec.instance_id.as_str()))
         .collect();
     // Cancel & remove unobserved or replaced agents immediately so `pl-bus` reclaims the channel.
-    active_instances.retain(|agent, (instance_id, cancel)| {
+    active_instances.retain(|agent, (_, instance_id, cancel)| {
         let keep = desired_keys
             .get(agent)
             .is_some_and(|want| *want == instance_id.as_str());
@@ -1189,31 +1198,37 @@ fn reconcile_live_subscriptions(
     for (execution, source) in desired {
         if active_instances
             .get(&execution.agent)
-            .is_some_and(|(existing, _)| existing == &execution.instance_id)
+            .is_some_and(|(_, existing, _)| existing == &execution.instance_id)
         {
             continue;
         }
-        // Subscribe FIRST, then read the owner baseline synchronously so no concurrent update or clear is missed.
-        let Ok(sub) = source.subscribe_api_sample() else {
+        // Register Signal -> mark_current -> read authoritative Owner ApiLiveCut.
+        let Ok(mut sub) = source.subscribe_api_live_signal() else {
             continue;
         };
-        let baseline = source.latest_api_sample();
+        sub.mark_current();
+        let cut = source.api_live_cut();
         let cancel = CancellationToken::new();
+        let attachment_id = *next_attachment_id;
+        *next_attachment_id = next_attachment_id.wrapping_add(1).max(1);
         let mut entry = ActiveLiveSub {
+            attachment_id,
             execution: execution.clone(),
-            runtime_epoch: baseline.as_ref().map(|sample| sample.runtime_epoch),
+            source,
+            last_cut: None,
             sub,
             cancel: cancel.clone(),
         };
-        if let Some(sample) = baseline {
-            apply_live_sample(inner, &mut entry, &sample);
-        }
-        active_instances.insert(execution.agent, (execution.instance_id, cancel));
+        apply_live_cut(inner, &mut entry, cut);
+        active_instances.insert(
+            execution.agent,
+            (attachment_id, execution.instance_id, cancel),
+        );
         live_reads.push(Box::pin(spawn_live_recv(entry)));
     }
 }
 
-/// 投影循环：Live 最新值合并、按需 `API_LIVE_SAMPLE` 观察、ticket 结算、脏槽按观察者读库、
+/// 投影循环：Live 最新值合并、按需 `API_LIVE_CHANGED` 切面拉取、ticket 结算、脏槽按观察者读库、
 /// Live 节流发布。
 ///
 /// 任务只持 `Weak`：服务释放即退出，不留下持有已关闭数据库的后台任务。
@@ -1232,7 +1247,9 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
     let mut live_deadline: Option<std::time::Instant> = None;
     let mut refreshing = HashSet::new();
     let mut reads = FuturesUnordered::new();
-    let mut active_live_instances: HashMap<AgentKey, (String, CancellationToken)> = HashMap::new();
+    let mut next_attachment_id: u64 = 1;
+    let mut active_live_instances: HashMap<AgentKey, (u64, String, CancellationToken)> =
+        HashMap::new();
     let mut live_reads: FuturesUnordered<
         Pin<Box<dyn std::future::Future<Output = LiveRecvResult> + Send>>,
     > = FuturesUnordered::new();
@@ -1251,7 +1268,7 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
                 (false, None)
             }
             _ = reclaim_wake.notified() => {
-                // Observer attach/drop only reconciles on-demand `API_LIVE_SAMPLE` subscriptions.
+                // Observer attach/drop only reconciles on-demand `API_LIVE_CHANGED` subscriptions.
                 (false, None)
             }
             Some(agent) = reads.next(), if !reads.is_empty() => {
@@ -1281,20 +1298,26 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
         if let Some((mut entry, Some(result))) = live_event {
             let still_active = active_live_instances
                 .get(&entry.execution.agent)
-                .is_some_and(|(instance_id, cancel)| {
-                    instance_id == &entry.execution.instance_id && !cancel.is_cancelled()
+                .is_some_and(|(active_id, instance_id, cancel)| {
+                    *active_id == entry.attachment_id
+                        && instance_id == &entry.execution.instance_id
+                        && !cancel.is_cancelled()
                 });
             if still_active {
                 match result {
-                    Ok(sample) => {
-                        apply_live_sample(&inner, &mut entry, &sample);
+                    Ok(()) => {
+                        entry.sub.mark_current();
+                        let cut = entry.source.api_live_cut();
+                        apply_live_cut(&inner, &mut entry, cut);
                         live_reads.push(Box::pin(spawn_live_recv(entry)));
                     }
                     Err(pl_bus::RecvError::Lagged { .. }) => {
-                        // Lag only resets the differential rate baseline and marks `live_gap`.
+                        entry.sub.mark_current();
                         inner
                             .projection
                             .mark_lag(&entry.execution.agent, &entry.execution.instance_id);
+                        let cut = entry.source.api_live_cut();
+                        apply_live_cut(&inner, &mut entry, cut);
                         live_reads.push(Box::pin(spawn_live_recv(entry)));
                     }
                     Err(pl_bus::RecvError::Closed) => {
@@ -1307,7 +1330,12 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
                 }
             }
         }
-        reconcile_live_subscriptions(&inner, &mut active_live_instances, &mut live_reads);
+        reconcile_live_subscriptions(
+            &inner,
+            &mut next_attachment_id,
+            &mut active_live_instances,
+            &mut live_reads,
+        );
         if flush_live {
             inner.projection.flush_due();
         }

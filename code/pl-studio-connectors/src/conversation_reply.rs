@@ -50,10 +50,27 @@ async fn observe_previews(
             item = events.receiver.recv() => {
                 let batch = match item {
                     Ok(batch) => batch,
-                    // A lost preview prefix cannot be reconstructed. Final text has its own
-                    // source and remains available if preview observation ends.
-                    Err(_) => return,
+                    // `resync()` returns false once the Owner is closed; on `Lagged` it
+                    // atomically re-registers and refreshes the authoritative baseline cut.
+                    Err(_) => {
+                        if !events.resync() {
+                            return;
+                        }
+                        rebuild_preview(&events, &mut segments, &mut attempt, &mut dirty);
+                        continue;
+                    }
                 };
+                if batch.is_resync_required() || batch.runtime_epoch != events.runtime_epoch {
+                    if !events.resync() {
+                        return;
+                    }
+                    rebuild_preview(&events, &mut segments, &mut attempt, &mut dirty);
+                    continue;
+                }
+                if batch.event_seq <= events.last_event_seq {
+                    continue;
+                }
+                events.last_event_seq = batch.event_seq;
                 for event in &batch.events {
                     if completed.is_cancelled() {
                         return;
@@ -85,6 +102,38 @@ async fn observe_previews(
                     }
                 }
             }
+        }
+    }
+}
+
+fn rebuild_preview(
+    events: &LoopEventSubscription,
+    segments: &mut BTreeMap<String, String>,
+    attempt: &mut String,
+    dirty: &mut bool,
+) {
+    segments.clear();
+    attempt.clear();
+    *dirty = false;
+    for event in events.live_baseline() {
+        if let CoreLiveEvent::TextStreamDelta {
+            attempt_id,
+            item_id,
+            text,
+            replace,
+            ..
+        } = event
+        {
+            if *attempt != attempt_id {
+                segments.clear();
+                *attempt = attempt_id;
+            }
+            let current = segments.entry(item_id).or_default();
+            if replace {
+                current.clear();
+            }
+            current.push_str(&text);
+            *dirty = true;
         }
     }
 }

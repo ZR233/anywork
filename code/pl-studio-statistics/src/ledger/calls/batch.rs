@@ -226,21 +226,21 @@ pub(super) async fn apply_material_batch(
             .increment(observation::Metric::PerformanceTrimSql);
         performance::trim(&tx).await?;
     }
-    let dirty_gaps = shared.progress().gap_records.take_dirty();
-    let mut all_gaps = dirty_gaps.clone();
-    all_gaps.extend(batch_gaps);
-    if !all_gaps.is_empty()
-        && let Err(error) = gaps::upsert_gaps(&tx, &all_gaps).await
-    {
-        shared.progress().gap_records.restore_dirty(dirty_gaps);
-        return Err(error);
+    let gap_batch = shared.progress().gap_records.take_batch(batch_gaps);
+    if let Some(batch) = &gap_batch {
+        let deleted = shared
+            .deleted_agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        gaps::flush_batch_in_tx(&tx, batch, |s, a| {
+            deleted.contains(&(s.to_owned(), a.to_owned()))
+        })
+        .await?;
     }
-    if let Err(error) = tx.commit().await {
-        shared.progress().gap_records.restore_dirty(dirty_gaps);
-        return Err(error.into());
-    }
-    if !dirty_gaps.is_empty() {
-        shared.progress().gap_records.ack_flushed(&dirty_gaps);
+    tx.commit().await?;
+    if let Some(batch) = &gap_batch {
+        shared.progress().gap_records.ack_flushed(batch.flush_id);
     }
     #[cfg(feature = "benchmarks")]
     shared

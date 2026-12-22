@@ -205,14 +205,34 @@ void main() {
         timeout: const Duration(minutes: 2),
       );
       expect(finished.inputId, isNot(started.inputId));
-      await _until(tester, () {
-        final current = activity();
-        final settled =
-            current == null ||
-            (current.kind == ThreadActivityKind.idle &&
-                current.tools.active.isEmpty);
-        return settled && processRow.evaluate().isEmpty;
-      }, 'original process leaves Agent Info sidebar after the second Turn');
+      await _until(
+        tester,
+        () {
+          final current = activity();
+          final settled =
+              current == null ||
+              (current.kind == ThreadActivityKind.idle &&
+                  current.tools.active.isEmpty);
+          return settled && processRow.evaluate().isEmpty;
+        },
+        'original process leaves Agent Info sidebar after the second Turn',
+        diagnostic: () {
+          final state = graph.client.conversations.sessionState(id);
+          final current = state?.activity;
+          final tasks = current?.tools.active
+              .map(
+                (task) => '${task.kind.name}/${task.state.name}/${task.taskId}',
+              )
+              .join(', ');
+          final live = graph.timeline.liveStatus.value;
+          return 'metaRevision=${state?.meta?.revision} '
+              'lastTurnId=${state?.meta?.lastTurn?.turnId} '
+              'activity=${current?.kind.name} tasks=[$tasks] '
+              'processRows=${processRow.evaluate().length} '
+              'livePhase=${live?.snapshot.phase.runtimeType} '
+              'liveRevision=${live?.snapshot.revision}';
+        },
+      );
 
       await _until(
         tester,

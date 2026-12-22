@@ -1,32 +1,12 @@
-//! Bounded, lossy transport telemetry types backed by `pl-bus`.
+//! Best-effort foreground transport telemetry sink feeding the Owner's single `ApiLiveCut`.
 
-use super::current::RuntimeEpoch;
-use super::observation_bus::OwnerObservationBus;
+use super::observation_bus::OwnerObservation;
 pub use crate::model::{ApiAttemptOutcome, ApiFirstOutput, ApiStatsObservation};
 use std::sync::{Arc, Weak};
 
-#[derive(Debug)]
-pub struct ApiStatsBatch {
-    pub thread_id: Arc<str>,
-    pub runtime_epoch: RuntimeEpoch,
-    pub turn_id: Arc<str>,
-    pub request_id: Arc<str>,
-    pub transport_attempt: u32,
-    pub api_seq: u64,
-    pub elapsed_ms: u64,
-    pub observation: ApiStatsObservation,
-}
-
-#[derive(Debug)]
-pub struct ApiStatsSubscription {
-    pub runtime_epoch: RuntimeEpoch,
-    pub last_api_seq: u64,
-    pub receiver: pl_bus::Subscription<ApiStatsBatch, pl_bus::Broadcast>,
-}
-
 #[derive(Debug, Clone)]
 pub struct ApiTelemetrySink {
-    bus: Weak<OwnerObservationBus>,
+    owner: Weak<OwnerObservation>,
     turn_id: Arc<str>,
     request_id: Arc<str>,
     foreground: bool,
@@ -34,30 +14,31 @@ pub struct ApiTelemetrySink {
 
 impl ApiTelemetrySink {
     pub(super) fn new(
-        bus: Weak<OwnerObservationBus>,
+        owner: Weak<OwnerObservation>,
         turn_id: Arc<str>,
         request_id: Arc<str>,
         foreground: bool,
     ) -> Self {
         Self {
-            bus,
+            owner,
             turn_id,
             request_id,
             foreground,
         }
     }
 
-    /// Publishes directly to the owner's `pl-bus` observation endpoint. An absent reader never blocks.
+    /// Updates the owner's single authoritative `ApiLiveCut` and notifies `API_LIVE_CHANGED`
+    /// only when the visible foreground sample changes. An absent reader never blocks.
     pub fn publish(
         &self,
         transport_attempt: u32,
         elapsed_ms: u64,
         observation: ApiStatsObservation,
     ) {
-        let Some(bus) = self.bus.upgrade() else {
+        let Some(owner) = self.owner.upgrade() else {
             return;
         };
-        bus.publish_api_telemetry(
+        owner.publish_api_telemetry(
             &self.turn_id,
             &self.request_id,
             self.foreground,

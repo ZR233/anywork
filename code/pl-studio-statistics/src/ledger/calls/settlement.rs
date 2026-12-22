@@ -83,7 +83,7 @@ pub enum CallsWriteError {
 }
 
 impl CallsWriter {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "benchmarks"))]
     pub(super) fn record_admission_loss(&self, run_id: Option<&str>) {
         self.record_admission_loss_detailed(
             None,

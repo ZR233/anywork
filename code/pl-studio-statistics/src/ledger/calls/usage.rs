@@ -1,15 +1,46 @@
 //! Agent per-field usage material, maintained by the calls writer alongside its source facts.
 //!
 //! `record_native_thread` (the lossy single-`complete` bridge) is completely deleted.
-//! Native receipts contribute directly via [`UsageContribution::from_terminal`]; thread deletion
-//! retracts raw `api_call_ledger` rows via the same decoder used by migration and history,
-//! preserving orphan legacy summaries with `LegacyUnknown` when no raw ledger rows exist.
+//! Native receipts contribute directly via [`UsageContribution::from_terminal`]; historical
+//! thread usage that cannot be reconstructed from raw ledger rows is stored explicitly with
+//! provenance in `legacy_usage_carry` (never as fake API receipts or calls).
+//!
+//! Incremental adds, Schema 15 rebuilds, and thread deletions all share the single reversible
+//! [`AgentUsageAccumulator`] reducer. Thread deletion ALWAYS retracts the thread's
+//! `legacy_usage_carry` row (if any) regardless of whether raw ledger rows also exist.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{AgentUsageAccumulator, TerminalObservation, UsageContribution};
+use crate::{AgentUsageAccumulator, Source, TerminalObservation, UsageContribution};
 
 use super::*;
+
+pub(super) const CREATE_LEGACY_CARRY_TABLE_SQL: &str =
+    "CREATE TABLE IF NOT EXISTS legacy_usage_carry (
+    thread_id TEXT PRIMARY KEY,
+    session_id TEXT,
+    agent_id TEXT,
+    carry_json TEXT NOT NULL,
+    provenance TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS legacy_usage_carry_by_agent
+    ON legacy_usage_carry(session_id, agent_id)
+    WHERE session_id IS NOT NULL AND agent_id IS NOT NULL;";
+
+pub(super) async fn migrate(db: &impl ConnectionTrait) -> Result<()> {
+    db.execute_unprepared(
+        "CREATE TABLE IF NOT EXISTS agent_statistics (
+            session_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+            usage_json TEXT NOT NULL, cost_json TEXT NOT NULL DEFAULT '{}',
+            committed_revision INTEGER NOT NULL,
+            PRIMARY KEY(session_id, agent_id)
+        ) WITHOUT ROWID",
+    )
+    .await?;
+    db.execute_unprepared(CREATE_LEGACY_CARRY_TABLE_SQL).await?;
+    let _ = rebuild_from_ledger(db).await?;
+    Ok(())
+}
 
 pub(super) struct UsageChange {
     pub(super) before: Option<UsageContribution>,
@@ -98,15 +129,14 @@ impl UsageBatch {
     }
 
     /// Retracts all contributions of `thread_id` directly from raw `api_call_ledger` rows
-    /// (same decoder as migration and history). Only orphan legacy `call_usage_totals` rows
-    /// with NO raw `api_call_ledger` rows fall back to `from_legacy_summary`.
+    /// (V1/V2/V3 via the shared decoder) AND unconditionally retracts any `legacy_usage_carry`
+    /// row for `thread_id` (never gated on whether raw ledger rows also exist).
     pub(super) async fn remove_thread(
         &mut self,
         db: &impl ConnectionTrait,
         thread_id: &str,
     ) -> Result<Vec<(CallAgentKey, TerminalObservation)>> {
         let thread_values = || vec![thread_id.into()];
-        let mut saw_native_ledger = false;
         for row in db
             .query_all_raw(statement(
                 "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
@@ -117,7 +147,6 @@ impl UsageBatch {
             ))
             .await?
         {
-            saw_native_ledger = true;
             let agent = row_agent(&row)?;
             let (terminal, is_terminal) = agent_read::native_row_with_terminal(&row)?;
             let before = UsageContribution::from_terminal(&terminal, is_terminal);
@@ -131,24 +160,24 @@ impl UsageBatch {
             )
             .await?;
         }
-        if !saw_native_ledger
-            && let Some(row) = db
-                .query_one_raw(statement(
-                    "SELECT session_id,agent_id,summary_json FROM call_usage_totals
-                     WHERE thread_id=? AND session_id IS NOT NULL",
-                    thread_values(),
-                ))
-                .await?
+        // ALWAYS retract explicit `legacy_usage_carry` even when raw native receipts were also
+        // added after migration!
+        if let Some(row) = db
+            .query_one_raw(statement(
+                "SELECT session_id,agent_id,carry_json FROM legacy_usage_carry
+                 WHERE thread_id=? AND session_id IS NOT NULL AND agent_id IS NOT NULL",
+                thread_values(),
+            ))
+            .await?
         {
             let agent = row_agent(&row)?;
-            let summary: any_agent::thread::UsageSummary =
-                serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?;
-            let before = UsageContribution::from_legacy_summary(&summary);
+            let carry: UsageContribution =
+                serde_json::from_str(&row.try_get::<String>("", "carry_json")?)?;
             self.apply(
                 db,
                 &agent,
                 UsageChange {
-                    before: Some(before),
+                    before: Some(carry),
                     after: None,
                 },
             )
@@ -228,18 +257,57 @@ pub(super) async fn write(
     Ok(())
 }
 
-/// Rebuilds `call_usage_totals` and `agent_statistics.usage_json` from raw `api_call_ledger` JSON
-/// in keyset batches of 512 rows, preserving orphan legacy `call_usage_totals` rows with
-/// `LegacyUnknown` and never touching raw ledger, cost, or legacy tables.
+/// Rebuilds `call_usage_totals`, `legacy_usage_carry`, and `agent_statistics.usage_json` from
+/// raw `api_call_ledger` JSON (V1/V2/V3) in keyset batches of 512 rows.
 ///
-/// Used by both maintenance revision 4 (from schema 13) and schema `14 -> 15` (`user_version = 6`).
+/// - Leaves raw ledger rows, cost tables, and legacy summaries untouched.
+/// - Reuses any already-persisted `legacy_usage_carry` rows so repeated rebuilds are 100%
+///   idempotent.
+/// - For threads with an old `call_usage_totals` row and no carry yet:
+///   - Without raw native rows: persists `provenance = "legacy_only"`.
+///   - With raw native rows: computes non-negative lower-bound residual (`old - raw` per field,
+///     `legacy_unknown = 1, reported = 0`) and persists `provenance = "legacy_overlap_lower_bound"`
+///     whenever any field exceeds raw or any raw row failed decoding.
 pub(super) async fn rebuild_from_ledger(db: &impl ConnectionTrait) -> Result<bool> {
     const BATCH_LIMIT: i64 = 512;
     let version = summary::projection_revision(db).await?;
     let mut thread_summaries: BTreeMap<String, any_agent::thread::UsageSummary> = BTreeMap::new();
     let mut thread_owners: BTreeMap<String, CallAgentKey> = BTreeMap::new();
+    let mut thread_raw_contrib: BTreeMap<String, UsageContribution> = BTreeMap::new();
     let mut agent_states: BTreeMap<CallAgentKey, AgentUsageAccumulator> = BTreeMap::new();
     let mut seen_native_threads: BTreeSet<String> = BTreeSet::new();
+    let mut undecodable_threads: BTreeSet<String> = BTreeSet::new();
+
+    // Load any existing explicit `legacy_usage_carry` rows first (guarantees idempotency).
+    let mut carry_rows: BTreeMap<String, (Option<CallAgentKey>, UsageContribution, String)> =
+        BTreeMap::new();
+    for row in db
+        .query_all_raw(statement(
+            "SELECT thread_id, session_id, agent_id, carry_json, provenance
+             FROM legacy_usage_carry",
+            vec![],
+        ))
+        .await?
+    {
+        let thread_id: String = row.try_get("", "thread_id")?;
+        let session_id: Option<String> = row.try_get("", "session_id")?;
+        let agent_id: Option<String> = row.try_get("", "agent_id")?;
+        let owner = match (session_id, agent_id) {
+            (Some(session), Some(agent)) if !session.is_empty() && !agent.is_empty() => {
+                Some(CallAgentKey::new(session, agent)?)
+            }
+            _ => None,
+        };
+        let carry: UsageContribution =
+            serde_json::from_str(&row.try_get::<String>("", "carry_json")?)?;
+        let provenance: String = row.try_get("", "provenance")?;
+        if let Some(agent) = &owner {
+            thread_owners
+                .entry(thread_id.clone())
+                .or_insert_with(|| agent.clone());
+        }
+        carry_rows.insert(thread_id, (owner, carry, provenance));
+    }
 
     // Keyset scan over api_call_ledger ordered by primary key (kind, inference_id).
     let mut cursor: Option<(String, String)> = None;
@@ -285,15 +353,25 @@ pub(super) async fn rebuild_from_ledger(db: &impl ConnectionTrait) -> Result<boo
                 "native" => {
                     seen_native_threads.insert(thread_id.clone());
                     let (terminal, is_terminal, receipt_opt) = agent_read::native_row_decoded(row)?;
-                    if let Some(receipt) = receipt_opt {
-                        let summary = thread_summaries.entry(thread_id.clone()).or_default();
-                        native::fold_receipt(summary, &thread_id, &receipt);
+                    if terminal.source == Source::LegacyUnknown && receipt_opt.is_none() {
+                        undecodable_threads.insert(thread_id.clone());
                     }
+                    let summary = thread_summaries.entry(thread_id.clone()).or_default();
+                    if let Some(receipt) = receipt_opt {
+                        native::fold_receipt(summary, &thread_id, &receipt);
+                    } else if terminal.source != Source::LegacyUnknown {
+                        // Include decodable V1/V2 rows in the rebuilt thread summary too!
+                        native::fold_terminal(summary, &thread_id, &terminal, is_terminal);
+                    }
+                    let contribution = UsageContribution::from_terminal(&terminal, is_terminal);
+                    thread_raw_contrib
+                        .entry(thread_id.clone())
+                        .or_default()
+                        .merge_from(&contribution)?;
                     if let Some(agent) = agent {
                         thread_owners
                             .entry(thread_id.clone())
                             .or_insert_with(|| agent.clone());
-                        let contribution = UsageContribution::from_terminal(&terminal, is_terminal);
                         agent_states
                             .entry(agent)
                             .or_default()
@@ -322,7 +400,8 @@ pub(super) async fn rebuild_from_ledger(db: &impl ConnectionTrait) -> Result<boo
         }
     }
 
-    // Preserve orphan legacy `call_usage_totals` rows with NO raw `api_call_ledger` rows.
+    // Derive explicit `legacy_usage_carry` entries for any thread that had an old
+    // `call_usage_totals` row and does NOT already have a persisted carry row.
     let existing_totals = db
         .query_all_raw(statement(
             "SELECT thread_id, summary_json, session_id, agent_id FROM call_usage_totals",
@@ -344,17 +423,56 @@ pub(super) async fn rebuild_from_ledger(db: &impl ConnectionTrait) -> Result<boo
                 .entry(thread_id.clone())
                 .or_insert_with(|| agent.clone());
         }
+        if carry_rows.contains_key(&thread_id) {
+            continue;
+        }
+        let summary: any_agent::thread::UsageSummary =
+            serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?;
         if !seen_native_threads.contains(&thread_id) {
-            let summary: any_agent::thread::UsageSummary =
-                serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?;
-            let contribution = UsageContribution::from_legacy_summary(&summary);
-            if let Some(agent) = existing_agent {
-                agent_states
-                    .entry(agent)
-                    .or_default()
-                    .apply_change(None, Some(&contribution))?;
+            let carry = UsageContribution::from_legacy_summary(&summary);
+            let owner = existing_agent.or_else(|| thread_owners.get(&thread_id).cloned());
+            carry_rows.insert(thread_id, (owner, carry, "legacy_only".to_owned()));
+        } else {
+            let raw_sum = thread_raw_contrib
+                .get(&thread_id)
+                .cloned()
+                .unwrap_or_default();
+            let has_undecodable = undecodable_threads.contains(&thread_id);
+            if let Some(carry) =
+                UsageContribution::legacy_residual(&raw_sum, &summary, has_undecodable)
+            {
+                let owner = existing_agent.or_else(|| thread_owners.get(&thread_id).cloned());
+                carry_rows.insert(
+                    thread_id,
+                    (owner, carry, "legacy_overlap_lower_bound".to_owned()),
+                );
             }
-            // Keep the orphan summary row intact in `call_usage_totals`.
+        }
+    }
+
+    // Persist explicit `legacy_usage_carry` rows and fold them into `agent_states` via the single reducer.
+    for (thread_id, (owner, carry, provenance)) in &carry_rows {
+        let resolved_owner = owner.as_ref().or_else(|| thread_owners.get(thread_id));
+        db.execute_raw(statement(
+            "INSERT INTO legacy_usage_carry(thread_id, session_id, agent_id, carry_json, provenance)
+             VALUES(?,?,?,?,?)
+             ON CONFLICT(thread_id) DO UPDATE SET
+                session_id=COALESCE(legacy_usage_carry.session_id, excluded.session_id),
+                agent_id=COALESCE(legacy_usage_carry.agent_id, excluded.agent_id)",
+            vec![
+                thread_id.clone().into(),
+                resolved_owner.map(|agent| agent.session_id.clone()).into(),
+                resolved_owner.map(|agent| agent.agent_id.clone()).into(),
+                serde_json::to_string(carry)?.into(),
+                provenance.clone().into(),
+            ],
+        ))
+        .await?;
+        if let Some(agent) = resolved_owner {
+            agent_states
+                .entry(agent.clone())
+                .or_default()
+                .apply_change(None, Some(carry))?;
         }
     }
 
@@ -417,18 +535,4 @@ pub(super) async fn rebuild_from_ledger(db: &impl ConnectionTrait) -> Result<boo
         }
     }
     Ok(changed)
-}
-
-pub(super) async fn migrate(db: &impl ConnectionTrait) -> Result<()> {
-    db.execute_unprepared(
-        "CREATE TABLE agent_statistics (
-            session_id TEXT NOT NULL, agent_id TEXT NOT NULL,
-            usage_json TEXT NOT NULL, cost_json TEXT NOT NULL DEFAULT '{}',
-            committed_revision INTEGER NOT NULL,
-            PRIMARY KEY(session_id, agent_id)
-        ) WITHOUT ROWID",
-    )
-    .await?;
-    let _ = rebuild_from_ledger(db).await?;
-    Ok(())
 }

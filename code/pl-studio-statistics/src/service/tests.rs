@@ -2336,8 +2336,17 @@ impl any_agent::model::ModelSession for TelemetryScript {
         let samples = std::mem::take(&mut self.samples);
         Ok(any_agent::model::PreparedModelCall::new(async move {
             let _keep_stream = stream;
+            let mut last_attempt: Option<u32> = None;
             for (transport_attempt, elapsed_ms, output_tokens) in samples {
                 if let Some(telemetry) = &telemetry {
+                    if last_attempt != Some(transport_attempt) {
+                        telemetry.publish(
+                            transport_attempt,
+                            elapsed_ms,
+                            ApiStatsObservation::Submitted,
+                        );
+                        last_attempt = Some(transport_attempt);
+                    }
                     telemetry.publish(
                         transport_attempt,
                         elapsed_ms,
@@ -2401,7 +2410,7 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
             .service
             .bind_native_execution(execution.clone(), &thread, Some("run-1".into()))?;
     thread.install_api_call_sink(Arc::new(native));
-    // With on-demand API_LIVE_SAMPLE observation, live samples attach while observed.
+    // With on-demand API_LIVE_CHANGED observation, live samples attach while observed.
     assert!(fixture.service.observe_thread("thread-unknown")?.is_none());
     let mut subscription = fixture
         .service
@@ -2622,35 +2631,47 @@ async fn native_execution_end_revokes_the_lease_before_the_cancellable_join() ->
 #[tokio::test]
 async fn native_live_source_subscribes_only_while_observed_and_isolates_live_gap() -> Result<()> {
     use any_agent::thread::current::RuntimeEpoch;
-    use any_agent::thread::{API_LIVE_SAMPLE, ApiLivePhase, ApiLiveSample, ThreadExecutionKey};
+    use any_agent::thread::{
+        API_LIVE_CHANGED, ApiLiveCut, ApiLivePhase, ApiLiveSample, ThreadExecutionKey,
+    };
     use std::sync::Mutex;
 
     #[derive(Debug)]
     struct MockLiveSource {
         bus: pl_bus::Bus,
         key: ThreadExecutionKey,
-        latest: Mutex<Option<Arc<ApiLiveSample>>>,
+        cut: Mutex<ApiLiveCut>,
     }
 
     impl MockLiveSource {
         fn publish(&self, sample: ApiLiveSample) {
-            *self.latest.lock().unwrap() = Some(Arc::new(sample.clone()));
-            let _ = self
-                .bus
-                .publish(API_LIVE_SAMPLE.at(self.key.clone()), sample);
+            {
+                let mut guard = self.cut.lock().unwrap();
+                guard.revision = guard.revision.saturating_add(1);
+                guard.sample = Some(Arc::new(sample));
+            }
+            let _ = self.bus.notify(API_LIVE_CHANGED.at(self.key.clone()));
+        }
+
+        fn clear(&self) {
+            {
+                let mut guard = self.cut.lock().unwrap();
+                guard.revision = guard.revision.saturating_add(1);
+                guard.sample = None;
+            }
+            let _ = self.bus.notify(API_LIVE_CHANGED.at(self.key.clone()));
         }
     }
 
     impl native::NativeLiveSource for MockLiveSource {
-        fn latest_api_sample(&self) -> Option<Arc<ApiLiveSample>> {
-            self.latest.lock().unwrap().clone()
+        fn api_live_cut(&self) -> ApiLiveCut {
+            self.cut.lock().unwrap().clone()
         }
 
-        fn subscribe_api_sample(
+        fn subscribe_api_live_signal(
             &self,
-        ) -> Result<pl_bus::Subscription<ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed>
-        {
-            self.bus.subscribe(API_LIVE_SAMPLE.at(self.key.clone()))
+        ) -> Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed> {
+            self.bus.subscribe(API_LIVE_CHANGED.at(self.key.clone()))
         }
     }
 
@@ -2662,7 +2683,11 @@ async fn native_live_source_subscribes_only_while_observed_and_isolates_live_gap
     let source = Arc::new(MockLiveSource {
         bus: bus.clone(),
         key: key.clone(),
-        latest: Mutex::new(None),
+        cut: Mutex::new(ApiLiveCut {
+            runtime_epoch: epoch,
+            revision: 0,
+            sample: None,
+        }),
     });
 
     let _native = fixture.service.bind_native_execution_with_source(
@@ -2672,7 +2697,7 @@ async fn native_live_source_subscribes_only_while_observed_and_isolates_live_gap
     )?;
     // Zero observers => zero live subscriptions on pl-bus.
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(!bus.has_subscribers(&API_LIVE_SAMPLE.at(key.clone())));
+    assert!(!bus.has_subscribers(&API_LIVE_CHANGED.at(key.clone())));
 
     let sample_at = |api_seq: u64, elapsed_ms: u64, output_tokens: u64| ApiLiveSample {
         thread_id: Arc::from(member.thread_id.as_str()),
@@ -2697,7 +2722,7 @@ async fn native_live_source_subscribes_only_while_observed_and_isolates_live_gap
         .subscribe_agent_watch(member.agent.clone())
         .await?;
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !bus.has_subscribers(&API_LIVE_SAMPLE.at(key.clone())) {
+        while !bus.has_subscribers(&API_LIVE_CHANGED.at(key.clone())) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -2709,12 +2734,26 @@ async fn native_live_source_subscribes_only_while_observed_and_isolates_live_gap
     let second = wait_live(&fixture, &member.agent, |active| active.elapsed_ms == 1_100).await?;
     assert!(rate_is(&second, 10, 100));
 
-    // Dropping the last observer releases the on-demand Latest subscription immediately.
+    // Explicit `None` cut clears foreground state and differential baseline with no stale speed.
+    source.clear();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture
+            .service
+            .inner
+            .projection
+            .live_active(&member.agent)
+            .is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+
+    // Dropping the last observer releases the on-demand Signal subscription immediately.
     let _ = watch.mark_current();
     drop(watch);
-    fixture.service.inner.wake.notify_one();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while bus.has_subscribers(&API_LIVE_SAMPLE.at(key.clone())) {
+        while bus.has_subscribers(&API_LIVE_CHANGED.at(key.clone())) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -2865,35 +2904,38 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
 #[tokio::test]
 async fn shutdown_records_writer_closed_once_and_invalid_live_clears_baseline() -> Result<()> {
     use any_agent::thread::current::RuntimeEpoch;
-    use any_agent::thread::{API_LIVE_SAMPLE, ApiLivePhase, ApiLiveSample, ThreadExecutionKey};
+    use any_agent::thread::{
+        API_LIVE_CHANGED, ApiLiveCut, ApiLivePhase, ApiLiveSample, ThreadExecutionKey,
+    };
     use std::sync::Mutex;
 
     #[derive(Debug)]
     struct MockSource {
         bus: pl_bus::Bus,
         key: ThreadExecutionKey,
-        latest: Mutex<Option<Arc<ApiLiveSample>>>,
+        cut: Mutex<ApiLiveCut>,
     }
 
     impl MockSource {
         fn publish(&self, sample: ApiLiveSample) {
-            *self.latest.lock().unwrap() = Some(Arc::new(sample.clone()));
-            let _ = self
-                .bus
-                .publish(API_LIVE_SAMPLE.at(self.key.clone()), sample);
+            {
+                let mut guard = self.cut.lock().unwrap();
+                guard.revision = guard.revision.saturating_add(1);
+                guard.sample = Some(Arc::new(sample));
+            }
+            let _ = self.bus.notify(API_LIVE_CHANGED.at(self.key.clone()));
         }
     }
 
     impl native::NativeLiveSource for MockSource {
-        fn latest_api_sample(&self) -> Option<Arc<ApiLiveSample>> {
-            self.latest.lock().unwrap().clone()
+        fn api_live_cut(&self) -> ApiLiveCut {
+            self.cut.lock().unwrap().clone()
         }
 
-        fn subscribe_api_sample(
+        fn subscribe_api_live_signal(
             &self,
-        ) -> Result<pl_bus::Subscription<ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed>
-        {
-            self.bus.subscribe(API_LIVE_SAMPLE.at(self.key.clone()))
+        ) -> Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed> {
+            self.bus.subscribe(API_LIVE_CHANGED.at(self.key.clone()))
         }
     }
 
@@ -2905,7 +2947,11 @@ async fn shutdown_records_writer_closed_once_and_invalid_live_clears_baseline() 
     let source = Arc::new(MockSource {
         bus: bus.clone(),
         key: key.clone(),
-        latest: Mutex::new(None),
+        cut: Mutex::new(ApiLiveCut {
+            runtime_epoch: epoch,
+            revision: 0,
+            sample: None,
+        }),
     });
     let execution = member.execution("inst-ver");
     let _native = fixture.service.bind_native_execution_with_source(
@@ -2935,7 +2981,7 @@ async fn shutdown_records_writer_closed_once_and_invalid_live_clears_baseline() 
         .subscribe(wake::StatisticsWakeScope::Committed)?;
     // Wait for on-demand subscription attach.
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !bus.has_subscribers(&API_LIVE_SAMPLE.at(key.clone())) {
+        while !bus.has_subscribers(&API_LIVE_CHANGED.at(key.clone())) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -2986,7 +3032,7 @@ async fn shutdown_records_writer_closed_once_and_invalid_live_clears_baseline() 
     committed_wake.mark_current();
     drop(watch);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while bus.has_subscribers(&API_LIVE_SAMPLE.at(key.clone())) {
+        while bus.has_subscribers(&API_LIVE_CHANGED.at(key.clone())) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })

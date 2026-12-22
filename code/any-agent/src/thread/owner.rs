@@ -125,7 +125,7 @@ pub(super) struct Owner {
     pub(super) driver: input::ExecutionDriver,
     pub(super) task_commands: command_queue::WeakCommandSender,
     pub(super) event_bus: events::EventBatch,
-    pub(super) observation: Arc<super::observation_bus::OwnerObservationBus>,
+    pub(super) observation: Arc<super::observation_bus::OwnerObservation>,
     pub(super) progress_tracker: events::ModelProgressTracker,
     pub(super) completed_tasks: Arc<std::sync::RwLock<task_access::CompletedTaskLedger>>,
     pub(super) background:

@@ -256,20 +256,24 @@ impl Policy for Signal {
     }
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 /// 回收凭证：登记 key 与代次。旧代次凭证只能回收自己创建的那一代。
 pub(crate) struct FamilyLease<K> {
     pub(crate) key: K,
     pub(crate) generation: u64,
 }
 
-/// 一次登记的结果：接收端、回收凭证，以及被摘除的陈旧代次 entry（由调用方
-/// 在 registry 锁外释放）。
+/// 一次登记的结果：接收端、代次退役状态与信号、回收凭证，以及被摘除的
+/// 陈旧代次 entry（由调用方在 registry 锁外释放）。
 pub(crate) struct Registration<K, T, P>
 where
     T: Send + Sync + 'static,
     P: Policy,
 {
     pub(crate) receiver: P::Receiver<T>,
+    pub(crate) retired_flag: Arc<AtomicBool>,
+    pub(crate) retired_rx: watch::Receiver<bool>,
     pub(crate) lease: FamilyLease<K>,
     pub(crate) retired: Option<FamilyEntry<T, P>>,
 }
@@ -320,6 +324,14 @@ where
         }
     }
 
+    /// 显式退役当前代次（无论是否仍有接收者）：在 registry 锁内置位退役标志
+    /// 并摘除 entry，由调用方在锁外发出唤醒信号并释放发送端。
+    pub(crate) fn retire_now(&mut self, key: &K) -> Option<FamilyEntry<T, P>> {
+        let entry = self.entries.remove(key)?;
+        entry.mark_retired();
+        Some(entry)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -349,28 +361,44 @@ where
             let generation = entry.generation();
             return Registration {
                 receiver,
+                retired_flag: Arc::clone(&entry.retired_flag),
+                retired_rx: entry.retired_tx.subscribe(),
                 lease: FamilyLease { key, generation },
                 retired: None,
             };
         }
         let retired = self.entries.remove(&key);
+        if let Some(entry) = &retired {
+            entry.mark_retired();
+        }
         *next_generation = next_generation
             .checked_add(1)
             .expect("channel generation counter exhausted");
         let generation = *next_generation;
         let state = P::open::<T>(capacity);
         let receiver = P::attach(&state);
-        self.entries
-            .insert(key.clone(), FamilyEntry { generation, state });
+        let retired_flag = Arc::new(AtomicBool::new(false));
+        let (retired_tx, retired_rx) = watch::channel(false);
+        self.entries.insert(
+            key.clone(),
+            FamilyEntry {
+                generation,
+                state,
+                retired_flag: Arc::clone(&retired_flag),
+                retired_tx,
+            },
+        );
         Registration {
             receiver,
+            retired_flag,
+            retired_rx,
             lease: FamilyLease { key, generation },
             retired,
         }
     }
 }
 
-/// 单个通道 entry：代次与策略发送端。
+/// 单个通道 entry：代次、策略发送端与代次退役信号。
 pub(crate) struct FamilyEntry<T, P>
 where
     T: Send + Sync + 'static,
@@ -378,6 +406,8 @@ where
 {
     generation: u64,
     state: P::State<T>,
+    retired_flag: Arc<AtomicBool>,
+    retired_tx: watch::Sender<bool>,
 }
 
 impl<T, P: Policy> FamilyEntry<T, P>
@@ -394,6 +424,17 @@ where
 
     pub(crate) fn send(&mut self, value: T, deferred: &mut Option<Arc<T>>) -> PublishOutcome {
         P::send(&mut self.state, value, deferred)
+    }
+
+    /// 在 registry 锁内置位，令并发接纳检查立即看到该代次已退役。
+    pub(crate) fn mark_retired(&self) {
+        self.retired_flag.store(true, Ordering::Release);
+    }
+
+    /// 在 registry 锁外发出唤醒信号，终止所有等待中的旧代次订阅。
+    pub(crate) fn signal_retired(&self) {
+        self.retired_flag.store(true, Ordering::Release);
+        self.retired_tx.send_replace(true);
     }
 }
 

@@ -43,23 +43,17 @@ impl AgentHost {
         self.observation.subscribe_events()
     }
 
-    /// Registers an independent, bounded diagnostic transport telemetry reader.
-    pub fn subscribe_api_stats(&self) -> super::super::ApiStatsSubscription {
-        self.observation.subscribe_api_stats()
+    /// Reads the owner's single authoritative foreground [`ApiLiveCut`] synchronously.
+    pub fn api_live_cut(&self) -> super::super::ApiLiveCut {
+        self.observation.api_live_cut()
     }
 
-    /// Reads the owner's current foreground `ApiLiveSample` synchronously.
-    pub fn latest_api_sample(&self) -> Option<Arc<super::super::ApiLiveSample>> {
-        self.observation.latest_api_sample()
-    }
-
-    /// Registers a `Latest` subscription on `API_LIVE_SAMPLE`.
-    /// Call this before [`Self::latest_api_sample`] to avoid missing a concurrent update or clear.
-    pub fn subscribe_api_sample(
+    /// Registers a coalescing `Signal` subscription on `API_LIVE_CHANGED`.
+    /// Callers must register -> `mark_current()` -> read [`Self::api_live_cut`].
+    pub fn subscribe_api_live_signal(
         &self,
-    ) -> Result<pl_bus::Subscription<super::super::ApiLiveSample, pl_bus::Latest>, pl_bus::BusClosed>
-    {
-        self.observation.subscribe_api_sample()
+    ) -> Result<pl_bus::Subscription<(), pl_bus::Signal>, pl_bus::BusClosed> {
+        self.observation.subscribe_api_live_signal()
     }
 
     /// Releases immutable exports only after the independent history consumer accepted them.
@@ -282,7 +276,7 @@ impl AgentHost {
             Some(bus) => (bus, false),
             None => (pl_bus::Bus::new(), true),
         };
-        let observation = Arc::new(super::super::observation_bus::OwnerObservationBus::new(
+        let observation = Arc::new(super::super::observation_bus::OwnerObservation::new(
             &id,
             observation_epoch,
             Arc::clone(&initial_view),

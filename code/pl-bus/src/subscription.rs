@@ -1,5 +1,6 @@
 //! 独占订阅：接收、非等待接收、信号标记与代次回收。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use tokio::sync::broadcast;
@@ -15,18 +16,23 @@ pub(crate) type Reclaim = Box<dyn FnOnce() + Send + Sync + 'static>;
 /// 一个通道的独占订阅凭证。
 ///
 /// `Subscription` 不可克隆：需要另一个消费者时再次订阅。订阅只持有 Tokio
-/// 接收端、registry 的弱引用、代次回收凭证与独立关闭信号，不强持 Bus 或
-/// sender。取消一次等待不注销登记、不消费未交付值；丢弃凭证先在 registry
-/// 锁外销毁接收端，再按登记代次回收通道（回收不到别人的代次）。显式
-/// 关闭或最后一个总线强引用释放后，接收端返回 [`RecvError::Closed`]，
-/// 尚未接纳的候选（即使 Tokio 缓冲里还有帧）被作废。
+/// 接收端、registry 的弱引用、代次回收凭证、独立关闭信号与代次退役状态，
+/// 不强持 Bus 或 sender。取消一次等待不注销登记、不消费未交付值；丢弃凭证
+/// 先在 registry 锁外销毁接收端，再按登记代次回收通道（回收不到别人的代次）。
+/// 显式 [`Bus::close`](crate::Bus::close)、按键 [`Bus::retire`](crate::Bus::retire)
+/// 或最后一个总线强引用释放后，接收端返回 [`RecvError::Closed`]，尚未接纳的
+/// 候选（即使 Tokio 缓冲里还有帧）被作废。
 pub struct Subscription<T, P: Policy>
 where
     T: Send + Sync + 'static,
 {
     receiver: Option<P::Receiver<T>>,
-    /// 独立关闭信号：close 或 Bus 释放经它唤醒等待中的接收者。
-    closed_rx: watch::Receiver<bool>,
+    /// 独立关闭信号：close 或 Bus 释放经它唤醒等待中的接收者。`None` 表示已构造为关闭句柄。
+    closed_rx: Option<watch::Receiver<bool>>,
+    /// 当前代次退役信号：Bus::retire 摘除本代次后在锁外发出唤醒。
+    retired_rx: Option<watch::Receiver<bool>>,
+    /// 与 registry gate 线性化的本代次退役标志。
+    retired_flag: Option<Arc<AtomicBool>>,
     reclaim: Option<Reclaim>,
     bus: Weak<BusInner>,
     /// 首帧可以直接取当前缓冲值；之后严格等待新的变化（仅 Latest 使用）。
@@ -42,13 +48,32 @@ where
         reclaim: Reclaim,
         bus: Weak<BusInner>,
         closed_rx: watch::Receiver<bool>,
+        retired_flag: Arc<AtomicBool>,
+        retired_rx: watch::Receiver<bool>,
     ) -> Self {
         Self {
             receiver: Some(receiver),
-            closed_rx,
+            closed_rx: Some(closed_rx),
+            retired_rx: Some(retired_rx),
+            retired_flag: Some(retired_flag),
             reclaim: Some(reclaim),
             bus,
             first_frame: true,
+        }
+    }
+
+    /// 构造一个已关闭的订阅句柄（无堆分配、无临时总线）。
+    ///
+    /// 所有 `recv` / `try_recv` / `changed` 调用立即返回 `Closed`。
+    pub fn closed() -> Self {
+        Self {
+            receiver: None,
+            closed_rx: None,
+            retired_rx: None,
+            retired_flag: None,
+            reclaim: None,
+            bus: Weak::new(),
+            first_frame: false,
         }
     }
 
@@ -56,19 +81,33 @@ where
         self.receiver.as_mut().expect("live subscription receiver")
     }
 
-    /// 关闭信号已发出（快速路径）：close 已在 registry gate 内置位之后。
+    /// 关闭或本代次退役信号已发出（快速路径）。
     fn closed_signalled(&mut self) -> bool {
-        *self.closed_rx.borrow_and_update()
+        let Some(closed_rx) = self.closed_rx.as_mut() else {
+            return true;
+        };
+        let Some(retired_rx) = self.retired_rx.as_mut() else {
+            return true;
+        };
+        let Some(retired_flag) = self.retired_flag.as_ref() else {
+            return true;
+        };
+        *closed_rx.borrow_and_update()
+            || *retired_rx.borrow_and_update()
+            || retired_flag.load(Ordering::Acquire)
     }
 
-    /// 接纳裁决：与 `close` 共用 registry gate 的互斥锁，确定候选与关闭的
-    /// 真实先后。总线已释放同样拒绝接纳。
+    /// 接纳裁决：与 `close` / `retire` 共用 registry gate 的互斥锁，确定候选与
+    /// 关闭或代次退役的真实先后。总线已释放同样拒绝接纳。
     fn admitted(&self) -> bool {
+        let Some(retired_flag) = self.retired_flag.as_ref() else {
+            return false;
+        };
         let Some(inner) = self.bus.upgrade() else {
             return false;
         };
         let state = inner.registry.lock().unwrap_or_else(unlock_poisoned);
-        !state.closed
+        !state.closed && !retired_flag.load(Ordering::Acquire)
     }
 
     fn admit<R, E: PartialEq>(&self, candidate: Result<R, E>, closed: E) -> Result<R, E> {
@@ -89,6 +128,7 @@ where
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Subscription")
             .field("policy", &std::any::type_name::<P>())
+            .field("closed", &self.receiver.is_none())
             .finish_non_exhaustive()
     }
 }
@@ -112,7 +152,7 @@ impl<T: Send + Sync + 'static> Subscription<T, Latest> {
     ///
     /// 首次调用返回当前缓冲值（活动通道的新观察可获得当前值）；没有值时
     /// 等待第一次发布。之后每次调用等待新的发布，中间值可合并。等待是取消
-    /// 安全的：取消不消费未交付值。关闭先于接纳发生时作废候选并返回
+    /// 安全的：取消不消费未交付值。关闭或代次退役先于接纳发生时作废候选并返回
     /// [`RecvError::Closed`]。
     pub async fn recv(&mut self) -> Result<Arc<T>, RecvError> {
         loop {
@@ -122,12 +162,14 @@ impl<T: Send + Sync + 'static> Subscription<T, Latest> {
             if self.first_frame {
                 self.first_frame = false;
             } else {
-                // 字段级分割借用：接收端与关闭信号是 self 的不同字段。
+                // 字段级分割借用：接收端、关闭信号与退役信号是 self 的不同字段。
                 let receiver = self.receiver.as_mut().expect("live subscription receiver");
-                let closed_rx = &mut self.closed_rx;
+                let closed_rx = self.closed_rx.as_mut().expect("live closed signal");
+                let retired_rx = self.retired_rx.as_mut().expect("live retired signal");
                 tokio::select! {
                     biased;
                     _ = closed_rx.changed() => return Err(RecvError::Closed),
+                    _ = retired_rx.changed() => return Err(RecvError::Closed),
                     changed = receiver.changed() => {
                         changed.map_err(|_| RecvError::Closed)?;
                     }
@@ -136,7 +178,7 @@ impl<T: Send + Sync + 'static> Subscription<T, Latest> {
             // 不跨 await 持有 watch borrow：先克隆出值，再释放 borrow。
             let current = self.receiver().borrow_and_update().clone();
             if let Some(value) = current {
-                // 接纳 gate：与 close 在同一 registry 锁上裁决先后。
+                // 接纳 gate：与 close / retire 在同一 registry 锁上裁决先后。
                 if !self.admitted() {
                     // 候选作废：在锁外随返回路径析构。
                     return Err(RecvError::Closed);
@@ -150,8 +192,8 @@ impl<T: Send + Sync + 'static> Subscription<T, Latest> {
     /// 不等待地领取当前值。
     ///
     /// 首次调用返回当前缓冲值；没有值或没有新发布时返回
-    /// [`TryRecvError::Empty`]。关闭后的缓冲帧作废；`has_changed == false`
-    /// 与关闭同时发生的窗口同样由接纳 gate 裁决。
+    /// [`TryRecvError::Empty`]。关闭或代次退役后的缓冲帧作废；
+    /// `has_changed == false` 与关闭/退役同时发生的窗口同样由接纳 gate 裁决。
     pub fn try_recv(&mut self) -> Result<Arc<T>, TryRecvError> {
         if self.closed_signalled() {
             return Err(TryRecvError::Closed);
@@ -163,7 +205,7 @@ impl<T: Send + Sync + 'static> Subscription<T, Latest> {
                     return self.admit(Err(TryRecvError::Empty), TryRecvError::Closed);
                 }
                 Err(_) => {
-                    // 发送端已退役：显式关闭或自然释放。
+                    // 发送端已退役：显式关闭、按键退役或自然释放。
                     return Err(TryRecvError::Closed);
                 }
             }
@@ -178,18 +220,20 @@ impl<T: Send + Sync + 'static> Subscription<T, Broadcast> {
     /// 等待下一帧，按同一通道发送顺序交付。
     ///
     /// 落后于有界缓冲时返回 [`RecvError::Lagged`]，随后从最老的未覆盖帧
-    /// 继续。等待是取消安全的：取消不消费未交付帧。关闭先于接纳发生时
+    /// 继续。等待是取消安全的：取消不消费未交付帧。关闭或代次退役先于接纳发生时
     /// 作废候选（即使 Tokio 缓冲里还有帧）并返回 [`RecvError::Closed`]；
-    /// 已先完成接纳的帧不受随后关闭影响。
+    /// 已先完成接纳的帧不受随后关闭或退役影响。
     pub async fn recv(&mut self) -> Result<Arc<T>, RecvError> {
         if self.closed_signalled() {
             return Err(RecvError::Closed);
         }
         let receiver = self.receiver.as_mut().expect("live subscription receiver");
-        let closed_rx = &mut self.closed_rx;
+        let closed_rx = self.closed_rx.as_mut().expect("live closed signal");
+        let retired_rx = self.retired_rx.as_mut().expect("live retired signal");
         let candidate = tokio::select! {
             biased;
             _ = closed_rx.changed() => return Err(RecvError::Closed),
+            _ = retired_rx.changed() => return Err(RecvError::Closed),
             result = receiver.recv() => result,
         };
         use broadcast::error::RecvError as TokioError;
@@ -200,11 +244,10 @@ impl<T: Send + Sync + 'static> Subscription<T, Broadcast> {
             })
     }
 
-    /// 不等待地领取下一帧；空缓冲、关闭与滞后分别报错。
+    /// 不等待地领取下一帧；空缓冲、关闭/退役与滞后分别报错。
     ///
-    /// 关闭（显式或最后一个总线强引用释放）优先于滞后报告：落后分支同样经
-    /// 接纳 gate 裁决，关闭先发生则未交付缓冲作废并返回
-    /// [`TryRecvError::Closed`]。
+    /// 关闭或代次退役优先于滞后报告：落后分支同样经接纳 gate 裁决，关闭/退役
+    /// 先发生则未交付缓冲作废并返回 [`TryRecvError::Closed`]。
     pub fn try_recv(&mut self) -> Result<Arc<T>, TryRecvError> {
         if self.closed_signalled() {
             return Err(TryRecvError::Closed);
@@ -223,17 +266,19 @@ impl<T: Send + Sync + 'static> Subscription<T, Broadcast> {
 impl Subscription<(), Signal> {
     /// 等待下一次唤醒；唤醒可合并，不计数、不存消息。
     ///
-    /// 关闭（显式或最后一个总线强引用释放）后返回 [`RecvError::Closed`]。
+    /// 关闭、按键退役或最后一个总线强引用释放后返回 [`RecvError::Closed`]。
     /// 等待是取消安全的。
     pub async fn changed(&mut self) -> Result<(), RecvError> {
         if self.closed_signalled() {
             return Err(RecvError::Closed);
         }
         let receiver = self.receiver.as_mut().expect("live subscription receiver");
-        let closed_rx = &mut self.closed_rx;
+        let closed_rx = self.closed_rx.as_mut().expect("live closed signal");
+        let retired_rx = self.retired_rx.as_mut().expect("live retired signal");
         tokio::select! {
             biased;
             _ = closed_rx.changed() => Err(RecvError::Closed),
+            _ = retired_rx.changed() => Err(RecvError::Closed),
             changed = receiver.changed() => match changed {
                 Ok(()) => {
                     if !self.admitted() {
@@ -250,7 +295,9 @@ impl Subscription<(), Signal> {
     ///
     /// 供“先登记、再标记、后读 owner”的拉取观察使用。
     pub fn mark_current(&mut self) {
-        self.receiver().borrow_and_update();
+        if let Some(receiver) = self.receiver.as_mut() {
+            receiver.borrow_and_update();
+        }
     }
 }
 
