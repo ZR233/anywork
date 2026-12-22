@@ -452,8 +452,8 @@ fn discovery_transport_id(profile: &crate::model::ModelTransportProfile) -> &'st
 #[cfg(test)]
 mod tests {
     use super::bind_subscription_transport;
-    use crate::model::ModelTransportProfile;
     use crate::model::ModelDefinition;
+    use crate::model::ModelTransportProfile;
 
     #[test]
     fn subscription_observation_binds_the_responses_transport() {
