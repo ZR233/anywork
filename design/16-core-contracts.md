@@ -23,7 +23,9 @@
 
 提交观察者用最新发布水位唤醒，按序从同一个 `EffectWindow` 读取正文，遇到已释放前缀显式报告缺口。模型传输实时状态只保留 `OwnerObservation` 内的单一权威 `ApiLiveCut`（`runtime_epoch`、`revision`、`Option<Arc<ApiLiveSample>>`，严格按 `(turn_id, request_id, transport_attempt)` 归属；清除/取消/结束递增 `revision` 并置 `None`），变更时在锁外发送 `API_LIVE_CHANGED`（`Signal`）唤醒按需拉取（不保留双源 `Latest` 缓存或无消费者的瞬态广播）。历史仍经 `EffectWindow`、`HistoryExport` 及可靠写入端口交接，模型适配器通过窄类型化端口 `ApiCallEventSink::try_admit_receipt` 非阻塞投递已完成的调用（返回 `Result<ReceiptTicket, ReceiptAdmissionError>`，不接受任意同步业务回调），统计写入在独立任务中推进。独立的 `CurrentWriter` 按已发布业务版本增量保存消息和执行检查点。运行期主循环只读内存。
 
-每个 Native Thread 只有一个串行执行决策循环：一份确认状态、一份 `Enabled`／`Paused(reason)` 授权和一个 ActiveRun。主循环在 `tokio::select! { biased; ... }` 上严格执行优先级窗口：Tier 0（非阻塞取消与关闭令牌）→ Tier 1（`user_rx` 用户消息、打断继续、精确停止、交互/权限决议与手动压缩 `CompactContext`）→ 在途主步骤与同步往返准入（`primary` / `model_members` / `compaction_call`）→ Tier 2（`event_rx` 运行时控制事件、任务生命周期与邮箱消息）→ 低优先级工具实时进度（独立有界 `progress_rx` 通道，避免高频遥测背压关键控制）与复用 pinned 定时器。模型调用、上下文压缩（单一在途 `PrimaryIO`）与并发工具执行（`ToolTasks`）均在外部异步任务中运行，主循环处理事件与派发从不阻塞在外部 I/O 上。`last_attempt_usage` 上下文基线仅由已提交成功尝试（`AttemptStatus::Committed`）更新，失败尝试的计费通过结算通道独立入账而不污染压缩水位。
+每个 Native Thread 只有一个串行执行决策循环，共享一份确认状态、一份 `Enabled`／`Paused(reason)` 授权和至多一个 ActiveRun。用户命令与运行时命令进入同一条 FIFO 队列。Owner 每轮取走一个冻结批次，处理每条用户命令前再次检查并结算已完成的主任务。批次处理结束后，Owner 最多取一个就绪的非命令事件，再协调停止、定时器、消息交付、交互与资源清理。需要等待时，同一组事件源还监听队列就绪通知，命令留到下一轮统一取走。调度顺序与模型阶段见 [03](./03-pipeline.md#32-模型循环与首事件驱动)。
+
+模型、上下文准备和内联工具共用一个在途主任务位置，后台程序可并发推进。外部 I/O 等待期间，Owner 仍能响应命令和取消。`last_attempt_usage` 上下文基线仅由已提交成功尝试（`AttemptStatus::Committed`）更新，失败尝试的计费通过结算通道独立入账而不污染压缩水位。
 
 模型流式输出通过单一有序端口（`ModelStreamSender`）交付流式增量、part 开始/完成与连接恢复态，不再并存 `ModelProgressSender` 与 `ModelMemberSender` 双通道。运行期工具任务结果在内核内存表中保留供 `TaskAccess` 直接查询，严禁在实时主循环中回查历史数据库。
 

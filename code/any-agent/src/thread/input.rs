@@ -307,6 +307,13 @@ impl ExecutionDriver {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ImmediateInput {
+    None,
+    WaitingForModel,
+    Ready,
+}
+
 impl Owner {
     pub(super) fn drive_pending(&mut self, options: InputDriverOptions) -> Result<(), ThreadError> {
         if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.execution_is_sealed() {
@@ -325,22 +332,26 @@ impl Owner {
         self.publish_snapshot();
     }
 
-    pub(super) fn has_pending_immediate_inputs(&self, include_waiting_for_model: bool) -> bool {
-        self.state
-            .inputs
-            .iter()
-            .any(|record| self.eligible_immediate_input(record, include_waiting_for_model))
+    pub(super) fn pending_immediate_input(&self) -> ImmediateInput {
+        let mut pending = ImmediateInput::None;
+        for record in self.state.inputs.iter() {
+            match self.immediate_input(record) {
+                ImmediateInput::Ready => return ImmediateInput::Ready,
+                ImmediateInput::WaitingForModel => pending = ImmediateInput::WaitingForModel,
+                ImmediateInput::None => {}
+            }
+        }
+        pending
     }
 
-    fn eligible_immediate_input(
-        &self,
-        record: &InputRecord,
-        include_waiting_for_model: bool,
-    ) -> bool {
-        self.driveable(record)
-            && record.input.purpose == InputPurpose::Message
-            && (include_waiting_for_model
-                || !self.input_waits_for_runtime_candidate(&record.input.id))
+    fn immediate_input(&self, record: &InputRecord) -> ImmediateInput {
+        if !self.driveable(record) || record.input.purpose != InputPurpose::Message {
+            ImmediateInput::None
+        } else if self.input_waits_for_runtime_candidate(&record.input.id) {
+            ImmediateInput::WaitingForModel
+        } else {
+            ImmediateInput::Ready
+        }
     }
 
     pub(super) fn has_fresh_steer(&self) -> bool {
@@ -349,7 +360,7 @@ impl Owner {
         };
         !self.turn_admission_held()
             && self.state.inputs.iter().any(|record| {
-                self.eligible_immediate_input(record, false)
+                self.immediate_input(record) == ImmediateInput::Ready
                     && run.primary_input_id.as_deref() != Some(record.input.id.as_str())
                     && !run.current_step_inputs.contains(&record.input.id)
             })
@@ -375,9 +386,6 @@ impl Owner {
             || self.has_pending_nested_interaction()
             || self.turn_admission_held()
         {
-            return Ok(false);
-        }
-        if self.primary.is_some() {
             return Ok(false);
         }
         if let Some(followup) = self.stopped_followup.take() {
@@ -456,11 +464,7 @@ impl Owner {
         input: ThreadInput,
         drive: Option<InputDriverOptions>,
     ) -> Result<InputRecord, ThreadError> {
-        if input.id.is_empty() {
-            return Err(ThreadError::InvalidIdentity);
-        }
-        input.validate_purpose()?;
-        if let Some(receipt) = self.duplicate_input_receipt(&input)? {
+        if let Some(receipt) = validate_input(&self.state, &input)? {
             return Ok(receipt);
         }
         if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.execution_is_sealed() {
@@ -476,7 +480,7 @@ impl Owner {
         if follows_stop && self.stopped_followup.is_some() {
             return Err(ThreadError::InputRequiresIdle);
         }
-        let record = stage_input(&mut self.state, input)?;
+        let record = append_input(&mut self.state, input)?;
         self.bind_input_to_runtime_candidate(&record.input.id);
         if let Some(options) = drive {
             if follows_stop {
@@ -488,42 +492,29 @@ impl Owner {
                 self.driver.enable(options);
             }
         }
-        if let Some(run) = &self.active {
-            let purpose = record.input.purpose;
-            let stop_turn = purpose == InputPurpose::Interrupt;
-            if stop_turn && !self.interrupt.is_closing() && self.stopping_turn.is_none() {
-                let turn_id = run.input.turn_id.clone();
-                let replaced_input = (purpose == InputPurpose::Interrupt)
-                    .then(|| run.primary_input_id.clone())
-                    .flatten();
-                run.turn_cancel.cancel();
-                self.stopping_turn = Some(turn_id.clone());
-                self.cancel_turn_tasks(&turn_id)?;
-                if let Some(id) = replaced_input
-                    && self
-                        .state
-                        .inputs
-                        .iter()
-                        .any(|record| record.input.id == id && record.state == InputState::Pending)
-                {
-                    self.change_input(&id, InputState::Discarded, false)?;
-                }
+        if let Some(run) = &self.active
+            && record.input.purpose == InputPurpose::Interrupt
+            && !self.interrupt.is_closing()
+            && self.stopping_turn.is_none()
+        {
+            let turn_id = run.input.turn_id.clone();
+            let replaced_input = run.primary_input_id.clone();
+            run.turn_cancel.cancel();
+            self.stopping_turn = Some(turn_id.clone());
+            self.cancel_turn_tasks(&turn_id)?;
+            if let Some(id) = replaced_input
+                && self
+                    .state
+                    .inputs
+                    .iter()
+                    .any(|record| record.input.id == id && record.state == InputState::Pending)
+            {
+                self.change_input(&id, InputState::Discarded, false)?;
             }
         }
         self.publish()?;
         self.publish_snapshot();
         Ok(record)
-    }
-
-    /// Answers a repeated submission from bounded current state.
-    ///
-    /// A still-pending input keeps its full record; an already-consumed or discarded input is
-    /// answered from its identity ledger entry by comparing the immutable content digest.
-    fn duplicate_input_receipt(
-        &self,
-        input: &ThreadInput,
-    ) -> Result<Option<InputRecord>, ThreadError> {
-        duplicate_input_receipt(&self.state, input)
     }
 
     pub(super) fn discard_input(&mut self, id: &str) -> Result<InputRecord, ThreadError> {
@@ -573,7 +564,7 @@ impl Owner {
             .iter()
             .filter(|record| {
                 (self.driveable(record) && primary_input_id == Some(record.input.id.as_str()))
-                    || (gate_open && self.eligible_immediate_input(record, false))
+                    || (gate_open && self.immediate_input(record) == ImmediateInput::Ready)
             })
             .collect();
         pending.sort_by_key(|record| record.ordinal);
@@ -690,10 +681,14 @@ impl Owner {
 /// identity window by comparing the immutable content digest. An identity older than that window
 /// is unknown to admission; the owner never asks a host or History to recover it.
 /// A repeated id with a different body stays an identity conflict.
-pub(super) fn duplicate_input_receipt(
+fn validate_input(
     state: &ThreadSnapshot,
     input: &ThreadInput,
 ) -> Result<Option<InputRecord>, ThreadError> {
+    if input.id.is_empty() {
+        return Err(ThreadError::InvalidIdentity);
+    }
+    input.validate_purpose()?;
     if let Some(previous) = state
         .inputs
         .iter()
@@ -722,16 +717,20 @@ pub(super) fn stage_input(
     state: &mut ThreadSnapshot,
     input: ThreadInput,
 ) -> Result<InputRecord, ThreadError> {
-    if input.id.is_empty() {
-        return Err(ThreadError::InvalidIdentity);
-    }
-    input.validate_purpose()?;
-    if let Some(previous) = duplicate_input_receipt(state, &input)? {
+    if let Some(previous) = validate_input(state, &input)? {
         return Ok(previous);
     }
     if state.lifecycle != ThreadLifecycle::Open {
         return Err(ThreadError::Closed);
     }
+    append_input(state, input)
+}
+
+// Both entry points have checked identity and their own admission conditions.
+fn append_input(
+    state: &mut ThreadSnapshot,
+    input: ThreadInput,
+) -> Result<InputRecord, ThreadError> {
     let ordinal = state
         .input_ordinal
         .checked_add(1)

@@ -270,6 +270,10 @@ pub(super) struct PreparationCompletion {
 }
 
 impl PreparationCompletion {
+    pub(super) fn preview(&self) -> &ContextSnapshot {
+        &self.baseline.model.context
+    }
+
     pub(super) fn has_compaction_candidate(&self) -> bool {
         matches!(
             &self.result,
