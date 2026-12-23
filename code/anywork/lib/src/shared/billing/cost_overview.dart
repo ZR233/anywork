@@ -398,7 +398,7 @@ String? _evidenceBadge(BuildContext context, CostTotals totals) {
   return null;
 }
 
-/// Standard and actual cards side by side; the selected card drives the chart
+/// Standard and actual cards share a row when space permits. Selection drives the chart
 /// below it. No progress bars and no partial-coverage marks.
 class CostDualKpiStrip extends StatelessWidget {
   const CostDualKpiStrip({
@@ -413,19 +413,30 @@ class CostDualKpiStrip extends StatelessWidget {
   final ValueChanged<CostDimension> onSelected;
 
   @override
-  Widget build(BuildContext context) => Row(
-    spacing: 8,
-    children: [
-      for (final dimension in CostDimension.values)
-        Expanded(
-          child: _CostKpiCard(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final cards = [
+        for (final dimension in CostDimension.values)
+          _CostKpiCard(
             dimension: dimension,
             totals: dimension.of(costs),
             selected: dimension == selected,
             onTap: () => onSelected(dimension),
           ),
-        ),
-    ],
+      ];
+      final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+      if (constraints.maxWidth < 480 * scale) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: cards,
+        );
+      }
+      return Row(
+        spacing: 8,
+        children: [for (final card in cards) Expanded(child: card)],
+      );
+    },
   );
 }
 
@@ -462,7 +473,7 @@ class _CostKpiCard extends StatelessWidget {
         onTap: onTap,
         child: Container(
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
+          foregroundDecoration: BoxDecoration(
             borderRadius: radius,
             border: Border.all(
               color: selected ? colors.primary : colors.outlineVariant,
