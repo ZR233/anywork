@@ -17,7 +17,7 @@ use any_agent::{
         ObservedPartKind, PreparedModelCall, ProviderPartIdentity, ToolProgressUpdate,
     },
     thread::{
-        AgentHost, ContinuationReason, CoreEvent, CoreLiveEvent, ExecutionPhase, ModelStepLimit,
+        AgentHost, ContinuationReason, CoreLiveEvent, ExecutionPhase, ModelStepLimit,
         ResumeRequest, TaskAccess, ThreadError, TurnOutcome, TurnState,
         current::{RuntimeEpoch, ThreadCurrent},
         input::{InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput},
@@ -622,9 +622,9 @@ async fn explicit_stop_sets_interrupted_and_resume_continues() {
             .iter()
             .any(|ev| matches!(
                 ev,
-                CoreEvent::Live(CoreLiveEvent::RunActivity {
+                CoreLiveEvent::RunActivity {
                     execution: Some(exec)
-                }) if exec.id == exec_id && exec.phase == ExecutionPhase::Stopping
+                } if exec.id == exec_id && exec.phase == ExecutionPhase::Stopping
             )),
         "explicit stop must emit CoreLiveEvent::RunActivity(ExecutionPhase::Stopping)"
     );

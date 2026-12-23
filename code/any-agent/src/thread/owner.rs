@@ -65,6 +65,7 @@ enum OwnerEvent {
     WakeRegistryChanged(bool),
     WakeTimerElapsed,
     ModelProgressChanged(bool),
+    PreviewDue,
     ToolCleanupReady,
     StorageSignalChanged(bool),
 }
@@ -124,9 +125,9 @@ pub(super) struct Owner {
     pub(super) turn_admission_inbox_through: u64,
     pub(super) driver: input::ExecutionDriver,
     pub(super) task_commands: command_queue::WeakCommandSender,
-    pub(super) event_bus: events::EventBatch,
+    pub(super) pending_events: std::cell::RefCell<events::PendingEvents>,
     pub(super) observation: Arc<super::observation_bus::OwnerObservation>,
-    pub(super) progress_tracker: events::ModelProgressTracker,
+    pub(super) preview_deadline: std::cell::Cell<Option<tokio::time::Instant>>,
     pub(super) completed_tasks: Arc<std::sync::RwLock<task_access::CompletedTaskLedger>>,
     pub(super) background:
         futures::stream::FuturesUnordered<super::tool_execution::ToolExecutionFuture>,
@@ -279,11 +280,12 @@ impl Owner {
             phase: ExecutionPhase::Preparing,
             turn_id: None,
         });
-        self.event_bus.emit(events::CoreEvent::Live(
-            events::CoreLiveEvent::RunActivity {
+        self.pending_events
+            .get_mut()
+            .live
+            .push(events::CoreLiveEvent::RunActivity {
                 execution: self.state.execution.clone(),
-            },
-        ));
+            });
         self.publish_snapshot();
         Ok(())
     }
@@ -305,11 +307,12 @@ impl Owner {
             Some(_) | None => false,
         };
         if changed {
-            self.event_bus.emit(events::CoreEvent::Live(
-                events::CoreLiveEvent::RunActivity {
+            self.pending_events
+                .get_mut()
+                .live
+                .push(events::CoreLiveEvent::RunActivity {
                     execution: self.state.execution.clone(),
-                },
-            ));
+                });
             self.publish_snapshot();
         }
     }
@@ -329,11 +332,12 @@ impl Owner {
             Some(_) | None => false,
         };
         if changed {
-            self.event_bus.emit(events::CoreEvent::Live(
-                events::CoreLiveEvent::RunActivity {
+            self.pending_events
+                .get_mut()
+                .live
+                .push(events::CoreLiveEvent::RunActivity {
                     execution: self.state.execution.clone(),
-                },
-            ));
+                });
             self.publish_snapshot();
         }
     }
@@ -368,11 +372,12 @@ impl Owner {
         let ended = owned.then(|| self.state.execution.take().expect("owned execution").id);
         if let Some(execution_id) = &ended {
             if emit {
-                self.event_bus.emit(events::CoreEvent::Live(
-                    events::CoreLiveEvent::ExecutionEnded {
+                self.pending_events
+                    .get_mut()
+                    .live
+                    .push(events::CoreLiveEvent::ExecutionEnded {
                         execution_id: execution_id.clone(),
-                    },
-                ));
+                    });
                 self.publish_snapshot();
             }
             self.settle_drain_waiters();
@@ -444,8 +449,36 @@ impl Owner {
         commands: command_queue::CommandInbox,
         handles_gone: CancellationToken,
     ) {
-        use futures::FutureExt;
-        let mut io = OwnerIo {
+        let mut io = self.open_owner_io(commands, handles_gone);
+        // Reused across rounds so a busy queue keeps both buffers' capacity.
+        let mut batch: Vec<OwnerCommand> = Vec::new();
+        // Test-only: records when this future drops its local batch, including on abort.
+        #[cfg(test)]
+        let _batch_probe = io.commands.batch_probe();
+        loop {
+            self.settle_ready_primary(&mut io);
+            self.accept_command_batch(&mut io, &mut batch).await;
+            self.reconcile_ready_events(&mut io);
+            self.maybe_preempt_sampling();
+            match self.advance_execution(&io) {
+                AdvanceOutcome::Continue => continue,
+                AdvanceOutcome::Yield => tokio::task::yield_now().await,
+                AdvanceOutcome::Wait => {
+                    let event = self.next_event(&mut io, true).await;
+                    self.apply_event(&mut io, event);
+                }
+                AdvanceOutcome::OwnerClosed => break,
+            }
+        }
+        self.finish_owner(&mut io);
+    }
+
+    fn open_owner_io(
+        &self,
+        commands: command_queue::CommandInbox,
+        handles_gone: CancellationToken,
+    ) -> OwnerIo {
+        OwnerIo {
             commands,
             handles_gone,
             wake_sleep: Box::pin(tokio::time::sleep_until(tokio::time::Instant::now())),
@@ -459,120 +492,110 @@ impl Owner {
             handles_alive: true,
             wake_open: true,
             stop_seen: false,
-        };
-        // Reused across rounds so a busy queue keeps both buffers' capacity.
-        let mut batch: Vec<OwnerCommand> = Vec::new();
-        // Test-only: records when this future drops its local batch, including on abort.
+        }
+    }
+
+    async fn accept_command_batch(&mut self, io: &mut OwnerIo, batch: &mut Vec<OwnerCommand>) {
+        // Test-only: park before the swap so a test can fill the shared buffer completely.
         #[cfg(test)]
-        let _batch_probe = io.commands.batch_probe();
-        loop {
-            self.settle_ready_primary(&mut io);
-            // Test-only: park before the swap so a test can fill the shared buffer completely.
-            #[cfg(test)]
-            io.commands.test_before_take().await;
-            // One swap per round: everything written before it belongs to this round, and
-            // anything written while the batch is processed waits for the next round.
-            let traced = tracing::enabled!(tracing::Level::TRACE).then(std::time::Instant::now);
-            let initial = if traced.is_some() {
-                io.commands.pending_len()
-            } else {
-                0
-            };
-            #[cfg(test)]
-            let swap_started = io.commands.phase_start(command_queue::OwnerPhase::Swap);
-            io.commands.take_all(&mut batch);
-            #[cfg(test)]
-            io.commands
-                .phase_record(command_queue::OwnerPhase::Swap, swap_started);
-            let actual = batch.len();
+        io.commands.test_before_take().await;
+        // One swap per round: everything written before it belongs to this round, and
+        // anything written while the batch is processed waits for the next round.
+        let traced = tracing::enabled!(tracing::Level::TRACE).then(std::time::Instant::now);
+        let initial = if traced.is_some() {
+            io.commands.pending_len()
+        } else {
+            0
+        };
+        #[cfg(test)]
+        let swap_started = io.commands.phase_start(command_queue::OwnerPhase::Swap);
+        io.commands.take_all(batch);
+        #[cfg(test)]
+        io.commands
+            .phase_record(command_queue::OwnerPhase::Swap, swap_started);
+        let actual = batch.len();
+        #[cfg(test)]
+        if actual > 0 {
+            io.commands.test_record_swap(actual, batch.capacity());
+        }
+        if traced.is_some() {
+            tracing::trace!(
+                initial,
+                actual,
+                elapsed_us = 0_u64,
+                reason = "begin",
+                "command_batch_started"
+            );
+        }
+        // The guard owns the batch from the swap on: an abort at `test_after_swap` (no command
+        // applied yet) or at `consume_budget` must reject the rest with `Closed` instead of
+        // dropping them. The guard lives in its own scope, so it is dropped before the batch
+        // the next round reuses, and a normally exhausted batch stays empty with its capacity
+        // intact.
+        {
+            let mut guard = command_queue::CommandBatchGuard::new(batch);
             #[cfg(test)]
             if actual > 0 {
-                io.commands.test_record_swap(actual, batch.capacity());
+                io.commands.test_after_swap().await;
             }
-            if traced.is_some() {
-                tracing::trace!(
-                    initial,
-                    actual,
-                    elapsed_us = 0_u64,
-                    reason = "begin",
-                    "command_batch_started"
-                );
-            }
-            // The guard owns the batch from the swap on: an abort at `test_after_swap` (no command
-            // applied yet) or at `consume_budget` must reject the rest with `Closed` instead of
-            // dropping them. The guard lives in its own scope, so it is dropped before the batch
-            // the next round reuses, and a normally exhausted batch stays empty with its capacity
-            // intact.
-            {
-                let mut guard = command_queue::CommandBatchGuard::new(&mut batch);
+            while let Some(command) = guard.take_next() {
                 #[cfg(test)]
-                if actual > 0 {
-                    io.commands.test_after_swap().await;
-                }
-                while let Some(command) = guard.take_next() {
-                    #[cfg(test)]
-                    io.commands.test_before_apply(&command);
-                    #[cfg(test)]
-                    let apply_started = io.commands.phase_start(command_queue::OwnerPhase::Apply);
-                    self.apply_command(&mut io, command);
-                    #[cfg(test)]
-                    io.commands
-                        .phase_record(command_queue::OwnerPhase::Apply, apply_started);
-                    // Test-only: park right after one command reached `apply_command`.
-                    #[cfg(test)]
-                    io.commands.test_after_apply().await;
-                    tokio::task::consume_budget().await;
-                }
-            }
-            #[cfg(test)]
-            io.commands.test_record_batch_retained(batch.capacity());
-            if let Some(started) = traced {
-                tracing::trace!(
-                    initial,
-                    actual,
-                    elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-                    reason = if actual == 0 { "empty" } else { "exhausted" },
-                    "command_batch_finished"
-                );
-            }
-            if let Some(event) = self.next_event(&mut io, false).now_or_never() {
-                self.apply_event(&mut io, event);
-            }
-            self.observe_handle_release(&mut io);
-            #[cfg(test)]
-            let reconcile_started = io
-                .commands
-                .phase_start(command_queue::OwnerPhase::Reconcile);
-            self.reconcile_post_events(&mut io);
-            #[cfg(test)]
-            io.commands
-                .phase_record(command_queue::OwnerPhase::Reconcile, reconcile_started);
-            self.maybe_preempt_sampling();
-            #[cfg(test)]
-            let advance_started = io.commands.phase_start(command_queue::OwnerPhase::Advance);
-            let outcome = self.advance(&io);
-            #[cfg(test)]
-            io.commands
-                .phase_record(command_queue::OwnerPhase::Advance, advance_started);
-            match outcome {
-                AdvanceOutcome::Continue => continue,
-                AdvanceOutcome::Yield => {
-                    tokio::task::yield_now().await;
-                }
-                AdvanceOutcome::Wait => {
-                    let event = self.next_event(&mut io, true).await;
-                    self.apply_event(&mut io, event);
-                }
-                AdvanceOutcome::OwnerClosed => {
-                    // Only the Owner closes, and it rejects whatever the shared buffer still
-                    // holds. Later sends return their command to the sender for its own cleanup.
-                    io.commands.close_and_reject();
-                    self.handoff_final_current();
-                    self.observation.close();
-                    return;
-                }
+                io.commands.test_before_apply(&command);
+                #[cfg(test)]
+                let apply_started = io.commands.phase_start(command_queue::OwnerPhase::Apply);
+                self.apply_command(io, command);
+                #[cfg(test)]
+                io.commands
+                    .phase_record(command_queue::OwnerPhase::Apply, apply_started);
+                // Test-only: park right after one command reached `apply_command`.
+                #[cfg(test)]
+                io.commands.test_after_apply().await;
+                tokio::task::consume_budget().await;
             }
         }
+        #[cfg(test)]
+        io.commands.test_record_batch_retained(batch.capacity());
+        if let Some(started) = traced {
+            tracing::trace!(
+                initial,
+                actual,
+                elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                reason = if actual == 0 { "empty" } else { "exhausted" },
+                "command_batch_finished"
+            );
+        }
+    }
+
+    fn reconcile_ready_events(&mut self, io: &mut OwnerIo) {
+        use futures::FutureExt;
+        if let Some(event) = self.next_event(io, false).now_or_never() {
+            self.apply_event(io, event);
+        }
+        self.observe_handle_release(io);
+        #[cfg(test)]
+        let reconcile_started = io
+            .commands
+            .phase_start(command_queue::OwnerPhase::Reconcile);
+        self.reconcile_post_events(io);
+        #[cfg(test)]
+        io.commands
+            .phase_record(command_queue::OwnerPhase::Reconcile, reconcile_started);
+    }
+
+    fn advance_execution(&mut self, io: &OwnerIo) -> AdvanceOutcome {
+        #[cfg(test)]
+        let advance_started = io.commands.phase_start(command_queue::OwnerPhase::Advance);
+        let outcome = self.advance(io);
+        #[cfg(test)]
+        io.commands
+            .phase_record(command_queue::OwnerPhase::Advance, advance_started);
+        outcome
+    }
+
+    fn finish_owner(&mut self, io: &mut OwnerIo) {
+        io.commands.close_and_reject();
+        self.handoff_final_current();
+        self.observation.close();
     }
 
     fn advance(&mut self, io: &OwnerIo) -> AdvanceOutcome {
@@ -721,13 +744,15 @@ impl Owner {
         use futures::StreamExt;
         let settlements = Arc::clone(&self.auxiliary_settlements);
         let cancelled = self.interrupt.active_token().filter(|_| !io.stop_seen);
+        let preview_deadline = self.preview_deadline.get();
         let wake_deadline = self.next_wake_deadline();
-        if let Some(deadline) = wake_deadline
+        let deadline = wake_deadline.into_iter().chain(preview_deadline).min();
+        if let Some(deadline) = deadline
             && io.wake_sleep_deadline != Some(deadline)
         {
             io.wake_sleep.as_mut().reset(deadline);
             io.wake_sleep_deadline = Some(deadline);
-        } else if wake_deadline.is_none() {
+        } else if deadline.is_none() {
             io.wake_sleep_deadline = None;
         }
         let has_model_members = self
@@ -785,7 +810,14 @@ impl Owner {
             changed = io.wake_updates.changed(), if io.wake_open => {
                 OwnerEvent::WakeRegistryChanged(changed.is_ok())
             }
-            () = io.wake_sleep.as_mut(), if wake_deadline.is_some() => OwnerEvent::WakeTimerElapsed,
+            () = io.wake_sleep.as_mut(), if deadline.is_some() => {
+                io.wake_sleep_deadline = None;
+                if deadline == wake_deadline {
+                    OwnerEvent::WakeTimerElapsed
+                } else {
+                    OwnerEvent::PreviewDue
+                }
+            },
             changed = async {
                 match self.model_progress.as_mut() {
                     Some((_, receiver)) => receiver.changed().await.is_ok(),
@@ -852,7 +884,6 @@ impl Owner {
                 }
             }
             OwnerEvent::WakeTimerElapsed => {
-                io.wake_sleep_deadline = None;
                 if let Err(error) = self.poll_program_clocks() {
                     self.fail_owner_work(error);
                 }
@@ -860,29 +891,8 @@ impl Owner {
                     self.fail_owner_work(error);
                 }
             }
-            OwnerEvent::ModelProgressChanged(ok) => {
-                self.observe_sampling_content();
-                if ok {
-                    if let Some((attempt_id, receiver)) = &self.model_progress {
-                        let progress = receiver.borrow().clone();
-                        self.progress_tracker
-                            .observe(attempt_id, &progress, &self.event_bus);
-                    }
-                    // Live model progress never advances the recovery revision.
-                    self.publish_observation();
-                } else {
-                    if let Some((attempt_id, receiver)) = &self.model_progress {
-                        let progress = receiver.borrow().clone();
-                        self.progress_tracker
-                            .observe(attempt_id, &progress, &self.event_bus);
-                        if let Some(call) = self.model_members.as_mut() {
-                            call.generation = progress.observation().generation;
-                        }
-                    }
-                    self.progress_tracker.clear(&self.event_bus);
-                    self.model_progress = None;
-                }
-            }
+            OwnerEvent::ModelProgressChanged(ok) => self.accept_model_progress(ok),
+            OwnerEvent::PreviewDue => self.publish_observation(),
             OwnerEvent::ToolCleanupReady => self.publish_observation(),
             OwnerEvent::StorageSignalChanged(ok) => {
                 if !ok {
@@ -892,6 +902,60 @@ impl Owner {
                 self.sync_storage_signal();
                 self.publish_observation();
             }
+        }
+    }
+
+    /// Admission and steering see every change immediately. Only redundant
+    /// display publications in the same generation can wait.
+    fn accept_model_progress(&mut self, open: bool) {
+        self.observe_sampling_content();
+        if !open {
+            self.finish_model_progress();
+            return;
+        }
+        let Some((id, receiver)) = &self.model_progress else {
+            return;
+        };
+        let boundary = {
+            let current = receiver.borrow();
+            let published = self.publish.borrow();
+            published.model_progress.as_ref().is_none_or(|last| {
+                last.attempt_id != *id
+                    || last.progress.observation().generation != current.observation().generation
+                    || last.progress.observation().recovery != current.observation().recovery
+                    || (last.progress.parts().is_empty() && !current.parts().is_empty())
+            })
+        };
+        if boundary {
+            self.publish_observation();
+        } else {
+            self.schedule_preview(std::time::Duration::from_millis(24));
+        }
+    }
+
+    pub(super) fn finish_model_progress(&mut self) {
+        if let Some((attempt_id, receiver)) = self.model_progress.take() {
+            let progress = receiver.borrow().clone();
+            if let Some(call) = self.model_members.as_mut() {
+                call.generation = progress.observation().generation;
+            }
+            self.pending_events.get_mut().terminal = Some(crate::model::ActiveModelProgress {
+                attempt_id,
+                progress,
+            });
+        }
+    }
+
+    pub(super) fn schedule_preview(&self, interval: std::time::Duration) {
+        let now = tokio::time::Instant::now();
+        let deadline = self
+            .preview_deadline
+            .get()
+            .map_or(now + interval, |d| d.min(now + interval));
+        if deadline <= now {
+            self.publish_observation();
+        } else {
+            self.preview_deadline.set(Some(deadline));
         }
     }
 
@@ -1595,6 +1659,25 @@ impl Owner {
     }
 
     pub(super) fn publish_observation(&self) {
+        self.announce_inbox_delivery();
+        self.preview_deadline.set(None);
+        let withdrawn = self.stopping_turn.is_some()
+            || self.interrupt.is_closing()
+            || self.interrupt.active_cancelled();
+        let snapshot = Arc::new(self.observation_snapshot(withdrawn));
+        if withdrawn || snapshot.execution.is_none() {
+            self.observation.clear_active_api_sample();
+        }
+        self.observation
+            .publish_events(Arc::clone(&snapshot), self.pending_events.take());
+        self.publish
+            .send_replace(super::subscription::OwnerPublication {
+                snapshot,
+                binding: self.runtime_binding.clone(),
+            });
+    }
+
+    fn announce_inbox_delivery(&self) {
         // A reliable Inbox fact is now visible to every observer, so the delivery frontier
         // moves. A publication that carries no new fact never moves it.
         let announced = self.announced_inbox_sequence.get();
@@ -1602,6 +1685,11 @@ impl Owner {
             self.announced_inbox_sequence.set(self.state.inbox_sequence);
             self.bump_delivery();
         }
+    }
+
+    /// Freeze the producer once. Both the incremental projector and the
+    /// subscription baseline will use this exact snapshot.
+    fn observation_snapshot(&self, live_measurement_withdrawn: bool) -> ThreadSnapshot {
         let mut snapshot = self.state.clone();
         snapshot.tool_cleanup = self.tools.cleanup_state();
         snapshot.tool_progress.retain(|id, _| {
@@ -1614,10 +1702,6 @@ impl Owner {
         // 正在被取消或关闭的尝试不产生任何可确认的速度：这类快照保留观察到的内容与失败
         // 观察，但撤销整组 live 用量与耗时，消费者因此回退到 canonical 成对样本。门控在
         // 每次发布时重新计算，所以随后到达的在途观察也无法把这个代次的 pair 复活。
-        //
-        let live_measurement_withdrawn = self.stopping_turn.is_some()
-            || self.interrupt.is_closing()
-            || self.interrupt.active_cancelled();
         snapshot.execution_followup_pending = self.stopped_followup.is_some();
         snapshot.model_progress = self
             .model_progress
@@ -1637,7 +1721,25 @@ impl Owner {
                     progress,
                 }
             });
-        snapshot.input_execution = if let Some(error) = self.driver.error() {
+        snapshot.input_execution = self.input_execution();
+        snapshot.model_available = self.model.as_ref().map_or(
+            self.primary
+                .as_ref()
+                .is_some_and(|work| work.model_available),
+            DynModelSession::is_available,
+        );
+
+        snapshot.observation_revision = self
+            .publish
+            .borrow()
+            .observation_revision
+            .checked_add(1)
+            .expect("Thread observation revision exhausted");
+        snapshot
+    }
+
+    fn input_execution(&self) -> input::InputExecution {
+        if let Some(error) = self.driver.error() {
             input::InputExecution::Failed {
                 error: error.clone(),
             }
@@ -1671,31 +1773,7 @@ impl Owner {
             input::InputExecution::Ready
         } else {
             input::InputExecution::Paused
-        };
-        snapshot.model_available = self.model.as_ref().map_or(
-            self.primary
-                .as_ref()
-                .is_some_and(|work| work.model_available),
-            DynModelSession::is_available,
-        );
-
-        snapshot.observation_revision = self
-            .publish
-            .borrow()
-            .observation_revision
-            .checked_add(1)
-            .expect("Thread observation revision exhausted");
-        let snapshot = Arc::new(snapshot);
-        if live_measurement_withdrawn || snapshot.execution.is_none() {
-            self.observation.clear_active_api_sample();
         }
-        self.observation
-            .publish_events(Arc::clone(&snapshot), self.event_bus.take_pending());
-        self.publish
-            .send_replace(super::subscription::OwnerPublication {
-                snapshot,
-                binding: self.runtime_binding.clone(),
-            });
     }
 
     pub(super) fn mark_current_dirty(&self) {
@@ -1756,7 +1834,7 @@ impl Owner {
         Ok((self.state.commit_sequence > previous).then_some(self.state.commit_sequence))
     }
 
-    /// Commits the resident facts as exactly one effect batch and emits `CoreEvent::Durable`.
+    /// Commits the resident facts as exactly one effect batch and records its live summary.
     fn publish_once(&mut self) -> Result<(), ThreadError> {
         let history_progress = self.state.tool_progress.clone();
         let revision = self.state.interaction_collection_revision_for(
@@ -1853,8 +1931,7 @@ impl Owner {
         self.effect_window.push_current(export.clone());
         self.pending_effects.push_back(export.clone());
         self.bound_memory_history();
-        self.event_bus
-            .emit(events::CoreEvent::Durable(Arc::clone(&export.effect)));
+        self.pending_events.get_mut().commit = Some(export.effect.as_ref().into());
         self.admit_cold();
         self.publish_snapshot();
         if tracing::enabled!(target: "any_agent::program_terminal_evidence", tracing::Level::TRACE)

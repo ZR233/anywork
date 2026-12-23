@@ -18,9 +18,7 @@ use any_agent::{
         ContentBlock, ContentIncrement, DynModelSession, MAX_TOOL_PROGRESS_BYTES,
         ToolExecutionMetadata, ToolProgress, ToolProgressUpdate,
     },
-    thread::{
-        AgentHost, CoreEvent, CoreLiveEvent, TaskAccess, ThreadError, current::ThreadCurrent,
-    },
+    thread::{AgentHost, CoreLiveEvent, TaskAccess, ThreadError, current::ThreadCurrent},
     tool::{
         ToolOutput,
         opaque::{CallContext, ToolError},
@@ -184,6 +182,25 @@ impl Harness {
         self.resume.notify_one();
     }
 
+    /// Acceptance precedes the coalesced preview. Wait on the public watch,
+    /// keeping the producer parked so the trailing update has no other wake.
+    async fn next_progress(&self, previous: &ToolProgress) -> ToolProgress {
+        let mut snapshots = self.thread.subscribe();
+        within(async {
+            while let Some(snapshot) = snapshots.next_shared().await {
+                if let Some(next) = snapshot
+                    .tool_progress
+                    .values()
+                    .find(|p| p.version() > previous.version())
+                {
+                    return next.clone();
+                }
+            }
+            panic!("owner closed without publishing the accepted tool progress")
+        })
+        .await
+    }
+
     /// The live output of this Thread's only running call.
     fn progress(&self) -> ToolProgress {
         let snapshot = self.thread.snapshot();
@@ -237,11 +254,7 @@ async fn a_silent_background_call_publishes_and_saves_its_confirmed_target() {
     within(async {
         loop {
             let batch = harness.events.receiver.recv().await.unwrap();
-            if batch
-                .events
-                .iter()
-                .any(|event| matches!(event, CoreEvent::Live(live) if matches_execution(live)))
-            {
+            if batch.events.iter().any(&matches_execution) {
                 break;
             }
         }
@@ -332,7 +345,7 @@ async fn a_silent_background_call_publishes_and_saves_its_confirmed_target() {
     within(harness.thread.close()).await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn appends_share_one_stable_identity_and_deliver_only_the_missing_bytes() {
     let mut harness = Harness::start(vec![
         ToolProgressUpdate::append(PART, "hel"),
@@ -357,7 +370,8 @@ async fn appends_share_one_stable_identity_and_deliver_only_the_missing_bytes() 
 
     harness.release();
     assert_eq!(harness.next_step().await, 1);
-    let second = harness.progress();
+    assert_eq!(harness.progress().version(), first.version());
+    let second = harness.next_progress(&first).await;
     assert_eq!(
         second.len(),
         1,
@@ -417,7 +431,7 @@ async fn a_bounded_window_replaces_the_whole_body_instead_of_appending_onto_a_dr
 
     harness.release();
     assert_eq!(harness.next_step().await, 1);
-    let second = harness.progress();
+    let second = harness.next_progress(&first).await;
     let part = second.part(PART).expect("the same producer identity");
     assert_eq!(part.text(), replacement);
     assert_eq!(second.version(), 2);

@@ -571,18 +571,21 @@ impl Owner {
     }
 
     fn publish_tool_progress(&mut self, caller: String, next: crate::model::ToolProgress) {
-        if let Some(task) = self.state.tasks.get(&caller) {
-            self.event_bus.emit(events::CoreEvent::Live(
-                events::CoreLiveEvent::ToolProgress {
-                    task_id: task.id.clone(),
-                    call_id: task.call_id.clone(),
-                    tool_id: task.tool_id.clone(),
-                    progress: next.clone(),
-                },
-            ));
-        }
+        let first = self
+            .state
+            .tool_progress
+            .get(&caller)
+            .is_none_or(|previous| {
+                previous.execution() != next.execution()
+                    || (previous.parts().is_empty() && !next.parts().is_empty())
+            });
+        self.pending_events.get_mut().tools.insert(caller.clone());
         self.state.tool_progress.insert(caller, next);
-        self.publish_observation();
+        if first {
+            self.publish_observation();
+        } else {
+            self.schedule_preview(std::time::Duration::from_millis(50));
+        }
     }
 
     /// Latches a producer's typed reliable-output failure the moment the tool reports it.

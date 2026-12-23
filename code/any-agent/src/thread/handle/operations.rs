@@ -269,7 +269,6 @@ impl AgentHost {
         let published = state.clone();
         let (commands, command_inbox) = command_queue::new();
         let handles_gone = CancellationToken::new();
-        let event_bus = super::super::events::EventBatch::default();
         let initial_view = Arc::new(published.clone());
         let observation_epoch = current::RuntimeEpoch::new();
         let (bus, owns_bus) = match shared_bus {
@@ -360,9 +359,9 @@ impl AgentHost {
             },
             interrupt: interrupt.clone(),
             task_commands: commands.downgrade(),
-            event_bus,
+            pending_events: Default::default(),
             observation: Arc::clone(&observation),
-            progress_tracker: Default::default(),
+            preview_deadline: Default::default(),
             completed_tasks,
             id,
             model,
