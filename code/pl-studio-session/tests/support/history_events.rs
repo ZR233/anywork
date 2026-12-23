@@ -129,7 +129,7 @@ pub(super) fn make_tool_event(
                 }
             } else {
                 HistoryEntityState::KnownActive {
-                    status: crate::ChatActiveStatus::Running,
+                    status: pl_studio_protocol::ChatActiveStatus::Running,
                 }
             },
             started_at: Some(1_000_100),
@@ -141,7 +141,7 @@ pub(super) fn make_tool_event(
             source_order: Some(2),
             content_present: Some(true),
             wait: None,
-            tool: Some(crate::ChatToolIdentity {
+            tool: Some(pl_studio_protocol::ChatToolIdentity {
                 call_id: call_id.into(),
                 name: tool_name.into(),
             }),

@@ -72,20 +72,19 @@ impl Environment {
 
     pub(crate) fn command_for(&self, account: &str, model: &str) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_anywk"));
-        command.current_dir(self.temporary.path()).args([
-            "exec",
-            "--studio-home",
-            "profile",
-            "--cwd",
-            "task",
-            "--account",
-            account,
-            "--model",
-            model,
-            "--prompt-file",
-            "prompt.txt",
-            "--no-default-user-skills",
-        ]);
+        command
+            .current_dir(self.temporary.path())
+            .args(["exec", "--studio-home", "profile", "--cwd"])
+            .arg(self.task.file_name().expect("fixture task directory"))
+            .args([
+                "--account",
+                account,
+                "--model",
+                model,
+                "--prompt-file",
+                "prompt.txt",
+                "--no-default-user-skills",
+            ]);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
