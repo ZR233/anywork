@@ -869,7 +869,8 @@ mod tests {
             .parse()
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
-            while !marker.exists() {
+            // Shell redirection creates the file before printf writes the start marker.
+            while !marker.metadata().is_ok_and(|metadata| metadata.len() > 0) {
                 tokio::task::yield_now().await;
             }
         })
