@@ -10,7 +10,7 @@ import '../../../../shared/billing/cost_format.dart';
 import '../../../../shared/billing/cost_overview.dart';
 import 'cost_statistics_daily_chart.dart';
 
-enum CostPeriod { lastWeek, last30Days, allTime }
+enum CostPeriod { today, lastWeek, last30Days, allTime }
 
 class CostStatisticsPanel extends StatefulWidget {
   const CostStatisticsPanel({
@@ -156,12 +156,16 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 16,
               children: [
-                Align(
-                  alignment: Alignment.centerLeft,
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
                   child: SegmentedButton<CostPeriod>(
                     key: const ValueKey('statistics-cost-period'),
                     showSelectedIcon: false,
                     segments: [
+                      ButtonSegment(
+                        value: CostPeriod.today,
+                        label: Text(l10n.costToday),
+                      ),
                       ButtonSegment(
                         value: CostPeriod.lastWeek,
                         label: Text(l10n.costLastWeek),

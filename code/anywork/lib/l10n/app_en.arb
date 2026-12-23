@@ -4939,6 +4939,7 @@
   "costUnattributed": "Unattributed cumulative reports",
   "costGroupBy": "Group by",
   "costAllTime": "All time",
+  "costToday": "Today",
   "costLastWeek": "Last 7 days",
   "costAccountTotals": "Session costs by account",
   "costLatestCall": "Latest completed call",

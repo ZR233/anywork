@@ -4176,6 +4176,7 @@
   "costUnattributed": "无归属累计报告",
   "costGroupBy": "分组维度",
   "costAllTime": "全部时间",
+  "costToday": "今天",
   "costLastWeek": "最近 7 天",
   "costAccountTotals": "会话费用（按账号）",
   "costLatestCall": "最近一次已结束的调用",

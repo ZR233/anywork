@@ -17721,6 +17721,12 @@ abstract class AppLocalizations {
   /// **'All time'**
   String get costAllTime;
 
+  /// No description provided for @costToday.
+  ///
+  /// In en, this message translates to:
+  /// **'Today'**
+  String get costToday;
+
   /// No description provided for @costLastWeek.
   ///
   /// In en, this message translates to:

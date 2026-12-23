@@ -9438,6 +9438,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get costAllTime => '全部时间';
 
   @override
+  String get costToday => '今天';
+
+  @override
   String get costLastWeek => '最近 7 天';
 
   @override

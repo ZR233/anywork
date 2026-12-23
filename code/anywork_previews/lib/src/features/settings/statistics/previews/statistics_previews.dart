@@ -81,6 +81,19 @@ Widget statisticsCostsPreview() => accountPreviewHost(
 );
 
 @Preview(
+  name: '费用 · 今天 · 宽屏',
+  group: 'Settings · Statistics',
+  size: Size(1320, 1000),
+)
+Widget statisticsTodayCostsPreview() => accountPreviewHost(
+  (_) => const _StatisticsScenario(
+    initialSection: StatisticsSection.costs,
+    initialCostPeriod: CostPeriod.today,
+  ),
+  scenarioIdentity: 'statistics-today-costs',
+);
+
+@Preview(
   name: '三分页 · 按日柱状图 · 窄屏',
   group: 'Settings · Statistics',
   size: Size(420, 1000),
@@ -178,9 +191,11 @@ class _StatisticsScenario extends StatefulWidget {
     this.initialSection = StatisticsSection.summaries,
     this.snapshot,
     this.initialCostGroup = UsageCostGroupBy.model,
+    this.initialCostPeriod = CostPeriod.lastWeek,
   });
 
   final UsageCostGroupBy initialCostGroup;
+  final CostPeriod initialCostPeriod;
   final StatisticsSection initialSection;
   final StatisticsSnapshot? snapshot;
 
@@ -197,7 +212,7 @@ class _StatisticsScenarioState extends State<_StatisticsScenario> {
   String? _effort;
   String? _tier;
   bool _mismatchesOnly = false;
-  var _costPeriod = CostPeriod.lastWeek;
+  late var _costPeriod = widget.initialCostPeriod;
   late var _costGroup = widget.initialCostGroup;
 
   @override
@@ -214,7 +229,7 @@ class _StatisticsScenarioState extends State<_StatisticsScenario> {
       historyPageIndex: _historyPageIndex,
     ),
     costStatistics: CostStatisticsPanel(
-      projection: _previewCostProjection(_costGroup),
+      projection: _previewCostProjection(_costGroup, _costPeriod),
       loading: false,
       error: false,
       groupBy: _costGroup,
@@ -313,7 +328,7 @@ class _StatisticsPaginationScenarioState
       historyPageIndex: _historyPageIndex,
     ),
     costStatistics: CostStatisticsPanel(
-      projection: _previewCostProjection(_costGroup),
+      projection: _previewCostProjection(_costGroup, _costPeriod),
       loading: false,
       error: false,
       groupBy: _costGroup,
@@ -360,7 +375,31 @@ class _StatisticsPaginationScenarioState
 
 // Hand-calculated fixture: USD 7+6+5+4+3=25, actual 1+2+3+4+5=15;
 // CNY stays independent at 2 / 1. Two unknown groups remain unpriced.
-CostLedgerProjection _previewCostProjection(UsageCostGroupBy group) {
+CostLedgerProjection _previewCostProjection(
+  UsageCostGroupBy group,
+  CostPeriod period,
+) {
+  final byDay = group == UsageCostGroupBy.utcDay;
+  if (period == CostPeriod.today) {
+    final costs = CostSummary(
+      standard: previewPriced('0.68'),
+      actual: previewPriced('0.12'),
+    );
+    return (
+      revision: BigInt.one,
+      costs: costs,
+      health: const StatisticsHealth(),
+      groups: [
+        (
+          id: byDay ? null : 'model-0',
+          utcDay: byDay ? 20756 : null,
+          agent: null,
+          costs: costs,
+        ),
+      ],
+    );
+  }
+
   CostTotals totals(String usd, String? cny) => CostTotals(
     amounts: [
       ...previewPriced(usd).amounts,
@@ -376,8 +415,8 @@ CostLedgerProjection _previewCostProjection(UsageCostGroupBy group) {
     groups: [
       for (var i = 0; i < 7; i++)
         (
-          id: group == UsageCostGroupBy.utcDay ? null : 'model-$i',
-          utcDay: group == UsageCostGroupBy.utcDay ? 20750 + i : null,
+          id: byDay ? null : 'model-$i',
+          utcDay: byDay ? 20750 + i : null,
           agent: null,
           costs: i < 5
               ? CostSummary(

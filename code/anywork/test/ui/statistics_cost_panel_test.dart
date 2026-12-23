@@ -1,9 +1,21 @@
+import 'dart:async';
+
 import 'package:anywork/src/domain/models/cost_ledger.dart';
+import 'package:anywork/src/features/settings/statistics/connectors/statistics_connector.dart';
+import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
 import 'package:anywork/src/features/settings/statistics/widgets/cost_statistics_panel.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/presentation/providers/cost_ledger_provider.dart';
 import 'package:anywork/src/shared/billing/cost_overview.dart';
-import 'package:anywork_client/statistics.dart';
+import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/models.dart';
+import 'package:anywork_client/statistics.dart';
+import 'package:anywork_client/statistics_ports.dart'
+    show
+        StatisticsFeedConnection,
+        StatisticsFeedPort,
+        createStatisticsRepository;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -30,8 +42,8 @@ CostLedgerProjection _projection(List<CostLedgerGroup> groups) => (
   groups: groups,
 );
 
-Widget _host(Widget panel) => MaterialApp(
-  locale: const Locale('en'),
+Widget _host(Widget panel, {Locale locale = const Locale('en')}) => MaterialApp(
+  locale: locale,
   supportedLocales: AppLocalizations.supportedLocales,
   localizationsDelegates: [
     AppLocalizations.delegate,
@@ -45,6 +57,7 @@ CostStatisticsPanel _panel(
   bool loading = false,
   UsageCostGroupBy groupBy = UsageCostGroupBy.model,
   CostPeriod period = CostPeriod.lastWeek,
+  ValueChanged<CostPeriod>? onPeriodChanged,
 }) => CostStatisticsPanel(
   projection: data,
   loading: loading,
@@ -52,10 +65,251 @@ CostStatisticsPanel _panel(
   groupBy: groupBy,
   period: period,
   onGroupByChanged: (_) {},
-  onPeriodChanged: (_) {},
+  onPeriodChanged: onPeriodChanged ?? (_) {},
 );
 
+int _epochSeconds(DateTime time) => time.millisecondsSinceEpoch ~/ 1000;
+
+const _periodKey = ValueKey('statistics-cost-period');
+
+Finder _periodLabel(String label) =>
+    find.descendant(of: find.byKey(_periodKey), matching: find.text(label));
+
+final class _UnusedStatisticsFeed implements StatisticsFeedPort {
+  @override
+  Future<StatisticsFeedConnection> open() =>
+      throw StateError('The costs section must not open the performance feed');
+}
+
+ProviderContainer _ledgerContainer(
+  Future<CostLedgerProjection> Function(CostLedgerQuery) read,
+) {
+  final repository = createStatisticsRepository(
+    feed: _UnusedStatisticsFeed(),
+    owner: 'cost-period-test',
+  );
+  addTearDown(repository.close);
+  final container = ProviderContainer(
+    retry: (_, _) => null,
+    overrides: [
+      statisticsRepositoryProvider.overrideWithValue(repository),
+      costLedgerProvider.overrideWith((ref, query) => read(query)),
+    ],
+  );
+  addTearDown(container.dispose);
+  return container;
+}
+
+Future<void> _showConnector(
+  WidgetTester tester,
+  ProviderContainer container, {
+  required DateTime Function() now,
+  bool visible = true,
+}) async {
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        locale: const Locale('en'),
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(
+          body: StatisticsConnector(visible: visible, now: now),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  group('cost period ranges', () {
+    // March 8 is the 2026 spring-forward date in America/New_York.
+    final midnight = _epochSeconds(DateTime(2026, 3, 8));
+    final nextMidnight = _epochSeconds(DateTime(2026, 3, 9));
+    final afternoon = DateTime(2026, 3, 8, 17, 14, 52);
+    final lastMoment = DateTime(2026, 3, 8, 23, 59, 59, 999);
+    final cases = <(String, DateTime, int)>[
+      ('local afternoon', afternoon, _epochSeconds(afternoon) + 1),
+      ('exact midnight', DateTime(2026, 3, 8), midnight + 1),
+      ('last millisecond of the local day', lastMoment, nextMidnight),
+      // Exercise both sides of UTC date rollover across the test timezones.
+      ('UTC at local midnight', DateTime(2026, 3, 8).toUtc(), midnight + 1),
+      ('UTC just before local midnight', lastMoment.toUtc(), nextMidnight),
+    ];
+    for (final (label, now, endUtc) in cases) {
+      test('today uses the local calendar at $label', () {
+        final range = costPeriodTimeRange(CostPeriod.today, now);
+        expect(range, (startUtc: midnight, endUtc: endUtc));
+        expect(range.endUtc!, greaterThan(range.startUtc!));
+      });
+    }
+
+    test('existing periods keep the rolling UTC windows or no bounds', () {
+      final nowUtc = _epochSeconds(afternoon);
+      expect(costPeriodTimeRange(CostPeriod.lastWeek, afternoon), (
+        startUtc: nowUtc - 604800,
+        endUtc: nowUtc,
+      ));
+      expect(costPeriodTimeRange(CostPeriod.last30Days, afternoon), (
+        startUtc: nowUtc - 2592000,
+        endUtc: nowUtc,
+      ));
+      expect(costPeriodTimeRange(CostPeriod.allTime, afternoon), (
+        startUtc: null,
+        endUtc: null,
+      ));
+    });
+  });
+
+  for (final (locale, labels) in [
+    (const Locale('en'), ['Today', 'Last 7 days', 'Last 30 days', 'All time']),
+    (const Locale('zh'), ['今天', '最近 7 天', '最近 30 天', '全部时间']),
+  ]) {
+    testWidgets('all four periods fit or scroll at 420px ($locale)', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 1000);
+      addTearDown(tester.view.reset);
+      final selections = <CostPeriod>[];
+      await tester.pumpWidget(
+        _host(
+          _panel(_projection([]), onPeriodChanged: selections.add),
+          locale: locale,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final positions = <double>[];
+      for (final label in labels) {
+        final segment = _periodLabel(label);
+        expect(segment, findsOneWidget);
+        positions.add(tester.getCenter(segment).dx);
+      }
+      for (var i = 1; i < positions.length; i++) {
+        expect(positions[i], greaterThan(positions[i - 1]));
+      }
+      final today = _periodLabel(labels.first);
+      final allTime = _periodLabel(labels.last);
+      await tester.tap(today);
+      await tester.ensureVisible(allTime);
+      await tester.pumpAndSettle();
+      await tester.tap(allTime);
+      expect(selections, [CostPeriod.today, CostPeriod.allTime]);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final trigger in ['period change', 'refresh', 'showing again']) {
+    testWidgets('today advances after midnight on $trigger', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1100, 1000);
+      addTearDown(tester.view.reset);
+      final queries = <CostLedgerQuery>[];
+      final container = _ledgerContainer((query) async {
+        queries.add(query);
+        return _projection([]);
+      });
+      var now = DateTime(2026, 3, 7, 23, 59, 59, 999);
+      Future<void> show({bool visible = true}) =>
+          _showConnector(tester, container, now: () => now, visible: visible);
+
+      await show();
+      expect(queries.single, (
+        sessionId: null,
+        groupBy: UsageCostGroupBy.model,
+        startUtc: _epochSeconds(now) - 604800,
+        endUtc: _epochSeconds(now),
+      ));
+      final today = _periodLabel('Today');
+      if (trigger != 'period change') {
+        await tester.tap(today);
+        await tester.pumpAndSettle();
+        expect(queries.last.startUtc, _epochSeconds(DateTime(2026, 3, 7)));
+        expect(queries.last.endUtc, _epochSeconds(DateTime(2026, 3, 8)));
+      }
+      if (trigger == 'showing again') await show(visible: false);
+      if (trigger == 'refresh') {
+        // Model another observer of the old day so a wrong invalidation
+        // cannot be hidden by the connector unsubscribing from the old key.
+        final oldDay = container.listen(
+          costLedgerProvider(queries.last),
+          (_, _) {},
+        );
+        addTearDown(oldDay.close);
+      }
+
+      final before = queries.length;
+      final midnight = DateTime(2026, 3, 8);
+      now = midnight;
+      final refresh = find.byKey(StudioDriverKeys.statisticsRefresh);
+      switch (trigger) {
+        case 'period change':
+          await tester.tap(today);
+        case 'refresh':
+          await tester.tap(refresh);
+        case 'showing again':
+          expect(find.byKey(_periodKey), findsNothing);
+          await show();
+      }
+      await tester.pumpAndSettle();
+      final expectedQuery = (
+        sessionId: null,
+        groupBy: UsageCostGroupBy.model,
+        startUtc: _epochSeconds(midnight),
+        endUtc: _epochSeconds(midnight) + 1,
+      );
+      expect(queries.skip(before), [expectedQuery]);
+
+      if (trigger == 'refresh') {
+        // The clock still returns the same second, so invalidation must issue
+        // another read even though the query key does not change.
+        queries.clear();
+        await tester.tap(refresh);
+        await tester.pumpAndSettle();
+        expect(queries, [expectedQuery]);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('a failed Today query removes the previous period totals', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 1000);
+    addTearDown(tester.view.reset);
+    final now = DateTime(2026, 3, 8, 17, 14, 52);
+    final todayRequest = Completer<CostLedgerProjection>();
+    final todayStart = _epochSeconds(DateTime(2026, 3, 8));
+    final container = _ledgerContainer((query) async {
+      if (query.startUtc == todayStart) return todayRequest.future;
+      return _projection([]);
+    });
+    await _showConnector(tester, container, now: () => now);
+
+    final previousAmount = find.text(r'$11.00', findRichText: true);
+    final failed = find.text('Unable to read cost ledger');
+    expect(previousAmount, findsOneWidget);
+    await tester.tap(_periodLabel('Today'));
+    await tester.pump();
+    expect(previousAmount, findsOneWidget);
+    expect(failed, findsNothing);
+
+    todayRequest.completeError(StateError('Today query failed'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<SegmentedButton<CostPeriod>>(find.byKey(_periodKey))
+          .selected,
+      {CostPeriod.today},
+    );
+    expect(failed, findsOneWidget);
+    expect(previousAmount, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'dimension toggle reverses USD ranks, preserves both totals and leaves unknown distinct',
     (tester) async {
@@ -369,7 +623,7 @@ void main() {
   );
 
   testWidgets(
-    'cost range paginates groups without the performance/history footer',
+    'cost range paginates groups and changing the period returns to page one',
     (tester) async {
       tester.view.physicalSize = const Size(1100, 2600);
       tester.view.devicePixelRatio = 1;
@@ -383,7 +637,18 @@ void main() {
             costs: CostSummary(standard: _priced('1'), actual: _unknown),
           ),
       ]);
-      await tester.pumpWidget(_host(_panel(projection)));
+      var period = CostPeriod.lastWeek;
+      await tester.pumpWidget(
+        _host(
+          StatefulBuilder(
+            builder: (context, setState) => _panel(
+              projection,
+              period: period,
+              onPeriodChanged: (value) => setState(() => period = value),
+            ),
+          ),
+        ),
+      );
       expect(find.text('Model 00'), findsOneWidget);
       expect(find.text('Model 50'), findsNothing);
       final next = find.widgetWithIcon(IconButton, Icons.chevron_right);
@@ -397,6 +662,13 @@ void main() {
         find.descendant(of: range, matching: find.text('51–51 of 51')),
         findsOneWidget,
       );
+      final today = _periodLabel('Today');
+      await tester.ensureVisible(today);
+      await tester.tap(today);
+      await tester.pumpAndSettle();
+      expect(period, CostPeriod.today);
+      expect(find.text('Model 00'), findsOneWidget);
+      expect(find.text('Model 50'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
