@@ -412,7 +412,7 @@ impl Owner {
             rejection: None,
         };
         self.stage_top_level_call(&plan, call, turn_id, self.state.context.clone(), None)?;
-        let execution = match self.begin_tool_execution(call_id.clone(), observer) {
+        let (_, execution) = match self.begin_tool_execution(call_id.clone(), observer) {
             Ok(execution) => execution,
             Err(error) => {
                 self.pending.remove(&call_id);

@@ -305,6 +305,10 @@ async fn input_after_committed_compaction_does_not_replay_the_compaction_candida
             .iter()
             .any(|record| record.id == "compact-once")
     );
+    assert!(
+        first.records.contains_id("compact-once"),
+        "the model must see the replacement, not its pre-compaction preview"
+    );
     assert_eq!(user_ids(&first), ["input:initial"]);
     thread
         .submit_input(batch_input("second"), None)
@@ -1884,6 +1888,10 @@ async fn preparation_capacity_preview_includes_the_unconsumed_user_input() {
         preview,
         observed.lock().unwrap()[0],
         "the capacity preview must match the admitted request"
+    );
+    assert!(
+        preview.records.ptr_eq(&observed.lock().unwrap()[0].records),
+        "an unchanged preview should be shared with the actual request"
     );
     thread.close().await.unwrap();
 }

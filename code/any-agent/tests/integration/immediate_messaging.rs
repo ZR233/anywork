@@ -77,6 +77,43 @@ async fn wait_for(thread: &AgentHost, pred: impl Fn(&any_agent::thread::ThreadSn
 }
 
 #[tokio::test]
+async fn resubmission_during_preparation_and_after_consumption_never_restarts_work() {
+    use crate::context_preparation::{
+        InputBatchFixture, batch_idle, batch_input, receive_frozen, user_ids,
+    };
+
+    let mut fixture = InputBatchFixture::start(true).await;
+    let thread = &fixture.thread;
+    let (preview, release) = receive_frozen(&mut fixture.gates).await;
+    let initial = thread.snapshot().inputs[0].clone();
+    let submit = || thread.submit_input(batch_input("initial"), Some(driver()));
+    assert_eq!(submit().await.unwrap(), initial);
+    assert!(matches!(
+        thread.submit_input(msg("initial", "changed"), None).await,
+        Err(ThreadError::InvalidIdentity)
+    ));
+    release.send(()).unwrap();
+    let (executed, release) = receive_frozen(&mut fixture.executes).await;
+    assert_eq!(preview, executed);
+    assert_eq!(user_ids(&executed), ["input:initial"]);
+    release.send(()).unwrap();
+    batch_idle(thread).await;
+
+    let commit = thread.snapshot().commit_sequence;
+    let receipt = submit().await.unwrap();
+    assert_eq!(receipt.ordinal, initial.ordinal);
+    assert!(matches!(receipt.state, InputState::Consumed { .. }));
+    assert!(matches!(
+        thread.submit_input(msg("initial", "changed"), None).await,
+        Err(ThreadError::InvalidIdentity)
+    ));
+    assert_eq!(thread.snapshot().commit_sequence, commit);
+    assert_eq!(fixture.prepared.load(Ordering::SeqCst), 1);
+    assert!(fixture.gates.try_recv().is_err());
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn interrupting_input_starts_its_own_turn_before_queued_input() {
     struct HeldFirstModel {
         first: bool,
@@ -2514,8 +2551,7 @@ async fn run_steer_group(
         false,
     );
     if group == SteerGroup::Backoff {
-        // The parked wait receipt is the JoinNext equivalent: the insertion has to wake the wait
-        // and reach the next execute.
+        // The insertion must wake the parked turn and reach the next model call.
         ledger.check(
             &format!("{label}/join_next_T2_p95"),
             Duration::from_millis(30),
@@ -4524,8 +4560,7 @@ enum SustainedOldShape {
     /// The old request waits for its first packet and stops when the runtime withdraws it.
     #[default]
     FirstPacket,
-    /// The old request parks on an explicit wait tool call, the JoinNext-like wake an insertion
-    /// reaches.
+    /// The new input wakes a turn parked by an explicit wait tool call.
     WaitTool,
 }
 
@@ -5976,7 +6011,7 @@ async fn auto_wait_steer(shape: AutoWaitShape, iterations: usize, ledger: &mut T
     );
 }
 
-/// JoinNext-like insertion variant under actual preview pressure: the real preview Program sources
+/// Insertion into a waiting turn under preview pressure. The real preview Program sources
 /// keep reporting while every round parks the old request on the explicit `wait` tool call and
 /// measures how long an insertion needs to reach the execute that carries it.
 async fn sustained_join_next_pressure(
