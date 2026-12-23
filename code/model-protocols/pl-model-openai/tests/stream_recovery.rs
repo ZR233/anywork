@@ -195,7 +195,7 @@ async fn responses_intermediate_usage_survives_disconnect_and_terminal_failure()
     );
     const COMPLETE: &str = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"second\",\"status\":\"completed\"}}\n\n";
     let failed = format!(
-        "{PARTIAL}data: {{\"type\":\"response.failed\",\"response\":{{\"id\":\"first\",\"status\":\"failed\",\"error\":{{\"code\":\"insufficient_quota\"}}}}}}\n\n"
+        "{PARTIAL}data: [DONE]\n\ndata: {{\"type\":\"response.failed\",\"response\":{{\"id\":\"first\",\"status\":\"failed\",\"error\":{{\"code\":\"insufficient_quota\"}}}}}}\n\n"
     );
     let failure = complete(
         ModelTransportProfile::responses_http(),

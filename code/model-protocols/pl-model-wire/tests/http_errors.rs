@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[tokio::test]
 async fn pre_header_timeouts_include_both_reqwest_and_the_outer_deadline() {
     use pl_model_wire::provider_error::is_http_request_timeout;
-    use pl_model_wire::transport::{HTTP_REQUEST_TIMEOUT, SseContentTypePolicy, sse_frames};
+    use pl_model_wire::transport::{HTTP_REQUEST_TIMEOUT, sse_frames};
     use pl_protocol::ProviderFailureStage;
 
     for reqwest_deadline in [Some(Duration::from_secs(15)), None] {
@@ -18,7 +18,7 @@ async fn pre_header_timeouts_include_both_reqwest_and_the_outer_deadline() {
             builder = builder.read_timeout(deadline);
         }
         let client = builder.build().unwrap();
-        let opening = sse_frames(client.get(url), SseContentTypePolicy::Required, None);
+        let opening = sse_frames(client.get(url), None);
         tokio::pin!(opening);
         let _socket = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::select! {
@@ -63,7 +63,7 @@ async fn pre_header_timeouts_include_both_reqwest_and_the_outer_deadline() {
 async fn sse_body_idle_timeout_is_not_a_pre_header_timeout() {
     use futures::StreamExt;
     use pl_model_wire::provider_error::is_http_request_timeout;
-    use pl_model_wire::transport::{SseContentTypePolicy, sse_frames};
+    use pl_model_wire::transport::sse_frames;
     use pl_protocol::ProviderFailureStage;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -83,10 +83,7 @@ async fn sse_body_idle_timeout_is_not_a_pre_header_timeout() {
         socket
     };
     let (mut stream, _socket) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(
-            sse_frames(client.get(url), SseContentTypePolicy::Required, None),
-            send_headers
-        )
+        tokio::join!(sse_frames(client.get(url), None), send_headers)
     })
     .await
     .map(|(stream, socket)| (stream.unwrap(), socket))
@@ -173,69 +170,60 @@ async fn stalled_authentication_error_body_preserves_status_and_retry_policy() {
 }
 
 #[tokio::test]
-async fn chatgpt_content_type_policy_only_relaxes_an_absent_header() {
+async fn stream_requires_event_stream_content_type() {
     use futures::TryStreamExt;
-    use pl_model_wire::transport::{SseContentTypePolicy, sse_frames};
+    use pl_model_wire::transport::sse_frames;
 
-    for policy in [
-        SseContentTypePolicy::Required,
-        SseContentTypePolicy::AllowMissingForChatGpt,
+    for (status, content_type, expected) in [
+        (
+            200,
+            "Content-Type: text/event-stream; charset=utf-8\r\n",
+            true,
+        ),
+        (200, "Content-Type: application/json\r\n", false),
+        (200, "", false),
+        (401, "", false),
     ] {
-        for (status, content_type, expected) in [
-            (
-                200,
-                "Content-Type: text/event-stream; charset=utf-8\r\n",
-                true,
-            ),
-            (200, "Content-Type: application/json\r\n", false),
-            (
-                200,
-                "",
-                matches!(policy, SseContentTypePolicy::AllowMissingForChatGpt),
-            ),
-            (401, "", false),
-        ] {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/responses", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut headers = Vec::new();
-                while !headers.ends_with(b"\r\n\r\n") {
-                    headers.push(socket.read_u8().await.unwrap());
-                    assert!(headers.len() <= 4096);
-                }
-                let body = "data: {\"type\":\"response.completed\"}\n\n";
-                let response = format!(
-                    "HTTP/1.1 {status} Fixture\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/responses", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(socket.read_u8().await.unwrap());
+                assert!(headers.len() <= 4096);
+            }
+            let body = "data: {\"type\":\"response.completed\"}\n\n";
+            let response = format!(
+                "HTTP/1.1 {status} Fixture\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let result = sse_frames(reqwest::Client::new().get(url), None).await;
+        match result {
+            Ok(mut stream) => {
+                assert!(
+                    expected,
+                    "unexpected SSE admission for {status} {content_type:?}"
                 );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            });
-            let result = sse_frames(reqwest::Client::new().get(url), policy, None).await;
-            match result {
-                Ok(mut stream) => {
-                    assert!(
-                        expected,
-                        "unexpected SSE admission for {status} {content_type:?}"
-                    );
-                    assert!(stream.try_next().await.unwrap().is_some());
-                }
-                Err(error) => {
-                    assert!(!expected, "unexpected SSE rejection: {error}");
-                    match (status, error) {
-                        (200, PureError::Provider(failure)) => {
-                            assert_eq!(failure.kind, ProviderFailureKind::Protocol);
-                            assert!(failure.message.contains("expected text/event-stream"));
-                        }
-                        (401, PureError::Provider(failure)) => {
-                            assert_eq!(failure.kind, ProviderFailureKind::Authentication);
-                        }
-                        (status, error) => panic!("unexpected HTTP {status} failure: {error}"),
+                assert!(stream.try_next().await.unwrap().is_some());
+            }
+            Err(error) => {
+                assert!(!expected, "unexpected SSE rejection: {error}");
+                match (status, error) {
+                    (200, PureError::Provider(failure)) => {
+                        assert_eq!(failure.kind, ProviderFailureKind::Protocol);
+                        assert!(failure.message.contains("expected text/event-stream"));
                     }
+                    (401, PureError::Provider(failure)) => {
+                        assert_eq!(failure.kind, ProviderFailureKind::Authentication);
+                    }
+                    (status, error) => panic!("unexpected HTTP {status} failure: {error}"),
                 }
             }
-            server.await.unwrap();
         }
+        server.await.unwrap();
     }
 }
 

@@ -116,10 +116,7 @@ final class ComposerAttachmentIntents {
     }
   }
 
-  Future<void> pick(
-    List<ModelInputCapabilityView> capabilities,
-    bool Function() isCurrent,
-  ) async {
+  Future<void> pick(bool Function() isCurrent) async {
     if (!_enabled || !isCurrent()) return;
     final paths = await pickPaths(extensions: const []);
     if (!_enabled || !isCurrent() || paths.isEmpty) return;

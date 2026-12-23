@@ -67,13 +67,6 @@ pub(super) fn migrate_account(account: &mut Value) -> Result<()> {
         "chatgpt_account".into(),
         serde_json::to_value(identity_hint(identity, retired, Vec::new()))?,
     );
-    if account
-        .get("remote_compaction_policy")
-        .and_then(Value::as_str)
-        == Some("enabled")
-    {
-        account.insert("remote_compaction_policy".into(), json!("auto"));
-    }
     Ok(())
 }
 

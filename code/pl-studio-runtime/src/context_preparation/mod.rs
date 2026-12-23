@@ -11,7 +11,7 @@ pub(crate) use capabilities::{
     McpCapabilityIndex, added_skills, format_acp_capability_index, query_lsp_languages,
     update_ready_lsp_languages,
 };
-pub(crate) use checkpoint_recovery::contains_checkpoint;
+pub(crate) use checkpoint_recovery::{CheckpointHistory, contains_checkpoint};
 #[cfg(test)]
 pub(crate) use compaction::preparer;
 pub(crate) use compaction::preparer_with_history;

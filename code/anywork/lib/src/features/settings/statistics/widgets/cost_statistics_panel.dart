@@ -8,7 +8,6 @@ import '../../../../domain/models/cost_ledger.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/billing/cost_format.dart';
 import '../../../../shared/billing/cost_overview.dart';
-import '../../../../shared/widgets/chatgpt_usage_link.dart';
 import 'cost_statistics_daily_chart.dart';
 
 enum CostPeriod { lastWeek, last30Days, allTime }
@@ -25,7 +24,6 @@ class CostStatisticsPanel extends StatefulWidget {
     required this.onPeriodChanged,
     this.snapshotGroupBy,
     this.accountNames = const {},
-    this.onManageChatGptUsage,
     this.agents = const [],
   });
 
@@ -38,7 +36,6 @@ class CostStatisticsPanel extends StatefulWidget {
   final UsageCostGroupBy? snapshotGroupBy;
   final CostPeriod period;
   final Map<String, String> accountNames;
-  final VoidCallback? onManageChatGptUsage;
   final List<StudioAgentView> agents;
   final ValueChanged<UsageCostGroupBy> onGroupByChanged;
   final ValueChanged<CostPeriod> onPeriodChanged;
@@ -183,12 +180,6 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                         widget.onPeriodChanged(values.single),
                   ),
                 ),
-                if (widget.onManageChatGptUsage case final manageUsage?)
-                  ChatGptPlanUsage(
-                    label: l10n.chatGptPlanUsageSummary,
-                    manageUsageLabel: l10n.accountsChatGptUsage,
-                    onManageUsage: manageUsage,
-                  ),
                 if (widget.error) Text(l10n.costReadFailed),
                 if (data == null && widget.loading)
                   const SizedBox(

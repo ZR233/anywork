@@ -697,6 +697,74 @@ async fn absent_standalone_reservation_can_be_edited_and_discarded() -> Result<(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn failed_attachment_publication_preserves_the_first_draft_and_sends_nothing() -> Result<()> {
+    use crate::studio::store::attachment::AttachmentWriteFault;
+
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("studio");
+    let provider = configure(&home).await?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let project = runtime.open_project(&workspace).await?;
+    let draft = save_native_draft(&runtime, &project.id, "preserve the draft").await?;
+    let body = b"arbitrary\0file";
+    let draft = runtime
+        .add_session_draft_attachments(
+            draft.identity.thread_id,
+            draft.revision,
+            "stage-file".into(),
+            vec![crate::ComposerAttachmentSource::Bytes {
+                filename: "sample.bin".into(),
+                bytes: body.as_slice().into(),
+            }],
+        )
+        .await?;
+    let thread_id = draft.identity.thread_id.clone();
+    runtime
+        .store
+        .fail_attachment_write(thread_id.as_str(), AttachmentWriteFault::BeforeReplace);
+    let request = DraftStartRequest {
+        thread_id: thread_id.clone(),
+        workspace_id: project.id,
+        expected_revision: draft.revision,
+        operation_id: "failed-publication".into(),
+    };
+    let state = runtime.submit_session_draft(request, None).await?;
+    let DraftStartState::NativeNeedsInput { error, .. } = state else {
+        anyhow::bail!("expected a recoverable draft after a storage failure");
+    };
+    assert_eq!(error.code, crate::StudioErrorCode::Storage);
+    assert!(error.message.contains("disk space"), "{error:?}");
+    assert!(error.retryable);
+    assert!(provider.recorded().is_empty());
+    assert!(
+        runtime
+            .store
+            .list_thread_attachments(thread_id.as_str())
+            .await?
+            .is_empty()
+    );
+    let retry = runtime
+        .sessions()
+        .read_session_retry_input(thread_id.clone())
+        .await?
+        .context("missing retry draft")?;
+    assert_eq!(retry.content, draft.content);
+    assert_eq!(retry.attachments, draft.attachments);
+    assert_eq!(
+        runtime
+            .sessions()
+            .read_session_draft_attachment(thread_id, draft.attachments[0].id.clone(),)
+            .await?,
+        body
+    );
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -> Result<()> {
     let temp = tempfile::tempdir()?;

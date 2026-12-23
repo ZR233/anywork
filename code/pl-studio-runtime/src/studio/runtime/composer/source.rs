@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use image::{ImageDecoder, ImageReader};
 use pl_model::attachment_delivery::{FileFacts, Phase};
 use tokio::{
-    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncSeekExt},
     sync::Mutex,
 };
 use tokio_util::sync::CancellationToken;
@@ -17,14 +17,13 @@ use tokio_util::sync::CancellationToken;
 use pl_studio_storage::resource_store::FileResourceStore;
 
 use crate::{
-    AttachmentDomain, AttachmentLocationLifetime, AttachmentOriginKind, AttachmentRecord,
-    AttachmentStorage, ComposerAttachmentSource, HostAttachmentAuthorization,
-    LocationPreviewSnapshot, StudioAttachmentModality,
+    AttachmentRecord, AttachmentStorage, ComposerAttachmentSource, LocationPreviewSnapshot,
+    StudioAttachmentModality,
     studio::{
         new_id,
         store::attachment::{
             EncodedImageAttachment,
-            authority::{ComposerDestination, FileVersion, location_note},
+            authority::{ComposerDestination, FileVersion},
             normalize_image_attachment, prepare_image_preview_bytes,
         },
     },
@@ -54,7 +53,8 @@ pub(in crate::studio::runtime) struct PreparedSource {
     normalized: Option<Arc<[u8]>>,
     image_preview: Option<EncodedImageAttachment>,
     original_len: u64,
-    origin: AttachmentOriginKind,
+    retained: tokio::sync::OnceCell<(Arc<PathBuf>, ResourceReference)>,
+    converted: bool,
     pub(in crate::studio::runtime) original_media_type: &'static str,
 }
 
@@ -62,7 +62,6 @@ enum Source {
     File {
         lease: Box<Mutex<tokio::fs::File>>,
         version: FileVersion,
-        host_path: Option<PathBuf>,
     },
     Bytes(Arc<[u8]>),
 }
@@ -82,7 +81,6 @@ impl Source {
         Ok(Self::File {
             lease: Box::new(Mutex::new(lease)),
             version,
-            host_path: Some(canonical),
         })
     }
 
@@ -149,35 +147,26 @@ impl PreparedSource {
             .await
     }
 
-    pub(in crate::studio::runtime) async fn retain(
-        &self,
-        store: &FileResourceStore,
-        cancellation: CancellationToken,
-    ) -> Result<ResourceReference> {
-        let media_type = self
-            .facts
-            .media_type
-            .as_deref()
-            .context("attachment MIME missing")?;
-        let reference = if let Some(bytes) = &self.normalized {
-            self.original.verify_version().await?;
-            store.retain_bytes(bytes.clone(), media_type).await?
-        } else {
-            self.retain_original(store, media_type, cancellation)
-                .await?
-        };
-        ensure!(
-            Some(reference.byte_len()) == self.facts.bytes,
-            "attachment changed while archiving"
-        );
-        Ok(reference)
-    }
-
+    /// A new-session draft may already own the exact resource in the destination
+    /// store. Never reuse an identity across two session resource roots.
     pub(in crate::studio::runtime) async fn retain_draft_original(
         &self,
         store: &FileResourceStore,
         cancellation: CancellationToken,
     ) -> Result<ResourceReference> {
+        let (root, reference) = self
+            .retained
+            .get_or_try_init(|| async {
+                let reference = self
+                    .retain_original(store, self.original_media_type, cancellation.clone())
+                    .await?;
+                Ok::<_, anyhow::Error>((Arc::new(store.root().to_owned()), reference))
+            })
+            .await?;
+        if root.as_path() == store.root() && reference.media_type() == self.original_media_type {
+            self.original.verify_version().await?;
+            return Ok(reference.clone());
+        }
         self.retain_original(store, self.original_media_type, cancellation)
             .await
     }
@@ -209,50 +198,52 @@ impl PreparedSource {
         Ok(reference)
     }
 
-    pub(in crate::studio::runtime) fn host_authorization(
+    /// One archiving path for every Composer channel and every delivery choice.
+    pub(in crate::studio::runtime) async fn archive(
         &self,
-        session_id: &str,
+        destination: &ComposerDestination,
         thread_id: &str,
-    ) -> Result<Option<HostAttachmentAuthorization>> {
-        let Source::File {
-            host_path: Some(path),
-            version,
-            ..
-        } = &self.original
-        else {
-            return Ok(None);
-        };
-        Ok(Some(HostAttachmentAuthorization::new(
-            session_id,
-            thread_id,
-            &self.id,
-            path.clone(),
-            self.filename.clone(),
-            version,
-        )?))
-    }
-
-    pub(in crate::studio::runtime) fn record(
-        &self,
-        thread_id: &str,
-        storage: AttachmentStorage,
+        cancellation: &CancellationToken,
     ) -> Result<AttachmentRecord> {
-        let (media_type, dimensions) = match &storage {
-            AttachmentStorage::Snapshot { .. } => (
-                self.facts
-                    .media_type
-                    .as_deref()
-                    .context("attachment MIME missing")?,
-                self.facts.dimensions,
-            ),
-            AttachmentStorage::Location { preview, .. } => (
-                self.original_media_type,
-                preview
-                    .as_ref()
-                    .and(self.image_preview.as_ref())
-                    .map(|preview| preview.dimensions),
-            ),
+        let store = &destination.resource_store;
+        let original = self
+            .retain_draft_original(store, cancellation.clone())
+            .await?;
+        let normalized = if self.converted {
+            let bytes = self
+                .normalized
+                .as_ref()
+                .context("missing normalized attachment")?;
+            let mime = self
+                .facts
+                .media_type
+                .as_deref()
+                .context("missing normalized media type")?;
+            Some(store.retain_bytes(bytes.clone(), mime).await?)
+        } else {
+            None
         };
+        let preview = if let Some(image) = &self.image_preview {
+            let reference = if self
+                .normalized
+                .as_ref()
+                .is_some_and(|data| Arc::ptr_eq(data, &image.bytes))
+            {
+                normalized.as_ref().unwrap_or(&original).clone()
+            } else {
+                store
+                    .retain_bytes(image.bytes.clone(), image.media_type)
+                    .await?
+            };
+            Some(LocationPreviewSnapshot {
+                resource_id: reference.id().into(),
+                media_type: image.media_type.into(),
+                byte_size: reference.byte_len(),
+            })
+        } else {
+            None
+        };
+        let dimensions = self.image_preview.as_ref().map(|image| image.dimensions);
         let modality = match self.facts.modality {
             crate::AttachmentModality::Image => StudioAttachmentModality::Image,
             crate::AttachmentModality::Video => StudioAttachmentModality::Video,
@@ -262,176 +253,18 @@ impl PreparedSource {
             id: self.id.clone(),
             thread_id: thread_id.into(),
             modality,
-            media_type: media_type.into(),
+            media_type: self.original_media_type.into(),
             filename: Some(self.filename.clone()),
-            width: dimensions.map(|(width, _)| width),
-            height: dimensions.map(|(_, height)| height),
-            storage,
+            width: dimensions.map(|(w, _)| w),
+            height: dimensions.map(|(_, h)| h),
+            storage: AttachmentStorage::Retained {
+                domain: destination.uploads_domain,
+                original,
+                normalized,
+                preview,
+            },
             created_at: crate::studio::unix_seconds(),
         })
-    }
-
-    pub(in crate::studio::runtime) async fn position_storage(
-        &self,
-        location: &PreparedLocation,
-        store: &FileResourceStore,
-    ) -> Result<AttachmentStorage> {
-        let preview = match &self.image_preview {
-            Some(preview) => Some(self.retain_image_preview(store, preview).await?),
-            None => None,
-        };
-        Ok(AttachmentStorage::Location {
-            domain: location.domain,
-            locator_id: location.authorization.authorization_id.clone(),
-            byte_size: Some(location.authorization.byte_size),
-            origin_kind: self.origin,
-            lifetime: if location.temporary.is_some() {
-                AttachmentLocationLifetime::SessionTemporary
-            } else {
-                AttachmentLocationLifetime::External
-            },
-            preview,
-        })
-    }
-
-    pub(in crate::studio::runtime) async fn record_image_preview(
-        &self,
-        thread_id: &str,
-        store: &FileResourceStore,
-    ) -> Result<AttachmentRecord> {
-        let image = self
-            .image_preview
-            .as_ref()
-            .context("image preview unavailable")?;
-        let preview = self.retain_image_preview(store, image).await?;
-        let mut record = self.record(
-            thread_id,
-            AttachmentStorage::Snapshot {
-                resource_id: preview.resource_id,
-                byte_size: preview.byte_size,
-            },
-        )?;
-        record.media_type = preview.media_type;
-        record.width = Some(image.dimensions.0);
-        record.height = Some(image.dimensions.1);
-        Ok(record)
-    }
-
-    async fn retain_image_preview(
-        &self,
-        store: &FileResourceStore,
-        preview: &EncodedImageAttachment,
-    ) -> Result<LocationPreviewSnapshot> {
-        self.original.verify_version().await?;
-        let reference = store
-            .retain_bytes(preview.bytes.clone(), preview.media_type)
-            .await?;
-        Ok(LocationPreviewSnapshot {
-            resource_id: reference.id().into(),
-            media_type: preview.media_type.into(),
-            byte_size: reference.byte_len(),
-        })
-    }
-
-    pub(in crate::studio::runtime) async fn location(
-        &self,
-        destination: &ComposerDestination,
-        thread_id: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<PreparedLocation> {
-        if let Some(authorization) = self.host_authorization(&destination.session_id, thread_id)? {
-            authorization.validate_source().await?;
-            return Ok(PreparedLocation {
-                domain: AttachmentDomain::Host,
-                authorization,
-                temporary: None,
-            });
-        }
-        let root = &destination.uploads;
-        // The layout is obtained from the workspace/session binding and every managed
-        // component is checked before creating the attachment's private directory.
-        let anchor = &destination.upload_anchor;
-        pl_tool::workspace::path_safety::validate_path_for_write_async(anchor, root).await?;
-        tokio::fs::create_dir_all(root).await?;
-        let root = tokio::fs::canonicalize(root).await?;
-        let temporary = tempfile::Builder::new()
-            .prefix("attachment-")
-            .tempdir_in(&root)?;
-        let path = temporary.path().join(&self.filename);
-        let (file, pending) = tempfile::NamedTempFile::new_in(temporary.path())?.into_parts();
-        let mut outfile = tokio::fs::File::from_std(file);
-        let copy = async {
-            let copied = match &self.original {
-                Source::Bytes(bytes) => {
-                    outfile.write_all(bytes).await?;
-                    bytes.len() as u64
-                }
-                Source::File { lease, version, .. } => {
-                    let mut lease = lease.lock().await;
-                    version.verify(&lease).await?;
-                    lease.rewind().await?;
-                    let copied = tokio::io::copy(
-                        &mut (&mut *lease).take(self.original_len.saturating_add(1)),
-                        &mut outfile,
-                    )
-                    .await?;
-                    version.verify(&lease).await?;
-                    copied
-                }
-            };
-            Ok::<_, anyhow::Error>(copied)
-        };
-        let len = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => anyhow::bail!("attachment preparation cancelled"),
-            result = copy => result?,
-        };
-        ensure!(
-            len == self.original_len,
-            "attachment changed while materializing its location"
-        );
-        outfile.sync_all().await?;
-        let staged_version = FileVersion::read(&outfile).await?;
-        drop(outfile);
-        let installed = path.clone();
-        tokio::task::spawn_blocking(move || pending.persist_noclobber(installed)).await??;
-        let path = tokio::fs::canonicalize(path).await?;
-        let version = FileVersion::read(&tokio::fs::File::open(&path).await?).await?;
-        ensure!(
-            version.same_file(&staged_version) && version.byte_size == len,
-            "attachment changed while publishing its location"
-        );
-        let authority = HostAttachmentAuthorization::new(
-            &destination.session_id,
-            thread_id,
-            &self.id,
-            path,
-            self.filename.clone(),
-            &version,
-        )?;
-        Ok(PreparedLocation {
-            domain: destination.uploads_domain,
-            authorization: authority,
-            temporary: Some(temporary),
-        })
-    }
-}
-
-pub(in crate::studio::runtime) struct PreparedLocation {
-    pub(in crate::studio::runtime) domain: AttachmentDomain,
-    pub(in crate::studio::runtime) authorization: HostAttachmentAuthorization,
-    pub(in crate::studio::runtime) temporary: Option<tempfile::TempDir>,
-}
-
-impl PreparedLocation {
-    pub(in crate::studio::runtime) fn note(&self, remote: bool) -> Result<String> {
-        location_note(
-            self.domain,
-            &self.authorization.path,
-            &self.authorization.filename,
-            (remote && self.domain == AttachmentDomain::Host)
-                .then_some(self.authorization.authorization_id.as_str()),
-        )
     }
 }
 
@@ -460,12 +293,7 @@ async fn prepare_source(
     slot: usize,
     input: &ComposerAttachmentSource,
 ) -> Result<PreparedSource> {
-    let origin = match input {
-        ComposerAttachmentSource::LocalFile { .. } => AttachmentOriginKind::HostFile,
-        ComposerAttachmentSource::Bytes { .. } => AttachmentOriginKind::Memory,
-        ComposerAttachmentSource::RemoteUrl { .. } => AttachmentOriginKind::RemoteUrl,
-        ComposerAttachmentSource::Retained { .. } => AttachmentOriginKind::Retained,
-    };
+    let retained = tokio::sync::OnceCell::new();
     let (filename, original) = match input {
         ComposerAttachmentSource::LocalFile { path, .. } => {
             // The local picker/drop caller keeps its OS security scope open through this operation.
@@ -497,6 +325,7 @@ async fn prepare_source(
             reference,
             filename,
         } => {
+            let _ = retained.set((store_root.clone(), reference.clone()));
             let lease = FileResourceStore::new(store_root.as_ref().clone())
                 .open_file(reference.clone(), operation.cancellation().clone())
                 .await?;
@@ -507,7 +336,6 @@ async fn prepare_source(
                 Source::File {
                     lease: Box::new(Mutex::new(lease)),
                     version,
-                    host_path: None,
                 },
             )
         }
@@ -518,12 +346,15 @@ async fn prepare_source(
     let mut media_type = original_media_type;
     let mut dimensions = None;
     let mut normalized = None;
+    let mut converted = false;
     let mut image_preview = None;
     let mut bytes = Some(len);
     if let Some(format) = image {
         bytes = None;
-        let max_bytes = if matches!(input, ComposerAttachmentSource::LocalFile { .. })
-            && format == image::ImageFormat::Bmp
+        let max_bytes = if matches!(
+            input,
+            ComposerAttachmentSource::LocalFile { .. } | ComposerAttachmentSource::Retained { .. }
+        ) && format == image::ImageFormat::Bmp
             && is_uncompressed_bmp(&prefix)
         {
             MAX_UNCOMPRESSED_BMP_BYTES
@@ -533,6 +364,7 @@ async fn prepare_source(
         if len <= max_bytes {
             let bounded = original.read_bounded(len).await?;
             let media = media_type;
+            let original_bytes = bounded.clone();
             let normalized_image =
                 tokio::task::spawn_blocking(move || normalize_image(format, media, bounded))
                     .await??;
@@ -540,6 +372,7 @@ async fn prepare_source(
                 media_type = image.inline.media_type;
                 dimensions = Some(image.inline.dimensions);
                 bytes = Some(image.inline.bytes.len() as u64);
+                converted = !Arc::ptr_eq(&image.inline.bytes, &original_bytes);
                 normalized = Some(image.inline.bytes);
                 image_preview = image.preview;
             }
@@ -566,7 +399,8 @@ async fn prepare_source(
         image_preview,
         original_len: len,
         original_media_type,
-        origin,
+        retained,
+        converted,
     })
 }
 
@@ -889,6 +723,49 @@ pub(in crate::studio::runtime) fn safe_filename(filename: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn draft_original_is_reused_only_in_its_own_store_and_copy_can_be_cancelled() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("large.bin");
+        std::fs::File::create(&path)?.set_len(33 * 1024 * 1024)?;
+        let inputs = [ComposerAttachmentSource::LocalFile {
+            path,
+            security_bookmark: None,
+        }];
+        let operation =
+            super::super::staging::AttachmentStaging::default().begin("large-file", &inputs)?;
+        let prepared = sources(&operation, &inputs).await?;
+        let store = FileResourceStore::new(dir.path().join("resources"));
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(
+            prepared[0]
+                .retain_draft_original(&store, cancelled)
+                .await
+                .is_err()
+        );
+        let saved = prepared[0]
+            .retain_draft_original(&store, CancellationToken::new())
+            .await?;
+        assert_eq!(saved.byte_len(), 33 * 1024 * 1024);
+        let again = prepared[0]
+            .retain_draft_original(&store, CancellationToken::new())
+            .await?;
+        assert_eq!(again, saved);
+        assert_eq!(std::fs::read_dir(store.root())?.count(), 1);
+        let other = FileResourceStore::new(dir.path().join("other"));
+        let copied = prepared[0]
+            .retain_draft_original(&other, CancellationToken::new())
+            .await?;
+        assert_ne!(copied.id(), saved.id());
+        assert_eq!(
+            other.open_resource_file(&copied)?.metadata()?.len(),
+            saved.byte_len()
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn direct_delivery_rejects_an_equal_length_rewrite_after_source_preparation() -> Result<()>

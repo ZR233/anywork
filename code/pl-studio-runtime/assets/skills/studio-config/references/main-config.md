@@ -233,8 +233,7 @@ eligibility again.
 The app migrates existing schema-37 files; do not change the version header by
 hand. API Key accounts and other providers keep their configurations and
 credentials. Existing SIWC connections keep their original issued client ID
-and protected credentials. For subscription accounts, the migration changes
-`remote_compaction_policy = "enabled"` to `"auto"` (the default).
+and protected credentials. The migration preserves explicit account compaction policies.
 
 An old Codex subscription connection keeps its account ID, saved routes and
 model overrides, but is marked `authentication = "chatGpt"` and
@@ -258,19 +257,22 @@ remote_compaction_policy = "disabled"
 ```
 
 This snippet is a field to add to the existing account table, not a complete
-account. The default is `"auto"`; omit the field to restore Auto. For API Key
-accounts, Auto uses native remote compaction only when the effective Responses
-service capabilities declare it. `"enabled"` attempts native compaction on
-Responses and returns errors without retrying as a text summary. `"disabled"`
-uses text summaries but can still replay compatible checkpoints already in the
-conversation.
+account. Omit the field to restore `"auto"`. Auto follows the service declaration.
+Official OpenAI API Key and ChatGPT subscription accounts both default to
+[native compaction](https://developers.openai.com/api/docs/guides/compaction#request-compaction-with-an-explicit-trigger)
+on Responses. Subscriptions use the [public inference route](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+Use `"enabled"` to request native compaction explicitly. A failed native request
+leaves context in place and does not start a second request for a text summary.
+Use `"disabled"` for text summaries. Existing checkpoints still require the
+same account, credential binding, model and protocol for direct replay. Both
+methods consume usage.
 
-ChatGPT subscriptions always use text summaries with either `"auto"` or
-`"disabled"` and cannot replay native compaction checkpoints. `"enabled"` is
-rejected even with an explicit capability override; change it to `"auto"` or
-remove the field. If an existing session cannot replay a checkpoint, preserve
-the original and rebuild from retained history, start a new session, or restore
-context manually.
+Switching models alone makes no request. When the new model cannot replay an
+existing native checkpoint, the next send uses the target model to summarize
+the verified conversation history once. This sends the necessary original
+messages to the target provider and consumes additional usage. The original
+encrypted checkpoint stays local to its source. If the history cannot be
+verified, switch back to the original model or start a new conversation.
 
 Only Responses routes are affected. To verify the setting, reload after a file
 edit or reopen the saved Settings account, then check the actual implementation

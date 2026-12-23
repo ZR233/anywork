@@ -958,6 +958,16 @@ async fn journal_pins_old_paths_across_compaction_and_failed_publication() -> Re
     let old = read_head(root).await?.unwrap();
     assert!(!std::str::from_utf8(&old)?.contains("message-first"));
     let compacted = snapshot(&["summary", "tail"]);
+    // The writer can skip an intermediate capture. Pin the actual predecessor
+    // including that unsaved record without moving Current to the candidate.
+    let before = snapshot(&["first", "tail", "not-yet-saved"]);
+    let paths = file
+        .retain_compaction(
+            before.state.context.clone(),
+            compacted.state.context.clone(),
+        )
+        .await?;
+    assert_eq!(read_head(root).await?.unwrap(), old);
     let failed = file.clone().with_commit_hook_for_test(Arc::new(|_, _| {
         Err(io::Error::other("interrupted publication"))
     }));
@@ -979,6 +989,20 @@ async fn journal_pins_old_paths_across_compaction_and_failed_publication() -> Re
             .context
             .records,
         both.state.context.records
+    );
+    let paths = serde_json::to_vec(&vec![paths])?;
+    assert!(!std::str::from_utf8(&paths)?.contains("not-yet-saved"));
+    let restored = test_file(root)
+        .restore_compactions(&serde_json::from_slice::<Vec<_>>(&paths)?)
+        .await?;
+    assert_eq!(restored, [(before.state.context, compacted.state.context)]);
+    let mut invalid: serde_json::Value = serde_json::from_slice(&paths)?;
+    invalid[0]["before"]["count"] = serde_json::json!(1);
+    assert!(
+        test_file(root)
+            .restore_compactions(&serde_json::from_value::<Vec<_>>(invalid)?)
+            .await
+            .is_err()
     );
     std::fs::remove_file(path)?;
     std::fs::rename(root.join("context.sqlite"), root.join("missing.sqlite"))?;

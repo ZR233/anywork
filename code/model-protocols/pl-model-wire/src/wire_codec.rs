@@ -7,8 +7,52 @@ use crate::completion::CompletionRequest;
 use crate::completion::stream::event::ModelStreamEvent;
 use crate::model::ModelDefinition;
 use crate::protocol::{ProtocolEndpoint, WireApi};
-use crate::transport::SseContentTypePolicy;
 use pl_protocol::Result;
+
+/// Per-protocol SSE rules. The HTTP reader only applies the selected rules.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SsePolicy {
+    pub probe_unlabelled_body: bool,
+    typed_terminal: bool,
+}
+
+impl SsePolicy {
+    pub fn for_wire(api: WireApi, endpoint: Option<&ProtocolEndpoint>) -> Self {
+        match api {
+            WireApi::Responses => Self {
+                probe_unlabelled_body: endpoint.is_some_and(|e| e.chatgpt_subscription().is_some()),
+                typed_terminal: true,
+            },
+            WireApi::ChatCompletions | WireApi::GeminiGenerateContent => Self::default(),
+        }
+    }
+
+    pub fn ends_stream(self, event: &sse_stream::Sse) -> bool {
+        !self.typed_terminal
+            && !Self::is_failure_event(event.event.as_deref())
+            && is_done_marker(event)
+    }
+
+    pub fn skip_marker(self, event: &sse_stream::Sse) -> bool {
+        self.typed_terminal
+            && matches!(event.event.as_deref(), None | Some("" | "message"))
+            && is_done_marker(event)
+    }
+
+    pub fn is_failure_event(name: Option<&str>) -> bool {
+        matches!(
+            name,
+            Some("error" | "response.failed" | "response.incomplete")
+        )
+    }
+}
+
+fn is_done_marker(event: &sse_stream::Sse) -> bool {
+    event
+        .data
+        .as_deref()
+        .is_some_and(|data| data.trim() == "[DONE]")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibleOutputProtocol {
@@ -41,11 +85,62 @@ pub struct PreparedHttpRequest {
     pub extra_headers: Vec<(String, String)>,
     pub sent_model: String,
     pub capture_protocol: &'static str,
-    pub sse_content_type: SseContentTypePolicy,
     pub visible_output: VisibleOutputProtocol,
     pub close_on_terminal: bool,
 }
 
+impl PreparedHttpRequest {
+    /// Check the final route before obtaining a credential.
+    pub fn validate_route(
+        &self,
+        endpoint: &ProtocolEndpoint,
+        api: WireApi,
+        mode: crate::protocol::ConnectionMode,
+        model_headers: &std::collections::HashMap<String, String>,
+    ) -> Result<()> {
+        use crate::protocol::ConnectionMode;
+        if endpoint.chatgpt_subscription().is_some() {
+            endpoint.validate_service_capabilities()?;
+            if mode != ConnectionMode::Http || self.path_and_query != "/responses" {
+                return Err(pl_protocol::PureError::ConfigError(
+                    "ChatGPT requires the official Responses HTTP inference endpoint".into(),
+                ));
+            }
+            if !self.extra_headers.is_empty() {
+                return Err(pl_protocol::PureError::ConfigError(
+                    "ChatGPT Responses does not permit additional wire headers".into(),
+                ));
+            }
+            endpoint.validate_bound_headers(model_headers)?;
+        }
+        if endpoint.authorization.is_some()
+            && (mode != ConnectionMode::Http || api != WireApi::Responses)
+        {
+            return Err(pl_protocol::PureError::ConfigError(
+                "the delegated credential requires Responses over HTTP".into(),
+            ));
+        }
+        if mode == ConnectionMode::WebSocket && api != WireApi::Responses {
+            return Err(pl_protocol::PureError::ConfigError(
+                "web_socket connection mode requires the Responses API".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Live admission is checked against the final wire model, including aliases.
+    pub fn validate_admission(&self, endpoint: &ProtocolEndpoint) -> Result<()> {
+        let Some(subscription) = endpoint.chatgpt_subscription() else {
+            return Ok(());
+        };
+        let web_search = self
+            .body
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_some_and(|tools| tools.iter().any(|tool| tool["type"] == "web_search"));
+        subscription.validate_model(&self.sent_model, web_search)
+    }
+}
 #[derive(Debug, Clone)]
 pub struct DecodedSseFrame {
     pub events: Vec<ModelStreamEvent>,

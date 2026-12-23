@@ -1092,6 +1092,41 @@ Widget timelineFallbackPreview() =>
     _timelinePreviewHost(_chatItem(TimelinePreviewFixtures.fallback));
 
 @Preview(
+  name: 'ChatGPT / 订阅资格与用量限制',
+  group: 'Timeline · 历史组件',
+  size: Size(740, 460),
+)
+Widget chatGptSubscriptionFailuresPreview() => _timelinePreviewHost(
+  ListView(
+    children: [
+      for (final (kind, code, status) in const [
+        ('authorization', 'subscription_sharing_user_not_eligible', 403),
+        ('quota', 'subscription_sharing_usage_limit_exceeded', 429),
+      ])
+        Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: TimelineErrorCard.failure(
+            itemId: code,
+            summary: parseTimelineOutcome({
+              'kind': 'failed',
+              'data': {
+                'failure': {
+                  'category': 'provider',
+                  'providerKind': kind,
+                  'code': code,
+                  'httpStatus': status,
+                  'message': 'ChatGPT plan request declined.',
+                  'retry': {'kind': 'permanent'},
+                },
+              },
+            }),
+          ),
+        ),
+    ],
+  ),
+);
+
+@Preview(
   name: '错误与结果 / 直接展示错误信息',
   group: 'Timeline · 历史组件',
   size: Size(860, 860),

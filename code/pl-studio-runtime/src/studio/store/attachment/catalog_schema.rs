@@ -1,12 +1,12 @@
 use anyhow::Result;
-pub(in crate::studio) use pl_studio_storage::attachments::{ENTITY, VERSION_KEY, decode_v4_table};
+pub(in crate::studio) use pl_studio_storage::attachments::{ENTITY, VERSION_KEY, decode_v5_table};
 #[cfg(test)]
 pub(in crate::studio) use pl_studio_storage::attachments::{decode, encode};
 
 use super::{ATTACHMENT_CATALOG_SCHEMA_VERSION, AttachmentCatalog};
 
 /// Upgrade under the catalog reader/writer gate; only the current decoder is used afterward.
-pub(super) fn prepare_v3(
+pub(super) fn prepare_legacy(
     path: &std::path::Path,
     content: &str,
     root: &std::path::Path,
@@ -18,8 +18,25 @@ pub(super) fn prepare_v3(
         ENTITY,
         ATTACHMENT_CATALOG_SCHEMA_VERSION,
     )?;
-    if pl_studio_config::toml_schema::integer_header(&table, VERSION_KEY) != Some(3) {
-        return Ok(None);
+    match pl_studio_config::toml_schema::integer_header(&table, VERSION_KEY) {
+        Some(4) => {
+            // V4 external locations remain external. Never fetch files on upgrade.
+            table.insert(
+                VERSION_KEY.into(),
+                i64::from(ATTACHMENT_CATALOG_SCHEMA_VERSION).into(),
+            );
+            let catalog = decode_v5_table(path, table)?;
+            ensure!(
+                catalog
+                    .records
+                    .iter()
+                    .all(|r| !matches!(r.storage, crate::AttachmentStorage::Retained { .. })),
+                "invalid V4 attachment"
+            );
+            return Ok(Some(catalog));
+        }
+        Some(3) => {}
+        _ => return Ok(None),
     }
     let mut archive_paths = std::collections::BTreeMap::new();
     let records = table
@@ -64,7 +81,7 @@ pub(super) fn prepare_v3(
         VERSION_KEY.into(),
         i64::from(ATTACHMENT_CATALOG_SCHEMA_VERSION).into(),
     );
-    let mut catalog: AttachmentCatalog = decode_v4_table(path, table)?;
+    let mut catalog: AttachmentCatalog = decode_v5_table(path, table)?;
     for authority in &mut catalog.host_authorizations {
         if let Some(path) = archive_paths.get(&authority.path) {
             authority.path = path.clone();
@@ -104,7 +121,7 @@ mod tests {
         let expected = catalog();
         let encoded = encode(&expected)?;
         let table: toml::Table = toml::from_str(&encoded)?;
-        assert_eq!(table[VERSION_KEY].as_integer(), Some(4));
+        assert_eq!(table[VERSION_KEY].as_integer(), Some(5));
         let loaded = decode::<crate::HostAttachmentAuthorization>(
             std::path::Path::new("attachments.toml"),
             &encoded,
@@ -158,7 +175,7 @@ byteSize = {}
         assert_eq!(media_type, "text/plain");
         let upgraded = std::fs::read_to_string(&path)?;
         let catalog = decode::<crate::HostAttachmentAuthorization>(&path, &upgraded)?;
-        assert_eq!(catalog.schema_version, 4);
+        assert_eq!(catalog.schema_version, 5);
         let crate::AttachmentStorage::Snapshot { resource_id, .. } = &catalog.records[0].storage
         else {
             anyhow::bail!("upgraded record is not a snapshot");
@@ -173,6 +190,46 @@ byteSize = {}
                     .join("migration-backups/attachment-catalog-v3/attachments.original.toml")
             )?,
             original,
+        );
+        store.product().close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upgrades_v4_without_reading_external_files_or_overwriting_v3_backup() -> Result<()> {
+        use crate::studio::StudioStore;
+        let store = StudioStore::open_memory().await?;
+        let mut thread = crate::Thread::placeholder("catalog-v4-thread");
+        thread.workspace_id = "project-test".into();
+        thread.agent_path = thread.id.clone();
+        crate::test_support::storage::register_test_thread(&store, &thread).await?;
+        let session = store.product().registered_session_paths(&thread.id)?;
+        let mut old = catalog();
+        old.thread_id.clone_from(&thread.id);
+        old.records[0].thread_id.clone_from(&thread.id);
+        let text = encode(&old)?.replace("schemaVersion = 5", "schemaVersion = 4");
+        let path = session.attachments_catalog();
+        std::fs::write(&path, &text)?;
+        assert_eq!(
+            store.list_thread_attachments(&thread.id).await?,
+            old.records
+        );
+        assert_eq!(
+            std::fs::read_to_string(
+                session
+                    .root()
+                    .join("migration-backups/attachment-catalog-v4/attachments.original.toml")
+            )?,
+            text
+        );
+        let saved = std::fs::read_to_string(path)?;
+        assert_eq!(
+            decode::<crate::HostAttachmentAuthorization>(
+                std::path::Path::new("attachments.toml"),
+                &saved
+            )?
+            .schema_version,
+            5
         );
         store.product().close().await?;
         Ok(())

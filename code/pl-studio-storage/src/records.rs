@@ -141,6 +141,16 @@ pub struct AttachmentRecord {
     deny_unknown_fields
 )]
 pub enum AttachmentStorage {
+    /// The user's bytes own the attachment. A prepared image and its UI preview
+    /// are independent derivatives, never substitutes for the original file.
+    Retained {
+        domain: AttachmentDomain,
+        original: crate::resource_store::ResourceReference,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normalized: Option<crate::resource_store::ResourceReference>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<LocationPreviewSnapshot>,
+    },
     Snapshot {
         resource_id: String,
         byte_size: u64,
@@ -167,6 +177,7 @@ pub struct LocationPreviewSnapshot {
 impl AttachmentStorage {
     pub fn byte_size(&self) -> Option<u64> {
         match self {
+            Self::Retained { original, .. } => Some(original.byte_len()),
             Self::Snapshot { byte_size, .. } => Some(*byte_size),
             Self::Location { byte_size, .. } => *byte_size,
         }

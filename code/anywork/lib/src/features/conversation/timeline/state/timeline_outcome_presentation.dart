@@ -57,6 +57,10 @@ final class TimelineFailureDetails {
 
   bool get isRetryable => retryKind == 'retryable';
 
+  bool get isChatGptIneligible =>
+      providerKind == 'authorization' &&
+      code == 'subscription_sharing_user_not_eligible';
+
   bool get isChatGptUsageLimit =>
       providerKind == 'quota' &&
       switch (code) {

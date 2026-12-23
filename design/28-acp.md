@@ -248,7 +248,11 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 ACP 复用 [15.5](./15-session-storage.md#155-新会话草稿与首次提交) 的本地准备，临时配置探测不能代替正式打开。首建在最终工作目录调用真实 `session/new`，记录返回的远端身份，按模式、模型、推理强度及其他选项的依赖顺序逐项读取、应用和验证用户选择。发布正式关联后才通过原 Composer 提交首条输入。已经发布的正式会话仍持有明确未发的输入；远端创建或输入结果未知时，通过既有身份与回执对账，不能自动重建或重发。
 
-通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框（含新建会话、已有会话空闲发送与执行中停止并发送）提供统一按来源提交入口 `submitComposer(target, operationId, text, attachments, expectedActiveRun?)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入、幂等回执与单运行／单槽替换准入。ACP 附件优先按协商能力与安全载荷预算（防撑爆观察窗口）直投 `Image`（含经 Rust 自动归一化转码的 BMP/ICO/TIFF） / 小文本 `TextResource` / 小文件 `BlobResource`；不满足时自动回退为**单份位置表达**（仅使用 `host` / `workspace` 两域；已证明对端可解析、可读且授权时发单个 `ResourceLink`，否则发单个结构化文本位置块并将文件名作为数据隔离，绝不重复双发；未落盘粘贴内容先单次落盘至会话 `temp/uploads/`）。对有效图片，无论直投还是位置回退均在会话资源库生成有界 UI 展示预览快照并返回 `previewAttachmentId`，确保用户消息气泡直接显示图片而非纯文本位置卡（且预览快照仅用于界面呈现，不改变对端收到的协议块）。同一时刻最多存在一个活动 prompt，未声明替换的并发提交返回 Busy。独立业务驱动同时推进更新、有限命令、控制请求完成和 EOF；配置/权限 RPC 的等待不持有整个会话锁，权限只保留 SDK responder、合法选项及当前请求资格，回答后释放，cancel/close 按协议回答 Cancelled。待决权限独立受最多 64 项、保留数据合计 8 MiB 的资源上限约束，消费观察事件不会释放仍待回答的权限额度；回答后归还额度，超限请求立即回答 Cancelled。权限事件无法交付或观察已失效时，取消失去有效观察通路的待决权限，后续请求不再积存；活动 prompt 与其他控制仍按实际协议结果继续。
+通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框（含新建会话、已有会话空闲发送与执行中停止并发送）提供统一按来源提交入口 `submitComposer(target, operationId, text, attachments, expectedActiveRun?)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入、幂等回执与单运行／单槽替换准入。
+
+ACP 与 Native 共用[会话附件](./17-studio-storage.md#会话附件)的保存流程。按对端能力和载荷预算优先交付 `Image`、`TextResource` 或 `BlobResource`。需要位置时，可见且获授权的本地工作副本生成一个 `ResourceLink`，其他情况生成一个结构化文本块。有效图片通过 `previewAttachmentId` 关联界面预览，交付内容独立于预览。
+
+同一时刻最多存在一个活动 prompt，未声明替换的并发提交返回 Busy。独立业务驱动同时推进更新、有限命令、控制请求完成和 EOF；配置/权限 RPC 的等待不持有整个会话锁，权限只保留 SDK responder、合法选项及当前请求资格，回答后释放，cancel/close 按协议回答 Cancelled。待决权限独立受最多 64 项、保留数据合计 8 MiB 的资源上限约束，消费观察事件不会释放仍待回答的权限额度；回答后归还额度，超限请求立即回答 Cancelled。权限事件无法交付或观察已失效时，取消失去有效观察通路的待决权限，后续请求不再积存；活动 prompt 与其他控制仍按实际协议结果继续。
 
 原会话先核对活动轮次及观察资格，再按同轮次 `toolCallId` 增量更新缓存的受限 `name`（受条数与总字节上限约束，并在终态或轮次结束清理）连同当前权限请求的可选 `_meta` 构成结构化工具身份（不使用 `title`；仅下述显式 MCP 包装允许从本次请求提取目标），交由 [28.12](#2812-host-mcp-与宿主指令) 筛选可即时答复的权限请求。命中时直接向 ACP 对端答复其提供的唯一 `allow_once` 选项，避免产生待确认事件或占用待决权限额度。其余请求继续使用原待确认与取消路径，普通工具更新保持原样交付。
 

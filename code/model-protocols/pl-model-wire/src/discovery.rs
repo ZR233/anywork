@@ -521,25 +521,10 @@ pub fn apply_capabilities(
                 .iter_mut()
                 .find(|c| c.modality == ModelModality::Audio)
         {
-            audio.sources = vec![ModelInputSource::Local];
-            audio.limits.media_types = [
-                "audio/mpeg",
-                "audio/wav",
-                "audio/mp4",
-                "audio/ogg",
-                "audio/webm",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+            *audio = responses_audio_input();
             let media = &mut model.extra.binding.request.media;
             if !media.iter().any(|p| p.modality == ModelModality::Audio) {
-                media.push(ModelMediaInputProfile {
-                    modality: ModelModality::Audio,
-                    wire: MediaWireFormat::ResponsesInputAudio,
-                    first_send: vec![MediaRepresentation::DataUrl],
-                    replay: vec![MediaRepresentation::DataUrl],
-                });
+                media.push(responses_audio_profile());
             }
         }
         if !supplied_media_profile
@@ -730,6 +715,32 @@ fn default_media_profiles(
         });
     }
     profiles
+}
+
+/// Local audio representations supported by the Responses codec.
+pub fn responses_audio_input() -> ModelInputCapability {
+    let mut audio =
+        ModelInputCapability::media(ModelModality::Audio, vec![ModelInputSource::Local]);
+    audio.limits.media_types = [
+        "audio/mpeg",
+        "audio/wav",
+        "audio/mp4",
+        "audio/ogg",
+        "audio/webm",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    audio
+}
+
+pub fn responses_audio_profile() -> ModelMediaInputProfile {
+    ModelMediaInputProfile {
+        modality: ModelModality::Audio,
+        wire: MediaWireFormat::ResponsesInputAudio,
+        first_send: vec![MediaRepresentation::DataUrl],
+        replay: vec![MediaRepresentation::DataUrl],
+    }
 }
 
 fn input_capabilities(modalities: Vec<ModelModality>) -> Vec<ModelInputCapability> {

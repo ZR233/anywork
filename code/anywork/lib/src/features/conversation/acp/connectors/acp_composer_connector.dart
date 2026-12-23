@@ -49,10 +49,7 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
     }
   }
 
-  Future<void> _pickLocalAttachments(
-    String originThreadId,
-    List<ModelInputCapabilityView> capabilities,
-  ) {
+  Future<void> _pickLocalAttachments(String originThreadId) {
     final picker = ref.read(attachmentPathPickerProvider);
     final notifier = ref.read(
       acpComposerViewModelProvider(originThreadId).notifier,
@@ -221,8 +218,7 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
         ),
         onInterrupt: () => unawaited(notifier.interrupt()),
         onCancelPreparation: () => unawaited(notifier.cancelPreparation()),
-        onPickLocalAttachments: (capabilities) =>
-            _pickLocalAttachments(threadId, capabilities),
+        onPickLocalAttachments: () => _pickLocalAttachments(threadId),
         onAddRemoteAttachment: notifier.addRemoteAttachment,
         onRemoveAttachment: (draftId) =>
             unawaited(notifier.removeAttachment(draftId)),

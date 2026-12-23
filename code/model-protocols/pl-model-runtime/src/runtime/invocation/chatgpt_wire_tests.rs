@@ -57,6 +57,40 @@ fn prompt() -> CompletionRequest {
 }
 
 async fn record(listener: &TcpListener, retry: bool) -> String {
+    record_with_prefix(listener, retry, "").await
+}
+
+async fn record_with_prefix(listener: &TcpListener, retry: bool, prefix: &str) -> String {
+    let (status, content_type, body) = if retry {
+        (
+            "503 Service Unavailable",
+            "application/json",
+            r#"{"error":{"message":"busy","code":"subscription_sharing_usage_unavailable"}}"#
+                .to_owned(),
+        )
+    } else {
+        (
+            "200 OK",
+            "text/event-stream",
+            prefix.to_owned()
+                + &pl_provider_fixture::responses_text(
+                    "fixture output",
+                    "response-1",
+                    "fixture-model",
+                )
+                .into_iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect::<Vec<_>>()
+                .concat(),
+        )
+    };
+    reply(listener, status, Some(content_type), &body).await
+}
+
+async fn reply(listener: &TcpListener, status: &str, mime: Option<&str>, body: &str) -> String {
+    let content_type = mime
+        .map(|value| format!("Content-Type: {value}\r\n"))
+        .unwrap_or_default();
     let (socket, _) = listener.accept().await.unwrap();
     let mut socket = BufReader::new(socket);
     let mut request = String::new();
@@ -69,30 +103,11 @@ async fn record(listener: &TcpListener, retry: bool) -> String {
         .unwrap()
         .parse()
         .unwrap();
-    socket
-        .read_exact(&mut vec![0; content_length])
-        .await
-        .unwrap();
-    let (status, content_type, body) = if retry {
-        (
-            "503 Service Unavailable",
-            "application/json",
-            r#"{"error":{"message":"busy","code":"subscription_sharing_usage_unavailable"}}"#
-                .to_owned(),
-        )
-    } else {
-        (
-            "200 OK",
-            "text/event-stream",
-            pl_provider_fixture::responses_text("fixture output", "response-1", "fixture-model")
-                .into_iter()
-                .map(|event| format!("data: {event}\n\n"))
-                .collect::<Vec<_>>()
-                .concat(),
-        )
-    };
+    let mut payload = vec![0; content_length];
+    socket.read_exact(&mut payload).await.unwrap();
+    request.push_str(std::str::from_utf8(&payload).unwrap());
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 {status}\r\n{content_type}Content-Length: {}\r\n\
          Connection: close\r\nRetry-After-Ms: 1\r\n\r\n{body}",
         body.len()
     );
@@ -257,4 +272,305 @@ async fn official_api_key_responses_still_sends_legal_account_and_model_headers(
     assert!(headers.contains("\r\nuser-agent: custom-api-key-client\r\n"));
     assert!(headers.contains("\r\nopenai-project: project-fixture\r\n"));
     assert!(headers.contains("\r\nx-client-request-id: model-fixture\r\n"));
+}
+
+#[tokio::test]
+async fn siwc_waits_for_responses_terminal_after_unnamed_done_marker() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = wire_fixture(true, &listener);
+    let (response, _) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            runtime.complete(prompt(), ModelInvocationContext::default()),
+            record_with_prefix(&listener, false, ": keepalive\r\n\r\ndata: [DONE]\r\n\r\n"),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap().content.as_deref(), Some("fixture output"));
+}
+
+#[tokio::test]
+async fn only_siwc_accepts_framed_responses_without_event_stream_mime() {
+    let body = ": keepalive\r\n\r\n".to_owned()
+        + &pl_provider_fixture::responses_text("fixture output", "response-1", "fixture-model")
+            .into_iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect::<String>();
+    for (subscription, mime, payload, success) in [
+        (true, None, body.as_str(), true),
+        (true, Some("application/json"), body.as_str(), true),
+        (false, None, body.as_str(), false),
+        (true, None, "", false),
+        (true, Some("text/html"), "<html>error</html>", false),
+        (
+            true,
+            Some("application/json"),
+            r#"{"error":{"message":"invalid request"}}"#,
+            false,
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, mut runtime) = wire_fixture(subscription, &listener);
+        if !subscription {
+            runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+        }
+        let (response, _) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                runtime.complete(prompt(), ModelInvocationContext::default()),
+                reply(&listener, "200 OK", mime, payload)
+            )
+        })
+        .await
+        .unwrap();
+        if success {
+            assert_eq!(response.unwrap().content.as_deref(), Some("fixture output"));
+        } else {
+            assert!(
+                matches!(*response.unwrap_err().source, PureError::Provider(failure) if failure.http_status == Some(200))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn siwc_native_compaction_uses_public_responses_and_replays_one_bound_checkpoint() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = wire_fixture(true, &listener);
+    let checkpoint = concat!(
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"checkpoint\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"compact-1\"}}\n\n"
+    );
+    let calls = async {
+        let compacted = runtime
+            .compaction()
+            .unwrap()
+            .checkpoint(prompt(), ModelInvocationContext::default())
+            .await
+            .unwrap();
+        let mut next = prompt();
+        next.input.insert(0, compacted.item);
+        let origin = crate::completion::CheckpointOrigin {
+            isolation: crate::runtime::binding_cache_namespace(
+                runtime.account_id(),
+                runtime.endpoint(),
+            ),
+            model_id: runtime.model().base.slug.clone(),
+        };
+        for foreign in [
+            crate::completion::CheckpointOrigin {
+                isolation: "other".into(),
+                ..origin.clone()
+            },
+            crate::completion::CheckpointOrigin {
+                model_id: "other".into(),
+                ..origin.clone()
+            },
+        ] {
+            next.checkpoint_origin = Some(foreign);
+            assert!(runtime.prepare_request(next.clone()).is_err());
+        }
+        next.checkpoint_origin = Some(origin);
+        let response = runtime
+            .complete(next, ModelInvocationContext::default())
+            .await
+            .unwrap();
+        assert_eq!(response.content.as_deref(), Some("fixture output"));
+    };
+    let server = async {
+        let compact = reply(&listener, "200 OK", None, checkpoint).await;
+        let replay = record(&listener, false).await;
+        for request in [&compact, &replay] {
+            assert_subscription_wire(request);
+            let body: serde_json::Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["store"], false);
+            assert_eq!(body["stream"], true);
+            assert!(body.get("previous_response_id").is_none());
+            let input = body["input"].as_array().unwrap();
+            if request == &compact {
+                assert_eq!(
+                    input.last().unwrap(),
+                    &serde_json::json!({"type":"compaction_trigger"})
+                );
+                assert_eq!(
+                    input
+                        .iter()
+                        .filter(|i| i["type"] == "compaction_trigger")
+                        .count(),
+                    1
+                );
+                assert!(body.get("tool_choice").is_none());
+            } else {
+                assert_eq!(
+                    input[0],
+                    serde_json::json!({"type":"compaction","encrypted_content":"checkpoint"})
+                );
+                assert!(input.iter().all(|i| i["type"] != "compaction_trigger"));
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(calls, server);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn only_native_compaction_extends_the_configured_feature_header() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, mut runtime) = wire_fixture(false, &listener);
+    runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+    runtime.endpoint.http_headers =
+        Some([("X-Codex-Beta-Features".into(), "provider_feature".into())].into());
+    runtime
+        .model
+        .extra
+        .binding
+        .request
+        .headers
+        .insert("x-codex-beta-features".into(), "model_feature".into());
+    let checkpoint = concat!(
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"checkpoint\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"compact-1\"}}\n\n"
+    );
+    let calls = async {
+        runtime
+            .compaction()
+            .unwrap()
+            .checkpoint(prompt(), ModelInvocationContext::default())
+            .await
+            .unwrap();
+        runtime
+            .complete(prompt(), ModelInvocationContext::default())
+            .await
+            .unwrap();
+    };
+    let server = async {
+        let compact = reply(&listener, "200 OK", Some("text/event-stream"), checkpoint).await;
+        assert!(compact.contains(
+            "x-codex-beta-features: provider_feature,model_feature,remote_compaction_v2\r\n"
+        ));
+        let ordinary = record(&listener, false).await;
+        assert!(!ordinary.contains("remote_compaction_v2"));
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(calls, server);
+    })
+    .await
+    .unwrap();
+}
+
+#[derive(Debug)]
+struct SessionLocations;
+
+impl pl_model_wire::files::LocationResolver for SessionLocations {
+    fn availability(&self, _: &str) -> pl_model_wire::files::LocationAvailability {
+        pl_model_wire::files::LocationAvailability {
+            may_disclose: true,
+            readable: true,
+        }
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        file: &'a pl_model_wire::files::attachment_delivery::FileFacts,
+        _: pl_model_wire::files::CancellationToken,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<String, pl_model_wire::files::attachment_delivery::MethodFailure>,
+    > {
+        Box::pin(async move { Ok(format!("session/uploads/{}", file.source_id)) })
+    }
+}
+
+#[tokio::test]
+async fn subscription_audio_and_video_can_be_sent_as_text_locations() {
+    use crate::completion::{AttachmentInput, AttachmentModality, AttachmentSource, ContentPart};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    use pl_model_wire::files::ProtocolFiles;
+    let (_temp, mut runtime) = wire_fixture(true, &listener);
+    // Exercise the endpoint guard even if a caller binds an unrestricted API profile.
+    runtime
+        .model
+        .extra
+        .capabilities
+        .input
+        .push(pl_model_wire::discovery::responses_audio_input());
+    runtime
+        .model
+        .extra
+        .binding
+        .request
+        .media
+        .push(pl_model_wire::discovery::responses_audio_profile());
+    runtime.files = std::sync::Arc::new(
+        pl_model_openai_wire::files::OpenAiFiles::new()
+            .bind(&runtime.endpoint, &runtime.model)
+            .unwrap(),
+    );
+    let runtime = runtime.with_location_resolver(std::sync::Arc::new(SessionLocations));
+    let mut request = prompt();
+    for (id, modality, mime, source) in [
+        (
+            "voice.wav",
+            AttachmentModality::File,
+            "audio/wav",
+            AttachmentSource::Bytes {
+                bytes: b"audio".as_slice().into(),
+            },
+        ),
+        (
+            "movie.mp4",
+            AttachmentModality::Video,
+            "video/mp4",
+            AttachmentSource::Location,
+        ),
+    ] {
+        let message = Message {
+            role: MessageRole::User,
+            content: MessageContent::new(vec![ContentPart::Attachment {
+                attachment_id: id.into(),
+                modality,
+                media_type: mime.into(),
+                filename: Some(id.into()),
+            }]),
+            presentation: Default::default(),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_result: None,
+            metadata: Default::default(),
+        };
+        request.input.push(message.into());
+        request.attachments.push(AttachmentInput {
+            attachment_id: id.into(),
+            modality,
+            media_type: mime.into(),
+            filename: Some(id.into()),
+            source,
+        });
+    }
+    let request = runtime.prepare_request(request).unwrap();
+    let (result, recorded) = tokio::join!(
+        runtime.complete(request, ModelInvocationContext::default()),
+        tokio::time::timeout(Duration::from_secs(5), record(&listener, false)),
+    );
+    result.unwrap();
+    let recorded = recorded.unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(recorded.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let locations: Vec<_> = body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["content"].as_array())
+        .flatten()
+        .filter_map(|part| part["text"].as_str())
+        .filter(|s| s.starts_with("session/"))
+        .collect();
+    assert_eq!(
+        locations,
+        ["session/uploads/voice.wav", "session/uploads/movie.mp4"]
+    );
+    assert!(!recorded.contains("input_audio") && !recorded.contains("input_video"));
 }

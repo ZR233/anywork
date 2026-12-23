@@ -29,7 +29,8 @@ pub mod migration;
 pub(crate) mod progress;
 mod receipt;
 pub use media::{
-    ToolAttachment, attachment_content, decode_attachment, location_attachment_content,
+    LocationAttachment, ToolAttachment, attachment_content, decode_attachment, decode_location,
+    location_attachment_content,
 };
 pub(super) use receipt::requested_service_tier;
 pub use receipt::{

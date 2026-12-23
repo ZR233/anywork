@@ -502,7 +502,11 @@ pub(super) fn request(
             if batch.is_pending() {
                 return Err(invalid("compaction splits pending tool calls"));
             }
-            encoded.input.push(checkpoint);
+            encoded.checkpoint_origin = Some(crate::completion::CheckpointOrigin {
+                isolation: checkpoint.binding.isolation,
+                model_id: checkpoint.binding.model_id,
+            });
+            encoded.input.push(checkpoint.item);
             continue;
         }
         if matches!(record.source, ContextSource::ToolResult { .. }) {
@@ -620,6 +624,7 @@ pub(super) fn request(
                         if !vision
                             && !first_send
                             && location.modality == crate::completion::AttachmentModality::Image
+                            && !has_user_location(runtime, &record.source, &location.id)
                         {
                             omit_image(&mut parts, false);
                             continue;
@@ -644,6 +649,7 @@ pub(super) fn request(
                         && !first_send
                         && attachment.modality == crate::completion::AttachmentModality::Image
                         && record.source != ContextSource::Assistant
+                        && !has_user_location(runtime, &record.source, reference.id())
                     {
                         omit_image(
                             &mut parts,
@@ -743,6 +749,18 @@ pub(super) fn request(
     encoded.attachment_first_send_items = Some(first_send_items);
     attachments.prepare(request, &mut encoded)?;
     Ok(encoded)
+}
+
+fn has_user_location(
+    runtime: &crate::runtime::ModelRuntime,
+    source: &ContextSource,
+    id: &str,
+) -> bool {
+    matches!(source, ContextSource::User)
+        && runtime.location_resolver.as_ref().is_some_and(|resolver| {
+            let availability = resolver.availability(id);
+            availability.readable && availability.may_disclose
+        })
 }
 
 fn omit_image(parts: &mut Vec<crate::completion::ContentPart>, tool: bool) {

@@ -8,7 +8,7 @@ use pl_studio_runtime::{
 use crate::support::{self, Environment};
 
 #[tokio::test]
-async fn native_submission_retains_locations_for_files_the_model_cannot_accept() -> Result<()> {
+async fn native_submission_rebuilds_working_copies_from_retained_originals() -> Result<()> {
     let text = "describe attachment locations";
     let mut env = Environment::new(
         vec![support::prompt_step(
@@ -73,13 +73,13 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
         assert_eq!(recorded.len(), 3);
         assert!(matches!(
             recorded[0].storage,
-            AttachmentStorage::Location {
-                domain: AttachmentDomain::Host,
+            AttachmentStorage::Retained {
+                domain: AttachmentDomain::Workspace,
                 preview: None,
                 ..
             }
         ));
-        let AttachmentStorage::Location {
+        let AttachmentStorage::Retained {
             preview: Some(preview),
             ..
         } = &recorded[2].storage
@@ -137,7 +137,7 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
         assert_eq!((decoded.width(), decoded.height()), (1280, 1024));
         assert!(matches!(
             recorded[1].storage,
-            AttachmentStorage::Location {
+            AttachmentStorage::Retained {
                 domain: AttachmentDomain::Workspace,
                 ..
             }
@@ -145,39 +145,32 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
         let uploads = env
             .repo
             .join(pl_tool::workspace::SessionFiles::new(&thread_id).uploads());
-        let folders: Vec<_> = std::fs::read_dir(uploads)?.collect::<std::io::Result<_>>()?;
-        assert_eq!(
-            folders.len(),
-            1,
-            "only the in-memory occurrence needs materialization"
-        );
-        assert_eq!(
-            tokio::fs::read(folders[0].path().join("pasted.pdf")).await?,
-            body
-        );
-        assert_eq!(tokio::fs::read(&original).await?, body);
-        let host = env
-            .runtime
-            .thread_attachment_location(thread_id.clone(), recorded[0].id.clone())
-            .await?
-            .context("Host Location")?;
-        assert_eq!(host.domain, AttachmentDomain::Host);
-        assert_eq!(
-            host.local_path.as_deref(),
-            tokio::fs::canonicalize(&original).await?.to_str()
-        );
-        let workspace = env
-            .runtime
-            .thread_attachment_location(thread_id.clone(), recorded[1].id.clone())
-            .await?
-            .context("Workspace Location")?;
-        assert_eq!(workspace.domain, AttachmentDomain::Workspace);
-        assert_eq!(
-            workspace.local_path.as_deref(),
-            tokio::fs::canonicalize(folders[0].path().join("pasted.pdf"))
+        let folders: Vec<_> = std::fs::read_dir(&uploads)?.collect::<std::io::Result<_>>()?;
+        assert_eq!(folders.len(), 3);
+        let mut copies = Vec::new();
+        for record in &recorded {
+            let location = env
+                .runtime
+                .thread_attachment_location(thread_id.clone(), record.id.clone())
                 .await?
-                .to_str()
+                .context("retained file has a working copy")?;
+            assert_eq!(location.domain, AttachmentDomain::Workspace);
+            let path = std::path::PathBuf::from(location.local_path.context("working path")?);
+            assert!(path.starts_with(&uploads));
+            assert_eq!(
+                path.file_name().unwrap().to_str(),
+                record.filename.as_deref()
+            );
+            copies.push(path);
+        }
+        assert_eq!(tokio::fs::read(&copies[0]).await?, body);
+        assert_eq!(tokio::fs::read(&copies[1]).await?, body);
+        assert_eq!(
+            tokio::fs::metadata(&copies[2]).await?.len(),
+            tokio::fs::metadata(&original_image).await?.len()
         );
+        tokio::fs::write(&copies[0], b"tool edits").await?;
+        assert_eq!(tokio::fs::read(&original).await?, body);
         assert!(
             env.runtime
                 .thread_attachment_location(thread_id.clone(), "foreign-attachment".into())
@@ -195,16 +188,33 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
         );
         tokio::fs::remove_file(original).await?;
         tokio::fs::remove_file(original_image).await?;
+        env.runtime
+            .archive_thread("archive-attachments".into(), thread_id.clone())
+            .await?
+            .context("archive attachments")?;
+        assert!(!uploads.exists());
+        assert!(
+            env.runtime
+                .thread_attachment_location(thread_id.clone(), recorded[0].id.clone())
+                .await?
+                .is_none(),
+            "reading an archived thread must not recreate its execution directory"
+        );
+        assert!(!uploads.exists());
+        env.runtime.restore_thread(thread_id.clone()).await?;
+        assert!(!uploads.exists());
         env.restart()
             .await
-            .context("recover with a location whose file was removed")?;
-        let unavailable = env
+            .context("recover without source files or working copies")?;
+        let restored = env
             .runtime
             .thread_attachment_location(thread_id.clone(), recorded[0].id.clone())
             .await?
-            .context("unavailable Location still has a display projection")?;
-        assert_eq!(unavailable.display_path, host.display_path);
-        assert_eq!(unavailable.local_path, None);
+            .context("location after restart")?;
+        assert_eq!(
+            tokio::fs::read(restored.local_path.context("restored copy")?).await?,
+            body
+        );
         assert_eq!(
             env.runtime
                 .list_thread_attachment_records(thread_id.clone())

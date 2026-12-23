@@ -138,7 +138,15 @@ impl SessionRuntime {
             return Ok(config.route);
         }
 
-        self.stage_native_model(id, thread, &services, true).await
+        // A concurrent catalog refresh can install a bundle between opening and
+        // admission. Re-resolve the saved selector under the same gate once. No
+        // input has been accepted and no model request has been dispatched here.
+        match self.stage_native_model(id, thread, &services, true).await {
+            Err(error) if stale_bundle(&error) => {
+                self.stage_native_model(id, thread, &services, true).await
+            }
+            result => result,
+        }
     }
 
     async fn stage_native_model(
@@ -261,15 +269,19 @@ impl SessionRuntime {
 
 // An obsolete opening is not a failed inference. The owner will re-read the latest
 // selector; real configuration and provider errors must never run the old model.
-fn request_error(error: anyhow::Error) -> ThreadError {
-    if error.chain().any(|cause| {
+fn stale_bundle(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<ThreadError>(),
             Some(ThreadError::StaleRuntimeBundle)
         ) || cause
             .downcast_ref::<Arc<ThreadError>>()
             .is_some_and(|cause| matches!(**cause, ThreadError::StaleRuntimeBundle))
-    }) {
+    })
+}
+
+fn request_error(error: anyhow::Error) -> ThreadError {
+    if stale_bundle(&error) {
         return ThreadError::StaleRuntimeBundle;
     }
     ThreadError::Model(Arc::new(any_agent::model::ModelError {

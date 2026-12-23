@@ -3,7 +3,6 @@ use pl_model_wire::completion::{CompletionRequest, ModelContextItem, ToolSpec};
 use pl_model_wire::model::{ModelDefinition, UsageReport, reasoning_fields};
 use pl_model_wire::protocol::{ProtocolEndpoint, WireApi};
 use pl_model_wire::provider_error::{ClassifiedProviderError, StreamFrameContext};
-use pl_model_wire::transport::SseContentTypePolicy;
 use pl_model_wire::wire_codec::{
     CapturedUsageObservation, DecodedSseFrame, EncodeHttpRequestInput, PreparedHttpRequest,
     VisibleOutputProtocol, WireCodec, WireStreamDecoder,
@@ -117,6 +116,13 @@ impl WireCodec for OpenAiWireCodec {
                     .any(|tool| matches!(tool, ToolSpec::WebSearch { .. })),
             )?;
             validate_chatgpt_request(request)?;
+            if let Some(origin) = &request.checkpoint_origin
+                && (origin.isolation != isolation || origin.model_id != model.base.slug)
+            {
+                return Err(PureError::ConfigError(
+                    "ChatGPT cannot replay a checkpoint from another account or model".into(),
+                ));
+            }
             if request.replay_spans.iter().any(|span| {
                 span.source_isolation.is_none()
                     && span.output.iter().any(|item| {
@@ -203,85 +209,11 @@ impl WireCodec for OpenAiWireCodec {
         &self,
         input: EncodeHttpRequestInput<'_>,
     ) -> Result<PreparedHttpRequest> {
-        let api = input.model.extra.binding.transport.protocol;
-        let subscription = input.endpoint.chatgpt_subscription();
-        if subscription.is_some() {
-            if input.is_compaction || input.compaction_body.is_some() {
-                return Err(PureError::ConfigError(
-                    "ChatGPT does not support native remote compaction".into(),
-                ));
-            }
-            input.endpoint.validate_chatgpt_binding(input.model)?;
-            validate_chatgpt_request(input.request)?;
-        }
-        if !self.supports_wire_api(api) {
-            return Err(pl_model_wire::provider_error::invalid_request(
-                "unsupported OpenAI wire API",
-            )
-            .into());
-        }
-        let body = if let Some(policy) = self.chat_only_body {
-            prepare_protected_chat(policy, &input, false)?
-        } else {
-            let mut body = build_request(
-                api,
-                input.endpoint.instruction_wire_role(api),
-                input.request,
-                input.model,
-                input.prompt_cache_key,
-                subscription.is_some(),
-            )?;
-            if let Some(compaction_body) = input.compaction_body {
-                body.apply_compaction_body(compaction_body);
-            }
-            body.reject_reserved_instruction_channel()?;
-            body.validate_prompt_cache_key(input.prompt_cache_key)?;
-            if input.is_compaction {
-                body.prepare_compaction();
-            }
-            body
-        };
+        self.validate_request(&input)?;
+        let body = self.encode_body(&input)?;
         let sent_model = body.sent_model()?;
-        if let Some(subscription) = subscription {
-            if sent_model != input.model.base.slug {
-                return Err(PureError::ConfigError(
-                    "ChatGPT request.model must match the selected official catalog slug".into(),
-                ));
-            }
-            let web_search = input
-                .request
-                .tools
-                .iter()
-                .any(|tool| matches!(tool, ToolSpec::WebSearch { .. }));
-            if web_search && !input.model.extra.capabilities.supports_web_search() {
-                return Err(PureError::ConfigError(
-                    "ChatGPT request.tools.web_search is not enabled for this model".into(),
-                ));
-            }
-            subscription.validate_model(&sent_model, web_search)?;
-        }
-        let sse_content_type = SseContentTypePolicy::Required;
-        let (path_and_query, map, capture_protocol, close_on_terminal) = match body {
-            OpenAiRequestBody::Responses(map) => {
-                ("/responses".to_owned(), map, "responsesHttp", true)
-            }
-            OpenAiRequestBody::Chat(map) => (
-                "/chat/completions".to_owned(),
-                map,
-                "chatCompletions",
-                false,
-            ),
-        };
-        Ok(PreparedHttpRequest {
-            path_and_query,
-            body: map,
-            extra_headers: Vec::new(),
-            sent_model,
-            capture_protocol,
-            sse_content_type,
-            visible_output: VisibleOutputProtocol::of(api),
-            close_on_terminal,
-        })
+        validate_sent_model(&input, &sent_model)?;
+        prepare_http(&input, body, sent_model)
     }
 
     fn new_stream_decoder(
@@ -318,6 +250,156 @@ impl WireCodec for OpenAiWireCodec {
             tool_schemas,
         })
     }
+}
+
+impl OpenAiWireCodec {
+    fn validate_request(&self, input: &EncodeHttpRequestInput<'_>) -> Result<()> {
+        let api = input.model.extra.binding.transport.protocol;
+        let subscription = input.endpoint.chatgpt_subscription();
+        if subscription.is_some() {
+            if input.compaction_body.is_some() {
+                return Err(PureError::ConfigError(
+                    "ChatGPT Responses does not permit a custom compaction body".into(),
+                ));
+            }
+            input.endpoint.validate_chatgpt_binding(input.model)?;
+            validate_chatgpt_request(input.request)?;
+        }
+        if !self.supports_wire_api(api) {
+            return Err(pl_model_wire::provider_error::invalid_request(
+                "unsupported OpenAI wire API",
+            )
+            .into());
+        }
+
+        Ok(())
+    }
+    fn encode_body(&self, input: &EncodeHttpRequestInput<'_>) -> Result<OpenAiRequestBody> {
+        let api = input.model.extra.binding.transport.protocol;
+        let subscription = input.endpoint.chatgpt_subscription();
+        let body = if let Some(policy) = self.chat_only_body {
+            prepare_protected_chat(policy, input, false)?
+        } else {
+            let mut body = build_request(
+                api,
+                input.endpoint.instruction_wire_role(api),
+                input.request,
+                input.model,
+                input.prompt_cache_key,
+                subscription.is_some(),
+            )?;
+            if let Some(compaction_body) = input.compaction_body {
+                body.apply_compaction_body(compaction_body);
+            }
+            body.reject_reserved_instruction_channel()?;
+            body.validate_prompt_cache_key(input.prompt_cache_key)?;
+            if input.is_compaction {
+                body.prepare_compaction(subscription.is_some());
+            }
+            body
+        };
+
+        Ok(body)
+    }
+}
+
+fn validate_sent_model(input: &EncodeHttpRequestInput<'_>, sent_model: &str) -> Result<()> {
+    let subscription = input.endpoint.chatgpt_subscription();
+    if let Some(subscription) = subscription {
+        if sent_model != input.model.base.slug {
+            return Err(PureError::ConfigError(
+                "ChatGPT request.model must match the selected official catalog slug".into(),
+            ));
+        }
+        let web_search = input
+            .request
+            .tools
+            .iter()
+            .any(|tool| matches!(tool, ToolSpec::WebSearch { .. }));
+        if web_search && !input.model.extra.capabilities.supports_web_search() {
+            return Err(PureError::ConfigError(
+                "ChatGPT request.tools.web_search is not enabled for this model".into(),
+            ));
+        }
+        subscription.validate_model(sent_model, web_search)?;
+    }
+
+    Ok(())
+}
+
+fn prepare_http(
+    input: &EncodeHttpRequestInput<'_>,
+    body: OpenAiRequestBody,
+    sent_model: String,
+) -> Result<PreparedHttpRequest> {
+    let api = input.model.extra.binding.transport.protocol;
+    let (path_and_query, map, capture_protocol, close_on_terminal) = match body {
+        OpenAiRequestBody::Responses(map) => ("/responses".to_owned(), map, "responsesHttp", true),
+        OpenAiRequestBody::Chat(map) => (
+            "/chat/completions".to_owned(),
+            map,
+            "chatCompletions",
+            false,
+        ),
+    };
+    let mut request = PreparedHttpRequest {
+        path_and_query,
+        body: map,
+        extra_headers: Vec::new(),
+        sent_model,
+        capture_protocol,
+        visible_output: VisibleOutputProtocol::of(api),
+        close_on_terminal,
+    };
+    if input.is_compaction && input.compaction_body.is_none() {
+        prepare_native_compaction(input, &mut request)?;
+    }
+    Ok(request)
+}
+
+/// Apply the explicit trigger to the same projected request used by ordinary turns.
+fn prepare_native_compaction(
+    input: &EncodeHttpRequestInput<'_>,
+    request: &mut PreparedHttpRequest,
+) -> Result<()> {
+    if input.model.extra.binding.transport.protocol != WireApi::Responses {
+        return Err(PureError::ConfigError(
+            "native compaction requires Responses".into(),
+        ));
+    }
+    let items = request
+        .body
+        .get_mut("input")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            PureError::ConfigError("Responses compaction input must be an array".into())
+        })?;
+    items.push(serde_json::json!({"type":"compaction_trigger"}));
+    if input.endpoint.chatgpt_subscription().is_some() {
+        // Public SIWC uses only the documented Responses input item.
+        return Ok(());
+    }
+    const HEADER: &str = "x-codex-beta-features";
+    const FEATURE: &str = "remote_compaction_v2";
+    let mut features = input
+        .endpoint
+        .http_headers
+        .iter()
+        .flat_map(|h| h.iter())
+        .chain(input.model.extra.binding.request.headers.iter())
+        .filter(|(key, _)| key.eq_ignore_ascii_case(HEADER))
+        .flat_map(|(_, value)| value.split(','))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    if !features.contains(&FEATURE) {
+        features.push(FEATURE);
+    }
+    features.dedup();
+    request
+        .extra_headers
+        .push((HEADER.to_owned(), features.join(",")));
+    Ok(())
 }
 
 struct OpenAiWireStreamDecoder {

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:anywork_client/accounts.dart';
+import 'package:anywork_client/accounts.dart' hide ChatGptConnectionState;
 import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -447,6 +447,7 @@ class AccountCardViewModel extends _$AccountCardViewModel {
     final versionLabel = displayVersion != null && displayVersion.isNotEmpty
         ? 'v$displayVersion'
         : null;
+    final connection = displayChatGptConnection(account.chatgptConnection);
     return AccountRowPresentation(
       key: _key,
       name: account.name,
@@ -458,9 +459,7 @@ class AccountCardViewModel extends _$AccountCardViewModel {
               billing: displayBilling(account.billingKind),
               displayEndpoint: account.displayEndpoint,
               accountLabel: account.chatgptAccount?.email,
-              chatGptConnection: displayChatGptConnection(
-                account.chatgptConnection,
-              ),
+              chatGptConnection: connection,
               usage: projectUsage(
                 account,
                 _usage.state.value,
@@ -508,6 +507,10 @@ class AccountCardViewModel extends _$AccountCardViewModel {
                 AccountRowAction.checkUpdate,
               if (account.capabilities.setDefault && !account.isDefault)
                 AccountRowAction.setDefault,
+              if (_key.kind == AccountKind.native &&
+                  connection ==
+                      ChatGptConnectionState.connectedWithSubscription)
+                AccountRowAction.manageChatGptUsage,
               if (account.capabilities.edit) AccountRowAction.edit,
               if (account.capabilities.remove) AccountRowAction.delete,
             ],

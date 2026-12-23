@@ -7,7 +7,7 @@ use any_agent::{
 };
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
-use pl_model::attachment_delivery::{Chosen, FileFacts, negotiate};
+use pl_model::attachment_delivery::{FileFacts, negotiate};
 use pl_studio_config::ConfigRuntime;
 use pl_studio_protocol::{ComposerAttachmentSource, DraftAttachment, SubmitPromptRequest};
 use pl_studio_storage::{paths::StudioPaths, records::AttachmentRecord};
@@ -58,9 +58,7 @@ pub trait NativeAttachmentPreparation: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<DraftAttachment>>>;
     fn prepare_batch(
         self: Box<Self>,
-        facts: Vec<FileFacts>,
-        locations: Vec<Chosen>,
-        snapshots: Vec<Chosen>,
+        location_slots: Vec<usize>,
     ) -> BoxFuture<'static, Result<NativeAttachmentBatch>>;
 }
 
@@ -265,16 +263,16 @@ impl<G: SessionGeneration> SessionService<G> {
                     residency: self.residency.clone(),
                 };
                 publication.validate_fence(&fence)?;
-                // Negotiate against the exact prepared route before authorizing physical retention.
+                // Only materialization depends on the first route. Every file is
+                // retained so a later route can renegotiate from the original.
                 let adapters = pl_model::runtime::file_methods_from_route(&route)?;
-                let chosen =
-                    negotiate(&facts, &adapters, &[]).map_err(anyhow::Error::from_boxed)?;
-                let (locations, snapshots) = chosen
+                let locations = negotiate(&facts, &adapters, &[])
+                    .map_err(anyhow::Error::from_boxed)?
                     .into_iter()
-                    .partition(|choice| adapters.ordered()[choice.method_index].is_location());
-                let batch = preparation
-                    .prepare_batch(facts, locations, snapshots)
-                    .await?;
+                    .filter(|choice| adapters.ordered()[choice.method_index].is_location())
+                    .map(|choice| choice.slot)
+                    .collect();
+                let batch = preparation.prepare_batch(locations).await?;
                 self.drafts
                     .composer_staging
                     .spawn_publication(async move { publication.publish(fence, batch).await })?

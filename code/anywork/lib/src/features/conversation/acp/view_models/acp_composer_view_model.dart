@@ -68,7 +68,6 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
         state?.observationEnded == true ||
         (state?.error != null && state?.ready != true);
     final interrupting = !canRecover && state?.stoppingRun != null;
-    final caps = state?.capabilities;
     final session = (
       hasState: state != null,
       disconnected: state?.disconnected ?? false,
@@ -79,8 +78,6 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       configError: state?.configError,
       sendPending: state?.sendPending ?? false,
       isRunning: state?.activeRun != null || interrupting,
-      imageCap: caps?.image ?? false,
-      embeddedCap: caps?.embeddedContext ?? false,
     );
 
     final blocker = session.sendPending
@@ -99,32 +96,10 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
     final canAttach =
         session.ready && !session.disconnected && !session.observationEnded;
 
-    final localCapabilities = <ModelInputCapabilityView>[
-      if (canAttach)
-        const ModelInputCapabilityView(
-          modality: ModelModalityView.image,
-          sources: [ModelInputSourceView.local],
-        ),
-      if (canAttach)
-        const ModelInputCapabilityView(
-          modality: ModelModalityView.file,
-          sources: [ModelInputSourceView.local],
-        ),
-    ];
-    final remoteCapabilities = <ModelInputCapabilityView>[
-      if (canAttach)
-        const ModelInputCapabilityView(
-          modality: ModelModalityView.file,
-          sources: [ModelInputSourceView.remoteUrl],
-        ),
-    ];
-
     return AcpComposerViewState(
       threadId: threadId,
       draftText: draft.draft,
       attachments: draft.attachments,
-      localCapabilities: localCapabilities,
-      remoteCapabilities: remoteCapabilities,
       supportsImagePaste: canAttach,
       canSend:
           (blocker == null || canRecover) &&

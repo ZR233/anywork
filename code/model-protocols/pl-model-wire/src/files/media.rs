@@ -112,7 +112,10 @@ pub fn bind_media_with_policy(
     ];
     for profile in &request.media {
         let modality = profile.modality;
-        if modality == ModelModality::Text {
+        if modality == ModelModality::Text
+            || (endpoint.chatgpt_subscription().is_some()
+                && !crate::protocol::chatgpt::supports_input(modality))
+        {
             continue;
         };
         let Some(capability) = model.extra.capabilities.input_capability(profile.modality) else {

@@ -62,7 +62,25 @@ Widget accountGeminiMissingTemplatePreview() => accountNativeEditorPreviewHost(
 )
 Widget accountTemplateOpenaiListPreview() => accountListPreview(
   AccountTemplatePreviewFixtures.allTemplates.copyWith(
-    rows: [AccountTemplatePreviewFixtures.row('openai')],
+    rows: [
+      AccountRowPresentation(
+        key: const AccountDisplayKey(kind: AccountKind.native, id: 'chatgpt'),
+        name: 'ChatGPT',
+        iconKey: AccountTemplatePreviewFixtures.template('openai').iconKey,
+        content: AccountRowContent.native(
+          accountLabel: 'subscriber@example.test',
+          chatGptConnection: ChatGptConnectionState.connectedWithSubscription,
+          billing: AccountTemplatePreviewFixtures.billing('openai'),
+          usage: AccountTemplatePreviewFixtures.usage('openai'),
+        ),
+        actions: const [
+          AccountRowAction.manageChatGptUsage,
+          AccountRowAction.edit,
+          AccountRowAction.delete,
+        ],
+      ),
+      AccountTemplatePreviewFixtures.row('openai'),
+    ],
   ),
 );
 

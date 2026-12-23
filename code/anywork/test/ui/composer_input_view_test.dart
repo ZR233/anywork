@@ -577,10 +577,7 @@ class _EditorHostState extends State<_EditorHost> implements ComposerActions {
   @override
   void removeAttachment(String draftId) {}
   @override
-  void pickAttachments(
-    List<ModelInputCapabilityView> capabilities,
-    bool Function() isCurrent,
-  ) {}
+  void pickAttachments(bool Function() isCurrent) {}
   @override
   Future<void> dropAttachments(
     List<DroppedFileTransfer> files,

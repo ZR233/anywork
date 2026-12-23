@@ -39,6 +39,13 @@ class _SessionCostDialogState extends State<SessionCostDialog> {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final costs = widget.costs;
+    const inset = EdgeInsets.symmetric(horizontal: 20, vertical: 24);
+    const padding = EdgeInsets.fromLTRB(24, 20, 24, 24);
+    const width = 520.0;
+    final available =
+        MediaQuery.sizeOf(context).width -
+        inset.horizontal -
+        padding.horizontal;
     return AlertDialog(
       title: Row(
         spacing: 8,
@@ -53,9 +60,10 @@ class _SessionCostDialogState extends State<SessionCostDialog> {
         ],
       ),
       scrollable: true,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      insetPadding: inset,
+      contentPadding: padding,
       content: SizedBox(
-        width: 520,
+        width: width,
         child: costs == null
             ? LinearProgressIndicator(semanticsLabel: l10n.statusCost)
             : Column(
@@ -63,6 +71,7 @@ class _SessionCostDialogState extends State<SessionCostDialog> {
                 spacing: 12,
                 children: [
                   CostDualKpiStrip(
+                    availableWidth: available.clamp(0.0, width),
                     costs: costs,
                     selected: _dimension,
                     onSelected: (value) => setState(() => _dimension = value),

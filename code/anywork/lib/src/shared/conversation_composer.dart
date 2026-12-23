@@ -56,8 +56,6 @@ class ConversationComposer extends StatelessWidget {
     this.attachments = const [],
     this.onRemoveAttachment,
     this.canAttach = false,
-    this.localCapabilities = const [],
-    this.remoteCapabilities = const [],
     this.onPickLocal,
     this.onAddUrl,
     this.onDropFiles,
@@ -82,13 +80,7 @@ class ConversationComposer extends StatelessWidget {
   final List<AttachmentRef> attachments;
   final ValueChanged<String>? onRemoveAttachment;
   final bool canAttach;
-  final List<ModelInputCapabilityView> localCapabilities;
-  final List<ModelInputCapabilityView> remoteCapabilities;
-  final Future<void> Function(
-    List<ModelInputCapabilityView> capabilities,
-    bool Function() isCurrent,
-  )?
-  onPickLocal;
+  final Future<void> Function(bool Function() isCurrent)? onPickLocal;
   final Future<void> Function(String url, bool Function() isCurrent)? onAddUrl;
   final ComposerDropHandler? onDropFiles;
   final void Function(
@@ -291,13 +283,8 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
       configuration: _composer.configuration,
       attachmentAction: AttachmentMenu(
         enabled: _composer.canAttach,
-        localCapabilities: _composer.localCapabilities,
-        remoteCapabilities: _composer.remoteCapabilities,
-        onPickLocal: (capabilities) async {
-          await _composer.onPickLocal?.call(
-            capabilities,
-            _captureEligibility(),
-          );
+        onPickLocal: () async {
+          await _composer.onPickLocal?.call(_captureEligibility());
         },
         onAddUrl: _addUrl,
       ),

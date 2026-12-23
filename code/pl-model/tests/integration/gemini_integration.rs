@@ -859,7 +859,6 @@ async fn google_http_classification_keeps_transport_retry_after_header() {
         });
         let failure = pl_model_wire::transport::sse_frames(
             reqwest::Client::new().post(url),
-            pl_model_wire::transport::SseContentTypePolicy::Required,
             Some(pl_model_wire::provider_error::ErrorPolicyBinding {
                 policy: pl_model_gemini::adapter::ADAPTER.error_policy,
                 wire_api: pl_model_wire::protocol::WireApi::GeminiGenerateContent,

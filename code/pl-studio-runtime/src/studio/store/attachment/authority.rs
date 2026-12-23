@@ -399,53 +399,85 @@ impl ThreadLocations {
     async fn location(&self, file: &FileFacts, cancellation: CancellationToken) -> Result<String> {
         let destination = self.store.composer_destination(&self.thread_id)?;
         let source_id = file.source_id.as_ref();
-        if let Ok(key) = pl_studio_storage::resource_store::resource_key(source_id) {
-            let path = destination.resources.join(key);
-            let path = tokio::fs::canonicalize(path).await?;
-            let authorities = self
-                .store
-                .attachment_authorizations(&self.thread_id)
-                .await?;
-            let reference = any_agent::context::ResourceReference::new(
-                source_id.into(),
-                file.bytes.context("snapshot has no trusted length")?,
-                file.media_type
-                    .as_deref()
-                    .context("snapshot has no MIME")?
-                    .to_owned(),
-            )?;
-            let store = destination.resource_store;
-            store.open_file(reference, cancellation).await?;
-            let authority = authorities.iter().find(|entry| entry.path == path);
-            return location_note(
-                AttachmentDomain::Host,
-                &path,
-                authority.map_or("retained attachment", |source| source.filename.as_str()),
-                authority
-                    .filter(|_| destination.remote)
-                    .map(|source| source.authorization_id.as_str()),
-            );
-        }
-        let record = self
-            .store
-            .load_attachments(&self.thread_id, &[source_id.into()])
-            .await?
-            .pop()
+        let catalog = self.store.load_attachment_catalog(&self.thread_id).await?;
+        let record = catalog
+            .records
+            .iter()
+            .find(|record| match &record.storage {
+                AttachmentStorage::Retained {
+                    original,
+                    normalized,
+                    ..
+                } => {
+                    record.id == source_id
+                        || normalized.as_ref().unwrap_or(original).id() == source_id
+                }
+                AttachmentStorage::Location { .. } => record.id == source_id,
+                AttachmentStorage::Snapshot { resource_id, .. } => resource_id == source_id,
+            })
             .context("attachment location does not belong to this Thread")?;
-        let AttachmentStorage::Location {
-            domain, locator_id, ..
-        } = record.storage
-        else {
-            anyhow::bail!("attachment has no location");
-        };
-        let source = self
+        match &record.storage {
+            AttachmentStorage::Location {
+                domain, locator_id, ..
+            } => {
+                self.legacy_location(file, &destination, *domain, locator_id)
+                    .await
+            }
+            _ if destination.remote => {
+                let authority = catalog
+                    .host_authorizations
+                    .iter()
+                    .find(|entry| {
+                        entry.attachment_id == record.id
+                            && entry.path.starts_with(&destination.resources)
+                    })
+                    .context("missing SSH attachment authority")?;
+                let checked = self
+                    .store
+                    .validate_host_attachment_authorization(
+                        &destination.session_id,
+                        &self.thread_id,
+                        &authority.authorization_id,
+                    )
+                    .await?;
+                location_note(
+                    AttachmentDomain::Host,
+                    Path::new(&checked.filename),
+                    &checked.filename,
+                    Some(&checked.authorization_id),
+                )
+            }
+            _ => {
+                let copy = destination.working_copy(record, &cancellation).await?;
+                let note = copy.note(false)?;
+                copy.accept();
+                Ok(note)
+            }
+        }
+    }
+
+    async fn legacy_location(
+        &self,
+        file: &FileFacts,
+        destination: &ComposerDestination,
+        domain: AttachmentDomain,
+        locator_id: &str,
+    ) -> Result<String> {
+        let source = match self
             .store
             .validate_host_attachment_authorization(
                 &destination.session_id,
                 &self.thread_id,
-                &locator_id,
+                locator_id,
             )
-            .await?;
+            .await
+        {
+            Ok(source) => source,
+            Err(_) if file.phase == pl_model::attachment_delivery::Phase::Replay => {
+                return Ok("(historical attachment unavailable)".into());
+            }
+            Err(error) => return Err(error),
+        };
         location_note(
             domain,
             &source.path,

@@ -1,4 +1,4 @@
-//! 现行（schema 4）附件目录的 DTO 与 TOML 编解码。
+//! 现行（schema 5）附件目录的 DTO 与 TOML 编解码。
 use std::path::Path;
 
 use anyhow::Result;
@@ -8,7 +8,7 @@ use version_migrate::Versioned;
 
 use crate::records::AttachmentRecord;
 
-pub const ATTACHMENT_CATALOG_SCHEMA_VERSION: u32 = 4;
+pub const ATTACHMENT_CATALOG_SCHEMA_VERSION: u32 = 5;
 pub const ENTITY: &str = "attachment-catalog";
 pub const VERSION_KEY: &str = "schemaVersion";
 
@@ -25,9 +25,9 @@ pub struct AttachmentCatalog<A> {
 
 /// 目录文件中的现行形状；根 `schemaVersion` 由 [`Versioned`] 声明。
 #[derive(Debug, Serialize, Deserialize, Versioned)]
-#[versioned(version = "4.0.0")]
+#[versioned(version = "5.0.0")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AttachmentCatalogV4<A> {
+pub struct AttachmentCatalogV5<A> {
     pub thread_id: String,
     pub records: Vec<AttachmentRecord>,
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
@@ -35,11 +35,11 @@ pub struct AttachmentCatalogV4<A> {
 }
 
 /// 解码已通过版本准入的现行表。旧版升级边界改写表后也从这里进入现行解码。
-pub fn decode_v4_table<A: DeserializeOwned>(
+pub fn decode_v5_table<A: DeserializeOwned>(
     path: &Path,
     table: toml::Table,
 ) -> Result<AttachmentCatalog<A>> {
-    let document: AttachmentCatalogV4<A> =
+    let document: AttachmentCatalogV5<A> =
         toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
     Ok(AttachmentCatalog {
         schema_version: ATTACHMENT_CATALOG_SCHEMA_VERSION,
@@ -54,7 +54,7 @@ pub fn decode<A: DeserializeOwned>(path: &Path, content: &str) -> Result<Attachm
     let target = ATTACHMENT_CATALOG_SCHEMA_VERSION;
     let table = toml_schema::parse(path, content, ENTITY, target)?;
     match toml_schema::integer_header(&table, VERSION_KEY) {
-        Some(version) if version == target => decode_v4_table(path, table),
+        Some(version) if version == target => decode_v5_table(path, table),
         version => Err(toml_schema::migration_error(
             path,
             ENTITY,
@@ -68,7 +68,7 @@ pub fn decode<A: DeserializeOwned>(path: &Path, content: &str) -> Result<Attachm
 
 pub fn encode<A: Serialize + Clone>(document: &AttachmentCatalog<A>) -> Result<String> {
     toml_schema::encode(
-        &AttachmentCatalogV4 {
+        &AttachmentCatalogV5 {
             thread_id: document.thread_id.clone(),
             records: document.records.clone(),
             host_authorizations: document.host_authorizations.clone(),

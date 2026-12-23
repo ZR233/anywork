@@ -398,35 +398,55 @@ String? _evidenceBadge(BuildContext context, CostTotals totals) {
   return null;
 }
 
-/// Standard and actual cards side by side; the selected card drives the chart
+/// Standard and actual cards share a row when space permits. Selection drives the chart
 /// below it. No progress bars and no partial-coverage marks.
 class CostDualKpiStrip extends StatelessWidget {
   const CostDualKpiStrip({
     super.key,
+    this.availableWidth,
     required this.costs,
     required this.selected,
     required this.onSelected,
   });
 
+  /// Intrinsic layouts such as AlertDialog must supply their content width.
+  final double? availableWidth;
   final CostSummary costs;
   final CostDimension selected;
   final ValueChanged<CostDimension> onSelected;
 
   @override
-  Widget build(BuildContext context) => Row(
-    spacing: 8,
-    children: [
+  Widget build(BuildContext context) {
+    final width = availableWidth;
+    if (width != null) return _cards(context, width);
+    return LayoutBuilder(
+      builder: (context, constraints) => _cards(context, constraints.maxWidth),
+    );
+  }
+
+  Widget _cards(BuildContext context, double width) {
+    final cards = [
       for (final dimension in CostDimension.values)
-        Expanded(
-          child: _CostKpiCard(
-            dimension: dimension,
-            totals: dimension.of(costs),
-            selected: dimension == selected,
-            onTap: () => onSelected(dimension),
-          ),
+        _CostKpiCard(
+          dimension: dimension,
+          totals: dimension.of(costs),
+          selected: dimension == selected,
+          onTap: () => onSelected(dimension),
         ),
-    ],
-  );
+    ];
+    final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+    if (width < 480 * scale) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: cards,
+      );
+    }
+    return Row(
+      spacing: 8,
+      children: [for (final card in cards) Expanded(child: card)],
+    );
+  }
 }
 
 class _CostKpiCard extends StatelessWidget {
@@ -462,7 +482,7 @@ class _CostKpiCard extends StatelessWidget {
         onTap: onTap,
         child: Container(
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
+          foregroundDecoration: BoxDecoration(
             borderRadius: radius,
             border: Border.all(
               color: selected ? colors.primary : colors.outlineVariant,

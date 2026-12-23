@@ -1,12 +1,10 @@
 //! Native Composer's physical source, upload and catalog adapter.
 use std::path::PathBuf;
 
-use any_agent::{context::ContextContent, thread::ThreadSnapshot};
+use any_agent::thread::ThreadSnapshot;
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
-use pl_model::attachment_delivery::{
-    BoundMethods, Cause, Chosen, FileFacts, FileMethod, Method, MethodFailure, Quote, prepare_batch,
-};
+use pl_model::attachment_delivery::FileFacts;
 use pl_studio_session::{
     composer_staging::Operation,
     session_service::{
@@ -22,8 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::composer::source::{PreparedSource, sources};
 use crate::studio::{
-    StudioStore, StudioThreadFactory,
-    store::attachment::authority::{ComposerDestination, FileVersion},
+    StudioStore, StudioThreadFactory, store::attachment::authority::ComposerDestination,
 };
 use crate::{
     AttachmentRecord, AttachmentStorage, ComposerAttachmentSource, DraftAttachment,
@@ -73,13 +70,6 @@ struct NativeIo {
     cancel: CancellationToken,
 }
 
-struct NativePart {
-    record: AttachmentRecord,
-    content: ContextContent,
-    authorities: Vec<HostAttachmentAuthorization>,
-    temporary: Option<tempfile::TempDir>,
-}
-
 impl NativeAttachmentPreparation for NativeIo {
     fn read_sources<'a>(
         &'a mut self,
@@ -111,30 +101,53 @@ impl NativeAttachmentPreparation for NativeIo {
 
     fn prepare_batch(
         self: Box<Self>,
-        facts: Vec<FileFacts>,
-        locations: Vec<Chosen>,
-        snapshots: Vec<Chosen>,
+        location_slots: Vec<usize>,
     ) -> BoxFuture<'static, Result<NativeAttachmentBatch>> {
         Box::pin(async move {
-            let methods = BoundMethods::new(
-                vec![
-                    Method::new(NativeRetention::new(false, snapshots)),
-                    Method::new(NativeRetention::new(true, locations)),
-                ],
-                vec![],
-            )
-            .map_err(anyhow::Error::from_boxed)?;
-            let prepared = prepare_batch(&*self, &facts, &methods).await?;
-            let mut parts = Vec::with_capacity(prepared.len());
+            let mut parts = Vec::with_capacity(self.sources.len());
             let mut authorities = Vec::new();
             let mut uploads = Vec::new();
-            for part in prepared {
-                parts.push(NativeAttachmentPart {
-                    record: part.record,
-                    content: part.content,
-                });
-                authorities.extend(part.authorities);
-                uploads.extend(part.temporary);
+            for source in &self.sources {
+                if self.cancel.is_cancelled() {
+                    anyhow::bail!("attachment preparation cancelled");
+                }
+                let destination = self
+                    .destination
+                    .as_ref()
+                    .context("attachment destination missing")?;
+                let record = source
+                    .archive(destination, &self.thread_id, &self.cancel)
+                    .await?;
+                let AttachmentStorage::Retained {
+                    original,
+                    normalized,
+                    ..
+                } = &record.storage
+                else {
+                    anyhow::bail!("attachment archive missing");
+                };
+                if destination.remote {
+                    authorities.push(destination.archive_authority(&record, &self.cancel).await?);
+                } else if location_slots.contains(&source.facts.slot) {
+                    let location = destination.working_copy(&record, &self.cancel).await?;
+                    location.note(false)?;
+                    uploads.extend(location.temporary);
+                }
+                let content = if source.facts.bytes.is_some() {
+                    pl_model::runtime::attachment_content(
+                        normalized.as_ref().unwrap_or(original).clone(),
+                        source.facts.modality,
+                    )?
+                } else {
+                    // An image which could not be safely decoded can only be
+                    // referenced. Do not re-open it as a generic inline file.
+                    pl_model::runtime::location_attachment_content(
+                        record.id.clone(),
+                        record.media_type.clone(),
+                        source.facts.modality,
+                    )?
+                };
+                parts.push(NativeAttachmentPart { record, content });
             }
             Ok(NativeAttachmentBatch {
                 parts,
@@ -205,122 +218,4 @@ impl<'a> NativeAttachmentPublication<'a> for NativeCatalogPublication<'a> {
             result
         })
     }
-}
-
-struct NativeRetention {
-    location: bool,
-    slots: Vec<usize>,
-}
-
-impl NativeRetention {
-    fn new(location: bool, choices: Vec<pl_model::attachment_delivery::Chosen>) -> Self {
-        Self {
-            location,
-            slots: choices.into_iter().map(|choice| choice.slot).collect(),
-        }
-    }
-}
-
-impl FileMethod<NativeIo, NativePart> for NativeRetention {
-    fn id(&self) -> &'static str {
-        if self.location {
-            "native-location"
-        } else {
-            "native-snapshot"
-        }
-    }
-    fn cost_keys(&self) -> &[&'static str] {
-        &[]
-    }
-    fn is_location(&self) -> bool {
-        self.location
-    }
-    fn quote(&self, file: &FileFacts) -> Result<Option<Quote>, Cause> {
-        Ok(self.slots.contains(&file.slot).then_some(Quote {
-            preference: 0,
-            costs: vec![],
-            compatible: vec![],
-        }))
-    }
-    async fn prepare(&self, io: &NativeIo, file: &FileFacts) -> Result<NativePart, MethodFailure> {
-        if io.cancel.is_cancelled() {
-            return Err(MethodFailure::Cancelled);
-        }
-        prepare_native_part(io, file, self.location)
-            .await
-            .map_err(|error| MethodFailure::Failed(error.into_boxed_dyn_error()))
-    }
-}
-
-async fn prepare_native_part(
-    io: &NativeIo,
-    file: &FileFacts,
-    location: bool,
-) -> Result<NativePart> {
-    let source = &io.sources[file.slot];
-    let destination = io
-        .destination
-        .as_ref()
-        .context("attachment destination was not prepared")?;
-    let media_type = if location {
-        source.original_media_type
-    } else {
-        file.media_type
-            .as_deref()
-            .context("attachment MIME missing")?
-    };
-    let thread_id = &io.thread_id;
-    let cancel = &io.cancel;
-    let store = destination.resource_store.clone();
-    let (storage, content, authorities, temporary) = if location {
-        let prepared = source.location(destination, thread_id, cancel).await?;
-        prepared.note(destination.remote)?;
-        let storage = source.position_storage(&prepared, &store).await?;
-        let content = pl_model::runtime::location_attachment_content(
-            source.id.clone(),
-            media_type.into(),
-            file.modality,
-        )?;
-        (
-            storage,
-            content,
-            vec![prepared.authorization],
-            prepared.temporary,
-        )
-    } else {
-        let reference = source.retain(&store, cancel.clone()).await?;
-        let storage = AttachmentStorage::Snapshot {
-            resource_id: reference.id().into(),
-            byte_size: reference.byte_len(),
-        };
-        let mut authorities: Vec<_> = source
-            .host_authorization(&destination.session_id, thread_id)?
-            .into_iter()
-            .collect();
-        if destination.remote {
-            // A later model can use the exact retained bytes even if the user's
-            // original Host file has moved. This authority names the archive only.
-            let path = tokio::fs::canonicalize(destination.resources.join(
-                pl_studio_storage::resource_store::resource_key(reference.id())?,
-            ))
-            .await?;
-            let version = FileVersion::read(&tokio::fs::File::open(&path).await?).await?;
-            authorities.push(HostAttachmentAuthorization::new(
-                &destination.session_id,
-                thread_id,
-                &source.id,
-                path,
-                source.filename.clone(),
-                &version,
-            )?);
-        }
-        let content = pl_model::runtime::attachment_content(reference, file.modality)?;
-        (storage, content, authorities, None)
-    };
-    Ok(NativePart {
-        record: source.record(thread_id, storage)?,
-        content,
-        authorities,
-        temporary,
-    })
 }

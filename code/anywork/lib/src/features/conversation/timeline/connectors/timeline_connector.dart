@@ -12,7 +12,6 @@ import '../../../../domain/models/timeline_commands.dart';
 import '../../../../domain/timeline_file_download.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../composer/composer.dart';
-import '../../../../platform/chatgpt_usage_launcher.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../presentation/providers/client_provider.dart';
 import '../../../../presentation/providers/thread_session_store.dart';
@@ -154,8 +153,6 @@ class _TimelineConnectorBodyState
     raw,
     isActive: () => mounted,
   );
-
-  void _manageChatGptUsage() => unawaited(openChatGptUsage(context, ref));
 
   @override
   Widget build(BuildContext context) {
@@ -342,7 +339,6 @@ class _TimelineConnectorBodyState
         },
         attachmentBuilder: rows.attachments,
         onLink: rows.openLink,
-        onManageChatGptUsage: _manageChatGptUsage,
         isSafeLink: rows.safeLink,
         remoteImageBuilder: rows.image,
         planSummary: plan == null

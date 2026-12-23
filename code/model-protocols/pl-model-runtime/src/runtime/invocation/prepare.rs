@@ -11,8 +11,8 @@ impl ModelRuntime {
         request: &mut CompletionRequest,
         context: &ModelInvocationContext,
     ) -> std::result::Result<(), (CompletionFailure, bool)> {
-        crate::runtime::client::validate_chatgpt_service_capabilities(&self.endpoint)
-            .and_then(|()| self.endpoint.validate_chatgpt_binding(&self.model))
+        self.endpoint
+            .validate_chatgpt_binding(&self.model)
             .map_err(|error| (error.into(), false))?;
         self.endpoint
             .validate_bound_headers(&self.model.extra.binding.request.headers)
@@ -72,17 +72,13 @@ impl ModelRuntime {
             self.codec,
             request,
         )?;
-        let (compaction_body, is_compaction) = match purpose {
-            InvocationPurpose::RemoteCompaction { body, .. } => (Some(body), true),
-            InvocationPurpose::Completion => (None, false),
-        };
         let prepared = self.codec.encode_http_request(EncodeHttpRequestInput {
             endpoint: &self.endpoint,
             model: &self.model,
             request: &request,
             prompt_cache_key,
-            compaction_body,
-            is_compaction,
+            compaction_body: None,
+            is_compaction: matches!(purpose, InvocationPurpose::RemoteCompaction),
         })?;
         let sent_model = prepared.sent_model.clone();
         Ok((

@@ -18,6 +18,7 @@ const FORBIDDEN: &[&str] = &[
     "moderation",
     "multi_agent",
     "prompt",
+    "prompt_cache_options",
     "prompt_cache_retention",
     "safety_identifier",
     "temperature",
@@ -74,6 +75,19 @@ pub(super) fn validate_model_overrides(
 }
 
 pub fn validate_request(request: &CompletionRequest) -> Result<()> {
+    let mut checkpoints = request.input.iter().filter_map(|item| match item {
+        crate::completion::ModelContextItem::Compaction { encrypted_content } => {
+            Some(encrypted_content)
+        }
+        _ => None,
+    });
+    if let Some(content) = checkpoints.next()
+        && (content.trim().is_empty()
+            || checkpoints.next().is_some()
+            || request.checkpoint_origin.is_none())
+    {
+        return Err(invalid("unbound, empty or duplicate compaction checkpoint"));
+    }
     if request.temperature.is_some() {
         return Err(invalid("request.temperature"));
     }
@@ -108,7 +122,7 @@ pub(super) fn validate_history_item(item: &Value) -> Result<()> {
     let kind = item.get("type").and_then(Value::as_str);
     if kind == Some("compaction") {
         return Err(PureError::ConfigError(
-            "ChatGPT cannot replay a native compaction checkpoint; rebuild from retained history or start a new session".into()
+            "ChatGPT requires a bound checkpoint from retained history".into(),
         ));
     }
     if !matches!(
@@ -184,8 +198,13 @@ pub(super) fn validate_body(
         }
     }
     for item in input {
-        if item.get("type").and_then(Value::as_str) == Some("additional_tools") {
-            continue; // Produced only by the typed builder and protected by exact equality.
+        if matches!(
+            item.get("type").and_then(Value::as_str),
+            Some("additional_tools" | "compaction")
+        ) {
+            // Raw replay items already passed validate_history_item. Only the typed builder
+            // can produce these entries, and overrides cannot change the original input.
+            continue;
         }
         validate_history_item(item)?;
     }

@@ -23,7 +23,6 @@ class TimelineErrorCard extends StatefulWidget {
     this.rawRecord,
     this.initiallyDetailsExpanded = false,
     this.onCopyMessage,
-    this.onManageChatGptUsage,
   });
 
   factory TimelineErrorCard.failure({
@@ -33,7 +32,6 @@ class TimelineErrorCard extends StatefulWidget {
     Widget? rawRecord,
     bool initiallyDetailsExpanded = false,
     ValueChanged<String>? onCopyMessage,
-    VoidCallback? onManageChatGptUsage,
   }) => TimelineErrorCard(
     key: key,
     itemId: itemId,
@@ -42,7 +40,6 @@ class TimelineErrorCard extends StatefulWidget {
     rawRecord: rawRecord,
     initiallyDetailsExpanded: initiallyDetailsExpanded,
     onCopyMessage: onCopyMessage,
-    onManageChatGptUsage: onManageChatGptUsage,
   );
 
   factory TimelineErrorCard.budgetLimited({
@@ -68,7 +65,6 @@ class TimelineErrorCard extends StatefulWidget {
   final Widget? rawRecord;
   final bool initiallyDetailsExpanded;
   final ValueChanged<String>? onCopyMessage;
-  final VoidCallback? onManageChatGptUsage;
 
   @override
   State<TimelineErrorCard> createState() => _TimelineErrorCardState();
@@ -131,7 +127,8 @@ class _TimelineErrorCardState extends State<TimelineErrorCard> {
 
     final failure = widget.summary.failure;
     final isChatGptLimit = failure?.isChatGptUsageLimit == true;
-    final recovery = isChatGptLimit ? null : failure?.recovery;
+    final ineligible = failure?.isChatGptIneligible == true;
+    final recovery = isChatGptLimit || ineligible ? null : failure?.recovery;
     final budget = widget.summary.budget;
     final isBudget = widget.tone == TimelineErrorTone.warning;
     final title = isBudget
@@ -150,6 +147,8 @@ class _TimelineErrorCardState extends State<TimelineErrorCard> {
               : l10n.timelineTurnBudgetLimited)
         : isChatGptLimit
         ? l10n.chatGptPlanLimitManageHint
+        : ineligible
+        ? l10n.chatGptPlanIneligible
         : failure?.message;
 
     final copyText = isBudget
@@ -160,7 +159,7 @@ class _TimelineErrorCardState extends State<TimelineErrorCard> {
           ].join('\n')
         : failure?.message;
 
-    final badges = isChatGptLimit
+    final badges = isChatGptLimit || ineligible
         ? const <Widget>[]
         : _buildHeaderBadges(context, failure: failure, budget: budget);
     final detailRows = _buildDetailRows(
@@ -285,17 +284,6 @@ class _TimelineErrorCardState extends State<TimelineErrorCard> {
                 message: primaryMessage,
                 isBudget: isBudget,
               ),
-              if (isChatGptLimit)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: FilledButton(
-                      onPressed: widget.onManageChatGptUsage,
-                      child: Text(l10n.accountsChatGptUsage),
-                    ),
-                  ),
-                ),
               if (recovery != null) ...[
                 if (recovery.stopReason case final reason?)
                   Padding(

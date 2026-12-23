@@ -113,7 +113,8 @@ const LOCATION_FORMAT: &str = "pl.model.attachment.location";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct LocationAttachment {
+/// A position-only identity. This payload never grants permission to read bytes.
+pub struct LocationAttachment {
     pub id: String,
     pub media_type: String,
     pub modality: AttachmentModality,
@@ -141,9 +142,11 @@ pub fn location_attachment_content(
     Ok(ContextContent::Media { payload })
 }
 
-pub(super) fn decode_location(
-    payload: &OpaquePayload,
-) -> Result<Option<LocationAttachment>, ModelError> {
+/// Decodes a position-only identity for route validation and execution.
+///
+/// # Errors
+/// Rejects invalid or unsupported attachment locations.
+pub fn decode_location(payload: &OpaquePayload) -> Result<Option<LocationAttachment>, ModelError> {
     if payload.format() != LOCATION_FORMAT {
         return Ok(None);
     }

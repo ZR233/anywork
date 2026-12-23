@@ -100,9 +100,6 @@ pub(super) fn account_configuration(
         account.bearer_token = None;
         account.bearer_token_env = None;
     }
-    if let Some(account) = next.models.accounts.get(&id) {
-        account.validate_remote_compaction_policy(account.remote_compaction_policy)?;
-    }
     next.validate_declarations(|| crate::config::system_profile_ids(runtime.agents()))?;
     Ok(next)
 }

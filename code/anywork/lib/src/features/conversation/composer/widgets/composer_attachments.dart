@@ -1,11 +1,7 @@
 import 'dart:async';
 
 import 'package:anywork_client/studio_client.dart'
-    show
-        AttachmentRef,
-        AttachmentModalityView,
-        ModelInputCapabilityView,
-        SavedDraftAttachmentSource;
+    show AttachmentRef, AttachmentModalityView, SavedDraftAttachmentSource;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
@@ -18,17 +14,13 @@ import '../../../../shared/widgets/studio_menu_button.dart';
 class AttachmentMenu extends StatelessWidget {
   const AttachmentMenu({
     required this.enabled,
-    required this.localCapabilities,
-    required this.remoteCapabilities,
     required this.onPickLocal,
     required this.onAddUrl,
     super.key,
   });
 
   final bool enabled;
-  final List<ModelInputCapabilityView> localCapabilities;
-  final List<ModelInputCapabilityView> remoteCapabilities;
-  final Future<void> Function(List<ModelInputCapabilityView>) onPickLocal;
+  final Future<void> Function() onPickLocal;
   final Future<void> Function() onAddUrl;
 
   @override
@@ -43,9 +35,7 @@ class AttachmentMenu extends StatelessWidget {
         MenuItemButton(
           key: StudioDriverKeys.attachmentLocal,
           overflowAxis: Axis.vertical,
-          onPressed: enabled
-              ? () => unawaited(onPickLocal(localCapabilities))
-              : null,
+          onPressed: enabled ? () => unawaited(onPickLocal()) : null,
           child: ListTile(
             leading: const Icon(Icons.folder_open_outlined),
             title: Text(context.l10n.composerAttachmentPickLocal),

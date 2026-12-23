@@ -184,26 +184,9 @@ fn subscription_rejects_header_and_url_overrides_and_caps_native_services() {
     assert_eq!(capabilities.files, Default::default());
     assert!(capabilities.image_generation.is_none());
     assert!(capabilities.web_search.standalone.is_none());
-    assert!(!capabilities.remote_compaction);
+    assert!(capabilities.remote_compaction);
     assert!(!capabilities.responses_tools.programmatic_tool_calling);
-    for policy in [
-        RemoteCompactionPolicy::Auto,
-        RemoteCompactionPolicy::Disabled,
-    ] {
-        assert!(account.validate_remote_compaction_policy(policy).is_ok());
-        assert_eq!(
-            pl_model::config::resolve_compaction_mode(
-                policy,
-                pl_model::protocol::WireApi::Responses,
-                capabilities.remote_compaction
-            ),
-            pl_model::config::ResolvedCompactionMode::TextSummary,
-        );
-    }
     account.remote_compaction_policy = RemoteCompactionPolicy::Enabled;
-    assert!(account.to_endpoint().is_err());
-    account.remote_compaction_policy = RemoteCompactionPolicy::Auto;
-
     let endpoint = account.to_endpoint().unwrap();
     let headers = endpoint
         .request_headers(Some("test-access"), &HashMap::new())

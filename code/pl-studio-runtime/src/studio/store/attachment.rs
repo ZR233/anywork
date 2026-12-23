@@ -12,6 +12,7 @@ use pl_studio_storage::attachments::{
 
 pub(in crate::studio) mod authority;
 pub(in crate::studio) mod catalog_schema;
+mod working_copy;
 
 pub(in crate::studio) use pl_studio_storage::attachments::{
     ATTACHMENT_CATALOG_SCHEMA_VERSION, AttachmentPublicationUncertain,
@@ -50,7 +51,7 @@ impl StudioStore {
 
     async fn load_attachment_catalog(&self, thread_id: &str) -> Result<AttachmentCatalog> {
         self.product
-            .load_attachment_catalog(thread_id, &catalog_schema::prepare_v3)
+            .load_attachment_catalog(thread_id, &catalog_schema::prepare_legacy)
             .await
     }
 
@@ -60,7 +61,7 @@ impl StudioStore {
         Ok(self.load_attachment_catalog(thread_id).await?.records)
     }
 
-    /// Resolves an exact Location record for its owning Thread. Snapshots have no Location.
+    /// Resolve a user-visible path for an active thread, materializing retained files on demand.
     pub async fn thread_attachment_location(
         &self,
         thread_id: &str,
@@ -72,6 +73,22 @@ impl StudioStore {
             .iter()
             .find(|record| record.id == attachment_id)
             .context("attachment does not belong to Thread")?;
+        if let AttachmentStorage::Retained { domain, .. } = &record.storage {
+            let destination = self.composer_destination(thread_id)?;
+            let copy = destination
+                .working_copy(record, &tokio_util::sync::CancellationToken::new())
+                .await?;
+            let path = copy.accept().path;
+            let display_path = path
+                .to_str()
+                .context("attachment path is not valid Unicode")?
+                .to_owned();
+            return Ok(Some(crate::ThreadAttachmentLocation {
+                domain: *domain,
+                local_path: Some(display_path.clone()),
+                display_path,
+            }));
+        }
         let AttachmentStorage::Location {
             domain, locator_id, ..
         } = &record.storage
@@ -117,7 +134,7 @@ impl StudioStore {
         }))
     }
 
-    pub(super) async fn attachment_authorizations(
+    pub(in crate::studio) async fn attachment_authorizations(
         &self,
         thread_id: &str,
     ) -> Result<Vec<crate::HostAttachmentAuthorization>> {
@@ -137,7 +154,7 @@ impl StudioStore {
         self.product
             .publish_attachments(
                 thread_id,
-                &catalog_schema::prepare_v3,
+                &catalog_schema::prepare_legacy,
                 records,
                 authorizations,
             )

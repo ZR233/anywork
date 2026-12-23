@@ -12267,28 +12267,22 @@ abstract class AppLocalizations {
   /// **'Could not save your acknowledgement.'**
   String get accountsChatGptPlanConfirmationSaveFailed;
 
-  /// No description provided for @modelUsingChatGptPlan.
-  ///
-  /// In en, this message translates to:
-  /// **'Using ChatGPT plan'**
-  String get modelUsingChatGptPlan;
-
-  /// No description provided for @chatGptPlanUsageSummary.
-  ///
-  /// In en, this message translates to:
-  /// **'ChatGPT plan usage'**
-  String get chatGptPlanUsageSummary;
-
   /// No description provided for @chatGptPlanLimitReached.
   ///
   /// In en, this message translates to:
   /// **'ChatGPT plan usage limit reached'**
   String get chatGptPlanLimitReached;
 
+  /// No description provided for @chatGptPlanIneligible.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT plan usage is unavailable for this account or workspace. Switch accounts.'**
+  String get chatGptPlanIneligible;
+
   /// No description provided for @chatGptPlanLimitManageHint.
   ///
   /// In en, this message translates to:
-  /// **'Manage usage in ChatGPT before refreshing models to check access again.'**
+  /// **'Manage usage from Accounts, then refresh models.'**
   String get chatGptPlanLimitManageHint;
 
   /// No description provided for @accountsChatGptReauthorize.
@@ -12362,12 +12356,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not open ChatGPT settings.'**
   String get accountsChatGptOpenSettingsFailed;
-
-  /// No description provided for @accountsChatGptCostExplanation.
-  ///
-  /// In en, this message translates to:
-  /// **'Actual charges are unknown unless reported by ChatGPT. Standard cost is an API price reference, not a charge.'**
-  String get accountsChatGptCostExplanation;
 
   /// No description provided for @accountsChatGptApiKeyRequired.
   ///

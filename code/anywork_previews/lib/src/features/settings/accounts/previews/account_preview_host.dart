@@ -265,7 +265,6 @@ class _NativeEditorScenarioState extends State<_NativeEditorScenario> {
     onDiscardChatGptPendingRegistration: () =>
         widget.record('discard ChatGPT registration'),
     onSignOutChatGpt: () => widget.record('sign out of ChatGPT'),
-    onOpenChatGptUsage: () => widget.record('open ChatGPT usage settings'),
     onFieldChanged: (field, raw) => setState(() {
       _value = switch (field) {
         NativeAccountField.name => _value.copyWith(

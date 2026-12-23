@@ -1,4 +1,5 @@
 use pl_model_openai_wire::error::{OpenAiError, decode_openai_error};
+use pl_model_wire::protocol::chatgpt::SubscriptionPause;
 use pl_model_wire::provider_error::{
     ClassifiedProviderError, ErrorDecodeError, ProviderErrorEntry, ProviderErrorInput,
     ProviderErrorPolicy, ProviderFailureKind as Kind, ProviderRecovery,
@@ -50,11 +51,15 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
                     classified.details = Some(Box::new(serde_json::json!({"param": param})));
                 }
                 if rule.kind == Kind::Quota {
-                    subscription.pause_usage();
+                    subscription.pause_usage(SubscriptionPause::UsageLimit);
                     classified.message.push_str("; Manage usage: ");
                     classified
                         .message
                         .push_str(pl_model_wire::protocol::chatgpt::MANAGE_USAGE_URL);
+                } else if classified.code.as_deref()
+                    == Some("subscription_sharing_user_not_eligible")
+                {
+                    subscription.pause_usage(SubscriptionPause::Ineligible);
                 }
                 return Ok(Some(classified));
             }
@@ -433,11 +438,17 @@ mod tests {
                 kind == Kind::Quota
                     || matches!(
                         code,
-                        "subscription_sharing_invalid_user"
+                        "subscription_sharing_user_not_eligible"
+                            | "subscription_sharing_invalid_user"
                             | "chatpass_v2_scope_not_authorized"
                             | "chatpass_v2_invalid_authorization_context"
                     )
             );
+            if code == "subscription_sharing_user_not_eligible" {
+                assert!(subscription.has_published_catalog());
+                subscription.retry_usage().unwrap();
+                subscription.validate_model("test-model", false).unwrap();
+            }
             if kind == Kind::Quota {
                 assert!(streamed.message.contains("provider reason"));
                 assert!(

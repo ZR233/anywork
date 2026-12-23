@@ -362,7 +362,6 @@ impl AccountConfig {
             capabilities.files = Default::default();
             capabilities.image_generation = None;
             capabilities.web_search.standalone = None;
-            capabilities.remote_compaction = false;
             capabilities.responses_tools.programmatic_tool_calling = false;
             capabilities.bearer_key_guard = None;
         }
@@ -373,15 +372,6 @@ impl AccountConfig {
     /// Authentication, never billing, endpoint or model spelling, selects this policy.
     pub fn uses_chatgpt_subscription(&self) -> bool {
         self.authentication == AccountAuthenticationMethod::ChatGpt
-    }
-
-    pub fn validate_remote_compaction_policy(&self, policy: RemoteCompactionPolicy) -> Result<()> {
-        if self.uses_chatgpt_subscription() && policy == RemoteCompactionPolicy::Enabled {
-            return Err(PureError::ConfigError(
-                "ChatGPT does not support native remote compaction; choose Auto or Disabled".into(),
-            ));
-        }
-        Ok(())
     }
 
     fn validate_authentication_binding(&self) -> Result<()> {
@@ -397,7 +387,6 @@ impl AccountConfig {
             }
             return Ok(());
         }
-        self.validate_remote_compaction_policy(self.remote_compaction_policy)?;
         if self.template.as_ref().map(|id| id.as_str()) != Some("openai")
             || self.protocol != crate::protocol::providers::openai::ID
             || self.base_url != pl_model_auth::chatgpt::CHATGPT_RESOURCE
@@ -1012,6 +1001,7 @@ impl AccountConfig {
                     .binding
                     .set_transport(crate::model::ModelTransportProfile::responses_http());
                 // Never advertise an override that broadens a SIWC service capability.
+                pl_model_wire::protocol::chatgpt::restrict_inputs(&mut entry.model);
                 entry
                     .model
                     .extra

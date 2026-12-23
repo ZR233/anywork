@@ -176,6 +176,31 @@ void main() {
     expect(find.text(r'$0.00'), findsNothing);
   });
 
+  testWidgets('cost cards share wide rows and stack in narrow panels', (
+    tester,
+  ) async {
+    for (final width in [760.0, 380.0]) {
+      await tester.pumpWidget(
+        _host(
+          CostDualKpiStrip(
+            costs: _mixed,
+            selected: CostDimension.standard,
+            onSelected: (_) {},
+          ),
+          width: width,
+        ),
+      );
+      final standard = tester.getRect(find.text('Standard Cost'));
+      final actual = tester.getRect(find.text('Actual Cost'));
+      if (width == 380) {
+        expect(actual.top, greaterThan(standard.bottom));
+        expect(actual.left, standard.left);
+      } else {
+        expect(actual.left, greaterThan(standard.right));
+      }
+    }
+  });
+
   testWidgets('bars stay inside their currency and switch with the strip', (
     tester,
   ) async {

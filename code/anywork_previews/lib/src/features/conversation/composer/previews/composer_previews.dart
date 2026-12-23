@@ -258,12 +258,6 @@ class _PreviewInputState extends State<_PreviewInput>
           enabled: true,
           nowMs: 0,
           execution: widget.execution,
-          inputCapabilities: const [
-            ModelInputCapabilityView(
-              modality: ModelModalityView.image,
-              sources: [ModelInputSourceView.local],
-            ),
-          ],
         ),
         selectorBar: ComposerConfigurationBar(
           moreTooltip: context.l10n.acpConfigMoreLabel,
@@ -360,10 +354,7 @@ class _PreviewInputState extends State<_PreviewInput>
   @override
   void addUrl(String url) {}
   @override
-  void pickAttachments(
-    List<ModelInputCapabilityView> capabilities,
-    bool Function() isCurrent,
-  ) {}
+  void pickAttachments(bool Function() isCurrent) {}
   @override
   Future<void> dropAttachments(
     List<DroppedFileTransfer> files,
@@ -379,6 +370,7 @@ final _previewAccounts = [
   ModelSelectionAccount(
     id: 'preview-account',
     name: 'OpenAI（预览）',
+    usesChatGptPlan: true,
     brandKey: 'openai',
     billingKind: null,
     models: const [

@@ -32,6 +32,7 @@ impl StreamAttempt {
 }
 
 pub(super) struct StreamAttemptExecution<'a> {
+    pub transport: crate::protocol::ConnectionMode,
     pub trace: Option<CompletionTraceContext>,
     pub inference_timer: &'a InferenceTimer,
     pub current: Option<&'a mut crate::runtime::current::CurrentProducer>,
@@ -50,13 +51,6 @@ impl ModelRuntime {
         context: &ModelInvocationContext,
         execution: StreamAttemptExecution<'_>,
     ) -> StreamAttempt {
-        let StreamAttemptExecution {
-            trace,
-            inference_timer,
-            mut current,
-            generation,
-            pending_reconnect,
-        } = execution;
         if context
             .cancellation
             .as_ref()
@@ -73,8 +67,7 @@ impl ModelRuntime {
             crate::completion::ToolSpec::ProgrammaticToolCalling
             | crate::completion::ToolSpec::WebSearch { .. } => true,
         });
-        let is_compaction = matches!(&context.purpose, InvocationPurpose::RemoteCompaction { .. });
-        let (body, mut model_observation) = match self
+        let (body, model_observation) = match self
             .prompt_cache_key(context)
             .and_then(|key| self.prepare_request_body(request, key.as_deref(), &context.purpose))
         {
@@ -83,114 +76,82 @@ impl ModelRuntime {
         };
         let dispatch = AttemptDispatch::new(
             context.stream.as_ref(),
-            generation,
+            execution.generation,
             self.run_budget.as_ref(),
         );
-        let opening = self.stream_events(
-            body,
-            context.session.clone(),
-            trace.clone(),
-            &context.purpose,
-            context
-                .cancellation
-                .clone()
-                .expect("complete installs cancellation"),
-            &dispatch,
-        );
-        tokio::pin!(opening);
+
+        let opened = execution.open(self, body, context, &dispatch).await;
+        let attempt = execution
+            .collect(
+                opened,
+                context,
+                &dispatch,
+                model_observation,
+                has_hosted_tools,
+            )
+            .await;
+        finish_attempt(&attempt, &dispatch);
+        attempt
+    }
+}
+
+impl StreamAttemptExecution<'_> {
+    async fn open(
+        &self,
+        runtime: &ModelRuntime,
+        body: pl_model_wire::wire_codec::PreparedHttpRequest,
+        context: &ModelInvocationContext,
+        dispatch: &AttemptDispatch<'_>,
+    ) -> pl_protocol::Result<super::OpenedCompletionStream> {
+        let opening =
+            runtime.stream_events(body, context, self.transport, self.trace.clone(), dispatch);
+        let token = context
+            .cancellation
+            .as_ref()
+            .expect("complete installs cancellation");
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => Err(PureError::LlmError("model invocation cancelled".into())),
+            result = opening => result,
+        }
+    }
+
+    async fn collect(
+        self,
+        opened: pl_protocol::Result<super::OpenedCompletionStream>,
+        context: &ModelInvocationContext,
+        dispatch: &AttemptDispatch<'_>,
+        mut model_observation: crate::completion::InferenceModelObservation,
+        has_hosted_tools: bool,
+    ) -> StreamAttempt {
+        let Self {
+            trace,
+            inference_timer,
+            mut current,
+            generation,
+            pending_reconnect,
+            ..
+        } = self;
         let mut accumulator =
             crate::stream::StreamCompletionAccumulator::new(Some(model_observation.clone()));
-        let open = async {
-            match context.cancellation.as_ref() {
-                Some(token) => tokio::select! {
-                    biased;
-                    _ = token.cancelled() => {
-                        inference_timer.mark_terminal();
-                        (Err(PureError::LlmError("model invocation cancelled".into())), true)
-                    },
-                    result = &mut opening => (result, false),
-                },
-                None => (opening.await, false),
-            }
-        };
-        let (opened, opening_cancelled) = open.await;
         let started = dispatch.started();
         if started && let Some(current) = current.as_deref_mut() {
             current.begin_generation(generation);
         }
-        let attempt = match opened {
+        match opened {
             Ok(opened) => {
+                let is_compaction = matches!(&context.purpose, InvocationPurpose::RemoteCompaction);
                 model_observation.sent_model = opened.sent_model;
                 accumulator.set_model_observation(model_observation.clone());
                 let replay_unsafe = Arc::new(AtomicBool::new(has_hosted_tools));
-                let tracked_stream: CompletionEventStream = opened
-                    .events
-                    .map({
-                        let replay_unsafe = Arc::clone(&replay_unsafe);
-                        let inference_timer = inference_timer.clone();
-                        let telemetry = dispatch.telemetry.clone();
-                        let mut first_output_observed = false;
-                        let mut progress =
-                            crate::runtime::thread_model::progress::ProgressProjection::new(
-                                context.stream.clone(),
-                            );
-                        move |event| {
-                            if let Ok(event) = &event
-                                && ((is_compaction
-                                    && matches!(
-                                        event,
-                                        crate::stream::event::ModelStreamEvent::NativeContext { .. }
-                                    ))
-                                    || matches!(
-                                        event,
-                                        crate::stream::event::ModelStreamEvent::Completed { .. }
-                                    ))
-                            {
-                                replay_unsafe.store(true, Ordering::Release);
-                            }
-                            if let Ok(event) = &event {
-                                inference_timer.observe(event);
-                                if let Some(telemetry) = &telemetry {
-                                    if !first_output_observed {
-                                        let source = match event.first_output_source() {
-                                            Some(pl_protocol::FirstOutputSource::Incremental) => {
-                                                Some(ApiFirstOutput::Incremental)
-                                            }
-                                            Some(
-                                                pl_protocol::FirstOutputSource::CompletedToolInput,
-                                            ) => Some(ApiFirstOutput::CompletedToolInput),
-                                            _ => None,
-                                        };
-                                        if let Some(source) = source {
-                                            first_output_observed = true;
-                                            telemetry
-                                                .publish(ApiStatsObservation::FirstOutput(source));
-                                        }
-                                    }
-                                    if let crate::stream::event::ModelStreamEvent::Usage {
-                                        usage,
-                                        terminal,
-                                    } = event
-                                    {
-                                        telemetry.publish(ApiStatsObservation::Usage {
-                                            totals: crate::runtime::thread_model::usage(usage),
-                                            terminal: *terminal,
-                                        });
-                                    }
-                                }
-                                // 终态事件先撤销 live 用量，再考虑发布耗时：失败尝试绝不能
-                                // 先发布一个「失败前的词元 + 失败时钟」的完整 pair。
-                                progress.observe(event)?;
-                                progress.observe_response_millis(inference_timer.response_millis());
-                            } else {
-                                // 传输层直接以错误结束这次流，没有经过 Failed 事件。
-                                inference_timer.mark_terminal();
-                                progress.close_live_usage();
-                            }
-                            event
-                        }
-                    })
-                    .boxed();
+                let tracked_stream = track_events(
+                    opened.events,
+                    context,
+                    inference_timer,
+                    dispatch,
+                    Arc::clone(&replay_unsafe),
+                    is_compaction,
+                );
                 let on_stream_end = || inference_timer.mark_terminal();
                 let result = crate::stream::collect_completion_event_stream_with_idle_timeout(
                     tracked_stream,
@@ -232,11 +193,10 @@ impl ModelRuntime {
                 if started && let Some(current) = current {
                     current.freeze(&accumulator);
                 }
-                let cancelled = opening_cancelled
-                    || context
-                        .cancellation
-                        .as_ref()
-                        .is_some_and(|token| token.is_cancelled());
+                let cancelled = context
+                    .cancellation
+                    .as_ref()
+                    .is_some_and(|token| token.is_cancelled());
                 let failure = if cancelled {
                     CompletionFailure::cancelled(error, Box::default())
                 } else {
@@ -248,29 +208,102 @@ impl ModelRuntime {
                     started,
                 }
             }
-        };
-        if let Some(budget) = dispatch.budget
-            && dispatch.submitted()
-        {
-            let usage = match &attempt.result {
-                Ok(response) => &response.accounting.usage,
-                Err(error) => &error.accounting.usage,
-            };
-            let output = usage
-                .output_tokens
-                .or_else(|| usage.total_tokens?.checked_sub(usage.input_tokens?));
-            if output.is_some() || attempt.result.is_ok() {
-                budget.settle_output(output);
+        }
+    }
+}
+
+fn track_events(
+    events: CompletionEventStream,
+    context: &ModelInvocationContext,
+    inference_timer: &InferenceTimer,
+    dispatch: &AttemptDispatch<'_>,
+    replay_unsafe: Arc<AtomicBool>,
+    is_compaction: bool,
+) -> CompletionEventStream {
+    events
+        .map({
+            let inference_timer = inference_timer.clone();
+            let telemetry = dispatch.telemetry.clone();
+            let mut first_output_observed = false;
+            let mut progress = crate::runtime::thread_model::progress::ProgressProjection::new(
+                context.stream.clone(),
+            );
+            move |event| {
+                if let Ok(event) = &event
+                    && ((is_compaction
+                        && matches!(
+                            event,
+                            crate::stream::event::ModelStreamEvent::NativeContext { .. }
+                        ))
+                        || matches!(
+                            event,
+                            crate::stream::event::ModelStreamEvent::Completed { .. }
+                        ))
+                {
+                    replay_unsafe.store(true, Ordering::Release);
+                }
+                if let Ok(event) = &event {
+                    inference_timer.observe(event);
+                    if let Some(telemetry) = &telemetry {
+                        if !first_output_observed {
+                            let source = match event.first_output_source() {
+                                Some(pl_protocol::FirstOutputSource::Incremental) => {
+                                    Some(ApiFirstOutput::Incremental)
+                                }
+                                Some(pl_protocol::FirstOutputSource::CompletedToolInput) => {
+                                    Some(ApiFirstOutput::CompletedToolInput)
+                                }
+                                _ => None,
+                            };
+                            if let Some(source) = source {
+                                first_output_observed = true;
+                                telemetry.publish(ApiStatsObservation::FirstOutput(source));
+                            }
+                        }
+                        if let crate::stream::event::ModelStreamEvent::Usage { usage, terminal } =
+                            event
+                        {
+                            telemetry.publish(ApiStatsObservation::Usage {
+                                totals: crate::runtime::thread_model::usage(usage),
+                                terminal: *terminal,
+                            });
+                        }
+                    }
+                    // 终态事件先撤销 live 用量，再考虑发布耗时：失败尝试绝不能
+                    // 先发布一个「失败前的词元 + 失败时钟」的完整 pair。
+                    progress.observe(event)?;
+                    progress.observe_response_millis(inference_timer.response_millis());
+                } else {
+                    // 传输层直接以错误结束这次流，没有经过 Failed 事件。
+                    inference_timer.mark_terminal();
+                    progress.close_live_usage();
+                }
+                event
             }
+        })
+        .boxed()
+}
+fn finish_attempt(attempt: &StreamAttempt, dispatch: &AttemptDispatch<'_>) {
+    if let Some(budget) = dispatch.budget
+        && dispatch.submitted()
+    {
+        let usage = match &attempt.result {
+            Ok(response) => &response.accounting.usage,
+            Err(error) => &error.accounting.usage,
+        };
+        let output = usage
+            .output_tokens
+            .or_else(|| usage.total_tokens?.checked_sub(usage.input_tokens?));
+        if output.is_some() || attempt.result.is_ok() {
+            budget.settle_output(output);
         }
-        if let Some(telemetry) = &dispatch.telemetry {
-            let outcome = match &attempt.result {
-                Ok(_) => ApiAttemptOutcome::Succeeded,
-                Err(error) if error.is_cancelled() => ApiAttemptOutcome::Cancelled,
-                Err(_) => ApiAttemptOutcome::Failed,
-            };
-            telemetry.publish(ApiStatsObservation::Finished(outcome));
-        }
-        attempt
+    }
+    if let Some(telemetry) = &dispatch.telemetry {
+        let outcome = match &attempt.result {
+            Ok(_) => ApiAttemptOutcome::Succeeded,
+            Err(error) if error.is_cancelled() => ApiAttemptOutcome::Cancelled,
+            Err(_) => ApiAttemptOutcome::Failed,
+        };
+        telemetry.publish(ApiStatsObservation::Finished(outcome));
     }
 }

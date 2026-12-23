@@ -24,7 +24,7 @@ pub(super) struct NativeCheckpoint {
     pub legacy_accounting: Option<crate::completion::legacy_billing::LegacyInferenceAccountingV1>,
 
     timing: Option<crate::completion::InferenceTiming>,
-    binding: super::receipt::ModelCallBinding,
+    pub(super) binding: super::receipt::ModelCallBinding,
     #[serde(default)]
     compatibility_family: Option<String>,
     pub(super) item: ModelContextItem,
@@ -76,6 +76,11 @@ pub struct ThreadCompaction {
 }
 
 impl ThreadModel {
+    /// Recognize provider-owned checkpoints without decoding or accepting their contents.
+    pub fn is_native_checkpoint(record: &ContextRecord) -> bool {
+        record.content.iter().any(|content| matches!(content, ContextContent::Opaque { payload } if payload.format() == FORMAT))
+    }
+
     /// Estimates a frozen model-owned encoding without opening or advancing a physical session.
     /// `previous` is accepted only when its origin matches the final prefix, tool plan and route.
     /// Native history retains measured input/output as a lower bound. Unmeasurable additions
@@ -153,9 +158,9 @@ impl ThreadModel {
         self.compact_encoded(request, options, encoded).await
     }
 
-    /// Replaces a subscription-incompatible native checkpoint with a new text summary.
+    /// Replaces an incompatible native checkpoint with a new text summary.
     ///
-    /// `before` and `after` must be the retained snapshots of the same committed compaction,
+    /// Each pair contains the snapshots before and after a committed compaction, newest first,
     /// as read by the context owner. This uses the original public history or earlier text
     /// summary, followed by new records since the checkpoint. The returned replacement still
     /// targets the live revision; it does not rewrite the retained snapshots.
@@ -166,13 +171,20 @@ impl ThreadModel {
         &self,
         request: ModelRequest,
         options: ThreadCompactionOptions,
-        before: &ContextSnapshot,
-        after: &ContextSnapshot,
+        history: &[(ContextSnapshot, ContextSnapshot)],
     ) -> Result<ThreadCompaction, ModelError> {
-        if self.runtime.endpoint().chatgpt_subscription().is_none() {
+        let mut rebuilt = request.context.clone();
+        for (before, after) in history {
+            rebuilt = rebuild_checkpoint_context(&rebuilt, before, after)?;
+        }
+        if history.is_empty()
+            || rebuilt
+                .records
+                .iter()
+                .any(ThreadModel::is_native_checkpoint)
+        {
             return Err(checkpoint_recovery_required());
         }
-        let rebuilt = rebuild_subscription_context(&request.context, before, after)?;
         let mut request = request;
         // Only the summary's input uses the restored history. The current revision and
         // current user/tool records still own the replacement returned to the host.
@@ -187,6 +199,10 @@ impl ThreadModel {
             })?
             .completion;
         request.context = original;
+        let options = ThreadCompactionOptions {
+            strategy: ThreadCompactionStrategy::TextSummary,
+            ..options
+        };
         self.compact_encoded(request, options, encoded).await
     }
 
@@ -400,9 +416,7 @@ impl ThreadModel {
                 .iter()
                 .enumerate()
                 .filter(|(index, record)| {
-                    if self.runtime.endpoint().chatgpt_subscription().is_some()
-                        && has_checkpoint(record)
-                    {
+                    if ThreadModel::is_native_checkpoint(record) {
                         return false;
                     }
                     (record.source == ContextSource::User
@@ -440,11 +454,15 @@ impl ThreadModel {
 pub(super) fn decode(
     record: &ContextRecord,
     runtime: &super::ModelRuntime,
-) -> Result<Option<ModelContextItem>, ModelError> {
-    if runtime.endpoint().chatgpt_subscription().is_some() && has_checkpoint(record) {
-        return Err(checkpoint_recovery_required());
-    }
-    let Some(checkpoint) = checkpoint_record(record)? else {
+) -> Result<Option<NativeCheckpoint>, ModelError> {
+    let Some(checkpoint) = checkpoint_record(record).map_err(|error| {
+        if runtime.endpoint().chatgpt_subscription().is_some() {
+            checkpoint_recovery_required()
+        } else {
+            error
+        }
+    })?
+    else {
         return Ok(None);
     };
     let target = super::receipt::ModelCallBinding::capture(runtime, "replay");
@@ -456,18 +474,14 @@ pub(super) fn decode(
             ),
         ));
     }
-    Ok(Some(checkpoint.item))
-}
-
-fn has_checkpoint(record: &ContextRecord) -> bool {
-    record.content.iter().any(|content| matches!(content, ContextContent::Opaque { payload } if payload.format() == FORMAT))
+    Ok(Some(checkpoint))
 }
 
 fn checkpoint_recovery_required() -> ModelError {
     failure(
         ModelFailureKind::IncompatibleContext,
         AdapterError::Content(
-            "ChatGPT cannot replay this native checkpoint; original context preserved. Rebuild from retained history, start a new session, or restore context manually",
+            "The selected model cannot replay this native checkpoint; original context preserved. Rebuild from retained history, start a new session, or restore context manually",
         ),
     )
 }
@@ -478,7 +492,7 @@ fn checkpoint_recovery_required() -> ModelError {
 )]
 struct CheckpointRebuildError(#[source] Box<ModelError>);
 
-fn rebuild_subscription_context(
+fn rebuild_checkpoint_context(
     active: &ContextSnapshot,
     before: &ContextSnapshot,
     after: &ContextSnapshot,
@@ -495,9 +509,13 @@ fn rebuild_subscription_context(
     let active_checkpoints: Vec<_> = active
         .records
         .iter()
-        .filter(|r| has_checkpoint(r))
+        .filter(|r| ThreadModel::is_native_checkpoint(r))
         .collect();
-    let archived_checkpoints: Vec<_> = after.records.iter().filter(|r| has_checkpoint(r)).collect();
+    let archived_checkpoints: Vec<_> = after
+        .records
+        .iter()
+        .filter(|r| ThreadModel::is_native_checkpoint(r))
+        .collect();
     if active_checkpoints.len() != 1
         || active_checkpoints != archived_checkpoints
         || active_checkpoints[0].source
@@ -515,7 +533,6 @@ fn rebuild_subscription_context(
         })
         || before.revision.checked_add(1) != Some(after.revision)
         || after.revision > active.revision
-        || before.records.iter().any(has_checkpoint)
     {
         return Err(checkpoint_recovery_required());
     }
@@ -556,7 +573,9 @@ fn rebuild_subscription_context(
     let overlap: Vec<_> = after
         .records
         .iter()
-        .filter(|record| is_conversation_record(record) && !has_checkpoint(record))
+        .filter(|record| {
+            is_conversation_record(record) && !ThreadModel::is_native_checkpoint(record)
+        })
         .collect();
     let mut remaining = prefix.iter().copied();
     for retained in &overlap {
@@ -564,10 +583,9 @@ fn rebuild_subscription_context(
             return Err(checkpoint_recovery_required());
         }
     }
-    let mut live = active
-        .records
-        .iter()
-        .filter(|record| is_conversation_record(record) && !has_checkpoint(record));
+    let mut live = active.records.iter().filter(|record| {
+        is_conversation_record(record) && !ThreadModel::is_native_checkpoint(record)
+    });
     for retained in overlap {
         if live.next() != Some(retained) {
             return Err(checkpoint_recovery_required());
@@ -592,7 +610,7 @@ fn rebuild_subscription_context(
 }
 
 fn checkpoint_record(record: &ContextRecord) -> Result<Option<NativeCheckpoint>, ModelError> {
-    if !has_checkpoint(record) {
+    if !ThreadModel::is_native_checkpoint(record) {
         return Ok(None);
     }
     let [ContextContent::Opaque { payload }] = record.content.as_slice() else {
@@ -686,8 +704,8 @@ impl ThreadModel {
     ) -> Result<(), ModelError> {
         let mut checkpoints = Vec::new();
         for record in context.records.iter() {
-            if let Some(item) = decode(record, &self.runtime)? {
-                checkpoints.push(item);
+            if let Some(checkpoint) = decode(record, &self.runtime)? {
+                checkpoints.push(checkpoint.item);
             }
         }
         if checkpoints.len() > 1 {
@@ -757,7 +775,7 @@ mod tests {
         assert_eq!(error.kind, ModelFailureKind::IncompatibleContext);
         assert!(error.to_string().contains("restore context manually"));
 
-        let rebuilt = rebuild_subscription_context(&active, &before, &after).unwrap();
+        let rebuilt = rebuild_checkpoint_context(&active, &before, &after).unwrap();
         assert_eq!(rebuilt.revision, active.revision);
         assert_eq!(
             rebuilt.records.to_vec(),
@@ -779,7 +797,7 @@ mod tests {
                 ..before
             },
         ] {
-            assert!(rebuild_subscription_context(&active, &unrelated, &after).is_err());
+            assert!(rebuild_checkpoint_context(&active, &unrelated, &after).is_err());
             assert_eq!(active.records[0], checkpoint);
         }
     }

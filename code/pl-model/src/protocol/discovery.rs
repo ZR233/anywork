@@ -357,6 +357,7 @@ fn bind_subscription_transport(
 ) {
     for model in models {
         model.extra.binding.set_transport(transport.clone());
+        pl_model_wire::protocol::chatgpt::restrict_inputs(model);
     }
 }
 
@@ -451,6 +452,40 @@ mod tests {
     use super::bind_subscription_transport;
     use crate::model::ModelDefinition;
     use crate::model::ModelTransportProfile;
+
+    #[test]
+    fn subscription_catalog_never_advertises_native_audio() {
+        let mut models = vec![ModelDefinition::compatible("gpt-6.3-astra")];
+        let model = &mut models[0];
+        model
+            .extra
+            .capabilities
+            .input
+            .push(pl_model_wire::discovery::responses_audio_input());
+        model
+            .extra
+            .binding
+            .request
+            .media
+            .push(pl_model_wire::discovery::responses_audio_profile());
+        bind_subscription_transport(&mut models, &ModelTransportProfile::responses_http());
+        let model = &models[0];
+        assert!(
+            !model
+                .extra
+                .capabilities
+                .supports_input_modality(crate::model::ModelModality::Audio)
+        );
+        assert!(
+            model
+                .extra
+                .binding
+                .request
+                .media
+                .iter()
+                .all(|profile| profile.modality != crate::model::ModelModality::Audio)
+        );
+    }
 
     #[test]
     fn subscription_observation_binds_the_responses_transport() {

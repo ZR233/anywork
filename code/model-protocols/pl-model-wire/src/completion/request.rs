@@ -34,8 +34,16 @@ impl SystemPrompt {
     }
 }
 
+/// Transient proof from a validated native history record. Never serialized on the wire.
+#[derive(Debug, Clone)]
+pub struct CheckpointOrigin {
+    pub isolation: String,
+    pub model_id: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct CompletionRequest {
+    pub checkpoint_origin: Option<CheckpointOrigin>,
     pub system_prompt: Option<SystemPrompt>,
     pub input: Vec<ModelContextItem>,
     pub attachments: Vec<super::AttachmentInput>,
@@ -209,6 +217,7 @@ impl CompletionRequest {
                 input: Vec::new(),
                 attachment_first_send_items: None,
                 wire_parts: Default::default(),
+                checkpoint_origin: None,
                 replay_spans: Vec::new(),
                 attachments: Vec::new(),
                 tools: Vec::new(),

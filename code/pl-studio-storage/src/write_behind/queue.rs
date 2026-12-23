@@ -112,6 +112,11 @@ pub(super) fn try_coalesce_directory(
     let StudioMutation::Delta(existing) = entry.mutation.as_mut() else {
         return false;
     };
+    // A delta applies all upserts before its archives. Merging a later restore
+    // into a queued archive would replay those two commands in reverse order.
+    if !existing.session_removals.is_empty() || !existing.project_removals.is_empty() {
+        return false;
+    }
     merge_directory_delta(existing, incoming);
     entry.bytes = entry.bytes.saturating_add(incoming_bytes);
     entry.accepted_at = tokio::time::Instant::now();
@@ -182,5 +187,32 @@ impl PendingBatch {
 
     pub(super) fn max_ticket(&self) -> Option<u64> {
         self.entries.iter().map(QueuedMutation::ticket).max()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio_store::directory::SessionDirectoryUpsert;
+    use pl_studio_protocol::{ThreadModeId, ThreadWorkspaceMode};
+
+    #[test]
+    fn restoring_a_session_must_follow_its_queued_archive() {
+        let (_, session, _) = DirectoryDelta::register_session(SessionDirectoryUpsert {
+            session_id: "session".into(),
+            workspace_id: "workspace",
+            title: "attachments",
+            mode: ThreadModeId::auto(),
+            workspace_mode: ThreadWorkspaceMode::Local,
+            workspace_path: "repo".into(),
+            role: "planner",
+        });
+        let archive = DirectoryDelta::archive_sessions(vec![session.session_id.clone()]);
+        let mut pending = VecDeque::from([queue_directory(1, archive)]);
+        let restore = DirectoryDelta {
+            session_upserts: vec![session],
+            ..Default::default()
+        };
+        assert!(!try_coalesce_directory(&mut pending, &restore));
     }
 }

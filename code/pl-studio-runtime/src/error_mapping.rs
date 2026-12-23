@@ -132,10 +132,17 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
 
     // Factory and activation errors retain IO causes through Error::source. Classify those
     // causes after the domain errors above so their more specific public meanings win.
-    if error
+    if let Some(io) = error
         .chain()
-        .any(|cause| cause.downcast_ref::<std::io::Error>().is_some())
+        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
     {
+        if io.kind() == std::io::ErrorKind::StorageFull {
+            return StudioError::new(
+                StudioErrorCode::Storage,
+                "Not enough disk space. Free up space and try again.",
+                true,
+            );
+        }
         return StudioError::storage();
     }
 
