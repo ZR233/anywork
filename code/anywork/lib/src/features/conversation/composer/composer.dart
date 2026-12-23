@@ -1,11 +1,8 @@
-import 'dart:async';
-
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../l10n/studio_l10n.dart';
-import '../../../platform/chatgpt_usage_launcher.dart';
 import '../acp/connectors/acp_start_composer_connector.dart';
 import 'state/composer_view_state.dart';
 import 'view_models/composer_view_model.dart';
@@ -59,8 +56,6 @@ class Composer extends ConsumerWidget {
               actions: ref.read(provider.notifier),
               compact: compact,
               onAddProject: onAddProject,
-              onManageChatGptUsage: () =>
-                  unawaited(openChatGptUsage(context, ref)),
             ),
     );
   }

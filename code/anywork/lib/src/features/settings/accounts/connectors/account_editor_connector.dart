@@ -524,11 +524,6 @@ class _AccountEditorConnectorState
                 ),
               );
             },
-            onOpenChatGptUsage: () {
-              if (isCurrentEditor()) {
-                unawaited(openChatGptUsage(context, ref));
-              }
-            },
             onTemplateChanged: _switchTemplate,
             onBillingChanged: owner.changeBilling,
             onRemoteCompactionPolicyChanged: owner.changeRemoteCompactionPolicy,

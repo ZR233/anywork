@@ -183,7 +183,8 @@ class AccountListItem extends StatelessWidget {
     };
 
     final hasUsage = switch (value.content) {
-      NativeAccountRowContent() => true,
+      NativeAccountRowContent(:final usage) =>
+        usage.phase != AccountQueryPhase.unsupported,
       AcpAccountRowContent(:final usage) => usage != null,
     };
 
@@ -293,6 +294,16 @@ class AccountListItem extends StatelessWidget {
                   onCheckUpdate: () => onAction(AccountRowAction.checkUpdate),
                 ),
               ],
+              if (actions.contains(AccountRowAction.manageChatGptUsage))
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: () =>
+                        onAction(AccountRowAction.manageChatGptUsage),
+                    icon: const Icon(Icons.open_in_new, size: 16),
+                    label: Text(l10n.accountsChatGptUsage),
+                  ),
+                ),
               if (hasUsage) ...[
                 const SizedBox(height: 12),
                 AccountUsageRefreshFrame(

@@ -1,7 +1,9 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:anywork_client/model_directory.dart';
+
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../domain/models/studio_models.dart';
@@ -21,13 +23,11 @@ class ModelSelectionOption {
     required this.accountName,
     required this.descriptor,
     this.accountIconKey,
-    this.usesChatGptPlan = false,
   });
 
   final String accountId;
   final String accountName;
   final String? accountIconKey;
-  final bool usesChatGptPlan;
   final AccountModelView descriptor;
 
   String get modelId => descriptor.modelId;
@@ -93,7 +93,6 @@ List<ModelSelectionOption> buildModelSelectionOptions(
             accountId: account.id,
             accountName: account.name,
             accountIconKey: account.iconKey,
-            usesChatGptPlan: account.usesChatGptPlan,
             descriptor: model,
           ),
   }.values.toList(growable: false);
@@ -137,7 +136,6 @@ class ModelRouteSelector extends StatefulWidget {
     this.unresolvedLeading,
     this.searchKey,
     this.menuFooter,
-    this.onManageChatGptUsage,
     super.key,
   });
 
@@ -160,10 +158,8 @@ class ModelRouteSelector extends StatefulWidget {
   final Widget? unresolvedLeading;
   final Key? searchKey;
   final ModelRouteMenuFooter? menuFooter;
-  final VoidCallback? onManageChatGptUsage;
 
   static const triggerIconSize = 18.0;
-  static const _usageButtonPadding = 8.0;
 
   ({ModelSelectionOption? selected, bool canSelect, StudioMenuLabel label})
   _presentation(BuildContext context) {
@@ -192,33 +188,9 @@ class ModelRouteSelector extends StatefulWidget {
     );
   }
 
-  double measureInlineWidth(BuildContext context) {
-    final presentation = _presentation(context);
-    final width = presentation.label.measureWidth(
-      context,
-      leadingWidth: triggerIconSize,
-    );
-    if (onManageChatGptUsage == null ||
-        presentation.selected?.usesChatGptPlan != true) {
-      return width;
-    }
-    double textWidth(String text) => TextPainter.computeWidth(
-      text: TextSpan(
-        text: text,
-        style: DefaultTextStyle.of(context).style
-            .merge(Theme.of(context).textTheme.labelMedium),
-      ),
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
-      locale: Localizations.maybeLocaleOf(context),
-    ).ceilToDouble();
-    return math.max(
-      width,
-      textWidth(context.l10n.modelUsingChatGptPlan) +
-          textWidth(context.l10n.accountsChatGptUsage) +
-          _usageButtonPadding * 2,
-    );
-  }
+  double measureInlineWidth(BuildContext context) =>
+      _presentation(context).label
+          .measureWidth(context, leadingWidth: triggerIconSize);
 
   @override
   State<ModelRouteSelector> createState() => _ModelRouteSelectorState();
@@ -244,9 +216,6 @@ class _ModelRouteSelectorState extends State<ModelRouteSelector> {
     final selected = presentation.selected;
     final selectedLabel = presentation.label.label;
     final canSelect = presentation.canSelect;
-    final manageUsage = selected?.usesChatGptPlan == true
-        ? widget.onManageChatGptUsage
-        : null;
     final menuSize = _menuSize(context);
     final contentWidth = math.max(0.0, menuSize.width - 32);
 
@@ -258,26 +227,18 @@ class _ModelRouteSelectorState extends State<ModelRouteSelector> {
           leadingIcon: presentation.label.leading,
           onOpen: _onOpen,
           menuStyle: MenuStyle(maximumSize: WidgetStatePropertyAll(menuSize)),
-          menuChildren: [
-            if (manageUsage != null)
-              MenuItemButton(
-                leadingIcon: const Icon(Icons.open_in_new, size: 16),
-                onPressed: manageUsage,
-                child: Text(context.l10n.accountsChatGptUsage),
-              ),
-            if (canSelect) ..._menuChildren(context, contentWidth, selected),
-          ],
+          menuChildren: canSelect
+              ? _menuChildren(context, contentWidth, selected)
+              : const [],
           child: Text(
-            manageUsage != null
-                ? '$selectedLabel · ${context.l10n.modelUsingChatGptPlan}'
-                : '${widget.fieldLabel} · $selectedLabel',
+            '${widget.fieldLabel} · $selectedLabel',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
         ),
       );
     }
-    final trigger = StudioMenuButton(
+    return StudioMenuButton(
       key: widget.selectorKey,
       tooltip: widget.tooltip ?? widget.unresolvedLabel ?? widget.fieldLabel,
       enabled: canSelect,
@@ -288,36 +249,6 @@ class _ModelRouteSelectorState extends State<ModelRouteSelector> {
       onOpen: _onOpen,
       menuChildren: _menuChildren(context, contentWidth, selected),
       child: presentation.label,
-    );
-    if (manageUsage == null) return trigger;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        trigger,
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              context.l10n.modelUsingChatGptPlan,
-              style: Theme.of(context).textTheme.labelMedium,
-            ),
-            Flexible(
-              child: TextButton(
-                style: TextButton.styleFrom(
-                  textStyle: Theme.of(context).textTheme.labelMedium,
-                  minimumSize: const Size(0, 32),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: ModelRouteSelector._usageButtonPadding,
-                  ),
-                ),
-                onPressed: manageUsage,
-                child: Text(context.l10n.accountsChatGptUsage),
-              ),
-            ),
-          ],
-        ),
-      ],
     );
   }
 

@@ -317,7 +317,7 @@ void main() {
     expect(native.usage.phase, AccountQueryPhase.unsupported);
     expect(native.usage.quotas, isEmpty);
     expect(find.byKey(const ValueKey('account-usage-check')), findsNothing);
-    expect(find.text('管理用量'), findsOneWidget);
+    expect(find.text('管理用量'), findsNothing);
     await screenshot('connection-$phase');
     await tapKey('account-model-sync');
     await untilObserved(graph.models.state, (state) {

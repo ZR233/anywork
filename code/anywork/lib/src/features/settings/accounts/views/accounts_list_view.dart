@@ -60,17 +60,14 @@ class AccountsListView extends StatelessWidget {
       spacing: 10,
       runSpacing: 8,
       children: [
-        SizedBox(
-          width: 180 * MediaQuery.textScalerOf(context).scale(1),
-          child: FilledButton.tonalIcon(
-            style: accountActionButtonStyle(context),
-            onPressed: value.canRefresh ? onRefreshAll : null,
-            icon: _AccountRefreshIcon(
-              refreshing:
-                  value.refreshing || value.phase == AccountListPhase.loading,
-            ),
-            label: Text(l10n.settingsRefreshUsage),
+        FilledButton.tonalIcon(
+          style: accountActionButtonStyle(context),
+          onPressed: value.canRefresh ? onRefreshAll : null,
+          icon: _AccountRefreshIcon(
+            refreshing:
+                value.refreshing || value.phase == AccountListPhase.loading,
           ),
+          label: Text(l10n.settingsRefreshUsage),
         ),
         FilledButton.icon(
           style: accountActionButtonStyle(context),
@@ -219,7 +216,8 @@ class AccountsListView extends StatelessWidget {
                           ],
                         ),
                       ),
-                    if (value.phase == AccountListPhase.ready)
+                    if (value.phase == AccountListPhase.ready &&
+                        value.search.trim().isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(left: 4),
                         child: Text(

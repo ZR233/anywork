@@ -41,7 +41,6 @@ class NativeAccountEditorView extends StatelessWidget {
     this.onRequestChatGptPlanConsent,
     this.onDiscardChatGptPendingRegistration,
     this.onSignOutChatGpt,
-    this.onOpenChatGptUsage,
     super.key,
   });
   final NativeAccountEditorPresentation value;
@@ -73,7 +72,6 @@ class NativeAccountEditorView extends StatelessWidget {
   final VoidCallback? onRequestChatGptPlanConsent;
   final VoidCallback? onDiscardChatGptPendingRegistration;
   final VoidCallback? onSignOutChatGpt;
-  final VoidCallback? onOpenChatGptUsage;
 
   @override
   Widget build(BuildContext context) {
@@ -142,7 +140,6 @@ class NativeAccountEditorView extends StatelessWidget {
                   onRequestPlanConsent: onRequestChatGptPlanConsent,
                   onDiscardPending: onDiscardChatGptPendingRegistration,
                   onSignOut: onSignOutChatGpt,
-                  onOpenUsage: onOpenChatGptUsage,
                 ),
                 const SizedBox(height: 20),
               ],
@@ -279,7 +276,6 @@ class _ChatGptConnection extends StatelessWidget {
     required this.onRequestPlanConsent,
     required this.onDiscardPending,
     required this.onSignOut,
-    required this.onOpenUsage,
   });
 
   final NativeAccountEditorPresentation value;
@@ -288,7 +284,6 @@ class _ChatGptConnection extends StatelessWidget {
   final VoidCallback? onRequestPlanConsent;
   final VoidCallback? onDiscardPending;
   final VoidCallback? onSignOut;
-  final VoidCallback? onOpenUsage;
 
   @override
   Widget build(BuildContext context) {
@@ -398,12 +393,6 @@ class _ChatGptConnection extends StatelessWidget {
                 key: const ValueKey('chatgpt-sign-out'),
                 onPressed: canAct ? onSignOut : null,
                 child: Text(l10n.accountsChatGptSignOut),
-              ),
-            if (saved != null || verified)
-              TextButton.icon(
-                onPressed: onOpenUsage,
-                icon: const Icon(Icons.open_in_new),
-                label: Text(l10n.accountsChatGptUsage),
               ),
           ],
         ),

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/composer/state/start_backend_view_state.dart';
 import 'package:anywork/src/features/conversation/composer/views/start_model_selector_view.dart';
@@ -7,36 +5,21 @@ import 'package:anywork/src/features/conversation/timeline/state/timeline_outcom
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_outcome_card.dart';
 import 'package:anywork/src/features/settings/statistics/widgets/cost_statistics_panel.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
-import 'package:anywork/src/platform/chatgpt_usage_launcher.dart';
-import 'package:anywork/src/platform/external_url_launcher.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/model_directory.dart';
 import 'package:anywork_client/models.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-Widget _host(
-  Widget Function(VoidCallback onManageUsage) build,
-  ExternalUrlLauncher launcher,
-) => ProviderScope(
-  overrides: [externalUrlLauncherProvider.overrideWithValue(launcher)],
-  child: MaterialApp(
-    locale: const Locale('en'),
-    localizationsDelegates: AppLocalizations.localizationsDelegates,
-    supportedLocales: AppLocalizations.supportedLocales,
-    home: Scaffold(
-      body: Consumer(
-        builder: (context, ref, _) =>
-            build(() => unawaited(openChatGptUsage(context, ref))),
-      ),
-    ),
-  ),
+Widget _host(Widget child) => MaterialApp(
+  locale: const Locale('en'),
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: Scaffold(body: child),
 );
 
 void main() {
   testWidgets('composer follows the selected admitted route', (tester) async {
-    final urls = <String>[];
     ModelSelectionAccount account(
       String id,
       String name, {
@@ -70,7 +53,7 @@ void main() {
     addTearDown(route.dispose);
     await tester.pumpWidget(
       _host(
-        (onManageUsage) => Align(
+        Align(
           alignment: Alignment.topLeft,
           child: ValueListenableBuilder(
             valueListenable: route,
@@ -86,11 +69,9 @@ void main() {
               onSelectModel: (id, _) => route.value = id,
               onSelectService: (_) {},
               onManageServices: () {},
-              onManageChatGptUsage: onManageUsage,
             ),
           ),
         ),
-        (url) async => urls.add(url),
       ),
     );
     final usingPlan = find.text('Using ChatGPT plan');
@@ -105,10 +86,9 @@ void main() {
     }
 
     await select('Plan model');
-    expect(usingPlan, findsOneWidget);
-    expect(manage, findsOneWidget);
-    await tester.tap(manage);
-    expect(urls, ['https://chatgpt.com/settings/usage']);
+    expect(route.value, 'plan');
+    expect(usingPlan, findsNothing);
+    expect(manage, findsNothing);
     await select('API model');
     expect(usingPlan, findsNothing);
     expect(manage, findsNothing);
@@ -118,89 +98,86 @@ void main() {
     expect(manage, findsNothing);
   });
 
-  testWidgets('cost summary exposes a single ChatGPT usage action', (
+  testWidgets('cost summary keeps account actions on the account card', (
     tester,
   ) async {
-    final urls = <String>[];
-    var refuseLaunch = false;
-    Future<void> launch(String url) async {
-      if (refuseLaunch) throw StateError('Cannot open browser');
-      urls.add(url);
-    }
-
-    Widget panel(VoidCallback? onManageUsage) => CostStatisticsPanel(
-      projection: null,
-      loading: false,
-      error: false,
-      groupBy: UsageCostGroupBy.account,
-      period: CostPeriod.lastWeek,
-      onManageChatGptUsage: onManageUsage,
-      onGroupByChanged: (_) {},
-      onPeriodChanged: (_) {},
+    await tester.pumpWidget(
+      _host(
+        CostStatisticsPanel(
+          projection: null,
+          loading: false,
+          error: false,
+          groupBy: UsageCostGroupBy.account,
+          period: CostPeriod.lastWeek,
+          onGroupByChanged: (_) {},
+          onPeriodChanged: (_) {},
+        ),
+      ),
     );
-    await tester.pumpWidget(_host((_) => panel(null), launch));
+    expect(find.byType(CostStatisticsPanel), findsOneWidget);
     expect(find.text('Manage usage'), findsNothing);
-    await tester.pumpWidget(_host(panel, launch));
-    expect(find.text('ChatGPT plan usage'), findsOneWidget);
-    expect(find.text('Manage usage'), findsOneWidget);
-    await tester.tap(find.text('Manage usage'));
-    expect(urls, ['https://chatgpt.com/settings/usage']);
-    refuseLaunch = true;
-    await tester.tap(find.text('Manage usage'));
-    await tester.pumpAndSettle();
-    expect(find.text('Could not open ChatGPT usage settings.'), findsOneWidget);
   });
 
-  testWidgets('typed plan limits make Manage usage the primary action', (
-    tester,
-  ) async {
-    final urls = <String>[];
-    final theme = pureStudioTheme(locale: const Locale('en'));
-    Future<void> showQuotaError(String code) async {
-      // Match the timeline JSON produced from a permanent provider failure.
-      final summary = parseTimelineOutcome({
-        'kind': 'failed',
-        'data': {
-          'failure': {
-            'category': 'provider',
-            'providerKind': 'quota',
-            'code': code,
-            'httpStatus': 429,
-            'message': 'Provider quota reached',
-            'retry': {'kind': 'permanent'},
+  testWidgets(
+    'typed plan limits explain recovery without another usage action',
+    (tester) async {
+      final theme = pureStudioTheme(locale: const Locale('en'));
+      Future<void> showError(
+        String code, {
+        String kind = 'quota',
+        int status = 429,
+      }) async {
+        // Match the timeline JSON produced from a permanent provider failure.
+        final summary = parseTimelineOutcome({
+          'kind': 'failed',
+          'data': {
+            'failure': {
+              'category': 'provider',
+              'providerKind': kind,
+              'code': code,
+              'httpStatus': status,
+              'message': 'Provider quota reached',
+              'retry': {'kind': 'permanent'},
+            },
           },
-        },
-      });
-      expect(summary.failure?.retryKind, StudioRetryDisposition.permanent.name);
-      await tester.pumpWidget(
-        _host(
-          (onManageUsage) => Theme(
-            data: theme,
-            child: TimelineErrorCard.failure(
-              itemId: code,
-              summary: summary,
-              onManageChatGptUsage: onManageUsage,
+        });
+        expect(
+          summary.failure?.retryKind,
+          StudioRetryDisposition.permanent.name,
+        );
+        await tester.pumpWidget(
+          _host(
+            Theme(
+              data: theme,
+              child: TimelineErrorCard.failure(itemId: code, summary: summary),
             ),
           ),
-          (url) async => urls.add(url),
-        ),
-      );
-      expect(tester.takeException(), isNull, reason: 'rendering $code');
-    }
+        );
+        expect(tester.takeException(), isNull, reason: 'rendering $code');
+      }
 
-    // Ordinary API quota is not an indication of ChatGPT plan usage.
-    await showQuotaError('insufficient_quota');
-    expect(find.text('Manage usage'), findsNothing);
-    for (final code in [
-      'subscription_sharing_usage_limit_exceeded',
-      'subscription_sharing_workplace_individual_usage_limit_exceeded',
-    ]) {
-      await showQuotaError(code);
-      expect(find.text('ChatGPT plan usage limit reached'), findsOneWidget);
-      final manage = find.widgetWithText(FilledButton, 'Manage usage');
-      expect(manage, findsOneWidget);
-      await tester.tap(manage);
-    }
-    expect(urls, List.filled(2, 'https://chatgpt.com/settings/usage'));
-  });
+      await showError(
+        'subscription_sharing_user_not_eligible',
+        kind: 'authorization',
+        status: 403,
+      );
+      expect(find.textContaining('Switch accounts.'), findsOneWidget);
+      expect(find.text('Manage usage'), findsNothing);
+      // Ordinary API quota is not an indication of ChatGPT plan usage.
+      await showError('insufficient_quota');
+      expect(find.text('Manage usage'), findsNothing);
+      for (final code in [
+        'subscription_sharing_usage_limit_exceeded',
+        'subscription_sharing_workplace_individual_usage_limit_exceeded',
+      ]) {
+        await showError(code);
+        expect(find.text('ChatGPT plan usage limit reached'), findsOneWidget);
+        expect(find.text('Manage usage'), findsNothing);
+        expect(
+          find.textContaining('Manage usage from Accounts'),
+          findsOneWidget,
+        );
+      }
+    },
+  );
 }

@@ -6499,16 +6499,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsChatGptPlanConfirmationSaveFailed => '无法保存你的确认。';
 
   @override
-  String get modelUsingChatGptPlan => '正在使用 ChatGPT 订阅';
-
-  @override
-  String get chatGptPlanUsageSummary => 'ChatGPT 订阅用量';
-
-  @override
   String get chatGptPlanLimitReached => '已达到 ChatGPT 订阅用量上限';
 
   @override
-  String get chatGptPlanLimitManageHint => '请先在 ChatGPT 中管理用量，再刷新模型以重新检查使用资格。';
+  String get chatGptPlanIneligible => '当前账号或工作区无法使用 ChatGPT 订阅，请切换账号。';
+
+  @override
+  String get chatGptPlanLimitManageHint => '请在账号列表中管理用量，然后刷新模型。';
 
   @override
   String get accountsChatGptReauthorize => '重新授权';
@@ -6548,10 +6545,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get accountsChatGptOpenSettingsFailed => '无法打开 ChatGPT 设置。';
-
-  @override
-  String get accountsChatGptCostExplanation =>
-      'ChatGPT 未报告的实际费用显示为未知；标准费用是 API 参考价，不代表扣款。';
 
   @override
   String get accountsChatGptApiKeyRequired => '切换到 API 密钥认证时，请输入新的 API 密钥。';

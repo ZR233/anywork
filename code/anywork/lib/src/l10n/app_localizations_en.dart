@@ -6836,17 +6836,15 @@ class AppLocalizationsEn extends AppLocalizations {
       'Could not save your acknowledgement.';
 
   @override
-  String get modelUsingChatGptPlan => 'Using ChatGPT plan';
-
-  @override
-  String get chatGptPlanUsageSummary => 'ChatGPT plan usage';
-
-  @override
   String get chatGptPlanLimitReached => 'ChatGPT plan usage limit reached';
 
   @override
+  String get chatGptPlanIneligible =>
+      'ChatGPT plan usage is unavailable for this account or workspace. Switch accounts.';
+
+  @override
   String get chatGptPlanLimitManageHint =>
-      'Manage usage in ChatGPT before refreshing models to check access again.';
+      'Manage usage from Accounts, then refresh models.';
 
   @override
   String get accountsChatGptReauthorize => 'Reauthorize';
@@ -6888,10 +6886,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get accountsChatGptOpenSettingsFailed =>
       'Could not open ChatGPT settings.';
-
-  @override
-  String get accountsChatGptCostExplanation =>
-      'Actual charges are unknown unless reported by ChatGPT. Standard cost is an API price reference, not a charge.';
 
   @override
   String get accountsChatGptApiKeyRequired =>

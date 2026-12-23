@@ -379,6 +379,7 @@ final _previewAccounts = [
   ModelSelectionAccount(
     id: 'preview-account',
     name: 'OpenAI（预览）',
+    usesChatGptPlan: true,
     brandKey: 'openai',
     billingKind: null,
     models: const [

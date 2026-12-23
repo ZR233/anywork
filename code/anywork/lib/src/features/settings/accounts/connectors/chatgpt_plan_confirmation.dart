@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:anywork_client/models.dart' show ChatGptPlanAcknowledgedCommand;
@@ -7,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
-import '../../../../platform/chatgpt_usage_launcher.dart';
 import '../../../../presentation/providers/client_provider.dart';
 import '../view_models/account_editor_view_model.dart';
 
@@ -38,26 +36,21 @@ Future<void> confirmSavedChatGptPlan(
       return;
     }
     final l10n = AppLocalizations.of(context);
-    final manage = await showDialog<bool>(
+    final acknowledged = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => AlertDialog(
         title: Text(l10n.accountsChatGptPlanConfirmed),
         content: Text(l10n.accountsChatGptPlanConfirmedDetails),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(l10n.accountsChatGptUsage),
-          ),
           FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
+            onPressed: () => Navigator.pop(dialogContext, true),
             child: Text(l10n.accountsChatGptPlanGotIt),
           ),
         ],
       ),
     );
-    if (!context.mounted || manage == null || !sourceCurrent()) return;
-    if (manage) unawaited(openChatGptUsage(context, ref));
+    if (!context.mounted || acknowledged != true || !sourceCurrent()) return;
     await commands.applySettingsField(ChatGptPlanAcknowledgedCommand(userKey));
   } catch (_) {
     if (context.mounted && sourceCurrent()) {

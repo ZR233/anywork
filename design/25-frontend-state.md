@@ -575,9 +575,9 @@ ChatGPT 账号的列表身份与连接状态来自权威账号摘要的无令牌
 
 ### ChatGPT plan 呈现与确认
 
-「Using ChatGPT plan」与「Manage usage」共用模型路由呈现层的 `usesChatGptPlan` 判定：只在选中已准入的订阅路由时显示，API Key 与未准入订阅不显示，也不在每个模型分组重复添加；账号设置与统计用量页提供同一入口，复用既有 `chatGptManageUsageUrl` 常量与系统浏览器打开封装。
+「Manage usage」只在已授权使用订阅的 ChatGPT 账号列表卡片提供，复用既有 `chatGptManageUsageUrl` 与系统浏览器打开封装。模型选择器保留账号与模型身份，不追加订阅说明。统计页只展示统计数据。
 
-首次成功启用 plan 只在账号与凭据提交成功、且已保存账号确有订阅权限之后提示一次「You're using your ChatGPT plan」，提供「Got it」与「Manage usage」；确认事实写入 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证) 的持久化 UI 偏好，按已验证 `issuer + subject` 摘要隔离，取消、保存失败或无权限不记录，同一用户重登、刷新或重启不重复。限额与不可用错误用类型化 SIWC 错误投影，`Manage usage` 为主操作，不自动换计费、不猜重置时间、不自动重新授权；退出未获远端确认时保留在 ChatGPT 设置中断开的提示。
+首次成功启用 plan 只在账号与凭据提交成功、且已保存账号确有订阅权限之后提示一次「You're using your ChatGPT plan」，提供「Got it」；确认事实写入 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证) 的持久化 UI 偏好，按已验证 `issuer + subject` 摘要隔离，取消、保存失败或无权限不记录，同一用户重登、刷新或重启不重复。限额与不可用错误用类型化 SIWC 错误投影，限额时指引用户从账号列表管理用量，资格受限时提示切换账号，不自动换计费、不猜重置时间、不自动重新授权；退出未获远端确认时保留在 ChatGPT 设置中断开的提示。
 
 ## 25.15 会话、草稿与呈现分域
 

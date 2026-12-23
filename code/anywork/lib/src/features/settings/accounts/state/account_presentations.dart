@@ -23,6 +23,7 @@ enum AccountBalanceHealth { unknown, sufficient, insufficient }
 enum AccountListPhase { loading, ready, failed }
 
 enum AccountRowAction {
+  manageChatGptUsage,
   refresh,
   setDefault,
   edit,

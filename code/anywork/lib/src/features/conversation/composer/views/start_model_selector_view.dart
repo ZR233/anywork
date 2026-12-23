@@ -14,7 +14,6 @@ class StartModelSelectorView extends StatelessWidget {
     required this.onSelectModel,
     required this.onSelectService,
     required this.onManageServices,
-    this.onManageChatGptUsage,
     this.inMenu = false,
     super.key,
   });
@@ -23,7 +22,6 @@ class StartModelSelectorView extends StatelessWidget {
   final void Function(String accountId, String modelId) onSelectModel;
   final ValueChanged<String?> onSelectService;
   final VoidCallback onManageServices;
-  final VoidCallback? onManageChatGptUsage;
   final bool inMenu;
 
   double measureInlineWidth(BuildContext context) =>
@@ -78,7 +76,6 @@ class StartModelSelectorView extends StatelessWidget {
           : l10n.statusModelRouteUnavailable,
       labelMaxWidth: isAcp ? 160 : 140,
       inMenu: inMenu,
-      onManageChatGptUsage: onManageChatGptUsage,
       searchKey: const ValueKey('start-model-search'),
       menuFooter: _menuFooter,
     );

@@ -23,7 +23,6 @@ class AccountDetailsView extends StatelessWidget {
     required this.onSetDefault,
     this.onEnabledChanged,
     required this.onRefreshUsage,
-    this.onOpenChatGptUsage,
     required this.onBillingChanged,
     required this.onResetBilling,
     required this.onSyncModels,
@@ -42,7 +41,6 @@ class AccountDetailsView extends StatelessWidget {
   final VoidCallback onSetDefault;
   final ValueChanged<bool>? onEnabledChanged;
   final VoidCallback onRefreshUsage;
-  final VoidCallback? onOpenChatGptUsage;
   final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onSyncModels;
@@ -89,7 +87,6 @@ class AccountDetailsView extends StatelessWidget {
             value: value,
             onEdit: this.value.canEdit ? onEdit : null,
             onRefreshUsage: onRefreshUsage,
-            onOpenChatGptUsage: onOpenChatGptUsage,
             onBillingChanged: onBillingChanged,
             onResetBilling: onResetBilling,
             onSyncModels: onSyncModels,
@@ -271,7 +268,6 @@ class _NativeDetails extends StatelessWidget {
     required this.value,
     required this.onEdit,
     required this.onRefreshUsage,
-    this.onOpenChatGptUsage,
     required this.onBillingChanged,
     required this.onResetBilling,
     required this.onSyncModels,
@@ -281,7 +277,6 @@ class _NativeDetails extends StatelessWidget {
   final NativeAccountDetailsPresentation value;
   final VoidCallback? onEdit;
   final VoidCallback onRefreshUsage;
-  final VoidCallback? onOpenChatGptUsage;
   final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onSyncModels;
@@ -295,7 +290,8 @@ class _NativeDetails extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (connection == null)
+        if (connection == null &&
+            value.usage.phase != AccountQueryPhase.unsupported)
           Padding(
             padding: const EdgeInsets.only(bottom: 24),
             child: Card(
@@ -426,23 +422,14 @@ class _NativeDetails extends StatelessWidget {
                   ),
                 ],
               ),
-              const Divider(),
-              if (connection != null) ...[
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton.icon(
-                    onPressed: onOpenChatGptUsage,
-                    icon: const Icon(Icons.open_in_new),
-                    label: Text(l10n.accountsChatGptUsage),
-                  ),
-                ),
-                Text(l10n.accountsChatGptCostExplanation),
-              ] else
+              if (connection == null) ...[
+                const Divider(),
                 AccountBillingControl(
                   value: value.billing,
                   onChanged: onBillingChanged,
                   onReset: onResetBilling,
                 ),
+              ],
               if (value.advanced.isNotEmpty) const Divider(),
               if (value.advanced.isNotEmpty)
                 ExpansionTile(

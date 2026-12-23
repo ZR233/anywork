@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../platform/chatgpt_usage_launcher.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../app/routing/app_route.dart';
 import '../state/account_presentations.dart';
@@ -112,6 +113,8 @@ class _AccountsConnectorState extends ConsumerState<AccountsConnector> {
             ).go(context),
             onRowAction: (key, action) {
               switch (action) {
+                case AccountRowAction.manageChatGptUsage:
+                  unawaited(openChatGptUsage(context, ref));
                 case AccountRowAction.refresh:
                   unawaited(owner.refresh(key));
                 case AccountRowAction.upgrade:

@@ -358,8 +358,7 @@ void main() {
       expect(find.byKey(const ValueKey('account-usage-check')), findsNothing);
       expect(find.textContaining('%'), findsNothing);
       expect(transport.queries, 0);
-      await method('管理用量');
-      expect(openedLinks, ['https://chatgpt.com/settings/usage']);
+      expect(find.text('管理用量'), findsNothing);
 
       await openEditor();
       expect(find.text('已连接，未授权使用订阅'), findsOneWidget);
@@ -401,6 +400,11 @@ void main() {
       );
       final storedAcknowledgements = await confirmedUsers();
       expect(storedAcknowledgements, hasLength(1));
+      router.go(const SettingsRoute().location);
+      await tester.pumpAndSettle();
+      expect(find.text('管理用量'), findsOneWidget);
+      await method('管理用量');
+      expect(openedLinks, ['https://chatgpt.com/settings/usage']);
 
       await openEditor();
       expect(
@@ -593,19 +597,14 @@ void main() {
           expect(await confirmedUsers(), storedAcknowledgements);
         } else {
           expect(planConfirmed, findsOneWidget);
-          await tester.tap(
-            find.descendant(
-              of: find.byType(AlertDialog),
-              matching: find.text('管理用量'),
-            ),
-          );
+          expect(find.text('管理用量'), findsNothing);
+          await confirm();
           await observe(
             graph.client.settings.source,
             (value) =>
                 value.canonical?.general.chatGptPlanAcknowledgedUsers.length ==
                 2,
           );
-          expect(openedLinks.last, 'https://chatgpt.com/settings/usage');
           expect(await confirmedUsers(), hasLength(2));
         }
       }
