@@ -161,10 +161,6 @@ pub(in crate::thread) enum UserCommand {
 }
 
 impl UserCommand {
-    pub(in crate::thread) fn reject(self) {
-        self.reject_with(ThreadError::Closed);
-    }
-
     pub(in crate::thread) fn reject_with(self, error: ThreadError) {
         match self {
             Self::SubmitExternal(_, _, _, reply) => {

@@ -185,9 +185,6 @@ impl Owner {
         if self.model_boundary_open() && !(starting_next_step && self.turn_admission_held()) {
             return Ok(true);
         }
-        if self.state.model_execution.take().is_some() {
-            self.publish_snapshot();
-        }
         self.note_execution_waiting();
         Ok(false)
     }

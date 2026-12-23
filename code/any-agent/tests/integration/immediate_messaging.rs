@@ -2514,8 +2514,7 @@ async fn run_steer_group(
         false,
     );
     if group == SteerGroup::Backoff {
-        // The parked wait receipt is the JoinNext equivalent: the insertion has to wake the wait
-        // and reach the next execute.
+        // The insertion must wake the parked turn and reach the next model call.
         ledger.check(
             &format!("{label}/join_next_T2_p95"),
             Duration::from_millis(30),
@@ -4524,8 +4523,7 @@ enum SustainedOldShape {
     /// The old request waits for its first packet and stops when the runtime withdraws it.
     #[default]
     FirstPacket,
-    /// The old request parks on an explicit wait tool call, the JoinNext-like wake an insertion
-    /// reaches.
+    /// The new input wakes a turn parked by an explicit wait tool call.
     WaitTool,
 }
 
@@ -5976,7 +5974,7 @@ async fn auto_wait_steer(shape: AutoWaitShape, iterations: usize, ledger: &mut T
     );
 }
 
-/// JoinNext-like insertion variant under actual preview pressure: the real preview Program sources
+/// Insertion into a waiting turn under preview pressure. The real preview Program sources
 /// keep reporting while every round parks the old request on the explicit `wait` tool call and
 /// measures how long an insertion needs to reach the execute that carries it.
 async fn sustained_join_next_pressure(
