@@ -4,7 +4,6 @@ use std::time::Duration;
 
 fn configured_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, ChatGptAuthError> {
     builder
-        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(30))
@@ -66,40 +65,33 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn oauth_client_connects_directly_even_if_a_proxy_was_configured() {
-        let proxy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        proxy.set_nonblocking(true).unwrap();
-        let target = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    async fn oauth_client_preserves_configured_https_proxy() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let builder = reqwest::Client::builder()
-            .proxy(reqwest::Proxy::all(proxy_url).unwrap())
+            .proxy(
+                reqwest::Proxy::https(format!("http://{}", proxy.local_addr().unwrap())).unwrap(),
+            )
             .resolve("auth.openai.com", target.local_addr().unwrap());
         let client = configured_client(builder).unwrap();
-        let send = tokio::spawn(async move {
-            client
-                .get("https://auth.openai.com/.well-known/openid-configuration")
-                .send()
-                .await
-        });
-        // The target receives a TLS connection; it is deliberately not a TLS server.
-        let (socket, _) = tokio::time::timeout(Duration::from_secs(5), target.accept())
-            .await
-            .expect("OAuth client did not connect directly")
-            .unwrap();
-        drop(socket);
-        assert!(
-            tokio::time::timeout(Duration::from_secs(5), send)
-                .await
-                .expect("OAuth request did not terminate")
-                .unwrap()
-                .is_err()
-        );
-        assert_eq!(
-            proxy.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock,
-            "the OAuth request must not reach the proxy"
-        );
+        let send = client
+            .get("https://auth.openai.com/.well-known/openid-configuration")
+            .send();
+        let observe = async {
+            let (socket, _) = tokio::select! {
+                result = proxy.accept() => result.unwrap(),
+                _ = target.accept() => panic!("OAuth client ignored the configured proxy"),
+            };
+            let mut line = String::new();
+            BufReader::new(socket).read_line(&mut line).await.unwrap();
+            assert_eq!(line, "CONNECT auth.openai.com:443 HTTP/1.1\r\n");
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (result, ()) = tokio::join!(send, observe);
+            assert!(result.is_err(), "the test proxy closes before TLS");
+        })
+        .await
+        .unwrap();
     }
 }

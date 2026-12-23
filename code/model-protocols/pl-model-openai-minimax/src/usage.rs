@@ -152,7 +152,6 @@ async fn query_at(
         .filter(|token| !token.is_empty())
         .ok_or(UsageError::MissingCredential)?;
     let client = reqwest::Client::builder()
-        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(REQUEST_TIMEOUT)
