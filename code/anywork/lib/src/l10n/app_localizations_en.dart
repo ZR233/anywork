@@ -9982,6 +9982,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get costAllTime => 'All time';
 
   @override
+  String get costToday => 'Today';
+
+  @override
   String get costLastWeek => 'Last 7 days';
 
   @override

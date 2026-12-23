@@ -14,15 +14,53 @@ import '../state/statistics_view_state.dart';
 import '../view_models/statistics_view_model.dart';
 import '../views/statistics_view.dart';
 
+({int? startUtc, int? endUtc}) costPeriodTimeRange(
+  CostPeriod period,
+  DateTime now,
+) {
+  final localNow = now.isUtc ? now.toLocal() : now;
+  final nowUtc = localNow.toUtc().millisecondsSinceEpoch ~/ 1000;
+  switch (period) {
+    case CostPeriod.today:
+      final localMidnight = DateTime(
+        localNow.year,
+        localNow.month,
+        localNow.day,
+      );
+      final startUtc = localMidnight.toUtc().millisecondsSinceEpoch ~/ 1000;
+      // The ledger end is exclusive. Include the current second and keep the
+      // interval nonempty even at midnight or across a local clock change.
+      final endUtc = nowUtc >= startUtc ? nowUtc + 1 : startUtc + 1;
+      return (startUtc: startUtc, endUtc: endUtc);
+    case CostPeriod.lastWeek:
+      return (
+        startUtc: nowUtc - const Duration(days: 7).inSeconds,
+        endUtc: nowUtc,
+      );
+    case CostPeriod.last30Days:
+      return (
+        startUtc: nowUtc - const Duration(days: 30).inSeconds,
+        endUtc: nowUtc,
+      );
+    case CostPeriod.allTime:
+      return (startUtc: null, endUtc: null);
+  }
+}
+
 /// Connects shell-provided visibility to the SDK-only repository demand lease.
 ///
 /// Every panel subscribes to its own projection and keeps the pure child it
 /// already built while that projection is unchanged, so a publication that
 /// touches one partition never rebuilds another panel or an unchanged row.
 class StatisticsConnector extends ConsumerStatefulWidget {
-  const StatisticsConnector({required this.visible, super.key});
+  const StatisticsConnector({
+    required this.visible,
+    this.now = DateTime.now,
+    super.key,
+  });
 
   final bool visible;
+  final DateTime Function() now;
 
   @override
   ConsumerState<StatisticsConnector> createState() =>
@@ -32,21 +70,21 @@ class StatisticsConnector extends ConsumerStatefulWidget {
 class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
   var _groupBy = UsageCostGroupBy.model;
   var _period = CostPeriod.lastWeek;
-  var _endUtc = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+  late DateTime _now = widget.now();
 
   CostLedgerProjection? _lastProjection;
   UsageCostGroupBy? _lastGroupBy;
+  CostPeriod? _lastPeriod;
 
-  CostLedgerQuery get _query => (
-    sessionId: null,
-    groupBy: _groupBy,
-    startUtc: switch (_period) {
-      CostPeriod.lastWeek => _endUtc - const Duration(days: 7).inSeconds,
-      CostPeriod.last30Days => _endUtc - const Duration(days: 30).inSeconds,
-      CostPeriod.allTime => null,
-    },
-    endUtc: _period == CostPeriod.allTime ? null : _endUtc,
-  );
+  CostLedgerQuery get _query {
+    final range = costPeriodTimeRange(_period, _now);
+    return (
+      sessionId: null,
+      groupBy: _groupBy,
+      startUtc: range.startUtc,
+      endUtc: range.endUtc,
+    );
+  }
 
   @override
   void initState() {
@@ -57,6 +95,7 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
   @override
   void didUpdateWidget(covariant StatisticsConnector oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!oldWidget.visible && widget.visible) _now = widget.now();
     if (oldWidget.visible != widget.visible) _applyVisibility();
   }
 
@@ -70,15 +109,16 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
   void _onGroupByChanged(UsageCostGroupBy value) =>
       setState(() => _groupBy = value);
 
-  void _onPeriodChanged(CostPeriod value) => setState(() => _period = value);
+  void _onPeriodChanged(CostPeriod value) => setState(() {
+    _period = value;
+    _now = widget.now();
+  });
 
   void _refresh() {
     final section = ref.read(statisticsViewModelProvider).section;
     final isCosts = section == StatisticsSection.costs;
+    setState(() => _now = widget.now());
     if (widget.visible && isCosts) ref.invalidate(costLedgerProvider(_query));
-    setState(
-      () => _endUtc = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
-    );
     if (!isCosts) ref.read(statisticsViewModelProvider.notifier).refresh();
   }
 
@@ -98,18 +138,30 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
     if (ledger?.value case final projection?) {
       _lastProjection = projection;
       _lastGroupBy = _groupBy;
+      _lastPeriod = _period;
     }
+    // Retain the previous result while switching periods, but not after a
+    // different period's query fails: its amounts do not describe this view.
+    final reuseLastProjection =
+        ledger != null &&
+        ledger.value == null &&
+        _lastProjection != null &&
+        (!ledger.hasError || _lastPeriod == _period);
+    final displayProjection = reuseLastProjection
+        ? _lastProjection
+        : ledger?.value;
     // These are display projections only. Do not acquire unrelated directory
     // demands while the costs pane is hidden.
-    final displayGroup = ledger?.value == null ? _lastGroupBy : _groupBy;
+    final displayGroup = reuseLastProjection ? _lastGroupBy : _groupBy;
     final accountNames =
-        ledger != null && displayGroup == UsageCostGroupBy.account
+        displayProjection != null && displayGroup == UsageCostGroupBy.account
         ? {
             for (final account in ref.watch(accountsStateProvider).accounts)
               account.identity.accountId: account.name,
           }
         : const <String, String>{};
-    final showAgents = ledger != null && displayGroup == UsageCostGroupBy.agent;
+    final showAgents =
+        displayProjection != null && displayGroup == UsageCostGroupBy.agent;
     if (showAgents) ref.watch(agentDirectoryDemandProvider);
     final agents = showAgents
         ? ref.watch(projectStoreProvider).agents?.values.toList() ??
@@ -132,8 +184,8 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
         costStatistics: ledger == null
             ? null
             : CostStatisticsPanel(
-                projection: ledger.value ?? _lastProjection,
-                snapshotGroupBy: ledger.value == null ? _lastGroupBy : _groupBy,
+                projection: displayProjection,
+                snapshotGroupBy: displayGroup,
                 accountNames: accountNames,
                 agents: agents,
                 loading: ledger.isLoading,
