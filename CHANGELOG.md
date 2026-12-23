@@ -22,6 +22,19 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.111.0](https://github.com/ZR233/anywork/compare/v6.110.0...v6.111.0) (2026-12-23)
+
+
+### Bug Fixes
+
+* **studio:** 模型回执到达前保留已完成输出的身份，避免重复写入历史 ([#979](https://github.com/ZR233/anywork/issues/979)) ([2701aa1](https://github.com/ZR233/anywork/commit/2701aa1edef7e272490e84902ab6d009823dea51))
+* **studio:** 让 ChatGPT 订阅和 MiniMax 用量请求遵循系统代理 ([#980](https://github.com/ZR233/anywork/issues/980)) ([c28c9f5](https://github.com/ZR233/anywork/commit/c28c9f5e697bf6a3b6f4f21fde5ebbb605bffee1))
+
+
+### Refactoring
+
+* **test:** 精简 Rust 工作区测试并将性能基准移出 CI ([#976](https://github.com/ZR233/anywork/issues/976)) ([18a85d3](https://github.com/ZR233/anywork/commit/18a85d3851710523d07bea51d008c9d0b92e4180))
+
 ## [6.110.0](https://github.com/ZR233/anywork/compare/v6.109.0...v6.110.0) (2026-12-23)
 
 
