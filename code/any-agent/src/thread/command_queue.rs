@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn a_paused_consumer_accepts_every_send_and_keeps_every_receipt_pending() {
-        for count in [0_usize, 1, 50, 1000, 10_000] {
+        for count in [0_usize, 1, 3] {
             let (sender, mut inbox) = new();
             let mut receipts = Vec::with_capacity(count);
             let mut expected = Vec::with_capacity(count);

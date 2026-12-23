@@ -1059,28 +1059,26 @@ async fn generic_background_connection_restarts_without_replaying_sessions_or_pr
         );
         for (stable, expected_attempt) in [(false, 2), (true, 1)] {
             let old_pid = fixture.pid("pid")?;
+            let account = fixture.runtime.accounts.acp_accounts.inner.lock().slots["business-peer"]
+                .connection
+                .as_ref()
+                .expect("ready account")
+                .clone();
+            // Session setup runs on the real clock. Anchor uptime at the stop boundary.
             tokio::time::pause();
-            tokio::time::advance(Duration::from_secs(if stable { 60 } else { 59 })).await;
-            tokio::time::resume();
+            *account.initialized_at.lock() = Some(
+                tokio::time::Instant::now() - Duration::from_secs(if stable { 60 } else { 59 }),
+            );
             if !stable {
-                // Inject the observed stop boundary before a delayed physical exit.
-                // Cleanup crossing 60 seconds must not reset this short-lived instance.
-                let account =
-                    fixture.runtime.accounts.acp_accounts.inner.lock().slots["business-peer"]
-                        .connection
-                        .as_ref()
-                        .expect("ready account")
-                        .clone();
                 fixture
                     .runtime
                     .accounts
                     .acp_accounts
                     .inner
                     .connection_state(&account, AcpConnectionState::Stopping);
-                tokio::time::pause();
                 tokio::time::advance(Duration::from_secs(10)).await;
-                tokio::time::resume();
             }
+            tokio::time::resume();
             assert!(
                 std::process::Command::new("/bin/kill")
                     .args(["-KILL", &old_pid.to_string()])

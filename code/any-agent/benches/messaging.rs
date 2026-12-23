@@ -1289,9 +1289,6 @@ fn steer_latency_report() {
         } else {
             println!("group=long_wait_10s skipped=scenario_filter");
         }
-        println!(
-            "group=sdk_entry_supplement note=the_studio_submitPrompt_entry_is_measured_in_pl-studio-runtime/tests/runtime_conversation_feed.rs; this_file_covers_the_any-agent_entry_only"
-        );
         ledger.finish("steer_latency");
     });
 }
@@ -5779,7 +5776,7 @@ async fn owner_sustained_stress_report_async() {
     let variant_trials = env_usize("ANYWORK_SUSTAINED_VARIANT_TRIALS", SUSTAINED_VARIANT_TRIALS);
     let filter = scenario_filter().map_or_else(|| "all".to_owned(), |names| names.join("+"));
     println!(
-        "report=owner_sustained_stress runtime=multi_thread workers=2 sources={sources} seconds={seconds} updates_per_second={updates_per_second} variant_trials={variant_trials} trial_period_s=1 report_interval_s={} first_packet_wait_s={} preview_bytes={SUSTAINED_PREVIEW_BYTES} scenario_filter={filter} note=ignored_run_alone_in_release_because_it_drives_the_real_clock",
+        "report=owner_sustained_stress runtime=multi_thread workers=2 sources={sources} seconds={seconds} updates_per_second={updates_per_second} variant_trials={variant_trials} trial_period_s=1 report_interval_s={} first_packet_wait_s={} preview_bytes={SUSTAINED_PREVIEW_BYTES} scenario_filter={filter} note=run_alone_in_release_because_it_drives_the_real_clock",
         SUSTAINED_PROGRESS_INTERVAL.as_secs(),
         SUSTAINED_FIRST_PACKET_WAIT.as_secs(),
     );
