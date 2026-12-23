@@ -280,21 +280,26 @@ impl StudioCompaction {
             super::capabilities::refresh(&request, &mut facts).await;
         }
         inputs.include_keys(&frozen, &[LATEST_RECEIPT]);
-        let recovery =
-            if self.recover_native_checkpoint && contains_checkpoint(&request.committed_context) {
-                if request.compaction_applied {
-                    return Err(missing_pair());
-                }
-                Some(
-                    retained_pair(&self.checkpoint_history, &request.committed_context)
-                        .await
-                        .ok_or_else(missing_pair)?,
-                )
-            } else {
-                None
-            };
+        let recovery = if self.recover_native_checkpoint
+            && contains_checkpoint(&request.committed_context)
+            && self
+                .model
+                .validate_context_origin(&request.committed_context)
+                .is_err()
+        {
+            if request.compaction_applied {
+                return Err(missing_pair());
+            }
+            Some(
+                retained_pair(&self.checkpoint_history, &request.committed_context)
+                    .await
+                    .ok_or_else(missing_pair)?,
+            )
+        } else {
+            None
+        };
         let keep = if recovery.is_some() {
-            // The normal estimator encodes the checkpoint, which SIWC forbids.
+            // The normal estimator cannot encode a foreign checkpoint.
             false
         } else if request.compaction_applied
             || request

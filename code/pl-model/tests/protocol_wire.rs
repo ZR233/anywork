@@ -4073,7 +4073,7 @@ async fn disabled_policy_uses_text_summary_even_when_service_declares_native_sup
 }
 
 #[test]
-fn siwc_uses_text_summary_and_rejects_foreign_native_checkpoints() {
+fn siwc_resolves_native_compaction_and_rejects_unbound_checkpoints() {
     use pl_model::config::{
         AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig, RemoteCompactionPolicy,
         ResolvedCompactionMode,
@@ -4120,9 +4120,19 @@ fn siwc_uses_text_summary_and_rejects_foreign_native_checkpoints() {
     let with_checkpoint = CompletionRequest::builder().input(retained_history).build();
     let text_only = request("Retained text summary");
 
-    for policy in [
-        RemoteCompactionPolicy::Auto,
-        RemoteCompactionPolicy::Disabled,
+    for (policy, mode) in [
+        (
+            RemoteCompactionPolicy::Auto,
+            ResolvedCompactionMode::NativeRemoteV2,
+        ),
+        (
+            RemoteCompactionPolicy::Enabled,
+            ResolvedCompactionMode::NativeRemoteV2,
+        ),
+        (
+            RemoteCompactionPolicy::Disabled,
+            ResolvedCompactionMode::TextSummary,
+        ),
     ] {
         config
             .accounts
@@ -4131,8 +4141,8 @@ fn siwc_uses_text_summary_and_rejects_foreign_native_checkpoints() {
             .remote_compaction_policy = policy;
         let route = config.resolve_route(role.clone(), &selection).unwrap();
         assert_eq!(route.remote_compaction_policy, policy);
-        assert_eq!(route.compaction_mode, ResolvedCompactionMode::TextSummary);
-        assert!(!route.endpoint.service_capabilities.remote_compaction);
+        assert_eq!(route.compaction_mode, mode);
+        assert!(route.endpoint.service_capabilities.remote_compaction);
         assert_eq!(route.endpoint.base_url, CHATGPT_RESOURCE);
         assert!(route.endpoint.chatgpt_subscription().is_some());
 
@@ -4160,18 +4170,6 @@ fn siwc_uses_text_summary_and_rejects_foreign_native_checkpoints() {
         let input = request.body["input"].as_array().unwrap();
         assert!(input.iter().all(|item| item["type"] != "compaction"));
         assert_eq!(input[0]["content"][0]["text"], "Retained text summary");
-    }
-
-    let account = config.accounts.get_mut(&account_id).unwrap();
-    account.remote_compaction_policy = RemoteCompactionPolicy::Enabled;
-    for failure in [
-        account.validate_declarations(&account_id).unwrap_err(),
-        config.resolve_route(role, &selection).unwrap_err(),
-    ] {
-        assert!(
-            failure.to_string().contains("choose Auto or Disabled"),
-            "{failure}"
-        );
     }
 }
 

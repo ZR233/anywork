@@ -12,15 +12,6 @@ impl ModelRuntime {
     /// # Errors
     /// Rejects incompatible native material without rewriting or dropping history.
     pub fn validate_context(&self, items: &[ModelContextItem]) -> Result<()> {
-        if self.endpoint.chatgpt_subscription().is_some()
-            && items
-                .iter()
-                .any(|item| matches!(item, ModelContextItem::Compaction { .. }))
-        {
-            return Err(PureError::ConfigError(
-                "ChatGPT cannot use a native checkpoint; rebuild from retained history, start a new session, or restore context manually".into(),
-            ));
-        }
         self.codec
             .validate_context_items(self.model().extra.binding.transport.protocol, items)
     }

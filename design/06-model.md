@@ -325,10 +325,10 @@ Native 账号的 `enabled` 是独立于单模型开关的执行准入条件，�
 - 用户可按账号和模型保存正整数阈值，最大为最大上下文的 90%（含边界，向下取整）。新阈值超限会提示修改。目录之后降容会约束生效阈值，保留用户原设置。删除覆盖即恢复当时的目录默认。最大输出只描述一次生成的输出限制。
 - **请求期冻结**：每次模型调用在请求准备阶段将已解析的 `context_window`、`max_context_window` 与 `auto_compact_limit` 一并冻结到请求及结果回执中，历史记录解码时若缺失这些可选字段则保持为未知，绝不读取当前目录或当前配置回填历史。
 - **账号级远程压缩**：阈值决定何时压缩，账号策略独立决定如何压缩。Model 在绑定时按当前线协议、经过验证的资源能力和账号策略统一解析，手动、自动与 SDK 共用已冻结的决策。变更于下次绑定生效，不改变在途请求。
-  - OpenAI 的触发方式和回放语义见[官方压缩指南](https://developers.openai.com/api/docs/guides/compaction)。Anywork 的原生路径使用显式触发。Responses 的 `auto` 优先采用服务能力声明，未声明时官方 API Key 资源默认启用原生压缩，未知兼容资源使用文本摘要。`enabled` 强制尝试原生压缩，`disabled` 使用文本摘要。非 Responses 沿用文本路径。
-  - Anywork 当前为 ChatGPT 订阅选择文本摘要。原生路径的请求头、存储选项和加密历史回放尚未适配[订阅约束](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。`auto` 和 `disabled` 都通过普通推理生成摘要，仍会消耗订阅用量。设置和绑定时拒绝 `enabled`，旧配置迁移到 `auto` 并提示用户。
+  - 官方 OpenAI 资源的 API Key 和 ChatGPT 订阅共享 Responses 压缩策略。`auto` 按资源能力选择，官方资源默认使用原生压缩，未知兼容资源使用文本摘要。`enabled` 强制尝试原生压缩，`disabled` 使用文本摘要。非 Responses 沿用文本路径。
+  - Anywork 在本地决定触发时机，按[官方显式压缩指南](https://developers.openai.com/api/docs/guides/compaction#request-compaction-with-an-explicit-trigger)发起请求。订阅复用[正常推理入口](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)并遵循[订阅限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)，不添加 Codex 专用请求头。原生压缩和文本摘要都会消耗用量。
   - 切换本身不触发压缩。遇到原生压缩不支持的输入附件，`auto` 可使用文本摘要，`enabled` 明确失败并保留历史。原生请求失败不自动改发摘要请求；已观测用量仍归实际调用。
-- **原生 checkpoint 与回放**：原生压缩复用 Responses V2 和共享执行器并固定走 HTTP；仅在请求成功终止、收到唯一非空 checkpoint、且历史修订仍匹配时提交替换。兼容的既有 checkpoint 可继续回放，账号策略不属于其来源或缓存身份，关闭原生压缩不删除历史；旧 Codex 加密 checkpoint 不能直接传给订阅请求，须按留存历史与摘要安全重建后提交新的摘要，缺少必要材料时保留原件并提示用户新开会话或手工恢复。Responses 携带原生加密条目，非兼容协议不可接收该条目。实际压缩方式以完成回执为准。
+- **原生 checkpoint 与回放**。共享执行器通过 HTTP 收取事件流。仅在请求成功终止、收到唯一非空加密压缩项且历史修订仍匹配时提交替换。回放需匹配原账号、凭据隔离身份、模型和协议。切换压缩策略不改变来源，关闭原生压缩后仍可回放匹配的历史。订阅遇到旧 Codex 等来源不匹配的压缩项时，仅使用可核对的压缩前后历史重建文本摘要。证据不足则保留原件并提示用户新开会话或手工恢复。实际压缩方式以完成回执为准。
 
 #### 迁移计划的线上算例
 

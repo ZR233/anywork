@@ -12,8 +12,7 @@ pub(super) async fn compact_context(
     mut context: ModelInvocationContext,
     report: &mut super::invocation::InvocationReport,
 ) -> std::result::Result<ModelCompactionResponse, CompletionFailure> {
-    if provider.endpoint().chatgpt_subscription().is_some()
-        || provider.compaction_mode != crate::config::ResolvedCompactionMode::NativeRemoteV2
+    if provider.compaction_mode != crate::config::ResolvedCompactionMode::NativeRemoteV2
         || provider.model().extra.binding.transport.protocol != WireApi::Responses
     {
         return Err(PureError::ConfigError(

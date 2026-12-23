@@ -143,14 +143,14 @@ pub(crate) fn validate_context(
         pl_model::runtime::from_route(route)?,
         route.reasoning_config(),
     );
-    if route.endpoint.chatgpt_subscription().is_some()
-        && crate::context_preparation::contains_checkpoint(&snapshot.context)
-    {
-        // This route can be installed, but no request can encode the checkpoint.
-        // Context preparation must either rebuild it or stop with recovery advice.
+    if let Err(error) = model.validate_context_origin(&snapshot.context) {
+        if route.endpoint.chatgpt_subscription().is_none()
+            || !crate::context_preparation::contains_checkpoint(&snapshot.context)
+        {
+            return Err(error.into());
+        }
+        // Defer incompatible checkpoints to retained-history recovery before admission.
         snapshot.context.validate_complete()?;
-    } else {
-        model.validate_context_origin(&snapshot.context)?;
     }
     Ok(model)
 }

@@ -705,7 +705,7 @@ extra.binding.request.headers.X-Account-Id = "old-workspace"
             assert!(accounts[id].uses_chatgpt_subscription());
             assert_eq!(
                 accounts[id].remote_compaction_policy,
-                RemoteCompactionPolicy::Auto
+                RemoteCompactionPolicy::Enabled
             );
         }
         let siwc = accounts["siwc"].chatgpt_account.as_ref().unwrap();

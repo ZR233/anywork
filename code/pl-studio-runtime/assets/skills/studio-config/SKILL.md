@@ -32,9 +32,8 @@ Use [Sign in with ChatGPT](references/main-config.md#chatgpt-subscription-sign-i
 in Settings to connect an OpenAI subscription or reconnect a migrated account.
 The first successful plan enablement shows a one-time plan confirmation, remembered
 in the app-maintained `[ui].chat_gpt_plan_acknowledged_users` list; do not edit that
-list by hand. ChatGPT subscriptions use text summaries, not native remote compaction.
-For other Responses accounts, set `remote_compaction_policy` on the Native
-account, not the runtime or an individual model. See
+list by hand. Responses accounts, including ChatGPT subscriptions, use the
+account-level `remote_compaction_policy`. See
 [Remote compaction policy](references/main-config.md#remote-compaction-policy).
 
 An account model needs only `base.slug`. Set `base.supports_parallel_tool_calls`

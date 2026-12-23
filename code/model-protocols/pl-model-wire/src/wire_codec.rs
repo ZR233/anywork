@@ -96,13 +96,12 @@ impl PreparedHttpRequest {
         endpoint: &ProtocolEndpoint,
         api: WireApi,
         mode: crate::protocol::ConnectionMode,
-        completion: bool,
         model_headers: &std::collections::HashMap<String, String>,
     ) -> Result<()> {
         use crate::protocol::ConnectionMode;
         if endpoint.chatgpt_subscription().is_some() {
             endpoint.validate_service_capabilities()?;
-            if mode != ConnectionMode::Http || !completion || self.path_and_query != "/responses" {
+            if mode != ConnectionMode::Http || self.path_and_query != "/responses" {
                 return Err(pl_protocol::PureError::ConfigError(
                     "ChatGPT requires the official Responses HTTP inference endpoint".into(),
                 ));

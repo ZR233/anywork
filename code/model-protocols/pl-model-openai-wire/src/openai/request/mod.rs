@@ -48,10 +48,13 @@ impl OpenAiRequestBody {
         sent_model_from_wire_body(body)
     }
 
-    pub fn prepare_compaction(&mut self) {
+    pub fn prepare_compaction(&mut self, chatgpt: bool) {
         match self {
             Self::Responses(body) | Self::Chat(body) => {
-                for key in ["store", "tool_choice", "previous_response_id"] {
+                if !chatgpt {
+                    body.remove("store");
+                }
+                for key in ["tool_choice", "previous_response_id"] {
                     body.remove(key);
                 }
             }

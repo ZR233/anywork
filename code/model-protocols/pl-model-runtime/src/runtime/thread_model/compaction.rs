@@ -24,7 +24,7 @@ pub(super) struct NativeCheckpoint {
     pub legacy_accounting: Option<crate::completion::legacy_billing::LegacyInferenceAccountingV1>,
 
     timing: Option<crate::completion::InferenceTiming>,
-    binding: super::receipt::ModelCallBinding,
+    pub(super) binding: super::receipt::ModelCallBinding,
     #[serde(default)]
     compatibility_family: Option<String>,
     pub(super) item: ModelContextItem,
@@ -187,6 +187,10 @@ impl ThreadModel {
             })?
             .completion;
         request.context = original;
+        let options = ThreadCompactionOptions {
+            strategy: ThreadCompactionStrategy::TextSummary,
+            ..options
+        };
         self.compact_encoded(request, options, encoded).await
     }
 
@@ -440,11 +444,15 @@ impl ThreadModel {
 pub(super) fn decode(
     record: &ContextRecord,
     runtime: &super::ModelRuntime,
-) -> Result<Option<ModelContextItem>, ModelError> {
-    if runtime.endpoint().chatgpt_subscription().is_some() && has_checkpoint(record) {
-        return Err(checkpoint_recovery_required());
-    }
-    let Some(checkpoint) = checkpoint_record(record)? else {
+) -> Result<Option<NativeCheckpoint>, ModelError> {
+    let Some(checkpoint) = checkpoint_record(record).map_err(|error| {
+        if runtime.endpoint().chatgpt_subscription().is_some() {
+            checkpoint_recovery_required()
+        } else {
+            error
+        }
+    })?
+    else {
         return Ok(None);
     };
     let target = super::receipt::ModelCallBinding::capture(runtime, "replay");
@@ -456,7 +464,7 @@ pub(super) fn decode(
             ),
         ));
     }
-    Ok(Some(checkpoint.item))
+    Ok(Some(checkpoint))
 }
 
 fn has_checkpoint(record: &ContextRecord) -> bool {
@@ -686,8 +694,8 @@ impl ThreadModel {
     ) -> Result<(), ModelError> {
         let mut checkpoints = Vec::new();
         for record in context.records.iter() {
-            if let Some(item) = decode(record, &self.runtime)? {
-                checkpoints.push(item);
+            if let Some(checkpoint) = decode(record, &self.runtime)? {
+                checkpoints.push(checkpoint.item);
             }
         }
         if checkpoints.len() > 1 {

@@ -502,7 +502,11 @@ pub(super) fn request(
             if batch.is_pending() {
                 return Err(invalid("compaction splits pending tool calls"));
             }
-            encoded.input.push(checkpoint);
+            encoded.checkpoint_origin = Some(crate::completion::CheckpointOrigin {
+                isolation: checkpoint.binding.isolation,
+                model_id: checkpoint.binding.model_id,
+            });
+            encoded.input.push(checkpoint.item);
             continue;
         }
         if matches!(record.source, ContextSource::ToolResult { .. }) {

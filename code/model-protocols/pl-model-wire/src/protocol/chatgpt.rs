@@ -30,9 +30,6 @@ pub fn restrict_inputs(model: &mut crate::model::ModelDefinition) {
 pub const RESOURCE: &str = "https://api.openai.com/v1";
 pub const MANAGE_USAGE_URL: &str = "https://chatgpt.com/settings/usage";
 
-pub const NATIVE_COMPACTION_DISABLED: &str =
-    "Anywork uses text summaries for ChatGPT subscriptions; choose Auto or Disabled";
-
 /// Account-owned availability; shared by frozen routes, scoped by issued registration.
 #[derive(Clone, Default)]
 pub struct ChatGptAvailability(Arc<Mutex<AdmissionState>>);

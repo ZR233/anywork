@@ -71,7 +71,6 @@ pub(in crate::runtime) fn fixture_for(subscription: bool) -> (tempfile::TempDir,
         endpoint.service_capabilities.files = Default::default();
         endpoint.service_capabilities.image_generation = None;
         endpoint.service_capabilities.web_search.standalone = None;
-        endpoint.service_capabilities.remote_compaction = false;
         endpoint
             .service_capabilities
             .responses_tools
@@ -909,38 +908,31 @@ async fn siwc_direct_completion_rejects_route_overrides_before_credential_io() {
 }
 
 #[test]
-fn subscription_compaction_policy_cannot_enable_native_even_on_a_forged_route() {
-    use crate::config::{RemoteCompactionPolicy as Policy, ResolvedCompactionMode as Mode};
-    for (subscription, policy, native) in [
-        (true, Policy::Auto, Some(false)),
-        (true, Policy::Disabled, Some(false)),
-        (true, Policy::Enabled, None),
-        (false, Policy::Auto, Some(true)),
-        (false, Policy::Disabled, Some(false)),
-        (false, Policy::Enabled, Some(true)),
-    ] {
+fn responses_compaction_follows_the_same_policy_for_both_credentials() {
+    use crate::config::{RemoteCompactionPolicy as Policy, resolve_compaction_mode};
+    for subscription in [true, false] {
         let (_temp, runtime) = fixture_for(subscription);
-        let mut route = resolved_route(&runtime);
-        route.endpoint.service_capabilities.remote_compaction = true;
-        route.remote_compaction_policy = policy;
-        route.compaction_mode = if !subscription && policy == Policy::Disabled {
-            Mode::TextSummary
-        } else {
-            Mode::NativeRemoteV2
-        };
-        let bound = ModelRuntime::bind_route_with_files(
-            route,
-            &pl_model_openai_wire::OPENAI_WIRE_CODEC,
-            pl_model_openai::adapter::ADAPTER.error_policy,
-            &pl_model_openai_wire::files::OpenAiFiles::new(),
-        );
-        match (bound, native) {
-            (Ok(bound), Some(native)) => assert_eq!(bound.compaction().is_some(), native),
-            (Err(PureError::ConfigError(message)), None) => {
-                assert!(message.contains("choose Auto or Disabled"), "{message}");
-            }
-            (Ok(_), None) => panic!("subscription allowed native compaction"),
-            (Err(error), _) => panic!("unexpected compaction binding error: {error}"),
+        assert!(runtime.compaction().is_some());
+        for (policy, native) in [
+            (Policy::Auto, true),
+            (Policy::Disabled, false),
+            (Policy::Enabled, true),
+        ] {
+            let mut route = resolved_route(&runtime);
+            route.remote_compaction_policy = policy;
+            route.compaction_mode = resolve_compaction_mode(
+                policy,
+                route.model.extra.binding.transport.protocol,
+                route.endpoint.service_capabilities.remote_compaction,
+            );
+            let bound = ModelRuntime::bind_route_with_files(
+                route,
+                &pl_model_openai_wire::OPENAI_WIRE_CODEC,
+                pl_model_openai::adapter::ADAPTER.error_policy,
+                &pl_model_openai_wire::files::OpenAiFiles::new(),
+            )
+            .unwrap();
+            assert_eq!(bound.compaction().is_some(), native);
         }
     }
 }

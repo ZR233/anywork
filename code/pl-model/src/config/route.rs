@@ -317,7 +317,6 @@ impl AgentModelConfig {
                 route.account_id
             ))
         })?;
-        account.validate_remote_compaction_policy(account.remote_compaction_policy)?;
         if account.uses_chatgpt_subscription() {
             account.subscription_registration()?;
             account.validate_catalog_committed_for_binding()?;

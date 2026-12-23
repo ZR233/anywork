@@ -44,16 +44,9 @@ impl ModelRuntime {
         trace: Option<CompletionTraceContext>,
         dispatch: &AttemptDispatch<'_>,
     ) -> Result<OpenedCompletionStream> {
-        let purpose = &context.purpose;
         let model_headers = &self.model.extra.binding.request.headers;
         let api = self.model.extra.binding.transport.protocol;
-        prepared.validate_route(
-            &self.endpoint,
-            api,
-            transport,
-            matches!(purpose, InvocationPurpose::Completion),
-            model_headers,
-        )?;
+        prepared.validate_route(&self.endpoint, api, transport, model_headers)?;
         let token = self.endpoint.resolve_bearer_token().await?;
         let connection = Connection {
             runtime: self,

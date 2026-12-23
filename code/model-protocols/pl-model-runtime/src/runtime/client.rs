@@ -49,17 +49,6 @@ impl ModelRuntime {
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
         files: &dyn pl_model_wire::files::ProtocolFiles,
     ) -> Result<Self> {
-        let compaction_mode = if route.endpoint.chatgpt_subscription().is_some() {
-            use crate::config::{RemoteCompactionPolicy, ResolvedCompactionMode};
-            if route.remote_compaction_policy == RemoteCompactionPolicy::Enabled {
-                return Err(PureError::ConfigError(
-                    pl_model_wire::protocol::chatgpt::NATIVE_COMPACTION_DISABLED.into(),
-                ));
-            }
-            ResolvedCompactionMode::TextSummary
-        } else {
-            route.compaction_mode
-        };
         pl_model_wire::service_tiers::validate(&route.model, route.service_tier.as_deref())?;
         let runtime = Self::bind_with_files(
             route.account_id.as_str(),
@@ -74,7 +63,7 @@ impl ModelRuntime {
             context: route.context,
             service_tier: route.service_tier,
             remote_compaction_policy: route.remote_compaction_policy,
-            compaction_mode,
+            compaction_mode: route.compaction_mode,
             ..runtime
         })
     }
@@ -164,8 +153,7 @@ impl ModelRuntime {
             compaction_mode: crate::config::resolve_compaction_mode(
                 crate::config::RemoteCompactionPolicy::Auto,
                 model.extra.binding.transport.protocol,
-                endpoint.chatgpt_subscription().is_none()
-                    && endpoint.service_capabilities.remote_compaction,
+                endpoint.service_capabilities.remote_compaction,
             ),
             account_id: account_id.clone(),
             endpoint,
@@ -295,8 +283,7 @@ impl ModelRuntime {
     /// Returns a real remote compaction capability only when the endpoint declares support.
     pub fn compaction(&self) -> Option<RemoteCompaction<'_>> {
         let runtime = self;
-        (runtime.endpoint.chatgpt_subscription().is_none()
-            && runtime.compaction_mode == crate::config::ResolvedCompactionMode::NativeRemoteV2
+        (runtime.compaction_mode == crate::config::ResolvedCompactionMode::NativeRemoteV2
             && runtime.model().extra.binding.transport.protocol == WireApi::Responses
             && runtime
                 .model()

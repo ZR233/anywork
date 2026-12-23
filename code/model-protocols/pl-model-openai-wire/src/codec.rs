@@ -116,6 +116,13 @@ impl WireCodec for OpenAiWireCodec {
                     .any(|tool| matches!(tool, ToolSpec::WebSearch { .. })),
             )?;
             validate_chatgpt_request(request)?;
+            if let Some(origin) = &request.checkpoint_origin
+                && (origin.isolation != isolation || origin.model_id != model.base.slug)
+            {
+                return Err(PureError::ConfigError(
+                    "ChatGPT cannot replay a checkpoint from another account or model".into(),
+                ));
+            }
             if request.replay_spans.iter().any(|span| {
                 span.source_isolation.is_none()
                     && span.output.iter().any(|item| {
@@ -250,9 +257,9 @@ impl OpenAiWireCodec {
         let api = input.model.extra.binding.transport.protocol;
         let subscription = input.endpoint.chatgpt_subscription();
         if subscription.is_some() {
-            if input.is_compaction || input.compaction_body.is_some() {
+            if input.compaction_body.is_some() {
                 return Err(PureError::ConfigError(
-                    pl_model_wire::protocol::chatgpt::NATIVE_COMPACTION_DISABLED.into(),
+                    "ChatGPT Responses does not permit a custom compaction body".into(),
                 ));
             }
             input.endpoint.validate_chatgpt_binding(input.model)?;
@@ -287,7 +294,7 @@ impl OpenAiWireCodec {
             body.reject_reserved_instruction_channel()?;
             body.validate_prompt_cache_key(input.prompt_cache_key)?;
             if input.is_compaction {
-                body.prepare_compaction();
+                body.prepare_compaction(subscription.is_some());
             }
             body
         };
@@ -368,6 +375,10 @@ fn prepare_native_compaction(
             PureError::ConfigError("Responses compaction input must be an array".into())
         })?;
     items.push(serde_json::json!({"type":"compaction_trigger"}));
+    if input.endpoint.chatgpt_subscription().is_some() {
+        // Public SIWC uses only the documented Responses input item.
+        return Ok(());
+    }
     const HEADER: &str = "x-codex-beta-features";
     const FEATURE: &str = "remote_compaction_v2";
     let mut features = input

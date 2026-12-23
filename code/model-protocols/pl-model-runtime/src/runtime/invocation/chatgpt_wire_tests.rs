@@ -333,6 +333,90 @@ async fn only_siwc_accepts_framed_responses_without_event_stream_mime() {
 }
 
 #[tokio::test]
+async fn siwc_native_compaction_uses_public_responses_and_replays_one_bound_checkpoint() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = wire_fixture(true, &listener);
+    let checkpoint = concat!(
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"checkpoint\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"compact-1\"}}\n\n"
+    );
+    let calls = async {
+        let compacted = runtime
+            .compaction()
+            .unwrap()
+            .checkpoint(prompt(), ModelInvocationContext::default())
+            .await
+            .unwrap();
+        let mut next = prompt();
+        next.input.insert(0, compacted.item);
+        let origin = crate::completion::CheckpointOrigin {
+            isolation: crate::runtime::binding_cache_namespace(
+                runtime.account_id(),
+                runtime.endpoint(),
+            ),
+            model_id: runtime.model().base.slug.clone(),
+        };
+        for foreign in [
+            crate::completion::CheckpointOrigin {
+                isolation: "other".into(),
+                ..origin.clone()
+            },
+            crate::completion::CheckpointOrigin {
+                model_id: "other".into(),
+                ..origin.clone()
+            },
+        ] {
+            next.checkpoint_origin = Some(foreign);
+            assert!(runtime.prepare_request(next.clone()).is_err());
+        }
+        next.checkpoint_origin = Some(origin);
+        let response = runtime
+            .complete(next, ModelInvocationContext::default())
+            .await
+            .unwrap();
+        assert_eq!(response.content.as_deref(), Some("fixture output"));
+    };
+    let server = async {
+        let compact = reply(&listener, "200 OK", None, checkpoint).await;
+        let replay = record(&listener, false).await;
+        for request in [&compact, &replay] {
+            assert_subscription_wire(request);
+            let body: serde_json::Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["store"], false);
+            assert_eq!(body["stream"], true);
+            assert!(body.get("previous_response_id").is_none());
+            let input = body["input"].as_array().unwrap();
+            if request == &compact {
+                assert_eq!(
+                    input.last().unwrap(),
+                    &serde_json::json!({"type":"compaction_trigger"})
+                );
+                assert_eq!(
+                    input
+                        .iter()
+                        .filter(|i| i["type"] == "compaction_trigger")
+                        .count(),
+                    1
+                );
+                assert!(body.get("tool_choice").is_none());
+            } else {
+                assert_eq!(
+                    input[0],
+                    serde_json::json!({"type":"compaction","encrypted_content":"checkpoint"})
+                );
+                assert!(input.iter().all(|i| i["type"] != "compaction_trigger"));
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(calls, server);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn only_native_compaction_extends_the_configured_feature_header() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_temp, mut runtime) = wire_fixture(false, &listener);
