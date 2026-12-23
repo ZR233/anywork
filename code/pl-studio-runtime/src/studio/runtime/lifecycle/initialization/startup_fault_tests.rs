@@ -23,7 +23,7 @@ fn options(home: &Path) -> StudioRuntimeOptions {
 
 #[tokio::test]
 async fn strict_startup_preserves_pending_recovery_without_resuming_it() -> Result<()> {
-    assert_pending_startup_recovery_untouched(|home| {
+    crate::studio::migration_test_support::assert_pending_startup_recovery_untouched(|home| {
         StudioRuntimeOptions::cli(Some(home.to_owned()))
     })
     .await
@@ -33,120 +33,14 @@ async fn strict_startup_preserves_pending_recovery_without_resuming_it() -> Resu
 #[tokio::test]
 async fn startup_without_config_migration_preserves_pending_recovery_without_resuming_it()
 -> Result<()> {
-    assert_pending_startup_recovery_untouched(options).await
-}
-
-async fn assert_pending_startup_recovery_untouched(
-    startup_options: impl FnOnce(&Path) -> StudioRuntimeOptions,
-) -> Result<()> {
-    let temporary = tempfile::tempdir()?;
-    let home = temporary.path();
-    let original = b"original configuration";
-    std::fs::write(home.join("config.toml"), original)?;
-    let backup =
-        crate::studio::startup::StartupBackup::begin(home, "interrupted recovery fixture".into())?;
-    let backup_root = std::path::PathBuf::from(backup.report().backup_path);
-    drop(backup);
-    let home_journal = home.join("startup-recovery.toml");
-    let backup_journal = backup_root.join("recovery.toml");
-    let archived = backup_root.join("original/config.toml");
-    let pending_home = std::fs::read(&home_journal)?;
-    let pending_backup = std::fs::read(&backup_journal)?;
-    assert_eq!(std::fs::read(&archived)?, original);
-
-    // Resuming would archive the unfinished default attempt under this same backup.
-    let unpublished = home.join("data/unpublished");
-    std::fs::create_dir_all(unpublished.parent().unwrap())?;
-    std::fs::write(&unpublished, b"unpublished startup data")?;
-    let error = StudioRuntime::initialize(startup_options(home))
-        .await
-        .err()
-        .expect("startup must not resume whole-home recovery");
-    assert_eq!(error.kind, StudioStartupErrorKind::RecoveryRequired);
-    let error = anyhow::Error::new(error);
-    let direct = format!("{error:#}");
-    let mapped = crate::studio_error_from_anyhow_ref(&error);
-    assert_eq!(mapped.code, crate::StudioErrorCode::Unavailable);
-    assert!(
-        direct.contains("host that supports interactive startup recovery"),
-        "{direct}"
-    );
-    assert!(mapped.message.contains("支持交互恢复的宿主"), "{mapped}");
-    assert_eq!(
-        direct.contains("full build"),
-        !cfg!(feature = "config-document-migration")
-    );
-    assert_eq!(
-        mapped.message.contains("完整构建"),
-        !cfg!(feature = "config-document-migration")
-    );
-
-    assert_eq!(std::fs::read(&home_journal)?, pending_home);
-    assert_eq!(std::fs::read(&backup_journal)?, pending_backup);
-    assert_eq!(std::fs::read(archived)?, original);
-    assert_eq!(std::fs::read(unpublished)?, b"unpublished startup data");
-    assert!(!home.join("config.toml").exists());
-    assert_eq!(std::fs::read_dir(home.join("startup-backups"))?.count(), 1);
-    assert_eq!(std::fs::read_dir(backup_root)?.count(), 2);
-
-    let paths = StudioPaths::resolve(Some(home.into()))?;
-    let _lock = crate::studio::runtime_lock::RuntimeLock::acquire(
-        &paths.runtime_lock(),
-        StudioHostKind::Cli,
-    )?;
-    Ok(())
+    crate::studio::migration_test_support::startup_without_config_migration_preserves_pending_recovery_without_resuming_it().await
 }
 
 #[cfg(not(feature = "config-document-migration"))]
 #[tokio::test]
 async fn configuration_maintenance_required_stops_before_layout_or_interactive_recovery()
 -> Result<()> {
-    use std::sync::Mutex;
-
-    for (relative, original) in [
-        ("config.toml", b"schema_version = 34\n".as_slice()),
-        ("agents/legacy.toml", b"schema_version = 1\n".as_slice()),
-        (
-            "schema-migration/journal.json",
-            b"pending operation".as_slice(),
-        ),
-    ] {
-        let temp = tempfile::tempdir()?;
-        let home = temp.path();
-        let source = home.join(relative);
-        std::fs::create_dir_all(source.parent().unwrap())?;
-        std::fs::write(&source, original)?;
-        let stages = Arc::new(Mutex::new(Vec::new()));
-        let observed = stages.clone();
-        let error = StudioRuntime::initialize_with_observer(
-            options(home),
-            Arc::new(move |stage| observed.lock().unwrap().push(stage)),
-        )
-        .await
-        .err()
-        .expect("requires configuration startup maintenance with a full build");
-        assert_eq!(
-            error.kind,
-            StudioStartupErrorKind::RecoveryRequired,
-            "{error:#}"
-        );
-        let error = anyhow::Error::new(error);
-        assert!(
-            format!("{error:#}").contains("use a full build with configuration migration enabled"),
-            "{error:#}"
-        );
-        assert!(!stages.lock().unwrap().iter().any(|stage| matches!(
-            stage,
-            StudioStartupStage::BackingUp | StudioStartupStage::Resetting
-        )));
-        assert_eq!(std::fs::read(source)?, original);
-        assert!(!home.join("startup-backups").exists());
-        assert!(!home.join("startup-recovery.toml").exists());
-        assert!(!home.join("data").exists());
-        assert!(!home.join("mcp").exists());
-        assert_eq!(home.join("config.toml").exists(), relative == "config.toml");
-    }
-    Ok(())
+    crate::studio::migration_test_support::configuration_maintenance_required_stops_before_layout_or_interactive_recovery().await
 }
 
 #[tokio::test]
