@@ -174,7 +174,7 @@ mod tests {
             },
             "todo": {"callId": "todo", "items": [{"step": "one", "status": "pending"}]},
             "workflow": {"revision": 3},
-            "activeSkills": ["skill"], "activeMcpServers": ["mcp"], "activeLspServers": ["lsp"]
+            "activeSkills": [["skill", "project"]], "activeMcpServers": ["mcp"], "activeLspServers": ["lsp"]
         }))?);
         for (label, expected) in [
             ("plan", serde_json::to_value(meta.plan.as_ref().unwrap())?),
