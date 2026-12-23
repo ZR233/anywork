@@ -37,7 +37,7 @@ pub async fn fetch(
     .await
 }
 
-/// SIWC never passes its subscriber's bearer through a configured proxy.
+/// Validate the official SIWC resource and headers before sending the request.
 pub async fn fetch_chatgpt(
     url: Url,
     headers: HeaderMap,
@@ -61,8 +61,7 @@ async fn fetch_with_policy(
     chatgpt: bool,
     #[cfg(test)] fixture_origin: Option<&Url>,
 ) -> Result<CatalogResponse, ModelCatalogQueryError> {
-    let builder = reqwest::Client::builder();
-    let client = if chatgpt { builder.no_proxy() } else { builder }
+    let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(0)

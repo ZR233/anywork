@@ -128,14 +128,7 @@ impl ModelRuntime {
                 "account id cannot be empty".to_string(),
             ));
         }
-        let builder = reqwest::Client::builder();
-        let builder = if endpoint.chatgpt_subscription().is_some() {
-            // SIWC credentials are restricted to the official resource, without system proxies.
-            builder.no_proxy()
-        } else {
-            builder
-        };
-        let http_client = builder
+        let http_client = reqwest::Client::builder()
             .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(super::transport_policy::HTTP_CONNECT_TIMEOUT)
@@ -404,10 +397,10 @@ mod proxy_tests {
     use tokio::net::TcpListener;
 
     #[tokio::test]
-    async fn only_subscription_http_client_bypasses_system_proxy() {
+    async fn both_auth_modes_follow_system_proxy() {
         const PROBE_ORIGIN: &str = "ANYWORK_TEST_MODEL_PROXY_PROBE_ORIGIN";
         if let Ok(url) = std::env::var(PROBE_ORIGIN) {
-            for (subscription, expected) in [(false, "proxy"), (true, "origin")] {
+            for subscription in [false, true] {
                 let (_temp, runtime) = fixture_for(subscription);
                 // Exercise the actual client retained by each binding, against a
                 // loopback origin. No subscription credential or public request is used.
@@ -421,7 +414,7 @@ mod proxy_tests {
                     .text()
                     .await
                     .unwrap();
-                assert_eq!(result, expected, "subscription={subscription}");
+                assert_eq!(result, "proxy", "subscription={subscription}");
             }
             return;
         }
@@ -434,7 +427,7 @@ mod proxy_tests {
         child
             .args([
                 "--exact",
-                "runtime::client::proxy_tests::only_subscription_http_client_bypasses_system_proxy",
+                "runtime::client::proxy_tests::both_auth_modes_follow_system_proxy",
             ])
             .env(
                 PROBE_ORIGIN,
@@ -446,13 +439,14 @@ mod proxy_tests {
             .env("HTTPS_PROXY", &proxy_url)
             .kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(20), async {
-            // Cancel both listeners if the child exits early; the child checks both response
-            // bodies, so success also proves that each listener answered the expected route.
+            // Fail immediately if either client bypasses the proxy.
             let mut child = std::pin::pin!(child.output());
             tokio::select! {
                 output = &mut child => output,
+                _ = origin.accept() => panic!("model client bypassed proxy"),
                 () = async {
-                    tokio::join!(respond_once(origin, "origin"), respond_once(proxy, "proxy"));
+                    respond_once(&proxy).await;
+                    respond_once(&proxy).await;
                 } => child.await,
             }
         })
@@ -467,7 +461,8 @@ mod proxy_tests {
         );
     }
 
-    async fn respond_once(listener: TcpListener, body: &str) {
+    async fn respond_once(listener: &TcpListener) {
+        let body = "proxy";
         let (socket, _) = listener.accept().await.unwrap();
         let mut socket = BufReader::new(socket);
         loop {
