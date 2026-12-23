@@ -655,7 +655,6 @@ struct CatalogRevision {
 struct ThreadToolRevision {
     skill_mutation: Option<String>,
     workspace_mutation: Option<String>,
-    mode: Option<u64>,
     model: ModelInputs,
 }
 
@@ -677,7 +676,6 @@ impl ModelInputs {
 
 impl ThreadToolRevision {
     fn read(snapshot: &any_agent::thread::ThreadSnapshot) -> Self {
-        let extension = |id| snapshot.extensions.get(id).map(|entry| entry.revision);
         // Completed deliveries remain observable in the bounded task ledger without
         // retaining outputs. Commands may write through channels outside the file backend.
         let skill_mutation = snapshot
@@ -698,7 +696,6 @@ impl ThreadToolRevision {
         Self {
             skill_mutation,
             workspace_mutation,
-            mode: extension(crate::mode::MODE_EXTENSION),
             model: ModelInputs::read(snapshot),
         }
     }

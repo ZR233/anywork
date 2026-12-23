@@ -375,6 +375,23 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
             .as_ref()
             .map(|model| model.identity().to_owned());
         anyhow::ensure!(!candidate.wait_for_model_before_input);
+        // A prompt may freeze the next turn while the catalog is being built.
+        let key = crate::mode::MODE_EXTENSION;
+        let record = &snapshot.extensions[key];
+        let mut mode = crate::mode::decode_mode_snapshot(&record.payload)?;
+        mode.frozen_turn_id = Some("next-turn".into());
+        thread
+            .mutate_extensions(vec![
+                any_agent::thread::extensions::ExtensionMutation::Put {
+                    id: key.into(),
+                    expected_revision: Some(record.revision),
+                    payload: crate::mode::encode_mode_snapshot(&mode)?,
+                },
+            ])
+            .await?;
+        let next = thread.snapshot();
+        anyhow::ensure!(next.extensions[key].revision != record.revision);
+        anyhow::ensure!(ThreadToolRevision::read(&snapshot) == ThreadToolRevision::read(&next));
         let installed = tokio::time::timeout(REFRESH_TIMEOUT, async {
             resources
                 .candidates
