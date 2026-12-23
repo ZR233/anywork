@@ -31,7 +31,7 @@ async fn live_context_compaction_and_reopen() -> Result<()> {
     let route = ModelSelection {
         account: Some(std::env::var("ANYWORK_ACCEPTANCE_ACCOUNT")?),
         model: Some(std::env::var("ANYWORK_ACCEPTANCE_MODEL")?),
-        effort: None,
+        effort: std::env::var("ANYWORK_ACCEPTANCE_EFFORT").ok(),
     }
     .resolve(&runtime, &mode)?;
     let marker = uuid::Uuid::new_v4().simple().to_string();
@@ -95,13 +95,21 @@ async fn live_context_compaction_and_reopen() -> Result<()> {
             .as_array()
             .unwrap()
             .iter()
-            .find(|record| record["source"]["sourceId"] == "model.compaction");
+            .position(|record| record["source"]["sourceId"] == "model.compaction");
         ensure!(
             summary.is_some() == compacted,
             "unexpected compaction boundary"
         );
-        if let Some(summary) = summary {
-            ensure!(summary.to_string().contains(&marker), "summary lost marker");
+        if let Some(index) = summary {
+            // Native checkpoints are opaque. The reopened turn below proves marker recovery.
+            if !pl_model::runtime::ThreadModel::is_native_checkpoint(
+                &saved.state.context.records[index],
+            ) {
+                ensure!(
+                    records[index].to_string().contains(&marker),
+                    "summary lost marker"
+                );
+            }
             ensure!(
                 !records
                     .to_string()

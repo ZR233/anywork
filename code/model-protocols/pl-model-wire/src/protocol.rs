@@ -1,4 +1,5 @@
 //! Endpoint configuration, wire dialects and independently supported services.
+mod affinity;
 pub mod chatgpt;
 pub use crate::authorization::EndpointAuthorization;
 pub use pl_model_types::ApiKeyHeaderScheme;

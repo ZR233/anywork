@@ -44,14 +44,23 @@ impl PromptCacheScope {
         {
             return Ok(None);
         }
+        Ok(Some(self.digest(account_id, endpoint, model)))
+    }
+
+    fn digest(
+        &self,
+        account_id: &str,
+        endpoint: &ProtocolEndpoint,
+        model: &ModelDefinition,
+    ) -> String {
         let isolation = binding_cache_namespace(account_id, endpoint);
-        Ok(Some(cache_digest(
+        cache_digest(
             &isolation,
             self.id.as_str(),
             self.purpose.as_deref(),
             &model.base.slug,
             model.extra.binding.transport.protocol,
-        )))
+        )
     }
 }
 
@@ -134,4 +143,51 @@ pub fn binding_cache_namespace(
         field(value.as_bytes());
     }
     format!("binding:{}", hex::encode(hash.finalize()))
+}
+
+/// HTTP and WebSocket handshakes share one transport-owned affinity policy.
+#[derive(Default, Hash)]
+pub(super) struct SessionAffinity {
+    names: &'static [&'static str],
+    value: String,
+}
+
+impl SessionAffinity {
+    pub(super) fn for_request(
+        runtime: &super::ModelRuntime,
+        scope: Option<&PromptCacheScope>,
+        prepared: &pl_model_wire::wire_codec::PreparedHttpRequest,
+    ) -> Self {
+        let Some(scope) = scope else {
+            return Self::default();
+        };
+        let names = runtime.endpoint.session_affinity_headers(&runtime.model);
+        if names.is_empty() {
+            return Self::default();
+        }
+        // Chat Completions can use affinity without accepting prompt_cache_key.
+        let value = prepared
+            .body
+            .get("prompt_cache_key")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                scope.digest(&runtime.account_id, &runtime.endpoint, &runtime.model)
+            });
+        Self { names, value }
+    }
+
+    pub(super) fn apply(
+        &self,
+        headers: &mut reqwest::header::HeaderMap,
+    ) -> pl_protocol::Result<()> {
+        for &name in self.names {
+            let mut value = reqwest::header::HeaderValue::from_str(&self.value).map_err(|_| {
+                pl_protocol::PureError::Protocol("Invalid session affinity value".into())
+            })?;
+            value.set_sensitive(true);
+            headers.entry(name).or_insert(value);
+        }
+        Ok(())
+    }
 }

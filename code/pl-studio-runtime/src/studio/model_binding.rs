@@ -193,10 +193,11 @@ pub(crate) fn bundle_base(
     snapshot: &ThreadSnapshot,
 ) -> any_agent::thread::RuntimeBundleBase {
     let mut base = thread.runtime_bundle_base(snapshot);
+    // Workflow tools resolve the frozen mode at invocation. Its per-turn ID can change
+    // during catalog assembly without invalidating the registrations.
     base.extension_inputs = any_agent::thread::extensions::ExtensionInputs::capture(
         &snapshot.extensions,
         &[
-            "studio.mode",
             super::model_route::MODEL_ROUTE_EXTENSION,
             super::model_route::AGENT_PROFILE_EXTENSION,
             super::workspace_receipt::EXTENSION,

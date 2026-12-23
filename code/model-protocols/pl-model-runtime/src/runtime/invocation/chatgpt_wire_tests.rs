@@ -119,8 +119,11 @@ async fn reply(listener: &TcpListener, status: &str, mime: Option<&str>, body: &
     request
 }
 
-fn assert_subscription_wire(request: &str) {
-    let mut lines = request.lines();
+fn assert_subscription_wire(request: &str) -> Option<String> {
+    let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    let key = body["prompt_cache_key"].as_str();
+    let mut lines = headers.lines();
     assert_eq!(lines.next(), Some("POST /v1/responses HTTP/1.1"));
     let fields: Vec<_> = lines.filter_map(|line| line.split_once(": ")).collect();
     for (name, expected) in [
@@ -134,10 +137,25 @@ fn assert_subscription_wire(request: &str) {
             .collect();
         assert_eq!(values, [expected], "{name}");
     }
+    for header in ["session-id", "x-client-request-id"] {
+        let values: Vec<_> = fields
+            .iter()
+            .filter_map(|(name, value)| (*name == header).then_some(*value))
+            .collect();
+        assert_eq!(values, key.as_slice(), "{header}");
+    }
     assert!(fields.iter().all(|(name, _)| matches!(
         *name,
-        "authorization" | "accept" | "content-type" | "host" | "content-length" | "accept-encoding"
+        "session-id"
+            | "x-client-request-id"
+            | "authorization"
+            | "accept"
+            | "content-type"
+            | "host"
+            | "content-length"
+            | "accept-encoding"
     )));
+    key.map(str::to_owned)
 }
 
 #[tokio::test]
@@ -146,7 +164,14 @@ async fn siwc_responses_headers_are_canonical_for_completion_retry_title_and_sum
     let (_temp, runtime) = wire_fixture(true, &listener);
     let calls = async {
         let response = runtime
-            .complete(prompt(), ModelInvocationContext::default())
+            .complete(
+                prompt(),
+                ModelInvocationContext::default().with_prompt_cache_scope(
+                    crate::runtime::PromptCacheScope::conversation(
+                        crate::runtime::CacheScopeId::for_thread("fixture-thread"),
+                    ),
+                ),
+            )
             .await
             .unwrap();
         assert_eq!(response.content.as_deref(), Some("fixture output"));
@@ -182,9 +207,16 @@ async fn siwc_responses_headers_are_canonical_for_completion_retry_title_and_sum
     };
     let server = async {
         // First completion gets a retryable failure; both attempts must be clean.
-        for retry in [true, false, false, false] {
-            assert_subscription_wire(&record(&listener, retry).await);
-        }
+        let first = assert_subscription_wire(&record(&listener, true).await).unwrap();
+        let retry = assert_subscription_wire(&record(&listener, false).await).unwrap();
+        let title = assert_subscription_wire(&record(&listener, false).await).unwrap();
+        assert_eq!(first, retry);
+        assert_ne!(first, title);
+        assert!(!first.contains("fixture-thread"));
+        assert_eq!(
+            assert_subscription_wire(&record(&listener, false).await),
+            None
+        );
     };
     tokio::time::timeout(Duration::from_secs(8), async {
         tokio::join!(calls, server);
@@ -201,6 +233,8 @@ async fn siwc_runtime_rejects_account_and_model_headers_on_frozen_routes() {
         &["User-Agent", "uSeR-aGeNt"][..],
         &["AuThOrIzAtIoN", "authorization"],
         &["User_Agent"],
+        &["Session-Id"],
+        &["X-Client-Request-Id"],
         &["X-CoDeX-Future"],
         &["X-OpenAI-Internal-Future"],
     ] {
@@ -260,13 +294,23 @@ async fn official_api_key_responses_still_sends_legal_account_and_model_headers(
         [("X-Client-Request-Id".into(), "model-fixture".into())].into();
     let (response, headers) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
-            runtime.complete(prompt(), ModelInvocationContext::default()),
+            runtime.complete(
+                prompt(),
+                ModelInvocationContext::default().with_prompt_cache_scope(
+                    crate::runtime::PromptCacheScope::auxiliary("fixture-thread", "title"),
+                )
+            ),
             record(&listener, false),
         )
     })
     .await
     .unwrap();
     assert_eq!(response.unwrap().content.as_deref(), Some("fixture output"));
+    let (_, body) = headers.split_once("\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    let key = body["prompt_cache_key"].as_str().unwrap();
+    assert!(headers.contains(&format!("\r\nsession-id: {key}\r\n")));
+    assert_eq!(headers.matches("\r\nx-client-request-id:").count(), 1);
     assert!(headers.starts_with("POST /v1/responses HTTP/1.1\r\n"));
     assert!(headers.contains("\r\nauthorization: Bearer api-key-fixture\r\n"));
     assert!(headers.contains("\r\nuser-agent: custom-api-key-client\r\n"));
@@ -573,4 +617,47 @@ async fn subscription_audio_and_video_can_be_sent_as_text_locations() {
         ["session/uploads/voice.wav", "session/uploads/movie.mp4"]
     );
     assert!(!recorded.contains("input_audio") && !recorded.contains("input_video"));
+}
+
+#[tokio::test]
+async fn chat_affinity_uses_scoped_headers_without_a_body_key() {
+    use crate::model::ModelTransportProfile;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, mut runtime) = wire_fixture(false, &listener);
+    runtime
+        .model
+        .extra
+        .binding
+        .set_transport(ModelTransportProfile::chat_completions_http());
+    let mut protocol = serde_json::to_value(&runtime.model.extra.binding.request.protocol).unwrap();
+    protocol["sendSessionAffinityHeaders"] = true.into();
+    protocol["sessionAffinityFormat"] = "openai".into();
+    runtime.model.extra.binding.request.protocol = serde_json::from_value(protocol).unwrap();
+    let body = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let context = ModelInvocationContext::default().with_prompt_cache_scope(
+        crate::runtime::PromptCacheScope::auxiliary("fixture-thread", "title"),
+    );
+    let (response, wire) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            runtime.complete(prompt(), context),
+            reply(&listener, "200 OK", Some("text/event-stream"), body)
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap().content.as_deref(), Some("ok"));
+    let (headers, body) = wire.split_once("\r\n\r\n").unwrap();
+    assert!(!body.contains("prompt_cache_key"));
+    assert!(!headers.contains("\r\nsession-id:"));
+    let key = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("session_id: "))
+        .unwrap();
+    assert_eq!(key.len(), 64);
+    assert!(headers.contains(&format!("\r\nx-client-request-id: {key}")));
+    assert!(headers.contains(&format!("\r\nx-session-affinity: {key}")));
 }

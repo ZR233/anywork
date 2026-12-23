@@ -2,6 +2,7 @@
 use super::{AttemptDispatch, OpenedCompletionStream};
 use crate::completion::CompletionTraceContext;
 use crate::protocol::{ConnectionMode, WireApi};
+use crate::runtime::cache_key::SessionAffinity;
 use crate::runtime::invocation_context::InvocationPurpose;
 use crate::runtime::transport_policy::RESPONSES_WEBSOCKET_IDLE_TIMEOUT;
 use crate::runtime::{ModelRuntime, ModelSession, responses_websocket, wire_capture};
@@ -48,7 +49,10 @@ impl ModelRuntime {
         let api = self.model.extra.binding.transport.protocol;
         prepared.validate_route(&self.endpoint, api, transport, model_headers)?;
         let token = self.endpoint.resolve_bearer_token().await?;
+        let affinity =
+            SessionAffinity::for_request(self, context.prompt_cache_scope.as_ref(), &prepared);
         let connection = Connection {
+            affinity,
             runtime: self,
             prepared,
             trace,
@@ -72,6 +76,7 @@ impl ModelRuntime {
 }
 
 struct Connection<'a> {
+    affinity: SessionAffinity,
     runtime: &'a ModelRuntime,
     prepared: PreparedHttpRequest,
     trace: Option<CompletionTraceContext>,
@@ -128,7 +133,7 @@ impl Connection<'_> {
             })?;
             headers.insert(header_name, header_value);
         }
-        let request = self
+        let mut request = self
             .runtime
             .http_client
             .post(format!(
@@ -143,6 +148,7 @@ impl Connection<'_> {
             .map_err(crate::runtime::transport::reqwest_error_to_pure)?;
 
         self.runtime.endpoint.validate_inference_request(&request)?;
+        self.affinity.apply(request.headers_mut())?;
         Ok(request)
     }
 
@@ -216,6 +222,7 @@ impl Connection<'_> {
                 token,
                 provider_headers: endpoint.http_headers.as_ref(),
                 model_headers: self.model_headers,
+                affinity: self.affinity,
                 connection_key: self.runtime.connection_fingerprint(),
                 model_session: session,
                 body: prepared.body,

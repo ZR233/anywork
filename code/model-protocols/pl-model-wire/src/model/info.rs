@@ -220,10 +220,23 @@ impl Default for ModelProtocolOptions {
         Self::ChatCompletions(ChatRequestOptions::default())
     }
 }
+/// Session header convention for compatible OpenAI transports, independent of body fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionAffinityFormat {
+    #[serde(rename = "openai")]
+    OpenAi,
+    #[serde(rename = "openai-nosession")]
+    OpenAiNoSession,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+}
+
 /// Responses-only request controls.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResponsesRequestOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_affinity_format: Option<SessionAffinityFormat>,
     pub programmatic_tool_calling: bool,
     pub max_tokens_field: ResponsesMaxTokensField,
     #[serde(default)]
@@ -233,6 +246,10 @@ pub struct ResponsesRequestOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRequestOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_session_affinity_headers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_affinity_format: Option<SessionAffinityFormat>,
     pub parallel_tool_calls: bool,
     pub max_tokens_field: MaxTokensField,
     pub include_usage: bool,

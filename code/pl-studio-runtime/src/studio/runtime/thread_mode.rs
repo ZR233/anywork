@@ -174,6 +174,7 @@ impl super::SessionCommandOwner {
         update.base.extension_inputs.include_keys(
             &state.extensions,
             &[
+                MODE_EXTENSION,
                 INSTRUCTIONS_EXTENSION,
                 "studio.instructions.binding",
                 crate::workflow_tool::WORKFLOW_EXTENSION,

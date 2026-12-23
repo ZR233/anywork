@@ -213,7 +213,21 @@ MiniMax 账号用量按模板和地区分派：按量读同区官方 `/account/q
 
 账号端点服务能力与单模型能力严格区分：账号服务能力表征服务端点是否支持 Responses 托管工具（hosted tools）、托管或独立联网搜索（携带 `OpenAIResponses` 或 `DeepSeekResponses` 方言）以及图像生成（携带 `Images` 方言与生图模型前缀）；模型能力则表征当前模型自身是否支持原生搜索、函数调用或多模态输入。官方 OpenAI 端点默认开启 Responses 托管工具，若用户覆盖为自定义 `base_url` 则默认关闭；xAI 权威端点默认继承 `prompt_cache_key` 缓存方言，若覆盖为非权威 `base_url` 则由 `TemplateDefaults` 自动撤销该缓存方言。
 
+#### 推理请求的会话亲和性
+
 使用默认能力的 `open_ai` 和 `open_ai_compatible` 账号会在 Responses 请求中发送 `prompt_cache_key`，包括更换 `base_url` 和没有模板的账号。Chat Completions 不发送此字段。若网关拒绝该字段，可在 `capabilities.source = "explicit"` 下设置 `capabilities.prompt_cache.dialect = "none"`。显式能力整体替换默认值，须保留其他需要的能力。已有显式配置保持原样，未声明缓存方言时也不发键，可设为 `open_ai_prompt_cache_key` 开启。每个智能体的缓存归属由运行时按 Thread 生成，用户配置、模型固定 body 和参数映射不提供原始键覆盖入口。
+
+当调用方提供缓存作用域时，推理传输层按账号、模型、会话和辅助任务用途生成同一个匿名标识。HTTP 和 WebSocket 握手共用该规则，标识或格式改变时重新建立连接。普通账号已有的同名请求头优先，订阅账号只允许传输层生成。目录、上传和其他独立服务不使用推理会话头。
+
+| 请求 | 默认自动发送的请求头 |
+| --- | --- |
+| ChatGPT 订阅、OpenAI、普通兼容服务和 xAI 的 Responses，且启用显式缓存键 | `session-id`、`x-client-request-id` |
+| OpenRouter 的 Responses 和 Chat Completions | `x-session-id` |
+| OpenCode 的 Responses | `x-client-request-id` |
+| Fireworks、Baseten 和 Cloudflare AI 网关及 Workers AI 的 Chat Completions | `session_id`、`x-client-request-id`、`x-session-affinity` |
+| 普通 Chat Completions、DeepSeek、MiniMax、智谱、小米和原生 Gemini | 不添加 |
+
+手填模型通过 `extra.binding.request.protocol` 配置。Chat Completions 的 `sendSessionAffinityHeaders` 显式开关优先于默认值，开启后仍不写入请求体缓存键。普通 Responses 和 Chat Completions 的 `sessionAffinityFormat` 可选 `openai`、`openai-nosession` 或 `openrouter`。其中 `openai-nosession` 仅省略 `session-id` 或 `session_id`，其他头保持 OpenAI 格式。Responses 禁用显式缓存键时同时停用自动会话头。订阅格式固定。自动识别使用解析出的主机名，不从模型名和路径中的域名片段推断。
 
 内置、在线和手填模型统一解析为 `ModelDefinition`。账号配置中的手填条目以 `base.slug` 为身份，可按需声明 Codex 基础字段与项目扩展字段。项目能力声明补充可发送的模态、来源、编码与体积限制，纯文本路由只需账号连接信息与模型标识。完整字段与合成顺序见[模型定义](./06-model.md#67-模型目录启用资格与远程压缩)。
 

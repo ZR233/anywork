@@ -50,6 +50,7 @@ pub(super) struct StreamResponsesInput<'a> {
     pub token: Option<String>,
     pub provider_headers: Option<&'a HashMap<String, String>>,
     pub model_headers: &'a HashMap<String, String>,
+    pub affinity: super::cache_key::SessionAffinity,
     pub connection_key: u64,
     pub model_session: ModelSession,
     pub body: Map<String, Value>,
@@ -77,6 +78,7 @@ pub(super) async fn stream_responses(
         token,
         provider_headers,
         model_headers,
+        affinity,
         connection_key,
         model_session,
         mut body,
@@ -90,8 +92,16 @@ pub(super) async fn stream_responses(
         dispatch,
         admission,
     } = input;
-    let (url, request) =
+    let (url, mut request) =
         handshake_request(&api_base, token.as_deref(), provider_headers, model_headers)?;
+    affinity.apply(request.headers_mut())?;
+    // A live socket cannot change the headers sent at handshake.
+    let connection_key = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (connection_key, affinity).hash(&mut hash);
+        hash.finish()
+    };
     let diagnostics = Arc::new(RequestDiagnostics::from_headers(request.headers()));
     normalize_websocket_request_body(&mut body);
 
