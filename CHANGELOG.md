@@ -22,6 +22,24 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.110.0](https://github.com/ZR233/anywork/compare/v6.109.0...v6.110.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** pl-model-wire 的 sse_frames 移除内容类型策略参数，所有调用方要求事件流媒体类型。pause_usage 接收明确的暂停原因。
+* **agent-runtime:** LoopEventBatch.events 直接交付 CoreLiveEvent。原 CoreEvent 调用方通过 next_update 消费实时更新，通过 observe 或 effects 读取提交正文。
+
+### Bug Fixes
+
+* **studio:** 修复 ChatGPT 订阅发送，分层编排模型协议栈并精简账号界面 ([#974](https://github.com/ZR233/anywork/issues/974)) ([048bd6d](https://github.com/ZR233/anywork/commit/048bd6d4fd08b93681217651ea35ea83ff8a50e3))
+
+
+### Refactoring
+
+* **agent-runtime:** 按业务阶段重构 Native Agent Loop ([#975](https://github.com/ZR233/anywork/issues/975)) ([fcbece0](https://github.com/ZR233/anywork/commit/fcbece0d35397c33439c19518835da1cfe64ec63))
+* **agent-runtime:** 按执行阶段组织 Agent Loop，统一实时增量、快照与重同步 ([#972](https://github.com/ZR233/anywork/issues/972)) ([88d6c11](https://github.com/ZR233/anywork/commit/88d6c11b1b547369f6ed5a49da02abce9ef662e2))
+
 ## [6.109.0](https://github.com/ZR233/anywork/compare/v6.108.0...v6.109.0) (2026-12-22)
 
 
