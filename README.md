@@ -12,7 +12,7 @@
 
 **糊来帮（anywork）** 是用 Rust 和 Flutter 构建的桌面智能体工作台。打开一个本地或 SSH 项目，用自然语言说明目标。简单的事由主智能体直接做；任务需要分工时，它可以派人勘察、实施和审查，让执行者在独立 Git 工作树里改代码，再结合审查意见和测试结果决定怎样交付。
 
-> **当前发布：v6.106.0（2026-12-20）**。最新版本提供 Windows x86-64、Linux x86-64 和 macOS Apple Silicon 安装包，并在发布页提供 SHA-256 校验文件。v6.106 还改进了侧边栏整行折叠与点击热区、AGY 逐次调用统计和增量统计视图；同时修复 Responses 故障恢复、超时退避、路由限流分类，以及多会话锁竞争和子智能体终态/唤醒租约问题。
+> **当前发布：v6.106.0（2026-12-20）**。该版本提供 Windows x86-64、Linux x86-64 和 macOS Apple Silicon 安装包，并在发布页提供 SHA-256 校验文件。v6.106 还改进了侧边栏整行折叠与点击热区、AGY 逐次调用统计和增量统计视图；同时修复 Responses 故障恢复、超时退避、路由限流分类，以及多会话锁竞争和子智能体终态/唤醒租约问题。
 
 Linux x86-64 发布包内的 `build-info.json` 标示版本为 `6.106.0`，对应提交 `f3a5697f7df0e52685593703de8b034ac9e686dc`。
 
@@ -52,7 +52,7 @@ Linux x86-64 发布包内的 `build-info.json` 标示版本为 `6.106.0`，对�
 | --- | --- |
 | Windows x86-64 | 下载 `anywork-<版本>-windows-x86_64-setup.exe`。 |
 | Linux x86-64 | 下载 `anywork-<版本>-linux-x86_64.deb`，用系统包管理器安装。支持范围和系统依赖见 [Linux 安装说明](design/23-release-update.md#linux-debian-包与兼容边界)。 |
-| macOS Apple Silicon | 下载 `anywork-<版本>-macos-arm64.zip`，解压后将应用移入 Applications。当前采用 ad-hoc 签名，未做 Apple 公证，详见 [macOS 安装说明](design/23-release-update.md#macos-apple-silicon-归档与兼容边界)。 |
+| macOS Apple Silicon | 新稳定版不再提供 macOS 下载，请从源码构建。当前采用 ad-hoc 签名，未做 Apple 公证，详见 [macOS 安装说明](design/23-release-update.md#macos-apple-silicon-归档与兼容边界)。 |
 
 **在电脑上打开远程文件**　进入已连接的 SSH 会话，在「打开工作区」中选择「映射只读网络盘」。Windows 需要 WinFsp，Linux 需要 FUSE，macOS 需要 macFUSE。可在 SSH 设置中关闭映射。未安装驱动时，仍可在聊天里查看项目图片、下载文件或打开本地副本。副本的修改不会同步到远端。详见[远程文件访问](design/22-ssh-remote.md#226-桌面只读网络盘)。
 
