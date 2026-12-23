@@ -498,7 +498,8 @@ impl Edit<'_> {
             let previous = self.parts[index].len();
             let next = self.parts[index]
                 .authorized(&part.text)
-                .with_metadata(item.output_index, Some(item_kind));
+                .with_metadata(item.output_index, Some(item_kind))
+                .ended();
             self.accept(previous, next.len())?;
             self.parts[index] = next;
         }
