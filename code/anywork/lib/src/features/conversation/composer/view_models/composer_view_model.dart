@@ -41,14 +41,6 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
     switch (target) {
       case ThreadComposerTarget(:final threadId):
         final thread = projections.thread(threadId);
-        final route = thread.displayRoute;
-        final model = route == null
-            ? null
-            : ModelRouteQueries.model(
-                thread.accounts,
-                route.accountId,
-                route.modelId,
-              );
         final owner = _client.drafts.existingComposer(threadId);
         final submissions = owner == null
             ? const <ComposerSubmission>[]
@@ -84,7 +76,6 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
             blocker: thread.canonicalBlocker,
             failure: thread.operationFailure,
             stopCommand: thread.stopCommand,
-            inputCapabilities: model?.inputCapabilities ?? const [],
             nowMs:
                 _expiredStopStartedAtMs == thread.stopCommand?.startedAtMs &&
                     _expiredStopStartedAtMs != null
@@ -95,14 +86,6 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
         );
       case StartComposerTarget(:final workspaceId):
         final start = projections.start(workspaceId);
-        final route = start.displayRoute(start.mode);
-        final model = route == null
-            ? null
-            : ModelRouteQueries.model(
-                start.accounts,
-                route.accountId,
-                route.modelId,
-              );
         final submissions =
             observeClient(
               ref,
@@ -131,7 +114,6 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
             blocker: start.recoveryIssue == null
                 ? null
                 : ComposerRecoveryBlocker(start.recoveryIssue!),
-            inputCapabilities: model?.inputCapabilities ?? const [],
             nowMs: now,
           ),
         );
@@ -432,12 +414,9 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
   @override
   void addUrl(String url) => _run(() => _attachments.addUrl(url));
   @override
-  void pickAttachments(
-    List<ModelInputCapabilityView> capabilities,
-    bool Function() isCurrent,
-  ) {
+  void pickAttachments(bool Function() isCurrent) {
     final intents = _attachments;
-    _run(() => intents.pick(capabilities, isCurrent));
+    _run(() => intents.pick(isCurrent));
   }
 
   @override

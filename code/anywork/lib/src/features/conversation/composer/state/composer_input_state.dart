@@ -11,7 +11,6 @@ final class ComposerInputState {
     required this.composer,
     required this.enabled,
     this.draftText,
-    this.inputCapabilities = const [],
     this.execution,
     this.continuation,
     this.continuationAccepted = false,
@@ -28,7 +27,6 @@ final class ComposerInputState {
   final String? draftText;
   String get text => draftText ?? composer.draft;
   final bool enabled;
-  final List<ModelInputCapabilityView> inputCapabilities;
   final AgentExecutionView? execution;
   final ContinuationView? continuation;
   final bool continuationAccepted;

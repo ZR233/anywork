@@ -69,25 +69,14 @@ void main() {
   testWidgets('audio uses the same local picker as other attachments', (
     tester,
   ) async {
-    const inputs = [
-      ModelInputCapabilityView(
-        modality: ModelModalityView.image,
-        sources: [ModelInputSourceView.local],
-      ),
-      ModelInputCapabilityView(
-        modality: ModelModalityView.audio,
-        sources: [ModelInputSourceView.local],
-        mediaTypes: ['audio/mpeg', 'audio/wav'],
-      ),
-    ];
-    final picked = <ModelInputCapabilityView>[];
+    var picked = 0;
     await tester.pumpWidget(
       acpTestApp(
         AttachmentMenu(
           enabled: true,
-          localCapabilities: inputs,
-          remoteCapabilities: const [],
-          onPickLocal: (values) async => picked.addAll(values),
+          onPickLocal: () async {
+            picked++;
+          },
           onAddUrl: () async {},
         ),
       ),
@@ -97,7 +86,7 @@ void main() {
     expect(find.byType(MenuItemButton), findsNWidgets(2));
     await tester.tap(find.byKey(StudioDriverKeys.attachmentLocal));
     await tester.pumpAndSettle();
-    expect(picked, inputs);
+    expect(picked, 1);
   });
 
   testWidgets('audio draft keeps its name and remove action', (tester) async {

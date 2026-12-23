@@ -1,5 +1,3 @@
-import 'package:anywork_client/studio_client.dart';
-
 import '../../../../platform/dropped_file.dart';
 
 /// UI dispatches intents; only the component model talks to Client/platforms.
@@ -11,10 +9,7 @@ abstract interface class ComposerActions {
   void continueConversation();
   void removeAttachment(String draftId);
   void addUrl(String url);
-  void pickAttachments(
-    List<ModelInputCapabilityView> capabilities,
-    bool Function() isCurrent,
-  );
+  void pickAttachments(bool Function() isCurrent);
   Future<void> dropAttachments(
     List<DroppedFileTransfer> files,
     bool Function() isCurrent,

@@ -442,10 +442,6 @@ abstract class AcpComposerViewState with _$AcpComposerViewState {
     required String threadId,
     @Default('') String draftText,
     @Default(<AttachmentRef>[]) List<AttachmentRef> attachments,
-    @Default(<ModelInputCapabilityView>[])
-    List<ModelInputCapabilityView> localCapabilities,
-    @Default(<ModelInputCapabilityView>[])
-    List<ModelInputCapabilityView> remoteCapabilities,
     @Default(false) bool supportsImagePaste,
     @Default(false) bool canSend,
     @Default(false) bool isRunning,

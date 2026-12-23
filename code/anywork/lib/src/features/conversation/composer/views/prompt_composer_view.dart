@@ -90,20 +90,6 @@ class PromptComposerView extends StatelessWidget {
     // 三类原因各自独立可见：canonical 阻塞决定准入，typed 失败说明上一次尝试，
     // 中断原因说明为什么这里可以继续/为什么执行停了；任一条存在都不丢弃其他两条。
     final showContinuationNote = continuationNote != null;
-    final localCapabilities = state.inputCapabilities
-        .where(
-          (capability) =>
-              capability.modality != ModelModalityView.text &&
-              capability.supportsSource(ModelInputSourceView.local),
-        )
-        .toList();
-    final remoteCapabilities = state.inputCapabilities
-        .where(
-          (capability) =>
-              capability.modality != ModelModalityView.text &&
-              capability.supportsSource(ModelInputSourceView.remoteUrl),
-        )
-        .toList();
     final attachmentEnabled = state.enabled;
     return ConversationComposer(
       identity: targetKey,
@@ -118,11 +104,9 @@ class PromptComposerView extends StatelessWidget {
       onSubmit: state.enterSubmits ? actions.submit : null,
       attachments: composer.attachments,
       canAttach: attachmentEnabled,
-      localCapabilities: localCapabilities,
-      remoteCapabilities: remoteCapabilities,
       onRemoveAttachment: attachmentEnabled ? actions.removeAttachment : null,
-      onPickLocal: (capabilities, isCurrent) async {
-        actions.pickAttachments(capabilities, isCurrent);
+      onPickLocal: (isCurrent) async {
+        actions.pickAttachments(isCurrent);
       },
       onAddUrl: (url, isCurrent) async {
         if (isCurrent()) actions.addUrl(url);

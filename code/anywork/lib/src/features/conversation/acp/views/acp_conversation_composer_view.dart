@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:anywork_client/models.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -37,8 +36,7 @@ class AcpConversationComposerView extends StatefulWidget {
   final VoidCallback onSubmit;
   final VoidCallback onInterrupt;
   final VoidCallback? onCancelPreparation;
-  final Future<void> Function(List<ModelInputCapabilityView>)
-  onPickLocalAttachments;
+  final Future<void> Function() onPickLocalAttachments;
   final Future<void> Function(String url) onAddRemoteAttachment;
   final ValueChanged<String> onRemoveAttachment;
   final Widget? configurationBar;
@@ -187,10 +185,8 @@ class _AcpConversationComposerViewState
       attachments: state.attachments,
       onRemoveAttachment: state.submitting ? null : widget.onRemoveAttachment,
       canAttach: state.canAttach,
-      localCapabilities: state.localCapabilities,
-      remoteCapabilities: state.remoteCapabilities,
-      onPickLocal: (capabilities, isCurrent) async {
-        if (isCurrent()) await widget.onPickLocalAttachments(capabilities);
+      onPickLocal: (isCurrent) async {
+        if (isCurrent()) await widget.onPickLocalAttachments();
       },
       onAddUrl: (url, isCurrent) async {
         if (isCurrent()) await widget.onAddRemoteAttachment(url);

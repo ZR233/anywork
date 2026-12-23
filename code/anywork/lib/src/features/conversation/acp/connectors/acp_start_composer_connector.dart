@@ -182,23 +182,7 @@ class _AcpStartComposerConnectorState
     );
     return AcpStartComposerView(
       state: state,
-      localCapabilities: const [
-        ModelInputCapabilityView(
-          modality: ModelModalityView.image,
-          sources: [ModelInputSourceView.local],
-        ),
-        ModelInputCapabilityView(
-          modality: ModelModalityView.file,
-          sources: [ModelInputSourceView.local],
-        ),
-      ],
-      remoteCapabilities: const [
-        ModelInputCapabilityView(
-          modality: ModelModalityView.file,
-          sources: [ModelInputSourceView.remoteUrl],
-        ),
-      ],
-      onPickLocal: (_, isCurrent) => notifier.pickLocalAttachments(
+      onPickLocal: (isCurrent) => notifier.pickLocalAttachments(
         () => ref.read(attachmentPathPickerProvider)(extensions: const []),
         selectedMode,
         qualify(isCurrent),
