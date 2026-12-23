@@ -735,7 +735,13 @@ final class FileChangeMemberHead extends MemberHeadKind {
 }
 
 final class SkillMemberHead extends MemberHeadKind {
-  const SkillMemberHead({required this.name, required this.preview});
+  const SkillMemberHead({
+    required this.name,
+    required this.preview,
+    this.source,
+  });
+
+  final String? source;
 
   final String name;
   final String preview;
@@ -1829,7 +1835,7 @@ final class ConversationRuntimeSnapshot {
     required this.turnCompletionTokens,
     required this.turnResponseMillis,
     TimelineTodoListUpdate? todo,
-    required Iterable<String> activeSkills,
+    required Iterable<ActiveSkill> activeSkills,
     required Iterable<String> activeMcpServers,
     required Iterable<String> activeLspServers,
     this.progress,
@@ -1853,7 +1859,7 @@ final class ConversationRuntimeSnapshot {
   final int turnCompletionTokens;
   final int turnResponseMillis;
   final TimelineTodoListUpdate? todo;
-  final List<String> activeSkills;
+  final List<ActiveSkill> activeSkills;
   final List<String> activeMcpServers;
   final List<String> activeLspServers;
   final String? progress;

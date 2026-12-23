@@ -43,7 +43,7 @@ pub struct AcpSessionObservation {
     program_updates: Option<ThreadSubscription>,
     program_owner: Arc<OnceLock<AgentHost>>,
     pending_host_event: Option<AcpSessionEvent>,
-    active_skills: Vec<String>,
+    active_skills: Vec<pl_studio_protocol::ActiveSkill>,
     host_tool_calls: Vec<schema::ToolCall>,
     ended: bool,
 }
@@ -54,7 +54,7 @@ impl AcpSessionObservation {
         completion: AcpSessionCompletion,
         workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
         program_owner: Arc<OnceLock<AgentHost>>,
-        active_skills: Vec<String>,
+        active_skills: Vec<pl_studio_protocol::ActiveSkill>,
     ) -> Self {
         Self {
             observer,
@@ -194,7 +194,7 @@ impl AcpSessionObservation {
 }
 
 impl AcpResources {
-    pub(super) fn observe_active_skills(&self) -> Vec<String> {
+    pub(super) fn observe_active_skills(&self) -> Vec<pl_studio_protocol::ActiveSkill> {
         self.program_owner.get().map_or_else(Vec::new, |owner| {
             pl_studio_session::thread_projection::active_skills(&owner.snapshot())
                 .unwrap_or_default()

@@ -318,8 +318,12 @@ WorkMemberHead _workMemberHeadFromFrb(
       ),
     frb_presentation.BridgeMemberHeadKind_FileChange(:final preview) =>
       FileChangeMemberHead(preview: preview),
-    frb_presentation.BridgeMemberHeadKind_Skill(:final name, :final preview) =>
-      SkillMemberHead(name: name, preview: preview),
+    frb_presentation.BridgeMemberHeadKind_Skill(
+      :final name,
+      :final preview,
+      :final source,
+    ) =>
+      SkillMemberHead(name: name, preview: preview, source: source),
     frb_presentation.BridgeMemberHeadKind_Fallback(
       :final eventId,
       :final eventKind,

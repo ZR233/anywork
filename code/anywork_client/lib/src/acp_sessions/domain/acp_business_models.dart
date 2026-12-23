@@ -2,7 +2,11 @@ import 'dart:convert' show utf8;
 
 import '../../models/interaction_models.dart' show UserQuestionView;
 import '../../models/runtime_models.dart'
-    show PlanRuntimeView, WorkflowRunView, WorkflowRuntimeGraphSnapshotView;
+    show
+        ActiveSkill,
+        PlanRuntimeView,
+        WorkflowRunView,
+        WorkflowRuntimeGraphSnapshotView;
 
 import '../../models/acp_models.dart' show AcpAuthMethodKindView;
 import 'acp_content.dart';
@@ -595,10 +599,10 @@ final class AcpHostToolsUpdatedEventView extends AcpSessionEventView {
 }
 
 final class AcpActiveSkillsUpdatedEventView extends AcpSessionEventView {
-  AcpActiveSkillsUpdatedEventView(Iterable<String> activeSkills)
+  AcpActiveSkillsUpdatedEventView(Iterable<ActiveSkill> activeSkills)
     : activeSkills = List.unmodifiable(activeSkills);
 
-  final List<String> activeSkills;
+  final List<ActiveSkill> activeSkills;
 }
 
 final class AcpGapEventView extends AcpSessionEventView {
@@ -628,7 +632,7 @@ final class AcpAcceptedFrameView extends AcpSessionFrameView {
   final AcpRunIdView? stoppingRun;
   final AcpSessionInfoSnapshotView? infoSnapshot;
   final AcpWorkflowStateView? workflowState;
-  final List<String> activeSkills;
+  final List<ActiveSkill> activeSkills;
 }
 
 final class AcpSettledFrameView extends AcpSessionFrameView {
@@ -656,7 +660,7 @@ final class AcpBusinessSnapshotView {
     this.observationGap,
     this.infoSnapshot,
     this.workflowState,
-    Iterable<String> activeSkills = const [],
+    Iterable<ActiveSkill> activeSkills = const [],
     Iterable<AcpBusinessAuthMethodView> authMethods = const [],
   }) : configOptions = configOptions == null
            ? null
@@ -676,7 +680,7 @@ final class AcpBusinessSnapshotView {
   final AcpObservationGapView? observationGap;
   final AcpSessionInfoSnapshotView? infoSnapshot;
   final AcpWorkflowStateView? workflowState;
-  final List<String> activeSkills;
+  final List<ActiveSkill> activeSkills;
   final List<AcpBusinessAuthMethodView> authMethods;
 }
 

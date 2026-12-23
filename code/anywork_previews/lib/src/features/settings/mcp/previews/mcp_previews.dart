@@ -31,6 +31,9 @@ Widget _catalog({bool zhipuAvailable = true}) {
     effectiveSource: builtIn
         ? McpEffectiveSource.hostBuiltin
         : McpEffectiveSource.hostServer,
+    executionLocation: endpoint.startsWith('https')
+        ? const HostRemoteStreamableHttpMcpExecutionLocation()
+        : const HostLocalMcpExecutionLocation(),
     endpointSummary: endpoint,
   );
   final zhipuStatus = zhipuAvailable

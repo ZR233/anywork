@@ -1591,14 +1591,14 @@ return fallback(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String callId,  String toolName,  String status,  String? presentationContract,  String? previewJson)?  toolCall,TResult Function( String outcome,  String preview,  bool hasDetail)?  reasoning,TResult Function( String agentId,  String name,  String status,  String preview)?  agent,TResult Function( String preview)?  fileChange,TResult Function( String name,  String preview)?  skill,TResult Function( String eventId,  String eventKind,  String reason)?  fallback,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String callId,  String toolName,  String status,  String? presentationContract,  String? previewJson)?  toolCall,TResult Function( String outcome,  String preview,  bool hasDetail)?  reasoning,TResult Function( String agentId,  String name,  String status,  String preview)?  agent,TResult Function( String preview)?  fileChange,TResult Function( String name,  String? source,  String preview)?  skill,TResult Function( String eventId,  String eventKind,  String reason)?  fallback,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeMemberHeadKind_ToolCall() when toolCall != null:
 return toolCall(_that.callId,_that.toolName,_that.status,_that.presentationContract,_that.previewJson);case BridgeMemberHeadKind_Reasoning() when reasoning != null:
 return reasoning(_that.outcome,_that.preview,_that.hasDetail);case BridgeMemberHeadKind_Agent() when agent != null:
 return agent(_that.agentId,_that.name,_that.status,_that.preview);case BridgeMemberHeadKind_FileChange() when fileChange != null:
 return fileChange(_that.preview);case BridgeMemberHeadKind_Skill() when skill != null:
-return skill(_that.name,_that.preview);case BridgeMemberHeadKind_Fallback() when fallback != null:
+return skill(_that.name,_that.source,_that.preview);case BridgeMemberHeadKind_Fallback() when fallback != null:
 return fallback(_that.eventId,_that.eventKind,_that.reason);case _:
   return orElse();
 
@@ -1617,14 +1617,14 @@ return fallback(_that.eventId,_that.eventKind,_that.reason);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String callId,  String toolName,  String status,  String? presentationContract,  String? previewJson)  toolCall,required TResult Function( String outcome,  String preview,  bool hasDetail)  reasoning,required TResult Function( String agentId,  String name,  String status,  String preview)  agent,required TResult Function( String preview)  fileChange,required TResult Function( String name,  String preview)  skill,required TResult Function( String eventId,  String eventKind,  String reason)  fallback,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String callId,  String toolName,  String status,  String? presentationContract,  String? previewJson)  toolCall,required TResult Function( String outcome,  String preview,  bool hasDetail)  reasoning,required TResult Function( String agentId,  String name,  String status,  String preview)  agent,required TResult Function( String preview)  fileChange,required TResult Function( String name,  String? source,  String preview)  skill,required TResult Function( String eventId,  String eventKind,  String reason)  fallback,}) {final _that = this;
 switch (_that) {
 case BridgeMemberHeadKind_ToolCall():
 return toolCall(_that.callId,_that.toolName,_that.status,_that.presentationContract,_that.previewJson);case BridgeMemberHeadKind_Reasoning():
 return reasoning(_that.outcome,_that.preview,_that.hasDetail);case BridgeMemberHeadKind_Agent():
 return agent(_that.agentId,_that.name,_that.status,_that.preview);case BridgeMemberHeadKind_FileChange():
 return fileChange(_that.preview);case BridgeMemberHeadKind_Skill():
-return skill(_that.name,_that.preview);case BridgeMemberHeadKind_Fallback():
+return skill(_that.name,_that.source,_that.preview);case BridgeMemberHeadKind_Fallback():
 return fallback(_that.eventId,_that.eventKind,_that.reason);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -1639,14 +1639,14 @@ return fallback(_that.eventId,_that.eventKind,_that.reason);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String callId,  String toolName,  String status,  String? presentationContract,  String? previewJson)?  toolCall,TResult? Function( String outcome,  String preview,  bool hasDetail)?  reasoning,TResult? Function( String agentId,  String name,  String status,  String preview)?  agent,TResult? Function( String preview)?  fileChange,TResult? Function( String name,  String preview)?  skill,TResult? Function( String eventId,  String eventKind,  String reason)?  fallback,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String callId,  String toolName,  String status,  String? presentationContract,  String? previewJson)?  toolCall,TResult? Function( String outcome,  String preview,  bool hasDetail)?  reasoning,TResult? Function( String agentId,  String name,  String status,  String preview)?  agent,TResult? Function( String preview)?  fileChange,TResult? Function( String name,  String? source,  String preview)?  skill,TResult? Function( String eventId,  String eventKind,  String reason)?  fallback,}) {final _that = this;
 switch (_that) {
 case BridgeMemberHeadKind_ToolCall() when toolCall != null:
 return toolCall(_that.callId,_that.toolName,_that.status,_that.presentationContract,_that.previewJson);case BridgeMemberHeadKind_Reasoning() when reasoning != null:
 return reasoning(_that.outcome,_that.preview,_that.hasDetail);case BridgeMemberHeadKind_Agent() when agent != null:
 return agent(_that.agentId,_that.name,_that.status,_that.preview);case BridgeMemberHeadKind_FileChange() when fileChange != null:
 return fileChange(_that.preview);case BridgeMemberHeadKind_Skill() when skill != null:
-return skill(_that.name,_that.preview);case BridgeMemberHeadKind_Fallback() when fallback != null:
+return skill(_that.name,_that.source,_that.preview);case BridgeMemberHeadKind_Fallback() when fallback != null:
 return fallback(_that.eventId,_that.eventKind,_that.reason);case _:
   return null;
 
@@ -1949,10 +1949,11 @@ as String,
 
 
 class BridgeMemberHeadKind_Skill extends BridgeMemberHeadKind {
-  const BridgeMemberHeadKind_Skill({required this.name, required this.preview}): super._();
+  const BridgeMemberHeadKind_Skill({required this.name, this.source, required this.preview}): super._();
 
 
  final  String name;
+ final  String? source;
  final  String preview;
 
 /// Create a copy of BridgeMemberHeadKind
@@ -1965,18 +1966,18 @@ $BridgeMemberHeadKind_SkillCopyWith<BridgeMemberHeadKind_Skill> get copyWith => 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeMemberHeadKind_Skill&&(identical(other.name, name) || other.name == name)&&(identical(other.preview, preview) || other.preview == preview));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeMemberHeadKind_Skill&&(identical(other.name, name) || other.name == name)&&(identical(other.source, source) || other.source == source)&&(identical(other.preview, preview) || other.preview == preview));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,name,preview);
+    return Object.hash(runtimeType,name,source,preview);
 }
 
 @override
 String toString() {
-    return 'BridgeMemberHeadKind.skill(name: $name, preview: $preview)';
+    return 'BridgeMemberHeadKind.skill(name: $name, source: $source, preview: $preview)';
 }
 
 
@@ -1987,7 +1988,7 @@ abstract mixin class $BridgeMemberHeadKind_SkillCopyWith<$Res> implements $Bridg
   factory $BridgeMemberHeadKind_SkillCopyWith(BridgeMemberHeadKind_Skill value, $Res Function(BridgeMemberHeadKind_Skill) _then) = _$BridgeMemberHeadKind_SkillCopyWithImpl;
 @useResult
 $Res call({
- String name, String preview
+ String name, String? source, String preview
 });
 
 
@@ -2004,10 +2005,11 @@ class _$BridgeMemberHeadKind_SkillCopyWithImpl<$Res>
 
 /// Create a copy of BridgeMemberHeadKind
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? name = null,Object? preview = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? name = null,Object? source = freezed,Object? preview = null,}) {
   return _then(BridgeMemberHeadKind_Skill(
 name: null == name ? _self.name : name // ignore: cast_nullable_to_non_nullable
-as String,preview: null == preview ? _self.preview : preview // ignore: cast_nullable_to_non_nullable
+as String,source: freezed == source ? _self.source : source // ignore: cast_nullable_to_non_nullable
+as String?,preview: null == preview ? _self.preview : preview // ignore: cast_nullable_to_non_nullable
 as String,
   ));
 }

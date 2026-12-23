@@ -11,6 +11,7 @@ import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/settings/mcp_catalog_view.dart';
 import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
+import 'package:anywork/src/features/settings/settings_skills_tab.dart';
 import 'package:anywork/src/features/settings/settings_scope.dart';
 import 'package:anywork/src/features/status/thread_status_bar.dart';
 import 'package:anywork/src/features/status/status_view.dart';
@@ -31,6 +32,60 @@ import '../support/test_statistics_feed.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('skill sources stay attached to their rows after search', (
+    tester,
+  ) async {
+    final graph = testAppGraph(
+      statisticsFeed: const TestStatisticsFeedPort(),
+      transport: TestDemoStudioTransport(),
+    );
+    final container = ProviderContainer(
+      overrides: [appGraphProvider.overrideWithValue(graph)],
+    );
+    container.read(settingsVisibleTabProvider.notifier).select(3);
+    await pumpClientFuture(
+      tester,
+      graph.client.bootstrap(),
+      'skills bootstrap',
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: pureStudioTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            ...GlobalMaterialLocalizations.delegates,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(body: SkillsTab(tabIndex: 3)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Finder label(String name, String text) => find.descendant(
+      of: find.byKey(PageStorageKey('skill-details-$name')),
+      matching: find.text(text),
+    );
+    expect(label('flutter-ui-polish', '用户'), findsOneWidget);
+    expect(label('studio-settings', '内置'), findsOneWidget);
+    expect(label('runtime-review', '项目'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'runtime-review');
+    await tester.pump(const Duration(milliseconds: 160));
+    await tester.pumpAndSettle();
+    expect(label('runtime-review', '项目'), findsOneWidget);
+    expect(find.text('studio-settings'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+    final report = await pumpClientFuture(
+      tester,
+      graph.close(budget: ClientCloseBudget(const Duration(seconds: 5))),
+      'skills teardown',
+    );
+    expect(report.complete, isTrue);
+  });
 
   testWidgets(
     'McpTab detects desktop, filters entries and toggles Host and SSH services',
@@ -85,6 +140,13 @@ void main() {
       expect(find.byKey(StudioDriverKeys.mcpResetAll), findsNothing);
       expect(find.byKey(StudioDriverKeys.mcpServerRow('dart')), findsOneWidget);
       expect(find.byKey(StudioDriverKeys.mcpResetServer('dart')), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(StudioDriverKeys.mcpServerRow('dart')),
+          matching: find.text('主机'),
+        ),
+        findsOneWidget,
+      );
 
       final desktop = find.byKey(StudioDriverKeys.mcpServerRow('dsh_cua'));
       expect(desktop, findsOneWidget);
@@ -381,6 +443,14 @@ void main() {
           scope: sshScope,
           entries: const [
             McpCatalogEntry(
+              id: 'inherited',
+              builtIn: true,
+              inheritedFromHost: true,
+              effectiveSource: McpEffectiveSource.inheritedHostBuiltin,
+              executionLocation: HostLocalMcpExecutionLocation(),
+              configStatus: McpConfigStatusKind.enabled,
+            ),
+            McpCatalogEntry(
               id: 'zhipu_vision',
               builtIn: true,
               transport: 'stdio',
@@ -405,6 +475,17 @@ void main() {
       expect(
         find.byKey(const ValueKey('mcp-delete-zhipu_vision')),
         findsOneWidget,
+      );
+      final inherited = find.byKey(StudioDriverKeys.mcpServerRow('inherited'));
+      for (final label in ['内置', '主机']) {
+        expect(
+          find.descendant(of: inherited, matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
+      expect(
+        find.descendant(of: inherited, matching: find.text('远程')),
+        findsNothing,
       );
       await tester.tap(find.byKey(const ValueKey('mcp-delete-zhipu_vision')));
       await tester.pumpAndSettle();
@@ -549,7 +630,7 @@ void main() {
         'thread-main',
         (current) => current.copyWith(
           runtime: current.runtime.copyWith(
-            activeSkills: const ['skill-a'],
+            activeSkills: const [('skill-a', 'project')],
             activeMcpServers: const ['stale-active-id'],
             activeLspServers: const [],
           ),
@@ -636,6 +717,16 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('skill-a'), findsOneWidget);
+      expect(find.text('项目'), findsOneWidget);
+      for (final id in ['postgres_prod', 'dcgm_metrics']) {
+        expect(
+          find.descendant(
+            of: find.byKey(StudioDriverKeys.mcpServerRow(id)),
+            matching: find.text('远程'),
+          ),
+          findsOneWidget,
+        );
+      }
       expect(find.textContaining('4 tools'), findsNothing);
       expect(
         find.textContaining('connection refused on 127.0.0.1:9400'),

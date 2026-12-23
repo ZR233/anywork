@@ -192,7 +192,7 @@ pub struct BridgeThreadRuntimeSnapshot {
     pub turn_completion_tokens: u64,
     pub turn_response_millis: u64,
     pub todo: Option<BridgeTodoListSnapshot>,
-    pub active_skills: Vec<String>,
+    pub active_skills: Vec<(String, String)>,
     pub active_mcp_servers: Vec<String>,
     pub active_lsp_servers: Vec<String>,
     pub progress: Option<String>,

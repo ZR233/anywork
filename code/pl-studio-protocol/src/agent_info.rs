@@ -20,7 +20,7 @@ pub struct NativeAgentInfoSnapshot {
     pub prompt: NativePromptInfo,
     pub delegation_mode: Option<String>,
     pub delegation_preference: Option<String>,
-    pub active_skills: Vec<String>,
+    pub active_skills: Vec<crate::ActiveSkill>,
     pub active_mcp_servers: Vec<String>,
     pub active_lsp_servers: Vec<String>,
     pub owner_epoch: Option<String>,

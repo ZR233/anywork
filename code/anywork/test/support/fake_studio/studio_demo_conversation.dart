@@ -454,7 +454,8 @@ Object? _demoSessionDetail(
     ],
     SessionDetailKind.todo => _demoTodoDetail(runtime?.todo),
     SessionDetailKind.workflow => _demoWorkflowDetail(runtime?.workflow),
-    SessionDetailKind.activeSkills => runtime?.activeSkills,
+    SessionDetailKind.activeSkills =>
+      runtime?.activeSkills.map((skill) => skill.$1).toList(),
     SessionDetailKind.activeMcpServers => runtime?.activeMcpServers,
     SessionDetailKind.activeLspServers => runtime?.activeLspServers,
   };

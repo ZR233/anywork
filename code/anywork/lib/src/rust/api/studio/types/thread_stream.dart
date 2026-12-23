@@ -660,7 +660,7 @@ class BridgeThreadRuntimeSnapshot {
   final BigInt turnCompletionTokens;
   final BigInt turnResponseMillis;
   final BridgeTodoListSnapshot? todo;
-  final List<String> activeSkills;
+  final List<(String, String)> activeSkills;
   final List<String> activeMcpServers;
   final List<String> activeLspServers;
   final String? progress;

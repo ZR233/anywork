@@ -224,7 +224,7 @@ class BridgeAcpBusinessSnapshot {
   final List<BridgeAcpAuthMethod> authMethods;
   final BridgeAcpSessionInfoSnapshot? infoSnapshot;
   final BridgeAcpWorkflowStateSnapshot? workflowState;
-  final List<String> activeSkills;
+  final List<(String, String)> activeSkills;
 
   const BridgeAcpBusinessSnapshot({
     required this.target,
@@ -1184,7 +1184,7 @@ sealed class BridgeAcpSessionEvent with _$BridgeAcpSessionEvent {
     required List<BridgeAcpToolCall> calls,
   }) = BridgeAcpSessionEvent_HostToolsUpdated;
   const factory BridgeAcpSessionEvent.activeSkillsUpdated({
-    required List<String> activeSkills,
+    required List<(String, String)> activeSkills,
   }) = BridgeAcpSessionEvent_ActiveSkillsUpdated;
   const factory BridgeAcpSessionEvent.gap({
     required BridgeAcpObservationGap gap,
@@ -1210,7 +1210,7 @@ sealed class BridgeAcpSessionFrame with _$BridgeAcpSessionFrame {
     BridgeAcpRunId? stoppingRun,
     BridgeAcpSessionInfoSnapshot? infoSnapshot,
     BridgeAcpWorkflowStateSnapshot? workflowState,
-    required List<String> activeSkills,
+    required List<(String, String)> activeSkills,
   }) = BridgeAcpSessionFrame_Accepted;
   const factory BridgeAcpSessionFrame.settled({
     required BridgeAcpSettlement result,

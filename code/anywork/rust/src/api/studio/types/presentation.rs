@@ -266,6 +266,7 @@ pub enum BridgeMemberHeadKind {
     },
     Skill {
         name: String,
+        source: Option<String>,
         preview: String,
     },
     Fallback {

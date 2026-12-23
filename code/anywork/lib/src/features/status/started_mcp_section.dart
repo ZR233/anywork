@@ -1,6 +1,10 @@
 import 'package:anywork_client/studio_client.dart'
     show
         DomainSyncPhase,
+        McpEffectiveSource,
+        HostRemoteStreamableHttpMcpExecutionLocation,
+        SshRemoteMcpExecutionLocation,
+        SshRemoteStreamableHttpMcpExecutionLocation,
         DomainSyncStatus,
         ThreadMcpLifecycleKind,
         ThreadMcpServerState;
@@ -8,7 +12,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/studio_tokens.dart';
 import '../../l10n/studio_l10n.dart';
-import '../../shared/mcp_display_labels.dart';
+import '../../shared/resource_labels.dart';
 import '../../shared/studio_driver_keys.dart';
 import 'started_items_state.dart';
 
@@ -38,8 +42,8 @@ StartedService startedMcpService(ThreadMcpServerState server) => StartedService(
     ThreadMcpLifecycleKind.unsupported => StartedServiceStatus.unsupported,
   },
   toolCount: server.toolCount,
-  source: mcpSourceLabel(server.effectiveSource),
-  location: mcpLocationLabel(server.executionLocation),
+  source: server.effectiveSource,
+  location: server.executionLocation,
   diagnostic: server.message,
 );
 
@@ -49,27 +53,27 @@ StartedService startedMcpService(ThreadMcpServerState server) => StartedService(
 String? startedMcpServiceDetail(BuildContext context, StartedService service) {
   final count = service.toolCount;
   final parts = <String>[
-    if (service.source case final source?)
-      switch (source) {
-        'builtin' => context.l10n.mcpBuiltin,
-        'inherited' || 'inherited builtin' => context.l10n.mcpInherited,
-        'host' => context.l10n.mcpCustom,
-        'ssh override' || 'ssh builtin' => 'SSH',
-        _ => source,
-      },
-    if (service.location case final location?)
-      switch (location) {
-        'host-local' => context.l10n.mcpHost,
-        'host-http' => 'HTTP',
-        _ =>
-          location
-              .replaceFirst('ssh-http:', 'HTTP · ')
-              .replaceFirst('ssh:', ''),
-      },
+    if (service.source == McpEffectiveSource.inheritedHostServer ||
+        service.source == McpEffectiveSource.inheritedHostBuiltin)
+      context.l10n.mcpInherited,
+    if (service.source == McpEffectiveSource.hostServer) context.l10n.mcpCustom,
+    if (service.source == McpEffectiveSource.sshOverrideServer ||
+        service.source == McpEffectiveSource.sshOverrideBuiltin)
+      'SSH',
+    if (service.location is HostRemoteStreamableHttpMcpExecutionLocation ||
+        service.location is SshRemoteStreamableHttpMcpExecutionLocation)
+      'HTTP',
+    if (service.location
+        case SshRemoteMcpExecutionLocation(:final sshAlias) ||
+            SshRemoteStreamableHttpMcpExecutionLocation(:final sshAlias))
+      sshAlias,
     if (count != null) context.l10n.statusMcpToolCount(count),
   ];
   return parts.isEmpty ? null : parts.join(' · ');
 }
+
+bool _isComputer(StartedService server) =>
+    server.id == 'dsh_cua' && server.source == McpEffectiveSource.hostBuiltin;
 
 /// 共享 MCP 分区。只渲染调用方给出的真实事实与命令准入结果，不持有主题、
 /// 不推断连接状态，也不读取 Native 会话源。
@@ -157,12 +161,11 @@ class StartedMcpSection extends StatelessWidget {
       for (final server in services)
         StartedServiceRow(
           key: StudioDriverKeys.mcpServerRow(server.id),
-          icon: server.id == 'dsh_cua' && server.source == 'builtin'
+          icon: _isComputer(server)
               ? Icons.desktop_windows_outlined
               : Icons.hub_outlined,
-          name: server.id == 'dsh_cua' && server.source == 'builtin'
-              ? context.l10n.mcpComputer
-              : server.name,
+          name: _isComputer(server) ? context.l10n.mcpComputer : server.name,
+          labels: ResourceLabel.mcp(server.source, server.location),
           detail: startedMcpServiceDetail(context, server),
           status: server.status,
           diagnostic: errors[mcpReconnectKey(server.id)] ?? server.diagnostic,
@@ -333,6 +336,7 @@ class StartedServiceRow extends StatelessWidget {
     required this.icon,
     required this.name,
     this.detail,
+    this.labels = const [],
     this.status,
     this.percentage,
     this.diagnostic,
@@ -343,6 +347,7 @@ class StartedServiceRow extends StatelessWidget {
   final IconData icon;
   final String name;
   final String? detail;
+  final List<ResourceLabel> labels;
   final StartedServiceStatus? status;
   final int? percentage;
   final String? diagnostic;
@@ -390,10 +395,9 @@ class StartedServiceRow extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
+                  ResourceTitle(
                     name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    labels: labels,
                     style: context.text.bodySmall,
                   ),
                   if (detail != null)

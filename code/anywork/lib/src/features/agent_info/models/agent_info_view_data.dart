@@ -100,7 +100,7 @@ final class NativeAgentInfoViewData extends AgentInfoViewData {
   final List<String>? writablePaths;
   final bool readOnlyWithinProject;
   final List<AgentPromptBlockViewData> userContextBlocks;
-  final List<String> activeSkills;
+  final List<(String name, String source)> activeSkills;
   final List<String> activeMcpServers;
   final List<String> activeLspServers;
   final String? delegationMode;

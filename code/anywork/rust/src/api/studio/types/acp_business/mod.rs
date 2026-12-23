@@ -455,7 +455,7 @@ pub enum BridgeAcpSessionFrame {
         stopping_run: Option<BridgeAcpRunId>,
         info_snapshot: Option<Box<BridgeAcpSessionInfoSnapshot>>,
         workflow_state: Option<Box<BridgeAcpWorkflowStateSnapshot>>,
-        active_skills: Vec<String>,
+        active_skills: Vec<(String, String)>,
     },
     Settled {
         result: BridgeAcpSettlement,
@@ -549,7 +549,7 @@ pub enum BridgeAcpSessionEvent {
         calls: Vec<BridgeAcpToolCall>,
     },
     ActiveSkillsUpdated {
-        active_skills: Vec<String>,
+        active_skills: Vec<(String, String)>,
     },
     Gap {
         gap: BridgeAcpObservationGap,
@@ -578,7 +578,7 @@ pub struct BridgeAcpBusinessSnapshot {
     pub auth_methods: Vec<BridgeAcpAuthMethod>,
     pub info_snapshot: Option<BridgeAcpSessionInfoSnapshot>,
     pub workflow_state: Option<BridgeAcpWorkflowStateSnapshot>,
-    pub active_skills: Vec<String>,
+    pub active_skills: Vec<(String, String)>,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeAcpBusinessClose {

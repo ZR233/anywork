@@ -206,7 +206,7 @@ pub struct ThreadRuntimeSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<TodoListSnapshot>,
     #[serde(default)]
-    pub active_skills: Vec<String>,
+    pub active_skills: Vec<crate::ActiveSkill>,
     #[serde(default)]
     pub active_mcp_servers: Vec<String>,
     #[serde(default)]

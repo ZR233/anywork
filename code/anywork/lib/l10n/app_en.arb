@@ -1,4 +1,9 @@
 {
+  "resourceProject": "Project",
+  "resourceUser": "User",
+  "resourceExternal": "External",
+  "resourceHost": "Host",
+  "resourceRemote": "Remote",
   "mcpAdd": "Add server",
   "mcpSearch": "Search servers",
   "mcpNoResults": "No matching servers",

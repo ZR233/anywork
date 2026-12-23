@@ -51,15 +51,15 @@ class StartedItemsViewModel extends _$StartedItemsViewModel {
     ref.listen(threadSessionStoreProvider(threadId), (previous, next) {
       final before = previous?.runtime;
       final after = next.runtime;
-      if (!_sameStrings(
+      if (!_sameList(
             before?.activeSkills ?? const [],
             after?.activeSkills ?? const [],
           ) ||
-          !_sameStrings(
+          !_sameList(
             before?.activeMcpServers ?? const [],
             after?.activeMcpServers ?? const [],
           ) ||
-          !_sameStrings(
+          !_sameList(
             before?.activeLspServers ?? const [],
             after?.activeLspServers ?? const [],
           )) {
@@ -333,7 +333,7 @@ bool _chromeEquals(_StatusChrome left, _StatusChrome right) {
   return left.isBusy == right.isBusy && left.modelRoute == right.modelRoute;
 }
 
-bool _sameStrings(List<String> left, List<String> right) {
+bool _sameList<T>(List<T> left, List<T> right) {
   if (identical(left, right)) return true;
   if (left.length != right.length) return false;
   for (var index = 0; index < left.length; index++) {

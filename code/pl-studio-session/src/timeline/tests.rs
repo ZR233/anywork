@@ -2173,8 +2173,12 @@ fn live_status_preserves_structured_agent_file_change_and_skill_members() -> Res
         HistoryEntityState::KnownTerminal {
             outcome: ChatTerminalOutcome::Completed,
         },
-        serde_json::json!({ "activation": { "name": "rust-code-quality" } }),
+        serde_json::json!({ "activation": { "name": "rust-code-quality", "source": "project" } }),
     )?;
+    let head = super::member_decoder::decode_work_member_list_head(&skill_ev, "skill-1".into());
+    assert!(
+        matches!(head.kind, MemberHeadKind::Skill { source: Some(source), .. } if source == "project")
+    );
     let snap = layer.on_history_record(&skill_ev).unwrap();
 
     match snap.phase {

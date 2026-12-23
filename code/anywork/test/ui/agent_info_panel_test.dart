@@ -1250,6 +1250,7 @@ void main() {
       );
       expect(find.text('dart'), findsOneWidget);
       expect(find.text('github'), findsOneWidget);
+      expect(find.text('主机'), findsOneWidget);
       expect(find.text('MCP'), findsOneWidget);
       // Host MCP bridge summary remains visible alongside upstream MCP servers.
       await tester.scrollUntilVisible(
@@ -1390,7 +1391,7 @@ NativeAgentInfoSnapshot _native({
             ),
           ],
   ),
-  activeSkills: const ['fixture-skill'],
+  activeSkills: const [('fixture-skill', 'project')],
   activeMcpServers: const ['fixture-mcp'],
   activeLspServers: const ['fixture-lsp'],
   snapshotAt: 100,

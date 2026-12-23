@@ -101,6 +101,36 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @resourceProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Project'**
+  String get resourceProject;
+
+  /// No description provided for @resourceUser.
+  ///
+  /// In en, this message translates to:
+  /// **'User'**
+  String get resourceUser;
+
+  /// No description provided for @resourceExternal.
+  ///
+  /// In en, this message translates to:
+  /// **'External'**
+  String get resourceExternal;
+
+  /// No description provided for @resourceHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Host'**
+  String get resourceHost;
+
+  /// No description provided for @resourceRemote.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote'**
+  String get resourceRemote;
+
   /// No description provided for @mcpAdd.
   ///
   /// In en, this message translates to:

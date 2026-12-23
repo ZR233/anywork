@@ -4,6 +4,7 @@ import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../shared/studio_code_block.dart';
+import '../../../../../shared/resource_labels.dart';
 import '../../tools/support/tool_detail_panel.dart';
 import '../../tools/support/tool_detail_values.dart';
 import '../../widgets/timeline_activity_row.dart';
@@ -27,13 +28,16 @@ class SkillMemberItem extends WorkGroupMemberAdapter {
     final parsed = _parseSkillPayload(context, member);
     final name = parsed.name ?? l10n.workGroupSkillTitle;
     final label = l10n.workGroupSkillActivated(name);
+    final badge = ResourceLabel.fromSkill(parsed.source);
 
     final detailValues = <ToolDetailValue>[
       ToolDetailText(l10n.workGroupSkillTitle, name),
       if (parsed.description != null && parsed.description != name)
         ToolDetailText(l10n.timelineToolDetailDescription, parsed.description!),
-      if (parsed.source != null)
-        ToolDetailText(l10n.timelineToolDetailFile, parsed.source!),
+      if (parsed.path != null)
+        ToolDetailText(l10n.timelineToolDetailFile, parsed.path!),
+      if (badge == null && parsed.source != null)
+        ToolDetailText(l10n.timelineToolDetailSource, parsed.source!),
     ];
 
     final expandedChildren = <Widget>[
@@ -62,22 +66,15 @@ class SkillMemberItem extends WorkGroupMemberAdapter {
         children: expandedChildren,
       );
     }
-    final expandable = expandedChildren.isNotEmpty;
-
-    if (!expandable) {
-      return TimelineActivityRow(
-        icon: Icons.auto_awesome_outlined,
-        label: label,
-        expandable: false,
-      );
-    }
-
     return TimelineExpandableItem(
       initiallyExpanded: context.initiallyExpanded,
       onExpansionChanged: context.onExpansionChanged,
       titleBuilder: (_, expanded) => TimelineActivityRow(
         icon: Icons.auto_awesome_outlined,
         label: label,
+        trailing: badge?.badge(context.buildContext),
+        trailingMinWidth: 148,
+        trailingSemantics: badge?.text(context.buildContext),
         expanded: expanded,
         expandable: true,
       ),
@@ -91,12 +88,14 @@ class _ParsedSkill {
     this.name,
     this.description,
     this.source,
+    this.path,
     this.formattedJson,
   });
 
   final String? name;
   final String? description;
   final String? source;
+  final String? path;
   final String? formattedJson;
 }
 
@@ -122,16 +121,23 @@ _ParsedSkill _parseSkillPayload(
       (member.summary.trim().isNotEmpty && member.summary.trim() != 'Skill'
           ? member.summary.trim()
           : null);
-  final source =
+  final base = activation?['resourceBase'];
+  final path =
       _nonEmpty(activation?['path']) ??
+      (base is Map<String, dynamic>
+          ? _nonEmpty(base['path']) ?? _nonEmpty(base['url'])
+          : null) ??
+      _nonEmpty(data?['path']);
+  final source =
       _nonEmpty(activation?['source']) ??
       _nonEmpty(activation?['scope']) ??
-      _nonEmpty(data?['path']);
+      _nonEmpty(data?['source']);
 
   return _ParsedSkill(
     name: name,
     description: description,
     source: source,
+    path: path,
     formattedJson: formattedJson,
   );
 }

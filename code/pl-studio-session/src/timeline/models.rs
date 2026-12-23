@@ -70,6 +70,7 @@ pub enum MemberHeadKind {
     },
     Skill {
         name: String,
+        source: Option<String>,
         preview: String,
     },
     Fallback {

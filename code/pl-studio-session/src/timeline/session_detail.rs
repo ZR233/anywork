@@ -38,9 +38,12 @@ impl SessionDetailSnapshot {
             SessionDetailKind::Workflow => {
                 DetailValue::Workflow(runtime.and_then(|r| r.workflow.clone()))
             }
-            SessionDetailKind::ActiveSkills => {
-                DetailValue::Names(runtime.map(|r| r.active_skills.clone()))
-            }
+            SessionDetailKind::ActiveSkills => DetailValue::Names(runtime.map(|r| {
+                r.active_skills
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })),
             SessionDetailKind::ActiveMcpServers => {
                 DetailValue::Names(runtime.map(|r| r.active_mcp_servers.clone()))
             }

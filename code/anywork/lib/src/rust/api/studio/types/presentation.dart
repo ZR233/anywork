@@ -194,6 +194,7 @@ sealed class BridgeMemberHeadKind with _$BridgeMemberHeadKind {
       BridgeMemberHeadKind_FileChange;
   const factory BridgeMemberHeadKind.skill({
     required String name,
+    String? source,
     required String preview,
   }) = BridgeMemberHeadKind_Skill;
   const factory BridgeMemberHeadKind.fallback({

@@ -236,7 +236,7 @@ void main() {
           session,
           _runtimeUpdate(
             session.state.runtime!.copyWith(
-              activeSkills: const ['during-compact'],
+              activeSkills: const [('during-compact', 'project')],
             ),
           ),
         ),
@@ -264,17 +264,17 @@ void main() {
       await pumpClientUntil(
         tester,
         () =>
-            container
-                    .read(provider)
-                    .asData
-                    ?.value
-                    .skills
-                    .contains('during-compact') ==
+            container.read(provider).asData?.value.skills.contains((
+                  'during-compact',
+                  'project',
+                )) ==
                 true &&
             find.byType(ContextUsageReadout).evaluate().isNotEmpty,
         'production context connector',
       );
-      expect(container.read(provider).requireValue.skills, ['during-compact']);
+      expect(container.read(provider).requireValue.skills, [
+        ('during-compact', 'project'),
+      ]);
       expect(
         container.read(provider).requireValue.pending,
         contains('compact'),
@@ -309,7 +309,7 @@ void main() {
           session,
           _runtimeUpdate(
             session.state.runtime!.copyWith(
-              activeSkills: const ['after-compact'],
+              activeSkills: const [('after-compact', 'project')],
             ),
           ),
         ),
@@ -318,19 +318,19 @@ void main() {
       await pumpClientUntil(
         tester,
         () =>
-            container
-                    .read(provider)
-                    .asData
-                    ?.value
-                    .skills
-                    .contains('after-compact') ==
+            container.read(provider).asData?.value.skills.contains((
+                  'after-compact',
+                  'project',
+                )) ==
                 true &&
             tester
                 .widget<ContextUsageReadout>(find.byType(ContextUsageReadout))
                 .compactionFailed,
         'VM failure reaches context',
       );
-      expect(container.read(provider).requireValue.skills, ['after-compact']);
+      expect(container.read(provider).requireValue.skills, [
+        ('after-compact', 'project'),
+      ]);
       expect(
         container.read(provider).requireValue.errors['compact'],
         contains('Manual compaction requires the native runtime'),
@@ -504,7 +504,7 @@ void main() {
           contextTokens: 100,
           turnCompletionTokens: 25,
           turnResponseMillis: 1000,
-          activeSkills: const ['skill-a'],
+          activeSkills: const [('skill-a', 'project')],
           activeMcpServers: const ['mcp-a'],
           activeLspServers: const ['lsp-a'],
         ),
@@ -576,7 +576,7 @@ void main() {
     expect(throughput.read()?.evidence, StatisticsEvidence.measured);
     expect(context.read()?.contextTokens, 100);
     expect(chrome.read()?.row.threadId, 'thread-main');
-    expect(startedItems.read().requireValue.skills, ['skill-a']);
+    expect(startedItems.read().requireValue.skills, [('skill-a', 'project')]);
     throughputNotifications = 0;
     contextNotifications = 0;
     chromeNotifications = 0;
@@ -597,7 +597,7 @@ void main() {
             state: ThreadRuntimeUsageState.live,
             observationSequence: 1,
           ),
-          activeSkills: List<String>.of(['skill-a']),
+          activeSkills: List.of([('skill-a', 'project')]),
           activeMcpServers: List<String>.of(['mcp-a']),
           activeLspServers: List<String>.of(['lsp-a']),
         ),
@@ -673,7 +673,10 @@ void main() {
       session,
       _runtimeUpdate(
         session.state.runtime!.copyWith(
-          activeSkills: List<String>.of(['skill-a', 'skill-b']),
+          activeSkills: List.of([
+            ('skill-a', 'project'),
+            ('skill-b', 'project'),
+          ]),
           activeMcpServers: List<String>.of(['mcp-a']),
           activeLspServers: List<String>.of(['lsp-a']),
         ),
@@ -681,7 +684,10 @@ void main() {
     );
     await container.pump();
     await Future<void>.delayed(Duration.zero);
-    expect(startedItems.read().requireValue.skills, ['skill-a', 'skill-b']);
+    expect(startedItems.read().requireValue.skills, [
+      ('skill-a', 'project'),
+      ('skill-b', 'project'),
+    ]);
     expect(startedItemsNotifications, 1);
     expect(chromeNotifications, 0);
     expect(throughput.read()?.tokensPerSecond, 40);

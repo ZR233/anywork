@@ -4,12 +4,14 @@ import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'package:anywork_client/models.dart' show ThreadLspStateSnapshot;
+import 'package:anywork_client/models.dart'
+    show ActiveSkill, ThreadLspStateSnapshot;
 
 import '../../app/theme/studio_tokens.dart';
 import '../../presentation/providers/typed_observation.dart' as typed;
 import '../../l10n/studio_l10n.dart';
 import '../../shared/studio_driver_keys.dart';
+import '../../shared/resource_labels.dart';
 import '../../shared/widgets/studio_menu_button.dart';
 import 'started_mcp_section.dart';
 import 'started_items_state.dart';
@@ -218,7 +220,7 @@ class StartedSkillsSection extends StatelessWidget {
     super.key,
   });
 
-  final List<String> skills;
+  final List<ActiveSkill> skills;
   final int? total;
   final bool hasMore;
   final bool loading;
@@ -247,11 +249,12 @@ class StartedSkillsSection extends StatelessWidget {
                 )
               : null,
         ),
-        for (final skill in skills)
+        for (final (skill, source) in skills)
           StartedServiceRow(
             key: StudioDriverKeys.statusActiveSkill(skill),
             icon: Icons.extension_outlined,
             name: skill,
+            labels: ResourceLabel.skill(source),
           ),
         if (showDivider) const Divider(height: 20),
       ],

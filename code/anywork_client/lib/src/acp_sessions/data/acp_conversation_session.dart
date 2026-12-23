@@ -187,7 +187,7 @@ final class AcpConversationState {
   final AcpPlanView? plan;
   final List<AcpAvailableCommandView> availableCommands;
   final AcpWorkflowStateView? workflowState;
-  final List<String> activeSkills;
+  final List<ActiveSkill> activeSkills;
   final AcpConversationUsage? latestUsage;
   final BigInt? previousContextUsed;
   final ({String amount, String currency})? latestCost;
@@ -309,7 +309,7 @@ final class AcpConversationSession {
   AcpPlanView? _plan;
   List<AcpAvailableCommandView> _availableCommands = const [];
   AcpWorkflowStateView? _workflowState;
-  List<String> _activeSkills = const [];
+  List<ActiveSkill> _activeSkills = const [];
   AcpConversationUsage? _latestUsage;
   bool _usageFromAccepted = false;
   BigInt? _previousContextUsed;

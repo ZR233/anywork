@@ -293,7 +293,7 @@ pub(super) fn snapshot(
     target: AcpSessionTarget,
     snapshot: sdk::Snapshot,
     workflow_state: Option<AcpWorkflowStateSnapshot>,
-    active_skills: Vec<String>,
+    active_skills: Vec<pl_studio_protocol::ActiveSkill>,
 ) -> AcpBusinessSnapshot {
     let info = info_snapshot(&snapshot);
     AcpBusinessSnapshot {

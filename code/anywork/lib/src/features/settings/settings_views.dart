@@ -263,7 +263,7 @@ class SettingsSkillsView {
 
   final String? workspaceId;
   final SkillsSettingsView? settings;
-  final List<String> activeSkills;
+  final List<ActiveSkill> activeSkills;
   final int settingsRevision;
   final int threadRevision;
 
@@ -305,7 +305,7 @@ final settingsSkillsViewProvider = Provider.autoDispose<SettingsSkillsView>((
   return SettingsSkillsView(
     workspaceId: workspaceId,
     settings: settings.skills,
-    activeSkills: session?.activeSkills ?? const <String>[],
+    activeSkills: session?.activeSkills ?? const <ActiveSkill>[],
     settingsRevision: settings.revision,
     threadRevision: session?.revision ?? 0,
   );
@@ -466,7 +466,7 @@ class _SelectedSessionFacts {
 
   final bool busy;
   final int revision;
-  final List<String> activeSkills;
+  final List<ActiveSkill> activeSkills;
 }
 
 _SelectedSessionFacts? _watchSelectedSession(Ref ref) {
@@ -480,7 +480,7 @@ _SelectedSessionFacts? _watchSelectedSession(Ref ref) {
         (session.activeTurn?.state.isBusy ?? false) ||
         (session.runtime?.hasActiveWorkflow ?? false),
     revision: session.revision,
-    activeSkills: session.runtime?.activeSkills ?? const <String>[],
+    activeSkills: session.runtime?.activeSkills ?? const <ActiveSkill>[],
   );
 }
 

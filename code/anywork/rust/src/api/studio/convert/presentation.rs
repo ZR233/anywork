@@ -382,9 +382,15 @@ pub(crate) fn work_member_head(value: protocol::WorkMemberHead) -> BridgeWorkMem
         protocol::MemberHeadKind::FileChange { preview } => {
             BridgeMemberHeadKind::FileChange { preview }
         }
-        protocol::MemberHeadKind::Skill { name, preview } => {
-            BridgeMemberHeadKind::Skill { name, preview }
-        }
+        protocol::MemberHeadKind::Skill {
+            name,
+            source,
+            preview,
+        } => BridgeMemberHeadKind::Skill {
+            name,
+            source,
+            preview,
+        },
         protocol::MemberHeadKind::Fallback {
             event_id,
             event_kind,
