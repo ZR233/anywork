@@ -910,7 +910,7 @@ impl LiveStatusDataLayer {
 
             let mut active_text_keys = std::collections::BTreeMap::<String, String>::new();
             let mut reasoning_parts = Vec::<(String, String, bool)>::new();
-            for part in active.progress.parts().iter() {
+            for part in active.progress.streaming_parts() {
                 match part.identity() {
                     ObservedPartIdentity::Aggregate {
                         channel: AggregateChannel::Text,
@@ -949,17 +949,6 @@ impl LiveStatusDataLayer {
                 active_text_keys.into_iter().next_back()
             };
 
-            if active_text_part.is_none() {
-                for (item_id, text, is_summary) in reasoning_parts {
-                    let (updated, immediate) = state.apply_reasoning_content(
-                        attempt_id, &item_id, &text, true, is_summary, now_ms,
-                    );
-                    if immediate {
-                        changed |= updated;
-                    }
-                }
-            }
-
             if let Some((item_id, text)) = active_text_part {
                 let same_stream = state.stream_attempt_id.as_deref() == Some(attempt_id)
                     && state.stream_item_id.as_deref() == Some(item_id.as_str())
@@ -985,14 +974,25 @@ impl LiveStatusDataLayer {
                     state.stream_dirty = true;
                     state.arm_coalesce_deadline();
                 }
-            } else if state.stream_attempt_id.is_some() {
-                state.clear_stream_buffer();
-                if state.turn_active {
-                    state.enter_fresh_working(now_ms);
-                } else {
-                    state.enter_idle();
+            } else {
+                // Retire the previous text before applying reasoning from this same snapshot.
+                if state.stream_attempt_id.is_some() {
+                    state.clear_stream_buffer();
+                    if state.turn_active {
+                        state.enter_fresh_working(now_ms);
+                    } else {
+                        state.enter_idle();
+                    }
+                    changed = true;
                 }
-                changed = true;
+                for (item_id, text, is_summary) in reasoning_parts {
+                    let (updated, immediate) = state.apply_reasoning_content(
+                        attempt_id, &item_id, &text, true, is_summary, now_ms,
+                    );
+                    if immediate {
+                        changed |= updated;
+                    }
+                }
             }
         } else {
             changed |= state.clear_reconnecting(now_ms);

@@ -50,6 +50,8 @@ flowchart TD
 
 ### 26.3.1 实时状态栏状态机（`LiveStatusDataLayer`）
 
+模型请求与其中每个输出项的生命周期分开。供应商结束一个输出项后，累计观察保留该项及正文，实时状态栏和活动摘要只从尚未结束的片段选择当前输出。同一请求在进度说明后继续返回无可见内容的推理项时，状态栏回到 `Working`。重复快照和跳过中间帧后的重建遵守同一规则。后续新正文可以再次进入 `StreamingText`。项结束不代表请求结束，不提前消费收件箱，也不改变历史提交、重试或计量。
+
 `LiveStatusDataLayer` 与主时间线的 `Work`（折叠/隐藏）vs `Boundary`（直接可见）分割在语义上严格对齐：实时状态栏只展示当前活动类型，收到类型不一致的事件（例如从 `Work` 切到 `StreamingText`、`Compacting`、`Reconnecting`、`Stopping` 或 `Boundary`）立即切换状态；凡属于 `Work` / hide 的内容（轮次准备、等待模型 API 响应、思考推理、普通工具调用、`run_code` 程序、运行中 `exec` 命令、`ExecutionPhase::Waiting` 以及从属子智能体等待）统一收敛入 **`Working`（思考中工作组）**。驱动后端仍以六个互斥相位（`Idle`、`Working`、`StreamingText`、`Compacting`、`Reconnecting`、`Stopping`）输出，并在 Flutter 侧合并权威交互与存储状态，最终形成 **7 个扁平互斥展示态**（`Hidden`、`Working`、`Streaming`、`Compacting`、`Reconnecting`、`Stopping`、`StorageBlocked`）：
 
 1. **执行启动即入思考态（`Working`），存储暂停不误入思考态**：一旦收到 `RunActivity` 进入执行、`TurnStarted`、`InputAccepted` 或后端仍处在等待 API / 轮次准备 / 推理 / 工具 / 等待阶段，立即切入 `Working`（但 `ExecutionPhase::AwaitingStorage` 必须归位 `Idle`，不得进入或继续计时 `Working`）。标题默认展示**「思考中」**与**趴卧摇尾猫**图标；一旦本组出现最新有效思考摘要 `reasoningPreview`（单行 Markdown），顶行立即原位替换为该思考摘要，工作容器仍可折叠展开查看全部工作成员。

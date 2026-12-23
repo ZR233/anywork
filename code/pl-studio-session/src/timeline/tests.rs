@@ -3491,6 +3491,46 @@ fn presentation_source_arms_one_shot_deadline_only_when_dirty() {
 }
 
 #[test]
+fn completed_commentary_stays_out_of_live_text_until_a_new_item_streams() {
+    use any_agent::model::{
+        ModelProgress, ModelTextChannel, ObservedItemKind, ObservedPart, ObservedPartIdentity,
+        ObservedPartKind, ProviderPartIdentity,
+    };
+    let part = |id: &str, text: &str| {
+        ObservedPart::new(ObservedPartIdentity::Provider(ProviderPartIdentity {
+            item_id: id.into(),
+            output_index: None,
+            item_kind: ObservedItemKind::Text(ModelTextChannel::Commentary),
+            part: ObservedPartKind::OutputText,
+            content_index: 0,
+        }))
+        .appended(text)
+    };
+    let layer = LiveStatusDataLayer::default();
+    let mut snapshot = snapshot_with_text("attempt", "working");
+    let mut publish = |version, parts| {
+        snapshot.model_progress.as_mut().unwrap().progress = ModelProgress::new(version, parts);
+        layer.update_from_snapshot(&snapshot);
+        layer.snapshot().phase
+    };
+    let old = part("first", "working");
+    assert!(matches!(
+        publish(1, vec![old.clone()]),
+        LiveStatusPhase::StreamingText { .. }
+    ));
+    let old = old.ended();
+    for version in 2..=4 {
+        assert!(matches!(
+            publish(version, vec![old.clone()]),
+            LiveStatusPhase::Working { .. }
+        ));
+    }
+    assert!(
+        matches!(publish(5, vec![old, part("next", "done")]), LiveStatusPhase::StreamingText { text, .. } if text == "done")
+    );
+}
+
+#[test]
 fn snapshot_projection_implicitly_ends_previous_execution_on_switch_or_clear() {
     use any_agent::thread::{ActiveExecution, ExecutionPhase, ThreadSnapshot};
 

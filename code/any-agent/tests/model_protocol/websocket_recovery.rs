@@ -329,6 +329,93 @@ fn turn(prompt: &str, id: &str, steps: u32) -> TurnInput {
 }
 
 #[tokio::test]
+async fn commentary_ends_while_opaque_reasoning_continues_on_the_same_connection() {
+    let reached = CancellationToken::new();
+    let release = CancellationToken::new();
+    let message = json!({"type":"message","id":"progress","role":"assistant","phase":"commentary",
+        "status":"completed","content":[{"type":"output_text","text":"checking"}]});
+    let mut actions = vec![
+        WebSocketAction::Event(
+            json!({"type":"response.created","response":{"id":"ongoing","model":"recovery-model"}}),
+        ),
+        WebSocketAction::Event(json!({"type":"response.output_item.added","output_index":0,
+            "item":{"id":"progress","type":"message","role":"assistant","phase":"commentary","content":[]}})),
+        WebSocketAction::Event(
+            json!({"type":"response.output_text.delta","item_id":"progress",
+            "output_index":0,"content_index":0,"delta":"checking"}),
+        ),
+        WebSocketAction::Event(
+            json!({"type":"response.output_item.done","output_index":0,"item":message}),
+        ),
+    ];
+    let mut output = vec![message];
+    for index in 1..=3 {
+        let item = json!({"type":"reasoning","id":format!("hidden-{index}"),"summary":[],
+            "content":[], "encrypted_content":format!("opaque-{index}")});
+        actions.push(WebSocketAction::Event(
+            json!({"type":"response.output_item.done",
+            "output_index":index,"item":item}),
+        ));
+        output.push(item);
+    }
+    actions.push(WebSocketAction::Barrier {
+        reached: reached.clone(),
+        release: release.clone(),
+    });
+    actions.push(WebSocketAction::Event(json!({"type":"response.completed",
+        "response":{"id":"ongoing","model":"recovery-model","output":output}})));
+    let fixture = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesWebSocket,
+        "progress",
+        0,
+        Reply::WebSocketScript(actions),
+    )])
+    .await
+    .unwrap();
+    let thread = thread(&fixture).await;
+    let mut subscription = thread.subscribe();
+    let running = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(turn("progress", "progress-turn", 1)).await }
+    });
+    let (progress, effects) = tokio::time::timeout(Duration::from_secs(10), async {
+        reached.cancelled().await;
+        loop {
+            let snapshot = subscription.next().await.unwrap();
+            let effects = thread.effects().await.unwrap();
+            if let Some(active) = &snapshot.model_progress
+                && active.progress.parts().iter().any(|part| part.has_ended())
+                && effects
+                    .iter()
+                    .any(|effect| !effect.model_members.is_empty())
+            {
+                break (active.progress.clone(), effects);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    release.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .unwrap()
+        .unwrap();
+    thread.close().await.unwrap();
+    assert_eq!(fixture.finish().await.unwrap().len(), 1);
+    assert_eq!(result.unwrap().model_steps, 1);
+    assert_eq!(progress.streaming_parts().count(), 0);
+    assert_eq!(progress.parts().len(), 1);
+    assert_eq!(progress.parts()[0].text(), "checking");
+    assert_eq!(
+        effects
+            .iter()
+            .map(|effect| effect.model_members.len())
+            .sum::<usize>(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn websocket_burst_after_reliable_member_completes_without_replay() {
     let reached = CancellationToken::new();
     let release = CancellationToken::new();

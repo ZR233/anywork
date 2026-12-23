@@ -777,6 +777,9 @@ impl<'de> Deserialize<'de> for ContentBlock {
 #[serde(rename_all = "camelCase")]
 pub struct ObservedPart {
     identity: ObservedPartIdentity,
+    /// Live item boundary only. History owns durable member outcomes.
+    #[serde(skip)]
+    ended: bool,
     version: u64,
     content: Arc<ContentBlock>,
 }
@@ -786,9 +789,22 @@ impl ObservedPart {
     pub fn new(identity: ObservedPartIdentity) -> Self {
         Self {
             identity,
+            ended: false,
             version: 0,
             content: ContentBlock::empty(),
         }
+    }
+
+    /// The provider has ended this item, even if this request is still streaming.
+    pub fn has_ended(&self) -> bool {
+        self.ended
+    }
+
+    /// Retain the accepted content for history and steering without claiming it is still live.
+    #[must_use]
+    pub fn ended(mut self) -> Self {
+        self.ended = true;
+        self
     }
 
     /// Stable identity this observation belongs to.
@@ -859,6 +875,7 @@ impl ObservedPart {
         }
         Self {
             identity: self.identity.clone(),
+            ended: self.ended,
             version: self.version.saturating_add(1),
             content: ContentBlock::append(&self.content, delta),
         }
@@ -879,12 +896,14 @@ impl ObservedPart {
                 }
                 Self {
                     identity: self.identity.clone(),
+                    ended: self.ended,
                     version: self.version.saturating_add(1),
                     content: ContentBlock::append(&self.content, missing),
                 }
             }
             None => Self {
                 identity: self.identity.clone(),
+                ended: self.ended,
                 version: self.version.saturating_add(1),
                 content: ContentBlock::from_text(text),
             },
@@ -910,6 +929,7 @@ impl ObservedPart {
             return self.clone();
         }
         Self {
+            ended: self.ended,
             identity: ObservedPartIdentity::Provider(ProviderPartIdentity {
                 output_index,
                 item_kind,
@@ -1349,6 +1369,12 @@ impl ModelProgress {
     /// them, so cloning a snapshot is a pointer copy rather than a copy of every part.
     pub fn parts(&self) -> &ModelParts {
         &self.parts
+    }
+
+    /// Parts still streaming in this generation. Completed items remain in [Self::parts]
+    /// for the reliable history and for decisions about already observed content.
+    pub fn streaming_parts(&self) -> impl DoubleEndedIterator<Item = &ObservedPart> {
+        self.parts.iter().filter(|part| !part.has_ended())
     }
 
     /// Recovery facts retained in live snapshots and final producer receipts.

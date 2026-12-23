@@ -51,9 +51,11 @@ fn production_activity_uses_only_current_attempt_progress_and_replacement_conten
     assert_eq!(original.summary, "old response");
 
     let current = state.model_progress.as_mut().unwrap();
+    let ended = current.progress.parts()[0].clone().ended();
     current.progress = ModelProgress::new(
-        1,
+        2,
         vec![
+            ended,
             ObservedPart::new(ObservedPartIdentity::Aggregate {
                 channel: AggregateChannel::Reasoning,
             })

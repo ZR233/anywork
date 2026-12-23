@@ -68,7 +68,7 @@ pub(super) fn latest_thinking_summary(
         .model_progress
         .as_ref()
         .filter(|progress| progress.attempt_id == attempt.attempt_id)?;
-    for part in progress.progress.parts().iter().rev() {
+    for part in progress.progress.streaming_parts().rev() {
         if part.is_empty() || observed_stream(part) != Some(ObservedStream::Summary) {
             continue;
         }
@@ -128,7 +128,7 @@ fn latest_stream_line(
     else {
         return committed_stream_line(state, attempt, stream);
     };
-    for part in progress.progress.parts().iter().rev() {
+    for part in progress.progress.streaming_parts().rev() {
         if part.is_empty() || observed_stream(part) != Some(stream) {
             continue;
         }
@@ -139,7 +139,7 @@ fn latest_stream_line(
     if stream != ObservedStream::Reasoning {
         return None;
     }
-    for part in progress.progress.parts().iter().rev() {
+    for part in progress.progress.streaming_parts().rev() {
         if part.is_empty() || observed_stream(part) != Some(ObservedStream::Summary) {
             continue;
         }
@@ -292,7 +292,7 @@ pub(super) fn has_stream_facts(state: &ThreadSnapshot, attempt: &RequestAttempt)
     };
     let mut response = false;
     let mut reasoning = false;
-    for part in progress.progress.parts() {
+    for part in progress.progress.streaming_parts() {
         if part.is_empty() {
             continue;
         }
