@@ -156,7 +156,7 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
     final fullName = skill.name;
     return ExpansionTile(
       controlAffinity: ListTileControlAffinity.leading,
-      key: ValueKey('skill-details-$fullName'),
+      key: PageStorageKey('skill-details-$fullName'),
       initiallyExpanded: expanded,
       onExpansionChanged: (value) => setState(() {
         if (value) {
