@@ -1267,3 +1267,61 @@ async fn invalid_continuation_replays_native_phase_reasoning_and_output_fields_w
             .contains("discarded native candidate")
     );
 }
+
+#[tokio::test]
+async fn websocket_affinity_matches_body_and_reconnects_when_scope_changes() {
+    use pl_model::runtime::{CacheScopeId, PromptCacheScope};
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let runtime = loopback_runtime(
+        format!("http://{}", listener.local_addr().unwrap()),
+        ModelTransportProfile::responses_websocket(),
+    );
+    let session = ModelSession::default();
+    let client = async {
+        for thread in ["first", "second"] {
+            runtime
+                .complete(
+                    request("hello"),
+                    ModelInvocationContext::new(session.clone()).with_prompt_cache_scope(
+                        PromptCacheScope::conversation(CacheScopeId::for_thread(thread)),
+                    ),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let server = async {
+        let mut sockets = Vec::new();
+        let mut previous = None;
+        for _ in 0..2 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut key = String::new();
+            #[expect(
+                clippy::result_large_err,
+                reason = "tungstenite fixes the handshake callback error type"
+            )]
+            let mut ws =
+                tokio_tungstenite::accept_hdr_async(socket, |req: &Request, response: Response| {
+                    key = req.headers()["session-id"].to_str().unwrap().to_owned();
+                    assert_eq!(req.headers()["x-client-request-id"], key);
+                    Ok(response)
+                })
+                .await
+                .unwrap();
+            let body = websocket_request(&mut ws).await;
+            assert_eq!(body["prompt_cache_key"], key);
+            assert_ne!(previous.as_ref(), Some(&key));
+            previous = Some(key);
+            websocket_events(&mut ws, responses_text("done", "reply", "recovery-model")).await;
+            sockets.push(ws);
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(client, server);
+    })
+    .await
+    .unwrap();
+    session.close().await.unwrap();
+}

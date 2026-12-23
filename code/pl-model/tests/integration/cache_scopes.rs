@@ -263,3 +263,87 @@ async fn cache_scopes_isolate_agents_accounts_models_and_auxiliary_work_on_the_w
         "unsupported and implicit endpoints omit the hint"
     );
 }
+
+#[test]
+fn affinity_defaults_follow_provider_and_protocol_and_respect_overrides() {
+    use pl_model::model::{ModelProtocolOptions, SessionAffinityFormat};
+    use pl_model::protocol::providers::{deepseek, glm, mimo, minimax, openai, xai};
+
+    let gateway = |url: &str| openai::compatible_endpoint("gateway", url);
+    let mut model = ModelDefinition::compatible("model");
+    model
+        .extra
+        .binding
+        .set_transport(ModelTransportProfile::chat_completions_http());
+    for endpoint in [
+        openai::endpoint(None),
+        gateway("https://proxy.example/v1/openrouter.ai"),
+        deepseek::endpoint(None),
+        glm::endpoint(None),
+        glm::coding_plan_endpoint(None),
+        minimax::Region::Global.endpoint(),
+        minimax::Region::China.endpoint(),
+        mimo::endpoint("MiMo", "https://api.xiaomimimo.com/v1"),
+    ] {
+        assert!(
+            endpoint.session_affinity_headers(&model).is_empty(),
+            "{}",
+            endpoint.name
+        );
+    }
+    let router = gateway("https://openrouter.ai/api/v1");
+    assert_eq!(router.session_affinity_headers(&model), ["x-session-id"]);
+    let chat = ["session_id", "x-client-request-id", "x-session-affinity"];
+    for url in [
+        "https://api.fireworks.ai/inference/v1",
+        "https://inference.baseten.co/v1",
+        "https://gateway.ai.cloudflare.com/v1/account/gateway/compat",
+        "https://api.cloudflare.com/client/v4/accounts/test/ai/v1",
+    ] {
+        assert_eq!(gateway(url).session_affinity_headers(&model), chat);
+    }
+    let ModelProtocolOptions::ChatCompletions(options) = &mut model.extra.binding.request.protocol
+    else {
+        unreachable!()
+    };
+    options.send_session_affinity_headers = Some(false);
+    assert!(router.session_affinity_headers(&model).is_empty());
+
+    model
+        .extra
+        .binding
+        .set_transport(ModelTransportProfile::responses_http());
+    assert_eq!(router.session_affinity_headers(&model), ["x-session-id"]);
+    assert_eq!(
+        gateway("https://opencode.ai/zen/v1").session_affinity_headers(&model),
+        ["x-client-request-id"]
+    );
+    assert!(
+        deepseek::endpoint(None)
+            .session_affinity_headers(&model)
+            .is_empty()
+    );
+    assert!(
+        xai::endpoint(Some("https://custom.example".into()))
+            .session_affinity_headers(&model)
+            .is_empty()
+    );
+    for endpoint in [
+        xai::endpoint(None),
+        openai::endpoint(None),
+        gateway("https://proxy.example/v1"),
+    ] {
+        assert_eq!(
+            endpoint.session_affinity_headers(&model),
+            ["session-id", "x-client-request-id"]
+        );
+    }
+    let ModelProtocolOptions::Responses(options) = &mut model.extra.binding.request.protocol else {
+        unreachable!()
+    };
+    options.session_affinity_format = Some(SessionAffinityFormat::OpenAiNoSession);
+    assert_eq!(
+        router.session_affinity_headers(&model),
+        ["x-client-request-id"]
+    );
+}

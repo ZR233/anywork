@@ -18,7 +18,7 @@ pub use info::{
     GeminiRequestOptions, MaxTokensField, MediaMixPolicy, MediaRepresentation, MediaWireFormat,
     ModelBinding, ModelDefinition, ModelExtras, ModelMediaInputProfile, ModelProtocolOptions,
     ModelRequestProfile, ModelTransportProfile, ResponsesMaxTokensField, ResponsesRequestOptions,
-    TruncationMode, TruncationPolicy,
+    SessionAffinityFormat, TruncationMode, TruncationPolicy,
 };
 pub use observation::{ModelMetadataField, ModelObservation, ModelParameterDefaultObservation};
 pub use profile_error::ModelProfileError;

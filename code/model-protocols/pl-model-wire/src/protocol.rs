@@ -1,4 +1,5 @@
 //! Endpoint configuration, wire dialects and independently supported services.
+mod affinity;
 pub mod chatgpt;
 pub use crate::authorization::EndpointAuthorization;
 pub use pl_model_types::ApiKeyHeaderScheme;
@@ -544,25 +545,10 @@ impl ProtocolEndpoint {
         Ok(())
     }
 
-    /// Reject caller-supplied headers before attaching transport-owned SIWC affinity.
-    pub fn finalize_inference_request(
-        &self,
-        request: &mut reqwest::Request,
-        prepared: &crate::wire_codec::PreparedHttpRequest,
-    ) -> crate::Result<()> {
+    /// Check the complete request after codec and transport headers have been applied.
+    pub fn validate_inference_request(&self, request: &reqwest::Request) -> crate::Result<()> {
         if self.chatgpt_subscription().is_some() {
             chatgpt::validate_responses_request(request)?;
-            // The codec already checked this key against the resolved PromptCacheScope.
-            // Reuse it across attempts without disclosing the underlying thread ID.
-            if let Some(key) = prepared
-                .body
-                .get("prompt_cache_key")
-                .and_then(|v| v.as_str())
-            {
-                let value = reqwest::header::HeaderValue::from_str(key)
-                    .map_err(|_| crate::PureError::Protocol("Invalid ChatGPT session-id".into()))?;
-                request.headers_mut().insert("session-id", value);
-            }
         }
         Ok(())
     }
