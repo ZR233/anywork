@@ -403,41 +403,50 @@ String? _evidenceBadge(BuildContext context, CostTotals totals) {
 class CostDualKpiStrip extends StatelessWidget {
   const CostDualKpiStrip({
     super.key,
+    this.availableWidth,
     required this.costs,
     required this.selected,
     required this.onSelected,
   });
 
+  /// Intrinsic layouts such as AlertDialog must supply their content width.
+  final double? availableWidth;
   final CostSummary costs;
   final CostDimension selected;
   final ValueChanged<CostDimension> onSelected;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final cards = [
-        for (final dimension in CostDimension.values)
-          _CostKpiCard(
-            dimension: dimension,
-            totals: dimension.of(costs),
-            selected: dimension == selected,
-            onTap: () => onSelected(dimension),
-          ),
-      ];
-      final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
-      if (constraints.maxWidth < 480 * scale) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 8,
-          children: cards,
-        );
-      }
-      return Row(
+  Widget build(BuildContext context) {
+    final width = availableWidth;
+    if (width != null) return _cards(context, width);
+    return LayoutBuilder(
+      builder: (context, constraints) => _cards(context, constraints.maxWidth),
+    );
+  }
+
+  Widget _cards(BuildContext context, double width) {
+    final cards = [
+      for (final dimension in CostDimension.values)
+        _CostKpiCard(
+          dimension: dimension,
+          totals: dimension.of(costs),
+          selected: dimension == selected,
+          onTap: () => onSelected(dimension),
+        ),
+    ];
+    final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+    if (width < 480 * scale) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 8,
-        children: [for (final card in cards) Expanded(child: card)],
+        children: cards,
       );
-    },
-  );
+    }
+    return Row(
+      spacing: 8,
+      children: [for (final card in cards) Expanded(child: card)],
+    );
+  }
 }
 
 class _CostKpiCard extends StatelessWidget {
