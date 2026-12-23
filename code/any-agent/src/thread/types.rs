@@ -398,8 +398,8 @@ pub enum ModelExecutionPhase {
 
 /// One already-admitted context compaction visible to the current owner.
 ///
-/// The identity is the exact `context-compaction:<thread>:<commit>` value carried by the matching
-/// pending operation. This record is ephemeral and only exists while that operation is in flight.
+/// The runtime epoch scopes the local commit sequence so two operations on a
+/// reopened Thread cannot share a History identity. The active record is ephemeral.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveContextCompaction {

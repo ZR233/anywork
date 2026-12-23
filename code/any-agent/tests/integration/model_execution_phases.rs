@@ -740,6 +740,9 @@ async fn install_lifecycle_hook(
 
 #[tokio::test]
 async fn actual_compaction_closes_fast_unchanged_changed_failed_and_panicked_operations() {
+    // Reopening the same Thread resets its local commit sequence. History still
+    // contains the operation identities issued by its previous owners.
+    let mut operations = std::collections::HashSet::new();
     for end in [
         CompactionEnd::NoStart,
         CompactionEnd::Unchanged,
@@ -789,7 +792,11 @@ async fn actual_compaction_closes_fast_unchanged_changed_failed_and_panicked_ope
         if matches!(end, CompactionEnd::NoStart) {
             assert!(compaction_events(&thread).await.is_empty());
         } else {
-            let (_, outcome) = assert_compaction_pair(&thread).await;
+            let (operation, outcome) = assert_compaction_pair(&thread).await;
+            assert!(
+                operations.insert(operation),
+                "compaction reused a previous owner's history identity"
+            );
             match end {
                 CompactionEnd::Changed => {
                     let ContextCompactionOutcome::Changed { context_revision } = outcome else {

@@ -732,7 +732,7 @@ impl Owner {
         if call.operation_id.is_none() {
             let operation_id = format!(
                 "context-compaction:{}:{}",
-                self.id,
+                self.runtime_epoch,
                 self.state.commit_sequence.saturating_add(1)
             );
             call.operation_id = Some(operation_id.clone());
