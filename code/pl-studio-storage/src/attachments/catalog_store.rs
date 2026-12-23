@@ -22,7 +22,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::OwnedMutexGuard;
 
 use super::catalog::{
-    ATTACHMENT_CATALOG_SCHEMA_VERSION, AttachmentCatalog, ENTITY, decode, encode,
+    ATTACHMENT_CATALOG_SCHEMA_VERSION, AttachmentCatalog, ENTITY, VERSION_KEY, decode, encode,
 };
 use crate::records::{AttachmentRecord, AttachmentStorage};
 use crate::resource_store::{prepare_resource_directory, resource_key};
@@ -232,7 +232,11 @@ impl AttachmentCatalogStore {
         let fault = self.gates.writes.take_fault(&catalog.thread_id);
         #[cfg(feature = "test-support")]
         if matches!(fault, Some(AttachmentWriteFault::BeforeReplace)) {
-            anyhow::bail!("injected attachment catalog failure before replace");
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "injected attachment catalog failure before replace",
+            )
+            .into());
         }
         write(&location.path, catalog).await?;
         #[cfg(feature = "test-support")]
@@ -282,7 +286,7 @@ where
         )
     })?;
     if upgraded.is_some() {
-        backup_legacy_original(&location.path, content.as_bytes())?;
+        backup_legacy_original(&location.path, &content)?;
         write(&location.path, &catalog).await?;
     }
     Ok(catalog)
@@ -304,10 +308,13 @@ async fn safe_path(data_home: &Path, candidate: &Path) -> Result<()> {
 }
 
 /// 升级旧版清单前保留原件；同一备份位置只接受与本次源一致的内容。
-fn backup_legacy_original(path: &Path, bytes: &[u8]) -> Result<()> {
+fn backup_legacy_original(path: &Path, content: &str) -> Result<()> {
+    let version = toml_schema::integer_header(&toml::from_str(content)?, VERSION_KEY)
+        .context("missing attachment catalog version")?;
+    let bytes = content.as_bytes();
     let backup = path
         .with_file_name("migration-backups")
-        .join("attachment-catalog-v3");
+        .join(format!("attachment-catalog-v{version}"));
     prepare_resource_directory(&backup)?;
     let backup = backup.join("attachments.original.toml");
     if backup.try_exists()? {
@@ -355,9 +362,33 @@ where
             record.thread_id == catalog.thread_id && ids.insert(record.id.as_str()),
             "attachment identity mismatch"
         );
-        match &record.storage {
+        let preview = match &record.storage {
+            AttachmentStorage::Retained {
+                original,
+                normalized,
+                preview,
+                ..
+            } => {
+                original.validate()?;
+                ensure!(
+                    original.media_type() == record.media_type,
+                    "original media type mismatch"
+                );
+                validate_resource(location, original.id()).await?;
+                if let Some(image) = normalized {
+                    image.validate()?;
+                    ensure!(
+                        record.modality == StudioAttachmentModality::Image
+                            && is_common_image_media_type(image.media_type()),
+                        "invalid normalized attachment"
+                    );
+                    validate_resource(location, image.id()).await?;
+                }
+                preview
+            }
             AttachmentStorage::Snapshot { resource_id, .. } => {
                 validate_resource(location, resource_id).await?;
+                continue;
             }
             AttachmentStorage::Location {
                 locator_id,
@@ -368,17 +399,18 @@ where
                     authorities.get(locator_id.as_str()) == Some(&record.id.as_str()),
                     "attachment location authority is missing"
                 );
-                if let Some(preview) = preview {
-                    ensure!(
-                        record.modality == StudioAttachmentModality::Image
-                            && preview.byte_size > 0
-                            && preview.byte_size <= MAX_PREVIEW_BYTES as u64
-                            && is_common_image_media_type(&preview.media_type),
-                        "invalid attachment preview metadata"
-                    );
-                    validate_resource(location, &preview.resource_id).await?;
-                }
+                preview
             }
+        };
+        if let Some(preview) = preview {
+            ensure!(
+                record.modality == StudioAttachmentModality::Image
+                    && preview.byte_size > 0
+                    && preview.byte_size <= MAX_PREVIEW_BYTES as u64
+                    && is_common_image_media_type(&preview.media_type),
+                "invalid attachment preview metadata"
+            );
+            validate_resource(location, &preview.resource_id).await?;
         }
     }
     Ok(())

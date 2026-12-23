@@ -769,11 +769,17 @@ async fn prepare_inline(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
         };
         ContentBlock::Resource(EmbeddedResource::new(embedded))
     };
-    let record = if image {
-        let store = io.destination.resource_store.clone();
+    let record = source
+        .archive(
+            &io.destination,
+            &io.target.thread_id,
+            io.operation.cancellation(),
+        )
+        .await?;
+    let authority = if io.destination.remote {
         Some(
-            source
-                .record_image_preview(&io.target.thread_id, &store)
+            io.destination
+                .archive_authority(&record, io.operation.cancellation())
                 .await?,
         )
     } else {
@@ -787,12 +793,12 @@ async fn prepare_inline(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
             media_type: media.into(),
             delivery: AcpAttachmentDelivery::Direct,
             fallback_reason: None,
-            preview_attachment_id: record.as_ref().map(|record| record.id.clone()),
+            preview_attachment_id: image.then(|| record.id.clone()),
             domain: None,
             location: None,
         },
-        authority: source.host_authorization(&io.destination.session_id, &io.target.thread_id)?,
-        record,
+        authority,
+        record: Some(record),
         temporary: None,
     })
 }
@@ -800,12 +806,16 @@ async fn prepare_inline(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
 async fn prepare_location(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
     let source = &io.sources[file.slot];
     let media = source.original_media_type;
-    let location = source
-        .location(
+    let record = source
+        .archive(
             &io.destination,
             &io.target.thread_id,
             io.operation.cancellation(),
         )
+        .await?;
+    let location = io
+        .destination
+        .working_copy(&record, io.operation.cancellation())
         .await?;
     let annotations = sdk::schema::Annotations::new().audience(vec![sdk::schema::Role::Assistant]);
     // ACP runs on the host. Only a path within its verified local workspace can be linked
@@ -852,17 +862,15 @@ async fn prepare_location(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
         .to_str()
         .context("attachment path is not valid Unicode")?
         .to_owned();
-    let store = io.destination.resource_store.clone();
-    let storage = source.position_storage(&location, &store).await?;
     let preview_attachment_id = matches!(
-        storage,
-        AttachmentStorage::Location {
+        record.storage,
+        AttachmentStorage::Retained {
             preview: Some(_),
             ..
         }
     )
     .then(|| source.id.clone());
-    let record = source.record(&io.target.thread_id, storage)?;
+
     Ok(AcpPart {
         content,
         authority: Some(location.authorization),

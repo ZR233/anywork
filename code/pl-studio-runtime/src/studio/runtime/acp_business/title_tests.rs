@@ -803,7 +803,11 @@ async fn composer_archives_image_previews_independently_of_acp_delivery() -> Res
             vec![
                 (Delivery::Direct, None, "image"),
                 (Delivery::Direct, None, "image"),
-                (Delivery::LocationText, Some(Fallback::Budget), "text"),
+                (
+                    Delivery::LocationLink,
+                    Some(Fallback::Budget),
+                    "resource_link",
+                ),
             ],
         ),
         (
@@ -814,7 +818,11 @@ async fn composer_archives_image_previews_independently_of_acp_delivery() -> Res
                     Some(Fallback::Unsupported),
                     "resource_link",
                 ),
-                (Delivery::LocationText, Some(Fallback::Unsupported), "text"),
+                (
+                    Delivery::LocationLink,
+                    Some(Fallback::Unsupported),
+                    "resource_link",
+                ),
             ],
         ),
     ] {
@@ -909,9 +917,13 @@ async fn composer_archives_image_previews_independently_of_acp_delivery() -> Res
                 let preview = image::load_from_memory(&bytes)?;
                 assert!(preview.width().max(preview.height()) <= 1280 && bytes.len() <= 512 * 1024);
                 if delivery == Delivery::Direct {
-                    let AttachmentStorage::Snapshot {
-                        resource_id,
-                        byte_size,
+                    let AttachmentStorage::Retained {
+                        preview:
+                            Some(crate::LocationPreviewSnapshot {
+                                resource_id,
+                                byte_size,
+                                ..
+                            }),
                         ..
                     } = &record.storage
                     else {
@@ -949,7 +961,7 @@ async fn composer_archives_image_previews_independently_of_acp_delivery() -> Res
                         assert_eq!(sent, bytes);
                     }
                 } else {
-                    let AttachmentStorage::Location {
+                    let AttachmentStorage::Retained {
                         preview: Some(snapshot),
                         ..
                     } = &record.storage
@@ -1064,31 +1076,21 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
             receipt.submitted_presentation[0].delivery,
             AcpAttachmentDelivery::Direct
         );
-        assert_eq!(
-            receipt.submitted_presentation[1].delivery,
-            AcpAttachmentDelivery::LocationText
-        );
         assert_eq!(receipt.submitted_presentation[0].location, None);
-        assert_eq!(
-            receipt.submitted_presentation[1].domain,
-            Some(crate::AttachmentDomain::Host)
-        );
-        assert_eq!(
-            receipt.submitted_presentation[1].location.as_deref(),
-            tokio::fs::canonicalize(&outside).await?.to_str()
-        );
-        assert_eq!(
-            receipt.submitted_presentation[3].delivery,
-            AcpAttachmentDelivery::LocationLink
-        );
-        assert_eq!(
-            receipt.submitted_presentation[3].domain,
-            Some(crate::AttachmentDomain::Host)
-        );
-        assert_eq!(
-            receipt.submitted_presentation[3].location.as_deref(),
-            tokio::fs::canonicalize(inside).await?.to_str()
-        );
+        for (slot, original) in [(1, &outside), (3, &inside)] {
+            let attachment = &receipt.submitted_presentation[slot];
+            assert_eq!(attachment.delivery, AcpAttachmentDelivery::LocationLink);
+            assert_eq!(attachment.domain, Some(crate::AttachmentDomain::Workspace));
+            let copy = attachment
+                .location
+                .as_deref()
+                .context("working copy path")?;
+            assert_ne!(std::path::Path::new(copy), original);
+            assert_eq!(
+                tokio::fs::read(copy).await?,
+                tokio::fs::read(original).await?
+            );
+        }
         assert_eq!(
             receipt.submitted_presentation[1].fallback_reason,
             Some(AcpAttachmentFallbackReason::Unsupported)
@@ -1157,9 +1159,9 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
         assert_eq!(
             blocks
                 .iter()
-                .filter(|block| block["text"]
+                .filter(|block| block["uri"]
                     .as_str()
-                    .is_some_and(|text| text.contains("original.mp4")))
+                    .is_some_and(|text| text.ends_with("original.mp4")))
                 .count(),
             1
         );
@@ -1168,7 +1170,7 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
                 .iter()
                 .filter(|block| block["type"] == "resource_link")
                 .count(),
-            1
+            2
         );
         let (directory, _) = runtime
             .workspaces
@@ -1189,9 +1191,16 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
         let records = runtime
             .list_thread_attachment_records(target.thread_id.clone())
             .await?;
-        let crate::AttachmentStorage::Location { locator_id, .. } = &records[0].storage else {
-            anyhow::bail!("expected a retained location");
-        };
+        assert_eq!(records.len(), 4);
+        let authorities = runtime
+            .store
+            .attachment_authorizations(&target.thread_id)
+            .await?;
+        let locator_id = &authorities
+            .iter()
+            .find(|authority| authority.attachment_id == records[1].id)
+            .context("working copy authorization")?
+            .authorization_id;
         let authority = runtime
             .store
             .validate_host_attachment_authorization(
@@ -1200,7 +1209,10 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
                 locator_id,
             )
             .await?;
-        assert_eq!(authority.path, tokio::fs::canonicalize(outside).await?);
+        assert_eq!(
+            authority.path.to_str(),
+            receipt.submitted_presentation[1].location.as_deref()
+        );
         assert!(
             runtime
                 .store

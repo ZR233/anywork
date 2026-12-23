@@ -143,7 +143,7 @@ mod tests {
 
     fn catalog() -> AttachmentCatalog<()> {
         AttachmentCatalog {
-            schema_version: 4,
+            schema_version: 5,
             host_authorizations: Vec::new(),
             thread_id: "thread-a".into(),
             records: vec![AttachmentRecord {
@@ -168,7 +168,7 @@ mod tests {
         let expected = catalog();
         let encoded = encode(&expected)?;
         let table: toml::Table = toml::from_str(&encoded)?;
-        assert_eq!(table[VERSION_KEY].as_integer(), Some(4));
+        assert_eq!(table[VERSION_KEY].as_integer(), Some(5));
         let loaded: AttachmentCatalog<()> =
             decode(std::path::Path::new("attachments.toml"), &encoded)?;
         assert_eq!(loaded.thread_id, expected.thread_id);

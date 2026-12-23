@@ -6,12 +6,13 @@ pub(super) mod staging;
 #[cfg(test)]
 mod tests;
 use crate::StudioRuntime;
+use crate::studio::records::SessionDirectoryRecord;
 use any_agent::context::ResourceReader;
 use anyhow::Result;
 use pl_studio_storage::resource_store::RESOURCE_ID_PREFIX;
 
 impl StudioRuntime {
-    fn ensure_attachment_owner(&self, thread_id: &str) -> Result<()> {
+    fn attachment_owner(&self, thread_id: &str) -> Result<SessionDirectoryRecord> {
         let (session, member) = self
             .workspaces
             .directory_state
@@ -19,14 +20,15 @@ impl StudioRuntime {
             .ok_or_else(|| crate::StudioError::not_found("session"))?;
         self.lifecycle
             .recovery
-            .ensure_member_read_access(&member.thread_id, &session.workspace_id)
+            .ensure_member_read_access(&member.thread_id, &session.workspace_id)?;
+        Ok(session)
     }
 
     pub async fn list_thread_attachment_records(
         &self,
         thread_id: String,
     ) -> Result<Vec<crate::AttachmentRecord>> {
-        self.ensure_attachment_owner(&thread_id)?;
+        self.attachment_owner(&thread_id)?;
         self.store.list_thread_attachments(&thread_id).await
     }
 
@@ -35,7 +37,10 @@ impl StudioRuntime {
         thread_id: String,
         attachment_id: String,
     ) -> Result<Option<crate::ThreadAttachmentLocation>> {
-        self.ensure_attachment_owner(&thread_id)?;
+        // Cold reads must not repopulate the execution directory removed by archive.
+        if self.attachment_owner(&thread_id)?.archived {
+            return Ok(None);
+        }
         self.store
             .thread_attachment_location(&thread_id, &attachment_id)
             .await
@@ -46,7 +51,7 @@ impl StudioRuntime {
         thread_id: String,
         attachment_id: String,
     ) -> Result<Vec<u8>> {
-        self.ensure_attachment_owner(&thread_id)?;
+        self.attachment_owner(&thread_id)?;
         if !attachment_id.starts_with(RESOURCE_ID_PREFIX) {
             return self
                 .store

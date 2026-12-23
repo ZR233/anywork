@@ -9,11 +9,16 @@ pub fn attachment_content_ref(
             resource_id,
             byte_size,
         } => (resource_id, *byte_size, &record.media_type),
-        AttachmentStorage::Location {
+        AttachmentStorage::Retained {
+            preview: Some(preview),
+            ..
+        }
+        | AttachmentStorage::Location {
             preview: Some(preview),
             ..
         } => (&preview.resource_id, preview.byte_size, &preview.media_type),
-        AttachmentStorage::Location { preview: None, .. } => return None,
+        AttachmentStorage::Retained { preview: None, .. }
+        | AttachmentStorage::Location { preview: None, .. } => return None,
     };
     pl_studio_storage::resource_store::ResourceReference::new(id.clone(), bytes, media_type.clone())
         .ok()
@@ -31,7 +36,10 @@ pub(super) fn thread_attachment(record: &AttachmentRecord) -> ThreadAttachment {
         byte_size: record.storage.byte_size(),
         storage: match &record.storage {
             AttachmentStorage::Snapshot { .. } => AttachmentPresentationStorage::Snapshot,
-            AttachmentStorage::Location {
+            AttachmentStorage::Retained {
+                domain, preview, ..
+            }
+            | AttachmentStorage::Location {
                 domain, preview, ..
             } => AttachmentPresentationStorage::Location {
                 domain: *domain,

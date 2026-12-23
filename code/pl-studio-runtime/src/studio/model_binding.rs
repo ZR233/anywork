@@ -54,19 +54,12 @@ pub(crate) fn resolve_saved_child(
 }
 
 fn validate_media<'a>(
-    content: impl IntoIterator<Item = (&'a ContextContent, bool)>,
+    content: impl IntoIterator<Item = (&'a ContextContent, bool, bool)>,
     route: &ResolvedModelRoute,
 ) -> Result<()> {
     use pl_model::attachment_delivery::{FileFacts, Phase, negotiate};
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct LocationIdentity {
-        id: String,
-        media_type: String,
-        modality: crate::AttachmentModality,
-    }
     let mut facts = Vec::new();
-    for (content, historical) in content {
+    for (content, historical, user) in content {
         let ContextContent::Media { payload } = content else {
             continue;
         };
@@ -78,16 +71,14 @@ fn validate_media<'a>(
                     snapshot.modality,
                     Some(snapshot.reference.byte_len()),
                 )
-            } else if payload.format() == "pl.model.attachment.location" && payload.version() == 1 {
-                // This is the private identity format emitted by Wave 1A's location_attachment_content.
-                let location: LocationIdentity = serde_json::from_str(payload.content())?;
+            } else if let Some(location) = pl_model::runtime::decode_location(payload)? {
                 (location.id, location.media_type, location.modality, None)
             } else {
                 anyhow::bail!("unrecognized attachment projection in saved model context");
             };
-        // The provider projects historical images as text for non-visual targets.
-        // A pending attachment must still pass normal negotiation.
+        // Only non-user images are omitted when the target cannot see them.
         if historical
+            && !user
             && modality == crate::AttachmentModality::Image
             && !route
                 .model
@@ -100,14 +91,18 @@ fn validate_media<'a>(
         facts.push(FileFacts {
             slot: facts.len(),
             source_id: id.into(),
-            phase: Phase::Replay,
+            phase: if historical {
+                Phase::Replay
+            } else {
+                Phase::FirstSend
+            },
             modality,
             media_type: Some(media_type.into()),
             bytes,
             dimensions: None,
             has_safe_url: false,
-            may_disclose_location: true,
-            has_readable_location: true,
+            may_disclose_location: user,
+            has_readable_location: user,
         });
     }
     let methods = pl_model::runtime::file_methods_from_route(route)?;
@@ -122,20 +117,26 @@ pub(crate) fn validate_context(
     snapshot: &ThreadSnapshot,
     route: &ResolvedModelRoute,
 ) -> Result<ThreadModel> {
-    let history = snapshot
-        .context
-        .records
-        .iter()
-        .flat_map(|record| &record.content);
+    let history = snapshot.context.records.iter().flat_map(|record| {
+        record.content.iter().map(move |content| {
+            (
+                content,
+                true,
+                matches!(
+                    record.source,
+                    any_agent::context::ContextSource::User
+                        | any_agent::context::ContextSource::AgentMessage { .. }
+                ),
+            )
+        })
+    });
     let pending = snapshot
         .inputs
         .iter()
         .filter(|record| record.state == any_agent::thread::input::InputState::Pending)
         .flat_map(|record| &record.input.context);
     validate_media(
-        history
-            .map(|item| (item, true))
-            .chain(pending.map(|item| (item, false))),
+        history.chain(pending.map(|item| (item, false, true))),
         route,
     )?;
     let model = ThreadModel::new(

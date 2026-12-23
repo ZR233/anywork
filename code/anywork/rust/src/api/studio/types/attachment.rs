@@ -133,7 +133,10 @@ impl From<pl_studio_runtime::AttachmentRecord> for BridgeAttachmentRecord {
             height: value.height,
             storage: match value.storage {
                 AttachmentStorage::Snapshot { .. } => BridgeAttachmentStorage::Snapshot,
-                AttachmentStorage::Location {
+                AttachmentStorage::Retained {
+                    domain, preview, ..
+                }
+                | AttachmentStorage::Location {
                     domain, preview, ..
                 } => BridgeAttachmentStorage::Location {
                     domain: match domain {
