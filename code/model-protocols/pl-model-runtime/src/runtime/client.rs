@@ -111,7 +111,6 @@ impl ModelRuntime {
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
         files: &dyn pl_model_wire::files::ProtocolFiles,
     ) -> Result<Self> {
-        validate_chatgpt_service_capabilities(&endpoint)?;
         endpoint.validate_chatgpt_binding(&model)?;
         let files = files.bind(&endpoint, &model)?;
         Self::bind_inner(account_id, endpoint, model, codec, error_policy, files)
@@ -308,34 +307,6 @@ impl ModelRuntime {
                 .contains(&crate::protocol::ConnectionMode::Http))
         .then_some(RemoteCompaction { runtime })
     }
-}
-
-pub(super) fn validate_chatgpt_service_capabilities(endpoint: &ProtocolEndpoint) -> Result<()> {
-    if endpoint.chatgpt_subscription().is_some() {
-        let capabilities = &endpoint.service_capabilities;
-        for (enabled, capability) in [
-            (
-                capabilities.files != crate::protocol::FileUploadCapability::NONE,
-                "files",
-            ),
-            (capabilities.image_generation.is_some(), "image_generation"),
-            (
-                capabilities.responses_tools.programmatic_tool_calling,
-                "programmatic_tool_calling",
-            ),
-            (
-                capabilities.web_search.standalone.is_some(),
-                "standalone web search",
-            ),
-        ] {
-            if enabled {
-                return Err(PureError::ConfigError(format!(
-                    "ChatGPT subscription does not support {capability}"
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Native compaction capability exposed only by endpoints that declare support.

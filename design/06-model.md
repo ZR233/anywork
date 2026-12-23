@@ -122,7 +122,14 @@ Studio 读取能力矩阵用于会话装配校验与界面展示：图片输入�
 
 - `pl-model` 通过静态 `ProtocolRegistry` 按开放的 `ProtocolId` 装配协议。账户保存稳定 ID，配置装配拒绝未注册的协议，历史回执独立读取原始 ID。端点能力控制文件、图像、托管工具、凭据请求头（`ApiKeyHeaderScheme`：`Authorization: Bearer` 或 Google API 的 `x-goog-api-key`）和缓存。OpenAI 官方和通用自定义端点由同一 crate 提供独立装配，分别声明默认能力。
 - `pl-model-types` 定义通用消息、元数据、流事件、身份、认证请求头方案、流式资源读取契约以及协议无关的附件交付核心 `attachment_delivery`（`FileMethod<C, P>`、`Method`、`BoundMethods`、`negotiate`、`prepare_batch`）。协议无关的模型绑定、`ProtocolFiles` 文件适配器契约、HTTP/SSE 传输及统一抽象 `WireCodec`/`WireStreamDecoder` 归 `pl-model-wire`；OpenAI Chat Completions、Responses 编解码归 `pl-model-openai-wire`；原生 Gemini REST（`generateContent` / `streamGenerateContent`）编解码与目录独立归属 `pl-model-gemini`，不依赖 OpenAI wire crate。Responses 原生上下文在内存中携带带格式与版本的 `OpaquePayload`，按现有 Responses 形状读写历史；Gemini 原生回放保留候选内容部分（含空文本附带的不透明 `thoughtSignature` 与 `functionCall.id`）。HTTP/SSE 与 WebSocket 使用同一份 Responses 事件契约。
-- `pl-model-runtime` 持有冻结模型绑定、选定的 `WireCodec`、已绑定的 `BoundMethods<NativeFileIo, WirePart>` 与 HTTP 客户端，不直接依赖具体厂商协议 crate。普通完成与原生压缩共用执行器、取消、恢复、续接和计量；附件准备通过 `ProtocolFiles::bind` 产出的异构 `FileMethod` 表自动分派，运行时不再写 `WireApi::Responses` 等集中式协议判断，也不提前做全量 Base64 编码。流累积器拥有规范事件；Core 的实时 progress、可靠成员交付和 Current 捕获消费同一次执行的观察结果。
+一次调用按 Top-Level Orchestration + Stepdown Rule 组织。每个入口先给出本层执行顺序，具体规则放在对应步骤。路由在调用前绑定，一个逻辑调用可以包含多次传输尝试。
+
+1. **调用生命周期**。[`complete_with_report`](../code/model-protocols/pl-model-runtime/src/runtime/invocation.rs) 接管进度和 Current 生产者，等待执行收束，再交接最终快照和结算记录。调用方取消、会话关闭和宿主关闭都等待同一次调用完成清理。
+2. **执行与恢复**。[`Invocation::run`](../code/model-protocols/pl-model-runtime/src/runtime/invocation/recovery.rs) 在会话许可内检查准入、准备附件、选择连接、执行并结算。失败后按重放安全性、剩余预算和服务端等待要求选择下一步。附件修复与连接回退共用预算，出现不可重复的副作用后禁止重发。连接事件与单次结算分别由 `incidents` 和 `settlement` 维护。
+3. **单次尝试**。[`run_stream_attempt`](../code/model-protocols/pl-model-runtime/src/runtime/invocation/attempt.rs) 组织编码、打开连接、收集事件和预算结算。普通完成和压缩共用同一流程。原生压缩只传调用意图，OpenAI 编码器在已投影的上下文中追加触发项并合并专用请求头。附件交付复用 `ProtocolFiles::bind` 选出的文件方法。
+4. **连接与传输**。[`stream_events`](../code/model-protocols/pl-model-runtime/src/runtime/invocation/connection.rs) 在解析凭据前校验路由，随后分派 HTTP 或 Responses WebSocket。HTTP 在发送前复查最终请求和实时准入。提交边界只扣一次推理预算，握手与校验不扣费。
+5. **事件与结果**。[`SsePolicy`](../code/model-protocols/pl-model-wire/src/wire_codec.rs) 选择媒体类型和结束标记的处理规则。HTTP 负责有界读取与分帧，协议解码器判定事件语义，流累积器生成统一结果。实时进度、可靠成员交付与 Current 捕获共用这次执行的观察结果。
+
 - SSE 增量扫描新到达的字节，兼容 LF、CRLF、CR 和跨网络分块的 UTF-8。取消或提前结束时，请求与未完成缓冲区随读取器释放。
 - `pl-model-auth` 持有 OAuth/OIDC、身份和刷新状态，运行时通过已绑定的凭据接口按请求获取令牌。OpenAI 协议持有订阅请求契约与订阅专属错误分类，不再提供订阅额度查询。API Key 协议示例可以独立运行。使用命令见 [协议示例](../code/model-protocols/README.md)。
 

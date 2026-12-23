@@ -332,3 +332,48 @@ async fn only_siwc_accepts_framed_responses_without_event_stream_mime() {
         }
     }
 }
+
+#[tokio::test]
+async fn only_native_compaction_extends_the_configured_feature_header() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, mut runtime) = wire_fixture(false, &listener);
+    runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+    runtime.endpoint.http_headers =
+        Some([("X-Codex-Beta-Features".into(), "provider_feature".into())].into());
+    runtime
+        .model
+        .extra
+        .binding
+        .request
+        .headers
+        .insert("x-codex-beta-features".into(), "model_feature".into());
+    let checkpoint = concat!(
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"checkpoint\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"compact-1\"}}\n\n"
+    );
+    let calls = async {
+        runtime
+            .compaction()
+            .unwrap()
+            .checkpoint(prompt(), ModelInvocationContext::default())
+            .await
+            .unwrap();
+        runtime
+            .complete(prompt(), ModelInvocationContext::default())
+            .await
+            .unwrap();
+    };
+    let server = async {
+        let compact = reply(&listener, "200 OK", Some("text/event-stream"), checkpoint).await;
+        assert!(compact.contains(
+            "x-codex-beta-features: provider_feature,model_feature,remote_compaction_v2\r\n"
+        ));
+        let ordinary = record(&listener, false).await;
+        assert!(!ordinary.contains("remote_compaction_v2"));
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(calls, server);
+    })
+    .await
+    .unwrap();
+}

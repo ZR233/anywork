@@ -64,7 +64,7 @@ pub(super) fn project_request(
     codec: &dyn WireCodec,
     mut request: crate::completion::CompletionRequest,
 ) -> Result<crate::completion::CompletionRequest> {
-    super::client::validate_chatgpt_service_capabilities(endpoint)?;
+    endpoint.validate_service_capabilities()?;
     if endpoint.chatgpt_subscription().is_some()
         && request.attachments.iter().any(|attachment| {
             matches!(

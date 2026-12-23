@@ -457,10 +457,39 @@ impl ProtocolEndpoint {
         self.service_capabilities.chatgpt_subscription.as_ref()
     }
 
+    pub fn validate_service_capabilities(&self) -> crate::Result<()> {
+        if self.chatgpt_subscription().is_some() {
+            let capabilities = &self.service_capabilities;
+            for (enabled, capability) in [
+                (
+                    capabilities.files != crate::protocol::FileUploadCapability::NONE,
+                    "files",
+                ),
+                (capabilities.image_generation.is_some(), "image_generation"),
+                (
+                    capabilities.responses_tools.programmatic_tool_calling,
+                    "programmatic_tool_calling",
+                ),
+                (
+                    capabilities.web_search.standalone.is_some(),
+                    "standalone web search",
+                ),
+            ] {
+                if enabled {
+                    return Err(crate::PureError::ConfigError(format!(
+                        "ChatGPT subscription does not support {capability}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_chatgpt_binding(
         &self,
         model: &crate::model::ModelDefinition,
     ) -> crate::Result<()> {
+        self.validate_service_capabilities()?;
         if let Some(policy) = self.chatgpt_subscription() {
             self.validate_bound_headers(&model.extra.binding.request.headers)?;
             policy.validate_model(&model.base.slug, false)?;
@@ -511,6 +540,14 @@ impl ProtocolEndpoint {
         if self.chatgpt_subscription().is_some() {
             chatgpt::validate_endpoint(self)?;
             chatgpt::validate_headers(model_headers)?;
+        }
+        Ok(())
+    }
+
+    /// Check the complete request after codec and transport headers have been applied.
+    pub fn validate_inference_request(&self, request: &reqwest::Request) -> crate::Result<()> {
+        if self.chatgpt_subscription().is_some() {
+            chatgpt::validate_responses_request(request)?;
         }
         Ok(())
     }

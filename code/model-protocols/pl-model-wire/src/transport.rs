@@ -3,6 +3,7 @@ mod diagnostics;
 mod sse_limit;
 pub use diagnostics::RequestDiagnostics;
 
+use crate::wire_codec::SsePolicy;
 use futures::{StreamExt, stream::BoxStream};
 use pl_protocol::{ProviderFailure, ProviderFailureKind as Kind, ProviderFailureStage};
 use pl_protocol::{PureError, Result};
@@ -246,12 +247,31 @@ pub async fn sse_frames(
     request: reqwest::RequestBuilder,
     binding: Option<ErrorPolicyBinding<'_>>,
 ) -> Result<BoxStream<'static, Result<RawSseFrame>>> {
+    let policy = binding
+        .map(|b| SsePolicy::for_wire(b.wire_api, b.endpoint))
+        .unwrap_or_default();
+    let (response, diagnostics) = send_stream_request(request).await?;
+    let headers_received = ErrorObservedAt::now();
+    let (response, prefix) =
+        validate_stream_response(response, policy, binding, &diagnostics, headers_received).await?;
+    Ok(frame_response(
+        response,
+        prefix,
+        policy,
+        diagnostics,
+        headers_received,
+    ))
+}
+
+async fn send_stream_request(
+    request: reqwest::RequestBuilder,
+) -> Result<(reqwest::Response, Arc<RequestDiagnostics>)> {
     // Inspect the built request once using reqwest's sensitive-header flags. This context
     // belongs only to this send/stream and is never logged, cached globally or Debug-derived.
     let (client, request) = request.build_split();
     let request = request.map_err(reqwest_error_to_pure)?;
     let diagnostics = Arc::new(RequestDiagnostics::from_headers(request.headers()));
-    let mut response = tokio::time::timeout(HTTP_REQUEST_TIMEOUT, client.execute(request))
+    let response = tokio::time::timeout(HTTP_REQUEST_TIMEOUT, client.execute(request))
         .await
         .map_err(|error| {
             transport_failure(
@@ -261,8 +281,17 @@ pub async fn sse_frames(
             .with_source(error)
         })?
         .map_err(reqwest_error_to_pure)?;
-    let headers_received = ErrorObservedAt::now();
-    let responses = binding.is_some_and(|b| b.wire_api == crate::protocol::WireApi::Responses);
+
+    Ok((response, diagnostics))
+}
+
+async fn validate_stream_response(
+    mut response: reqwest::Response,
+    policy: SsePolicy,
+    binding: Option<ErrorPolicyBinding<'_>>,
+    diagnostics: &RequestDiagnostics,
+    headers_received: ErrorObservedAt,
+) -> Result<(reqwest::Response, Option<hyper::body::Bytes>)> {
     let is_sse = match response.headers().get(CONTENT_TYPE) {
         Some(value) => value
             .to_str()
@@ -271,14 +300,12 @@ pub async fn sse_frames(
             .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream")),
         None => false,
     };
-    let subscription = responses
-        && binding
-            .and_then(|b| b.endpoint)
-            .is_some_and(|endpoint| endpoint.chatgpt_subscription().is_some());
-    // A subscription response can have an absent or inaccurate media type.
-    // Keep JSON errors on the bounded error path. A possible SSE prefix still
-    // goes through the normal framer, size limits and typed terminal checks.
-    let prefix = if !is_sse && subscription && response.status() == reqwest::StatusCode::OK {
+
+    // A possible prefix still goes through the normal frame limits and decoder.
+    let prefix = if !is_sse
+        && policy.probe_unlabelled_body
+        && response.status() == reqwest::StatusCode::OK
+    {
         tokio::time::timeout(HTTP_REQUEST_TIMEOUT, response.chunk())
             .await
             .map_err(|error| {
@@ -313,7 +340,7 @@ pub async fn sse_frames(
             response,
             binding,
             ProviderFailureStage::Request,
-            Some(&diagnostics),
+            Some(diagnostics),
             headers_received,
             |_| (),
             prefix.map_or_else(Vec::new, |chunk| {
@@ -325,51 +352,33 @@ pub async fn sse_frames(
         .failure
         .into());
     }
-    let version = response.version();
-    let status = response.status().as_u16();
+
+    Ok((response, prefix))
+}
+
+fn frame_response(
+    response: reqwest::Response,
+    prefix: Option<hyper::body::Bytes>,
+    policy: SsePolicy,
+    diagnostics: Arc<RequestDiagnostics>,
+    headers_received: ErrorObservedAt,
+) -> BoxStream<'static, Result<RawSseFrame>> {
     let request_id = request_id(response.headers()).map(|id| diagnostics.redact_text(id));
     let header_retry = ObservedRetry::from_headers(response.headers(), headers_received);
-    let started = std::time::Instant::now();
-    let mut received_bytes = 0_u64;
-    let transport_diagnostics = diagnostics.clone();
-    let body_request_id = request_id.clone();
     // The framer can retain a chunk across polls when it contains multiple events.
     // All those frames inherit the time that chunk was read from the HTTP body.
     let chunk_received = Arc::new(Mutex::new(headers_received));
-    let record_chunk_time = chunk_received.clone();
-    let body = futures::stream::iter(prefix.into_iter().map(Ok)).chain(response.bytes_stream()).map(move |chunk| match chunk {
-        Ok(chunk) => {
-            *record_chunk_time.lock().expect("SSE receive clock") = ErrorObservedAt::now();
-            received_bytes = received_bytes.saturating_add(chunk.len() as u64);
-            Ok(chunk)
-        }
-        Err(error) => {
-            let mut error = reqwest_body_error_to_pure(error);
-            if let PureError::Provider(failure) = &mut error {
-                failure.context.stage = pl_protocol::ProviderFailureStage::Stream;
-                failure.context.request_id = body_request_id.clone();
-                failure.http_status = Some(status);
-                failure.message.push_str(&format!(
-                    "; version={version:?}; received_bytes={received_bytes}; read_elapsed_ms={}; request_id={}",
-                    started.elapsed().as_millis(),
-                    body_request_id.as_deref().unwrap_or("unknown"),
-                ));
-            }
-            transport_diagnostics.redact_error(&mut error);
-            Err(error)
-        }
-    });
+    let body = observed_body(
+        response,
+        prefix,
+        diagnostics.clone(),
+        request_id.clone(),
+        chunk_received.clone(),
+    );
     let stream = sse_stream::SseByteStream::new(sse_limit::bounded(body, request_id.clone()));
-    // Responses has its own typed terminal events. A standalone chat sentinel
-    // cannot decide whether a Responses request completed or failed.
-    Ok(stream
+    stream
         .take_while(move |event| {
-            futures::future::ready(
-                responses
-                    || !event.as_ref().is_ok_and(|event| {
-                        !is_failure_event(event.event.as_deref()) && is_done_marker(event)
-                    }),
-            )
+            futures::future::ready(!event.as_ref().is_ok_and(|event| policy.ends_stream(event)))
         })
         .filter_map(move |event| {
             let diagnostics = diagnostics.clone();
@@ -377,15 +386,9 @@ pub async fn sse_frames(
             let observed_at = *chunk_received.lock().expect("SSE receive clock");
             async move {
                 match event {
+                    Ok(event) if policy.skip_marker(&event) => None,
                     Ok(event)
-                        if responses
-                            && matches!(event.event.as_deref(), None | Some("" | "message"))
-                            && is_done_marker(&event) =>
-                    {
-                        None
-                    }
-                    Ok(event)
-                        if is_failure_event(event.event.as_deref())
+                        if SsePolicy::is_failure_event(event.event.as_deref())
                             && event
                                 .data
                                 .as_deref()
@@ -424,21 +427,43 @@ pub async fn sse_frames(
                 }
             }
         })
-        .boxed())
+        .boxed()
 }
 
-fn is_done_marker(event: &sse_stream::Sse) -> bool {
-    event
-        .data
-        .as_deref()
-        .is_some_and(|data| data.trim() == "[DONE]")
-}
-
-fn is_failure_event(name: Option<&str>) -> bool {
-    matches!(
-        name,
-        Some("error" | "response.failed" | "response.incomplete")
-    )
+fn observed_body(
+    response: reqwest::Response,
+    prefix: Option<hyper::body::Bytes>,
+    transport_diagnostics: Arc<RequestDiagnostics>,
+    body_request_id: Option<String>,
+    record_chunk_time: Arc<Mutex<ErrorObservedAt>>,
+) -> impl futures::Stream<Item = Result<hyper::body::Bytes>> + Send + 'static {
+    let version = response.version();
+    let status = response.status().as_u16();
+    let started = std::time::Instant::now();
+    let mut received_bytes = 0_u64;
+    let chunks = futures::stream::iter(prefix.into_iter().map(Ok)).chain(response.bytes_stream());
+    chunks.map(move |chunk| match chunk {
+        Ok(chunk) => {
+            *record_chunk_time.lock().expect("SSE receive clock") = ErrorObservedAt::now();
+            received_bytes = received_bytes.saturating_add(chunk.len() as u64);
+            Ok(chunk)
+        }
+        Err(error) => {
+            let mut error = reqwest_body_error_to_pure(error);
+            if let PureError::Provider(failure) = &mut error {
+                failure.context.stage = pl_protocol::ProviderFailureStage::Stream;
+                failure.context.request_id = body_request_id.clone();
+                failure.http_status = Some(status);
+                failure.message.push_str(&format!(
+                    "; version={version:?}; received_bytes={received_bytes}; read_elapsed_ms={}; request_id={}",
+                    started.elapsed().as_millis(),
+                    body_request_id.as_deref().unwrap_or("unknown"),
+                ));
+            }
+            transport_diagnostics.redact_error(&mut error);
+            Err(error)
+        }
+    })
 }
 
 fn sse_protocol_error(message: &str, request_id: Option<String>) -> PureError {
