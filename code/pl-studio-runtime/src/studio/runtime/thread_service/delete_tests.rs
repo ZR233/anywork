@@ -1430,15 +1430,10 @@ async fn permanent_delete_removes_active_or_archived_tree_private_files_and_revo
                 .await
                 .is_err()
         );
-        let started = std::time::Instant::now();
         let result = runtime
             .delete_thread("permanent-delete".into(), root.id.clone())
             .await?
             .context("delete reply")?;
-        println!(
-            "PERMANENT_DELETE_TREE members=4 depth=3 archived={archived} elapsed_us={}",
-            started.elapsed().as_micros()
-        );
         assert_eq!(result.result.deleted_thread_ids.len(), ids.len());
         for id in ids {
             assert!(result.result.deleted_thread_ids.contains(id));

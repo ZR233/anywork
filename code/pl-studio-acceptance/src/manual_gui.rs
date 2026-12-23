@@ -7851,30 +7851,8 @@ mod scenario_cli_tests {
     use clap::Parser;
 
     #[test]
-    fn keeps_current_scenarios_without_restoring_removed_presentation_entries() {
-        for scenario in [
-            "gui",
-            "timeline-history-20k",
-            "question-history",
-            "realtime",
-            "wait-events",
-            "conversation-read-work",
-            "sidebar-query",
-            "thread-lsp-status",
-        ] {
-            let options = ManualGuiOptions::try_parse_from(["acceptance", "--preset", scenario])
-                .expect("supported native presentation scenario");
-            assert_eq!(options.preset, scenario);
-        }
-        for scenario in [
-            "realtime-presentation",
-            "timeline-concept",
-            "timeline-boundary",
-            "media-handoff",
-            "timeline-history",
-            "acp-auto-install",
-            "unknown-scenario",
-        ] {
+    fn rejects_retired_and_unknown_manual_scenarios() {
+        for scenario in ["realtime-presentation", "unknown-scenario"] {
             let error = ManualGuiOptions::try_parse_from(["acceptance", "--preset", scenario])
                 .expect_err("removed or unknown scenario must fail");
             assert!(

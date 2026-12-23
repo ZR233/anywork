@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+benchmarks = []
 default = []
 live-tests = []
 
@@ -41,3 +42,8 @@ tempfile = { workspace = true }
 pl-provider-fixture = { workspace = true }
 pretty_assertions = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+
+[[bench]]
+name = "model_stream"
+harness = false
+required-features = ["benchmarks"]

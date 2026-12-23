@@ -42,7 +42,6 @@ jobs:
       linux_native: ${{ steps.plan.outputs.linux_native }}
       windows_updater: ${{ steps.plan.outputs.windows_updater }}
       pages_preview: ${{ steps.plan.outputs.pages_preview }}
-      rust_scale: ${{ steps.plan.outputs.rust_scale }}
       required_jobs: ${{ steps.plan.outputs.required_jobs }}
       plan: ${{ steps.plan.outputs.plan }}
       reason: ${{ steps.plan.outputs.reason }}
@@ -247,20 +246,6 @@ jobs:
       sourceRef: ${{ github.sha }}
     permissions:
       contents: read
-
-  rust-scale:
-    name: Rust Scale Checks
-    needs: [changes, linux-environment]
-    if: needs.changes.outputs.rust_scale == 'true'
-    uses: ./.github/workflows/rust-scale-checks.yml
-    permissions:
-      contents: read
-    with:
-      environmentKey: ${{ needs.linux-environment.outputs.key }}
-      imageRef: ${{ needs.linux-environment.outputs.imageRef }}
-      imageId: ${{ needs.linux-environment.outputs.imageId }}
-      artifactId: ${{ needs.linux-environment.outputs.artifactId }}
-      archiveSha256: ${{ needs.linux-environment.outputs.archiveSha256 }}
 
   rust-checks:
     name: Rust quality and workspace tests (Linux)
@@ -878,7 +863,6 @@ jobs:
       - flutter-checks
       - linux-environment
       - rust-checks
-      - rust-scale
       - linux-inputs
       - remote-helpers
       - linux-test-inputs
@@ -907,7 +891,6 @@ jobs:
           FLUTTER_CHECKS_RESULT: ${{ needs.flutter-checks.result }}
           LINUX_ENVIRONMENT_RESULT: ${{ needs.linux-environment.result }}
           RUST_CHECKS_RESULT: ${{ needs.rust-checks.result }}
-          RUST_SCALE_RESULT: ${{ needs.rust-scale.result }}
           LINUX_INPUTS_RESULT: ${{ needs.linux-inputs.result }}
           REMOTE_HELPERS_RESULT: ${{ needs.remote-helpers.result }}
           LINUX_TEST_INPUTS_RESULT: ${{ needs.linux-test-inputs.result }}

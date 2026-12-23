@@ -56,14 +56,7 @@ impl Owner {
             self.apply_event(io, event);
         }
         self.observe_handle_release(io);
-        #[cfg(test)]
-        let reconcile_started = io
-            .commands
-            .phase_start(command_queue::OwnerPhase::Reconcile);
         self.reconcile_post_events(io);
-        #[cfg(test)]
-        io.commands
-            .phase_record(command_queue::OwnerPhase::Reconcile, reconcile_started);
     }
 
     fn observe_handle_release(&mut self, io: &mut OwnerIo) {

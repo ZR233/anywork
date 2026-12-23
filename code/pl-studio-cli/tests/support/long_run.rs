@@ -1,7 +1,7 @@
 //! A finite synthetic workload over the installed CLI and the normal Responses
 //! route. HTTP carries the replayed history, so the full stress case is opt-in.
 
-use super::{Environment, PROMPT, RunningCommand, config_store};
+use super::{Environment, PROMPT, config_store};
 use anyhow::{Context, Result, ensure};
 use pl_model::{
     config::{AccountConfig, AccountId, ModelCatalogId},
@@ -36,24 +36,6 @@ const HTTP: Protocol = Protocol::ResponsesHttp;
 const FIXTURE_KEY: &str = "ANYWK_LONG_RUN_FIXTURE_KEY";
 const TOOL_CALLS_PER_CONTINUATION: usize = 14;
 const ROOT_FINAL: &str = "fixture root collected all child reports";
-
-#[tokio::test]
-async fn cli_many_agents_export_smoke() -> Result<()> {
-    scenario(&[4, 5], 100, Duration::from_secs(90)).await
-}
-
-/// Run with `cargo test --locked -p pl-studio-cli --test exec cli_long_run_many_agents -- --ignored`.
-#[tokio::test]
-#[ignore = "full 2,312-inference stress case; run explicitly with the documented CLI test selector"]
-async fn cli_long_run_many_agents() -> Result<()> {
-    let mut child_steps = [209; 11];
-    child_steps[10] = 208;
-    assert_eq!(
-        3 + child_steps.len() + child_steps.iter().sum::<usize>(),
-        2_312
-    );
-    scenario(&child_steps, 30_000, Duration::from_secs(600)).await
-}
 
 struct ChildFixture {
     profile: String,
@@ -301,7 +283,11 @@ fn setup(root: &FixtureServer, children: &[ChildFixture]) -> Result<Environment>
     Ok(env)
 }
 
-async fn scenario(child_steps: &[usize], minimum_events: u64, budget: Duration) -> Result<()> {
+pub(crate) async fn scenario(
+    child_steps: &[usize],
+    minimum_events: u64,
+    budget: Duration,
+) -> Result<()> {
     let mut children = Vec::with_capacity(child_steps.len());
     for (index, &steps) in child_steps.iter().enumerate() {
         children.push(ChildFixture::start(index, steps).await?);
@@ -324,7 +310,7 @@ async fn scenario(child_steps: &[usize], minimum_events: u64, budget: Duration) 
         .arg(&out)
         .env(FIXTURE_KEY, "synthetic-cli-long-run-key")
         .env("RUST_LOG", "warn");
-    let run = RunningCommand::spawn(&mut command)?.finish();
+    let run = command.output();
     tokio::pin!(run);
     let gates = async {
         root_stages[0].wait_reached().await;

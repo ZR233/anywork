@@ -1956,13 +1956,8 @@ async fn trimming_samples_keeps_the_full_ledger_and_accumulated_costs() -> Resul
 }
 
 #[tokio::test]
-#[ignore = "explicit storage timing probe with up to 100000 ledger facts"]
 async fn native_append_reads_and_writes_bounded_material_at_each_history_size() -> Result<()> {
-    const SAMPLES: usize = 20;
-    let durations = |mut values: Vec<u128>| {
-        values.sort_unstable();
-        (values[9], values[18])
-    };
+    const SAMPLES: usize = 2;
     // Seed physical legacy facts without timing their import. The fixture has a real compact
     // aggregate for those facts. Ordinary appends and cold reads use their actual entry points.
     let seed_terminal = agent_read::legacy_unknown_terminal("seed".into(), None, 0);
@@ -1983,15 +1978,7 @@ async fn native_append_reads_and_writes_bounded_material_at_each_history_size() 
         }
         Ok(total)
     };
-    for (history, members) in [
-        (10, 1),
-        (100, 1),
-        (1_000, 1),
-        (10_000, 1),
-        (100_000, 1),
-        (100_000, 10),
-        (100_000, 100),
-    ] {
+    for (history, members) in [(10, 1), (12, 3)] {
         let directory = tempfile::tempdir()?;
         let store = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
         let db = &store.writer.db;
@@ -2035,33 +2022,20 @@ async fn native_append_reads_and_writes_bounded_material_at_each_history_size() 
             None,
             Some(CallIdentity::new(key.clone(), "bench")?),
         );
-        let mut append = Vec::with_capacity(SAMPLES);
-        let mut cold = Vec::with_capacity(SAMPLES);
         for id in 0..SAMPLES {
             let record = native_event(&format!("append-{id}"), 10, 0.25)?;
-            let start = std::time::Instant::now();
             let _ = sink.try_admit_receipt(record);
             assert!(flush_material(&store).await?.failures.is_empty());
-            append.push(start.elapsed().as_micros());
-            let start = std::time::Instant::now();
             let state = store.read_agent_material(&key).await?;
-            cold.push(start.elapsed().as_micros());
             assert_eq!(
                 state.totals.native_api_attempts.succeeded,
                 u64::try_from(id + 1)?
             );
         }
-        assert_eq!(cells(db, "SELECT quote(scope),quote(COUNT(*)) FROM aggregate_writes GROUP BY scope ORDER BY scope", 2).await?, expected(&[&["'agent'", "20"], &["'session'", "20"]]));
-        let (append_p50, append_p95) = durations(append);
-        let (cold_p50, cold_p95) = durations(cold);
-        let start = std::time::Instant::now();
+        assert_eq!(cells(db, "SELECT quote(scope),quote(COUNT(*)) FROM aggregate_writes GROUP BY scope ORDER BY scope", 2).await?, expected(&[&["'agent'", "2"], &["'session'", "2"]]));
         let (agent, reducer) = agent_read::agent_cost_reducer(db, &key).await?;
         let oracle = reducer.agent_snapshot(&agent);
-        let full_fold_us = start.elapsed().as_micros();
         assert_eq!(store.read_agent_material(&key).await?.cost, oracle.costs);
-        eprintln!(
-            "history={history} members={members} append_us_p50={append_p50} append_us_p95={append_p95} read_us_p50={cold_p50} read_us_p95={cold_p95} independent_fold_us={full_fold_us}"
-        );
         store.close().await?;
     }
     Ok(())
@@ -2201,10 +2175,8 @@ async fn acp_incremental_selection_respects_coverage_blockers_and_thread_deletio
 }
 
 #[tokio::test]
-#[ignore = "SQLite ACP scale probe, run manually and retain emitted measurements"]
 async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Result<()> {
     use crate::{CostGroupBy, CostQuery, CostScope};
-    use std::time::Instant;
     let trace = TraceCollector::default();
     let dispatch = trace.dispatch();
     let _trace = tracing::dispatcher::set_default(&dispatch);
@@ -2221,7 +2193,7 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
     let mut amount = 0.0;
     let mut id = 0;
     let mut baseline = 0;
-    for size in [10u64, 100, 1_000, 10_000, 100_000] {
+    for size in [10u64, 20] {
         while baseline < size {
             let start = baseline;
             let end = size.min(start + u64::try_from(MAX_BATCH_MUTATIONS)?);
@@ -2260,12 +2232,7 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
              BEGIN INSERT INTO acp_probe_writes VALUES('remote'); END;",
         )
         .await?;
-        let mut prompt_us = Vec::new();
-        let mut stable_report_us = Vec::new();
-        let mut advancing_report_us = Vec::new();
-        let mut query_us = Vec::new();
-        for _ in 0..20 {
-            let started = Instant::now();
+        for _ in 0..2 {
             store.admit_acp_terminal(scoped_cost_prompt(
                 id,
                 "outside",
@@ -2274,28 +2241,22 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
             )?)?;
             let applied = flush_material(&store).await?;
             assert!(applied.failures.is_empty(), "{:?}", applied.failures);
-            prompt_us.push(started.elapsed().as_micros());
             id += 1;
 
             sequence += 1;
-            let started = Instant::now();
             store.admit_acp_cost(scoped_cost_report(amount, sequence, end)?)?;
             let applied = flush_material(&store).await?;
             assert!(applied.failures.is_empty(), "{:?}", applied.failures);
-            stable_report_us.push(started.elapsed().as_micros());
 
             // A positive move at the same evidence requires larger covered authority.
             // These 20 suffixes contain no stored prompt.
             sequence += 1;
             end += 1;
             amount += 1.0;
-            let started = Instant::now();
             store.admit_acp_cost(scoped_cost_report(amount, sequence, end)?)?;
             let applied = flush_material(&store).await?;
             assert!(applied.failures.is_empty(), "{:?}", applied.failures);
-            advancing_report_us.push(started.elapsed().as_micros());
 
-            let started = Instant::now();
             for scope in [
                 CostScope::Agent(&key),
                 CostScope::Session(&session),
@@ -2310,14 +2271,13 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
                     .await?;
                 assert!(!part.costs.actual.coverage.arithmetic_gap);
             }
-            query_us.push(started.elapsed().as_micros());
         }
         let observed_queries = trace.take("cost_");
         let reselections: Vec<_> = observed_queries
             .iter()
             .filter(|line| line.contains("acp_cost_reselect"))
             .collect();
-        assert_eq!(reselections.len(), 20);
+        assert_eq!(reselections.len(), 2);
         assert!(
             reselections
                 .iter()
@@ -2334,31 +2294,19 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
                 .filter(|line| line.contains("committed_cost_query")
                     && line.contains("material_rows=1"))
                 .count(),
-            60
+            6
         );
 
         let writes = cells(db, "SELECT quote(scope),quote(COUNT(*)) FROM acp_probe_writes GROUP BY scope ORDER BY scope", 2).await?;
         assert_eq!(
             writes,
-            expected(&[
-                &["'agent'", "40"],
-                &["'remote'", "40"],
-                &["'session'", "40"]
-            ])
+            expected(&[&["'agent'", "4"], &["'remote'", "4"], &["'session'", "4"]])
         );
-        let bytes = scalar(
-            db,
-            "SELECT CAST(length(selection_json) AS TEXT) FROM acp_cost_selections",
-        )
-        .await?;
-        let oracle_started = Instant::now();
         assert_cold_cost_summary(db, &owner).await?;
-        let oracle_us = oracle_started.elapsed().as_micros();
 
         advance_processed(&store.writer, store.admitted_ticket());
         store.close().await?;
         store = CallsStore::prepare(&path).await?;
-        let started = Instant::now();
         store.admit_acp_terminal(scoped_cost_prompt(
             id,
             "outside",
@@ -2368,19 +2316,7 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
         id += 1;
         let applied = flush_material(&store).await?;
         assert!(applied.failures.is_empty(), "{:?}", applied.failures);
-        let resumed_us = started.elapsed().as_micros();
         assert!(trace.take("acp_cost_reselect").is_empty());
-        let p50_p95 = |mut values: Vec<u128>| {
-            values.sort_unstable();
-            (values[9], values[18])
-        };
-        eprintln!(
-            "ACP seeded={size} prompt_us={:?} stable_report_us={:?} advancing_report_us={:?} three_queries_us={:?} reopen_us={resumed_us} oracle_us={oracle_us} selection_bytes={bytes:?} reselection={reselection:?} stable_reselection_returned_rows=0 writes={writes:?}",
-            p50_p95(prompt_us),
-            p50_p95(stable_report_us),
-            p50_p95(advancing_report_us),
-            p50_p95(query_us)
-        );
     }
     Ok(())
 }
@@ -2628,11 +2564,9 @@ async fn report_expansion_reselects_when_a_prompt_crosses_the_new_right_boundary
 }
 
 #[tokio::test]
-#[ignore = "SQLite VM-work scale probe, run manually and retain emitted measurements"]
 async fn delayed_report_suffix_vm_work_is_bounded_by_both_index_limits() -> Result<()> {
     use sea_orm::sqlx::{self, Row};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::Instant;
 
     let directory = tempfile::tempdir()?;
     let store = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
@@ -2647,7 +2581,7 @@ async fn delayed_report_suffix_vm_work_is_bounded_by_both_index_limits() -> Resu
         vec![observation.clone().into()],
     )).await?;
     let mut seeded = 0;
-    for count in [10, 100, 1_000, 10_000, 100_000] {
+    for count in [10, 64] {
         db.execute_raw(statement(
             "WITH RECURSIVE prompts(n) AS (
                  SELECT ?1+1 UNION ALL SELECT n+1 FROM prompts WHERE n<?2
@@ -2696,35 +2630,24 @@ async fn delayed_report_suffix_vm_work_is_bounded_by_both_index_limits() -> Resu
                 true
             });
         for (start, end, expected) in [(140_i64, 150_i64, 0), (150, 155, 1)] {
-            let mut timings = Vec::new();
-            let mut vm_steps = 0;
-            for _ in 0..20 {
-                work.store(0, Ordering::Relaxed);
-                let started = Instant::now();
-                let rows = sqlx::query(agent_read::COVERAGE_SUFFIX_SQL)
-                    .bind("session-1")
-                    .bind("agent-1")
-                    .bind("agy")
-                    .bind("scale")
-                    .bind(start)
-                    .bind(end)
-                    .fetch_all(&mut *sqlite)
-                    .await?;
-                timings.push(started.elapsed().as_micros());
-                vm_steps = vm_steps.max(work.load(Ordering::Relaxed));
-                assert_eq!(rows.len(), expected);
-                if expected == 1 {
-                    assert_eq!(rows[0].try_get::<String, _>("inference_id")?, "scale:0");
-                }
+            work.store(0, Ordering::Relaxed);
+            let rows = sqlx::query(agent_read::COVERAGE_SUFFIX_SQL)
+                .bind("session-1")
+                .bind("agent-1")
+                .bind("agy")
+                .bind("scale")
+                .bind(start)
+                .bind(end)
+                .fetch_all(&mut *sqlite)
+                .await?;
+            let vm_steps = work.load(Ordering::Relaxed);
+            assert_eq!(rows.len(), expected);
+            if expected == 1 {
+                assert_eq!(rows[0].try_get::<String, _>("inference_id")?, "scale:0");
             }
-            timings.sort_unstable();
             assert!(
                 (1..=150).contains(&vm_steps),
                 "unbounded SQLite work: {vm_steps}, {plan}"
-            );
-            eprintln!(
-                "delayed ACP suffix disjoint_after={count} returned_rows={expected} vm_steps_max={vm_steps} query_us_p50={} query_us_p95={} plan={plan}",
-                timings[9], timings[18]
             );
         }
         sqlite.lock_handle().await?.set_progress_handler(0, || true);

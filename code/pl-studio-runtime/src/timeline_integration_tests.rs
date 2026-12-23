@@ -8,7 +8,7 @@ use super::{
 use crate::ThreadTextChannel;
 use crate::history::{HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore};
 
-#[path = "../../pl-studio-session/src/timeline/test_events.rs"]
+#[path = "../../pl-studio-session/tests/support/history_events.rs"]
 mod test_events;
 use test_events::{make_text_event, make_tool_event};
 

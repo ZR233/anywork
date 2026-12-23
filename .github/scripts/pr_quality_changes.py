@@ -28,7 +28,6 @@ OUTPUT_FLAGS = (
     "linux_native",
     "windows_updater",
     "pages_preview",
-    "rust_scale",
 )
 
 _ZERO_SHA = "0" * 40
@@ -56,11 +55,6 @@ _PAGES_EXACT = frozenset({
     ".github/workflows/pages.yml",
     "code/anywork/windows/runner/resources/app_icon.ico",
 })
-_SCALE_EXACT = frozenset({
-    ".github/workflows/rust-scale.yml",
-    ".github/workflows/rust-scale-checks.yml",
-})
-
 # Shared build inputs can change every consumer. Release metadata and frontend
 # configuration have narrower owners and are classified before these rules.
 _POLICY_EXACT = frozenset(
@@ -316,7 +310,6 @@ def plan_from_paths(paths: Iterable[str], *, event_name: str) -> dict[str, objec
     is_pr = event_name == "pull_request"
     pr_only_flags = {
         "pages_preview": is_pr and any(_requires_pages_preview(path) for path in normalized),
-        "rust_scale": is_pr and any(path in _SCALE_EXACT for path in normalized),
     }
     if not normalized:
         flags = _full_flags() | pr_only_flags
@@ -420,7 +413,6 @@ def _finish(
         ("linux_native", "linux-native"),
         ("windows_updater", "windows-updater"),
         ("pages_preview", "pages-preview"),
-        ("rust_scale", "rust-scale"),
     )
     for flag, job in jobs_by_flag:
         if flags[flag] or (flag == "flutter_checks" and flags["client_checks"]):

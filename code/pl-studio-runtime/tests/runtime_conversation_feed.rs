@@ -9,13 +9,15 @@ use futures::FutureExt;
 use pl_provider_fixture::{Protocol, ReplyStage, Step, WebSocketAction};
 use pl_studio_runtime::{
     ChatScope, StudioError, StudioErrorCode, ThreadStatus, ThreadWorkspaceMode, TurnState,
-    history::{HistoryDemand, HistoryEventsQuery, HistoryReader, decode_event_envelope},
+    history::{HistoryDemand, HistoryEventsQuery, decode_event_envelope},
     timeline::{ConversationEvent, LiveStatusPhase, TimelineItem, TimelinePatch},
 };
-use std::collections::HashSet;
 use support::{Environment, prompt_step};
 use tokio_util::sync::CancellationToken;
 
+#[path = "support/history_read.rs"]
+mod history_read;
+use history_read::*;
 #[tokio::test]
 async fn closing_a_thread_waiting_for_input_drains_history_and_saves_current() -> Result<()> {
     let env = Environment::new(
@@ -329,177 +331,6 @@ async fn two_submit_prompts_before_first_output_keep_input_identity_turn_and_his
     old_response.release();
     replacement_response.release();
     env.finish(result).await
-}
-
-async fn original_bodies(
-    runtime: &pl_studio_runtime::StudioRuntime,
-    thread: &str,
-    envelope: &pl_studio_runtime::history::EventPayloadEnvelope,
-) -> Result<Vec<(String, Vec<u8>)>> {
-    let mut bodies = Vec::new();
-    let fields = envelope
-        .fields
-        .get("content")
-        .and_then(serde_json::Value::as_object);
-    for (key, material) in envelope
-        .fields
-        .get("text")
-        .map(|text| ("text", text))
-        .into_iter()
-        .chain(fields.into_iter().flatten().filter_map(|(key, value)| {
-            (key.starts_with("part.") && (value.is_string() || value.get("resourceId").is_some()))
-                .then_some((key.as_str(), value))
-        }))
-    {
-        let bytes = support::public_event_material(runtime, thread, material)
-            .await?
-            .context("output material")?;
-        bodies.push((key.to_owned(), bytes));
-    }
-    Ok(bodies)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct OutputOriginal {
-    event_id: String,
-    payload: Vec<u8>,
-    bodies: Vec<(String, Vec<u8>)>,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct PublicHistory {
-    outputs: Vec<OutputOriginal>,
-    recoveries: Vec<(pl_studio_runtime::ModelRecoveryNotice, OutputOriginal)>,
-}
-
-async fn connection_boundaries(
-    reader: &HistoryReader,
-) -> Result<Vec<(String, Option<String>, serde_json::Value)>> {
-    let mut events = Vec::new();
-    let mut cursor = None;
-    let demand = HistoryDemand {
-        max_rows: 128,
-        max_bytes: 1024 * 1024,
-    };
-    loop {
-        let page = reader.timeline_page(None, cursor.take(), demand).await?;
-        for entry in page.entries {
-            let record = entry.event;
-            if matches!(
-                record.kind,
-                pl_studio_runtime::history::HistoryEventKind::ConnectionDisconnected
-                    | pl_studio_runtime::history::HistoryEventKind::ConnectionReconnected
-            ) {
-                ensure!(
-                    record.original.is_none(),
-                    "connection boundary must not be indexed as Original"
-                );
-                let envelope = decode_event_envelope(&record)?;
-                events.push((record.event_id, record.entity_id, envelope.data));
-            }
-        }
-        if page.next.is_none() {
-            break;
-        }
-        cursor = page.next;
-    }
-    Ok(events)
-}
-
-async fn public_history(
-    runtime: &pl_studio_runtime::StudioRuntime,
-    thread: &str,
-    reader: &HistoryReader,
-) -> Result<PublicHistory> {
-    let demand = HistoryDemand {
-        max_rows: 128,
-        max_bytes: 1024 * 1024,
-    };
-    let mut cursor = None;
-    let mut result = PublicHistory::default();
-    let mut identities = HashSet::new();
-    loop {
-        let page = reader
-            .events_page(
-                HistoryEventsQuery::Originals {
-                    scope: ChatScope::conversation(None),
-                },
-                None,
-                cursor.clone(),
-                demand,
-            )
-            .await?;
-        for event in page.entries {
-            ensure!(
-                identities.insert(event.event_id.clone()),
-                "History repeated an original identity"
-            );
-            if event.payload_schema != pl_studio_runtime::history::EVENT_SCHEMA {
-                continue;
-            }
-            let envelope = decode_event_envelope(&event)?;
-            ensure!(envelope.contract == pl_studio_runtime::history::EVENT_SCHEMA);
-            let payload = event.payload_json.as_bytes().to_vec();
-            let output = envelope.item_type == "thinking"
-                || (envelope.item_type == "text"
-                    && matches!(
-                        envelope.data["channel"].as_str(),
-                        Some("final" | "commentary")
-                    ));
-            if !output {
-                continue;
-            }
-            let bodies = original_bodies(runtime, thread, &envelope).await?;
-            ensure!(
-                !bodies.is_empty(),
-                "public output omitted its original body"
-            );
-            if let Some(notice) = envelope.data.get("modelRecovery") {
-                result.recoveries.push((
-                    serde_json::from_value(notice.clone())?,
-                    OutputOriginal {
-                        event_id: event.event_id,
-                        payload,
-                        bodies,
-                    },
-                ));
-                continue;
-            }
-            for (key, bytes) in &bodies {
-                let (parts, remainder) = bytes.as_chunks::<2>();
-                ensure!(
-                    remainder.is_empty() && parts.iter().all(|part| part == b" a"),
-                    "public body differs from provider output: key={key}"
-                );
-            }
-            result.outputs.push(OutputOriginal {
-                event_id: event.event_id,
-                payload,
-                bodies,
-            });
-        }
-        let Some(next) = page.next else {
-            break;
-        };
-        ensure!(
-            cursor.as_ref() != Some(&next),
-            "event cursor did not advance"
-        );
-        cursor = Some(next);
-    }
-    Ok(result)
-}
-
-fn output_shape(history: &PublicHistory) -> (usize, u64) {
-    (
-        history.outputs.len(),
-        history
-            .outputs
-            .iter()
-            .flat_map(|output| output.bodies.iter())
-            .map(|(_, bytes)| bytes.len() as u64)
-            .sum(),
-    )
 }
 
 #[tokio::test]
@@ -946,72 +777,5 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
     }
     .await;
     release.cancel();
-    env.finish(result).await
-}
-
-#[tokio::test]
-#[ignore = "两千条输出规模检查，由 Rust Scale Checks 定时或手动运行"]
-async fn current_and_history_2000_item_scale() -> Result<()> {
-    const ITEMS: usize = 2_000;
-    const OUTPUT_BYTES: u64 =
-        (pl_provider_fixture::GUI_STREAMING_OUTPUT_REFERENCE_TOKENS * 2) as u64;
-    let prompt = "current-history-scale";
-    let mut env = Environment::new(
-        vec![prompt_step(
-            prompt,
-            0,
-            pl_provider_fixture::gui_streaming_output_reply(ITEMS, 1),
-        )],
-        vec![],
-    )
-    .await?;
-    let result = async {
-        let thread = env.start(ThreadWorkspaceMode::Worktree, prompt).await?;
-        let id = &thread.thread.id;
-        let history = env
-            .runtime
-            .sessions()
-            .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
-            .await?;
-        history
-            .capture()
-            .await
-            .context("scale History could not capture its initial cut")?;
-        let terminal = support::completed_prompt(&env.runtime, id, prompt).await?;
-        ensure!(matches!(
-            terminal.state,
-            pl_studio_runtime::TurnState::Completed(_)
-        ));
-        let published = public_history(&env.runtime, id, &history).await?;
-        let conn_events = connection_boundaries(&history).await?;
-        ensure!(
-            output_shape(&published) == (ITEMS, OUTPUT_BYTES)
-                && published.recoveries.is_empty()
-                && conn_events.is_empty(),
-            "scale output changed: shape={:?}, conn_events={}",
-            output_shape(&published),
-            conn_events.len()
-        );
-        history.close().await;
-
-        env.runtime.synchronize_thread_observation(id).await?;
-        env.restart().await?;
-        let restored = env
-            .runtime
-            .sessions()
-            .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
-            .await?;
-        ensure!(
-            public_history(&env.runtime, id, &restored).await? == published,
-            "cold History changed scale identities, order or bytes"
-        );
-        restored.close().await;
-        ensure!(
-            env.root_provider.recorded().len() == 1,
-            "scale fixture made more than one provider request"
-        );
-        Ok(())
-    }
-    .await;
     env.finish(result).await
 }

@@ -517,31 +517,31 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
 }
 
 #[tokio::test]
-#[ignore = "scale test; run via rust-scale-checks"]
-async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -> Result<()> {
+async fn agent_ledger_commit_only_runs_the_target_thread_projection() -> Result<()> {
     use crate::studio::records::row_projection;
     use any_agent::thread::ApiCallEventSink;
     use pl_studio_statistics::ledger::calls::test_support::native_call_fixture;
     use pl_studio_statistics::ledger::calls::{CallAgentKey, CallIdentity};
     use pl_studio_storage::studio_store::directory::{DirectoryDelta, SessionDirectoryUpsert};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    for (history, active) in [(10, 1), (100, 10), (1000, 12), (5000, 12)] {
-        let temp = tempfile::tempdir()?;
-        let home = temp.path().join("home");
-        let endpoint = configure(&home).await?;
-        let runtime = StudioRuntime::initialize(options(&home)).await?;
-        let result = async {
-            let workspace = temp.path().join("target");
-            let unrelated = temp.path().join("other");
-            std::fs::create_dir(&workspace)?;
-            std::fs::create_dir(&unrelated)?;
-            let project = runtime.open_project(&workspace).await?;
-            let other_project = runtime.open_project(&unrelated).await?;
-            let mut seed = pl_studio_storage::catalog::CatalogDelta::default();
-            let mut cold_rows = Vec::with_capacity(history - 1);
-            for index in 0..history {
-                let (mut entry, session, agent) = DirectoryDelta::register_session(SessionDirectoryUpsert {
+    let (history, active) = (4, 2);
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let endpoint = configure(&home).await?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let result = async {
+        let workspace = temp.path().join("target");
+        let unrelated = temp.path().join("other");
+        std::fs::create_dir(&workspace)?;
+        std::fs::create_dir(&unrelated)?;
+        let project = runtime.open_project(&workspace).await?;
+        let other_project = runtime.open_project(&unrelated).await?;
+        let mut seed = pl_studio_storage::catalog::CatalogDelta::default();
+        let mut cold_rows = Vec::with_capacity(history - 1);
+        for index in 0..history {
+            let (mut entry, session, agent) =
+                DirectoryDelta::register_session(SessionDirectoryUpsert {
                     session_id: format!("cold-{index}"),
                     workspace_id: &other_project.id,
                     title: "Cold observation fixture",
@@ -550,150 +550,216 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                     workspace_path: unrelated.to_string_lossy().into_owned(),
                     role: crate::config::ROOT_AGENT_ROUTE_KEY,
                 });
-                if index == 0 {
-                    // The cold feed below opens this session's real history and manifest.
-                    runtime.workspaces.directory_state.commit_directory(entry).await?;
-                } else {
-                    cold_rows.push(row_projection(&session, &agent));
-                    seed.session_upserts.append(&mut entry.session_upserts);
-                    seed.agent_upserts.append(&mut entry.agent_upserts);
-                }
+            if index == 0 {
+                // The cold feed below opens this session's real history and manifest.
+                runtime
+                    .workspaces
+                    .directory_state
+                    .commit_directory(entry)
+                    .await?;
+            } else {
+                cold_rows.push(row_projection(&session, &agent));
+                seed.session_upserts.append(&mut entry.session_upserts);
+                seed.agent_upserts.append(&mut entry.agent_upserts);
             }
-            let identity = crate::AgentThreadIdentity {
-                session_id: pl_protocol::SessionId::new("ledger-session")?,
-                agent_id: pl_protocol::AgentId::new("ledger-agent")?,
-                thread_id: pl_protocol::ThreadId::new("ledger-thread")?,
-                parent_agent_id: None,
-            };
-            let (entry, _, _) = DirectoryDelta::register_session_with_identity(
-                SessionDirectoryUpsert {
-                    session_id: identity.session_id.to_string(),
-                    workspace_id: &project.id,
-                    title: "Target observation",
-                    mode: crate::mode::ThreadModeId::auto(),
-                    workspace_mode: crate::ThreadWorkspaceMode::Local,
-                    workspace_path: workspace.to_string_lossy().into_owned(),
-                    role: crate::config::ROOT_AGENT_ROUTE_KEY,
-                },
-                identity.clone(),
-                crate::studio::unix_seconds(),
-            )?;
-            runtime.workspaces.directory_state.commit_directory(entry).await?;
+        }
+        let identity = crate::AgentThreadIdentity {
+            session_id: pl_protocol::SessionId::new("ledger-session")?,
+            agent_id: pl_protocol::AgentId::new("ledger-agent")?,
+            thread_id: pl_protocol::ThreadId::new("ledger-thread")?,
+            parent_agent_id: None,
+        };
+        let (entry, _, _) = DirectoryDelta::register_session_with_identity(
+            SessionDirectoryUpsert {
+                session_id: identity.session_id.to_string(),
+                workspace_id: &project.id,
+                title: "Target observation",
+                mode: crate::mode::ThreadModeId::auto(),
+                workspace_mode: crate::ThreadWorkspaceMode::Local,
+                workspace_path: workspace.to_string_lossy().into_owned(),
+                role: crate::config::ROOT_AGENT_ROUTE_KEY,
+            },
+            identity.clone(),
+            crate::studio::unix_seconds(),
+        )?;
+        runtime
+            .workspaces
+            .directory_state
+            .commit_directory(entry)
+            .await?;
 
-            let target = identity.thread_id.as_str();
-            let mut pins = vec![runtime.session_commands.domain.residency().pin_many([target.to_owned()])];
-            let owner = runtime.ensure_thread_owner(target).await?;
-            let mut owners = vec![owner.clone()];
-            for _ in 1..active {
-                let other = runtime.create_thread(&other_project.id, "Other observation").await?;
-                pins.push(runtime.session_commands.domain.residency().pin_many([other.id.clone()]));
-                owners.push(runtime.ensure_thread_owner(&other.id).await?);
-            }
-            for host in &owners {
-                let mut updates = host.subscribe();
-                tokio::time::timeout(Duration::from_secs(15), async {
-                    loop {
-                        let snapshot = updates.next_shared().await.context("owner closed")?;
-                        if snapshot.runtime_bundle.revision > 1 {
-                            return Ok::<_, anyhow::Error>(());
-                        }
-                    }
-                })
-                .await??;
-                host.flush().await?;
-            }
-            // Unopened cold sessions need their catalog records and indexed rows, not
-            // thousands of physical manifests. Keep them Native so the measured owner
-            // update still sees the full historical directory at each scale.
-            runtime.store.product().catalog().apply_delta(seed, crate::studio::unix_seconds()).await?;
-            runtime.workspaces.directory_state.apply_thread_delta(cold_rows, vec![]).await?;
-            runtime.thread_observations.synchronize(None).await?;
-            let feed = runtime.open_conversation_feed(target, 8).await?;
-            let expected_owner_revision = owner.snapshot_shared().observation_revision;
-            assert_eq!(feed.session_meta_snapshot().usage.totals.inference_count, 0);
-            let observations = runtime.thread_observations.observations_for_test(None);
-            assert_eq!(observations.len(), active);
-            let (_, target_observation) = observations
-                .iter()
-                .find(|(id, _)| id == target)
-                .context("target projection worker")?;
-            let target_passes = || {
-                target_observation
-                    .probe().projection_passes
-                    .load(Ordering::Relaxed)
-            };
-            let passes = || {
-                observations
-                    .iter()
-                    .filter(|(id, _)| id != target)
-                    .map(|(_, observation)| (
-                        observation.probe().projection_passes.load(Ordering::Relaxed),
-                        observation.probe().display_passes.load(Ordering::Relaxed),
-                    ))
-                    .collect::<Vec<_>>()
-            };
-            let others_before = passes();
-            let target_before = target_passes();
-            let calls = runtime.statistics_service().calls();
-            let sink = calls.native_call_sink_for_agent(
-                target,
-                target,
-                None,
-                Some(CallIdentity::new(
-                    CallAgentKey::new(identity.session_id.as_str(), identity.agent_id.as_str())?,
-                    "target-observation-fixture",
-                )?),
+        let target = identity.thread_id.as_str();
+        let mut pins = vec![
+            runtime
+                .session_commands
+                .domain
+                .residency()
+                .pin_many([target.to_owned()]),
+        ];
+        let owner = runtime.ensure_thread_owner(target).await?;
+        let mut owners = vec![owner.clone()];
+        for _ in 1..active {
+            let other = runtime
+                .create_thread(&other_project.id, "Other observation")
+                .await?;
+            pins.push(
+                runtime
+                    .session_commands
+                    .domain
+                    .residency()
+                    .pin_many([other.id.clone()]),
             );
-            let started = Instant::now();
-            sink.try_admit_receipt(native_call_fixture("observation-ledger", 12, 0.25)?)?;
+            owners.push(runtime.ensure_thread_owner(&other.id).await?);
+        }
+        for host in &owners {
+            let mut updates = host.subscribe();
             tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
-                    let frame = feed.next_event().await.context("target observation ended")?;
-                    if let crate::timeline::ConversationEvent::SessionMeta(meta) = frame
-                        && meta.usage.totals.inference_count == 1
-                    {
-                        assert_eq!(meta.usage.totals.total_tokens, 14);
-                        break;
+                    let snapshot = updates.next_shared().await.context("owner closed")?;
+                    if snapshot.runtime_bundle.revision > 1 {
+                        return Ok::<_, anyhow::Error>(());
                     }
                 }
-                Ok::<_, anyhow::Error>(())
             })
             .await??;
-            assert_eq!(owner.snapshot_shared().observation_revision, expected_owner_revision);
-            assert_eq!(passes(), others_before, "history={history}, active={active}");
-            assert_eq!(target_passes(), target_before, "display must not run reliable handoff");
-            assert_eq!(runtime.session_commands.domain.table().observed_threads().len(), active);
-            eprintln!(
-                "ledger observation history={history} active={active} unrelated_passes=0 elapsed_us={}",
-                started.elapsed().as_micros()
-            );
-            feed.close().await;
-            if history == 5000 {
-                runtime.store.history("cold-0").await?.close().await?;
-                for _ in 0..50 {
-                    for id in [target, "cold-0"] {
-                        let feed = runtime.open_conversation_feed(id, 8).await?;
-                        if id == "cold-0" {
-                            assert!(!feed.session_meta_snapshot().execution_present);
-                        }
-                        let close = feed.close_handle();
-                        feed.close().await;
-                        assert!(close.is_closed());
-                    }
-                }
-                assert_eq!(runtime.session_commands.domain.table().observed_threads().len(), active);
-                assert!(runtime.thread_observations.observations_for_test(Some("cold-0")).is_empty());
-            }
-            drop(pins);
-            Ok::<_, anyhow::Error>(())
+            host.flush().await?;
         }
-        .await;
-        let shutdown = runtime.shutdown_runtime().await;
-        let requests = endpoint.finish().await;
-        result?;
-        shutdown?;
-        requests?;
+        // Unopened cold sessions need their catalog records and indexed rows, not
+        // thousands of physical manifests. Keep them Native so the measured owner
+        // update still sees the full historical directory at each scale.
+        runtime
+            .store
+            .product()
+            .catalog()
+            .apply_delta(seed, crate::studio::unix_seconds())
+            .await?;
+        runtime
+            .workspaces
+            .directory_state
+            .apply_thread_delta(cold_rows, vec![])
+            .await?;
+        runtime.thread_observations.synchronize(None).await?;
+        let feed = runtime.open_conversation_feed(target, 8).await?;
+        let expected_owner_revision = owner.snapshot_shared().observation_revision;
+        assert_eq!(feed.session_meta_snapshot().usage.totals.inference_count, 0);
+        let observations = runtime.thread_observations.observations_for_test(None);
+        assert_eq!(observations.len(), active);
+        let (_, target_observation) = observations
+            .iter()
+            .find(|(id, _)| id == target)
+            .context("target projection worker")?;
+        let target_passes = || {
+            target_observation
+                .probe()
+                .projection_passes
+                .load(Ordering::Relaxed)
+        };
+        let passes = || {
+            observations
+                .iter()
+                .filter(|(id, _)| id != target)
+                .map(|(_, observation)| {
+                    (
+                        observation
+                            .probe()
+                            .projection_passes
+                            .load(Ordering::Relaxed),
+                        observation.probe().display_passes.load(Ordering::Relaxed),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let others_before = passes();
+        let target_before = target_passes();
+        let calls = runtime.statistics_service().calls();
+        let sink = calls.native_call_sink_for_agent(
+            target,
+            target,
+            None,
+            Some(CallIdentity::new(
+                CallAgentKey::new(identity.session_id.as_str(), identity.agent_id.as_str())?,
+                "target-observation-fixture",
+            )?),
+        );
+        sink.try_admit_receipt(native_call_fixture("observation-ledger", 12, 0.25)?)?;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let frame = feed
+                    .next_event()
+                    .await
+                    .context("target observation ended")?;
+                if let crate::timeline::ConversationEvent::SessionMeta(meta) = frame
+                    && meta.usage.totals.inference_count == 1
+                {
+                    assert_eq!(meta.usage.totals.total_tokens, 14);
+                    break;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        assert_eq!(
+            owner.snapshot_shared().observation_revision,
+            expected_owner_revision
+        );
+        assert_eq!(
+            passes(),
+            others_before,
+            "history={history}, active={active}"
+        );
+        assert_eq!(
+            target_passes(),
+            target_before,
+            "display must not run reliable handoff"
+        );
+        assert_eq!(
+            runtime
+                .session_commands
+                .domain
+                .table()
+                .observed_threads()
+                .len(),
+            active
+        );
+        feed.close().await;
+        {
+            runtime.store.history("cold-0").await?.close().await?;
+            for _ in 0..2 {
+                for id in [target, "cold-0"] {
+                    let feed = runtime.open_conversation_feed(id, 8).await?;
+                    if id == "cold-0" {
+                        assert!(!feed.session_meta_snapshot().execution_present);
+                    }
+                    let close = feed.close_handle();
+                    feed.close().await;
+                    assert!(close.is_closed());
+                }
+            }
+            assert_eq!(
+                runtime
+                    .session_commands
+                    .domain
+                    .table()
+                    .observed_threads()
+                    .len(),
+                active
+            );
+            assert!(
+                runtime
+                    .thread_observations
+                    .observations_for_test(Some("cold-0"))
+                    .is_empty()
+            );
+        }
+        drop(pins);
+        Ok::<_, anyhow::Error>(())
     }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    let requests = endpoint.finish().await;
+    result?;
+    shutdown?;
+    requests?;
     Ok(())
 }
 

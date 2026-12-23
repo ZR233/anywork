@@ -906,23 +906,16 @@ mod refresh_tests {
         }
 
         #[tokio::test]
-        async fn committed_delete_must_not_be_regranted_by_late_refresh() -> anyhow::Result<()> {
-            revoked_refresh(false, false).await
-        }
-
-        #[tokio::test]
-        async fn committed_disable_must_not_be_regranted_by_late_refresh() -> anyhow::Result<()> {
-            revoked_refresh(true, false).await
-        }
-
-        #[tokio::test]
-        async fn committed_delete_must_not_be_regranted_by_late_reconnect() -> anyhow::Result<()> {
-            revoked_refresh(false, true).await
-        }
-
-        #[tokio::test]
-        async fn committed_disable_must_not_be_regranted_by_late_reconnect() -> anyhow::Result<()> {
-            revoked_refresh(true, true).await
+        async fn late_refresh_or_reconnect_cannot_restore_a_revoked_grant() -> anyhow::Result<()> {
+            use anyhow::Context;
+            for disable in [false, true] {
+                for reconnect in [false, true] {
+                    revoked_refresh(disable, reconnect)
+                        .await
+                        .with_context(|| format!("disable={disable}, reconnect={reconnect}"))?;
+                }
+            }
+            Ok(())
         }
 
         async fn revoked_refresh(disable: bool, reconnect: bool) -> anyhow::Result<()> {

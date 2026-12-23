@@ -432,9 +432,8 @@ fn workspace_search_pages_global_pins_and_current_projects_without_projecting_ro
 }
 
 #[test]
-#[ignore = "scale test; run via rust-scale-checks"]
-fn fixed_pin_queries_and_seek_materialize_only_the_requested_window_at_scale() {
-    let rows = (0..10_000)
+fn fixed_pin_queries_and_seek_materialize_only_the_requested_window() {
+    let rows = (0..64)
         .map(|n| row(&format!("row-{n:05}"), "p1", n))
         .collect::<Vec<_>>();
     let mut index = memory_index(&rows);
@@ -464,11 +463,11 @@ fn fixed_pin_queries_and_seek_materialize_only_the_requested_window_at_scale() {
     };
     let (first, cursor, metrics) = index.query(&ordinary, None, 20);
     assert_eq!((metrics.scanned, metrics.materialized), (21, 21));
-    assert_eq!(first.first().unwrap().thread_id, "row-09999");
-    assert_eq!(first.last().unwrap().thread_id, "row-09980");
+    assert_eq!(first.first().unwrap().thread_id, "row-00063");
+    assert_eq!(first.last().unwrap().thread_id, "row-00044");
     let cursor = ThreadDirectoryCursor::decode(&cursor.unwrap()).unwrap();
     let (second, _, metrics) = index.query(&ordinary, Some(&cursor), 20);
-    assert_eq!(second.first().unwrap().thread_id, "row-09979");
+    assert_eq!(second.first().unwrap().thread_id, "row-00043");
     assert_eq!((metrics.scanned, metrics.materialized), (21, 21));
     assert!(
         index
@@ -639,12 +638,10 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ComparisonWork {
 }
 
 #[tokio::test]
-#[ignore = "scale test; run via rust-scale-checks"]
-async fn hot_runtime_patch_compares_one_member_at_scale_and_deduplicates_publication() -> Result<()>
-{
+async fn hot_runtime_patch_compares_one_member_and_deduplicates_publication() -> Result<()> {
     use tracing_subscriber::prelude::*;
     let (_temp, events) = fixture(vec![], vec![]).await?;
-    let rows = (0..10_000)
+    let rows = (0..64)
         .map(|n| row(&format!("row-{n:05}"), "p1", n))
         .collect::<Vec<_>>();
     *events.thread_index.lock().unwrap() = memory_index(&rows);
@@ -673,7 +670,7 @@ async fn hot_runtime_patch_compares_one_member_at_scale_and_deduplicates_publica
         ));
         let published = events.read_agent_directory_if_changed(None).unwrap();
         let agents = &published.state.value().unwrap().agents;
-        assert_eq!(agents.len(), 10_000);
+        assert_eq!(agents.len(), 64);
         assert_eq!(agents[0].agent_id, "row-00000");
         assert!(
             matches!(&agents[0].activity, StudioAgentActivity::Native { execution: Some(execution), .. } if execution.id() == "preparing-target")

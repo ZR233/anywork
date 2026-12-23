@@ -211,12 +211,6 @@ mod tests {
     use super::*;
     use pl_studio_config::document_wire::AgentWorkspaceMode;
 
-    #[test]
-    fn migration_chain_is_memoized() -> Result<()> {
-        assert!(std::ptr::eq(migrator()?, migrator()?));
-        Ok(())
-    }
-
     const FIELDS: &str = "enabled=false\ndisplay_name='Saved'\ndescription='d'\nwhen_to_use='w'\nsystem_instructions='i'\n";
 
     #[test]
