@@ -11619,7 +11619,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpBusinessSna
         let mut var_workflowState = <Option<
             crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot,
         >>::sse_decode(deserializer);
-        let mut var_activeSkills = <Vec<String>>::sse_decode(deserializer);
+        let mut var_activeSkills = <Vec<(String, String)>>::sse_decode(deserializer);
         return crate::api::studio::types::acp_business::BridgeAcpBusinessSnapshot {
             target: var_target,
             acp_session_id: var_acpSessionId,
@@ -14017,7 +14017,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostToolsUpdated{calls: var_calls};
             }
             12 => {
-                let mut var_activeSkills = <Vec<String>>::sse_decode(deserializer);
+                let mut var_activeSkills = <Vec<(String, String)>>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills: var_activeSkills};
             }
             13 => {
@@ -14075,7 +14075,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                 let mut var_workflowState = <Option<
                     Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>,
                 >>::sse_decode(deserializer);
-                let mut var_activeSkills = <Vec<String>>::sse_decode(deserializer);
+                let mut var_activeSkills = <Vec<(String, String)>>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Accepted {
                     target: var_target,
                     has_observation: var_hasObservation,
@@ -19448,9 +19448,11 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeMemberHeadKind
             }
             4 => {
                 let mut var_name = <String>::sse_decode(deserializer);
+                let mut var_source = <Option<String>>::sse_decode(deserializer);
                 let mut var_preview = <String>::sse_decode(deserializer);
                 return crate::api::studio::types::presentation::BridgeMemberHeadKind::Skill {
                     name: var_name,
+                    source: var_source,
                     preview: var_preview,
                 };
             }
@@ -20375,7 +20377,7 @@ impl SseDecode for crate::api::studio::types::agent_info::BridgeNativeAgentInfoS
             );
         let mut var_delegationMode = <Option<String>>::sse_decode(deserializer);
         let mut var_delegationPreference = <Option<String>>::sse_decode(deserializer);
-        let mut var_activeSkills = <Vec<String>>::sse_decode(deserializer);
+        let mut var_activeSkills = <Vec<(String, String)>>::sse_decode(deserializer);
         let mut var_activeMcpServers = <Vec<String>>::sse_decode(deserializer);
         let mut var_activeLspServers = <Vec<String>>::sse_decode(deserializer);
         let mut var_ownerEpoch = <Option<String>>::sse_decode(deserializer);
@@ -24835,7 +24837,7 @@ impl SseDecode for crate::api::studio::types::thread_stream::BridgeThreadRuntime
             <Option<crate::api::studio::types::thread_stream::BridgeTodoListSnapshot>>::sse_decode(
                 deserializer,
             );
-        let mut var_activeSkills = <Vec<String>>::sse_decode(deserializer);
+        let mut var_activeSkills = <Vec<(String, String)>>::sse_decode(deserializer);
         let mut var_activeMcpServers = <Vec<String>>::sse_decode(deserializer);
         let mut var_activeLspServers = <Vec<String>>::sse_decode(deserializer);
         let mut var_progress = <Option<String>>::sse_decode(deserializer);
@@ -44781,10 +44783,12 @@ impl flutter_rust_bridge::IntoDart
             } => [3.into_dart(), preview.into_into_dart().into_dart()].into_dart(),
             crate::api::studio::types::presentation::BridgeMemberHeadKind::Skill {
                 name,
+                source,
                 preview,
             } => [
                 4.into_dart(),
                 name.into_into_dart().into_dart(),
+                source.into_into_dart().into_dart(),
                 preview.into_into_dart().into_dart(),
             ]
             .into_dart(),
@@ -57089,7 +57093,7 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpBusinessSna
             serializer,
         );
         <Option<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>>::sse_encode(self.workflow_state, serializer);
-        <Vec<String>>::sse_encode(self.active_skills, serializer);
+        <Vec<(String, String)>>::sse_encode(self.active_skills, serializer);
     }
 }
 
@@ -58838,7 +58842,7 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpd
  }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostToolsUpdated{calls} => { <i32>::sse_encode(11, serializer); <Vec<crate::api::studio::types::acp_business::notification::BridgeAcpToolCall>>::sse_encode(calls, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { <i32>::sse_encode(12, serializer); <Vec<String>>::sse_encode(active_skills, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { <i32>::sse_encode(12, serializer); <Vec<(String,String,)>>::sse_encode(active_skills, serializer);
  }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { <i32>::sse_encode(13, serializer); <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_encode(gap, serializer);
  }
@@ -58882,7 +58886,7 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                 <Option<
                     Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>,
                 >>::sse_encode(workflow_state, serializer);
-                <Vec<String>>::sse_encode(active_skills, serializer);
+                <Vec<(String, String)>>::sse_encode(active_skills, serializer);
             }
             crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Settled { result } => {
                 <i32>::sse_encode(1, serializer);
@@ -63105,10 +63109,12 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeMemberHeadKind
             }
             crate::api::studio::types::presentation::BridgeMemberHeadKind::Skill {
                 name,
+                source,
                 preview,
             } => {
                 <i32>::sse_encode(4, serializer);
                 <String>::sse_encode(name, serializer);
+                <Option<String>>::sse_encode(source, serializer);
                 <String>::sse_encode(preview, serializer);
             }
             crate::api::studio::types::presentation::BridgeMemberHeadKind::Fallback {
@@ -63869,7 +63875,7 @@ impl SseEncode for crate::api::studio::types::agent_info::BridgeNativeAgentInfoS
         );
         <Option<String>>::sse_encode(self.delegation_mode, serializer);
         <Option<String>>::sse_encode(self.delegation_preference, serializer);
-        <Vec<String>>::sse_encode(self.active_skills, serializer);
+        <Vec<(String, String)>>::sse_encode(self.active_skills, serializer);
         <Vec<String>>::sse_encode(self.active_mcp_servers, serializer);
         <Vec<String>>::sse_encode(self.active_lsp_servers, serializer);
         <Option<String>>::sse_encode(self.owner_epoch, serializer);
@@ -67218,7 +67224,7 @@ impl SseEncode for crate::api::studio::types::thread_stream::BridgeThreadRuntime
         <Option<crate::api::studio::types::thread_stream::BridgeTodoListSnapshot>>::sse_encode(
             self.todo, serializer,
         );
-        <Vec<String>>::sse_encode(self.active_skills, serializer);
+        <Vec<(String, String)>>::sse_encode(self.active_skills, serializer);
         <Vec<String>>::sse_encode(self.active_mcp_servers, serializer);
         <Vec<String>>::sse_encode(self.active_lsp_servers, serializer);
         <Option<String>>::sse_encode(self.progress, serializer);

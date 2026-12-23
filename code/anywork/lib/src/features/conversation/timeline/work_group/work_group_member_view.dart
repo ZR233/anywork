@@ -5,6 +5,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/resource_labels.dart';
 import '../widgets/timeline_resource_reader.dart';
 import '../state/tool_presentation.dart';
 import '../state/timeline_feed_projection.dart';
@@ -463,11 +464,12 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
           preview == 'File change' ? l10n.workGroupFileChangeTitle : preview,
           body,
         );
-      case SkillMemberHead(:final name):
+      case SkillMemberHead(:final name, :final source):
         return _row(
           Icons.auto_awesome_outlined,
           l10n.workGroupSkillActivated(name),
           body,
+          badge: ResourceLabel.fromSkill(source),
         );
       case FallbackMemberHead(:final eventKind, :final reason):
         return TimelineActivityRow(
@@ -480,19 +482,27 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
     }
   }
 
-  Widget _row(IconData icon, String label, Widget body, {bool issue = false}) =>
-      TimelineExpandableItem(
-        titleBuilder: (_, expanded) => TimelineActivityRow(
-          icon: icon,
-          label: label,
-          isIssue: issue,
-          expanded: expanded,
-          expandable: true,
-        ),
-        initiallyExpanded: widget.initiallyExpanded,
-        onExpansionChanged: _expansionChanged,
-        children: [body],
-      );
+  Widget _row(
+    IconData icon,
+    String label,
+    Widget body, {
+    bool issue = false,
+    ResourceLabel? badge,
+  }) => TimelineExpandableItem(
+    titleBuilder: (_, expanded) => TimelineActivityRow(
+      icon: icon,
+      label: label,
+      isIssue: issue,
+      trailing: badge?.badge(context),
+      trailingMinWidth: 148,
+      trailingSemantics: badge?.text(context),
+      expanded: expanded,
+      expandable: true,
+    ),
+    initiallyExpanded: widget.initiallyExpanded,
+    onExpansionChanged: _expansionChanged,
+    children: [body],
+  );
 
   DateTime? _time(int? value) =>
       value == null ? null : DateTime.fromMillisecondsSinceEpoch(value);

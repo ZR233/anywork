@@ -14693,7 +14693,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           dco_decode_opt_box_autoadd_bridge_acp_workflow_state_snapshot(
             arr[13],
           ),
-      activeSkills: dco_decode_list_String(arr[14]),
+      activeSkills: dco_decode_list_record_string_string(arr[14]),
     );
   }
 
@@ -16324,7 +16324,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
       case 12:
         return BridgeAcpSessionEvent_ActiveSkillsUpdated(
-          activeSkills: dco_decode_list_String(raw[1]),
+          activeSkills: dco_decode_list_record_string_string(raw[1]),
         );
       case 13:
         return BridgeAcpSessionEvent_Gap(
@@ -16361,7 +16361,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           workflowState: dco_decode_opt_box_bridge_acp_workflow_state_snapshot(
             raw[7],
           ),
-          activeSkills: dco_decode_list_String(raw[8]),
+          activeSkills: dco_decode_list_record_string_string(raw[8]),
         );
       case 1:
         return BridgeAcpSessionFrame_Settled(
@@ -19951,7 +19951,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 4:
         return BridgeMemberHeadKind_Skill(
           name: dco_decode_String(raw[1]),
-          preview: dco_decode_String(raw[2]),
+          source: dco_decode_opt_String(raw[2]),
+          preview: dco_decode_String(raw[3]),
         );
       case 5:
         return BridgeMemberHeadKind_Fallback(
@@ -20598,7 +20599,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       prompt: dco_decode_bridge_native_prompt_info(arr[10]),
       delegationMode: dco_decode_opt_String(arr[11]),
       delegationPreference: dco_decode_opt_String(arr[12]),
-      activeSkills: dco_decode_list_String(arr[13]),
+      activeSkills: dco_decode_list_record_string_string(arr[13]),
       activeMcpServers: dco_decode_list_String(arr[14]),
       activeLspServers: dco_decode_list_String(arr[15]),
       ownerEpoch: dco_decode_opt_String(arr[16]),
@@ -23561,7 +23562,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       turnCompletionTokens: dco_decode_u_64(arr[5]),
       turnResponseMillis: dco_decode_u_64(arr[6]),
       todo: dco_decode_opt_box_autoadd_bridge_todo_list_snapshot(arr[7]),
-      activeSkills: dco_decode_list_String(arr[8]),
+      activeSkills: dco_decode_list_record_string_string(arr[8]),
       activeMcpServers: dco_decode_list_String(arr[9]),
       activeLspServers: dco_decode_list_String(arr[10]),
       progress: dco_decode_opt_String(arr[11]),
@@ -33549,7 +33550,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_decode_opt_box_autoadd_bridge_acp_workflow_state_snapshot(
           deserializer,
         );
-    var var_activeSkills = sse_decode_list_String(deserializer);
+    var var_activeSkills = sse_decode_list_record_string_string(deserializer);
     return BridgeAcpBusinessSnapshot(
       target: var_target,
       acpSessionId: var_acpSessionId,
@@ -35579,7 +35580,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_calls = sse_decode_list_bridge_acp_tool_call(deserializer);
         return BridgeAcpSessionEvent_HostToolsUpdated(calls: var_calls);
       case 12:
-        var var_activeSkills = sse_decode_list_String(deserializer);
+        var var_activeSkills = sse_decode_list_record_string_string(
+          deserializer,
+        );
         return BridgeAcpSessionEvent_ActiveSkillsUpdated(
           activeSkills: var_activeSkills,
         );
@@ -35625,7 +35628,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_opt_box_bridge_acp_session_info_snapshot(deserializer);
         var var_workflowState =
             sse_decode_opt_box_bridge_acp_workflow_state_snapshot(deserializer);
-        var var_activeSkills = sse_decode_list_String(deserializer);
+        var var_activeSkills = sse_decode_list_record_string_string(
+          deserializer,
+        );
         return BridgeAcpSessionFrame_Accepted(
           target: var_target,
           hasObservation: var_hasObservation,
@@ -40272,8 +40277,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeMemberHeadKind_FileChange(preview: var_preview);
       case 4:
         var var_name = sse_decode_String(deserializer);
+        var var_source = sse_decode_opt_String(deserializer);
         var var_preview = sse_decode_String(deserializer);
-        return BridgeMemberHeadKind_Skill(name: var_name, preview: var_preview);
+        return BridgeMemberHeadKind_Skill(
+          name: var_name,
+          source: var_source,
+          preview: var_preview,
+        );
       case 5:
         var var_eventId = sse_decode_String(deserializer);
         var var_eventKind = sse_decode_String(deserializer);
@@ -41082,7 +41092,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_prompt = sse_decode_bridge_native_prompt_info(deserializer);
     var var_delegationMode = sse_decode_opt_String(deserializer);
     var var_delegationPreference = sse_decode_opt_String(deserializer);
-    var var_activeSkills = sse_decode_list_String(deserializer);
+    var var_activeSkills = sse_decode_list_record_string_string(deserializer);
     var var_activeMcpServers = sse_decode_list_String(deserializer);
     var var_activeLspServers = sse_decode_list_String(deserializer);
     var var_ownerEpoch = sse_decode_opt_String(deserializer);
@@ -44935,7 +44945,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_todo = sse_decode_opt_box_autoadd_bridge_todo_list_snapshot(
       deserializer,
     );
-    var var_activeSkills = sse_decode_list_String(deserializer);
+    var var_activeSkills = sse_decode_list_record_string_string(deserializer);
     var var_activeMcpServers = sse_decode_list_String(deserializer);
     var var_activeLspServers = sse_decode_list_String(deserializer);
     var var_progress = sse_decode_opt_String(deserializer);
@@ -57193,7 +57203,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.workflowState,
       serializer,
     );
-    sse_encode_list_String(self.activeSkills, serializer);
+    sse_encode_list_record_string_string(self.activeSkills, serializer);
   }
 
   @protected
@@ -58834,7 +58844,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         activeSkills: final activeSkills,
       ):
         sse_encode_i_32(12, serializer);
-        sse_encode_list_String(activeSkills, serializer);
+        sse_encode_list_record_string_string(activeSkills, serializer);
       case BridgeAcpSessionEvent_Gap(gap: final gap):
         sse_encode_i_32(13, serializer);
         sse_encode_bridge_acp_observation_gap(gap, serializer);
@@ -58882,7 +58892,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           workflowState,
           serializer,
         );
-        sse_encode_list_String(activeSkills, serializer);
+        sse_encode_list_record_string_string(activeSkills, serializer);
       case BridgeAcpSessionFrame_Settled(result: final result):
         sse_encode_i_32(1, serializer);
         sse_encode_box_autoadd_bridge_acp_settlement(result, serializer);
@@ -62508,9 +62518,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeMemberHeadKind_FileChange(preview: final preview):
         sse_encode_i_32(3, serializer);
         sse_encode_String(preview, serializer);
-      case BridgeMemberHeadKind_Skill(name: final name, preview: final preview):
+      case BridgeMemberHeadKind_Skill(
+        name: final name,
+        source: final source,
+        preview: final preview,
+      ):
         sse_encode_i_32(4, serializer);
         sse_encode_String(name, serializer);
+        sse_encode_opt_String(source, serializer);
         sse_encode_String(preview, serializer);
       case BridgeMemberHeadKind_Fallback(
         eventId: final eventId,
@@ -63147,7 +63162,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bridge_native_prompt_info(self.prompt, serializer);
     sse_encode_opt_String(self.delegationMode, serializer);
     sse_encode_opt_String(self.delegationPreference, serializer);
-    sse_encode_list_String(self.activeSkills, serializer);
+    sse_encode_list_record_string_string(self.activeSkills, serializer);
     sse_encode_list_String(self.activeMcpServers, serializer);
     sse_encode_list_String(self.activeLspServers, serializer);
     sse_encode_opt_String(self.ownerEpoch, serializer);
@@ -65976,7 +65991,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.turnCompletionTokens, serializer);
     sse_encode_u_64(self.turnResponseMillis, serializer);
     sse_encode_opt_box_autoadd_bridge_todo_list_snapshot(self.todo, serializer);
-    sse_encode_list_String(self.activeSkills, serializer);
+    sse_encode_list_record_string_string(self.activeSkills, serializer);
     sse_encode_list_String(self.activeMcpServers, serializer);
     sse_encode_list_String(self.activeLspServers, serializer);
     sse_encode_opt_String(self.progress, serializer);

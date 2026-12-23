@@ -73,7 +73,13 @@ pub fn history_display_head(
         Kind::Skill => {
             let (name, summary) = skill_labels(data);
             let summary = summary.chars().take(200).collect::<String>();
-            ("", Some(json!({"name": name, "summary": summary})))
+            let source = data
+                .pointer("/activation/source")
+                .and_then(serde_json::Value::as_str);
+            (
+                "",
+                Some(json!({"name": name, "summary": summary, "source": source})),
+            )
         }
         _ => return None,
     };

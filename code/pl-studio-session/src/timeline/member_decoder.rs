@@ -500,6 +500,7 @@ pub fn decode_work_member_list_head(record: &HistoryEventRecord, id: String) -> 
         HistoryEntityKind::Skill => {
             let preview = display.preview.unwrap_or_default();
             MemberHeadKind::Skill {
+                source: non_empty_str(preview.get("source")).map(str::to_owned),
                 name: non_empty_str(preview.get("name")).unwrap_or("Skill").into(),
                 preview: non_empty_str(preview.get("summary"))
                     .unwrap_or("Skill")

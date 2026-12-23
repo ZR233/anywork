@@ -85,7 +85,7 @@ pub use pl_protocol::{
 pub use pl_studio_statistics::CostSummary;
 pub use pl_tool::mcp::McpHealthSnapshot;
 pub use pl_tool::request_user_input::UserQuestion;
-pub use pl_tool::skill::SkillActivation;
+pub use pl_tool::skill::{ActiveSkill, SkillActivation};
 pub use pl_tool::todo::TodoListSnapshot;
 pub use prelude::*;
 pub use recovery_types::{

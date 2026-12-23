@@ -16,17 +16,23 @@ pub fn saved_skill_name(data: Option<&serde_json::Value>) -> Result<String, Pure
         .ok_or_else(|| PureError::ConfigError("saved Skill view lacks its identity".into()))
 }
 
-/// Reads the identity from the separately persisted Skill extension.
-pub fn saved_skill_extension_name(
+/// Name and source label recorded together when a skill entered the thread.
+pub type ActiveSkill = (String, String);
+
+/// Reads the frozen identity from the separately persisted Skill extension.
+pub fn saved_skill_extension(
     payload: &any_agent::context::OpaquePayload,
-) -> Result<String, PureError> {
+) -> Result<ActiveSkill, PureError> {
     if payload.format() != "pl.tool.skill-view" || payload.version() != 1 {
         return Err(PureError::ConfigError(
             "unsupported saved Skill extension".into(),
         ));
     }
     let view: SkillViewOutput = serde_json::from_str(payload.content())?;
-    Ok(view.skill.name)
+    Ok((
+        view.skill.name,
+        super::provider::source_label(view.skill.source).into(),
+    ))
 }
 
 /// Decodes a successful main-document load without consulting the current catalog.

@@ -1,5 +1,5 @@
 import '../acp_sessions/domain/acp_business_models.dart' show AcpServerInfoView;
-import 'runtime_models.dart' show ThreadModelRouteView;
+import 'runtime_models.dart' show ActiveSkill, ThreadModelRouteView;
 
 final class NativeAgentInfoSnapshot {
   NativeAgentInfoSnapshot({
@@ -16,7 +16,7 @@ final class NativeAgentInfoSnapshot {
     required this.prompt,
     this.delegationMode,
     this.delegationPreference,
-    required Iterable<String> activeSkills,
+    required Iterable<ActiveSkill> activeSkills,
     required Iterable<String> activeMcpServers,
     required Iterable<String> activeLspServers,
     this.ownerEpoch,
@@ -39,7 +39,7 @@ final class NativeAgentInfoSnapshot {
   final NativePromptInfo prompt;
   final String? delegationMode;
   final String? delegationPreference;
-  final List<String> activeSkills;
+  final List<ActiveSkill> activeSkills;
   final List<String> activeMcpServers;
   final List<String> activeLspServers;
   final String? ownerEpoch;

@@ -5,6 +5,9 @@ import 'collection_equality.dart';
 import 'current_state_field.dart';
 import 'usage_diagnostics.dart';
 
+/// Skill name and source frozen together at activation time.
+typedef ActiveSkill = (String name, String source);
+
 /// 继续点存在的原因。只有中断本身能证明的原因才会记录。
 enum ContinuationReason {
   userStop,
@@ -243,7 +246,7 @@ class ThreadRuntimeView {
   /// 最终生效的自动压缩阈值；未知为 `null`，不在展示端按当前设置重算。
   final int? autoCompactLimit;
   final int totalTokens;
-  final List<String> activeSkills;
+  final List<ActiveSkill> activeSkills;
   final List<String> activeMcpServers;
   final List<String> activeLspServers;
   final int promptTokens;
@@ -357,7 +360,7 @@ class ThreadRuntimeView {
     Object? maxContextWindow = _threadRuntimeUnset,
     Object? autoCompactLimit = _threadRuntimeUnset,
     int? totalTokens,
-    List<String>? activeSkills,
+    List<ActiveSkill>? activeSkills,
     List<String>? activeMcpServers,
     List<String>? activeLspServers,
     int? promptTokens,

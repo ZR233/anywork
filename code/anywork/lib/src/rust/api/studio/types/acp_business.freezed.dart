@@ -4634,7 +4634,7 @@ return runStopping(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult Function( List<BridgeAcpEntryChange> changes)?  entryPage,TResult Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)?  textPerformance,TResult Function( BridgeAcpNewSessionResponse response)?  ready,TResult Function( BridgeAcpBusinessFailure failure)?  failed,TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)?  permission,TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult Function( BridgeAcpModeId modeId)?  modeSet,TResult Function( BridgeAcpCompletedRun completed)?  completed,TResult Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult Function( List<BridgeAcpToolCall> calls)?  hostToolsUpdated,TResult Function( List<String> activeSkills)?  activeSkillsUpdated,TResult Function( BridgeAcpObservationGap gap)?  gap,TResult Function( BridgeAcpRunId run)?  hostPromptStarted,TResult Function( BridgeAcpRunId run,  bool stopping)?  runStopping,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult Function( List<BridgeAcpEntryChange> changes)?  entryPage,TResult Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)?  textPerformance,TResult Function( BridgeAcpNewSessionResponse response)?  ready,TResult Function( BridgeAcpBusinessFailure failure)?  failed,TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)?  permission,TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult Function( BridgeAcpModeId modeId)?  modeSet,TResult Function( BridgeAcpCompletedRun completed)?  completed,TResult Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult Function( List<BridgeAcpToolCall> calls)?  hostToolsUpdated,TResult Function( List<(String, String,)> activeSkills)?  activeSkillsUpdated,TResult Function( BridgeAcpObservationGap gap)?  gap,TResult Function( BridgeAcpRunId run)?  hostPromptStarted,TResult Function( BridgeAcpRunId run,  bool stopping)?  runStopping,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update() when update != null:
@@ -4670,7 +4670,7 @@ return runStopping(_that.run,_that.stopping);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)  initialized,required TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)  update,required TResult Function( List<BridgeAcpEntryChange> changes)  entryPage,required TResult Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)  textPerformance,required TResult Function( BridgeAcpNewSessionResponse response)  ready,required TResult Function( BridgeAcpBusinessFailure failure)  failed,required TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)  permission,required TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)  configured,required TResult Function( BridgeAcpModeId modeId)  modeSet,required TResult Function( BridgeAcpCompletedRun completed)  completed,required TResult Function( BridgeAcpWorkflowStateSnapshot state)  workflowStateUpdated,required TResult Function( List<BridgeAcpToolCall> calls)  hostToolsUpdated,required TResult Function( List<String> activeSkills)  activeSkillsUpdated,required TResult Function( BridgeAcpObservationGap gap)  gap,required TResult Function( BridgeAcpRunId run)  hostPromptStarted,required TResult Function( BridgeAcpRunId run,  bool stopping)  runStopping,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)  initialized,required TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)  update,required TResult Function( List<BridgeAcpEntryChange> changes)  entryPage,required TResult Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)  textPerformance,required TResult Function( BridgeAcpNewSessionResponse response)  ready,required TResult Function( BridgeAcpBusinessFailure failure)  failed,required TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)  permission,required TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)  configured,required TResult Function( BridgeAcpModeId modeId)  modeSet,required TResult Function( BridgeAcpCompletedRun completed)  completed,required TResult Function( BridgeAcpWorkflowStateSnapshot state)  workflowStateUpdated,required TResult Function( List<BridgeAcpToolCall> calls)  hostToolsUpdated,required TResult Function( List<(String, String,)> activeSkills)  activeSkillsUpdated,required TResult Function( BridgeAcpObservationGap gap)  gap,required TResult Function( BridgeAcpRunId run)  hostPromptStarted,required TResult Function( BridgeAcpRunId run,  bool stopping)  runStopping,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized():
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update():
@@ -4702,7 +4702,7 @@ return runStopping(_that.run,_that.stopping);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult? Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult? Function( List<BridgeAcpEntryChange> changes)?  entryPage,TResult? Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)?  textPerformance,TResult? Function( BridgeAcpNewSessionResponse response)?  ready,TResult? Function( BridgeAcpBusinessFailure failure)?  failed,TResult? Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)?  permission,TResult? Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult? Function( BridgeAcpModeId modeId)?  modeSet,TResult? Function( BridgeAcpCompletedRun completed)?  completed,TResult? Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult? Function( List<BridgeAcpToolCall> calls)?  hostToolsUpdated,TResult? Function( List<String> activeSkills)?  activeSkillsUpdated,TResult? Function( BridgeAcpObservationGap gap)?  gap,TResult? Function( BridgeAcpRunId run)?  hostPromptStarted,TResult? Function( BridgeAcpRunId run,  bool stopping)?  runStopping,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult? Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult? Function( List<BridgeAcpEntryChange> changes)?  entryPage,TResult? Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)?  textPerformance,TResult? Function( BridgeAcpNewSessionResponse response)?  ready,TResult? Function( BridgeAcpBusinessFailure failure)?  failed,TResult? Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request,  bool canRememberForSession)?  permission,TResult? Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult? Function( BridgeAcpModeId modeId)?  modeSet,TResult? Function( BridgeAcpCompletedRun completed)?  completed,TResult? Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult? Function( List<BridgeAcpToolCall> calls)?  hostToolsUpdated,TResult? Function( List<(String, String,)> activeSkills)?  activeSkillsUpdated,TResult? Function( BridgeAcpObservationGap gap)?  gap,TResult? Function( BridgeAcpRunId run)?  hostPromptStarted,TResult? Function( BridgeAcpRunId run,  bool stopping)?  runStopping,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update() when update != null:
@@ -5588,11 +5588,11 @@ as List<BridgeAcpToolCall>,
 
 
 class BridgeAcpSessionEvent_ActiveSkillsUpdated extends BridgeAcpSessionEvent {
-  const BridgeAcpSessionEvent_ActiveSkillsUpdated({required  List<String> activeSkills}): _activeSkills = activeSkills,super._();
+  const BridgeAcpSessionEvent_ActiveSkillsUpdated({required  List<(String, String,)> activeSkills}): _activeSkills = activeSkills,super._();
 
 
- final  List<String> _activeSkills;
- List<String> get activeSkills {
+ final  List<(String, String,)> _activeSkills;
+ List<(String, String,)> get activeSkills {
   if (_activeSkills is EqualUnmodifiableListView) return _activeSkills;
   // ignore: implicit_dynamic_type
   return EqualUnmodifiableListView(_activeSkills);
@@ -5631,7 +5631,7 @@ abstract mixin class $BridgeAcpSessionEvent_ActiveSkillsUpdatedCopyWith<$Res> im
   factory $BridgeAcpSessionEvent_ActiveSkillsUpdatedCopyWith(BridgeAcpSessionEvent_ActiveSkillsUpdated value, $Res Function(BridgeAcpSessionEvent_ActiveSkillsUpdated) _then) = _$BridgeAcpSessionEvent_ActiveSkillsUpdatedCopyWithImpl;
 @useResult
 $Res call({
- List<String> activeSkills
+ List<(String, String,)> activeSkills
 });
 
 
@@ -5651,7 +5651,7 @@ class _$BridgeAcpSessionEvent_ActiveSkillsUpdatedCopyWithImpl<$Res>
 @pragma('vm:prefer-inline') $Res call({Object? activeSkills = null,}) {
   return _then(BridgeAcpSessionEvent_ActiveSkillsUpdated(
 activeSkills: null == activeSkills ? _self._activeSkills : activeSkills // ignore: cast_nullable_to_non_nullable
-as List<String>,
+as List<(String, String,)>,
   ));
 }
 
@@ -5975,7 +5975,7 @@ return event(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<String> activeSkills)?  accepted,TResult Function( BridgeAcpSettlement result)?  settled,TResult Function( BridgeAcpSessionEvent event)?  event,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<(String, String,)> activeSkills)?  accepted,TResult Function( BridgeAcpSettlement result)?  settled,TResult Function( BridgeAcpSessionEvent event)?  event,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionFrame_Accepted() when accepted != null:
 return accepted(_that.target,_that.hasObservation,_that.historyIncomplete,_that.activeRun,_that.stoppingRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled() when settled != null:
@@ -5998,7 +5998,7 @@ return event(_that.event);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<String> activeSkills)  accepted,required TResult Function( BridgeAcpSettlement result)  settled,required TResult Function( BridgeAcpSessionEvent event)  event,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<(String, String,)> activeSkills)  accepted,required TResult Function( BridgeAcpSettlement result)  settled,required TResult Function( BridgeAcpSessionEvent event)  event,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionFrame_Accepted():
 return accepted(_that.target,_that.hasObservation,_that.historyIncomplete,_that.activeRun,_that.stoppingRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled():
@@ -6017,7 +6017,7 @@ return event(_that.event);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<String> activeSkills)?  accepted,TResult? Function( BridgeAcpSettlement result)?  settled,TResult? Function( BridgeAcpSessionEvent event)?  event,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpRunId? stoppingRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<(String, String,)> activeSkills)?  accepted,TResult? Function( BridgeAcpSettlement result)?  settled,TResult? Function( BridgeAcpSessionEvent event)?  event,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionFrame_Accepted() when accepted != null:
 return accepted(_that.target,_that.hasObservation,_that.historyIncomplete,_that.activeRun,_that.stoppingRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled() when settled != null:
@@ -6034,7 +6034,7 @@ return event(_that.event);case _:
 
 
 class BridgeAcpSessionFrame_Accepted extends BridgeAcpSessionFrame {
-  const BridgeAcpSessionFrame_Accepted({required this.target, required this.hasObservation, required this.historyIncomplete, this.activeRun, this.stoppingRun, this.infoSnapshot, this.workflowState, required  List<String> activeSkills}): _activeSkills = activeSkills,super._();
+  const BridgeAcpSessionFrame_Accepted({required this.target, required this.hasObservation, required this.historyIncomplete, this.activeRun, this.stoppingRun, this.infoSnapshot, this.workflowState, required  List<(String, String,)> activeSkills}): _activeSkills = activeSkills,super._();
 
 
  final  BridgeAcpSessionTarget target;
@@ -6044,8 +6044,8 @@ class BridgeAcpSessionFrame_Accepted extends BridgeAcpSessionFrame {
  final  BridgeAcpRunId? stoppingRun;
  final  BridgeAcpSessionInfoSnapshot? infoSnapshot;
  final  BridgeAcpWorkflowStateSnapshot? workflowState;
- final  List<String> _activeSkills;
- List<String> get activeSkills {
+ final  List<(String, String,)> _activeSkills;
+ List<(String, String,)> get activeSkills {
   if (_activeSkills is EqualUnmodifiableListView) return _activeSkills;
   // ignore: implicit_dynamic_type
   return EqualUnmodifiableListView(_activeSkills);
@@ -6084,7 +6084,7 @@ abstract mixin class $BridgeAcpSessionFrame_AcceptedCopyWith<$Res> implements $B
   factory $BridgeAcpSessionFrame_AcceptedCopyWith(BridgeAcpSessionFrame_Accepted value, $Res Function(BridgeAcpSessionFrame_Accepted) _then) = _$BridgeAcpSessionFrame_AcceptedCopyWithImpl;
 @useResult
 $Res call({
- BridgeAcpSessionTarget target, bool hasObservation, bool historyIncomplete, BridgeAcpRunId? activeRun, BridgeAcpRunId? stoppingRun, BridgeAcpSessionInfoSnapshot? infoSnapshot, BridgeAcpWorkflowStateSnapshot? workflowState, List<String> activeSkills
+ BridgeAcpSessionTarget target, bool hasObservation, bool historyIncomplete, BridgeAcpRunId? activeRun, BridgeAcpRunId? stoppingRun, BridgeAcpSessionInfoSnapshot? infoSnapshot, BridgeAcpWorkflowStateSnapshot? workflowState, List<(String, String,)> activeSkills
 });
 
 
@@ -6111,7 +6111,7 @@ as BridgeAcpRunId?,stoppingRun: freezed == stoppingRun ? _self.stoppingRun : sto
 as BridgeAcpRunId?,infoSnapshot: freezed == infoSnapshot ? _self.infoSnapshot : infoSnapshot // ignore: cast_nullable_to_non_nullable
 as BridgeAcpSessionInfoSnapshot?,workflowState: freezed == workflowState ? _self.workflowState : workflowState // ignore: cast_nullable_to_non_nullable
 as BridgeAcpWorkflowStateSnapshot?,activeSkills: null == activeSkills ? _self._activeSkills : activeSkills // ignore: cast_nullable_to_non_nullable
-as List<String>,
+as List<(String, String,)>,
   ));
 }
 

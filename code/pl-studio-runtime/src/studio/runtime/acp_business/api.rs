@@ -30,7 +30,7 @@ pub struct AcpSessionOpen {
     pub stopping_run: Option<AcpRunId>,
     pub info_snapshot: Option<AcpSessionInfoSnapshot>,
     pub workflow_state: Option<AcpWorkflowStateSnapshot>,
-    pub active_skills: Vec<String>,
+    pub active_skills: Vec<pl_studio_protocol::ActiveSkill>,
 }
 
 /// Immutable leases of existing service owners; never holds a StudioRuntime or SessionTable.

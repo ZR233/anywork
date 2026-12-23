@@ -271,7 +271,7 @@ void main() {
     final todoItems = <TimelineTodoItem>[
       const TimelineTodoItem(step: 'review', status: 'pending'),
     ];
-    final skills = <String>['skill'];
+    final skills = [('skill', 'project')];
     final servers = <ConversationMcpAvailabilityDescriptor>[
       const ConversationMcpAvailabilityDescriptor(
         server: ConversationMcpServerDescriptor(
@@ -303,7 +303,7 @@ void main() {
     skills.clear();
     servers.clear();
     expect(snapshot.todo!.items.single.step, 'review');
-    expect(snapshot.activeSkills, ['skill']);
+    expect(snapshot.activeSkills, [('skill', 'project')]);
     expect(snapshot.progress, 'processing');
     expect(snapshot.updatedAt, 123);
     expect(snapshot.mcpHealth!.servers.single.toolCount, 2);

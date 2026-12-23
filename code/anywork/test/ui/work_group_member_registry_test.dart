@@ -58,6 +58,67 @@ String _showFilesEnvelope() => jsonEncode({
 
 void main() {
   testWidgets(
+    'skill activation keeps its source beside the title and its path in details',
+    (tester) async {
+      await tester.pumpWidget(
+        _host(
+          const WorkGroupMemberView(
+            isLive: true,
+            member: WorkGroupSkill(
+              id: 's',
+              seq: 1,
+              name: 'review',
+              summary: 'review',
+              payloadJson: '{"data":{"activation":{"name":"review","source":"project","resourceBase":{"kind":"directory","path":".agents/skills/review"}}}}',
+            ),
+          ),
+        ),
+      );
+      expect(find.text('项目'), findsOneWidget);
+      expect(find.textContaining('.agents/skills/review'), findsNothing);
+      await tester.tap(find.text('激活技能 · review'));
+      await tester.pumpAndSettle();
+      expect(find.text('项目'), findsOneWidget);
+      expect(find.textContaining('.agents/skills/review'), findsWidgets);
+      expect(find.text('project'), findsNothing);
+    },
+  );
+
+  testWidgets('historical skill badges use the head without reading details', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        Column(
+          children: [
+            for (final source in ['system', 'external', 'user', null])
+              HistoricalWorkMemberView(
+                head: WorkMemberHead(
+                  reference: 'ref-$source',
+                  id: 'id-$source',
+                  firstSeq: 1,
+                  kind: SkillMemberHead(
+                    name: 'review',
+                    preview: 'review',
+                    source: source,
+                  ),
+                ),
+                read: (_, _, _) =>
+                    fail('collapsed rows must not load the body'),
+                isDisplayActive: () => true,
+              ),
+          ],
+        ),
+      ),
+    );
+    expect(find.text('激活技能 · review'), findsNWidgets(4));
+    for (final label in ['内置', '外部', '用户']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.text('项目'), findsNothing);
+  });
+
+  testWidgets(
     'execution summary precedes large argument reads and survives a failed window',
     (tester) async {
       const reference = ResourceContentRef(

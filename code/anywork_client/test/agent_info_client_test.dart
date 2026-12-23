@@ -20,7 +20,7 @@ void main() {
       addTearDown(() => transport.lifecycleScope.close(budget: budget));
 
       final writable = ['/project/lib'];
-      final skills = ['review'];
+      final skills = [('review', 'project')];
       final blocks = [
         const PromptSourceBlock(
           kind: 'base',
@@ -64,7 +64,7 @@ void main() {
         () => result.workspace!.writablePaths!.clear(),
         throwsUnsupportedError,
       );
-      expect(result.activeSkills, ['review']);
+      expect(result.activeSkills, [('review', 'project')]);
       expect(result.prompt.trustedBlocks.single.content, 'Base instructions');
       expect(() => result.prompt.trustedBlocks.clear(), throwsUnsupportedError);
       expect(_workspace(null).writablePaths, isNull);

@@ -47,7 +47,10 @@ const _contextProjection = StudioContextProjection(
 );
 
 const _services = StartedItemsState(
-  skills: ['canvas-design', 'flutter-add-widget-preview'],
+  skills: [
+    ('canvas-design', 'project'),
+    ('flutter-add-widget-preview', 'system'),
+  ],
   skillsTotal: 2,
   mcpStateTotal: 2,
   lspStateTotal: 2,
@@ -57,11 +60,15 @@ const _services = StartedItemsState(
     StartedService(
       id: 'dart',
       name: 'Dart & Flutter',
+      source: McpEffectiveSource.hostServer,
+      location: HostLocalMcpExecutionLocation(),
       status: StartedServiceStatus.ready,
     ),
     StartedService(
       id: 'browser',
       name: 'Browser',
+      source: McpEffectiveSource.sshOverrideServer,
+      location: SshRemoteMcpExecutionLocation(sshAlias: 'dev-box'),
       status: StartedServiceStatus.failed,
       diagnostic: 'Connection closed',
     ),

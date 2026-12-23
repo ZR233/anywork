@@ -1,4 +1,9 @@
 {
+  "resourceProject": "项目",
+  "resourceUser": "用户",
+  "resourceExternal": "外部",
+  "resourceHost": "主机",
+  "resourceRemote": "远程",
   "mcpAdd": "添加服务",
   "mcpSearch": "搜索服务",
   "mcpNoResults": "没有匹配的服务",

@@ -11,6 +11,7 @@ import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../shared/studio_driver_keys.dart';
+import '../../shared/resource_labels.dart';
 import 'settings_common.dart';
 import 'settings_scope.dart';
 import 'settings_views.dart';
@@ -68,13 +69,12 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
       _searchMatches = null;
       if (visible && _query.isNotEmpty) _scheduleSearch(_query);
     }
-    final fallbackNames = <String>{
-      ...selection.activeSkills,
-      ...?catalog?.skills,
-      ...?settings?.disabled,
-    }.toList();
     final skills = _query.isEmpty
-        ? _allSkills(summaries, fallbackNames)
+        ? _allSkills(summaries, {
+            for (final name in catalog?.skills ?? const <String>[]) name: '',
+            for (final name in settings?.disabled ?? const <String>[]) name: '',
+            for (final (name, source) in selection.activeSkills) name: source,
+          })
         : (_searchMatches ?? const <SkillSummaryView>[]);
     final disabledSkills = settings?.disabled.toSet() ?? const <String>{};
     return SettingsPane(
@@ -128,7 +128,11 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
                   childrenPadding: const EdgeInsets.fromLTRB(48, 0, 16, 14),
                   shape: const Border(),
                   collapsedShape: const Border(),
-                  title: Text(skill.name, style: context.text.titleSmall),
+                  title: ResourceTitle(
+                    skill.name,
+                    labels: ResourceLabel.skill(skill.source),
+                    style: context.text.titleSmall,
+                  ),
                   // 开关是唯一的启停指示，副标题改为技能描述，避免与开关语义重复。
                   subtitle: skill.description.isEmpty
                       ? null
@@ -151,7 +155,7 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
                         key: PageStorageKey('skill-description-${skill.name}'),
                         [
                           skill.description,
-                          skill.source,
+                          skill.resourceBase.value,
                         ].where((value) => value.isNotEmpty).join('\n'),
                         style: context.text.bodySmall?.copyWith(
                           color: context.colors.onSurfaceVariant,
@@ -188,16 +192,16 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
 
   List<SkillSummaryView> _allSkills(
     List<SkillSummaryView> summaries,
-    List<String> fallbackNames,
+    Map<String, String> fallbackSources,
   ) {
     final byName = {for (final skill in summaries) skill.name: skill};
-    for (final name in fallbackNames) {
+    for (final MapEntry(key: name, value: source) in fallbackSources.entries) {
       byName.putIfAbsent(
         name,
         () => SkillSummaryView(
           name: name,
           description: '',
-          source: '',
+          source: source,
           providerId: '',
           modelInvocable: true,
           userInvocable: true,

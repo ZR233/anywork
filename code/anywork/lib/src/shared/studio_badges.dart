@@ -55,6 +55,7 @@ class StudioCompactChip extends StatelessWidget {
     this.tooltip,
     this.enabled = true,
     this.maxWidth = 180,
+    this.inlineColors,
     this.margin = EdgeInsets.zero,
     this.tone = StudioTone.neutral,
     super.key,
@@ -66,25 +67,35 @@ class StudioCompactChip extends StatelessWidget {
   final String? tooltip;
   final bool enabled;
   final double maxWidth;
+
+  /// Compact, borderless treatment for read-only labels within a text row.
+  final ({Color foreground, Color background})? inlineColors;
   final EdgeInsetsGeometry margin;
   final StudioTone tone;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final foreground = tone.foreground(context);
+    final foreground = inlineColors?.foreground ?? tone.foreground(context);
     final chip = Padding(
       padding: margin,
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: (enabled
-              ? tone.background(context)
+              ? inlineColors?.background ?? tone.background(context)
               : colors.surfaceContainerHighest),
-          border: Border.all(color: colors.outlineVariant),
-          borderRadius: BorderRadius.circular(StudioRadii.sm),
+          border: inlineColors == null
+              ? Border.all(color: colors.outlineVariant)
+              : null,
+          borderRadius: BorderRadius.circular(
+            inlineColors == null ? StudioRadii.sm : StudioRadii.xs,
+          ),
         ),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          padding: EdgeInsets.symmetric(
+            horizontal: 6,
+            vertical: inlineColors == null ? 4 : 1,
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [

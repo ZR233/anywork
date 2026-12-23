@@ -703,13 +703,18 @@ void main() {
     expect(find.text('0'), findsOneWidget);
 
     h.emit(
-      AcpActiveSkillsUpdatedEventView(['acp-skill-alpha', 'acp-skill-beta']),
+      AcpActiveSkillsUpdatedEventView([
+        ('acp-skill-alpha', 'project'),
+        ('acp-skill-beta', 'user'),
+      ]),
     );
     await tester.pumpAndSettle();
 
     expect(find.text('技能'), findsOneWidget);
     expect(find.text('acp-skill-alpha'), findsOneWidget);
     expect(find.text('acp-skill-beta'), findsOneWidget);
+    expect(find.text('项目'), findsOneWidget);
+    expect(find.text('用户'), findsOneWidget);
     // ACP 菜单只有技能与 MCP：没有 LSP 契约，也不读取 Native 会话源。
     expect(find.text('MCP'), findsOneWidget);
     expect(find.text('LSP'), findsNothing);
@@ -772,6 +777,13 @@ void main() {
     );
     expect(
       find.byKey(StudioDriverKeys.mcpResetServer('postgres')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(StudioDriverKeys.mcpServerRow('postgres')),
+        matching: find.text('主机'),
+      ),
       findsOneWidget,
     );
     expect(find.textContaining('2'), findsWidgets);

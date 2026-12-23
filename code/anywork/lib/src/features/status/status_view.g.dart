@@ -54,7 +54,7 @@ final class StartedItemsViewModelProvider
 }
 
 String _$startedItemsViewModelHash() =>
-    r'b2f7a9c9d2872b75971d1a9152cc1f49593e6e3e';
+    r'3a882dfe048f903688321ab8fdac582bc6a9bb1d';
 
 /// A display observation only: Client remains the sole owner of topic streams.
 

@@ -43,6 +43,7 @@ class TimelineActivityRow extends StatelessWidget {
     this.metaKey,
     this.trailing,
     this.trailingSemantics,
+    this.trailingMinWidth = 260,
     this.emphasized = false,
     this.header = false,
     super.key,
@@ -124,6 +125,7 @@ class TimelineActivityRow extends StatelessWidget {
   /// primary label is never starved or clipped.
   final Widget? trailing;
   final String? trailingSemantics;
+  final double trailingMinWidth;
   final bool emphasized;
 
   /// 组标题使用固定顶行几何；附属计时不另起第二行。
@@ -210,7 +212,7 @@ class TimelineActivityRow extends StatelessWidget {
           final showTrailing =
               trailing != null &&
               (!constraints.maxWidth.isFinite ||
-                  constraints.maxWidth >= textScaler.scale(260));
+                  constraints.maxWidth >= textScaler.scale(trailingMinWidth));
           // Prefer the primary text on narrow rows or enlarged text scales.
           // Measure meta against remaining title budget so the primary label is never starved.
           final bool showMeta;

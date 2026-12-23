@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
+import '../../shared/resource_labels.dart';
 import 'settings_feedback.dart';
 
 class McpEditor extends StatefulWidget {
@@ -239,7 +240,19 @@ class _McpEditorState extends State<McpEditor> {
           children: [
             Row(
               children: [
-                Expanded(child: Text(title, style: context.text.titleLarge)),
+                Expanded(
+                  child: ResourceTitle(
+                    title,
+                    labels: [
+                      if (_original.kind == 'builtin') ResourceLabel.builtin,
+                      switch (widget.scope) {
+                        HostMcpScope() => ResourceLabel.host,
+                        SshMcpScope() => ResourceLabel.remote,
+                      },
+                    ],
+                    style: context.text.titleLarge,
+                  ),
+                ),
                 IconButton(
                   onPressed: _busy ? null : () => Navigator.pop(context),
                   tooltip: MaterialLocalizations.of(context).closeButtonTooltip,

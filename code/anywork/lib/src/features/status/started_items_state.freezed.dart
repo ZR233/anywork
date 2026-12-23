@@ -15,7 +15,7 @@ T _$identity<T>(T value) => value;
 /// @nodoc
 mixin _$StartedService {
 
- String get id; String get name; StartedServiceStatus get status; int? get toolCount; String? get source; String? get location; int? get percentage; String? get diagnostic; bool get canReconnect;
+ String get id; String get name; StartedServiceStatus get status; int? get toolCount; McpEffectiveSource? get source; McpExecutionLocation? get location; int? get percentage; String? get diagnostic; bool get canReconnect;
 /// Create a copy of StartedService
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -51,7 +51,7 @@ abstract mixin class $StartedServiceCopyWith<$Res>  {
   factory $StartedServiceCopyWith(StartedService value, $Res Function(StartedService) _then) = _$StartedServiceCopyWithImpl;
 @useResult
 $Res call({
- String id, String name, StartedServiceStatus status, int? toolCount, String? source, String? location, int? percentage, String? diagnostic, bool canReconnect
+ String id, String name, StartedServiceStatus status, int? toolCount, McpEffectiveSource? source, McpExecutionLocation? location, int? percentage, String? diagnostic, bool canReconnect
 });
 
 
@@ -75,8 +75,8 @@ as String,name: null == name ? _self.name : name // ignore: cast_nullable_to_non
 as String,status: null == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
 as StartedServiceStatus,toolCount: freezed == toolCount ? _self.toolCount : toolCount // ignore: cast_nullable_to_non_nullable
 as int?,source: freezed == source ? _self.source : source // ignore: cast_nullable_to_non_nullable
-as String?,location: freezed == location ? _self.location : location // ignore: cast_nullable_to_non_nullable
-as String?,percentage: freezed == percentage ? _self.percentage : percentage // ignore: cast_nullable_to_non_nullable
+as McpEffectiveSource?,location: freezed == location ? _self.location : location // ignore: cast_nullable_to_non_nullable
+as McpExecutionLocation?,percentage: freezed == percentage ? _self.percentage : percentage // ignore: cast_nullable_to_non_nullable
 as int?,diagnostic: freezed == diagnostic ? _self.diagnostic : diagnostic // ignore: cast_nullable_to_non_nullable
 as String?,canReconnect: null == canReconnect ? _self.canReconnect : canReconnect // ignore: cast_nullable_to_non_nullable
 as bool,
@@ -164,7 +164,7 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  String name,  StartedServiceStatus status,  int? toolCount,  String? source,  String? location,  int? percentage,  String? diagnostic,  bool canReconnect)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  String name,  StartedServiceStatus status,  int? toolCount,  McpEffectiveSource? source,  McpExecutionLocation? location,  int? percentage,  String? diagnostic,  bool canReconnect)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _StartedService() when $default != null:
 return $default(_that.id,_that.name,_that.status,_that.toolCount,_that.source,_that.location,_that.percentage,_that.diagnostic,_that.canReconnect);case _:
@@ -185,7 +185,7 @@ return $default(_that.id,_that.name,_that.status,_that.toolCount,_that.source,_t
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  String name,  StartedServiceStatus status,  int? toolCount,  String? source,  String? location,  int? percentage,  String? diagnostic,  bool canReconnect)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  String name,  StartedServiceStatus status,  int? toolCount,  McpEffectiveSource? source,  McpExecutionLocation? location,  int? percentage,  String? diagnostic,  bool canReconnect)  $default,) {final _that = this;
 switch (_that) {
 case _StartedService():
 return $default(_that.id,_that.name,_that.status,_that.toolCount,_that.source,_that.location,_that.percentage,_that.diagnostic,_that.canReconnect);case _:
@@ -205,7 +205,7 @@ return $default(_that.id,_that.name,_that.status,_that.toolCount,_that.source,_t
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  String name,  StartedServiceStatus status,  int? toolCount,  String? source,  String? location,  int? percentage,  String? diagnostic,  bool canReconnect)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  String name,  StartedServiceStatus status,  int? toolCount,  McpEffectiveSource? source,  McpExecutionLocation? location,  int? percentage,  String? diagnostic,  bool canReconnect)?  $default,) {final _that = this;
 switch (_that) {
 case _StartedService() when $default != null:
 return $default(_that.id,_that.name,_that.status,_that.toolCount,_that.source,_that.location,_that.percentage,_that.diagnostic,_that.canReconnect);case _:
@@ -227,8 +227,8 @@ class _StartedService implements StartedService {
 @override final  String name;
 @override final  StartedServiceStatus status;
 @override final  int? toolCount;
-@override final  String? source;
-@override final  String? location;
+@override final  McpEffectiveSource? source;
+@override final  McpExecutionLocation? location;
 @override final  int? percentage;
 @override final  String? diagnostic;
 @override@JsonKey() final  bool canReconnect;
@@ -265,7 +265,7 @@ abstract mixin class _$StartedServiceCopyWith<$Res> implements $StartedServiceCo
   factory _$StartedServiceCopyWith(_StartedService value, $Res Function(_StartedService) _then) = __$StartedServiceCopyWithImpl;
 @override @useResult
 $Res call({
- String id, String name, StartedServiceStatus status, int? toolCount, String? source, String? location, int? percentage, String? diagnostic, bool canReconnect
+ String id, String name, StartedServiceStatus status, int? toolCount, McpEffectiveSource? source, McpExecutionLocation? location, int? percentage, String? diagnostic, bool canReconnect
 });
 
 
@@ -289,8 +289,8 @@ as String,name: null == name ? _self.name : name // ignore: cast_nullable_to_non
 as String,status: null == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
 as StartedServiceStatus,toolCount: freezed == toolCount ? _self.toolCount : toolCount // ignore: cast_nullable_to_non_nullable
 as int?,source: freezed == source ? _self.source : source // ignore: cast_nullable_to_non_nullable
-as String?,location: freezed == location ? _self.location : location // ignore: cast_nullable_to_non_nullable
-as String?,percentage: freezed == percentage ? _self.percentage : percentage // ignore: cast_nullable_to_non_nullable
+as McpEffectiveSource?,location: freezed == location ? _self.location : location // ignore: cast_nullable_to_non_nullable
+as McpExecutionLocation?,percentage: freezed == percentage ? _self.percentage : percentage // ignore: cast_nullable_to_non_nullable
 as int?,diagnostic: freezed == diagnostic ? _self.diagnostic : diagnostic // ignore: cast_nullable_to_non_nullable
 as String?,canReconnect: null == canReconnect ? _self.canReconnect : canReconnect // ignore: cast_nullable_to_non_nullable
 as bool,
@@ -303,7 +303,7 @@ as bool,
 /// @nodoc
 mixin _$StartedItemsState {
 
- List<String> get skills; int get skillsTotal; bool get skillsHasMore; bool get skillsLoading; int get mcpStateTotal; bool get mcpStateHasMore; bool get mcpStateLoading; int get lspStateTotal; bool get lspStateHasMore; bool get lspStateLoading; List<StartedService> get mcp; List<StartedService> get lsp; DomainSyncStatus get mcpSync; DomainSyncStatus get lspSync; Set<String> get pending; Map<String, String> get errors;
+ List<ActiveSkill> get skills; int get skillsTotal; bool get skillsHasMore; bool get skillsLoading; int get mcpStateTotal; bool get mcpStateHasMore; bool get mcpStateLoading; int get lspStateTotal; bool get lspStateHasMore; bool get lspStateLoading; List<StartedService> get mcp; List<StartedService> get lsp; DomainSyncStatus get mcpSync; DomainSyncStatus get lspSync; Set<String> get pending; Map<String, String> get errors;
 /// Create a copy of StartedItemsState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -339,7 +339,7 @@ abstract mixin class $StartedItemsStateCopyWith<$Res>  {
   factory $StartedItemsStateCopyWith(StartedItemsState value, $Res Function(StartedItemsState) _then) = _$StartedItemsStateCopyWithImpl;
 @useResult
 $Res call({
- List<String> skills, int skillsTotal, bool skillsHasMore, bool skillsLoading, int mcpStateTotal, bool mcpStateHasMore, bool mcpStateLoading, int lspStateTotal, bool lspStateHasMore, bool lspStateLoading, List<StartedService> mcp, List<StartedService> lsp, DomainSyncStatus mcpSync, DomainSyncStatus lspSync, Set<String> pending, Map<String, String> errors
+ List<ActiveSkill> skills, int skillsTotal, bool skillsHasMore, bool skillsLoading, int mcpStateTotal, bool mcpStateHasMore, bool mcpStateLoading, int lspStateTotal, bool lspStateHasMore, bool lspStateLoading, List<StartedService> mcp, List<StartedService> lsp, DomainSyncStatus mcpSync, DomainSyncStatus lspSync, Set<String> pending, Map<String, String> errors
 });
 
 
@@ -359,7 +359,7 @@ class _$StartedItemsStateCopyWithImpl<$Res>
 @pragma('vm:prefer-inline') @override $Res call({Object? skills = null,Object? skillsTotal = null,Object? skillsHasMore = null,Object? skillsLoading = null,Object? mcpStateTotal = null,Object? mcpStateHasMore = null,Object? mcpStateLoading = null,Object? lspStateTotal = null,Object? lspStateHasMore = null,Object? lspStateLoading = null,Object? mcp = null,Object? lsp = null,Object? mcpSync = null,Object? lspSync = null,Object? pending = null,Object? errors = null,}) {
   return _then(StartedItemsState(
 skills: null == skills ? _self.skills : skills // ignore: cast_nullable_to_non_nullable
-as List<String>,skillsTotal: null == skillsTotal ? _self.skillsTotal : skillsTotal // ignore: cast_nullable_to_non_nullable
+as List<ActiveSkill>,skillsTotal: null == skillsTotal ? _self.skillsTotal : skillsTotal // ignore: cast_nullable_to_non_nullable
 as int,skillsHasMore: null == skillsHasMore ? _self.skillsHasMore : skillsHasMore // ignore: cast_nullable_to_non_nullable
 as bool,skillsLoading: null == skillsLoading ? _self.skillsLoading : skillsLoading // ignore: cast_nullable_to_non_nullable
 as bool,mcpStateTotal: null == mcpStateTotal ? _self.mcpStateTotal : mcpStateTotal // ignore: cast_nullable_to_non_nullable
@@ -459,7 +459,7 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( List<String> skills,  int skillsTotal,  bool skillsHasMore,  bool skillsLoading,  int mcpStateTotal,  bool mcpStateHasMore,  bool mcpStateLoading,  int lspStateTotal,  bool lspStateHasMore,  bool lspStateLoading,  List<StartedService> mcp,  List<StartedService> lsp,  DomainSyncStatus mcpSync,  DomainSyncStatus lspSync,  Set<String> pending,  Map<String, String> errors)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( List<ActiveSkill> skills,  int skillsTotal,  bool skillsHasMore,  bool skillsLoading,  int mcpStateTotal,  bool mcpStateHasMore,  bool mcpStateLoading,  int lspStateTotal,  bool lspStateHasMore,  bool lspStateLoading,  List<StartedService> mcp,  List<StartedService> lsp,  DomainSyncStatus mcpSync,  DomainSyncStatus lspSync,  Set<String> pending,  Map<String, String> errors)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _StartedItemsState() when $default != null:
 return $default(_that.skills,_that.skillsTotal,_that.skillsHasMore,_that.skillsLoading,_that.mcpStateTotal,_that.mcpStateHasMore,_that.mcpStateLoading,_that.lspStateTotal,_that.lspStateHasMore,_that.lspStateLoading,_that.mcp,_that.lsp,_that.mcpSync,_that.lspSync,_that.pending,_that.errors);case _:
@@ -480,7 +480,7 @@ return $default(_that.skills,_that.skillsTotal,_that.skillsHasMore,_that.skillsL
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( List<String> skills,  int skillsTotal,  bool skillsHasMore,  bool skillsLoading,  int mcpStateTotal,  bool mcpStateHasMore,  bool mcpStateLoading,  int lspStateTotal,  bool lspStateHasMore,  bool lspStateLoading,  List<StartedService> mcp,  List<StartedService> lsp,  DomainSyncStatus mcpSync,  DomainSyncStatus lspSync,  Set<String> pending,  Map<String, String> errors)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( List<ActiveSkill> skills,  int skillsTotal,  bool skillsHasMore,  bool skillsLoading,  int mcpStateTotal,  bool mcpStateHasMore,  bool mcpStateLoading,  int lspStateTotal,  bool lspStateHasMore,  bool lspStateLoading,  List<StartedService> mcp,  List<StartedService> lsp,  DomainSyncStatus mcpSync,  DomainSyncStatus lspSync,  Set<String> pending,  Map<String, String> errors)  $default,) {final _that = this;
 switch (_that) {
 case _StartedItemsState():
 return $default(_that.skills,_that.skillsTotal,_that.skillsHasMore,_that.skillsLoading,_that.mcpStateTotal,_that.mcpStateHasMore,_that.mcpStateLoading,_that.lspStateTotal,_that.lspStateHasMore,_that.lspStateLoading,_that.mcp,_that.lsp,_that.mcpSync,_that.lspSync,_that.pending,_that.errors);case _:
@@ -500,7 +500,7 @@ return $default(_that.skills,_that.skillsTotal,_that.skillsHasMore,_that.skillsL
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( List<String> skills,  int skillsTotal,  bool skillsHasMore,  bool skillsLoading,  int mcpStateTotal,  bool mcpStateHasMore,  bool mcpStateLoading,  int lspStateTotal,  bool lspStateHasMore,  bool lspStateLoading,  List<StartedService> mcp,  List<StartedService> lsp,  DomainSyncStatus mcpSync,  DomainSyncStatus lspSync,  Set<String> pending,  Map<String, String> errors)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( List<ActiveSkill> skills,  int skillsTotal,  bool skillsHasMore,  bool skillsLoading,  int mcpStateTotal,  bool mcpStateHasMore,  bool mcpStateLoading,  int lspStateTotal,  bool lspStateHasMore,  bool lspStateLoading,  List<StartedService> mcp,  List<StartedService> lsp,  DomainSyncStatus mcpSync,  DomainSyncStatus lspSync,  Set<String> pending,  Map<String, String> errors)?  $default,) {final _that = this;
 switch (_that) {
 case _StartedItemsState() when $default != null:
 return $default(_that.skills,_that.skillsTotal,_that.skillsHasMore,_that.skillsLoading,_that.mcpStateTotal,_that.mcpStateHasMore,_that.mcpStateLoading,_that.lspStateTotal,_that.lspStateHasMore,_that.lspStateLoading,_that.mcp,_that.lsp,_that.mcpSync,_that.lspSync,_that.pending,_that.errors);case _:
@@ -515,11 +515,11 @@ return $default(_that.skills,_that.skillsTotal,_that.skillsHasMore,_that.skillsL
 
 
 class _StartedItemsState implements StartedItemsState {
-  const _StartedItemsState({ List<String> skills = const <String>[], this.skillsTotal = 0, this.skillsHasMore = false, this.skillsLoading = false, this.mcpStateTotal = 0, this.mcpStateHasMore = false, this.mcpStateLoading = false, this.lspStateTotal = 0, this.lspStateHasMore = false, this.lspStateLoading = false,  List<StartedService> mcp = const <StartedService>[],  List<StartedService> lsp = const <StartedService>[], required this.mcpSync, required this.lspSync,  Set<String> pending = const <String>{},  Map<String, String> errors = const <String, String>{}}): _skills = skills,_mcp = mcp,_lsp = lsp,_pending = pending,_errors = errors;
+  const _StartedItemsState({ List<ActiveSkill> skills = const <ActiveSkill>[], this.skillsTotal = 0, this.skillsHasMore = false, this.skillsLoading = false, this.mcpStateTotal = 0, this.mcpStateHasMore = false, this.mcpStateLoading = false, this.lspStateTotal = 0, this.lspStateHasMore = false, this.lspStateLoading = false,  List<StartedService> mcp = const <StartedService>[],  List<StartedService> lsp = const <StartedService>[], required this.mcpSync, required this.lspSync,  Set<String> pending = const <String>{},  Map<String, String> errors = const <String, String>{}}): _skills = skills,_mcp = mcp,_lsp = lsp,_pending = pending,_errors = errors;
 
 
- final  List<String> _skills;
-@override@JsonKey() List<String> get skills {
+ final  List<ActiveSkill> _skills;
+@override@JsonKey() List<ActiveSkill> get skills {
   if (_skills is EqualUnmodifiableListView) return _skills;
   // ignore: implicit_dynamic_type
   return EqualUnmodifiableListView(_skills);
@@ -597,7 +597,7 @@ abstract mixin class _$StartedItemsStateCopyWith<$Res> implements $StartedItemsS
   factory _$StartedItemsStateCopyWith(_StartedItemsState value, $Res Function(_StartedItemsState) _then) = __$StartedItemsStateCopyWithImpl;
 @override @useResult
 $Res call({
- List<String> skills, int skillsTotal, bool skillsHasMore, bool skillsLoading, int mcpStateTotal, bool mcpStateHasMore, bool mcpStateLoading, int lspStateTotal, bool lspStateHasMore, bool lspStateLoading, List<StartedService> mcp, List<StartedService> lsp, DomainSyncStatus mcpSync, DomainSyncStatus lspSync, Set<String> pending, Map<String, String> errors
+ List<ActiveSkill> skills, int skillsTotal, bool skillsHasMore, bool skillsLoading, int mcpStateTotal, bool mcpStateHasMore, bool mcpStateLoading, int lspStateTotal, bool lspStateHasMore, bool lspStateLoading, List<StartedService> mcp, List<StartedService> lsp, DomainSyncStatus mcpSync, DomainSyncStatus lspSync, Set<String> pending, Map<String, String> errors
 });
 
 
@@ -617,7 +617,7 @@ class __$StartedItemsStateCopyWithImpl<$Res>
 @override @pragma('vm:prefer-inline') $Res call({Object? skills = null,Object? skillsTotal = null,Object? skillsHasMore = null,Object? skillsLoading = null,Object? mcpStateTotal = null,Object? mcpStateHasMore = null,Object? mcpStateLoading = null,Object? lspStateTotal = null,Object? lspStateHasMore = null,Object? lspStateLoading = null,Object? mcp = null,Object? lsp = null,Object? mcpSync = null,Object? lspSync = null,Object? pending = null,Object? errors = null,}) {
   return _then(_StartedItemsState(
 skills: null == skills ? _self._skills : skills // ignore: cast_nullable_to_non_nullable
-as List<String>,skillsTotal: null == skillsTotal ? _self.skillsTotal : skillsTotal // ignore: cast_nullable_to_non_nullable
+as List<ActiveSkill>,skillsTotal: null == skillsTotal ? _self.skillsTotal : skillsTotal // ignore: cast_nullable_to_non_nullable
 as int,skillsHasMore: null == skillsHasMore ? _self.skillsHasMore : skillsHasMore // ignore: cast_nullable_to_non_nullable
 as bool,skillsLoading: null == skillsLoading ? _self.skillsLoading : skillsLoading // ignore: cast_nullable_to_non_nullable
 as bool,mcpStateTotal: null == mcpStateTotal ? _self.mcpStateTotal : mcpStateTotal // ignore: cast_nullable_to_non_nullable

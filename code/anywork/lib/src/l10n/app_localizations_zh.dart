@@ -13,6 +13,21 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get resourceProject => '项目';
+
+  @override
+  String get resourceUser => '用户';
+
+  @override
+  String get resourceExternal => '外部';
+
+  @override
+  String get resourceHost => '主机';
+
+  @override
+  String get resourceRemote => '远程';
+
+  @override
   String get mcpAdd => '添加服务';
 
   @override

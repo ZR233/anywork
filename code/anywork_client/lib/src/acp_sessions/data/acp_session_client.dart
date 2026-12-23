@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 
 import '../../models/agent_info_models.dart';
+import '../../models/runtime_models.dart' show ActiveSkill;
 import '../../models/attachment_models.dart';
 import '../../observation/latest_value.dart';
 import '../domain/acp_business_models.dart';

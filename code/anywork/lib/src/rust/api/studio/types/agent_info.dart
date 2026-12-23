@@ -541,7 +541,7 @@ class BridgeNativeAgentInfoSnapshot {
   final BridgeNativePromptInfo prompt;
   final String? delegationMode;
   final String? delegationPreference;
-  final List<String> activeSkills;
+  final List<(String, String)> activeSkills;
   final List<String> activeMcpServers;
   final List<String> activeLspServers;
   final String? ownerEpoch;

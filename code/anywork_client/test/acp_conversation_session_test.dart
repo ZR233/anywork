@@ -649,7 +649,7 @@ void main() {
       AcpAcceptedFrameView(
         target: _target,
         hasObservation: true,
-        activeSkills: const ['project-communication'],
+        activeSkills: const [('project-communication', 'project')],
       ),
       _ready(),
       _settled,
@@ -657,22 +657,28 @@ void main() {
     final client = AcpSessionClient(port: _port(source));
     addTearDown(client.dispose);
     final owner = await _open(client);
-    expect(owner.state.activeSkills, ['project-communication']);
+    expect(owner.state.activeSkills, [('project-communication', 'project')]);
 
     _push(
       source,
       _event(
         AcpActiveSkillsUpdatedEventView([
-          'project-communication',
-          'test-quality',
+          ('project-communication', 'project'),
+          ('test-quality', 'system'),
         ]),
       ),
     );
     await owner.source.waitFor((state) => state.activeSkills.length == 2);
-    expect(owner.state.activeSkills, ['project-communication', 'test-quality']);
+    expect(owner.state.activeSkills, [
+      ('project-communication', 'project'),
+      ('test-quality', 'system'),
+    ]);
     _push(source, _text('unrelated timeline update'));
     await owner.source.waitFor((state) => state.content.isNotEmpty);
-    expect(owner.state.activeSkills, ['project-communication', 'test-quality']);
+    expect(owner.state.activeSkills, [
+      ('project-communication', 'project'),
+      ('test-quality', 'system'),
+    ]);
   });
 
   test('host decisions stay pending until the original observation retires the card', () async {
@@ -1006,7 +1012,10 @@ void main() {
         ),
       ),
     );
-    _push(source, _event(AcpActiveSkillsUpdatedEventView(['barrier'])));
+    _push(
+      source,
+      _event(AcpActiveSkillsUpdatedEventView([('barrier', 'project')])),
+    );
     await owner.source.waitFor((state) => state.activeSkills.isNotEmpty);
     expect(owner.state.content, isEmpty);
     _push(
@@ -1074,7 +1083,10 @@ void main() {
     );
     _push(replacement, _page([_message(0, 'suffix')]));
     _push(replacement, _event(AcpCompletedEventView(completed)));
-    _push(replacement, _event(AcpActiveSkillsUpdatedEventView(['marker'])));
+    _push(
+      replacement,
+      _event(AcpActiveSkillsUpdatedEventView([('marker', 'project')])),
+    );
     final live = await attached.source.waitFor(
       (state) => state.activeSkills.isNotEmpty,
     );
@@ -2151,10 +2163,13 @@ void main() {
       );
       _push(
         source,
-        _event(AcpActiveSkillsUpdatedEventView(['baseline consumed'])),
+        _event(
+          AcpActiveSkillsUpdatedEventView([('baseline consumed', 'project')]),
+        ),
       );
       await owner.source.waitFor(
-        (state) => state.activeSkills.contains('baseline consumed'),
+        (state) =>
+            state.activeSkills.contains(('baseline consumed', 'project')),
       );
       expect(owner.state.lastCompleted, isNull);
       expect(owner.state.completedTurns, 1);
@@ -2162,9 +2177,12 @@ void main() {
       expect(owner.state.textPerformanceUpdatedAt, baselineTime);
 
       _push(source, _timedText('current output', live, run: _nextRun));
-      _push(source, _event(AcpActiveSkillsUpdatedEventView(['skill'])));
+      _push(
+        source,
+        _event(AcpActiveSkillsUpdatedEventView([('skill', 'project')])),
+      );
       await owner.source.waitFor(
-        (state) => state.activeSkills.contains('skill'),
+        (state) => state.activeSkills.contains(('skill', 'project')),
       );
       expect(owner.state.textPerformance, live);
     },

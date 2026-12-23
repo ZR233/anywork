@@ -27,7 +27,10 @@ async fn visible_skill(
                 let meta = feed.session_meta_snapshot();
                 if meta.active_turn.is_some() == active_turn
                     && meta.runtime.as_ref().is_some_and(|runtime| {
-                        runtime.active_skills.iter().any(|name| name == SKILL)
+                        runtime
+                            .active_skills
+                            .iter()
+                            .any(|(name, source)| name == SKILL && source == "project")
                     })
                 {
                     return Ok(meta);

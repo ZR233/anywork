@@ -13,6 +13,21 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get resourceProject => 'Project';
+
+  @override
+  String get resourceUser => 'User';
+
+  @override
+  String get resourceExternal => 'External';
+
+  @override
+  String get resourceHost => 'Host';
+
+  @override
+  String get resourceRemote => 'Remote';
+
+  @override
   String get mcpAdd => 'Add server';
 
   @override

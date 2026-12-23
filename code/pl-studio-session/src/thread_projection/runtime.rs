@@ -311,13 +311,15 @@ fn project_with_mode(
     })
 }
 
-pub fn active_skills(state: &ThreadSnapshot) -> Result<Vec<String>, ProjectionError> {
+pub fn active_skills(
+    state: &ThreadSnapshot,
+) -> Result<Vec<pl_studio_protocol::ActiveSkill>, ProjectionError> {
     Ok(state
         .extensions
         .values()
         .filter(|record| record.payload.format() == "pl.tool.skill-view")
-        .map(|record| pl_tool::skill::saved_skill_extension_name(&record.payload))
-        .collect::<Result<std::collections::BTreeSet<_>, _>>()?
+        .map(|record| pl_tool::skill::saved_skill_extension(&record.payload))
+        .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?
         .into_iter()
         .collect())
 }

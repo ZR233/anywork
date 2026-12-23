@@ -11,6 +11,8 @@ import '../../../l10n/studio_l10n.dart';
 import '../../../platform/external_url_launcher.dart';
 import '../../../presentation/providers/agent_statistics_providers.dart';
 import '../../../presentation/providers/client_provider.dart';
+import '../../../presentation/providers/mcp_store.dart';
+import '../../../shared/resource_labels.dart';
 import '../../../shared/billing/cost_overview.dart';
 import '../../../presentation/providers/project_store.dart';
 import '../../../presentation/providers/thread_directory_store.dart';
@@ -77,6 +79,7 @@ class NativeAgentInfoPanelConnector extends ConsumerWidget {
         ? null
         : ref.watch(sessionAgentsProvider(sessionId))?.value;
     return _AgentInfoQuery(
+      threadId: threadId,
       request: (client, threadId, metadata),
       read: () => client.readThreadAgentInfo(threadId),
       costDetails: _AgentCostDetails(threadId: threadId, native: true),
@@ -123,6 +126,7 @@ class AcpAgentInfoPanelConnector extends ConsumerWidget {
     if (target == null) return const AgentInfoPanelView();
     final client = ref.watch(anyworkClientProvider);
     return _AgentInfoQuery(
+      threadId: threadId,
       request: (client, target, metadata),
       read: () => client.acpSessions.readAgentInfo(target),
       stop: (snapshot) => acpAgentInfoStopOperation(
@@ -141,6 +145,7 @@ class AcpAgentInfoPanelConnector extends ConsumerWidget {
 
 class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
   const _AgentInfoQuery({
+    required this.threadId,
     required this.request,
     required this.read,
     required this.present,
@@ -152,6 +157,7 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
   });
 
   final Widget? costDetails;
+  final String threadId;
   final Object request;
   final Future<T> Function() read;
   final AgentInfoStopAction? Function(T snapshot)? stop;
@@ -209,6 +215,9 @@ class _AgentInfoQueryState<T extends Object>
 
   @override
   Widget build(BuildContext context) {
+    // Join only the visible thread's existing MCP facts. A location update
+    // must not restart the on-demand agent information request.
+    final mcp = ref.watch(threadMcpProvider(widget.threadId)).value;
     final read = _result ??= Future.sync(widget.read);
     // FutureBuilder ignores completions from retired futures and from a
     // disposed panel. Waiting never displays the previous request's snapshot.
@@ -235,6 +244,14 @@ class _AgentInfoQueryState<T extends Object>
         final stop = widget.stop?.call(snapshot);
         return AgentInfoPanelView(
           data: widget.present(snapshot),
+          mcpLabels: {
+            if (mcp != null && mcp.active)
+              for (final server in mcp.servers)
+                server.id: ResourceLabel.mcp(
+                  server.effectiveSource,
+                  server.executionLocation,
+                ),
+          },
           errorMessage: _stopError == null ? null : formatAcpError(_stopError!),
           costDetails: widget.costDetails,
           onStop: stop == null ? null : () => unawaited(_stop(stop)),

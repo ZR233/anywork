@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
+import '../../shared/resource_labels.dart';
 import '../../shared/studio_driver_keys.dart';
 import '../../shared/studio_messages.dart';
 import 'settings_layout.dart';
@@ -279,7 +280,14 @@ class _McpCatalogViewState extends State<McpCatalogView> {
             ? context.colors.primary
             : context.colors.onSurfaceVariant,
       ),
-      title: Text(l.mcpComputer, style: context.text.titleSmall),
+      title: ResourceTitle(
+        l.mcpComputer,
+        labels: ResourceLabel.mcp(
+          entry?.effectiveSource ?? McpEffectiveSource.hostBuiltin,
+          entry?.executionLocation,
+        ),
+        style: context.text.titleSmall,
+      ),
       subtitle: Text(
         subtitle,
         style: context.text.bodySmall?.copyWith(
@@ -399,8 +407,12 @@ class _McpCatalogViewState extends State<McpCatalogView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      ResourceTitle(
                         entry.id,
+                        labels: ResourceLabel.mcp(
+                          entry.effectiveSource,
+                          entry.executionLocation,
+                        ),
                         style: builtinUnavailable
                             ? context.text.titleSmall?.copyWith(
                                 color: context.colors.onSurface.withValues(
@@ -408,7 +420,6 @@ class _McpCatalogViewState extends State<McpCatalogView> {
                                 ),
                               )
                             : context.text.titleSmall,
-                        overflow: TextOverflow.ellipsis,
                       ),
                       if (summary.isNotEmpty)
                         Text(

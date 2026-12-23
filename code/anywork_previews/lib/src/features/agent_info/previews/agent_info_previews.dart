@@ -129,7 +129,10 @@ final _nativeRoot = NativeAgentInfoViewData(
   projectRoot: '/workspace/pure-lang',
   writablePaths: null,
   userContextBlocks: [_userContext],
-  activeSkills: const ['flutter-frb-rust-design', 'rust-code-quality'],
+  activeSkills: const [
+    ('flutter-frb-rust-design', 'project'),
+    ('rust-code-quality', 'system'),
+  ],
   activeMcpServers: const ['dart', 'filesystem'],
   activeLspServers: const ['dart-analysis-server', 'rust-analyzer'],
   delegationMode: 'profile',

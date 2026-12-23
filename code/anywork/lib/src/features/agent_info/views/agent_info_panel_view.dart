@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../app/theme/studio_tokens.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/studio_code_block.dart';
+import '../../../shared/resource_labels.dart';
 import '../../../shared/studio_driver_keys.dart';
 import '../../../shared/studio_markdown.dart';
 import '../../conversation/timeline/tools/support/run_code_detail_body.dart';
@@ -21,6 +22,7 @@ extension _AgentInfoLocalizationsX on BuildContext {
 class AgentInfoPanelView extends StatefulWidget {
   const AgentInfoPanelView({
     this.data,
+    this.mcpLabels = const {},
     this.errorMessage,
     this.onRefresh,
     this.onRetry,
@@ -39,6 +41,7 @@ class AgentInfoPanelView extends StatefulWidget {
   });
 
   final AgentInfoViewData? data;
+  final Map<String, List<ResourceLabel>> mcpLabels;
   final String? errorMessage;
   final VoidCallback? onRefresh;
   final VoidCallback? onRetry;
@@ -1074,9 +1077,27 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
             title: l10n.agentInfoActiveTools,
             children: [
               if (data.activeSkills.isNotEmpty)
-                _tagGroup(context, l10n.agentInfoSkills, data.activeSkills),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 5,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(l10n.agentInfoSkills, style: context.text.labelSmall),
+                    for (final (name, source) in data.activeSkills)
+                      ResourceTitle(
+                        name,
+                        labels: ResourceLabel.skill(source),
+                        style: context.text.bodySmall,
+                      ),
+                  ],
+                ),
               if (data.activeMcpServers.isNotEmpty)
-                _tagGroup(context, 'MCP', data.activeMcpServers),
+                _tagGroup(
+                  context,
+                  'MCP',
+                  data.activeMcpServers,
+                  labels: widget.mcpLabels,
+                ),
               if (data.activeLspServers.isNotEmpty)
                 _tagGroup(context, 'LSP', data.activeLspServers),
             ],
@@ -1180,7 +1201,14 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
           _section(
             context,
             title: l10n.agentInfoActiveTools,
-            children: [_tagGroup(context, 'MCP', data.activeMcpServers)],
+            children: [
+              _tagGroup(
+                context,
+                'MCP',
+                data.activeMcpServers,
+                labels: widget.mcpLabels,
+              ),
+            ],
           ),
         _section(
           context,
@@ -1424,16 +1452,24 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
     ],
   );
 
-  Widget _tagGroup(BuildContext context, String title, List<String> values) =>
-      Wrap(
-        spacing: 5,
-        runSpacing: 5,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Text(title, style: context.text.labelSmall),
-          for (final value in values) _chip(context, value),
-        ],
-      );
+  Widget _tagGroup(
+    BuildContext context,
+    String title,
+    List<String> values, {
+    Map<String, List<ResourceLabel>> labels = const {},
+  }) => Wrap(
+    spacing: 5,
+    runSpacing: 5,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      Text(title, style: context.text.labelSmall),
+      for (final value in values)
+        if (labels[value] case final badges? when badges.isNotEmpty)
+          ResourceTitle(value, labels: badges, style: context.text.bodySmall)
+        else
+          _chip(context, value),
+    ],
+  );
 
   Widget _chip(BuildContext context, String label, {Widget? leading}) =>
       DecoratedBox(
