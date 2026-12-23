@@ -52,44 +52,7 @@ class _GeneralTabState extends State<GeneralTab> {
           children: [
             SettingsGroup(
               children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 14,
-                  ),
-                  child: DropdownMenu<UiLanguage>(
-                    // DropdownMenu owns its displayed selection. Recreate it from
-                    // canonical state after saves (including failures) or relabeling.
-                    key: ValueKey((
-                      widget.settings.language,
-                      _savingLanguage,
-                      context.l10n.localeName,
-                    )),
-                    initialSelection: widget.settings.language,
-                    enabled: !_savingLanguage,
-                    expandedInsets: EdgeInsets.zero,
-                    leadingIcon: const Icon(Icons.language),
-                    label: Text(context.l10n.settingsInterfaceLanguage),
-                    helperText: context.l10n.settingsInterfaceLanguageSubtitle,
-                    dropdownMenuEntries: [
-                      DropdownMenuEntry(
-                        value: UiLanguage.system,
-                        label: context.l10n.settingsLanguageSystem,
-                      ),
-                      const DropdownMenuEntry(
-                        value: UiLanguage.zh,
-                        label: '简体中文',
-                      ),
-                      const DropdownMenuEntry(
-                        value: UiLanguage.en,
-                        label: 'English',
-                      ),
-                    ],
-                    onSelected: (language) {
-                      if (language != null) unawaited(_saveLanguage(language));
-                    },
-                  ),
-                ),
+                _buildLanguageField(context),
                 SettingsToggleRow(
                   icon: Icons.vertical_align_bottom,
                   title: context.l10n.settingsFollowActiveTurn,
@@ -144,6 +107,49 @@ class _GeneralTabState extends State<GeneralTab> {
           ],
         ),
       ],
+    );
+  }
+
+  Widget _buildLanguageField(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DropdownMenu<UiLanguage>(
+            // DropdownMenu owns its displayed selection. Recreate it from
+            // canonical state after saves (including failures) or relabeling.
+            key: ValueKey((
+              widget.settings.language,
+              _savingLanguage,
+              context.l10n.localeName,
+            )),
+            initialSelection: widget.settings.language,
+            enabled: !_savingLanguage,
+            expandedInsets: EdgeInsets.zero,
+            leadingIcon: const Icon(Icons.language),
+            label: Text(context.l10n.settingsInterfaceLanguage),
+            dropdownMenuEntries: [
+              DropdownMenuEntry(
+                value: UiLanguage.system,
+                label: context.l10n.settingsLanguageSystem,
+              ),
+              const DropdownMenuEntry(value: UiLanguage.zh, label: '简体中文'),
+              const DropdownMenuEntry(value: UiLanguage.en, label: 'English'),
+            ],
+            onSelected: (language) {
+              if (language != null) unawaited(_saveLanguage(language));
+            },
+          ),
+          const SizedBox(height: 6),
+          Text(
+            context.l10n.settingsInterfaceLanguageSubtitle,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
     );
   }
 

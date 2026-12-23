@@ -29,6 +29,11 @@ abstract final class ModeEditorKeys {
   static const importJson = ValueKey<String>('mode-editor-import');
   static const save = ValueKey<String>('mode-editor-save');
   static const copy = ValueKey<String>('mode-editor-copy');
+
+  /// Opens the Preview tab; running a preview remains a separate panel action.
+  static const previewShortcut = ValueKey<String>(
+    'mode-editor-preview-shortcut',
+  );
   static const deleteMode = ValueKey<String>('mode-editor-delete');
   static const reload = ValueKey<String>('mode-editor-reload');
   static const more = ValueKey<String>('mode-editor-more');

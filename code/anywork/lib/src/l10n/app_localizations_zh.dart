@@ -3222,7 +3222,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsInstructionsTitle => '指令';
 
   @override
-  String get settingsInstructionsSubtitle => '注入到每轮对话；停止输入后自动保存。';
+  String get settingsInstructionsSubtitle => '每轮对话都会使用这些内容。停止输入后自动保存。';
 
   @override
   String get settingsBaseInstructions => '基础指令';
@@ -3234,13 +3234,19 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsUserContext => '用户上下文';
 
   @override
-  String get settingsInstructionHint => '在这里添加项目指导';
+  String get settingsBaseInstructionsHint => '希望助手遵循的通用规则';
+
+  @override
+  String get settingsDeveloperInstructionsHint => '开发约定、工具与验证步骤';
+
+  @override
+  String get settingsUserContextHint => '你的偏好和希望助手了解的背景';
 
   @override
   String get settingsSkillsTitle => '技能';
 
   @override
-  String get settingsSkillsSubtitle => '禁用干扰较多的技能，或发现项目、用户与系统技能目录。';
+  String get settingsSkillsSubtitle => '项目、用户和系统技能';
 
   @override
   String get settingsDiscover => '发现';
@@ -3329,7 +3335,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsLspTitle => '语言服务器';
 
   @override
-  String get settingsLspSubtitle => '查看语言服务器配置来源、生命周期阶段和运行状态。';
+  String get settingsLspSubtitle => '配置来源与服务器状态';
 
   @override
   String get settingsLspRefresh => '刷新';
@@ -3396,11 +3402,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsSecurityTitle => '安全';
 
   @override
-  String get settingsSecuritySubtitle => '选择此工作区默认审批姿态。';
-
-  @override
-  String get settingsSecurityModeSubtitle =>
-      '工具执行权限固定为完全访问；工作区与 worktree 边界不因此放宽。';
+  String get settingsSecurityModeSubtitle => '工具执行权限固定为完全访问。';
 
   @override
   String settingsCurrentMode(String mode) {
@@ -3408,7 +3410,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get settingsWorkspaceBoundary => '工作区边界策略保持不变。';
+  String get settingsWorkspaceBoundary => '工作区和工作树的访问限制仍然有效。';
 
   @override
   String get settingsGeneralTitle => '通用';
@@ -3849,9 +3851,6 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get settingsAgentProfileEnabledSubtitle =>
       '禁用后仍保留 TOML 文件，但不会出现在智能体工具目录中。';
-
-  @override
-  String get settingsAgentProfileSave => '原子保存 TOML';
 
   @override
   String get settingsAgentProfileRequired => '必填';

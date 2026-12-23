@@ -35,6 +35,7 @@ import '../view_models/mode_workspace_controller.dart';
 import '../widgets/mode_editor_panes.dart';
 import '../widgets/mode_stage_detail_panel.dart';
 import '../widgets/mode_transition_detail_panel.dart';
+import '../widgets/mode_workspace_app_bar.dart';
 import '../widgets/mode_workflow_canvas.dart';
 
 /// 宽屏（画布与右侧详情并排）与窄屏（详情作为子路由页面）的断点。
@@ -396,7 +397,7 @@ class _ModeWorkspacePageState extends ConsumerState<ModeWorkspacePage>
     return KeyedSubtree(
       key: ModeEditorKeys.workspacePage,
       child: Scaffold(
-        appBar: _appBar(context, editor: editor, document: document),
+        appBar: _appBar(editor: editor, document: document),
         body: document == null
             ? Center(
                 child: editor.busy
@@ -470,223 +471,27 @@ class _ModeWorkspacePageState extends ConsumerState<ModeWorkspacePage>
     );
   }
 
-  PreferredSizeWidget _appBar(
-    BuildContext context, {
+  PreferredSizeWidget _appBar({
     required ModeEditorState editor,
     required ModeDocument? document,
-  }) {
-    final l10n = context.l10n;
-    final readOnly = editor.readOnly;
-    final busy = editor.busy;
-    final dirty = editor.dirty;
-    final compact = MediaQuery.sizeOf(context).width < 700;
-    final title = document?.definition.displayName.isEmpty ?? true
-        ? document?.definition.id ?? ''
-        : document!.definition.displayName;
-    return AppBar(
-      toolbarHeight: 64,
-      leading: BackButton(
-        key: ModeEditorKeys.backButton,
-        onPressed: () {
-          if (context.canPop()) context.pop();
-        },
-      ),
-      titleSpacing: 0,
-      title: Row(
-        children: [
-          Flexible(
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: context.text.titleMedium?.copyWith(
-                color: context.colors.onSurface,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          if (readOnly)
-            _AppBarChip(
-              label: l10n.modeEditorReadOnly,
-              icon: Icons.lock_outline,
-            ),
-          if (dirty) ...[
-            const SizedBox(width: 6),
-            _AppBarChip(
-              label: l10n.modeEditorUnsaved,
-              color: context.colors.tertiaryContainer,
-              foreground: context.colors.onTertiaryContainer,
-            ),
-          ],
-          if (busy) ...[
-            const SizedBox(width: 10),
-            const SizedBox.square(
-              dimension: 14,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-          ],
-        ],
-      ),
-      actions: [
-        if (!readOnly && !compact)
-          IconButton(
-            key: ModeEditorKeys.undo,
-            tooltip: l10n.modeEditorUndo,
-            onPressed: editor.canUndo
-                ? ref.read(anyworkClientProvider).modeEditor.undo
-                : null,
-            icon: const Icon(Icons.undo, size: 18),
-          ),
-        if (!readOnly && !compact)
-          IconButton(
-            key: ModeEditorKeys.redo,
-            tooltip: l10n.modeEditorRedo,
-            onPressed: editor.canRedo
-                ? ref.read(anyworkClientProvider).modeEditor.redo
-                : null,
-            icon: const Icon(Icons.redo, size: 18),
-          ),
-        if (compact)
-          IconButton(
-            key: ModeEditorKeys.copy,
-            tooltip: l10n.modeEditorDuplicate,
-            onPressed: busy ? null : _duplicateMode,
-            icon: const Icon(Icons.copy_all_outlined, size: 18),
-          )
-        else
-          OutlinedButton.icon(
-            key: ModeEditorKeys.copy,
-            onPressed: busy ? null : _duplicateMode,
-            icon: const Icon(Icons.copy_all_outlined, size: 17),
-            label: Text(l10n.modeEditorDuplicate),
-          ),
-        if (readOnly)
-          Padding(
-            padding: const EdgeInsets.only(left: 12),
-            child: FilledButton.icon(
-              onPressed: () {
-                _tabs.index = ModeWorkspaceSection.preview.index;
-                ref
-                    .read(modeWorkspaceControllerProvider.notifier)
-                    .setSection(ModeWorkspaceSection.preview);
-              },
-              icon: const Icon(Icons.play_arrow_outlined, size: 18),
-              label: Text(l10n.modeEditorTabPreview),
-            ),
-          ),
-        if (!readOnly)
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton.icon(
-              key: ModeEditorKeys.save,
-              onPressed: busy ? null : _save,
-              icon: const Icon(Icons.save_outlined, size: 17),
-              label: Text(l10n.modeEditorSave),
-            ),
-          ),
-        MenuAnchor(
-          menuChildren: [
-            if (!readOnly && compact) ...[
-              MenuItemButton(
-                key: ModeEditorKeys.undo,
-                onPressed: editor.canUndo
-                    ? ref.read(anyworkClientProvider).modeEditor.undo
-                    : null,
-                leadingIcon: const Icon(Icons.undo, size: 18),
-                child: Text(l10n.modeEditorUndo),
-              ),
-              MenuItemButton(
-                key: ModeEditorKeys.redo,
-                onPressed: editor.canRedo
-                    ? ref.read(anyworkClientProvider).modeEditor.redo
-                    : null,
-                leadingIcon: const Icon(Icons.redo, size: 18),
-                child: Text(l10n.modeEditorRedo),
-              ),
-            ],
-            MenuItemButton(
-              key: ModeEditorKeys.reload,
-              onPressed: busy ? null : _reload,
-              leadingIcon: const Icon(Icons.refresh, size: 18),
-              child: Text(l10n.modeEditorReload),
-            ),
-            if (!readOnly)
-              MenuItemButton(
-                key: ModeEditorKeys.deleteMode,
-                onPressed: busy ? null : _deleteMode,
-                leadingIcon: Icon(
-                  Icons.delete_outline,
-                  size: 18,
-                  color: context.colors.error,
-                ),
-                child: Text(l10n.modeEditorDeleteMode),
-              ),
-          ],
-          builder: (context, controller, child) => IconButton(
-            key: ModeEditorKeys.more,
-            tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
-            onPressed: () =>
-                controller.isOpen ? controller.close() : controller.open(),
-            icon: const Icon(Icons.more_horiz),
-          ),
-        ),
-        const SizedBox(width: 12),
-      ],
-      bottom: TabBar(
-        controller: _tabs,
-        isScrollable: true,
-        tabAlignment: TabAlignment.start,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        labelPadding: const EdgeInsets.symmetric(horizontal: 20),
-        tabs: [
-          Tab(
-            key: ModeEditorKeys.tabFlow,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.account_tree_outlined, size: 16),
-                const SizedBox(width: 8),
-                Text(l10n.modeEditorTabFlow),
-              ],
-            ),
-          ),
-          Tab(
-            key: ModeEditorKeys.tabPreview,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.play_circle_outline, size: 16),
-                const SizedBox(width: 8),
-                Text(l10n.modeEditorTabPreview),
-              ],
-            ),
-          ),
-          Tab(
-            key: ModeEditorKeys.tabJson,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.data_object, size: 16),
-                const SizedBox(width: 8),
-                Text(l10n.modeEditorTabJson),
-              ],
-            ),
-          ),
-          Tab(
-            key: ModeEditorKeys.tabSettings,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.tune, size: 16),
-                const SizedBox(width: 8),
-                Text(l10n.modeEditorTabSettings),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
+  }) => ModeWorkspaceAppBar(
+    editor: editor,
+    document: document,
+    tabs: _tabs,
+    onUndo: ref.read(anyworkClientProvider).modeEditor.undo,
+    onRedo: ref.read(anyworkClientProvider).modeEditor.redo,
+    onDuplicate: _duplicateMode,
+    onOpenPreview: _openPreviewTab,
+    onSave: _save,
+    onReload: _reload,
+    onDelete: _deleteMode,
+  );
+
+  void _openPreviewTab() {
+    _tabs.index = ModeWorkspaceSection.preview.index;
+    ref
+        .read(modeWorkspaceControllerProvider.notifier)
+        .setSection(ModeWorkspaceSection.preview);
   }
 
   Widget _flowSection(
@@ -1111,51 +916,6 @@ class _ModeWorkspacePageState extends ConsumerState<ModeWorkspacePage>
               ? context.colors.onErrorContainer
               : context.colors.onSurfaceVariant,
         ),
-      ),
-    );
-  }
-}
-
-class _AppBarChip extends StatelessWidget {
-  const _AppBarChip({
-    required this.label,
-    this.color,
-    this.foreground,
-    this.icon,
-  });
-
-  final String label;
-  final Color? color;
-  final Color? foreground;
-  final IconData? icon;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(
-        color: color ?? context.colors.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(StudioRadii.pill),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(
-              icon,
-              size: 14,
-              color: foreground ?? context.colors.onSurfaceVariant,
-            ),
-            const SizedBox(width: 5),
-          ],
-          Text(
-            label,
-            style: context.text.labelSmall?.copyWith(
-              color: foreground ?? context.colors.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
       ),
     );
   }

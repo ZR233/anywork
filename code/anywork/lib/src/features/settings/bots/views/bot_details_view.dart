@@ -739,7 +739,10 @@ class _BotDetailsViewState extends State<BotDetailsView> {
                   ),
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         SizedBox(
                           width: 112,
@@ -752,7 +755,6 @@ class _BotDetailsViewState extends State<BotDetailsView> {
                                 ),
                           ),
                         ),
-                        const SizedBox(width: 12),
                         BotStatusPill(
                           label: botCredentialLabel(context, bot.credential),
                           tone: botCredentialTone(bot.credential),

@@ -128,7 +128,9 @@ class _SshServerDialogState extends State<SshServerDialog> {
                     textInputAction: TextInputAction.next,
                     decoration: InputDecoration(
                       labelText: context.l10n.settingsSshAlias,
-                      helperText: context.l10n.settingsSshAliasHelper,
+                      helper: _buildFieldHelp(
+                        context.l10n.settingsSshAliasHelper,
+                      ),
                       prefixIcon: const Icon(Icons.badge_outlined, size: 18),
                     ),
                     validator: (value) {
@@ -161,58 +163,7 @@ class _SshServerDialogState extends State<SshServerDialog> {
                       return null;
                     },
                   ),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          key: StudioDriverKeys.sshServerUsernameInput,
-                          controller: _username,
-                          enabled: !_saving,
-                          autovalidateMode: AutovalidateMode.onUserInteraction,
-                          textInputAction: TextInputAction.next,
-                          decoration: InputDecoration(
-                            labelText: context.l10n.settingsSshUsername,
-                            prefixIcon: const Icon(
-                              Icons.person_outline,
-                              size: 18,
-                            ),
-                          ),
-                          validator: (value) {
-                            if ((value?.trim() ?? '').isEmpty) {
-                              return context.l10n.settingsSshUsernameRequired;
-                            }
-                            return null;
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      SizedBox(
-                        width: 120,
-                        child: TextFormField(
-                          key: StudioDriverKeys.sshServerPortInput,
-                          controller: _port,
-                          enabled: !_saving,
-                          autovalidateMode: AutovalidateMode.onUserInteraction,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          textInputAction: TextInputAction.next,
-                          decoration: InputDecoration(
-                            labelText: context.l10n.settingsSshPort,
-                          ),
-                          validator: (value) {
-                            final port = int.tryParse(value?.trim() ?? '');
-                            if (port == null || port <= 0 || port > 65535) {
-                              return context.l10n.settingsSshPortInvalid;
-                            }
-                            return null;
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
+                  _buildConnectionFields(context),
                   TextFormField(
                     key: StudioDriverKeys.sshServerPasswordInput,
                     controller: _password,
@@ -231,10 +182,11 @@ class _SshServerDialogState extends State<SshServerDialog> {
                       hintText: showKeepSavedHint
                           ? context.l10n.settingsSshPasswordSavedHint
                           : null,
-                      helperText: _clearSavedPassword
-                          ? context.l10n.settingsSshPasswordClearedHint
-                          : context.l10n.settingsSshPasswordHelper,
-                      helperMaxLines: 2,
+                      helper: _buildFieldHelp(
+                        _clearSavedPassword
+                            ? context.l10n.settingsSshPasswordClearedHint
+                            : context.l10n.settingsSshPasswordHelper,
+                      ),
                       prefixIcon: const Icon(Icons.password_outlined, size: 18),
                       suffixIcon: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -273,7 +225,9 @@ class _SshServerDialogState extends State<SshServerDialog> {
                     onFieldSubmitted: (_) => unawaited(_submit()),
                     decoration: InputDecoration(
                       labelText: context.l10n.settingsSshIdentityFile,
-                      helperText: context.l10n.settingsSshIdentityHelper,
+                      helper: _buildFieldHelp(
+                        context.l10n.settingsSshIdentityHelper,
+                      ),
                       prefixIcon: const Icon(Icons.vpn_key_outlined, size: 18),
                     ),
                   ),
@@ -311,4 +265,72 @@ class _SshServerDialogState extends State<SshServerDialog> {
       ),
     );
   }
+
+  Widget _buildFieldHelp(String message) {
+    return Text(
+      message,
+      style: Theme.of(context).textTheme.bodySmall
+          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+    );
+  }
+
+  Widget _buildConnectionFields(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final paired =
+            constraints.maxWidth >=
+            400 * MediaQuery.textScalerOf(context).scale(14) / 14;
+        final portWidth = paired ? 120.0 : constraints.maxWidth;
+        return Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            SizedBox(
+              width: paired
+                  ? constraints.maxWidth - portWidth - 12
+                  : constraints.maxWidth,
+              child: _buildUsernameField(context),
+            ),
+            SizedBox(width: portWidth, child: _buildPortField(context)),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildUsernameField(BuildContext context) => TextFormField(
+    key: StudioDriverKeys.sshServerUsernameInput,
+    controller: _username,
+    enabled: !_saving,
+    autovalidateMode: AutovalidateMode.onUserInteraction,
+    textInputAction: TextInputAction.next,
+    decoration: InputDecoration(
+      labelText: context.l10n.settingsSshUsername,
+      prefixIcon: const Icon(Icons.person_outline, size: 18),
+    ),
+    validator: (value) {
+      if ((value?.trim() ?? '').isEmpty) {
+        return context.l10n.settingsSshUsernameRequired;
+      }
+      return null;
+    },
+  );
+
+  Widget _buildPortField(BuildContext context) => TextFormField(
+    key: StudioDriverKeys.sshServerPortInput,
+    controller: _port,
+    enabled: !_saving,
+    autovalidateMode: AutovalidateMode.onUserInteraction,
+    keyboardType: TextInputType.number,
+    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+    textInputAction: TextInputAction.next,
+    decoration: InputDecoration(labelText: context.l10n.settingsSshPort),
+    validator: (value) {
+      final port = int.tryParse(value?.trim() ?? '');
+      if (port == null || port <= 0 || port > 65535) {
+        return context.l10n.settingsSshPortInvalid;
+      }
+      return null;
+    },
+  );
 }

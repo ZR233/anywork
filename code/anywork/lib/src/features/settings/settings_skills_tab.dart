@@ -36,6 +36,7 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
   List<SkillSummaryView>? _searchMatches;
   String? _lastProjectId;
   int? _lastCatalogRevision;
+  final Set<String> _expandedSkillNames = {};
 
   @override
   void dispose() {
@@ -118,52 +119,7 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
           SettingsGroup(
             children: [
               for (final skill in skills)
-                ExpansionTile(
-                  controlAffinity: ListTileControlAffinity.leading,
-                  key: PageStorageKey('skill-details-${skill.name}'),
-                  tilePadding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 4,
-                  ),
-                  childrenPadding: const EdgeInsets.fromLTRB(48, 0, 16, 14),
-                  shape: const Border(),
-                  collapsedShape: const Border(),
-                  title: ResourceTitle(
-                    skill.name,
-                    labels: ResourceLabel.skill(skill.source),
-                    style: context.text.titleSmall,
-                  ),
-                  // 开关是唯一的启停指示，副标题改为技能描述，避免与开关语义重复。
-                  subtitle: skill.description.isEmpty
-                      ? null
-                      : Text(
-                          skill.description,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                  trailing: Switch(
-                    key: ValueKey('skill-enabled-${skill.name}'),
-                    value: !disabledSkills.contains(skill.name),
-                    onChanged: (selected) {
-                      unawaited(_saveDisabled(skill.name, !selected));
-                    },
-                  ),
-                  children: [
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: SelectableText(
-                        key: PageStorageKey('skill-description-${skill.name}'),
-                        [
-                          skill.description,
-                          skill.resourceBase.value,
-                        ].where((value) => value.isNotEmpty).join('\n'),
-                        style: context.text.bodySmall?.copyWith(
-                          color: context.colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                _skillTile(context, skill, disabledSkills.contains(skill.name)),
             ],
           ),
         if (skills.isEmpty) ...[
@@ -185,6 +141,76 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
         if (_saveError != null) ...[
           const SizedBox(height: 12),
           SettingsInlineError(message: _saveError!),
+        ],
+      ],
+    );
+  }
+
+  Widget _skillTile(
+    BuildContext context,
+    SkillSummaryView skill,
+    bool disabled,
+  ) {
+    final expanded = _expandedSkillNames.contains(skill.name);
+    final summary = skill.description;
+    final fullName = skill.name;
+    return ExpansionTile(
+      controlAffinity: ListTileControlAffinity.leading,
+      key: ValueKey('skill-details-$fullName'),
+      initiallyExpanded: expanded,
+      onExpansionChanged: (value) => setState(() {
+        if (value) {
+          _expandedSkillNames.add(fullName);
+        } else {
+          _expandedSkillNames.remove(fullName);
+        }
+      }),
+      tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      childrenPadding: const EdgeInsets.fromLTRB(48, 0, 16, 14),
+      shape: const Border(),
+      collapsedShape: const Border(),
+      title: Tooltip(
+        message: fullName,
+        child: ResourceTitle(
+          fullName,
+          labels: ResourceLabel.skill(skill.source),
+          style: context.text.titleSmall,
+        ),
+      ),
+      subtitle: !expanded && summary.isNotEmpty
+          ? Text(summary, maxLines: 2, overflow: TextOverflow.ellipsis)
+          : null,
+      trailing: Switch(
+        key: ValueKey('skill-enabled-$fullName'),
+        value: !disabled,
+        onChanged: (selected) {
+          unawaited(_saveDisabled(fullName, !selected));
+        },
+      ),
+      children: [
+        if (summary.isNotEmpty)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SelectableText(
+              key: PageStorageKey('skill-description-$fullName'),
+              summary,
+              style: context.text.bodySmall?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+        if (skill.resourceBase.value.isNotEmpty) ...[
+          if (summary.isNotEmpty) const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SelectableText(
+              key: PageStorageKey('skill-source-$fullName'),
+              skill.resourceBase.value,
+              style: context.text.bodySmall?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
+            ),
+          ),
         ],
       ],
     );

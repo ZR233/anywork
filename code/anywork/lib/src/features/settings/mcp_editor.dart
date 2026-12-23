@@ -411,14 +411,15 @@ class _McpEditorState extends State<McpEditor> {
                 ),
               ),
             const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 12,
+              runSpacing: 8,
               children: [
                 TextButton(
                   onPressed: _busy ? null : () => Navigator.pop(context),
                   child: Text(l.settingsCancel),
                 ),
-                const SizedBox(width: 12),
                 FilledButton(
                   key: const ValueKey('mcp-create-confirm'),
                   onPressed: _busy ? null : () => _convert(save: true),

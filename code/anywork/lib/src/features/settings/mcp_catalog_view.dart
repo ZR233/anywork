@@ -110,73 +110,7 @@ class _McpCatalogViewState extends State<McpCatalogView> {
           ?widget.observation,
         ],
       ),
-      toolbar: LayoutBuilder(
-        builder: (context, constraints) => Row(
-          children: [
-            Expanded(
-              child: TextField(
-                key: const ValueKey('mcp-search'),
-                onChanged: (text) =>
-                    setState(() => _query = text.trim().toLowerCase()),
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: l.mcpSearch,
-                  prefixIcon: const Icon(Icons.search, size: 20),
-                ),
-              ),
-            ),
-            if (widget.aliases.isNotEmpty) ...[
-              const SizedBox(width: 12),
-              SizedBox(
-                width: (constraints.maxWidth * .4).clamp(0.0, 220.0),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: context.colors.surfaceContainerLowest,
-                    borderRadius: BorderRadius.circular(StudioRadii.sm),
-                    border: Border.all(
-                      color: context.colors.outlineVariant.withValues(
-                        alpha: 0.9,
-                      ),
-                    ),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<McpScope>(
-                      key: const ValueKey('mcp-scope-selector'),
-                      value: widget.scope,
-                      isExpanded: true,
-                      isDense: true,
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      items: [
-                        DropdownMenuItem(
-                          value: const HostMcpScope(),
-                          child: Text(
-                            l.mcpHost,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        for (final server in widget.aliases)
-                          DropdownMenuItem(
-                            value: SshMcpScope(sshAlias: server),
-                            child: Text(
-                              'SSH · $server',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                      ],
-                      onChanged: widget.busy
-                          ? null
-                          : (next) {
-                              if (next != null) widget.onScope(next);
-                            },
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
+      toolbar: _buildToolbar(context),
       children: [
         if (widget.error != null) SettingsInlineError(message: widget.error!),
         if (invalid.isNotEmpty) ...[
@@ -237,6 +171,88 @@ class _McpCatalogViewState extends State<McpCatalogView> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildToolbar(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final paired =
+            constraints.maxWidth >=
+            540 * MediaQuery.textScalerOf(context).scale(14) / 14;
+        final scopeWidth = paired ? 220.0 : constraints.maxWidth;
+        final searchWidth = paired && widget.aliases.isNotEmpty
+            ? constraints.maxWidth - scopeWidth - 12
+            : constraints.maxWidth;
+        return Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: searchWidth,
+              child: TextField(
+                key: const ValueKey('mcp-search'),
+                onChanged: (text) =>
+                    setState(() => _query = text.trim().toLowerCase()),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: context.l10n.mcpSearch,
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                ),
+              ),
+            ),
+            if (widget.aliases.isNotEmpty)
+              SizedBox(width: scopeWidth, child: _buildScopeSelector(context)),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildScopeSelector(BuildContext context) {
+    final choices = <McpScope, String>{
+      const HostMcpScope(): context.l10n.mcpHost,
+      for (final server in widget.aliases)
+        SshMcpScope(sshAlias: server): 'SSH · $server',
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: context.colors.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(StudioRadii.sm),
+        border: Border.all(
+          color: context.colors.outlineVariant.withValues(alpha: 0.9),
+        ),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<McpScope>(
+          key: const ValueKey('mcp-scope-selector'),
+          value: widget.scope,
+          isExpanded: true,
+          isDense: false,
+          itemHeight: null,
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          // IndexedStack measures every button child, including hidden ones.
+          // Only the selected label should determine the closed button height.
+          selectedItemBuilder: (context) => [
+            for (final choice in choices.entries)
+              if (choice.key == widget.scope)
+                Text(choice.value)
+              else
+                const SizedBox.shrink(),
+          ],
+          items: [
+            for (final choice in choices.entries)
+              DropdownMenuItem(value: choice.key, child: Text(choice.value)),
+          ],
+          onChanged: widget.busy
+              ? null
+              : (next) {
+                  if (next != null) widget.onScope(next);
+                },
+        ),
+      ),
     );
   }
 
@@ -424,8 +440,6 @@ class _McpCatalogViewState extends State<McpCatalogView> {
                       if (summary.isNotEmpty)
                         Text(
                           summary,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
                           style: context.text.bodySmall?.copyWith(
                             color: builtinUnavailable
                                 ? context.colors.onSurfaceVariant.withValues(

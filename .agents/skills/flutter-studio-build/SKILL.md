@@ -1,6 +1,6 @@
 ---
 name: flutter-studio-build
-description: Use when building anywork on Windows, Linux or macOS, aligning UI designs with official headless Flutter tests or Widget Previewer, connecting Dart MCP to the native GUI, collecting Flutter content evidence, debugging release builds, or troubleshooting flutter_rust_bridge generated bindings.
+description: Build anywork desktop, inspect headless Widget Previewer or native GUI with Dart MCP, verify hot reload and screenshots, diagnose release builds or flutter_rust_bridge generation.
 metadata:
   category: guides
   platforms: windows, linux, macos
@@ -12,14 +12,11 @@ metadata:
 本技能只维护项目生成、构建、运行与取证操作。框架语法、预览、布局和 Dart 教程使用
 用户级官方 `flutter-*` / `dart-*` 技能；发现与命令映射见根 `AGENTS.md`，不在项目复制上游内容。
 
-## 统一实验方法，按边界选择最轻入口
+## 界面迭代与人工验收
 
-实验、验证和截图统一使用[无头实验指南](references/experiments.md)。纯界面开发默认用官方
-Widget Previewer 复用生产组件、主题与本地化，局部交互和截图**不编译 Rust bridge**，
-不启动模型服务，也不依赖 X11/Xvfb。确定性行为使用相关 Widget 测试，不新增截图落盘用例。
-
-只有 FRB、持久化、原生插件或资源行为才选择隔离原生应用与官方 Dart MCP；OS 退出等由平台专项证明。
-不同载体共享取证方法，不建立第二份 UI、业务状态或操作框架，也不排成每轮必跑清单。
+先按[无头实验指南](references/experiments.md)选载体、连接 Dart MCP 和核验结果。看组件用
+[Widget Previewer](references/widget-preview.md)，**不编译 Rust bridge**；看完整路由、保存或系统资源用
+[隔离原生应用](references/manual-gui.md)。不要为截图另建 UI、入口或操作协议。
 
 ## 会话临时文件
 
@@ -193,16 +190,3 @@ macOS 没有 Linux subreaper，主动脱离进程组的子进程不在该机制�
 
 Linux 缺少编译器、CMake、Ninja、pkg-config 或 GTK 3 开发文件时，保留 xtask 返回的真实预检命令
 和原始错误，不注入机器专用 include/library 路径。
-
-## 原生实验的补充边界
-
-共同操作按[无头实验指南](references/experiments.md)，隔离数据、系统凭据及平台进程责任按
-[原生补充](references/manual-gui.md)。管道 stdin 可以驱动完成信号，不依赖伪终端；
-截图由官方 MCP 完成，自定义 capture 仅保留自动化及原生测量的内部职责。
-
-## 官方组件预览
-
-组件作者使用用户级 `flutter-add-widget-preview`；本项目启动与依赖适配见
-[预览入口](references/widget-preview.md)。已有预览直接复用生产 View、主题及合成数据。
-原生交互用 `run-gui --inspect` 或 `manual-gui --preset gui --inspect`，自动化业务断言用
-`test-project --suite desktop`；组件截图、原生交互和持久化分别报告覆盖，不层层重复验收。

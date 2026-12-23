@@ -338,12 +338,14 @@ class BotStatusPill extends StatelessWidget {
             Icon(icon, size: 13, color: fg),
             const SizedBox(width: 5),
           ],
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: fg,
-              fontWeight: FontWeight.w600,
-              fontFamily: monospace ? 'monospace' : null,
+          Flexible(
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: fg,
+                fontWeight: FontWeight.w600,
+                fontFamily: monospace ? 'monospace' : null,
+              ),
             ),
           ),
         ],
@@ -442,36 +444,51 @@ class BotCopyableFactRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final title = Text(
+      label,
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+        color: scheme.onSurfaceVariant,
+        fontWeight: FontWeight.w500,
+      ),
+    );
+    final content = Row(
+      children: [
+        Expanded(
+          child: SelectableText(
+            value.isEmpty ? '—' : value,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              fontFamily: monospace ? 'monospace' : null,
+              fontSize: monospace ? 13 : null,
+            ),
+          ),
+        ),
+        if (value.isNotEmpty) ...[
+          const SizedBox(width: 8),
+          _InlineCopyIcon(value: value, onCopy: onCopy),
+        ],
+      ],
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          SizedBox(
-            width: 112,
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: SelectableText(
-              value.isEmpty ? '—' : value,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                fontFamily: monospace ? 'monospace' : null,
-                fontSize: monospace ? 13 : null,
-              ),
-            ),
-          ),
-          if (value.isNotEmpty) ...[
-            const SizedBox(width: 8),
-            _InlineCopyIcon(value: value, onCopy: onCopy),
-          ],
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stacked =
+              constraints.maxWidth <
+              440 * MediaQuery.textScalerOf(context).scale(14) / 14;
+          if (stacked) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [title, const SizedBox(height: 6), content],
+            );
+          }
+          return Row(
+            children: [
+              SizedBox(width: 112, child: title),
+              const SizedBox(width: 12),
+              Expanded(child: content),
+            ],
+          );
+        },
       ),
     );
   }

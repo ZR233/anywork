@@ -91,84 +91,7 @@ class BotPlatformToolsView extends StatelessWidget {
           const SizedBox(height: 14),
         ],
         // 会话上下文栏
-        BotSurfaceCard(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          child: Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  isGroup ? Icons.groups_outlined : Icons.person_outline,
-                  size: 19,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          conversation?.name ?? chatId,
-                          style: Theme.of(context).textTheme.titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        if (conversation != null)
-                          BotStatusPill(
-                            label: isGroup
-                                ? context.l10n.settingsBotsSourceGroup
-                                : context.l10n.settingsBotsSourceDirect,
-                            tone: StudioTone.neutral,
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${bot.name} · $chatId',
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: busy ? null : onOpenChat,
-                    icon: const Icon(Icons.open_in_new, size: 15),
-                    label: Text(
-                      canOpenFeishu
-                          ? context.l10n.settingsBotsOpenChat
-                          : context.l10n.settingsBotsOpenChatBrowser,
-                    ),
-                  ),
-                  FilledButton.tonalIcon(
-                    key: StudioDriverKeys.botsRefreshMessages,
-                    onPressed: busy ? null : onRefreshMessages,
-                    icon: const Icon(Icons.refresh, size: 16),
-                    label: Text(context.l10n.settingsBotsRefreshMessages),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
+        _buildConversationContext(context),
         const SizedBox(height: 16),
 
         // 历史消息卡片
@@ -297,6 +220,114 @@ class BotPlatformToolsView extends StatelessWidget {
       ],
     );
   }
+
+  Widget _buildConversationContext(BuildContext context) {
+    final identity = _buildConversationIdentity(context);
+    final actions = _buildConversationActions(context);
+    return BotSurfaceCard(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stacked =
+              constraints.maxWidth <
+              640 * MediaQuery.textScalerOf(context).scale(14) / 14;
+          if (stacked) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [identity, const SizedBox(height: 12), actions],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: identity),
+              const SizedBox(width: 12),
+              Flexible(child: actions),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildConversationIdentity(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isGroup = conversation?.kind == BotConversationKind.group;
+    return Row(
+      children: [
+        Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(
+            isGroup ? Icons.groups_outlined : Icons.person_outline,
+            size: 19,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    conversation?.name ?? chatId,
+                    style: Theme.of(context).textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  if (conversation != null)
+                    BotStatusPill(
+                      label: isGroup
+                          ? context.l10n.settingsBotsSourceGroup
+                          : context.l10n.settingsBotsSourceDirect,
+                      tone: StudioTone.neutral,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '${bot.name} · $chatId',
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontFamily: 'monospace',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConversationActions(BuildContext context) => Wrap(
+    spacing: 8,
+    runSpacing: 8,
+    children: [
+      OutlinedButton.icon(
+        onPressed: busy ? null : onOpenChat,
+        icon: const Icon(Icons.open_in_new, size: 15),
+        label: Text(
+          canOpenFeishu
+              ? context.l10n.settingsBotsOpenChat
+              : context.l10n.settingsBotsOpenChatBrowser,
+        ),
+      ),
+      FilledButton.tonalIcon(
+        key: StudioDriverKeys.botsRefreshMessages,
+        onPressed: busy ? null : onRefreshMessages,
+        icon: const Icon(Icons.refresh, size: 16),
+        label: Text(context.l10n.settingsBotsRefreshMessages),
+      ),
+    ],
+  );
 }
 
 class _MessageCard extends StatelessWidget {
@@ -387,7 +418,10 @@ class _SendReceiptCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               BotStatusPill(
                 label: context.l10n.settingsBotsSendStatus(
@@ -396,7 +430,6 @@ class _SendReceiptCard extends StatelessWidget {
                 tone: tone,
                 showDot: true,
               ),
-              const Spacer(),
               BotCopyButton(
                 textToCopy: send.operationId,
                 label: send.operationId,

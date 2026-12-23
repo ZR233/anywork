@@ -41,7 +41,12 @@ class AccountsListView extends StatelessWidget {
   cardBuilder;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) =>
+        _buildList(context, constraints.maxWidth),
+  );
+
+  Widget _buildList(BuildContext context, double panelWidth) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -106,9 +111,7 @@ class AccountsListView extends StatelessWidget {
       );
     }
 
-    final horizontalPadding = MediaQuery.sizeOf(context).width < 700
-        ? 16.0
-        : 28.0;
+    final horizontalPadding = panelWidth < 700 ? 16.0 : 28.0;
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(

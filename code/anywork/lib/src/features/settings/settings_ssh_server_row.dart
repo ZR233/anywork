@@ -46,11 +46,7 @@ class SshServerRow extends StatelessWidget {
           icon: Icons.password_outlined,
           label: context.l10n.settingsSshPasswordBadge,
         ),
-      if (hasIdentity)
-        SettingsMiniMeta(
-          icon: Icons.vpn_key_outlined,
-          label: context.l10n.settingsSshKeyBadge(server.identityFile!),
-        ),
+      if (hasIdentity) _buildIdentityReadout(context),
       if (ready)
         SettingsMiniMeta(
           icon: Icons.memory_outlined,
@@ -136,6 +132,29 @@ class SshServerRow extends StatelessWidget {
           if (metaBadges.isNotEmpty) const SizedBox(height: 8),
           SettingsInlineError(message: errorMessage),
         ],
+      ],
+    );
+  }
+
+  Widget _buildIdentityReadout(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(
+          Icons.vpn_key_outlined,
+          size: 13,
+          color: context.colors.onSurfaceVariant,
+        ),
+        const SizedBox(width: 5),
+        Flexible(
+          child: SelectableText(
+            context.l10n.settingsSshKeyBadge(server.identityFile!),
+            style: context.text.bodySmall?.copyWith(
+              color: context.colors.onSurfaceVariant,
+            ),
+          ),
+        ),
       ],
     );
   }

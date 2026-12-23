@@ -23,8 +23,7 @@ class SecurityTab extends StatelessWidget {
           children: [
             SettingsResourceRow(
               icon: Icons.verified_user_outlined,
-              title: context.l10n.settingsSecurityTitle,
-              subtitle: context.l10n.settingsSecurityModeSubtitle,
+              title: context.l10n.settingsSecurityModeSubtitle,
             ),
             SettingsResourceRow(
               icon: Icons.folder_outlined,

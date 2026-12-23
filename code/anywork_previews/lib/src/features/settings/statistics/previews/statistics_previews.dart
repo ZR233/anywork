@@ -106,6 +106,22 @@ Widget statisticsDailyCostsPreview() => accountPreviewHost(
   scenarioIdentity: 'statistics-costs-daily',
 );
 
+@Preview(
+  name: '历史筛选 · 短窗 · 1.5 倍字号',
+  group: 'Settings · Statistics',
+  size: Size(420, 520),
+)
+Widget statisticsHistoryShortZhPreview() =>
+    statisticsPaginationPreview(textScale: 1.5);
+
+@Preview(
+  name: 'History filters · Short window · 1.5x text',
+  group: 'Settings · Statistics',
+  size: Size(420, 520),
+)
+Widget statisticsHistoryShortEnPreview() =>
+    statisticsPaginationPreview(locale: const Locale('en'), textScale: 1.5);
+
 Widget statisticsServiceTiersPreview({Locale locale = const Locale('zh')}) =>
     accountPreviewHost(
       (_) => const _StatisticsScenario(),
@@ -113,12 +129,15 @@ Widget statisticsServiceTiersPreview({Locale locale = const Locale('zh')}) =>
       locale: locale,
     );
 
-Widget statisticsPaginationPreview({Locale locale = const Locale('zh')}) =>
-    accountPreviewHost(
-      (_) => const _StatisticsPaginationScenario(),
-      scenarioIdentity: 'statistics-pagination',
-      locale: locale,
-    );
+Widget statisticsPaginationPreview({
+  Locale locale = const Locale('zh'),
+  double textScale = 1,
+}) => accountPreviewHost(
+  (_) => const _StatisticsPaginationScenario(),
+  scenarioIdentity: 'statistics-pagination',
+  locale: locale,
+  textScale: textScale,
+);
 
 /// Derives the presentation state from preview-only interaction values; page
 /// clamping reuses the production [StatisticsViewState] helpers instead of a

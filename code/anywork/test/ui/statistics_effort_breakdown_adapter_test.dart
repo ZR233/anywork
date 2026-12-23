@@ -638,10 +638,7 @@ void main() {
       final header = tester.widget<StatisticsHistoryHeader>(
         find.byType(StatisticsHistoryHeader),
       );
-      final body = tester.widget<CustomScrollView>(
-        find.byKey(StudioDriverKeys.statisticsHistory),
-      );
-      final scrollController = body.controller;
+      final scrollController = _statisticsScrollController(tester);
       expect(header.options.models, hasLength(2));
       expect(header.options.efforts, hasLength(2));
       expect(() => header.options.models.clear(), throwsUnsupportedError);
@@ -674,14 +671,7 @@ void main() {
       expect(updatedHeader.options, equals(header.options));
       expect(find.byType(StatisticsSummarySection), findsNothing);
       expect(find.byType(DataTable), findsNothing);
-      expect(
-        tester
-            .widget<CustomScrollView>(
-              find.byKey(StudioDriverKeys.statisticsHistory),
-            )
-            .controller,
-        same(scrollController),
-      );
+      expect(_statisticsScrollController(tester), same(scrollController));
       // The current View header must dispatch through the latest callback.
       updatedHeader.onChanged(initial.history.first.filterKey);
       expect(oldCallbacks, 0);
@@ -1668,16 +1658,17 @@ void main() {
     expect(after.summaries, same(before.summaries));
 
     // The same window keeps its scroll position across another delivery.
-    final controller = tester
-        .widget<CustomScrollView>(
-          find.byKey(StudioDriverKeys.statisticsHistory),
-        )
-        .controller!;
+    final controller = _statisticsScrollController(tester);
     controller.jumpTo(240);
     await tester.pumpAndSettle();
+    final outer = tester
+        .state<NestedScrollViewState>(find.byType(NestedScrollView))
+        .outerController;
+    final outerOffset = outer.offset;
     repository.publish(_withChangedRow(base, 5));
     await tester.pumpAndSettle();
     expect(controller.offset, 240);
+    expect(outer.offset, outerOffset);
     expect(tester.takeException(), isNull);
   });
 
@@ -2086,12 +2077,14 @@ Future<void> _selectStatisticsSection(
     StatisticsSection.summaries => l10n.statisticsTabPerformance,
     StatisticsSection.history => l10n.statisticsTabHistory,
   };
-  await tester.tap(
-    find.descendant(
-      of: find.byType(SegmentedButton<StatisticsSection>),
-      matching: find.text(label),
-    ),
+  final action = find.descendant(
+    of: find.byType(StatisticsToolbarView, skipOffstage: false),
+    matching: find.text(label, skipOffstage: false),
+    skipOffstage: false,
   );
+  await tester.ensureVisible(action);
+  await tester.pumpAndSettle();
+  await tester.tap(action);
   await tester.pumpAndSettle();
 }
 
@@ -2134,16 +2127,24 @@ StatisticsSnapshot _pagedSnapshot({
   );
 }
 
+ScrollController _statisticsScrollController(WidgetTester tester) {
+  final finder = find.byKey(StudioDriverKeys.statisticsHistory);
+  final body = tester.widget<CustomScrollView>(finder);
+  return body.controller ?? PrimaryScrollController.of(tester.element(finder));
+}
+
 Future<void> _selectStatisticsFilter(
   WidgetTester tester,
   Key key,
   String label,
 ) async {
   final field = find.descendant(
-    of: find.byKey(key),
-    matching: find.byType(TextField),
+    of: find.byKey(key, skipOffstage: false),
+    matching: find.byType(TextField, skipOffstage: false),
+    skipOffstage: false,
   );
   await tester.ensureVisible(field);
+  await tester.pumpAndSettle();
   await tester.tap(field);
   await tester.pumpAndSettle();
   await tester.tap(
