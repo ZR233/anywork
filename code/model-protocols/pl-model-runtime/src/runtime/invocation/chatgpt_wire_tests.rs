@@ -119,8 +119,11 @@ async fn reply(listener: &TcpListener, status: &str, mime: Option<&str>, body: &
     request
 }
 
-fn assert_subscription_wire(request: &str) {
-    let mut lines = request.lines();
+fn assert_subscription_wire(request: &str) -> Option<String> {
+    let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    let key = body["prompt_cache_key"].as_str();
+    let mut lines = headers.lines();
     assert_eq!(lines.next(), Some("POST /v1/responses HTTP/1.1"));
     let fields: Vec<_> = lines.filter_map(|line| line.split_once(": ")).collect();
     for (name, expected) in [
@@ -134,10 +137,22 @@ fn assert_subscription_wire(request: &str) {
             .collect();
         assert_eq!(values, [expected], "{name}");
     }
+    let sessions: Vec<_> = fields
+        .iter()
+        .filter_map(|(name, value)| (*name == "session-id").then_some(*value))
+        .collect();
+    assert_eq!(sessions, key.as_slice());
     assert!(fields.iter().all(|(name, _)| matches!(
         *name,
-        "authorization" | "accept" | "content-type" | "host" | "content-length" | "accept-encoding"
+        "session-id"
+            | "authorization"
+            | "accept"
+            | "content-type"
+            | "host"
+            | "content-length"
+            | "accept-encoding"
     )));
+    key.map(str::to_owned)
 }
 
 #[tokio::test]
@@ -146,7 +161,14 @@ async fn siwc_responses_headers_are_canonical_for_completion_retry_title_and_sum
     let (_temp, runtime) = wire_fixture(true, &listener);
     let calls = async {
         let response = runtime
-            .complete(prompt(), ModelInvocationContext::default())
+            .complete(
+                prompt(),
+                ModelInvocationContext::default().with_prompt_cache_scope(
+                    crate::runtime::PromptCacheScope::conversation(
+                        crate::runtime::CacheScopeId::for_thread("fixture-thread"),
+                    ),
+                ),
+            )
             .await
             .unwrap();
         assert_eq!(response.content.as_deref(), Some("fixture output"));
@@ -182,9 +204,16 @@ async fn siwc_responses_headers_are_canonical_for_completion_retry_title_and_sum
     };
     let server = async {
         // First completion gets a retryable failure; both attempts must be clean.
-        for retry in [true, false, false, false] {
-            assert_subscription_wire(&record(&listener, retry).await);
-        }
+        let first = assert_subscription_wire(&record(&listener, true).await).unwrap();
+        let retry = assert_subscription_wire(&record(&listener, false).await).unwrap();
+        let title = assert_subscription_wire(&record(&listener, false).await).unwrap();
+        assert_eq!(first, retry);
+        assert_ne!(first, title);
+        assert!(!first.contains("fixture-thread"));
+        assert_eq!(
+            assert_subscription_wire(&record(&listener, false).await),
+            None
+        );
     };
     tokio::time::timeout(Duration::from_secs(8), async {
         tokio::join!(calls, server);
@@ -201,6 +230,7 @@ async fn siwc_runtime_rejects_account_and_model_headers_on_frozen_routes() {
         &["User-Agent", "uSeR-aGeNt"][..],
         &["AuThOrIzAtIoN", "authorization"],
         &["User_Agent"],
+        &["Session-Id"],
         &["X-CoDeX-Future"],
         &["X-OpenAI-Internal-Future"],
     ] {
@@ -260,13 +290,20 @@ async fn official_api_key_responses_still_sends_legal_account_and_model_headers(
         [("X-Client-Request-Id".into(), "model-fixture".into())].into();
     let (response, headers) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
-            runtime.complete(prompt(), ModelInvocationContext::default()),
+            runtime.complete(
+                prompt(),
+                ModelInvocationContext::default().with_prompt_cache_scope(
+                    crate::runtime::PromptCacheScope::auxiliary("fixture-thread", "title"),
+                )
+            ),
             record(&listener, false),
         )
     })
     .await
     .unwrap();
     assert_eq!(response.unwrap().content.as_deref(), Some("fixture output"));
+    assert!(!headers.contains("\r\nsession-id:"));
+    assert!(headers.contains("prompt_cache_key"));
     assert!(headers.starts_with("POST /v1/responses HTTP/1.1\r\n"));
     assert!(headers.contains("\r\nauthorization: Bearer api-key-fixture\r\n"));
     assert!(headers.contains("\r\nuser-agent: custom-api-key-client\r\n"));

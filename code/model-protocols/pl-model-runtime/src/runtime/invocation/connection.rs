@@ -128,7 +128,7 @@ impl Connection<'_> {
             })?;
             headers.insert(header_name, header_value);
         }
-        let request = self
+        let mut request = self
             .runtime
             .http_client
             .post(format!(
@@ -142,7 +142,9 @@ impl Connection<'_> {
             .build()
             .map_err(crate::runtime::transport::reqwest_error_to_pure)?;
 
-        self.runtime.endpoint.validate_inference_request(&request)?;
+        self.runtime
+            .endpoint
+            .finalize_inference_request(&mut request, prepared)?;
         Ok(request)
     }
 
