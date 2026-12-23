@@ -1,15 +1,15 @@
 use anyhow::{Context, Result, ensure};
 use pl_model::{
-    config::{AccountConfig, AccountId, ModelRouteConfig},
+    config::{AccountConfig, AccountId},
     model::{ModelDefinition, ModelTransportProfile},
 };
 use pl_provider_fixture::{
     FixtureServer, Protocol, RealtimeToolCall, RecordedRequest, Reply, ReplyStage, Step,
     observed_tool_output, responses_tool_calls,
 };
-use pl_studio_runtime::{ConfigPaths, StudioConfig};
+use pl_studio_runtime::ConfigPaths;
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[path = "support/long_run.rs"]
@@ -18,8 +18,14 @@ mod long_run;
 mod support_config;
 use support_config::config_store;
 
-const MODEL: &str = "vendor/cli-fixture";
-const PROMPT: &str = "CLI synthetic task";
+#[path = "support/environment.rs"]
+mod environment;
+use environment::{Environment, MODEL, PROMPT};
+
+#[tokio::test]
+async fn cli_many_agents_export_smoke() -> Result<()> {
+    long_run::scenario(&[4, 5], 100, Duration::from_secs(90)).await
+}
 
 fn direct_command(
     home: &std::path::Path,
@@ -315,94 +321,9 @@ async fn default_home_and_model_route_are_reused() -> Result<()> {
     Ok(())
 }
 
-struct Environment {
-    temporary: tempfile::TempDir,
-    home: PathBuf,
-    task: PathBuf,
-    account: AccountId,
-}
-
 impl Environment {
-    fn new(endpoint: &str) -> Result<Self> {
-        Self::new_with_config(endpoint, |_| Ok(()))
-    }
-
-    fn new_with_config(
-        endpoint: &str,
-        configure: impl FnOnce(&mut StudioConfig) -> Result<()>,
-    ) -> Result<Self> {
-        let temporary = tempfile::tempdir()?;
-        let home = temporary.path().join("profile");
-        let task = temporary.path().join("task");
-        std::fs::create_dir_all(&task)?;
-        let mut config = StudioConfig::default_config()?;
-        config.models.accounts.clear();
-        let mut model = ModelDefinition::compatible(MODEL);
-        model
-            .extra
-            .binding
-            .set_transport(ModelTransportProfile::responses_http());
-        let account_id = AccountId::new(format!("cli-fixture-{}", uuid::Uuid::new_v4()))?;
-        config.models.accounts.insert(
-            account_id.clone(),
-            AccountConfig::from_explicit_models(
-                pl_model::protocol::providers::openai::compatible_endpoint("fixture", endpoint),
-                vec![model],
-            ),
-        );
-        let route = ModelRouteConfig {
-            account_id: account_id.clone(),
-            model_id: MODEL.into(),
-            effort: None,
-        };
-        for value in config
-            .models
-            .routes
-            .values_mut()
-            .chain(config.mode_model_routes.values_mut())
-        {
-            *value = route.clone();
-        }
-        config.runtime.tool_capabilities.mcp = false;
-        config.skills.auto_learn = false;
-        config.skills.system.enabled = false;
-        configure(&mut config)?;
-        config_store(ConfigPaths::from_config_dir(&home))?.save(&config)?;
-        std::fs::write(temporary.path().join("prompt.txt"), PROMPT)?;
-        Ok(Self {
-            temporary,
-            home,
-            task,
-            account: account_id,
-        })
-    }
-
     fn command(&self) -> tokio::process::Command {
         self.command_for(self.account.as_str(), MODEL)
-    }
-
-    fn command_for(&self, account: &str, model: &str) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_anywk"));
-        command.current_dir(self.temporary.path()).args([
-            "exec",
-            "--studio-home",
-            "profile",
-            "--cwd",
-            "task",
-            "--account",
-            account,
-            "--model",
-            model,
-            "--prompt-file",
-            "prompt.txt",
-            "--no-default-user-skills",
-        ]);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        command
     }
 
     #[cfg(target_os = "linux")]

@@ -267,23 +267,21 @@ async fn codex_update_line_with_unicode_dash() {
 
 // 来源：codex apply-patch/src/file_update_tests.rs 的同名用例，改从公开入口断言文件内容。
 #[tokio::test]
-async fn codex_unified_diff_first_line_replacement() {
-    assert_update(
-        "foo\n    bar  \nbaz\n",
-        "*** Update File: file.txt\n@@\n-foo\n+FOO\n bar",
-        "FOO\n    bar  \nbaz\n",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn codex_unified_diff_last_line_replacement() {
-    assert_update(
-        "foo\n    bar  \nbaz\n",
-        "*** Update File: file.txt\n@@\n foo\n bar\n-baz\n+BAZ",
-        "foo\n    bar  \nBAZ\n",
-    )
-    .await;
+async fn replacement_preserves_surrounding_whitespace_at_both_edges() {
+    for (original, patch, expected) in [
+        (
+            "foo\n    bar  \nbaz\n",
+            "*** Update File: file.txt\n@@\n-foo\n+FOO\n bar",
+            "FOO\n    bar  \nbaz\n",
+        ),
+        (
+            "foo\n    bar  \nbaz\n",
+            "*** Update File: file.txt\n@@\n foo\n bar\n-baz\n+BAZ",
+            "foo\n    bar  \nBAZ\n",
+        ),
+    ] {
+        assert_update(original, patch, expected).await;
+    }
 }
 
 #[tokio::test]
@@ -307,43 +305,31 @@ async fn codex_unified_diff_interleaved_changes() {
 }
 
 #[tokio::test]
-async fn indent_increase_only() {
-    assert_update(
-        "fn a() {\n    foo();\n}\n",
-        "*** Update File: file.txt\n@@\n fn a() {\n-    foo();\n+        foo();\n }",
-        "fn a() {\n        foo();\n}\n",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn indent_decrease_only() {
-    assert_update(
-        "fn a() {\n    foo();\n}\n",
-        "*** Update File: file.txt\n@@\n fn a() {\n-    foo();\n+foo();\n }",
-        "fn a() {\nfoo();\n}\n",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn tab_indent_increase() {
-    assert_update(
-        "fn a() {\n\tfoo();\n}\n",
-        "*** Update File: file.txt\n@@\n fn a() {\n-\tfoo();\n+\t\tfoo();\n }",
-        "fn a() {\n\t\tfoo();\n}\n",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn indent_change_with_content_change() {
-    assert_update(
-        "fn a() {\n    foo();\n}\n",
-        "*** Update File: file.txt\n@@\n fn a() {\n-    foo();\n+        bar();\n }",
-        "fn a() {\n        bar();\n}\n",
-    )
-    .await;
+async fn updates_preserve_requested_indentation() {
+    for (original, patch, expected) in [
+        (
+            "fn a() {\n    foo();\n}\n",
+            "*** Update File: file.txt\n@@\n fn a() {\n-    foo();\n+        foo();\n }",
+            "fn a() {\n        foo();\n}\n",
+        ),
+        (
+            "fn a() {\n    foo();\n}\n",
+            "*** Update File: file.txt\n@@\n fn a() {\n-    foo();\n+foo();\n }",
+            "fn a() {\nfoo();\n}\n",
+        ),
+        (
+            "fn a() {\n\tfoo();\n}\n",
+            "*** Update File: file.txt\n@@\n fn a() {\n-\tfoo();\n+\t\tfoo();\n }",
+            "fn a() {\n\t\tfoo();\n}\n",
+        ),
+        (
+            "fn a() {\n    foo();\n}\n",
+            "*** Update File: file.txt\n@@\n fn a() {\n-    foo();\n+        bar();\n }",
+            "fn a() {\n        bar();\n}\n",
+        ),
+    ] {
+        assert_update(original, patch, expected).await;
+    }
 }
 
 #[tokio::test]
@@ -367,38 +353,27 @@ async fn trailing_whitespace_mismatch_does_not_change_written_lines() {
 }
 
 #[tokio::test]
-async fn parse_rejects_unified_diff_headers() {
-    // 共同拒绝标准 diff 头；anywork 差异仅在于针对该输入的诊断文案。
-    // 本地依据：code/pl-patch/src/parse.rs:241-242；Codex streaming_parser.rs:187-196 使用通用头部错误。
-    for header in ["--- a/file.txt", "+++ b/file.txt"] {
-        assert_rejected(
-            &wrap_patch(header),
+async fn unsupported_patch_syntax_reports_the_specific_reason() {
+    for (line, reason) in [
+        (
+            "--- a/file.txt",
             "standard unified diff headers are not supported",
-        )
-        .await;
+        ),
+        (
+            "+++ b/file.txt",
+            "standard unified diff headers are not supported",
+        ),
+        (
+            "*** File: file.txt",
+            "'*** File:' metadata headers are not supported",
+        ),
+        (
+            "Insert after original",
+            "natural-language edit instructions are not supported",
+        ),
+    ] {
+        assert_rejected(&wrap_patch(line), reason).await;
     }
-}
-
-#[tokio::test]
-async fn parse_rejects_unknown_metadata_header() {
-    // 共同拒绝未知元数据头；anywork 差异仅在于针对 `*** File:` 的诊断文案。
-    // 本地依据：code/pl-patch/src/parse.rs:243-244；Codex streaming_parser.rs:187-196 使用通用头部错误。
-    assert_rejected(
-        &wrap_patch("*** File: file.txt"),
-        "'*** File:' metadata headers are not supported",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn parse_rejects_natural_language_instruction() {
-    // 共同拒绝自然语言编辑指令；anywork 差异仅在于针对该输入的诊断文案。
-    // 本地依据：code/pl-patch/src/parse.rs:245-249；Codex streaming_parser.rs:187-196 使用通用头部错误。
-    assert_rejected(
-        &wrap_patch("Insert after original"),
-        "natural-language edit instructions are not supported",
-    )
-    .await;
 }
 
 #[tokio::test]

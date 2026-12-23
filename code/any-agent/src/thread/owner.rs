@@ -10,8 +10,6 @@ mod publication;
 mod close_tests;
 #[cfg(test)]
 mod command_loop_tests;
-#[cfg(test)]
-mod snapshot_report_tests;
 
 impl Owner {
     pub(super) async fn run(
@@ -25,7 +23,7 @@ impl Owner {
             self.accept_command_batch(&mut io).await;
             self.reconcile_ready_events(&mut io);
             self.maybe_preempt_sampling();
-            match self.advance_execution(&io) {
+            match self.schedule_work(&io) {
                 AdvanceOutcome::Continue => continue,
                 AdvanceOutcome::Yield => tokio::task::yield_now().await,
                 AdvanceOutcome::Wait => self.wait_for_event(&mut io).await,
@@ -58,16 +56,6 @@ impl Owner {
             wake_open: true,
             stop_seen: false,
         }
-    }
-
-    fn advance_execution(&mut self, io: &OwnerIo) -> AdvanceOutcome {
-        #[cfg(test)]
-        let advance_started = io.commands.phase_start(command_queue::OwnerPhase::Advance);
-        let outcome = self.schedule_work(io);
-        #[cfg(test)]
-        io.commands
-            .phase_record(command_queue::OwnerPhase::Advance, advance_started);
-        outcome
     }
 
     fn finish_owner(&mut self, io: &mut OwnerIo) {

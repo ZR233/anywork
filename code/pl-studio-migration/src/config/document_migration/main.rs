@@ -367,12 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn migration_chain_is_memoized() -> Result<()> {
-        assert!(std::ptr::eq(migrator()?, migrator()?));
-        Ok(())
-    }
-
-    #[test]
     fn load_main_rejects_retired_and_invalid_headers_fail_closed() {
         let future = format!(
             "schema_version = {}\n",

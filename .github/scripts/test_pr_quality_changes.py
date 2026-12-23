@@ -348,8 +348,6 @@ class PlanFromPathsTest(unittest.TestCase):
             ("code/anywork/assets/icon.png", "pages-preview"),
             ("code/anywork/windows/runner/resources/app_icon.ico", "pages-preview"),
             (".github/workflows/pages.yml", "pages-preview"),
-            (".github/workflows/rust-scale.yml", "rust-scale"),
-            (".github/workflows/rust-scale-checks.yml", "rust-scale"),
         )
         for path, job in cases:
             with self.subTest(path=path):
@@ -357,8 +355,6 @@ class PlanFromPathsTest(unittest.TestCase):
                 pr_plan = self.plan("design/24-testing.md", path)
                 self.assertTrue(pr_plan[flag])
                 self.assertIn(job, pr_plan["required_jobs"])
-                if job == "rust-scale":
-                    self.assertIn("linux-environment", pr_plan["required_jobs"])
                 for event in ("push", "merge_group"):
                     self.assertFalse(self.plan(path, event=event)[flag])
                 self.assertFalse(self.plan("design/24-testing.md")[flag])
@@ -395,7 +391,7 @@ class PlanFromPathsTest(unittest.TestCase):
         ):
             with self.subTest(paths=paths):
                 plan = self.plan(*paths)
-                self.assertEqual(self.enabled(plan), set(OUTPUT_FLAGS) - {"pages_preview", "rust_scale"})
+                self.assertEqual(self.enabled(plan), set(OUTPUT_FLAGS) - {"pages_preview"})
                 self.assertEqual(plan["required_jobs"].count("flutter-checks"), 1)
 
     def test_output_exposes_both_frontend_selections_to_workflow(self):

@@ -422,6 +422,38 @@ impl PreparedCase {
                 let started = Instant::now();
                 let rows = self.calls().session_cost_rollups().await?;
                 let elapsed = started.elapsed();
+                use pl_studio_statistics::{CostGroupBy, CostQuery, CostScope};
+                let session = pl_protocol::SessionId::new("root-000000")?;
+                let started = Instant::now();
+                let global = self
+                    .calls()
+                    .read_cost_query(&CostQuery {
+                        group_by: Some(CostGroupBy::Purpose),
+                        ..Default::default()
+                    })
+                    .await?;
+                let global_elapsed = started.elapsed();
+                let started = Instant::now();
+                let keyed = self
+                    .calls()
+                    .read_cost_query(&CostQuery {
+                        scope: CostScope::Session(&session),
+                        ..Default::default()
+                    })
+                    .await?;
+                let keyed_elapsed = started.elapsed();
+                let started = Instant::now();
+                let read = self
+                    .calls()
+                    .read_session_cost_rollup(Some(&session))
+                    .await?;
+                let read_elapsed = started.elapsed();
+                let first = rows
+                    .iter()
+                    .find(|row| row.session_id == "root-000000")
+                    .context("missing root")?;
+                ensure!(read.rollup.as_ref() == Some(first) && keyed.costs == first.costs);
+                ensure!(!global.costs.standard.amounts.is_empty());
                 let actual = cost_identity(&rows);
                 let expected = expected_costs(roots);
                 ensure!(
@@ -429,8 +461,13 @@ impl PreparedCase {
                     "cost rollup values or identities changed"
                 );
                 (
-                    elapsed,
-                    vec![OperationSample::new("cost_rollup_read", roots, elapsed)],
+                    elapsed + global_elapsed + keyed_elapsed + read_elapsed,
+                    vec![
+                        OperationSample::new("cost_rollup_read", roots, elapsed),
+                        OperationSample::new("cost_query_global", roots, global_elapsed),
+                        OperationSample::new("cost_query_session", 1, keyed_elapsed),
+                        OperationSample::new("cost_rollup_session", 1, read_elapsed),
+                    ],
                     json!({"roots": roots, "sha256": digest(&actual)?}),
                 )
             }

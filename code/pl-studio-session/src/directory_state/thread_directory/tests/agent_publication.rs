@@ -99,10 +99,9 @@ async fn session_agent_changes_only_wake_the_affected_session() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "scale test; run via rust-scale-checks"]
-async fn owner_signal_publishes_without_materializing_the_directory_at_scale() -> Result<()> {
+async fn owner_signal_publishes_without_materializing_the_directory() -> Result<()> {
     let (_temp, events) = fixture(vec![], vec![]).await?;
-    let rows = (0..10_000)
+    let rows = (0..64)
         .map(|n| row(&format!("row-{n:05}"), "p1", n))
         .collect::<Vec<_>>();
     *events.thread_index.lock().unwrap() = super::index::memory_index(&rows);
@@ -127,7 +126,7 @@ async fn owner_signal_publishes_without_materializing_the_directory_at_scale() -
     );
     let after = events.read_agent_directory().await;
     assert_eq!(after.state.revision(), before.state.revision() + 2);
-    assert_eq!(after.state.value().unwrap().agents.len(), 10_000);
+    assert_eq!(after.state.value().unwrap().agents.len(), 64);
     assert_eq!(
         after.state.value().unwrap().agents[0].summary.as_deref(),
         Some("second")

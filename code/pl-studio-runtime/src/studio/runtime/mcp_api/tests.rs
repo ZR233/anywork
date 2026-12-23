@@ -560,27 +560,21 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
 }
 
 #[tokio::test]
-async fn required_handshake_failure_keeps_explicit_retry() -> Result<()> {
-    check_rejected_required_preparation("handshake", "startup_timeout_secs = 2\n").await
-}
-
-#[tokio::test]
-async fn required_tool_list_failure_keeps_explicit_retry() -> Result<()> {
-    check_rejected_required_preparation("list", "startup_timeout_secs = 2\n").await
-}
-
-#[tokio::test]
-async fn required_timeout_keeps_explicit_retry() -> Result<()> {
-    check_rejected_required_preparation("timeout", "startup_timeout_secs = 1\n").await
-}
-
-#[tokio::test]
-async fn required_missing_credential_keeps_explicit_retry() -> Result<()> {
-    check_rejected_required_preparation(
-        "credential",
-        "bearer_token_env_var = \"ANYWORK_ISOLATED_MCP_MISSING_CREDENTIAL_6802B2ED\"\n",
-    )
-    .await
+async fn rejected_required_preparation_keeps_explicit_retry() -> Result<()> {
+    for (failure, config) in [
+        ("handshake", "startup_timeout_secs = 2\n"),
+        ("list", "startup_timeout_secs = 2\n"),
+        ("timeout", "startup_timeout_secs = 1\n"),
+        (
+            "credential",
+            "bearer_token_env_var = \"ANYWORK_ISOLATED_MCP_MISSING_CREDENTIAL_6802B2ED\"\n",
+        ),
+    ] {
+        check_rejected_required_preparation(failure, config)
+            .await
+            .with_context(|| format!("required server failure: {failure}"))?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

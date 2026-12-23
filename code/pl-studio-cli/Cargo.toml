@@ -9,6 +9,7 @@ name = "anywk"
 path = "src/main.rs"
 
 [features]
+benchmarks = []
 bot = ["pl-studio-runtime/bot"]
 default = ["full-migration", "bot"]
 full-migration = ["pl-studio-runtime/full-migration"]
@@ -35,3 +36,9 @@ tempfile.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
+
+[[bench]]
+name = "many_agents"
+harness = false
+test = false
+required-features = ["benchmarks"]

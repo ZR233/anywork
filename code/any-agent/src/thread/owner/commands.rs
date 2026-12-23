@@ -17,21 +17,12 @@ impl Owner {
                 io.commands.test_after_swap().await;
             }
             while let Some(command) = guard.take_next() {
-                #[cfg(test)]
-                io.commands.test_before_apply(&command);
-                #[cfg(test)]
-                let started = io.commands.phase_start(command_queue::OwnerPhase::Apply);
                 self.apply_command(command);
-                #[cfg(test)]
-                io.commands
-                    .phase_record(command_queue::OwnerPhase::Apply, started);
                 #[cfg(test)]
                 io.commands.test_after_apply().await;
                 tokio::task::consume_budget().await;
             }
         }
-        #[cfg(test)]
-        io.commands.test_record_batch_retained(io.batch.capacity());
         trace.finish();
     }
 
@@ -64,16 +55,11 @@ impl OwnerIo {
         } else {
             0
         };
-        #[cfg(test)]
-        let swap_started = self.commands.phase_start(command_queue::OwnerPhase::Swap);
         self.commands.take_all(&mut self.batch);
-        #[cfg(test)]
-        self.commands
-            .phase_record(command_queue::OwnerPhase::Swap, swap_started);
         let count = self.batch.len();
         #[cfg(test)]
         if count > 0 {
-            self.commands.test_record_swap(count, self.batch.capacity());
+            self.commands.test_record_swap(count);
         }
         if started.is_some() {
             tracing::trace!(

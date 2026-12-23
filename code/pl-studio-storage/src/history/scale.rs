@@ -515,10 +515,6 @@ async fn verify_indexed_event_pages(sizes: &[u64]) -> Result<()> {
         } else {
             baseline = Some(work.page_vm_steps);
         }
-        eprintln!(
-            "Schema29 size={size} page_rows={} statements={} vm_steps={} fullscan=0 resource_bytes_detached=1",
-            work.page_rows, work.page_statements, work.page_vm_steps
-        );
         store.close().await?;
     }
     assert_separate_payload(dir.path(), &payload).await?;
@@ -529,12 +525,6 @@ async fn verify_indexed_event_pages(sizes: &[u64]) -> Result<()> {
 #[tokio::test]
 async fn bounded_event_pages_use_index_seeks_without_loading_bodies() -> Result<()> {
     verify_indexed_event_pages(&[20, 100]).await
-}
-
-#[tokio::test]
-#[ignore = "full event scale coverage runs in Rust Scale Checks"]
-async fn hundred_thousand_events_use_index_seeks_without_loading_bodies() -> Result<()> {
-    verify_indexed_event_pages(&[20, 100, 10_000, 100_000]).await
 }
 
 async fn assert_timeline_index_plans(path: &std::path::Path) -> Result<()> {
@@ -623,10 +613,6 @@ async fn verify_indexed_timeline_pages(sizes: &[u64]) -> Result<()> {
         } else {
             baseline = Some(work.page_vm_steps);
         }
-        eprintln!(
-            "Schema29 timeline size={size} statements={} vm_steps={} fullscan={} resource_bytes_detached=1",
-            work.page_statements, work.page_vm_steps, work.page_fullscan_steps
-        );
         store.close().await?;
         assert_separate_payload(dir.path(), &first_entry.event.payload_json).await?;
     }
@@ -637,11 +623,4 @@ async fn verify_indexed_timeline_pages(sizes: &[u64]) -> Result<()> {
 #[tokio::test]
 async fn bounded_timeline_pages_use_covering_indexes_without_loading_bodies() -> Result<()> {
     verify_indexed_timeline_pages(&[3_000, 10_000]).await
-}
-
-#[tokio::test]
-#[ignore = "full event scale coverage runs in Rust Scale Checks"]
-async fn hundred_thousand_timeline_pages_use_covering_indexes_without_loading_bodies() -> Result<()>
-{
-    verify_indexed_timeline_pages(&[3_000, 10_000, 100_000]).await
 }

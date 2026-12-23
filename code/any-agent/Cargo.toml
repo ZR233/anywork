@@ -37,3 +37,18 @@ tempfile = { workspace = true }
 # tests use to prove the coalescing deadline is fixed deterministically instead of with real sleeps.
 # Production dependencies keep tokio's workspace feature set unchanged.
 tokio = { workspace = true, features = ["test-util"] }
+
+[features]
+benchmarks = []
+
+[[bench]]
+name = "step_batch"
+harness = false
+test = false
+required-features = ["benchmarks"]
+
+[[bench]]
+name = "messaging"
+harness = false
+test = false
+required-features = ["benchmarks"]

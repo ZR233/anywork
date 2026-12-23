@@ -24,7 +24,6 @@ KNOWN_JOBS = (
     "linux-native",
     "windows-updater",
     "pages-preview",
-    "rust-scale",
 )
 
 

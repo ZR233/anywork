@@ -618,7 +618,7 @@ mod tests {
         let thread = session.thread.clone();
         let channel = session.channel.clone();
         let (initial, mut behind) = thread.observe();
-        let (_, mut published) = thread.observe();
+        let mut views = thread.subscribe();
         let input_id = "original-input";
         let result = tokio::time::timeout(Duration::from_secs(10), async {
             let turn = session.run(
@@ -632,15 +632,22 @@ mod tests {
                 () = model.started.cancelled() => {},
                 result = &mut turn => anyhow::bail!("turn returned before model release: {result:?}"),
             }
-            // Leave `run` unpolled while the model commits and the real writer persists the cut.
+            // Force the lagging reader to lose the prefix before the model completes.
+            // The writer may retire this prefix before any observer gets another poll.
+            let started = thread.snapshot().commit_sequence;
+            assert!(started > initial.cursor);
+            channel.await_admitted_durable("held-session", started).await?;
+            thread.release_history_through(started)?;
+
+            // Keep run unpolled. A snapshot survives retirement of the transient event window.
             model.release.cancel();
             let terminal = loop {
-                let commit = published
-                    .next()
-                    .await?
-                    .context("committed stream closed before terminal")?;
-                if terminal_turn(&commit.effect, input_id).is_some() {
-                    break commit.effect.sequence;
+                let view = views.next().await.context("owner closed before terminal")?;
+                if view.commit_sequence > started
+                    && view.execution.is_none()
+                    && view.terminal_inputs.iter().any(|input| input.id == input_id)
+                {
+                    break view.commit_sequence;
                 }
             };
             channel.await_admitted_durable("held-session", terminal).await?;

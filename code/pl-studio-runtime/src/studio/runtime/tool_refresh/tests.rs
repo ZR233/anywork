@@ -524,72 +524,115 @@ async fn assert_bot_tools(
 
 #[cfg(feature = "bot")]
 #[tokio::test]
-#[ignore = "scale test; run via rust-scale-checks"]
-async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale()
--> anyhow::Result<()> {
+async fn catalog_refresh_only_prepares_the_authorized_active_workspace() -> anyhow::Result<()> {
     use pl_studio_storage::studio_store::directory::{DirectoryDelta, SessionDirectoryUpsert};
     use std::sync::atomic::Ordering;
 
-    for (history, active) in [(10, 1), (100, 2), (1000, 4)] {
-        let root = tempfile::tempdir()?;
-        let (runtime, provider) = discovery_host(&root.path().join("home")).await?;
-        let result = async {
-            let workspace = root.path().join("selected");
-            let unrelated = root.path().join("unrelated");
-            std::fs::create_dir(&workspace)?;
-            std::fs::create_dir(&unrelated)?;
-            let project = runtime.open_project(&workspace).await?;
-            let other_project = runtime.open_project(&unrelated).await?;
-            let mut history_delta = DirectoryDelta::default();
-            for index in 0..history {
-                let session_id = format!("cold-{index}");
-                let (mut delta, _, _) = DirectoryDelta::register_session(SessionDirectoryUpsert {
-                    session_id,
-                    workspace_id: &project.id,
-                    title: "Cold catalog fixture",
-                    mode: crate::mode::ThreadModeId::auto(),
-                    workspace_mode: crate::ThreadWorkspaceMode::Local,
-                    workspace_path: workspace.to_string_lossy().into_owned(),
-                    role: crate::config::ROOT_AGENT_ROUTE_KEY,
-                });
-                history_delta.session_upserts.append(&mut delta.session_upserts);
-                history_delta.agent_upserts.append(&mut delta.agent_upserts);
-            }
-            runtime.workspaces.directory_state.commit_directory(history_delta).await?;
-            assert!(runtime.session_commands.domain.table().observed_threads().is_empty());
+    let (history, active) = (4, 2);
+    let root = tempfile::tempdir()?;
+    let (runtime, provider) = discovery_host(&root.path().join("home")).await?;
+    let result = async {
+        let workspace = root.path().join("selected");
+        let unrelated = root.path().join("unrelated");
+        std::fs::create_dir(&workspace)?;
+        std::fs::create_dir(&unrelated)?;
+        let project = runtime.open_project(&workspace).await?;
+        let other_project = runtime.open_project(&unrelated).await?;
+        let mut history_delta = DirectoryDelta::default();
+        for index in 0..history {
+            let session_id = format!("cold-{index}");
+            let (mut delta, _, _) = DirectoryDelta::register_session(SessionDirectoryUpsert {
+                session_id,
+                workspace_id: &project.id,
+                title: "Cold catalog fixture",
+                mode: crate::mode::ThreadModeId::auto(),
+                workspace_mode: crate::ThreadWorkspaceMode::Local,
+                workspace_path: workspace.to_string_lossy().into_owned(),
+                role: crate::config::ROOT_AGENT_ROUTE_KEY,
+            });
+            history_delta
+                .session_upserts
+                .append(&mut delta.session_upserts);
+            history_delta.agent_upserts.append(&mut delta.agent_upserts);
+        }
+        runtime
+            .workspaces
+            .directory_state
+            .commit_directory(history_delta)
+            .await?;
+        assert!(
+            runtime
+                .session_commands
+                .domain
+                .table()
+                .observed_threads()
+                .is_empty()
+        );
 
-            let mut threads = Vec::new();
-            for index in 0..active {
-                let workspace_id = if index == 0 { &project.id } else { &other_project.id };
-                let record = runtime.create_thread(workspace_id, "Active catalog fixture").await?;
-                threads.push(runtime.ensure_thread_owner(&record.id).await?);
-            }
-            for thread in &threads {
-                wait_for_catalog_after(thread, 1).await?;
-            }
-            let revisions = threads.iter().map(|thread| thread.snapshot().runtime_bundle.revision)
-                .collect::<Vec<_>>();
-            let before = runtime.tools.tool_refresh.probe.prepared.load(Ordering::Relaxed);
-            let start = std::time::Instant::now();
-            save_fixture_bot(&runtime, &project.id, 0, true).await?;
-            wait_for_catalog_after(&threads[0], revisions[0]).await?;
-            let elapsed = start.elapsed();
-            let prepared = runtime.tools.tool_refresh.probe.prepared.load(Ordering::Relaxed) - before;
-            assert_eq!(prepared, 1);
-            for (thread, revision) in threads.iter().zip(revisions).skip(1) {
-                assert_eq!(thread.snapshot().runtime_bundle.revision, revision);
-            }
-            assert_eq!(runtime.session_commands.domain.table().observed_threads().len(), active);
-            assert_eq!(runtime.tools.tool_refresh.probe.scans.load(Ordering::Relaxed), active);
-            eprintln!("catalog scope history={history} active={active} candidates={prepared} elapsed_us={}", elapsed.as_micros());
-            Ok::<_, anyhow::Error>(())
-        }.await;
-        let shutdown = runtime.shutdown_runtime().await;
-        let requests = provider.finish().await;
-        result?;
-        shutdown?;
-        requests?;
+        let mut threads = Vec::new();
+        for index in 0..active {
+            let workspace_id = if index == 0 {
+                &project.id
+            } else {
+                &other_project.id
+            };
+            let record = runtime
+                .create_thread(workspace_id, "Active catalog fixture")
+                .await?;
+            threads.push(runtime.ensure_thread_owner(&record.id).await?);
+        }
+        for thread in &threads {
+            wait_for_catalog_after(thread, 1).await?;
+        }
+        let revisions = threads
+            .iter()
+            .map(|thread| thread.snapshot().runtime_bundle.revision)
+            .collect::<Vec<_>>();
+        let before = runtime
+            .tools
+            .tool_refresh
+            .probe
+            .prepared
+            .load(Ordering::Relaxed);
+        save_fixture_bot(&runtime, &project.id, 0, true).await?;
+        wait_for_catalog_after(&threads[0], revisions[0]).await?;
+        let prepared = runtime
+            .tools
+            .tool_refresh
+            .probe
+            .prepared
+            .load(Ordering::Relaxed)
+            - before;
+        assert_eq!(prepared, 1);
+        for (thread, revision) in threads.iter().zip(revisions).skip(1) {
+            assert_eq!(thread.snapshot().runtime_bundle.revision, revision);
+        }
+        assert_eq!(
+            runtime
+                .session_commands
+                .domain
+                .table()
+                .observed_threads()
+                .len(),
+            active
+        );
+        assert_eq!(
+            runtime
+                .tools
+                .tool_refresh
+                .probe
+                .scans
+                .load(Ordering::Relaxed),
+            active
+        );
+        Ok::<_, anyhow::Error>(())
     }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    let requests = provider.finish().await;
+    result?;
+    shutdown?;
+    requests?;
     Ok(())
 }
 

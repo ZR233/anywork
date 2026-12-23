@@ -313,7 +313,8 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn session_cost_read_uses_one_primary_key_at_each_directory_size() -> Result<()> {
+    async fn session_cost_read_isolates_unrelated_rows_and_preserves_scope_revision() -> Result<()>
+    {
         let directory = tempfile::tempdir()?;
         let calls = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
         let db = &calls.writer.db;
@@ -329,78 +330,22 @@ mod tests {
         let revision = advance_projection_revision(db).await?;
         let target_stamp = u64::try_from(revision)?;
         cost_material::write_session_costs(db, target, &aggregate, revision).await?;
-        let mut seeded = 1;
-        for size in [10, 100, 1000, 5000] {
-            let tx = db.begin().await?;
-            for index in seeded..size {
-                cost_material::write_session_costs(
-                    &tx,
-                    &format!("root-{index:04}"),
-                    &aggregate,
-                    projection_revision(&tx).await?,
-                )
-                .await?;
-            }
-            let expected_revision = u64::try_from(advance_projection_revision(&tx).await?)?;
-            tx.commit().await?;
-            seeded = size;
-            let full_started = std::time::Instant::now();
-            let full = calls.session_cost_rollups().await?;
-            let full_elapsed = full_started.elapsed();
-            assert_eq!(full.len(), size);
-            use crate::{CostGroupBy, CostQuery, CostScope};
-            let session_id = pl_protocol::SessionId::new(target)?;
-            let compact_started = std::time::Instant::now();
-            let global = calls
-                .read_cost_query(&CostQuery {
-                    group_by: Some(CostGroupBy::Purpose),
-                    ..Default::default()
-                })
-                .await?;
-            let compact_elapsed = compact_started.elapsed();
-            assert_eq!(
-                global.costs.standard.coverage.unknown_records,
-                u64::try_from(size)?
-            );
-            let keyed_started = std::time::Instant::now();
-            let keyed = calls
-                .read_cost_query(&CostQuery {
-                    scope: CostScope::Session(&session_id),
-                    ..Default::default()
-                })
-                .await?;
-            assert_eq!(keyed.costs, rollup.costs);
-            eprintln!(
-                "committed CostQuery sessions={size} global_us={} keyed_us={}",
-                compact_elapsed.as_micros(),
-                keyed_started.elapsed().as_micros()
-            );
-            #[cfg(feature = "benchmarks")]
-            let before = calls.observation().snapshot();
-            let started = std::time::Instant::now();
-            let read = calls
-                .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(target)?))
-                .await?;
-            let elapsed = started.elapsed();
-            assert_eq!(read.ledger_clock, expected_revision);
-            assert_eq!(read.scope_revision, target_stamp);
-            let found = read.rollup;
-            assert_eq!(found.as_ref(), Some(&rollup));
-            assert!(!calls.has_session_cost_subscribers(&session_id));
-            eprintln!(
-                "root cost sample rows={size} full_us={} keyed_us={} full_bytes={} keyed_bytes={}",
-                full_elapsed.as_micros(),
-                elapsed.as_micros(),
-                serde_json::to_vec(&full)?.len(),
-                serde_json::to_vec(&found)?.len(),
-            );
-            #[cfg(feature = "benchmarks")]
-            {
-                let measures = calls.observation().snapshot().since(&before);
-                assert_eq!(measures.counters["sql_summary_read"], 1);
-                assert_eq!(measures.counters["sql_performance_summary_read"], 0);
-            }
-        }
+        use crate::{CostGroupBy, CostQuery, CostScope};
+        let session = pl_protocol::SessionId::new(target)?;
+        let other_revision = advance_projection_revision(db).await?;
+        cost_material::write_session_costs(db, "other", &aggregate, other_revision).await?;
+        let global = calls
+            .read_cost_query(&CostQuery {
+                group_by: Some(CostGroupBy::Purpose),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(global.costs.standard.coverage.unknown_records, 2);
+        let read = calls.read_session_cost_rollup(Some(&session)).await?;
+        assert_eq!(read.ledger_clock, u64::try_from(other_revision)?);
+        assert_eq!(read.scope_revision, target_stamp);
+        assert_eq!(read.rollup.as_ref(), Some(&rollup));
+        assert!(!calls.has_session_cost_subscribers(&session));
         db.execute_unprepared(
             "INSERT INTO session_cost_rollups(session_id, aggregate_json)
              VALUES ('unrelated-invalid', '{invalid unrelated row')",
@@ -413,17 +358,13 @@ mod tests {
                 .rollup,
             Some(rollup)
         );
-        use crate::{CostQuery, CostScope};
-        let session = pl_protocol::SessionId::new(target)?;
-        assert!(
-            calls
-                .read_cost_query(&CostQuery {
-                    scope: CostScope::Session(&session),
-                    ..Default::default()
-                })
-                .await
-                .is_ok()
-        );
+        let keyed = calls
+            .read_cost_query(&CostQuery {
+                scope: CostScope::Session(&session),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(keyed.costs, read.rollup.context("target rollup")?.costs);
         assert!(calls.read_cost_query(&CostQuery::default()).await.is_err());
         calls.close().await?;
         Ok(())

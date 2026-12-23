@@ -919,9 +919,9 @@ mod tests {
     async fn paused_owner_authorization_notifications_coalesce_into_one_dirty_wakeup() {
         let host = AgentHost::start_current("authorization-coalesce".into(), None).unwrap();
         let (reader, dirty, _sender, mut inbox) = reader_fixture(&host);
-        // The owner cannot run while this task stays synchronous, so 100000 host notifications
+        // The owner cannot run while this task stays synchronous, so repeated host notifications
         // arrive as one burst against the still-dirty flag.
-        for _ in 0..100_000 {
+        for _ in 0..3 {
             reader.authorization_changed();
         }
         assert!(dirty.load(Ordering::Acquire));

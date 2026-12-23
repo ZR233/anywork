@@ -32,7 +32,6 @@ def _results(**overrides: str) -> dict[str, str]:
         "linux-native": "skipped",
         "windows-updater": "skipped",
         "pages-preview": "skipped",
-        "rust-scale": "skipped",
     }
     results.update(overrides)
     return results
@@ -179,7 +178,6 @@ class GateEvaluateTest(unittest.TestCase):
             ("code/anywork/windows/installer/anywork.iss", "windows-updater"),
             ("code/any-agent/src/lib.rs", "platform-rust-checks"),
             ("site/build.py", "pages-preview"),
-            (".github/workflows/rust-scale.yml", "rust-scale"),
         ):
             required = plan_from_paths([path], event_name="pull_request")["required_jobs"]
             self.assertIn(job, required)

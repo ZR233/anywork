@@ -1,16 +1,8 @@
-//! Manual multi-session concurrency & performance benchmark backed by a
-//! fully concurrent loopback Axum fake OpenAI Responses SSE server.
-//!
-//! **Not part of CI** — every scenario is marked `#[ignore]`. Run manually with:
-//! ```bash
-//! cargo test --release --locked -p pl-studio-runtime \
-//!     --test multi_session_perf_bench -- --ignored --nocapture
-//! ```
-
 #[expect(
     dead_code,
     reason = "reuses isolated config store helper from shared test support"
 )]
+#[path = "../tests/support/mod.rs"]
 mod support;
 
 use anyhow::{Context, Result, ensure};
@@ -497,9 +489,7 @@ fn percentile_ms(samples: &[Duration], pct: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "manual multi-session fake-server performance benchmark; not in CI"]
-async fn perf_multi_session_concurrent_throughput() -> Result<()> {
+async fn multi_session_concurrent_throughput() -> Result<()> {
     const SESSIONS: usize = 12;
     const WORKSPACES: usize = 4;
 
@@ -600,9 +590,7 @@ async fn perf_multi_session_concurrent_throughput() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "manual multi-session fake-server performance benchmark; not in CI"]
-async fn perf_noisy_neighbor_isolation() -> Result<()> {
+async fn noisy_neighbor_isolation() -> Result<()> {
     let cluster = Arc::new(BenchCluster::start(2, Duration::from_millis(2)).await?);
 
     // 1) Measure clean baseline (both cold create and resident follow-up) on workspace 1 (ws_b).
@@ -762,9 +750,7 @@ async fn perf_noisy_neighbor_isolation() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "manual multi-session fake-server performance benchmark; not in CI"]
-async fn perf_session_churn_and_subscription_cleanup() -> Result<()> {
+async fn session_churn_and_subscription_cleanup() -> Result<()> {
     const TOTAL_SESSIONS: usize = 32;
     const CONCURRENCY: usize = 8;
     const WORKSPACES: usize = 4;
@@ -829,9 +815,7 @@ async fn perf_session_churn_and_subscription_cleanup() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "manual multi-session fake-server performance benchmark; not in CI"]
-async fn perf_hot_shutdown_under_multi_session_load() -> Result<()> {
+async fn hot_shutdown_under_multi_session_load() -> Result<()> {
     const HOT_STALLED: usize = 4;
     const HOT_STREAMING: usize = 4;
 
@@ -1267,9 +1251,7 @@ async fn sum_ledger_for_keys(
     Ok(total)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "manual Issue #965 observer scaling benchmark (0/1/10/100); not in CI"]
-async fn perf_observer_fanout_scaling() -> Result<()> {
+async fn observer_fanout_scaling() -> Result<()> {
     const SESSIONS: usize = 4;
     const TURNS: usize = 3;
     // Per agent: warmup [bench:tool] = 1 tool call (in=11, out=3, r=0) + 1 text reply (in=11, out=5, r=1),
@@ -1434,9 +1416,7 @@ async fn perf_observer_fanout_scaling() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "manual Issue #965 100-agent slow subscribers & burst benchmark; not in CI"]
-async fn perf_hundred_agents_slow_subscribers_and_burst() -> Result<()> {
+async fn hundred_agents_slow_subscribers_and_burst() -> Result<()> {
     const AGENTS: usize = 100;
     const SETUP_BATCH: usize = 16;
     // Per agent: single barriered [bench:burst100] text reply (in=11, out=5, r=1).
@@ -1745,9 +1725,7 @@ async fn perf_hundred_agents_slow_subscribers_and_burst() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "manual Issue #965 3-minute RSS soak benchmark; not in CI"]
-async fn perf_three_minute_rss_soak() -> Result<()> {
+async fn three_minute_rss_soak() -> Result<()> {
     const POOL_SESSIONS: usize = 8;
     const SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
     let duration_secs: u64 = std::env::var("ANYWORK_SOAK_SECS")
@@ -1923,4 +1901,32 @@ async fn perf_three_minute_rss_soak() -> Result<()> {
         ledger.admission_gap_count
     );
     Ok(())
+}
+
+fn main() -> Result<()> {
+    let scenario = std::env::args().skip(1).find(|s| s != "--bench");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(8)
+        .enable_all()
+        .build()?;
+    match scenario.as_deref() {
+        Some("multi_session_concurrent_throughput") => {
+            runtime.block_on(multi_session_concurrent_throughput())
+        }
+        Some("noisy_neighbor_isolation") => runtime.block_on(noisy_neighbor_isolation()),
+        Some("session_churn_and_subscription_cleanup") => {
+            runtime.block_on(session_churn_and_subscription_cleanup())
+        }
+        Some("hot_shutdown_under_multi_session_load") => {
+            runtime.block_on(hot_shutdown_under_multi_session_load())
+        }
+        Some("observer_fanout_scaling") => runtime.block_on(observer_fanout_scaling()),
+        Some("hundred_agents_slow_subscribers_and_burst") => {
+            runtime.block_on(hundred_agents_slow_subscribers_and_burst())
+        }
+        Some("three_minute_rss_soak") => runtime.block_on(three_minute_rss_soak()),
+        _ => anyhow::bail!(
+            "select a scenario: multi_session_concurrent_throughput, noisy_neighbor_isolation, session_churn_and_subscription_cleanup, hot_shutdown_under_multi_session_load, observer_fanout_scaling, hundred_agents_slow_subscribers_and_burst, three_minute_rss_soak"
+        ),
+    }
 }

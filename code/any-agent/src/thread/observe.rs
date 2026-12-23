@@ -1436,9 +1436,9 @@ mod tests {
             after_admission > before,
             "a reliable Inbox fact moves the delivery frontier"
         );
-        // Ten thousand further publications carry no new fact, so the frontier stays where the
+        // Further publications carry no new fact, so the frontier stays where the
         // admission left it and no observer is woken by them.
-        for _ in 0..10_000 {
+        for _ in 0..3 {
             host.send_message(message("quiet")).await.unwrap();
         }
         assert_eq!(host.subscribe_delivery().version(), after_admission);

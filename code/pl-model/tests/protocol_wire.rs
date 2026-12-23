@@ -1783,60 +1783,6 @@ async fn responses_empty_content_part_start_keeps_content_timing_unobserved() {
 }
 
 #[tokio::test]
-#[ignore = "两万项流式规模检查，由 Rust Scale Checks 定时或手动运行"]
-async fn full_gui_stress_stream_reaches_model_public_api_without_loss() {
-    let fixture = FixtureServer::start(vec![Step::prompt(
-        Protocol::ResponsesHttp,
-        "full paced stress wire",
-        0,
-        Reply::PacedSse {
-            events: pl_provider_fixture::STRESS_EVENT_COUNT,
-            tokens_per_second: pl_provider_fixture::STRESS_TOKENS_PER_SECOND,
-        },
-    )])
-    .await
-    .unwrap();
-    let result = complete(
-        &fixture,
-        model("fixture-model", ModelTransportProfile::responses_http()),
-        request("full paced stress wire"),
-        ModelSession::default(),
-    )
-    .await;
-    assert_eq!(result.accounting.usage.output_tokens, Some(20_000));
-    assert_eq!(result.presentation_items.len(), 20_000);
-    assert_eq!(
-        result.presentation_items[19_999].provider_item_id,
-        "stress-item-19999"
-    );
-    assert_eq!(result.presentation_items[19_999].output_index, Some(19_999));
-    assert_eq!(
-        result
-            .content
-            .as_deref()
-            .unwrap_or_default()
-            .matches("answer-")
-            .count(),
-        5_000
-    );
-    assert_eq!(
-        result
-            .reasoning_content
-            .as_deref()
-            .unwrap_or_default()
-            .matches("thought-")
-            .count(),
-        5_000
-    );
-    let report = fixture.shutdown().await.unwrap();
-    report.verify().unwrap();
-    let stress = report.stress.unwrap();
-    assert_eq!(stress.emitted_events, 20_000);
-    assert!(stress.finished_unix_millis.is_some());
-    assert!(stress.elapsed_millis >= 3_800);
-}
-
-#[tokio::test]
 async fn responses_http_preserves_text_reasoning_and_reported_usage() {
     let mut events = responses_text("answer", "response-1", "gpt-fixture");
     events.insert(

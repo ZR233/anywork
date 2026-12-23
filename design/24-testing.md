@@ -15,15 +15,15 @@
 | Rust 质量与协议语义 | 在 Linux 容器内执行格式、静态检查与工作区集成验证。主要 crate 将集成用例收拢为 `tests/integration.rs`，CI 测试启用 `/tmp` tmpfs，并行验证多发行版 PackageKit 更新。Windows 与 macOS 分别在各自宿主上对 `any-agent` 的无默认 feature 配置执行 `cargo check`，并对工作区全部 Cargo targets 执行 Clippy。 |
 | 前端静态、生成与边界 | 单遍解析检查（`--all`）同步校验 SDK-only 边界与 UI 导入闭包，并执行格式、静态分析及 GUI 生成产物与代码一致性检查，不引入原生窗口依赖 |
 | Linux 桌面与原生集成 | 由上游准备作业集中构建验收工具、桥接库、辅助进程与模拟服务，经校验后分发给桌面分片与原生生命周期作业只读消费 |
-| Pages 预览与 Rust Scale | PR 改动命中对应路径时，由同一质量门禁构建站点预览或运行规模检查。Pages 部署及 Rust Scale 定时和手动入口各自独立调度。 |
+| Pages 预览 | PR 改动命中对应路径时，由质量门禁构建站点预览。Pages 部署独立调度。 |
 
-同一 PR 的新提交会取消尚未完成的旧运行，包括路径触发的 Pages 预览和 Rust Scale 作业。作业路径条件在工作流启动后判定，撤回相关改动也会触发取消。主分支推送与合并队列对每次运行使用独立标识。
+同一 PR 的新提交会取消尚未完成的旧运行，包括路径触发的 Pages 预览作业。作业路径条件在工作流启动后判定，撤回相关改动也会触发取消。主分支推送与合并队列对每次运行使用独立标识。
 
 Windows 和 macOS 的静态检查独立于 Linux 构件准备。两平台的完整应用构建与打包由 [RC 和正式发布](23-release-update.md) 承担，原生行为可按场景单独验证。
 
 Windows 更新相关变更在 PR 质量门禁中运行隔离安装场景。测试用 Inno Setup 编译生产安装脚本，安装两份合成版本，验证旧进程存活期间仍保留旧安装，退出后完成替换并按更新模式启动新版。
 
-Linux 的工程工具与 helper 分开准备：`linux-inputs` 只构建并共享同次运行的 xtask，`gui-generated` 在工具就绪后即可执行；`remote-helpers` 恢复该工具并构建两个 Linux musl 架构的 helper，与生成检查并行。桌面与原生集成同时等待工具、helper 和 `linux-test-inputs` 的共享测试输入。各作业继续校验构件的来源及适用环境，最终门禁要求路径计划选中的 helper 作业成功；仅生成相关变更不触发 helper。Rust、Flutter 与规模检查不等待 helper。
+Linux 的工程工具与 helper 分开准备：`linux-inputs` 只构建并共享同次运行的 xtask，`gui-generated` 在工具就绪后即可执行；`remote-helpers` 恢复该工具并构建两个 Linux musl 架构的 helper，与生成检查并行。桌面与原生集成同时等待工具、helper 和 `linux-test-inputs` 的共享测试输入。各作业继续校验构件的来源及适用环境，最终门禁要求路径计划选中的 helper 作业成功；仅生成相关变更不触发 helper。Rust 与 Flutter不等待 helper。
 
 桌面集成测试通过动态发现与确定性分片执行，各分片无重叠且完整覆盖同一待测集合，不另行维护第二份场景清单。桌面 `smoke` 子集保留基础跨层等待场景；`full` 子集覆盖全部受控桌面集成场景；需要真实外部账号与网络的场景（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`、`session_draft_native_live`）仅在提供对应环境变量与授权条件时显式启用，不依赖运行期跳过伪装通过。
 `test-project --list` 与执行只使用 `code/anywork/integration_test` 当前发现的 case；请求不存在的 case 会直接以 `unknown desktop case` 失败，不回退到其他场景或空成功。
@@ -59,7 +59,30 @@ Linux CI 的桌面与原生作业在每次独立运行编号下创建隔离输�
 
 迁移矩阵在存储准入边界验证输入拒绝、错误类型和原始字节，完整 runtime 保留代表性的备份与重启旅程。夹具通过真实存储 owner 准备所需事实，批量提交准备数据后再开始被测迁移事务；跨迁移窗口和故障回滚用例保留对应样本。隔离 runtime 夹具显式关闭默认用户技能目录扫描，所需额外技能放入各自的临时根目录。
 
-日常 Rust 检查使用有界样本保护流式身份与顺序，以及 Current/History 的独立查询、持久化与冷恢复。索引查询在小数据集上验证候选行数、正文延迟读取及资源释放，十万条记录的工作量验证保留在规模入口。完整两万项模型流、两千项 Current/History 和十万条记录索引检查由 `Rust Scale Checks` 定时、手动运行。PR 改动涉及规模工作流时，`PR Quality Gate` 调用同一个入口。普通工作区测试将这些完整规模用例明确报告为 ignored，专用入口显式选择执行。
+日常 Rust 测试使用有界样本保护流式身份与顺序、Current/History 的独立查询、持久化与冷恢复。索引查询验证候选行数、正文延迟读取及资源释放。大规模数据、吞吐量、延迟和资源测量放在所属 crate 的 `benches/`，通过公开接口手动运行，CI 不执行基准。
+
+#### 本地 Rust 基准
+
+日常测试保留能区分正确与错误的最小输入。分页要跨页，去重要有重复，关闭要覆盖尚未完成的请求。测试只用超时防止挂起，不以吞吐量、墙钟耗时或 RSS 判定功能是否正确。外部设备、账号和系统服务的条件验收仍可使用 `#[ignore]`。
+
+每个基准使用独立的 Cargo target，显式启用 `benchmarks`。从仓库根目录选择一个场景运行，长时间负载单独启动，避免其他任务干扰测量。
+
+```sh
+cargo bench --locked -p any-agent --features benchmarks --bench messaging -- inbox
+cargo bench --locked -p any-agent --features benchmarks --bench step_batch
+cargo bench --locked -p pl-model --features benchmarks --bench model_stream
+cargo bench --locked -p pl-tool --features benchmarks --bench session_removal
+cargo bench --locked -p pl-studio-session --features benchmarks --bench work_pages
+cargo bench --locked -p pl-studio-runtime --features benchmarks --bench conversation_history
+cargo bench --locked -p pl-studio-runtime --features benchmarks --bench multi_session -- multi_session_concurrent_throughput
+cargo bench --locked -p pl-studio-cli --features benchmarks --bench many_agents
+```
+
+- `messaging` 通过 AgentHost 测量消息接收和快照读取。另可选择 `latency`、`pressure`、`memory`、`sustained`。内部锁、队列分配和线程调度不作为公开指标。
+- `model_stream` 使用本地供应商发送两万项流，`conversation_history` 检查两千项输出和冷恢复。模拟供应商有意控制输出速率，耗时包含等待。
+- `work_pages` 默认构造十万个工作项和 16 MiB 工具结果，测量事件、时间线及工作组分页。可用 `ANYWORK_WORK_SCALE_MEMBERS` 和 `ANYWORK_WORK_SCALE_RESULT_BYTES` 改变输入。SQLite 索引访问和正文延迟加载由小样本回归保护。
+- `multi_session` 还可选择 `noisy_neighbor_isolation`、`session_churn_and_subscription_cleanup`、`hot_shutdown_under_multi_session_load`、`observer_fanout_scaling`、`hundred_agents_slow_subscribers_and_burst`、`three_minute_rss_soak`。RSS 观测依赖 Linux 的 `/proc`。
+- `many_agents` 经 `anywk` 执行 2,312 次模拟推理并核对导出。统计管线的 Criterion 参数和目录要求见[基准说明](../code/pl-studio-runtime/benches/README.md)。
 
 ### 24.1.2 Waiting 集成流程
 
