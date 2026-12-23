@@ -340,7 +340,7 @@ impl PlacementWindow {
                 }
                 continue;
             }
-            if owner.is_none() && !refs.transient.contains(&id) {
+            if owner.is_none() && !refs.is_transient(&id) {
                 if !refs.live.contains(&fact_turn_id) {
                     self.forget_fact(&id);
                     continue;
@@ -400,6 +400,9 @@ pub(super) struct References<'a> {
     running: BTreeSet<String>,
     /// Identities whose lightweight placement `Fact` must survive while the referenced Turn/record exists.
     transient: BTreeSet<String>,
+    // The final receipt repeats independently sealed parts of the running request.
+    // Keep their placement until reconciliation, without pinning their bodies.
+    presentation_prefix: Option<String>,
     /// Identities whose full `ExecutionItem` body is still mutable or needed by in-flight transitions.
     body_pinned: BTreeSet<String>,
 }
@@ -428,8 +431,16 @@ impl References<'_> {
             .map(|a| a.turn_id.as_str())
     }
 
+    fn is_transient(&self, id: &str) -> bool {
+        self.transient.contains(id)
+            || self
+                .presentation_prefix
+                .as_ref()
+                .is_some_and(|prefix| id.starts_with(prefix))
+    }
+
     pub(super) fn contains(&self, id: &str) -> bool {
-        self.transient.contains(id) || self.owner(id).is_some()
+        self.is_transient(id) || self.owner(id).is_some()
     }
 }
 
@@ -496,6 +507,11 @@ pub(super) fn retained_identities(state: &ThreadSnapshot) -> References<'_> {
         live,
         running,
         transient,
+        presentation_prefix: state
+            .attempts
+            .last()
+            .filter(|attempt| attempt.status == any_agent::thread::AttemptStatus::Running)
+            .map(|attempt| super::super::order::presentation_prefix(&attempt.attempt_id)),
         body_pinned,
     }
 }
@@ -544,11 +560,27 @@ mod tests {
         assert!(!window.items().contains_key(&call));
         assert!(window.has_fact(&call));
 
-        add(&mut window, "old".into(), 2);
+        use any_agent::thread::{AttemptStatus, RequestAttempt};
+        state.attempts = [RequestAttempt::new(
+            "turn".into(),
+            "a:b".into(),
+            1,
+            AttemptStatus::Running,
+        )]
+        .into();
+        let member = crate::thread_projection::order::presentation_id("a:b", 0, "first", None);
+        add(&mut window, member.clone(), 2);
+        window.mark_sealed(&member, true);
+        add(&mut window, "old".into(), 3);
         for i in 0..LIVE_ITEM_WINDOW {
-            add(&mut window, format!("item-{i}"), i as u64 + 3);
+            add(&mut window, format!("item-{i}"), i as u64 + 4);
         }
         window.retain(&retained_identities(&state), &mut previews);
+        assert!(window.is_sealed(&member));
+        assert!(!window.items().contains_key(&member));
+        std::sync::Arc::make_mut(&mut state.attempts)[0].status = AttemptStatus::Committed;
+        window.retain(&retained_identities(&state), &mut previews);
+        assert!(!window.is_sealed(&member));
         assert!(!window.has_fact("old"));
         assert!(window.has_fact("item-0"));
         assert!(window.has_fact(&call));
