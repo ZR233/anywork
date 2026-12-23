@@ -144,9 +144,7 @@ pub(crate) fn validate_context(
         route.reasoning_config(),
     );
     if let Err(error) = model.validate_context_origin(&snapshot.context) {
-        if route.endpoint.chatgpt_subscription().is_none()
-            || !crate::context_preparation::contains_checkpoint(&snapshot.context)
-        {
+        if !crate::context_preparation::contains_checkpoint(&snapshot.context) {
             return Err(error.into());
         }
         // Defer incompatible checkpoints to retained-history recovery before admission.
@@ -215,7 +213,7 @@ impl NativeModelConfiguration {
         locations: Arc<dyn pl_model::files::LocationResolver>,
         thread_modes: &crate::mode::ThreadModeManager,
         instructions: Arc<crate::InstructionCatalog>,
-        checkpoint_history: std::sync::Weak<crate::session::NativeResources>,
+        checkpoint_history: crate::context_preparation::CheckpointHistory,
     ) -> Result<Self> {
         let mut inputs = vec![config_owner.subscribe_native_tools()?];
         if let Some(key) = model_dependency_key(snapshot)? {

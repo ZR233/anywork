@@ -10,7 +10,7 @@ pub(crate) fn configured_model(
     locations: Option<std::sync::Arc<dyn pl_model::files::LocationResolver>>,
     instructions: std::sync::Arc<crate::instruction::InstructionCatalog>,
     config_owner: Option<&crate::config::ConfigRuntime>,
-    checkpoint_history: std::sync::Weak<crate::session::NativeResources>,
+    checkpoint_history: crate::context_preparation::CheckpointHistory,
 ) -> Result<RuntimeModel> {
     let key = model_identity(route);
     let runtime = match config_owner {

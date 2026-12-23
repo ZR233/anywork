@@ -1,6 +1,6 @@
 //! Model-bound context preparation and compaction admission.
 use std::collections::BTreeMap;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use any_agent::{
     model::{ModelError, ModelFailureKind},
@@ -20,10 +20,9 @@ use pl_model::{
 };
 
 use crate::instruction::{InstructionCatalog, StandalonePurpose};
-use crate::session::NativeResources;
 
 use super::checkpoint_recovery::{
-    contains_checkpoint, missing_pair, preserve_with_advice, retained_pair,
+    CHECKPOINT_SOURCE, CheckpointHistory, contains_checkpoint, missing_pair, preserve_with_advice,
 };
 
 use super::facts::{RESIDENT_SOURCE, current_facts, is_tool_sdk_source, resident_fact};
@@ -56,7 +55,7 @@ pub(crate) fn preparer(
     modes: Option<crate::mode::ThreadModeManager>,
     instructions: Arc<InstructionCatalog>,
 ) -> ContextPreparer {
-    preparer_with_history(route, model, modes, instructions, Weak::new())
+    preparer_with_history(route, model, modes, instructions, Default::default())
 }
 
 /// Binds the policy to the same frozen route as the main model session.
@@ -65,11 +64,10 @@ pub(crate) fn preparer_with_history(
     model: ThreadModel,
     modes: Option<crate::mode::ThreadModeManager>,
     instructions: Arc<InstructionCatalog>,
-    checkpoint_history: Weak<NativeResources>,
+    checkpoint_history: CheckpointHistory,
 ) -> ContextPreparer {
     let instruction_binding = instruction_binding(route, &model);
     ContextPreparer::new(StudioCompaction {
-        recover_native_checkpoint: route.endpoint.chatgpt_subscription().is_some(),
         checkpoint_history,
         model,
         modes,
@@ -93,8 +91,7 @@ pub(crate) fn preparer_with_history(
 }
 
 struct StudioCompaction {
-    recover_native_checkpoint: bool,
-    checkpoint_history: Weak<NativeResources>,
+    checkpoint_history: CheckpointHistory,
     model: ThreadModel,
     modes: Option<crate::mode::ThreadModeManager>,
     reasoning_effort: Option<String>,
@@ -143,13 +140,14 @@ impl ContextPreparationHook for StudioCompaction {
             *commit.instruction_binding = instruction_repair.binding;
         }
         commit.mutations.retain(|mutation| match mutation {
-            ExtensionMutation::Put { id, .. } => id == LATEST_RECEIPT,
+            ExtensionMutation::Put { id, .. } => id == LATEST_RECEIPT || id == CHECKPOINT_SOURCE,
             // A skill loaded again during inference belongs to the new window.
             ExtensionMutation::Delete {
                 id,
                 expected_revision,
             } => request.extensions.get(id).is_some_and(|entry| {
-                entry.revision == *expected_revision && entry.payload.format() == SKILL_VIEW_FORMAT
+                entry.revision == *expected_revision
+                    && (entry.payload.format() == SKILL_VIEW_FORMAT || id == CHECKPOINT_SOURCE)
             }),
         });
         instruction_repair.mutations.append(commit.mutations);
@@ -279,9 +277,9 @@ impl StudioCompaction {
             super::targets::refresh(&request, &mut facts).await;
             super::capabilities::refresh(&request, &mut facts).await;
         }
-        inputs.include_keys(&frozen, &[LATEST_RECEIPT]);
-        let recovery = if self.recover_native_checkpoint
-            && contains_checkpoint(&request.committed_context)
+        inputs.include_keys(&frozen, &[LATEST_RECEIPT, CHECKPOINT_SOURCE]);
+        let source = frozen.get(CHECKPOINT_SOURCE);
+        let recovery = if contains_checkpoint(&request.committed_context)
             && self
                 .model
                 .validate_context_origin(&request.committed_context)
@@ -291,9 +289,9 @@ impl StudioCompaction {
                 return Err(missing_pair());
             }
             Some(
-                retained_pair(&self.checkpoint_history, &request.committed_context)
-                    .await
-                    .ok_or_else(missing_pair)?,
+                self.checkpoint_history
+                    .load(request.runtime_epoch, source)
+                    .await?,
             )
         } else {
             None
@@ -376,9 +374,9 @@ impl StudioCompaction {
             });
         model_request.attempt_id = call.inference_id.clone();
         model_request.stream = Some(members);
-        let result = if let Some((before, after)) = recovery {
+        let result = if let Some(history) = recovery {
             self.model
-                .compact_from_retained_context(model_request, self.options.clone(), &before, &after)
+                .compact_from_retained_context(model_request, self.options.clone(), &history)
                 .await
                 .map_err(preserve_with_advice)
         } else {
@@ -401,6 +399,22 @@ impl StudioCompaction {
                     }
                     .into(),
                 );
+                let archive = match self
+                    .checkpoint_history
+                    .stage(
+                        request.runtime_epoch,
+                        source,
+                        &request.committed_context,
+                        &result.replacement,
+                    )
+                    .await
+                {
+                    Ok(mutation) => mutation,
+                    Err(error) => {
+                        receipt.error = Some(error.to_string());
+                        return failure_with_receipt(error, previous, receipt);
+                    }
+                };
                 let mut rejected = receipt.clone();
                 rejected.error =
                     Some("context preparation candidate was cancelled or rejected".into());
@@ -416,6 +430,7 @@ impl StudioCompaction {
                     mutations: instruction_repair
                         .mutations
                         .into_iter()
+                        .chain(archive)
                         .chain(skill_clears)
                         .chain(std::iter::once(mutation))
                         .collect(),

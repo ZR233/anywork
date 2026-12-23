@@ -237,13 +237,11 @@ impl StudioThreadFactory {
     pub(crate) fn checkpoint_history(
         &self,
         id: &str,
-    ) -> std::sync::Weak<crate::session::NativeResources> {
-        self.scopes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .cloned()
-            .unwrap_or_default()
+    ) -> crate::context_preparation::CheckpointHistory {
+        crate::context_preparation::CheckpointHistory::new(
+            self.services.store.conversation_registry(),
+            id,
+        )
     }
 
     pub(crate) fn notify_lsp_binding_changed(&self) {

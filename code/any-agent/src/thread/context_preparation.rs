@@ -7,6 +7,8 @@ use std::{collections::BTreeMap, fmt, future::Future};
 /// Frozen full request preview and committed history. New input is previewed, never consumed.
 #[derive(Debug, Clone)]
 pub struct ContextPreparationRequest {
+    /// Identifies the live owner of the committed context, including after cold restore.
+    pub runtime_epoch: current::RuntimeEpoch,
     pub model: ModelRequest,
     /// The Turn's initiating input while it is still pending admission.
     /// Later steps and steering do not turn a consumed input into a new initiation.
@@ -343,6 +345,7 @@ impl Owner {
             None => None,
         };
         let request = ContextPreparationRequest {
+            runtime_epoch: self.runtime_epoch,
             turn_input: self
                 .state
                 .turns

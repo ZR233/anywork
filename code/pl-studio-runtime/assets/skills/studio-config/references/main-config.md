@@ -264,8 +264,15 @@ on Responses. Subscriptions use the [public inference route](https://developers.
 Use `"enabled"` to request native compaction explicitly. A failed native request
 leaves context in place and does not start a second request for a text summary.
 Use `"disabled"` for text summaries. Existing checkpoints still require the
-same account, credential binding, model and protocol for replay. Both methods
-consume usage.
+same account, credential binding, model and protocol for direct replay. Both
+methods consume usage.
+
+Switching models alone makes no request. When the new model cannot replay an
+existing native checkpoint, the next send uses the target model to summarize
+the verified conversation history once. This sends the necessary original
+messages to the target provider and consumes additional usage. The original
+encrypted checkpoint stays local to its source. If the history cannot be
+verified, switch back to the original model or start a new conversation.
 
 Only Responses routes are affected. To verify the setting, reload after a file
 edit or reopen the saved Settings account, then check the actual implementation

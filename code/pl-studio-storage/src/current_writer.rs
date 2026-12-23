@@ -416,6 +416,28 @@ impl CurrentWriter {
         })
     }
 
+    /// Stage the exact revision pair on this writer without publishing a replacement.
+    pub async fn retain_compaction(
+        &self,
+        before: any_agent::context::ContextSnapshot,
+        after: any_agent::context::ContextSnapshot,
+    ) -> Result<super::current_file::CompactionPaths> {
+        self.file.retain_compaction(before, after).await
+    }
+
+    /// Restore only the paths selected by the active Thread, newest first.
+    pub async fn restore_compactions(
+        &self,
+        paths: &[super::current_file::CompactionPaths],
+    ) -> Result<
+        Vec<(
+            any_agent::context::ContextSnapshot,
+            any_agent::context::ContextSnapshot,
+        )>,
+    > {
+        self.file.restore_compactions(paths).await
+    }
+
     pub fn directory(&self) -> &std::path::Path {
         self.file.directory()
     }

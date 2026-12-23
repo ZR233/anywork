@@ -2,7 +2,7 @@
 //! A compaction/reorder creates a new path, sharing retained payloads by digest.
 use super::*;
 use crate::sqlite_file::{SqliteFileMode, sqlite_file_options};
-use any_agent::context::{ContextRecord, ContextRecords};
+use any_agent::context::{ContextRecord, ContextRecords, ContextSnapshot};
 use sea_orm::{
     ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait,
     sqlx::sqlite::SqliteSynchronous,
@@ -110,7 +110,182 @@ pub async fn read_head(directory: &std::path::Path) -> Result<Option<Vec<u8>>> {
     Ok(head)
 }
 
+fn append_path(
+    records: &ContextRecords,
+    previous: PathIndex,
+    additions: &mut Vec<Addition>,
+) -> Result<Option<String>> {
+    let (mut leaf, start) = if records.starts_with(&previous.records) {
+        (previous.leaf, previous.records.len())
+    } else {
+        (None, 0)
+    };
+
+    for record in records.iter().skip(start) {
+        let payload = serde_json::to_vec(record)?;
+        let digest = key(&payload);
+        let id = node_id(leaf.as_deref(), &digest);
+        additions.push(Addition {
+            id: id.clone(),
+            parent: leaf,
+            digest,
+            payload,
+        });
+        leaf = Some(id);
+    }
+
+    Ok(leaf)
+}
+
+async fn insert_records(tx: &sea_orm::DatabaseTransaction, additions: Vec<Addition>) -> Result<()> {
+    for Addition {
+        id,
+        parent,
+        digest,
+        payload,
+    } in additions
+    {
+        tx.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            "INSERT INTO records(digest,payload) VALUES (?,?) ON CONFLICT(digest) DO NOTHING",
+            [digest.clone().into(), payload.into()],
+        ))
+        .await?;
+        tx.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            "INSERT INTO nodes(id,parent,digest) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING",
+            [id.into(), parent.into(), digest.into()],
+        ))
+        .await?;
+    }
+
+    Ok(())
+}
+
+async fn restore_path(
+    db: &DatabaseConnection,
+    leaf: String,
+    count: usize,
+) -> Result<ContextRecords> {
+    let rows = db
+        .query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            "WITH RECURSIVE path(id,parent,digest) AS (
+               SELECT id,parent,digest FROM nodes WHERE id=?
+               UNION SELECT n.id,n.parent,n.digest FROM nodes n JOIN path p ON n.id=p.parent
+             ) SELECT p.id,p.parent,r.payload FROM path p JOIN records r ON r.digest=p.digest",
+            [leaf.clone().into()],
+        ))
+        .await?;
+    ensure!(rows.len() == count, "incomplete context journal");
+
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut path = HashMap::new();
+        for row in rows {
+            let id: String = row.try_get_by_index(0)?;
+            let parent: Option<String> = row.try_get_by_index(1)?;
+            let bytes: Vec<u8> = row.try_get_by_index(2)?;
+            ensure!(
+                node_id(parent.as_deref(), &key(&bytes)) == id,
+                "context record digest mismatch"
+            );
+            path.insert(
+                id,
+                (parent, serde_json::from_slice::<ContextRecord>(&bytes)?),
+            );
+        }
+        let mut cursor = Some(leaf);
+        let mut records = Vec::with_capacity(path.len());
+        while let Some(id) = cursor {
+            let (parent, record) = path.remove(&id).context("broken context path")?;
+            records.push(record);
+            cursor = parent;
+        }
+        records.reverse();
+        Ok(ContextRecords::from(records))
+    })
+    .await?
+}
+
+/// A path is meaningful only in the owning Thread's journal. Sharing a digest
+/// never gives a caller authority to read another Thread's records.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ContextPath {
+    revision: u64,
+    leaf: String,
+    count: usize,
+}
+
+impl ContextPath {
+    fn retain(
+        context: ContextSnapshot,
+        previous: PathIndex,
+        additions: &mut Vec<Addition>,
+    ) -> Result<Self> {
+        Ok(Self {
+            revision: context.revision,
+            leaf: append_path(&context.records, previous, additions)?
+                .context("empty retained context")?,
+            count: context.records.len(),
+        })
+    }
+
+    async fn restore(&self, db: &DatabaseConnection) -> Result<ContextSnapshot> {
+        Ok(ContextSnapshot {
+            revision: self.revision,
+            records: restore_path(db, self.leaf.clone(), self.count).await?,
+        })
+    }
+}
+
+/// Exact before/after paths pinned by a committed compaction, newest last.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactionPaths {
+    before: ContextPath,
+    after: ContextPath,
+}
+
 impl CurrentFile {
+    /// Stage immutable nodes under the same writer lock as Current. Only the host's
+    /// subsequent Current commit can make a reference to this pair active.
+    pub(crate) async fn retain_compaction(
+        &self,
+        before: ContextSnapshot,
+        after: ContextSnapshot,
+    ) -> Result<CompactionPaths> {
+        let index = self.index.lock().await;
+        let previous = index.clone();
+        let (paths, additions) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut additions = Vec::new();
+            let before = ContextPath::retain(before, previous, &mut additions)?;
+            let after = ContextPath::retain(after, PathIndex::default(), &mut additions)?;
+            Ok((CompactionPaths { before, after }, additions))
+        })
+        .await??;
+        let db = connect(&self.directory, SqliteFileMode::ReadWrite).await?;
+        let tx = db.begin().await?;
+        insert_records(&tx, additions).await?;
+        tx.commit().await?;
+        db.close().await?;
+        Ok(paths)
+    }
+
+    pub(crate) async fn restore_compactions(
+        &self,
+        paths: &[CompactionPaths],
+    ) -> Result<Vec<(ContextSnapshot, ContextSnapshot)>> {
+        let db = connect(&self.directory, SqliteFileMode::ReadOnly).await?;
+        let mut pairs = Vec::with_capacity(paths.len());
+        for path in paths.iter().rev() {
+            pairs.push((
+                path.before.restore(&db).await?,
+                path.after.restore(&db).await?,
+            ));
+        }
+        db.close().await?;
+        Ok(pairs)
+    }
+
     pub(super) async fn prepare(&self, current: Arc<ThreadCurrent>) -> Result<Candidate<'_>> {
         let index = self.index.lock().await;
         let previous = index.clone();
@@ -123,24 +298,8 @@ impl CurrentFile {
                 preview.execution.is_some()
             });
             let records = std::mem::take(&mut checkpoint.state.context.records);
-            let (mut leaf, start) = if records.starts_with(&previous.records) {
-                (previous.leaf, previous.records.len())
-            } else {
-                (None, 0)
-            };
             let mut additions = Vec::new();
-            for record in records.iter().skip(start) {
-                let payload = serde_json::to_vec(record)?;
-                let digest = key(&payload);
-                let id = node_id(leaf.as_deref(), &digest);
-                additions.push(Addition {
-                    id: id.clone(),
-                    parent: leaf,
-                    digest,
-                    payload,
-                });
-                leaf = Some(id);
-            }
+            let leaf = append_path(&records, previous, &mut additions)?;
             let head = Head {
                 schema_version: VERSION,
                 checkpoint,
@@ -187,23 +346,7 @@ impl CurrentFile {
             tx.execute_unprepared("CREATE TABLE IF NOT EXISTS records (digest TEXT PRIMARY KEY, payload BLOB NOT NULL) WITHOUT ROWID").await?;
             tx.execute_unprepared("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, parent TEXT REFERENCES nodes(id), digest TEXT NOT NULL REFERENCES records(digest)) WITHOUT ROWID").await?;
             tx.execute_unprepared("CREATE TABLE IF NOT EXISTS checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), head BLOB NOT NULL)").await?;
-            for Addition {
-                id,
-                parent,
-                digest,
-                payload,
-            } in additions
-            {
-                tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
-                    "INSERT INTO records(digest,payload) VALUES (?,?) ON CONFLICT(digest) DO NOTHING",
-                    [digest.clone().into(), payload.into()])).await?;
-                tx.execute_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Sqlite,
-                    "INSERT INTO nodes(id,parent,digest) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING",
-                    [id.into(), parent.into(), digest.into()],
-                ))
-                .await?;
-            }
+            insert_records(&tx, additions).await?;
             tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
                 "INSERT INTO checkpoint(id,head) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET head=excluded.head",
                 [bytes.as_slice().into()])).await?;
@@ -296,45 +439,8 @@ pub(super) async fn restore_head(
     );
     if let Some(leaf) = head.leaf {
         let db = connect(directory, SqliteFileMode::ReadOnly).await?;
-        let rows = db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Sqlite,
-                "WITH RECURSIVE path(id,parent,digest) AS (
-               SELECT id,parent,digest FROM nodes WHERE id=?
-               UNION SELECT n.id,n.parent,n.digest FROM nodes n JOIN path p ON n.id=p.parent
-             ) SELECT p.id,p.parent,r.payload FROM path p JOIN records r ON r.digest=p.digest",
-                [leaf.clone().into()],
-            ))
-            .await?;
+        head.checkpoint.state.context.records = restore_path(&db, leaf, head.count).await?;
         db.close().await?;
-        ensure!(rows.len() == head.count, "incomplete context journal");
-        head.checkpoint.state.context.records =
-            tokio::task::spawn_blocking(move || -> Result<_> {
-                let mut path = HashMap::new();
-                for row in rows {
-                    let id: String = row.try_get_by_index(0)?;
-                    let parent: Option<String> = row.try_get_by_index(1)?;
-                    let bytes: Vec<u8> = row.try_get_by_index(2)?;
-                    ensure!(
-                        node_id(parent.as_deref(), &key(&bytes)) == id,
-                        "context record digest mismatch"
-                    );
-                    path.insert(
-                        id,
-                        (parent, serde_json::from_slice::<ContextRecord>(&bytes)?),
-                    );
-                }
-                let mut cursor = Some(leaf);
-                let mut records = Vec::with_capacity(path.len());
-                while let Some(id) = cursor {
-                    let (parent, record) = path.remove(&id).context("broken context path")?;
-                    records.push(record);
-                    cursor = parent;
-                }
-                records.reverse();
-                Ok(ContextRecords::from(records))
-            })
-            .await??;
     }
     head.checkpoint.validate(thread_id)?;
     Ok(head.checkpoint)

@@ -1,73 +1,125 @@
-//! Read only authoritative before/after pairs from the current Thread incarnation.
-
+//! The active extension pins paths in the same Thread journal as the live context.
+//! A failed candidate may leave unreferenced nodes, never an active source pointer.
+use super::compaction::receipt_error;
+use any_agent::thread::current::RuntimeEpoch;
 use any_agent::{
-    context::{ContextContent, ContextRecord, ContextSnapshot},
+    context::{ContextSnapshot, OpaquePayload, ReplaceContext},
     model::{ModelError, ModelFailureKind},
-    thread::{ContextReplacement, ContextReplacementReason},
+    thread::extensions::{ExtensionMutation, ExtensionRecord},
 };
-use std::sync::{PoisonError, Weak};
+use anyhow::Context;
+use pl_model::runtime::ThreadModel;
+use pl_studio_session::conversation_store::ConversationRegistry;
+use pl_studio_storage::{current_file::CompactionPaths, current_writer::CurrentWriter};
+use std::sync::Arc;
 
-use crate::session::NativeResources;
+pub(super) const CHECKPOINT_SOURCE: &str = "studio.compaction.source";
+const FORMAT: &str = "pl.studio.compaction.source";
 
-fn is_checkpoint(record: &ContextRecord) -> bool {
-    record.content.iter().any(|content| {
-        matches!(content, ContextContent::Opaque { payload } if payload.format() == "pl.model.compaction")
-    })
-}
+#[derive(Clone, Default)]
+pub(crate) struct CheckpointHistory(Option<(ConversationRegistry, String)>);
 
 pub(crate) fn contains_checkpoint(context: &ContextSnapshot) -> bool {
-    context.records.iter().any(is_checkpoint)
+    context
+        .records
+        .iter()
+        .any(ThreadModel::is_native_checkpoint)
 }
 
-fn matching_pair<'a>(
-    active: &ContextSnapshot,
-    history: impl Iterator<Item = &'a ContextReplacement>,
-) -> Option<(ContextSnapshot, ContextSnapshot)> {
-    let mut checkpoints = active.records.iter().filter(|record| is_checkpoint(record));
-    let checkpoint = checkpoints.next()?;
-    if checkpoints.next().is_some() {
-        return None;
+fn paths(source: &ExtensionRecord) -> anyhow::Result<Vec<CompactionPaths>> {
+    let payload = &source.payload;
+    anyhow::ensure!(
+        payload.format() == FORMAT && payload.version() == 1,
+        "unsupported compaction source"
+    );
+    Ok(serde_json::from_str(payload.content())?)
+}
+
+impl CheckpointHistory {
+    pub(crate) fn new(owner: &ConversationRegistry, id: &str) -> Self {
+        Self(Some((owner.clone(), id.to_owned())))
     }
-    let mut candidates = history.filter(|pair| {
-        pair.reason == ContextReplacementReason::Compaction
-            && pair.current.revision <= active.revision
-            && pair
-                .current
-                .records
-                .iter()
-                .any(|record| record == checkpoint)
-    });
-    let pair = candidates.next()?;
-    candidates
-        .next()
-        .is_none()
-        .then(|| (pair.previous.clone(), pair.current.clone()))
-}
 
-pub(super) async fn retained_pair(
-    resources: &Weak<NativeResources>,
-    active: &ContextSnapshot,
-) -> Option<(ContextSnapshot, ContextSnapshot)> {
-    let scope = resources.upgrade()?;
-    let thread = scope
-        .observations
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .last()?
-        .thread()
-        .clone();
-    let effects = thread.effects().await.ok()?;
-    // A journal's detached paths do not prove which two revisions formed a
-    // compaction. Never guess a predecessor or reconstruct one from visible text.
-    matching_pair(
-        active,
-        effects.iter().flat_map(|batch| batch.replacements.iter()),
-    )
+    async fn writer(&self, epoch: RuntimeEpoch) -> Result<Arc<CurrentWriter>, ModelError> {
+        let (registry, id) = self.0.as_ref().ok_or_else(missing_pair)?;
+        registry
+            .resident(id)
+            .ok_or_else(missing_pair)?
+            .registered_current_writer_for(epoch)
+            .await
+            .ok_or_else(missing_pair)
+    }
+
+    pub(super) async fn stage(
+        &self,
+        epoch: RuntimeEpoch,
+        source: Option<&ExtensionRecord>,
+        before: &ContextSnapshot,
+        replacement: &ReplaceContext,
+    ) -> Result<Option<ExtensionMutation>, ModelError> {
+        if !replacement
+            .records
+            .iter()
+            .any(ThreadModel::is_native_checkpoint)
+        {
+            return Ok(source.map(|entry| ExtensionMutation::Delete {
+                id: CHECKPOINT_SOURCE.into(),
+                expected_revision: entry.revision,
+            }));
+        }
+        if self.0.is_none() {
+            return Ok(None);
+        }
+        let writer = self.writer(epoch).await?;
+        let mut chain = if contains_checkpoint(before) {
+            source
+                .map(paths)
+                .transpose()
+                .map_err(|_| missing_pair())?
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let after = ContextSnapshot {
+            revision: before.revision.checked_add(1).ok_or_else(missing_pair)?,
+            records: replacement.records.clone().into(),
+        };
+        let pair = writer
+            .retain_compaction(before.clone(), after)
+            .await
+            .context("could not retain the original conversation before compaction")
+            .map_err(|e| receipt_error(std::io::Error::other(e)))?;
+        chain.push(pair);
+        let payload = OpaquePayload::new(
+            FORMAT,
+            1,
+            serde_json::to_string(&chain).map_err(receipt_error)?,
+        )
+        .map_err(receipt_error)?;
+        Ok(Some(ExtensionMutation::Put {
+            id: CHECKPOINT_SOURCE.into(),
+            expected_revision: source.map(|entry| entry.revision),
+            payload,
+        }))
+    }
+
+    pub(super) async fn load(
+        &self,
+        epoch: RuntimeEpoch,
+        source: Option<&ExtensionRecord>,
+    ) -> Result<Vec<(ContextSnapshot, ContextSnapshot)>, ModelError> {
+        let writer = self.writer(epoch).await?;
+        let chain = paths(source.ok_or_else(missing_pair)?).map_err(|_| missing_pair())?;
+        writer
+            .restore_compactions(&chain)
+            .await
+            .map_err(|_| missing_pair())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "ChatGPT could not rebuild the old checkpoint. Original context preserved; start a new session or restore context manually."
+    "Could not rebuild the compressed conversation for the selected model. Original context preserved. Switch back to the original model, start a new session or restore context manually."
 )]
 struct RebuildError {
     #[source]
@@ -93,65 +145,4 @@ pub(super) fn preserve_with_advice(mut error: ModelError) -> ModelError {
         }));
     }
     error
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use any_agent::context::{ContextSource, OpaquePayload};
-
-    fn context(revision: u64, content: ContextContent) -> ContextSnapshot {
-        ContextSnapshot {
-            revision,
-            records: vec![ContextRecord {
-                id: "record".into(),
-                turn_id: None,
-                source: ContextSource::Runtime {
-                    source_id: "model.compaction".into(),
-                },
-                content: vec![content],
-                tool_calls: Default::default(),
-                tool_data: Default::default(),
-            }]
-            .into(),
-        }
-    }
-
-    #[test]
-    fn only_the_committed_pair_carrying_the_active_checkpoint_is_selected() {
-        let before = context(
-            2,
-            ContextContent::Text {
-                text: "prior context".into(),
-            },
-        );
-        let checkpoint = |content| ContextContent::Opaque {
-            payload: OpaquePayload::new("pl.model.compaction", 1, content).unwrap(),
-        };
-        let after = context(3, checkpoint("retained-checkpoint-fixture"));
-        let active = ContextSnapshot {
-            revision: 4,
-            records: after.records.clone(),
-        };
-        let mut unrelated = ContextReplacement {
-            reason: ContextReplacementReason::Compaction,
-            previous: before.clone(),
-            current: context(3, checkpoint("other-checkpoint-fixture")),
-            previous_private_context: None,
-        };
-        let pair = ContextReplacement {
-            current: after,
-            ..unrelated.clone()
-        };
-        let (retained_before, retained_after) =
-            matching_pair(&active, [&unrelated, &pair].into_iter()).unwrap();
-        assert_eq!(retained_before.revision, 2);
-        assert_eq!(retained_after.revision, 3);
-        assert_eq!(retained_after.records, active.records);
-        assert!(matching_pair(&active, [&unrelated].into_iter()).is_none());
-        assert!(matching_pair(&active, [&pair, &pair].into_iter()).is_none());
-        unrelated.current = pair.current.clone();
-        unrelated.reason = ContextReplacementReason::Rebuild;
-        assert!(matching_pair(&active, [&unrelated].into_iter()).is_none());
-    }
 }

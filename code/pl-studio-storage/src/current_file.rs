@@ -4,7 +4,7 @@ mod journal;
 pub(crate) use journal::Head;
 #[cfg(feature = "test-support")]
 pub use journal::rewind_fixture;
-pub use journal::{load_checkpoint, read_head, restore as restore_checkpoint};
+pub use journal::{CompactionPaths, load_checkpoint, read_head, restore as restore_checkpoint};
 
 use std::{
     collections::{HashMap, HashSet},

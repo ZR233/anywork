@@ -1214,3 +1214,205 @@ async fn siwc_turn_with_checkpoint_but_no_retained_pair_stops_before_request() -
     thread.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn switched_model_preserves_the_path_on_failure_then_reuses_the_accepted_summary()
+-> Result<()> {
+    use crate::history::{HistoryLimits, HistoryStore};
+    use crate::studio::storage::coordinator::new_storage_coordinator;
+    use any_agent::context::{ContextRecord, ContextSource, OpaquePayload};
+    use pl_studio_session::conversation_store::ConversationRegistry;
+
+    let summary = policy(&load_builtin_catalog()).requirement;
+    let target = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            &summary,
+            0,
+            Reply::HttpError {
+                status: 400,
+                code: "invalid_request_error".into(),
+                message: "summary rejected".into(),
+            },
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            summary,
+            1,
+            Reply::Sse(responses_text("portable-summary", "summary", "target")),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "continue",
+            2,
+            Reply::Sse(responses_text("continued", "turn", "target")),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "next",
+            3,
+            Reply::Sse(responses_text("continued again", "next-turn", "target")),
+        ),
+    ])
+    .await?;
+    let mut config = crate::StudioConfig::default_config()?;
+    let account = AccountId::new("target")?;
+    let mut definition = ModelDefinition::compatible("target");
+    definition
+        .extra
+        .binding
+        .set_transport(ModelTransportProfile::responses_http());
+    definition.base.context_window = Some(128_000);
+    config.models.accounts.insert(
+        account.clone(),
+        AccountConfig::from_explicit_models(
+            pl_model::protocol::providers::openai::compatible_endpoint("target", target.base_url()),
+            vec![definition],
+        ),
+    );
+    let route = config.models.resolve_route(
+        crate::config::root_agent_route_id(),
+        &ModelRouteConfig {
+            account_id: account,
+            model_id: "target".into(),
+            effort: None,
+        },
+    )?;
+    let model = ThreadModel::new(pl_model::runtime::from_route(&route)?, None);
+    let id = "cross-model";
+    let thread = AgentHost::start(
+        id.into(),
+        ModelFactory::new(model.clone()).open_session().await?,
+    )?;
+    install_native_controls(&thread).await?;
+    let directory = tempfile::tempdir()?;
+    let owner = new_storage_coordinator();
+    let registry = ConversationRegistry::default();
+    let store = HistoryStore::open(
+        directory.path().join("history.sqlite"),
+        id,
+        HistoryLimits::default(),
+    )
+    .await?;
+    let conversation = registry
+        .open(
+            id,
+            &owner,
+            || {
+                Ok(crate::studio::storage::state::state_store(
+                    directory.path().into(),
+                    id,
+                ))
+            },
+            async { Ok(store.clone()) },
+        )
+        .await?;
+    let epoch = thread.runtime_epoch();
+    conversation.attach_current(thread.clone()).await?;
+    conversation.flush_current(epoch).await?;
+    let history = CheckpointHistory::new(&registry, id);
+    let message = |text: &str| ContextRecord {
+        id: text.into(),
+        turn_id: None,
+        source: ContextSource::User,
+        content: vec![ContextContent::Text { text: text.into() }],
+        tool_calls: Vec::new(),
+        tool_data: Default::default(),
+    };
+    // Include an overlapping record and a rejected candidate that is also in the journal.
+    // Only the active path may reach the new provider.
+    for (index, text) in ["first-fact", "second-fact"].into_iter().enumerate() {
+        let active = thread.snapshot().context;
+        let mut records = active.records.to_vec();
+        records.push(message(text));
+        thread
+            .replace_context(ReplaceContext {
+                expected_revision: active.revision,
+                reason: ContextReplacementReason::Rebuild,
+                records,
+            })
+            .await?;
+        let snapshot = thread.snapshot();
+        let before = &snapshot.context;
+        let source = snapshot.extensions.get(CHECKPOINT_SOURCE);
+        let replacement = ReplaceContext {
+            expected_revision: before.revision,
+            reason: ContextReplacementReason::Compaction,
+            records: vec![
+                ContextRecord {
+                    id: format!("compaction:{index}"),
+                    source: ContextSource::Runtime {
+                        source_id: "model.compaction".into(),
+                    },
+                    content: vec![ContextContent::Opaque {
+                        payload: OpaquePayload::new(
+                            "pl.model.compaction",
+                            1,
+                            format!(r#"{{"encrypted_content":"private-{index}"}}"#),
+                        )?,
+                    }],
+                    ..message("unused")
+                },
+                message(text),
+            ],
+        };
+        let mut detached = before.clone();
+        detached.records = vec![message("rejected-branch")].into();
+        let _rejected = history
+            .stage(epoch, source, &detached, &replacement)
+            .await?;
+        let accepted = history
+            .stage(epoch, source, before, &replacement)
+            .await?
+            .context("path pointer")?;
+        thread.replace_context(replacement).await?;
+        thread.mutate_extensions(vec![accepted]).await?;
+    }
+    thread
+        .set_context_preparation(Some(preparer_with_history(
+            &route,
+            model,
+            None,
+            load_builtin_catalog().into(),
+            CheckpointHistory::new(&registry, id),
+        )))
+        .await?;
+    let exercise = async {
+        let original = thread.snapshot();
+        let rejected = thread.run_turn(turn("declined", "not delivered")).await;
+        assert!(matches!(
+            rejected,
+            Err(any_agent::thread::ThreadError::Model(_))
+        ));
+        let preserved = thread.snapshot();
+        assert_eq!(
+            preserved.extensions[CHECKPOINT_SOURCE],
+            original.extensions[CHECKPOINT_SOURCE]
+        );
+        assert!(contains_checkpoint(&preserved.context));
+        thread.run_turn(turn("switch", "continue")).await?;
+        let snapshot = thread.snapshot();
+        assert!(!contains_checkpoint(&snapshot.context));
+        assert!(!snapshot.extensions.contains_key(CHECKPOINT_SOURCE));
+        thread.run_turn(turn("again", "next")).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    thread.close().await?;
+    conversation
+        .close_current(&thread, crate::session::ClosePurpose::Preserve)
+        .await?;
+    store.close().await?;
+    exercise?;
+    let sent = target.finish().await?;
+    assert_eq!(sent.len(), 4);
+    for (index, request) in sent.iter().enumerate() {
+        let wire = request.body.to_string();
+        assert!(!wire.contains("private-") && !wire.contains("rejected-branch"));
+        for fact in ["first-fact", "second-fact"] {
+            assert_eq!(wire.matches(fact).count(), usize::from(index < 2));
+        }
+        assert_eq!(wire.contains("portable-summary"), index >= 2);
+    }
+    Ok(())
+}
