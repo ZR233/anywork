@@ -1012,6 +1012,7 @@ impl AccountConfig {
                     .binding
                     .set_transport(crate::model::ModelTransportProfile::responses_http());
                 // Never advertise an override that broadens a SIWC service capability.
+                pl_model_wire::protocol::chatgpt::restrict_inputs(&mut entry.model);
                 entry
                     .model
                     .extra

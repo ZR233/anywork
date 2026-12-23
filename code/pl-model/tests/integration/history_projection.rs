@@ -424,3 +424,122 @@ async fn same_family_switch_defers_system_repairs_missing_results_and_downgrades
         assert!(!request.body.to_string().contains("private-"));
     }
 }
+
+#[tokio::test]
+async fn switching_routes_reprojects_the_same_retained_user_media() {
+    use pl_model::files::{
+        LocationAvailability, LocationResolver,
+        attachment_delivery::{FileFacts, MethodFailure},
+    };
+    use pl_model_types::context::{
+        CancellationToken, ResourceAccess, ResourceReadError, ResourceReader,
+    };
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct Files;
+    impl ResourceReader for Files {
+        async fn read(
+            &self,
+            reference: ResourceReference,
+            _: CancellationToken,
+        ) -> Result<Arc<[u8]>, ResourceReadError> {
+            match reference.id() {
+                "photo.png" => Ok(super::tiny_png().into()),
+                "clip.wav" => Ok(b"wav".as_slice().into()),
+                id => panic!("unexpected read: {id}"),
+            }
+        }
+    }
+    impl LocationResolver for Files {
+        fn availability(&self, _: &str) -> LocationAvailability {
+            LocationAvailability {
+                may_disclose: true,
+                readable: true,
+            }
+        }
+        fn resolve<'a>(
+            &'a self,
+            file: &'a FileFacts,
+            _: CancellationToken,
+        ) -> futures::future::BoxFuture<'a, Result<String, MethodFailure>> {
+            Box::pin(async move { Ok(format!("uploads/{}", file.source_id)) })
+        }
+    }
+
+    let fixture = FixtureServer::start(
+        (0..3)
+            .map(|index| {
+                Step::prompt(
+                    Protocol::ResponsesHttp,
+                    "start",
+                    index,
+                    Reply::Sse(responses_text("ok", &format!("media-{index}"), "target")),
+                )
+            })
+            .collect(),
+    )
+    .await
+    .unwrap();
+    let mut history = request();
+    history.tools = Default::default();
+    history.resources = Some(ResourceAccess::new(Files));
+    let mut original = user("start");
+    original.turn_id = Some("previous-turn".into());
+    for (id, mime, len, modality) in [
+        (
+            "photo.png",
+            "image/png",
+            super::tiny_png().len() as u64,
+            AttachmentModality::Image,
+        ),
+        ("clip.wav", "audio/wav", 3, AttachmentModality::File),
+        (
+            "data.zip",
+            "application/zip",
+            4096,
+            AttachmentModality::File,
+        ),
+    ] {
+        original.content.push(
+            attachment_content(
+                ResourceReference::new(id.into(), len, mime.into()).unwrap(),
+                modality,
+            )
+            .unwrap(),
+        );
+    }
+    history.context.records = vec![original].into();
+    let before = history.context.clone();
+    let text_only = model("text", ModelTransportProfile::responses_http());
+    let mut audio = super::bundled("gpt-6.3-astra");
+    audio
+        .extra
+        .binding
+        .set_transport(ModelTransportProfile::responses_http());
+    for (index, model) in [text_only.clone(), audio, text_only]
+        .into_iter()
+        .enumerate()
+    {
+        let endpoint = openai::compatible_endpoint("fixture", fixture.base_url());
+        let runtime = new_with_account_id("account", endpoint, model)
+            .unwrap()
+            .with_location_resolver(Arc::new(Files));
+        run(
+            &ThreadModel::new(runtime, None),
+            &history,
+            &format!("call-{index}"),
+        )
+        .await;
+    }
+    assert_eq!(before, history.context);
+    let captures = fixture.finish().await.unwrap();
+    for (index, capture) in captures.iter().enumerate() {
+        let request = capture.body["input"].to_string();
+        assert!(request.contains("uploads/data.zip"), "{request}");
+        assert_eq!(request.contains("uploads/clip.wav"), index != 1);
+        assert_eq!(request.contains("uploads/photo.png"), index != 1);
+        assert_eq!(request.contains("input_image"), index == 1);
+        assert_eq!(request.contains("input_audio"), index == 1);
+    }
+}

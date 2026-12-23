@@ -149,11 +149,11 @@ Studio 读取能力矩阵用于会话装配校验与界面展示：图片输入�
 
 ### 附件准备与文件输入协议
 
-附件输入在核心层仅描述资源来源（远程 URL、Base64、共享字节块或宿主资源引用），在模型请求准备阶段才解析为具体发送形态（远程 URL、Data URL 或上传后的文件 ID）：
+附件在消息中按顺序保存。模型请求准备阶段才决定传内容还是给出可供工具使用的位置，见[附件交付](#66-多模态消息)。
 - **Trait 驱动懒规划与流式上传**：`negotiate` 依据冻结的 `FileFacts`（含出现次数、阶段 `FirstSend/Replay`、体积、尺寸与位置可披露性）和各候选 `FileMethod::quote` 在纯内存中完成整批与同模态组预算规划，零全量读、零 Base64、零远程 I/O。`prepare_batch` 仅对选中项执行实际准备：走上传方法时经 `ResourceAccess::open_stream` 取得已验证流租约直接流式上传，**不分配全量 Base64 也不额外 `to_vec()`**；走内联方法时才延迟编码；当任一项无合法直投候选或超出批预算时，若有受控位置解析端口，自动降级为结构化位置文本 part，不拖垮同批其余合法直投项。
 - **会话级上传缓存**：持久化历史仅保存资源引用与位置事实，上传所得的 `file_id` 作为按「账号/端点、服务修订、内容摘要、上传语义（如 purpose）」隔离的可重建会话缓存维护，并防止同源并发重复首传。DeepSeek 文件上传按 MIME 类型选择用途并申请 24 小时租期；遇到用户取消或上传结果未知（`MethodFailure::UnknownEffect`）时严禁盲目重复发起 `POST` 或自动切换为内联，仅当端点明确不支持文件上传（`MethodFailure::UnavailableBeforeSend`）时才允许排除该候选并在推理请求发出前重规划回退至下一候选。
 - **上传失败事实**：单次上传通过 `FileUploadFailure` 分别交付原始错误与 `UploadFailureOutcome`。`Rejected` 只表示边界确认没有创建文件，允许清除该次 Pending；`Unknown` 保留 Pending 并以副作用不确定停止恢复。预发送校验失败或接口明确拒绝可以确认未提交；断联、读体失败、成功响应缺少文件 ID，以及无结构的 500/503 均不能证明未创建。运行时不通过状态码或供应商名称推断安全重放，也不把原错误的暂时性质改成永久来表达停止原因。
-- **OpenAI Responses 文件输入**：采用官方 `input_file` 结构（参考[官方文件输入规范](https://developers.openai.com/api/docs/guides/file-inputs)），根据所选 `FileMethod` 输出 `file_data`（附 `filename`）、`file_url` 或 `file_id`，与图片输入共享资源解析、体积限制及重放链路。内置视觉文本模型显式声明支持 PDF 与 UTF-8 文本文件（宿主默认安全上限、端点能力与模型声明各自保留来源并统一取交集）；独立 SDK 无位置回退端口时对不支持的媒体类型直接拒绝，产品会话具备位置端口时由 `FileMethod` 链自动回退至位置引用，禁止将普通文档伪装成图片发送。若历史资源缺失文件名，则按明确的媒体类型补齐 `.pdf` 或 `.txt` 默认后缀。当同一账号的在线目录缓存未显式声明输入模态能力时，继承当前本地目录的模态声明及同协议缺失的媒体编码规则；若在线目录已显式声明则以在线声明为准，禁止跨账号或跨线协议借用编码规则。
+- OpenAI 的图片、文档和音频输入遵循[图片指南](https://developers.openai.com/api/docs/guides/images-vision)、[文件指南](https://developers.openai.com/api/docs/guides/file-inputs)和[音频指南](https://developers.openai.com/api/docs/guides/audio-understanding)。模型目录显式声明的能力优先，缺省时沿用同协议的内置声明。ChatGPT 账号还受[订阅渠道限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)约束。
 
 Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Responses 端点还可以通过 `input_file` 把文档解析为模型输入。合成时保留同一账号、同一模型已经声明的文档类型、发送方式和大小限制。在线或手填的 `capabilities.input` 可以显式指定完整准入集合。标准模型声明也可通过 `input_modalities = ["text", "file"]` 为 Responses 模型启用文件输入。Web Search 消费明确的 `supports_web_search`、`web_search_tool_type` 或 `capabilities.web_search` 声明，显式账号服务策略优先。独立搜索 API 与 Responses 托管搜索分别解析。
 
@@ -244,11 +244,11 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 ### 持久化形态与模型媒体能力校验
 
-消息内容统一采用有序的多部分（`parts`）列表形态，持久化协议仅允许**文本部分**与**附件引用部分（`attachment_id + modality`）**，其中 `modality` 取值为 `image`、`video` 或 `file`（PDF 归入 `file`），产品侧按 `Snapshot`（可靠内容寻址）与 `Location`（仅位置提交事实）区分附件变体。持久化模型消息严禁直接存储本机文件路径、外部 URL、访问 token、原始 Base64、账号 `file_id` 或请求期临时 Data URL；位置路径与读权仅在推理准备阶段经受控位置解析端口按当次授权投影。
+用户添加任何格式的文件后，Studio 先[保存会话原件](./17-studio-storage.md#会话附件)，消息按顺序引用附件。音频沿用文件类型，按 MIME 选择编码。历史和重试不依赖用户原路径，不保存临时地址、Base64、账号凭据或服务商文件 ID 作为消息内容。
 
-模型输入能力显式声明支持的模态、允许的来源与文件格式、最大数量、单项字节上限、单批总字节上限及图像宽高限制；协议通过 `ProtocolFiles::bind` 产出带 `Quote.preference` 与兼容组约束的有序 `FileMethod` 表。每个受支持的直投模态必须至少具备一条首发可用路线和一条基于持久化快照的重放路线；未知模型或未声明直投能力的模态在具备受控位置解析端口时由共享位置候选兜底。
+模型路由取模型输入能力、账号渠道和协议实现的交集。原生发送、切换模型和历史重放使用同一组 `FileMethod`。先用 `negotiate` 检查可行性，再由 `prepare_batch` 准备当前请求。支持直传且满足预算的项直接交付，其余用户附件按原顺序传递文件名和授权位置。模型可按需调用工具读取、解压或转换，不自动调用其他账号或转录服务。独立调用方没有位置解析端口时，无法直传的附件在请求前报错。
 
-在模型路由变更（`studio/model_binding.rs`）、新输入受理与推理请求准备（`thread_model/media.rs`）三处统一复用 `negotiate / prepare_batch` 协商规则：对已留存快照按新模型能力动态选择直投或降级为位置引用（从多模态模型切换至非视觉模型时不再阻断历史上下文）；对首次已明确提交为 `Location` 的外部来源，未来永不自动升级为直投上传。同一模态直投批次按兼容组规则协调表示，必要时可将超出预算的部分用户附件降级为位置而保留其余合法直投项；仅在端点明确不支持（`UnavailableBeforeSend`）且推理请求尚未发送时切换候选。明确拒绝的暂时上传失败与推理失败共用恢复预算，结果未知（`UnknownEffect`）保留 Pending 并停止。流式生成能否重发由 §6.5 的错误性质、重放资格、可靠保存与剩余预算统一决定，不临时变更媒体表示来规避这些限制。
+本次发送方式不写回原件。仍在上下文中的用户附件在每次推理时重新协商，切换到支持该类型的模型后可以直传，包括先前只传过位置的文件。无法安全解码的图片只提供位置。旧会话仅有外部位置的记录没有上传授权，保持位置引用。压缩仍保留当前任务的用户记录和附件引用，不把完整附件历史重新插入摘要。重试与上传副作用约束见 §6.5。
 
 ### 工具读取图像与 MCP 媒体归档
 
@@ -262,7 +262,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 ### 各厂商媒体传输路线
 
-- **OpenAI**：Responses 协议使用 `input_image`，Chat Completions 协议使用 `image_url`。
+- OpenAI 共用 Responses 编码，订阅仅收窄可选的交付方式。最终请求仍校验实际发送的内容。
 - **MiniMax（OpenAI Chat Completions）**：图片使用 `image_url`，视频使用 `video_url`。官方端点的本地视频可使用 `POST /v1/files/upload`，其 `purpose` 固定为 `video_understanding`，聊天引用为 `video_url.url = "mm_file://{file_id}"`。上传引用是有期限的账号内优化，不是历史事实；重放保留资源快照，按该账号当前能力重新准备，已知过期的引用不再复用。上传结果不明时遵循统一的副作用保护，不换表示盲目重发。远程媒体必须符合对应 URL 限制，自定义端点不继承托管上传；实际限制取宿主、传输和模型约束的交集。其他 Files API 用途不属于聊天输入。
 - **智谱（GLM-5.3-Flash）**：当前声明支持 `text` 与 `image`。通用 Chat API 下远程图片首发优先使用 URL，本地图片及历史重放统一使用 Data URL；Coding Plan 的 Responses 端点则使用 `input_image`。
 - **DeepSeek（DeepSeek V4.1 Flash）**：声明支持 `text` 与 `image`，通过 Responses `input_image` 发送。首发优先级依次为「账号文件上传（`file_id`） → 远程 URL → Data URL」，历史重放优先级为「账号文件上传 → Data URL」。受支持的快照格式固定为 JPEG、PNG、GIF、WebP；针对官方对图片数量与边长的分档限制，规范档案统一采用全批次通用的 4096 像素最大边长与 32 MiB 单批快照总字节上限，确保转换为 Data URL 重放时不会突破接口的 48 MiB 请求体上限。
@@ -285,7 +285,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 MiniMax 使用官方标准 `GET /models`。该目录只提供模型标识等基础元数据，不声明推理、输入限制或费率。内置定义与官方标准费率按账号绑定的区域提供，接入地址与该区域一致时费率生效。M Plan 默认保留标准估算，超额策略和用量未经确认时实际费用保持未知；官网标为旧款的模型可作为在线成员保留，并不因此成为内置或推荐项。聊天使用 `max_completion_tokens`，同一轮工具回传时重放该轮的 `reasoning_content` 与工具调用。其官方缓存自动命中，`prompt_tokens` 已含 `prompt_tokens_details.cached_tokens`，命中部分单独按缓存读取价格计算。
 
-Responses 在线目录声明音频输入时，客户端支持本地 MP3、WAV、M4A、Ogg 和纯音频 WebM。音频沿用文件附件存储，通过 MIME 类型区分音频和文档。首次发送和历史重放均使用 `input_audio`，其中 `audio_url` 为包含 MIME 类型与 Base64 数据的 data URL，不传远程地址。
+模型清单中的音频能力与当前登录渠道分开判断。内置 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) 与在线模型复用同一份 Responses 音频编码声明。
 
 模型基础提示词可由同账号的手填模型定义或内置目录提供。账号应用在线目录时忽略 `model_messages.instructions_template`，实时查询和已保存的在线目录缓存遵循同一规则。基础提示词的选用顺序见 [20.6 提示词配置](./20-config.md#206-提示词配置)。
 
@@ -411,7 +411,7 @@ Responses、Chat Completions 和 Gemini 的回放收集层按协议保留原始�
 
 - 异源助手消息只保留公开正文、工具调用和结果，去掉可读及加密推理、签名和私有协议字段。按目标协议同步转换调用和结果 ID。跳过失败或中止的残缺助手消息，不重放未完成参数。
 - 调用与结果之间的系统消息延至结果后；到下一条助手、用户消息或末尾仍缺结果的调用仅在请求内补 `No result provided` 错误，不重跑工具或写入虚假结果。
-- 不支持视觉时，历史用户图片和工具图片各按连续组转为对应文字占位，优先于 §6.6 的一般位置协商。切回视觉模型仍可使用原件。新附件与其他模态沿用原准入规则。
+- 目标不支持视觉时，有授权位置的历史用户图像仍能通过工具访问。没有位置端口的历史图片、历史工具图片和失效的旧位置只保留文字占位，不披露内部存储路径。
 - 按目标窗口估算和正常压缩。既有文本摘要继续可用；若必要历史仅有不兼容的私有检查点，无法从留存事实无损恢复，则保留原件并在发送前明确失败。
 
 ### 6.10.1 上下文准备与指令修订

@@ -122,6 +122,19 @@ impl Definition {
                 },
             }],
         });
+        if self.id == gpt_6_3_astra::MODEL.id {
+            model
+                .extra
+                .capabilities
+                .input
+                .push(pl_model_wire::discovery::responses_audio_input());
+            model
+                .extra
+                .binding
+                .request
+                .media
+                .push(pl_model_wire::discovery::responses_audio_profile());
+        }
         model.base.auto_compact_token_limit = self.auto_compact_token_limit;
         model.extra.capabilities.prompt_cache.cache_write_tokens = self.cache_write_tokens;
         model.set_parameters(vec![effort_parameter(

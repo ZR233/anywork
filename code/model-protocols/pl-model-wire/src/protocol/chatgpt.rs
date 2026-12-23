@@ -6,6 +6,27 @@ use reqwest::{Method, Request, header};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+/// SIWC preview limits constrain native inputs, never the user's ability to share a location.
+/// <https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations>
+pub fn supports_input(modality: crate::model::ModelModality) -> bool {
+    use crate::model::ModelModality::*;
+    matches!(modality, Text | Image | File)
+}
+
+pub fn restrict_inputs(model: &mut crate::model::ModelDefinition) {
+    model
+        .extra
+        .capabilities
+        .input
+        .retain(|input| supports_input(input.modality));
+    model
+        .extra
+        .binding
+        .request
+        .media
+        .retain(|profile| supports_input(profile.modality));
+}
+
 pub const RESOURCE: &str = "https://api.openai.com/v1";
 pub const MANAGE_USAGE_URL: &str = "https://chatgpt.com/settings/usage";
 

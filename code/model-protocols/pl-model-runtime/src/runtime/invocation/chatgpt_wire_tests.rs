@@ -103,10 +103,9 @@ async fn reply(listener: &TcpListener, status: &str, mime: Option<&str>, body: &
         .unwrap()
         .parse()
         .unwrap();
-    socket
-        .read_exact(&mut vec![0; content_length])
-        .await
-        .unwrap();
+    let mut payload = vec![0; content_length];
+    socket.read_exact(&mut payload).await.unwrap();
+    request.push_str(std::str::from_utf8(&payload).unwrap());
     let response = format!(
         "HTTP/1.1 {status}\r\n{content_type}Content-Length: {}\r\n\
          Connection: close\r\nRetry-After-Ms: 1\r\n\r\n{body}",
@@ -376,4 +375,118 @@ async fn only_native_compaction_extends_the_configured_feature_header() {
     })
     .await
     .unwrap();
+}
+
+#[derive(Debug)]
+struct SessionLocations;
+
+impl pl_model_wire::files::LocationResolver for SessionLocations {
+    fn availability(&self, _: &str) -> pl_model_wire::files::LocationAvailability {
+        pl_model_wire::files::LocationAvailability {
+            may_disclose: true,
+            readable: true,
+        }
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        file: &'a pl_model_wire::files::attachment_delivery::FileFacts,
+        _: pl_model_wire::files::CancellationToken,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<String, pl_model_wire::files::attachment_delivery::MethodFailure>,
+    > {
+        Box::pin(async move { Ok(format!("session/uploads/{}", file.source_id)) })
+    }
+}
+
+#[tokio::test]
+async fn subscription_audio_and_video_can_be_sent_as_text_locations() {
+    use crate::completion::{AttachmentInput, AttachmentModality, AttachmentSource, ContentPart};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    use pl_model_wire::files::ProtocolFiles;
+    let (_temp, mut runtime) = wire_fixture(true, &listener);
+    // Exercise the endpoint guard even if a caller binds an unrestricted API profile.
+    runtime
+        .model
+        .extra
+        .capabilities
+        .input
+        .push(pl_model_wire::discovery::responses_audio_input());
+    runtime
+        .model
+        .extra
+        .binding
+        .request
+        .media
+        .push(pl_model_wire::discovery::responses_audio_profile());
+    runtime.files = std::sync::Arc::new(
+        pl_model_openai_wire::files::OpenAiFiles::new()
+            .bind(&runtime.endpoint, &runtime.model)
+            .unwrap(),
+    );
+    let runtime = runtime.with_location_resolver(std::sync::Arc::new(SessionLocations));
+    let mut request = prompt();
+    for (id, modality, mime, source) in [
+        (
+            "voice.wav",
+            AttachmentModality::File,
+            "audio/wav",
+            AttachmentSource::Bytes {
+                bytes: b"audio".as_slice().into(),
+            },
+        ),
+        (
+            "movie.mp4",
+            AttachmentModality::Video,
+            "video/mp4",
+            AttachmentSource::Location,
+        ),
+    ] {
+        let message = Message {
+            role: MessageRole::User,
+            content: MessageContent::new(vec![ContentPart::Attachment {
+                attachment_id: id.into(),
+                modality,
+                media_type: mime.into(),
+                filename: Some(id.into()),
+            }]),
+            presentation: Default::default(),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_result: None,
+            metadata: Default::default(),
+        };
+        request.input.push(message.into());
+        request.attachments.push(AttachmentInput {
+            attachment_id: id.into(),
+            modality,
+            media_type: mime.into(),
+            filename: Some(id.into()),
+            source,
+        });
+    }
+    let request = runtime.prepare_request(request).unwrap();
+    let (result, recorded) = tokio::join!(
+        runtime.complete(request, ModelInvocationContext::default()),
+        tokio::time::timeout(Duration::from_secs(5), record(&listener, false)),
+    );
+    result.unwrap();
+    let recorded = recorded.unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(recorded.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let locations: Vec<_> = body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["content"].as_array())
+        .flatten()
+        .filter_map(|part| part["text"].as_str())
+        .filter(|s| s.starts_with("session/"))
+        .collect();
+    assert_eq!(
+        locations,
+        ["session/uploads/voice.wav", "session/uploads/movie.mp4"]
+    );
+    assert!(!recorded.contains("input_audio") && !recorded.contains("input_video"));
 }
