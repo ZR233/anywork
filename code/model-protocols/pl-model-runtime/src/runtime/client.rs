@@ -53,8 +53,7 @@ impl ModelRuntime {
             use crate::config::{RemoteCompactionPolicy, ResolvedCompactionMode};
             if route.remote_compaction_policy == RemoteCompactionPolicy::Enabled {
                 return Err(PureError::ConfigError(
-                    "ChatGPT does not support native remote compaction; choose Auto or Disabled"
-                        .into(),
+                    pl_model_wire::protocol::chatgpt::NATIVE_COMPACTION_DISABLED.into(),
                 ));
             }
             ResolvedCompactionMode::TextSummary

@@ -378,7 +378,7 @@ impl AccountConfig {
     pub fn validate_remote_compaction_policy(&self, policy: RemoteCompactionPolicy) -> Result<()> {
         if self.uses_chatgpt_subscription() && policy == RemoteCompactionPolicy::Enabled {
             return Err(PureError::ConfigError(
-                "ChatGPT does not support native remote compaction; choose Auto or Disabled".into(),
+                crate::protocol::chatgpt::NATIVE_COMPACTION_DISABLED.into(),
             ));
         }
         Ok(())

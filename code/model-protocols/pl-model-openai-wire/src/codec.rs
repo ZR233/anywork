@@ -207,7 +207,7 @@ impl WireCodec for OpenAiWireCodec {
         if subscription.is_some() {
             if input.is_compaction || input.compaction_body.is_some() {
                 return Err(PureError::ConfigError(
-                    "ChatGPT does not support native remote compaction".into(),
+                    pl_model_wire::protocol::chatgpt::NATIVE_COMPACTION_DISABLED.into(),
                 ));
             }
             input.endpoint.validate_chatgpt_binding(input.model)?;
