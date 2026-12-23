@@ -46,8 +46,6 @@ function Get-StudioReleaseAssetNames {
         "anywork-$Version-linux-x86_64.deb"
         "anywork-$Version-linux-x86_64.deb.sha256"
         "anywork-$Version-linux-x86_64.deb.minisig"
-        "anywork-$Version-macos-arm64.zip"
-        "anywork-$Version-macos-arm64.zip.sha256"
     )
 }
 

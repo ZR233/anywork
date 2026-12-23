@@ -2,7 +2,7 @@
 
 本文定义 `anywork` 稳定版的唯一发布渠道、Windows / Linux `x64` 与 macOS `arm64` 打包格式及 Windows / Linux 应用内更新信任边界。Linux 提供标准 Debian 包与系统授权安装，macOS 提供手动安装的完整 `.app` ZIP；候选发布（RC）构建仅作为 CI 构件（artifact），不进入稳定更新源。SSH 远端辅助进程（`pl-remote-helper`）不设独立发布契约，而是以压缩资源随应用发行包（bundle）一并分发（见 [22](./22-ssh-remote.md)）：安装目录包含随包资源，GitHub Release 不提供单独的辅助进程下载项，也不在用户数据目录安装副本。
 
-macOS 当前提供从源码构建当前宿主架构的 `.app`：bridge 动态库位于包内 Frameworks，SSH helper 位于包内 Resources，完整保留 framework 的版本符号链接。应用为访问用户工作区及启动工具而不启用 App Sandbox；本地构建采用 ad-hoc 签名。稳定版与 RC 使用 GitHub 的 `macos-15` Apple Silicon runner，首版仅分发 `arm64`；不包含 Developer ID 签名、公证或应用内更新。
+macOS 当前提供从源码构建当前宿主架构的 `.app`：bridge 动态库位于包内 Frameworks，SSH helper 位于包内 Resources，完整保留 framework 的版本符号链接。应用为访问用户工作区及启动工具而不启用 App Sandbox；本地构建采用 ad-hoc 签名。新稳定版不再发布 macOS 包。RC 使用 GitHub 的 `macos-15` Apple Silicon runner 检查 `arm64` 打包；不包含 Developer ID 签名、公证或应用内更新。
 
 ## 23.1 版本与发布流
 
@@ -23,11 +23,11 @@ PR 质量门禁（PR Quality Gate）在发布配置受影响时对普通 PR 头�
 
 发布器按可恢复边界划分以下阶段：
 1. **Linux 辅助进程交叉构建作业**：从标签对应的精确提交，以单一作业定义的架构矩阵在两个 Linux runner 上并行编译两种 `musl` 架构的 `pl-remote-helper`。各实例分别生成二进制、SHA-256 摘要与协议元数据，仅作为当次工作流运行实例的内部构件传递，构件身份按架构隔离。RC 沿用相同矩阵构建契约。
-2. **各平台 anywk 编译作业**：使用同一可复用工作流，在 Windows x64、Linux amd64 和 macOS arm64 的独立 runner 上从指定提交编译 release CLI，立即归档可执行文件和 `build-info.json`。Linux 使用同次解析并校验的构建镜像。CLI 编译可与辅助进程构建及本平台 GUI 编译重叠。
-3. **各平台 GUI 编译作业**：待两个辅助进程构件就绪后，核对输入，编译 release Rust bridge、原生工具和 Flutter App。CMake 或 Xcode 将 bridge 和辅助资源装入应用。作业分别归档待装入 `anywk` 的应用和同源码发布工具。应用归档省略调试符号与编译中间物，发布工具可以独立下载。稳定版与 RC 共用 macOS 编译打包工作流。
-4. **各平台装配与打包作业**：等待本平台 GUI 与 CLI 编译，以同次运行的构件 ID 和 SHA-256 校验应用、CLI 和发布工具，执行工具前核对其编译工作区。装配阶段核对 CLI 架构、版本、源码提交、构建环境和文件摘要，再写入应用资源目录。macOS 保留 framework 符号链接与执行权限，装入已签名 CLI 后重新签署外层 `.app`，并核验完整签名。缺失或无效的编译构件直接终止；打包 runner 只使用预构建输入。
-5. **平台成品**：Windows 生成安装器，执行可选 Authenticode、Minisign 定稿及签名资产校验。Linux 生成 Debian 包与独立校验和。macOS 通过 Apple `ditto` 生成保留签名、权限与 framework 符号链接的 ZIP；RC 另行解包验证。各平台打包成功后归档最终资产。
-6. **独立构建溯源作业**：仅消费已经归档并校验的最终 Windows 安装器、Linux Debian 包或 macOS ZIP，分别生成构建溯源证明（provenance attestation）。适用平台的证明均是正式发布必需前置条件；外部服务失败不得降级为跳过，但可独立重跑而不重复编译、打包或签名。
+2. **各平台 anywk 编译作业**：使用同一可复用工作流，在 Windows x64 和 Linux amd64 的独立 runner 上从指定提交编译 release CLI，立即归档可执行文件和 `build-info.json`。Linux 使用同次解析并校验的构建镜像。CLI 编译可与辅助进程构建及本平台 GUI 编译重叠。
+3. **各平台 GUI 编译作业**：待两个辅助进程构件就绪后，核对输入，编译 release Rust bridge、原生工具和 Flutter App。CMake 将 bridge 和辅助资源装入应用。作业分别归档待装入 `anywk` 的应用和同源码发布工具。应用归档省略调试符号与编译中间物，发布工具可以独立下载。
+4. **各平台装配与打包作业**：等待本平台 GUI 与 CLI 编译，以同次运行的构件 ID 和 SHA-256 校验应用、CLI 和发布工具，执行工具前核对其编译工作区。装配阶段核对 CLI 架构、版本、源码提交、构建环境和文件摘要，再写入应用资源目录。RC 的 macOS 作业保留 framework 符号链接与执行权限，装入已签名 CLI 后重新签署外层 `.app`，并核验完整签名。缺失或无效的编译构件直接终止；打包 runner 只使用预构建输入。
+5. **平台成品**：Windows 生成安装器，执行可选 Authenticode、Minisign 定稿及签名资产校验。Linux 生成 Debian 包与独立校验和。RC 的 macOS 作业通过 Apple `ditto` 生成保留签名、权限与 framework 符号链接的 ZIP，并解包验证。各平台打包成功后归档最终资产。
+6. **独立构建溯源作业**：仅消费已经归档并校验的最终 Windows 安装器和 Linux Debian 包，分别生成构建溯源证明（provenance attestation）。适用平台的证明均是正式发布必需前置条件；外部服务失败不得降级为跳过，但可独立重跑而不重复编译、打包或签名。
 7. **正式发布对账作业（Publish）**：等待适用平台的打包与溯源，下载最终构件并按精确 Release ID 对账——草稿 Release 可为空或仅含部分资产，但任何已存在资产的文件名、字节长度与 SHA-256 摘要必须与本地文件完全一致，仅允许补传缺失资产而严禁覆盖不同字节；全部资产核对一致后取消草稿状态并标记为 `latest`。失败重跑可复用原构件继续补传，幂等收敛。
 
 跨作业构件只在同一工作流运行实例内传递，使用不可变构件身份并由受控源码检出、发布解析结果及生产者输出绑定来源。消费者对每份有效载荷核对一次生产者提供的 SHA-256；独立工具执行前还须核对编译工作区身份。不额外保存重复这些身份的自述清单或符号协议映射。不得跨运行实例、跨 PR 借用构件或以重新编译掩盖构件缺失。归档后仅重跑失败或指定的下游作业可复用成功前置作业的原构件；完整重跑不属于该续跑保证，构件过期后也不能保证恢复。
@@ -40,7 +40,7 @@ RC/手动构建沿用编译构件交接与预构建打包契约，并在无生�
 
 若某个未完成发布的草稿 Release 因源码缺陷必须由后续提交修复，维护者可在主分支记录明确的取代（supersede）声明（绑定稳定标签、精确提交 SHA 与原因），使该草稿不再阻塞下一版 Release PR 的生成，同时禁止手动发布该被取代的草稿。构建与发布遵循严格的权限分离：发现与解析草稿的作业虽需仓库写权限（因 GitHub 草稿 Release 仅对具备推送权限的身份可见）但仅执行只读查询；编译作业保持只读权限且不接触生产签名凭据；签名凭据只在打包签名作业使用并清理；独立溯源作业持有 OIDC/attestation 权限；唯有最终发布作业执行 Release 资产上传与状态切换。
 
-稳定版 Release 的资产集合由不可变发布源码的契约决定。当前版本提供十项公开资产：Windows 单用户（per-user）安装器及其 `.minisig`、`latest.json`、`latest-v2.json`、跨平台安装包 `SHA256SUMS.txt`，以及 `anywork-<version>-linux-x86_64.deb`、同名 `.deb.sha256` 与 `.deb.minisig`、`anywork-<version>-macos-arm64.zip` 和同名 `.zip.sha256`。平台构件先按各自检查点严格核验，最终汇合后签名 Linux 安装包并核验完整资产集合；保留已有 Windows 签名字节和清单时间戳，重试不能改变已上传资产。历史已发布版本按其原有资产契约验证，不补包、不覆盖；不提供 Windows 便携版压缩包，也不执行 Cargo crate 发布。
+稳定版 Release 的资产集合由不可变发布源码的契约决定。当前版本提供八项公开资产：Windows 单用户（per-user）安装器及其 `.minisig`、`latest.json`、`latest-v2.json`、跨平台安装包 `SHA256SUMS.txt`，以及 `anywork-<version>-linux-x86_64.deb`、同名 `.deb.sha256` 与 `.deb.minisig`。平台构件先按各自检查点严格核验，最终汇合后签名 Linux 安装包并核验完整资产集合；保留已有 Windows 签名字节和清单时间戳，重试不能改变已上传资产。历史已发布版本按其原有资产契约验证，不补包、不覆盖；不提供 Windows 便携版压缩包，也不执行 Cargo crate 发布。
 
 ### 开发依赖升级与确定性构建
 

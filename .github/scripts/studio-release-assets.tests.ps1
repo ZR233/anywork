@@ -29,11 +29,9 @@ try {
     [IO.File]::WriteAllText($sidecar, "$digest  $debName`n")
     Assert-StudioDebianChecksum -Version $version -AssetDirectory $root
     $macName = "anywork-$version-macos-arm64.zip"
-    $macPath = Join-Path $root $macName
-    $macDigest = (Get-FileHash -LiteralPath $macPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $macSidecar = Join-Path $root "$macName.sha256"
-    [IO.File]::WriteAllText($macSidecar, "$macDigest  $macName`n")
-    Assert-StudioMacOSChecksum -Version $version -AssetDirectory $root
+    if ($names.Count -ne 8 -or $names -match 'macos') {
+        throw 'Stable releases must contain only Windows, Linux and update metadata'
+    }
 
     $assets = @(
         foreach ($name in $names) {
@@ -56,11 +54,8 @@ try {
     if ($plan.MissingNames.Count -ne 1 -or $plan.MissingNames[0] -cne $debName) {
         throw 'Partial draft did not identify the missing DEB'
     }
-    $release.assets = @($assets | Where-Object name -ne $macName)
-    $plan = Get-StudioReleaseAssetPlan -Release $release -Version $version -AssetDirectory $root
-    if ($plan.MissingNames.Count -ne 1 -or $plan.MissingNames[0] -cne $macName) {
-        throw 'Partial draft did not identify the missing macOS ZIP'
-    }
+    $release.assets = @($assets) + @([pscustomobject]@{ name = $macName })
+    Assert-Throws { Get-StudioReleaseAssetPlan -Release $release -Version $version -AssetDirectory $root } 'unknown'
     $release.assets = $assets
     $release.draft = $false
     if (-not (Get-StudioReleaseAssetPlan -Release $release -Version $version -AssetDirectory $root).Complete) {
@@ -86,6 +81,15 @@ try {
     [IO.File]::WriteAllText($sidecar, "$digest  $debName`n")
     [IO.File]::AppendAllText($debPath, 'changed')
     Assert-Throws { Assert-StudioDebianChecksum -Version $version -AssetDirectory $root } 'checksum'
+
+    # Historical tags still require ZIP checksum verification.
+    $macPath = Join-Path $root $macName
+    [IO.File]::WriteAllText($macPath, "payload:$macName")
+    $macDigest = (Get-FileHash -LiteralPath $macPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $macSidecar = Join-Path $root "$macName.sha256"
+    [IO.File]::WriteAllText($macSidecar, "$macDigest  $macName`n")
+    Assert-StudioMacOSChecksum -Version $version -AssetDirectory $root
+
     [IO.File]::WriteAllText($macSidecar, "$macDigest  other.zip`n")
     Assert-Throws { Assert-StudioMacOSChecksum -Version $version -AssetDirectory $root } 'checksum'
     [IO.File]::WriteAllText($macSidecar, "$macDigest  $macName`n")

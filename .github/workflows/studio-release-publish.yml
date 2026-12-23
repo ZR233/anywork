@@ -1247,7 +1247,9 @@ jobs:
           cargo xtask release-gui verify --version $env:RELEASE_VERSION
           if ($LASTEXITCODE -ne 0) { throw "Published multi-platform verification exited with $LASTEXITCODE" }
           Assert-StudioDebianChecksum -Version $env:RELEASE_VERSION -AssetDirectory $releaseDir
-          Assert-StudioMacOSChecksum -Version $env:RELEASE_VERSION -AssetDirectory $releaseDir
+          if ($expectedNames -ccontains "anywork-$env:RELEASE_VERSION-macos-arm64.zip") {
+            Assert-StudioMacOSChecksum -Version $env:RELEASE_VERSION -AssetDirectory $releaseDir
+          }
 
           $latest = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or [string]$latest.id -cne $env:RELEASE_ID) {
