@@ -75,4 +75,5 @@ windows = { workspace = true }
 [[bench]]
 name = "session_removal"
 harness = false
+test = false
 required-features = ["benchmarks"]

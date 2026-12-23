@@ -40,4 +40,5 @@ libc.workspace = true
 [[bench]]
 name = "many_agents"
 harness = false
+test = false
 required-features = ["benchmarks"]

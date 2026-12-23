@@ -25,7 +25,7 @@ pub(crate) async fn original_bodies(
                 .then_some((key.as_str(), value))
         }))
     {
-        let bytes = support::public_event_material(runtime, thread, material)
+        let bytes = crate::support::public_event_material(runtime, thread, material)
             .await?
             .context("output material")?;
         bodies.push((key.to_owned(), bytes));

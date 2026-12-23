@@ -121,9 +121,11 @@ required-features = ["benchmarks"]
 [[bench]]
 name = "multi_session"
 harness = false
+test = false
 required-features = ["benchmarks"]
 
 [[bench]]
 name = "conversation_history"
 harness = false
+test = false
 required-features = ["benchmarks"]

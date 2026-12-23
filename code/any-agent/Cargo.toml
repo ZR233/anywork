@@ -44,9 +44,11 @@ benchmarks = []
 [[bench]]
 name = "step_batch"
 harness = false
+test = false
 required-features = ["benchmarks"]
 
 [[bench]]
 name = "messaging"
 harness = false
+test = false
 required-features = ["benchmarks"]

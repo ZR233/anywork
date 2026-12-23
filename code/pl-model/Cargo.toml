@@ -46,4 +46,5 @@ tokio = { workspace = true, features = ["test-util"] }
 [[bench]]
 name = "model_stream"
 harness = false
+test = false
 required-features = ["benchmarks"]
