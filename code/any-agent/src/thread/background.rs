@@ -417,9 +417,8 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) fn ready_for_step(&self) -> bool {
-        self.has_pending_immediate_inputs(false)
-            || self.has_eligible_inbox_wake()
+    pub(super) fn has_background_wake(&self) -> bool {
+        self.has_eligible_inbox_wake()
             || self.program_clocks.values().any(|clock| clock.tick_pending)
     }
 
@@ -433,13 +432,6 @@ impl Owner {
                     *seq == self.state.wake_messages_through
                         && ticket.active_in(&self.wake_registry)
                 })
-    }
-
-    pub(super) fn has_pending_deliverable_work(&self) -> bool {
-        // An admission hold routes queued deliveries to the next Turn and lets an otherwise
-        // complete old Turn drain. Other gates delay delivery within the current Turn.
-        !self.turn_admission_held()
-            && (self.ready_for_step() || self.has_pending_immediate_inputs(true))
     }
 
     /// Turn work this Owner has accepted but not yet settled.
@@ -474,12 +466,6 @@ impl Owner {
                     .values()
                     .any(|task| &task.call_id == call_id && task.kind == task::TaskKind::Process)
         })
-    }
-
-    pub(super) fn has_active_wake_sources(&self) -> bool {
-        self.has_in_flight_turn_work()
-            || self.ephemeral_wake_timer.is_some()
-            || self.wake_registry.has_active()
     }
 }
 

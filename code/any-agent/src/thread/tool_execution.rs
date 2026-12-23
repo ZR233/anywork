@@ -109,11 +109,15 @@ impl Owner {
         &mut self,
         id: String,
         cancellation: CancellationToken,
-    ) -> Result<ToolExecutionFuture, ThreadError> {
+    ) -> Result<(ExecutionMode, ToolExecutionFuture), ThreadError> {
+        // A model may name an unavailable tool. It still gets a rejection receipt.
+        let call = self
+            .pending
+            .get(&id)
+            .ok_or(ThreadError::ToolPermissionRevoked)?;
         if cancellation.is_cancelled() || self.interrupt.execution_is_sealed() {
             return Err(ThreadError::Cancelled);
         }
-        let call = self.pending.get(&id).ok_or(ThreadError::MissingCall)?;
         if !call.executor.remains_in_catalog(&self.tools) {
             return Err(ThreadError::ToolPermissionRevoked);
         }
@@ -136,8 +140,10 @@ impl Owner {
                 return Err(ThreadError::InvalidExecutionMode);
             }
         };
+        let mode = call.executor.execution_mode();
         self.register_tool_output(&id)?;
         self.start_admitted_tool(id, cancellation, admission, None)
+            .map(|execution| (mode, execution))
     }
 
     pub(super) fn start_admitted_tool(

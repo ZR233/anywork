@@ -7,14 +7,16 @@ pub(super) enum LlmCall {
         candidate: Box<StepCandidate>,
         step: Box<StepWork>,
     },
-    Preparing(Box<StepCandidate>),
     Admit {
         candidate: Box<StepCandidate>,
         request: Box<PreparedRequest>,
     },
-    Streaming {
-        steer: SamplingSteer,
-    },
+}
+
+enum CandidateAdmission {
+    Ready,
+    WaitForStorage,
+    Rebuild,
 }
 
 pub(super) struct PreparedRequest {
@@ -27,10 +29,6 @@ impl Owner {
         match call {
             LlmCall::BuildRequest { candidate, step } => self.prepare_llm_request(candidate, step),
             LlmCall::Admit { candidate, request } => self.start_sampling(candidate, *request),
-            waiting @ (LlmCall::Preparing(_) | LlmCall::Streaming { .. }) => {
-                self.set_phase(RunPhase::CallLlm(waiting));
-                Ok(RunAdvance::Wait)
-            }
         }
     }
 
@@ -40,22 +38,18 @@ impl Owner {
         step: Box<StepWork>,
     ) -> Result<RunAdvance, ThreadError> {
         self.check_turn_terminal()?;
-        if !self.candidate_gate_open(step.interaction_generation) {
-            return Ok(self.rebuild_context(candidate));
+        match self.candidate_admission(&mut candidate, &step) {
+            CandidateAdmission::Rebuild => return Ok(self.rebuild_context(candidate)),
+            CandidateAdmission::WaitForStorage => {
+                self.set_phase(RunPhase::CallLlm(LlmCall::BuildRequest { candidate, step }));
+                return Ok(RunAdvance::Wait);
+            }
+            CandidateAdmission::Ready => {}
         }
-        if !self.storage_admission_ready() {
-            self.set_phase(RunPhase::CallLlm(LlmCall::BuildRequest { candidate, step }));
-            return Ok(RunAdvance::Wait);
-        }
-        if self.refresh_candidate_inputs(&mut candidate, &step) {
-            return Ok(self.rebuild_context(candidate));
-        }
-        self.register_model_output(&candidate.input.attempt_id);
         self.enter_running_execution(&candidate.input.turn_id);
         let repair = step.recovery_error.clone();
-        self.build_model_request(*step)
+        self.build_model_request(candidate, *step)
             .map_err(|error| with_model_repair(repair, error))?;
-        self.set_phase(RunPhase::CallLlm(LlmCall::Preparing(candidate)));
         Ok(RunAdvance::Wait)
     }
 
@@ -96,19 +90,22 @@ impl Owner {
             Err(error) => return Err(step.repair_failure(ThreadError::Model(Arc::new(error)))),
         };
 
-        // Preparation yields to the owner. Check the original interaction generation
-        // again before committing the request, even when no new input was delivered.
-        if !self.candidate_gate_open(step.interaction_generation)
-            || !self.storage_admission_ready()
-            || self.refresh_candidate_inputs(&mut candidate, &step)
-        {
+        // Preparation yielded to the owner. Any stale or blocked prepared request
+        // must be discarded, including the provider resources it now owns.
+        if !matches!(
+            self.candidate_admission(&mut candidate, &step),
+            CandidateAdmission::Ready
+        ) {
             return Ok(self.rebuild_context(candidate));
         }
         let steer = self.sampling_steer_for(&candidate);
         let repair = step.recovery_error.clone();
         match self.admit_prepared_model(step, prepared) {
             Ok(()) => {
-                self.set_phase(RunPhase::CallLlm(LlmCall::Streaming { steer }));
+                self.model_members
+                    .as_mut()
+                    .expect("admitted model call")
+                    .steer = steer;
                 // Revisit inputs already accepted during preparation before sleeping.
                 Ok(RunAdvance::Continue)
             }
@@ -120,14 +117,22 @@ impl Owner {
         }
     }
 
-    fn refresh_candidate_inputs(&self, state: &mut StepCandidate, step: &StepWork) -> bool {
+    fn candidate_admission(
+        &mut self,
+        state: &mut StepCandidate,
+        step: &StepWork,
+    ) -> CandidateAdmission {
+        if !self.candidate_gate_open(step.interaction_generation) {
+            return CandidateAdmission::Rebuild;
+        }
+        if !self.storage_admission_ready() {
+            return CandidateAdmission::WaitForStorage;
+        }
         if !self.is_native_auto_turn()
             || !state.accepts_new_input()
-            || step.compaction_applied
-            || step.recovery_error.is_some()
             || !self.has_new_deliverable_input(&step.inputs)
         {
-            return false;
+            return CandidateAdmission::Ready;
         }
         state.inputs_refreshed = true;
         tracing::debug!(
@@ -137,7 +142,7 @@ impl Owner {
             turn_elapsed_ms = self.active.as_ref().unwrap().started.elapsed().as_millis() as u64,
             "step_inputs_refreshed"
         );
-        true
+        CandidateAdmission::Rebuild
     }
 
     fn sampling_steer_for(&self, state: &StepCandidate) -> SamplingSteer {
@@ -158,19 +163,12 @@ impl Owner {
     /// Content observed by this Owner is irreversible for steering, even if a later watch
     /// generation no longer retains it. A watch is a snapshot, not an event queue.
     pub(in crate::thread) fn observe_sampling_content(&mut self) {
-        let Some(ActiveRun {
-            phase: RunPhase::CallLlm(LlmCall::Streaming { steer }),
-            ..
-        }) = self.active.as_mut()
-        else {
+        let Some(call) = self.model_members.as_mut() else {
             return;
         };
-        if *steer != SamplingSteer::Armed {
+        if call.steer != SamplingSteer::Armed {
             return;
         }
-        let Some(call) = self.model_members.as_ref() else {
-            return;
-        };
         let observed = call.retains_content_members()
             || self
                 .model_progress
@@ -179,7 +177,7 @@ impl Owner {
                     attempt_id == &call.attempt_id && !rx.borrow().parts().is_empty()
                 });
         if observed {
-            *steer = SamplingSteer::Disabled;
+            call.steer = SamplingSteer::Disabled;
         }
     }
 
@@ -200,15 +198,10 @@ impl Owner {
     }
 
     fn can_preempt_sampling(&self) -> bool {
-        let Some(run) = self.active.as_ref() else {
+        let (Some(run), Some(call)) = (&self.active, &self.model_members) else {
             return false;
         };
-        if !matches!(
-            run.phase,
-            RunPhase::CallLlm(LlmCall::Streaming {
-                steer: SamplingSteer::Armed
-            })
-        ) || !self.is_native_auto_turn()
+        if call.steer != SamplingSteer::Armed
             || run.fault.is_some()
             || run.is_turn_cancelled(self.interrupt.is_closing())
             || self.state.lifecycle != ThreadLifecycle::Open
@@ -216,15 +209,10 @@ impl Owner {
             || self.stopping_turn.is_some()
             || self.has_pending_interaction()
             || self.has_pending_model_switch()
-            || self.recovering_request()
-            || self.turn_admission_held()
             || !self.has_fresh_steer()
         {
             return false;
         }
-        let Some(call) = self.model_members.as_ref() else {
-            return false;
-        };
         call.turn_id == run.input.turn_id
             && !call.has_error()
             && !call.cancellation.is_cancelled()
@@ -242,13 +230,9 @@ impl Owner {
     }
 
     fn request_sampling_cancel(&mut self) {
-        let run = self.active.as_mut().unwrap();
-        let RunPhase::CallLlm(LlmCall::Streaming { steer }) = &mut run.phase else {
-            return;
-        };
-        *steer = SamplingSteer::Requested;
+        let run = self.active.as_ref().unwrap();
         let call = self.model_members.as_mut().unwrap();
-        call.steer_requested_at = Some(tokio::time::Instant::now());
+        call.steer = SamplingSteer::Requested(tokio::time::Instant::now());
         tracing::debug!(
             turn_id = %call.turn_id,
             attempt_id = %call.attempt_id,
@@ -266,7 +250,6 @@ impl StepCandidate {
             && !self.seed.protect_from_steer
             && self.seed.retry_of.is_none()
             && self.seed.recovery_error.is_none()
-            && !self.forced
             && !self.compacted
     }
 }

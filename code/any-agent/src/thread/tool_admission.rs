@@ -36,9 +36,6 @@ impl Owner {
         if self.state.lifecycle != ThreadLifecycle::Open {
             return Err(ThreadError::Closed);
         }
-        if !self.pending.contains_key(id) {
-            return Err(ThreadError::MissingCall);
-        }
         let operation = tool_output_operation(id);
         let output = OutputBudget::new(&operation, MAX_OPERATION_OUTPUT_BYTES);
         self.operation_budgets.insert(operation, Arc::new(output));

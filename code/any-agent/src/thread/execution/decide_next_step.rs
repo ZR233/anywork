@@ -5,7 +5,7 @@ use super::*;
 enum NextStep {
     Continue,
     Wait,
-    Finish,
+    Finish(TurnOutcome),
 }
 
 impl Owner {
@@ -38,14 +38,6 @@ impl Owner {
             }
             let run = self.active.as_ref().unwrap();
             let limit = run.input.max_model_steps.reached(run.steps);
-            // A Turn that ends on its last budgeted step still owes eligible pending work.
-            // Finishing it as StepLimit keeps that work for an explicit continuation instead
-            // of letting the driver start a fresh Turn budget for it.
-            let limit_outcome = if limit && self.has_pending_deliverable_work() {
-                TurnOutcome::StepLimit
-            } else {
-                TurnOutcome::Completed
-            };
             match self.next_step(&dispatch, limit) {
                 NextStep::Continue => {
                     self.ephemeral_wake_timer = None;
@@ -55,12 +47,12 @@ impl Owner {
                     self.wait_for_step_event(output, dispatch);
                     return Ok(RunAdvance::Wait);
                 }
-                NextStep::Finish => {
+                NextStep::Finish(outcome) => {
                     if !self.try_finish_turn(limit)? {
                         // The required review reminder just added work to this turn.
                         continue;
                     }
-                    let completion = self.turn_completion(*output, limit_outcome);
+                    let completion = self.turn_completion(*output, outcome);
                     self.begin_run_settlement(Ok(completion));
                 }
             }
@@ -69,30 +61,50 @@ impl Owner {
     }
 
     fn next_step(&mut self, dispatch: &DispatchSummary, limit: bool) -> NextStep {
-        if dispatch.end_turn && !dispatch.immediate_wake && !self.has_pending_interaction() {
-            let input_can_continue =
-                !limit && !self.turn_admission_held() && self.has_pending_immediate_inputs(true);
-            if !input_can_continue {
-                return NextStep::Finish;
-            }
+        use input::ImmediateInput;
+
+        // An admission hold routes new work to a later turn. A pending model
+        // installation only delays its delivery within this turn.
+        let held = self.turn_admission_held();
+        let input = if held {
+            ImmediateInput::None
+        } else {
+            self.pending_immediate_input()
+        };
+        let background = !held && self.has_background_wake();
+        let interaction = self.has_pending_interaction();
+        let pending = input != ImmediateInput::None || background;
+        let finish = if limit && pending {
+            // Keep undelivered work for explicit continuation under a new budget.
+            NextStep::Finish(TurnOutcome::StepLimit)
+        } else {
+            NextStep::Finish(TurnOutcome::Completed)
+        };
+
+        if dispatch.end_turn
+            && !dispatch.immediate_wake
+            && !interaction
+            && (limit || input == ImmediateInput::None)
+        {
+            return finish;
         }
         if !limit
-            && self.model_boundary_open()
-            && !self.turn_admission_held()
-            && (dispatch.immediate_wake || self.ready_for_step())
+            && self.model_boundary_open(interaction)
+            && !held
+            && (dispatch.immediate_wake || input == ImmediateInput::Ready || background)
         {
             return NextStep::Continue;
         }
-        // Work can be in flight before it acquires its wake lease. Keep the turn
-        // alive through that interval even if no wake source is visible yet.
-        if !dispatch.immediate_wake
-            && !self.has_pending_interaction()
-            && !self.has_in_flight_turn_work()
-            && (limit || (!self.has_active_wake_sources() && !self.has_pending_deliverable_work()))
-        {
-            return NextStep::Finish;
+        // A running call can acquire a wake lease after it starts.
+        if dispatch.immediate_wake || interaction || self.has_in_flight_turn_work() {
+            return NextStep::Wait;
         }
-        NextStep::Wait
+        if !limit
+            && (pending || self.ephemeral_wake_timer.is_some() || self.wake_registry.has_active())
+        {
+            return NextStep::Wait;
+        }
+        finish
     }
 
     pub(super) fn start_next_step(&mut self, seed: StepSeed) {

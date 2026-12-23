@@ -7,12 +7,16 @@ pub(super) enum ContextBuild {
         starting_next_step: bool,
     },
     WaitForBoundary(Box<StepCandidate>),
-    ResolveTarget(Box<StepCandidate>, RequestTargetState),
-    Freeze(Box<StepCandidate>),
-    Preparing {
-        candidate: Box<StepCandidate>,
-        step: Box<StepWork>,
+    ResolveTarget {
+        target: ContextTarget,
+        retried_stale: bool,
     },
+    TargetReady {
+        preparation: TargetPreparation,
+        result: Result<String, ThreadError>,
+        receipt: Option<runtime_bundle::RuntimeBundleReceipt>,
+    },
+    Freeze(ContextTarget),
     Prepared {
         candidate: Box<StepCandidate>,
         step: Box<StepWork>,
@@ -20,8 +24,30 @@ pub(super) enum ContextBuild {
     },
 }
 
+pub(in crate::thread) struct TargetPreparation {
+    target: ContextTarget,
+    inputs: extensions::ExtensionInputs,
+    revision: u64,
+    retried_stale: bool,
+}
+
+/// Both operations prepare the same context. Only a model step proceeds to sampling.
+pub(in crate::thread) enum ContextTarget {
+    Model(Box<StepCandidate>),
+    Compact(StepInput),
+}
+
+impl ContextTarget {
+    pub(super) fn forced(&self) -> bool {
+        match self {
+            Self::Model(candidate) => candidate.forced,
+            Self::Compact(_) => true,
+        }
+    }
+}
+
 /// Retries can revisit context building without resetting the per-step refresh limits.
-pub(super) struct StepCandidate {
+pub(in crate::thread) struct StepCandidate {
     pub(super) input: StepInput,
     pub(super) seed: StepSeed,
     pub(super) forced: bool,
@@ -43,25 +69,23 @@ impl Owner {
                     self.set_phase(RunPhase::BuildContext(WaitForBoundary(candidate)));
                     return Ok(RunAdvance::Wait);
                 }
-                self.set_phase(RunPhase::BuildContext(ResolveTarget(
-                    candidate,
-                    RequestTargetState::start(),
-                )));
+                self.resolve_target(ContextTarget::Model(candidate), false);
                 Ok(RunAdvance::Continue)
             }
-            ResolveTarget(candidate, target) => {
-                let (target, advance) = self.advance_request_target(target)?;
-                self.set_phase(RunPhase::BuildContext(match target {
-                    Some(next) => ResolveTarget(candidate, next),
-                    None => Freeze(candidate),
-                }));
-                Ok(advance)
-            }
-            Freeze(candidate) => self.prepare_step_context(candidate),
-            waiting @ Preparing { .. } => {
-                self.set_phase(RunPhase::BuildContext(waiting));
+            ResolveTarget {
+                target,
+                retried_stale,
+            } => Ok(self.prepare_request_target(target, retried_stale)),
+            ready @ TargetReady { .. } if !self.try_model_boundary(false)? => {
+                self.set_phase(RunPhase::BuildContext(ready));
                 Ok(RunAdvance::Wait)
             }
+            TargetReady {
+                preparation,
+                result,
+                receipt,
+            } => self.accept_target(preparation, result, receipt),
+            Freeze(target) => self.prepare_step_context(target),
             Prepared {
                 candidate,
                 step,
@@ -98,60 +122,156 @@ impl Owner {
         Ok(RunAdvance::Continue)
     }
 
-    fn prepare_step_context(
+    pub(super) fn resolve_target(&mut self, target: ContextTarget, retried_stale: bool) {
+        self.set_phase(RunPhase::BuildContext(ContextBuild::ResolveTarget {
+            target,
+            retried_stale,
+        }));
+    }
+
+    fn prepare_request_target(&mut self, target: ContextTarget, retried_stale: bool) -> RunAdvance {
+        let Some(policy) = self
+            .request_preparation
+            .as_ref()
+            .filter(|_| !self.recovering_request())
+        else {
+            self.set_phase(RunPhase::BuildContext(ContextBuild::Freeze(target)));
+            return RunAdvance::Continue;
+        };
+        let preparation = TargetPreparation {
+            target,
+            inputs: extensions::ExtensionInputs::capture(
+                &self.state.extensions,
+                &[&policy.selector],
+            ),
+            revision: self.state.runtime_bundle.revision,
+            retried_stale,
+        };
+        let prepare = (policy.prepare)();
+        let available = self
+            .model
+            .as_ref()
+            .is_some_and(DynModelSession::is_available);
+        self.primary = Some(PrimaryWork::new(available, async move {
+            PrimaryCompletion::RequestTarget(preparation, prepare.await)
+        }));
+        RunAdvance::Wait
+    }
+
+    pub(super) fn target_prepared(
         &mut self,
-        candidate: Box<StepCandidate>,
+        preparation: TargetPreparation,
+        result: Result<String, ThreadError>,
+    ) {
+        // Capture this installation's receipt before queued commands can change the target.
+        let receipt = result
+            .as_ref()
+            .ok()
+            .and_then(|id| self.pending_model_receipt(id));
+        self.set_phase(RunPhase::BuildContext(ContextBuild::TargetReady {
+            preparation,
+            result,
+            receipt,
+        }));
+    }
+
+    fn accept_target(
+        &mut self,
+        preparation: TargetPreparation,
+        result: Result<String, ThreadError>,
+        receipt: Option<runtime_bundle::RuntimeBundleReceipt>,
     ) -> Result<RunAdvance, ThreadError> {
-        use ContextBuild::*;
-        if candidate.seed.retry_of.is_none() {
-            self.prepare_inbox_delivery()?;
+        let TargetPreparation {
+            target,
+            inputs,
+            revision,
+            retried_stale,
+        } = preparation;
+        if inputs.validate(&self.state.extensions).is_err() {
+            self.resolve_target(target, false);
+            return Ok(RunAdvance::Continue);
         }
-        self.apply_pending_runtime_facts()
-            .map_err(|error| with_model_repair(candidate.seed.recovery_error.clone(), error))?;
-        let mut step = self
-            .freeze_step(
+        if let Some(error) = receipt.and_then(|receipt| receipt.installation_error())
+            && !matches!(*error, ThreadError::StaleRuntimeBundle)
+        {
+            return Err(ThreadError::RuntimeInstallation(error));
+        }
+        match result {
+            Ok(id) if self.state.runtime_bundle.model_identity.as_deref() == Some(&id) => {
+                self.active.as_mut().unwrap().request_selector = Some(inputs);
+                self.set_phase(RunPhase::BuildContext(ContextBuild::Freeze(target)));
+            }
+            Ok(_) | Err(ThreadError::StaleRuntimeBundle) => {
+                // Retry once per unchanged installation to avoid spinning on a stale route.
+                let unchanged = revision == self.state.runtime_bundle.revision;
+                if retried_stale && unchanged {
+                    return Err(ThreadError::StaleRuntimeBundle);
+                }
+                self.resolve_target(target, unchanged);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(RunAdvance::Continue)
+    }
+
+    fn prepare_step_context(&mut self, target: ContextTarget) -> Result<RunAdvance, ThreadError> {
+        let (input, retry_of, recovery, compacted) = match &target {
+            ContextTarget::Model(candidate) => (
                 &candidate.input,
-                self.tools.freeze(),
                 candidate.seed.retry_of.clone(),
-            )
-            .map_err(|error| with_model_repair(candidate.seed.recovery_error.clone(), error))?;
-        step.recovery_error = candidate.seed.recovery_error.clone();
-        step.compaction_applied = candidate.compacted;
-        let result = self
-            .begin_step_context_preparation(&mut step, candidate.forced)
-            .transpose();
+                candidate.seed.recovery_error.clone(),
+                candidate.compacted,
+            ),
+            ContextTarget::Compact(input) => (input, None, None, false),
+        };
+        self.apply_pending_runtime_facts()
+            .map_err(|error| with_model_repair(recovery.clone(), error))?;
+        let mut step = self
+            .freeze_step(input, self.tools.freeze(), retry_of)
+            .map_err(|error| with_model_repair(recovery.clone(), error))?;
+        step.recovery_error = recovery;
+        step.compaction_applied = compacted;
+        let work = self.begin_step_context_preparation(&mut step, target.forced());
         let step = Box::new(step);
-        if let Some(result) = result {
-            self.set_phase(RunPhase::BuildContext(Prepared {
-                candidate,
-                step,
-                result,
-            }));
-            Ok(RunAdvance::Continue)
-        } else {
-            self.set_phase(RunPhase::BuildContext(Preparing { candidate, step }));
-            Ok(RunAdvance::Wait)
+        match work {
+            Ok(Some(work)) => {
+                self.primary = Some(PrimaryWork::new(false, async move {
+                    PrimaryCompletion::Preparation {
+                        target,
+                        step,
+                        done: work.await,
+                    }
+                }));
+                Ok(RunAdvance::Wait)
+            }
+            immediate => {
+                self.context_prepared(target, step, immediate.map(|_| false));
+                Ok(RunAdvance::Continue)
+            }
         }
     }
 
-    pub(super) fn complete_context_build(
+    pub(super) fn context_prepared(
         &mut self,
-        state: ContextBuild,
-        done: context_preparation::PreparationCompletion,
+        target: ContextTarget,
+        step: Box<StepWork>,
+        result: Result<bool, ThreadError>,
     ) {
-        let ContextBuild::Preparing {
-            candidate,
-            mut step,
-        } = state
-        else {
-            unreachable!("step owns context preparation");
-        };
-        let result = self.settle_step_context_preparation(&mut step, done, candidate.forced);
-        self.set_phase(RunPhase::BuildContext(ContextBuild::Prepared {
-            candidate,
-            step,
-            result,
-        }));
+        match target {
+            ContextTarget::Model(candidate) => {
+                self.set_phase(RunPhase::BuildContext(ContextBuild::Prepared {
+                    candidate,
+                    step,
+                    result,
+                }))
+            }
+            ContextTarget::Compact(input) => {
+                self.finish_step(&input.attempt_id);
+                self.set_phase(RunPhase::CompactContext(Compaction::Prepared(
+                    input, result,
+                )));
+            }
+        }
     }
 
     fn accept_prepared_context(
@@ -189,113 +309,5 @@ impl Owner {
             candidate,
         )));
         RunAdvance::Continue
-    }
-}
-
-// Both a normal model step and explicit compaction resolve the request target first.
-pub(super) enum RequestTargetState {
-    Start {
-        retried_stale: bool,
-    },
-    Awaiting {
-        inputs: extensions::ExtensionInputs,
-        revision: u64,
-        retried_stale: bool,
-    },
-    WaitBoundary {
-        inputs: extensions::ExtensionInputs,
-        revision: u64,
-        retried_stale: bool,
-        result: Result<String, ThreadError>,
-        receipt: Option<runtime_bundle::RuntimeBundleReceipt>,
-    },
-}
-
-impl RequestTargetState {
-    pub(super) fn start() -> Self {
-        Self::Start {
-            retried_stale: false,
-        }
-    }
-}
-
-impl Owner {
-    pub(super) fn advance_request_target(
-        &mut self,
-        state: RequestTargetState,
-    ) -> Result<(Option<RequestTargetState>, RunAdvance), ThreadError> {
-        use RequestTargetState::*;
-        let next = match state {
-            Start { retried_stale } => {
-                self.begin_request_target_preparation()
-                    .map(|(inputs, revision)| Awaiting {
-                        inputs,
-                        revision,
-                        retried_stale,
-                    })
-            }
-            waiting @ Awaiting { .. } => Some(waiting),
-            waiting @ WaitBoundary { .. } if !self.try_model_boundary(false)? => Some(waiting),
-            WaitBoundary {
-                inputs,
-                revision,
-                retried_stale,
-                result,
-                receipt,
-            } => self
-                .settle_request_target_preparation(
-                    inputs,
-                    revision,
-                    retried_stale,
-                    result,
-                    receipt,
-                )?
-                .map(|retried_stale| Start { retried_stale }),
-        };
-        let advance = match next {
-            None | Some(Start { .. }) => RunAdvance::Continue,
-            Some(_) => RunAdvance::Wait,
-        };
-        Ok((next, advance))
-    }
-
-    pub(super) fn resolved_target(
-        &self,
-        state: RequestTargetState,
-        result: Result<String, ThreadError>,
-    ) -> RequestTargetState {
-        let RequestTargetState::Awaiting {
-            inputs,
-            revision,
-            retried_stale,
-        } = state
-        else {
-            unreachable!("request target owns the preparation");
-        };
-        let receipt = result
-            .as_ref()
-            .ok()
-            .and_then(|identity| self.pending_model_receipt(identity));
-        RequestTargetState::WaitBoundary {
-            inputs,
-            revision,
-            retried_stale,
-            result,
-            receipt,
-        }
-    }
-
-    pub(super) fn resolve_context_target(
-        &mut self,
-        state: ContextBuild,
-        result: Result<String, ThreadError>,
-    ) {
-        let ContextBuild::ResolveTarget(candidate, target) = state else {
-            unreachable!("expected a model step target");
-        };
-        let target = self.resolved_target(target, result);
-        self.set_phase(RunPhase::BuildContext(ContextBuild::ResolveTarget(
-            candidate, target,
-        )));
     }
 }

@@ -1,5 +1,5 @@
 //! Frozen model operations and the single synchronous result reducer.
-use super::execution::{PrimaryCompletion, PrimaryWork, RunReply, SamplingSteer};
+use super::execution::{PrimaryCompletion, PrimaryWork, SamplingSteer};
 use super::*;
 
 pub(super) struct StepSeed {
@@ -41,10 +41,9 @@ pub(super) struct StepWork {
     pub(super) retry_of: Option<String>,
     pub(super) inputs: StepInputs,
     pub(super) context: ContextSnapshot,
-    pub(super) base_context_revision: u64,
-    pub(super) tool_projection: Option<OpaquePayload>,
+    base_context_revision: u64,
+    preview: Option<ContextSnapshot>,
     pub(super) interaction_generation: u64,
-    pub(super) admitted_attempt: Option<RequestAttempt>,
     pub(super) recovery_error: Option<Arc<ModelError>>,
     pub(super) compaction_applied: bool,
 }
@@ -146,13 +145,12 @@ impl Owner {
         self.publish_snapshot();
     }
 
-    pub(super) fn model_boundary_open(&mut self) -> bool {
-        self.storage_admission_ready() && self.model_gate_open()
+    pub(super) fn model_boundary_open(&mut self, interaction: bool) -> bool {
+        self.storage_admission_ready() && !interaction && self.model_gate_open()
     }
 
     fn model_gate_open(&self) -> bool {
-        !self.has_pending_interaction()
-            && !self.has_pending_permission()
+        !self.has_pending_permission()
             && (self.recovering_request() || !self.has_pending_model_switch())
     }
 
@@ -164,6 +162,7 @@ impl Owner {
 
     pub(super) fn candidate_gate_open(&self, interaction_generation: u64) -> bool {
         self.interaction_generation == interaction_generation
+            && !self.has_pending_interaction()
             && self.model_gate_open()
             && self.active.as_ref().is_none_or(|run| {
                 run.recovering_request
@@ -182,7 +181,9 @@ impl Owner {
             self.install_ready_bundle();
         }
         self.check_turn_terminal()?;
-        if self.model_boundary_open() && !(starting_next_step && self.turn_admission_held()) {
+        if self.model_boundary_open(self.has_pending_interaction())
+            && !(starting_next_step && self.turn_admission_held())
+        {
             return Ok(true);
         }
         self.note_execution_waiting();
@@ -211,65 +212,11 @@ impl Owner {
         })
     }
 
-    pub(super) fn begin_request_target_preparation(
-        &mut self,
-    ) -> Option<(extensions::ExtensionInputs, u64)> {
-        let policy = self.request_preparation.clone()?;
-        if self.recovering_request() {
-            return None;
-        }
-        let inputs =
-            extensions::ExtensionInputs::capture(&self.state.extensions, &[&policy.selector]);
-        let revision = self.state.runtime_bundle.revision;
-        let prepare = (policy.prepare)();
-        self.primary = Some(PrimaryWork::new(
-            self.model
-                .as_ref()
-                .is_some_and(DynModelSession::is_available),
-            async move { PrimaryCompletion::RequestTarget(prepare.await) },
-        ));
-        Some((inputs, revision))
-    }
-
-    pub(super) fn settle_request_target_preparation(
-        &mut self,
-        inputs: extensions::ExtensionInputs,
-        revision: u64,
-        retried_stale: bool,
-        result: Result<String, ThreadError>,
-        receipt: Option<runtime_bundle::RuntimeBundleReceipt>,
-    ) -> Result<Option<bool>, ThreadError> {
-        if inputs.validate(&self.state.extensions).is_err() {
-            return Ok(Some(false));
-        }
-        if let Some(error) = receipt.and_then(|receipt| receipt.installation_error())
-            && !matches!(*error, ThreadError::StaleRuntimeBundle)
-        {
-            return Err(ThreadError::RuntimeInstallation(error));
-        }
-        match result {
-            Ok(target) if self.state.runtime_bundle.model_identity.as_deref() == Some(&target) => {
-                self.active.as_mut().unwrap().request_selector = Some(inputs);
-                Ok(None)
-            }
-            Ok(_) | Err(ThreadError::StaleRuntimeBundle) => {
-                // Allow a resample after an external invalidation, but don't spin forever
-                // when neither the selector nor the installed package makes progress.
-                if retried_stale && revision == self.state.runtime_bundle.revision {
-                    Err(ThreadError::StaleRuntimeBundle)
-                } else {
-                    Ok(Some(revision == self.state.runtime_bundle.revision))
-                }
-            }
-            Err(error) => Err(error),
-        }
-    }
-
     pub(super) fn begin_step_context_preparation(
         &mut self,
         step: &mut StepWork,
         forced: bool,
-    ) -> Result<Option<bool>, ThreadError> {
+    ) -> Result<Option<context_preparation::PreparationWork>, ThreadError> {
         self.enter_model_execution(ModelExecutionPhase::PreparingContext);
         let work = self.start_context_preparation(
             &step.input,
@@ -283,17 +230,10 @@ impl Owner {
                 None
             },
         )?;
-        let Some(work) = work else {
-            return if forced {
-                Err(ThreadError::InvalidContext)
-            } else {
-                Ok(Some(false))
-            };
-        };
-        self.primary = Some(PrimaryWork::new(false, async move {
-            PrimaryCompletion::Preparation(work.await)
-        }));
-        Ok(None)
+        if forced && work.is_none() {
+            return Err(ThreadError::InvalidContext);
+        }
+        Ok(work)
     }
 
     pub(super) fn settle_step_context_preparation(
@@ -303,6 +243,7 @@ impl Owner {
         forced: bool,
     ) -> Result<bool, ThreadError> {
         let has_candidate = completion.has_compaction_candidate();
+        step.preview = Some(completion.preview().clone());
         let result = self.finish_context_preparation(
             &step.input,
             &mut step.plan,
@@ -381,9 +322,8 @@ impl Owner {
             inputs,
             context: self.state.context.clone(),
             base_context_revision: self.state.context.revision,
-            tool_projection: None,
+            preview: None,
             interaction_generation: self.interaction_generation,
-            admitted_attempt: None,
             recovery_error: None,
             compaction_applied: false,
         };
@@ -406,16 +346,14 @@ impl Owner {
         });
         // One immutable batch feeds the hook, prepare, hash and admission. A later refresh
         // discards the entire unexecuted candidate rather than editing this batch in place.
-        let (messages, consumed_messages) = if retry_of.is_none() || correcting {
+        let include_messages = retry_of.is_none() || correcting;
+        let (messages, consumed_messages) = if include_messages {
             self.message_context(&input.turn_id)
         } else {
             (Vec::new(), self.state.consumed_messages)
         };
-        let collect_pending = (retry_of.is_none() || correcting)
-            && !matches!(
-                self.active.as_ref().map(|r| &r.reply),
-                Some(RunReply::Step(_) | RunReply::Compact(_))
-            );
+        let collect_pending =
+            include_messages && self.active.as_ref().is_some_and(|run| run.reply.is_turn());
         let (pending_records, pending_input_ids) = if collect_pending {
             self.pending_immediate_context(&input.turn_id)
         } else {
@@ -427,12 +365,7 @@ impl Owner {
                 .active
                 .as_ref()
                 .and_then(|run| run.recovery_context.as_ref())
-            && !self
-                .state
-                .context
-                .records
-                .iter()
-                .any(|previous| previous.id == record.id)
+            && !self.state.context.records.contains_id(&record.id)
         {
             frozen_input.push(record.clone());
         }
@@ -530,7 +463,11 @@ impl Owner {
         Ok(context)
     }
 
-    pub(super) fn build_model_request(&mut self, mut step: StepWork) -> Result<(), ThreadError> {
+    pub(super) fn build_model_request(
+        &mut self,
+        candidate: Box<execution::StepCandidate>,
+        mut step: StepWork,
+    ) -> Result<(), ThreadError> {
         let StepWork {
             ref input,
             ref plan,
@@ -538,13 +475,18 @@ impl Owner {
             ..
         } = step;
         self.enter_model_execution(ModelExecutionPhase::BuildingRequest);
-        let context = self.freeze_request_context(&inputs.records)?;
-        // The preparation and its stream share the reliable output reservation.
-        let output_budget = self
-            .operation_budgets
-            .get(&input.attempt_id)
-            .cloned()
-            .ok_or(ThreadError::InvalidIdentity)?;
+        // The preview belongs to this frozen batch only. A replacement may reuse a revision.
+        let live = &self.state.context;
+        let context = match step.preview.take() {
+            Some(preview)
+                if step.context.revision == live.revision
+                    && step.context.records.ptr_eq(&live.records) =>
+            {
+                preview
+            }
+            _ => self.freeze_request_context(&inputs.records)?,
+        };
+        let output_budget = self.register_model_output(&input.attempt_id);
         let (stream, observations) = crate::model::ModelStreamSender::channel(
             &input.turn_id,
             &input.attempt_id,
@@ -564,7 +506,7 @@ impl Owner {
         self.model_progress = Some((input.attempt_id.clone(), observations));
         let (members, member_receiver) =
             crate::model::MemberAdmissionSender::channel(&input.turn_id, &input.attempt_id);
-        let members = members.with_output(output_budget.clone());
+        let members = members.with_output(output_budget);
         let member_registry = members.registry();
         let stream = stream.with_member_observer(
             members,
@@ -605,9 +547,10 @@ impl Owner {
         let mut model = self.model.take().ok_or(ThreadError::ModelUnavailable)?;
         self.enter_model_execution(ModelExecutionPhase::PreparingRequest);
         let available = model.is_available();
-        self.primary = Some(super::execution::PrimaryWork::new(available, async move {
+        self.primary = Some(PrimaryWork::new(available, async move {
             let result = model.prepare(request).await;
-            super::execution::PrimaryCompletion::PreparedModel {
+            PrimaryCompletion::PreparedModel {
+                candidate,
                 model,
                 step,
                 result,
@@ -618,7 +561,7 @@ impl Owner {
 
     pub(super) fn admit_prepared_model(
         &mut self,
-        mut step: StepWork,
+        step: StepWork,
         prepared: crate::model::PreparedModelCall,
     ) -> Result<(), ThreadError> {
         let StepWork {
@@ -652,6 +595,24 @@ impl Owner {
         self.enter_model_execution(ModelExecutionPhase::Admitting);
         self.capacity.admit(input_estimate)?;
         self.check_model_admission()?;
+        let facts = Box::new(AttemptFacts {
+            input_record_count: context.records.len(),
+            input_hash: Some(
+                crate::model::model_input_hash(
+                    &context.records,
+                    &tools,
+                    plan.call_mode(),
+                    &plan.solo_tool_ids(),
+                )
+                .map_err(|_| ThreadError::InvalidContext)?,
+            ),
+            request_metadata,
+            usage_binding,
+            tool_projection,
+            tools,
+            outcome: AttemptOutcome::Running,
+            input_estimate,
+        });
         let mut attempts = self.state.attempts.to_vec();
         attempts.push(RequestAttempt {
             turn_id: input.turn_id.clone(),
@@ -660,26 +621,8 @@ impl Owner {
             input_revision,
             status: AttemptStatus::Running,
             usage: None,
-            facts: Some(AttemptFacts {
-                input_record_count: context.records.len(),
-                input_hash: Some(
-                    crate::model::model_input_hash(
-                        &context.records,
-                        &tools,
-                        plan.call_mode(),
-                        &plan.solo_tool_ids(),
-                    )
-                    .map_err(|_| ThreadError::InvalidContext)?,
-                ),
-                request_metadata,
-                usage_binding,
-                tool_projection: tool_projection.clone(),
-                tools,
-                outcome: AttemptOutcome::Running,
-                input_estimate,
-            }),
+            facts: Some((*facts).clone()),
         });
-        step.admitted_attempt = attempts.last().cloned();
         // Consumption can retire the task/permission that still owns an undelivered result.
         // Keep the entire synchronous admission atomic, including the owner fields outside state:
         // no snapshot may expose it until publish has reserved both resource cuts.
@@ -727,30 +670,32 @@ impl Owner {
         {
             run.recovery_context = None;
         }
-        step.tool_projection = tool_projection;
         let model = self.model.take().ok_or(ThreadError::ModelUnavailable)?;
         let available = model.is_available();
-        self.primary = Some(super::execution::PrimaryWork::new(available, async move {
+        self.primary = Some(PrimaryWork::new(available, async move {
             let exit = prepared.execute_with_current().await;
-            super::execution::PrimaryCompletion::Model { model, step, exit }
+            PrimaryCompletion::Model {
+                model,
+                step,
+                facts,
+                exit,
+            }
         }));
         Ok(())
     }
 
+    /// Settle synchronously before the next command can observe the attempt.
     pub(super) fn reduce_model_result(
         &mut self,
         step: &StepWork,
+        facts: AttemptFacts,
         exit: crate::model::ModelCallExit,
-        steer: SamplingSteer,
     ) -> Result<ReducedModel, ThreadError> {
         let input = &step.input;
-        let plan = &step.plan;
-        let input_revision = step.context.revision;
-        let output_revision = input_revision
-            .checked_add(1)
-            .ok_or(ThreadError::RevisionExhausted)?;
-        let tool_context = step.context.clone();
-        let tool_projection = step.tool_projection.clone();
+        let Some(output_revision) = step.context.revision.checked_add(1) else {
+            self.finish_model_observation(&input.attempt_id);
+            return Err(ThreadError::RevisionExhausted);
+        };
         self.current_model_running = false;
         self.model_draft = None;
         self.current_snapshot_missing = exit.current.is_none();
@@ -759,199 +704,201 @@ impl Owner {
         {
             call.phase = current::SavedModelPhase::Streaming { stream };
         }
-        let mut attempts = self.state.attempts.to_vec();
-        if let Some(admitted) = &step.admitted_attempt {
-            if let Some(attempt) = attempts
-                .iter_mut()
-                .find(|a| a.attempt_id == admitted.attempt_id)
-            {
-                *attempt = admitted.clone();
-            } else {
-                attempts.push(admitted.clone());
-            }
-        }
-        let member_error = self.finish_model_members(&input.attempt_id);
-        let call_cancelled = self
+
+        let failure = self.finish_model_members(&input.attempt_id);
+        let steer = self
             .model_members
             .as_ref()
-            .is_some_and(|call| call.cancellation.is_cancelled());
-        let cancelled =
-            input.cancellation.is_cancelled() || (call_cancelled && member_error.is_none());
-        let steered = steer == SamplingSteer::Requested
-            && !cancelled
-            && member_error.is_none()
+            .expect("running model call")
+            .steer;
+        let (outcome, result) = self.classify_response(step, exit.result, failure);
+        if let AttemptOutcome::Committed(output) = &outcome {
+            self.commit_model_output(step, &facts, output, output_revision);
+        }
+        self.record_attempt_outcome(input, facts, outcome);
+        self.publish_model_result(&input.attempt_id)?;
+        if let SamplingSteer::Requested(started) = steer {
+            let category = match &result {
+                Ok(ReducedModel::Steered) => "steered",
+                Ok(ReducedModel::Output(_)) => "completed",
+                Err(ThreadError::Cancelled) => "cancelled",
+                Err(ThreadError::ModelOutput(_)) => "rejected",
+                Err(_) => "failed",
+            };
+            tracing::debug!(
+                turn_id = %input.turn_id,
+                attempt_id = %input.attempt_id,
+                result = category,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "steer_settled"
+            );
+        }
+        result
+    }
+
+    fn classify_response(
+        &mut self,
+        step: &StepWork,
+        result: Result<ModelStepOutput, ModelError>,
+        failure: Option<model_members::MemberFailure>,
+    ) -> (AttemptOutcome, Result<ReducedModel, ThreadError>) {
+        let input = &step.input;
+        let call = self.model_members.as_ref().expect("running model call");
+        let cancelled = input.cancellation.is_cancelled()
+            || (call.cancellation.is_cancelled() && failure.is_none());
+        let steered = matches!(call.steer, SamplingSteer::Requested(_))
+            && failure.is_none()
             && self.state.lifecycle == ThreadLifecycle::Open
             && !self.lifecycle.is_closing()
             && self.stopping_turn.is_none()
             && self.active.as_ref().is_some_and(|run| {
                 run.fault.is_none() && !run.is_turn_cancelled(self.interrupt.is_closing())
             })
-            && self
-                .model_members
-                .as_ref()
-                .is_some_and(|call| call.sampling_cancel.is_cancelled())
-            && exit
-                .result
+            && call.sampling_cancel.is_cancelled()
+            && result
                 .as_ref()
                 .is_err_and(|error| error.kind == crate::model::ModelFailureKind::Cancelled);
-        let steer_elapsed = self
-            .model_members
-            .as_ref()
-            .and_then(|call| call.steer_requested_at)
-            .map(|started| started.elapsed());
-        // A failed member cannot authorize body/tool submission, even if a producer ignores its
-        // rejection and returns success. Preserve an existing provider error's receipt and usage.
-        let result = match (exit.result, member_error) {
+
+        // A refused member overrides producer success. Preserve provider errors and usage.
+        let result = match (result, failure) {
             (Err(error), Some(failure)) if !cancelled => Err(failure.annotate(error)),
             (Ok(output), Some(failure)) => Err(failure.rejected(output.usage)),
             (result, _) => result,
         }
         .map_err(Arc::new);
-        if cancelled
-            && self.stopping_turn.as_deref() == Some(&input.turn_id)
-            && let Err(error) = &result
-            && error.kind != crate::model::ModelFailureKind::Cancelled
-        {
-            self.driver
-                .fail(Arc::new(ThreadError::Model(error.clone())));
-            self.pause_execution();
-        }
-        let (outcome, result) = if cancelled {
-            (
+        if cancelled {
+            if self.stopping_turn.as_deref() == Some(&input.turn_id)
+                && let Err(error) = &result
+                && error.kind != crate::model::ModelFailureKind::Cancelled
+            {
+                self.driver
+                    .fail(Arc::new(ThreadError::Model(error.clone())));
+                self.pause_execution();
+            }
+            return (
                 AttemptOutcome::Cancelled { result },
                 Err(ThreadError::Cancelled),
-            )
-        } else if steered {
-            // Keep the original cancellation receipt and usage, but never submit its partial
-            // body, tool arguments or private context as a successful answer.
-            (
-                AttemptOutcome::Cancelled { result },
-                Ok(ReducedModel::Steered),
-            )
-        } else {
-            let violation = result.as_ref().ok().and_then(|output| {
-                self.output_violation(&input.attempt_id, input_revision, output)
-            });
-            match (result, violation) {
-                (Err(error), _) => (
-                    AttemptOutcome::Failed(error.clone()),
-                    Err(ThreadError::Model(error)),
-                ),
-                (Ok(output), Some(reason)) => (
-                    AttemptOutcome::Rejected {
-                        output,
-                        reason: reason.clone(),
-                    },
-                    Err(reason.into()),
-                ),
-                (Ok(output), None) => {
-                    let admitted_call_ids = output
-                        .tool_calls
-                        .iter()
-                        .map(|call| call.call_id.clone())
-                        .collect::<Vec<_>>();
-                    for call in &output.tool_calls {
-                        if call.rejection.is_none() {
-                            let _ = self.stage_top_level_call(
-                                plan,
-                                call.clone(),
-                                input.turn_id.clone(),
-                                tool_context.clone(),
-                                tool_projection.clone(),
-                            );
-                        }
-                    }
-                    self.state.context.records.push(ContextRecord {
-                        tool_data: Default::default(),
-                        tool_calls: output.tool_calls.clone(),
-                        id: format!("{}:output", input.attempt_id),
-                        // 提交记录与 effect/子引用共享同一个稳定 turn id：这里克隆而不是移动，
-                        // `input.turn_id` 之后仍要写入 live_calls。
-                        turn_id: Some(input.turn_id.clone()),
-                        source: ContextSource::Assistant,
-                        content: output.content.clone(),
-                    });
-                    self.state.context.revision = output_revision;
-                    self.state.private_context = output.private_context.clone();
-                    // No await or observer cut separates the complete output, context, private
-                    // context and usage terminal reducer below. The pending outcome is discarded.
-                    if let Some(call) = &mut self.current_call {
-                        call.phase = current::SavedModelPhase::Applied;
-                    }
-                    self.current_snapshot_missing = false;
-                    for call_id in admitted_call_ids {
-                        self.state
-                            .live_calls
-                            .entry(call_id)
-                            .or_insert_with(|| input.turn_id.clone());
-                    }
-                    (
-                        AttemptOutcome::Committed(output.clone()),
-                        Ok(ReducedModel::Output(Box::new(output))),
-                    )
-                }
-            }
-        };
-        let result_category = match &outcome {
-            AttemptOutcome::Cancelled { .. } if steered => "steered",
-            AttemptOutcome::Cancelled { .. } => "cancelled",
-            AttemptOutcome::Committed(_) => "completed",
-            AttemptOutcome::Rejected { .. } => "rejected",
-            _ => "failed",
-        };
-        if let Some(attempt) = attempts.last_mut() {
-            attempt.status = AttemptStatus::from_outcome(&outcome);
-            attempt.usage = attempt_outcome_usage(&outcome).cloned();
-            if let Some(facts) = &mut attempt.facts {
-                facts.outcome = outcome;
-            }
-        }
-        self.state.attempts = attempts.into();
-        // The terminal receiver remains available only until its immutable History handoff has
-        // captured the exact producer cut. Current snapshots already exclude non-running attempts.
-        // Independently admitted members still have live call-local opaque allocations until the
-        // terminal handoff below completes. Their resident reservation is not transferable funding
-        // for this terminal effect: use ordinary reliable admission for that encoded copy instead.
-        // Calls without retained members keep their original output transfer.
-        self.pending_output_claim = if self
-            .model_members
-            .as_ref()
-            .is_some_and(super::model_members::MemberCall::retains_members)
-        {
-            None
-        } else {
-            Some(input.attempt_id.clone())
-        };
-        self.current_snapshot_missing = false;
-        self.finish_model_progress();
-        self.observation.clear_foreground(&input.attempt_id);
-        let published = self.publish();
-        published?;
-        if steer == SamplingSteer::Requested {
-            tracing::debug!(
-                turn_id = %input.turn_id,
-                attempt_id = %input.attempt_id,
-                result = result_category,
-                elapsed_ms = steer_elapsed.map_or(0, |elapsed| elapsed.as_millis() as u64),
-                "steer_settled"
             );
         }
-        // Keep bounded member validation through the final output checks and terminal handoff.
-        // Closing ingress above is not permission to release its identity/metadata obligation early.
-        self.model_members = None;
-        result
+        if steered {
+            return (
+                AttemptOutcome::Cancelled { result },
+                Ok(ReducedModel::Steered),
+            );
+        }
+        let output = match result {
+            Ok(output) => output,
+            Err(error) => {
+                return (
+                    AttemptOutcome::Failed(error.clone()),
+                    Err(ThreadError::Model(error)),
+                );
+            }
+        };
+        if let Some(reason) =
+            self.output_violation(&input.attempt_id, step.context.revision, &output)
+        {
+            return (
+                AttemptOutcome::Rejected {
+                    output,
+                    reason: reason.clone(),
+                },
+                Err(reason.into()),
+            );
+        }
+        (
+            AttemptOutcome::Committed(output.clone()),
+            Ok(ReducedModel::Output(Box::new(output))),
+        )
     }
 
+    fn commit_model_output(
+        &mut self,
+        step: &StepWork,
+        facts: &AttemptFacts,
+        output: &ModelStepOutput,
+        revision: u64,
+    ) {
+        let input = &step.input;
+        for call in &output.tool_calls {
+            if call.rejection.is_none() {
+                // Unregistered tools still own a call ID and receive a rejection at dispatch.
+                let _ = self.stage_top_level_call(
+                    &step.plan,
+                    call.clone(),
+                    input.turn_id.clone(),
+                    step.context.clone(),
+                    facts.tool_projection.clone(),
+                );
+            }
+            self.state
+                .live_calls
+                .insert(call.call_id.clone(), input.turn_id.clone());
+        }
+        self.state.context.records.push(ContextRecord {
+            tool_data: Default::default(),
+            tool_calls: output.tool_calls.clone(),
+            id: format!("{}:output", input.attempt_id),
+            turn_id: Some(input.turn_id.clone()),
+            source: ContextSource::Assistant,
+            content: output.content.clone(),
+        });
+        self.state.context.revision = revision;
+        self.state.private_context = output.private_context.clone();
+        if let Some(call) = &mut self.current_call {
+            call.phase = current::SavedModelPhase::Applied;
+        }
+    }
+
+    fn record_attempt_outcome(
+        &mut self,
+        input: &StepInput,
+        mut facts: AttemptFacts,
+        outcome: AttemptOutcome,
+    ) {
+        // Only this owner admits attempts. Publication strips their facts but retains
+        // the running attempt at the tail until this terminal handoff.
+        let attempt = Arc::make_mut(&mut self.state.attempts)
+            .last_mut()
+            .expect("running attempt");
+        debug_assert_eq!(attempt.attempt_id, input.attempt_id);
+        debug_assert_eq!(attempt.status, AttemptStatus::Running);
+        attempt.status = AttemptStatus::from_outcome(&outcome);
+        attempt.usage = attempt_outcome_usage(&outcome).cloned();
+        facts.outcome = outcome;
+        attempt.facts = Some(facts);
+    }
+
+    fn publish_model_result(&mut self, attempt_id: &str) -> Result<(), ThreadError> {
+        // Retained members still own their output reservation through publication.
+        self.pending_output_claim = (!self
+            .model_members
+            .as_ref()
+            .is_some_and(model_members::MemberCall::retains_members))
+        .then(|| attempt_id.to_owned());
+        self.finish_model_observation(attempt_id);
+        self.publish()
+    }
+
+    fn finish_model_observation(&mut self, attempt_id: &str) {
+        self.current_snapshot_missing = false;
+        self.finish_model_progress();
+        self.observation.clear_foreground(attempt_id);
+    }
+
+    /// A discarded candidate has no response to publish.
     pub(super) fn finish_step(&mut self, attempt_id: &str) {
+        self.finish_model_observation(attempt_id);
+        self.release_step(attempt_id);
+    }
+
+    pub(super) fn release_step(&mut self, attempt_id: &str) {
         if let Some(run) = self.active.as_mut() {
             run.current_step_inputs.clear();
         }
         self.finish_operation_output(attempt_id);
-        self.finish_model_progress();
-        self.observation.clear_foreground(attempt_id);
         self.model_members = None;
         self.state.model_execution = None;
-        self.current_snapshot_missing = false;
         if !self.current_model_running {
             self.model_draft = None;
         }

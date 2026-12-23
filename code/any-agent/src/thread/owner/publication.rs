@@ -142,7 +142,7 @@ impl Owner {
         // The repair supplements a result that must already be committed. Keep it in its
         // own effect so the snapshot of the original result never includes the supplement.
         if self.flush_pending_output_repairs() {
-            self.publish_once()?;
+            self.publish_once(self.next_interaction_revision()?)?;
         }
         Ok(())
     }
@@ -150,11 +150,7 @@ impl Owner {
     /// Publishes the effect carrying this mutation and returns its exact sequence.
     pub(in crate::thread) fn publish_primary(&mut self) -> Result<Option<u64>, ThreadError> {
         // Reserve both resource cuts before consuming effect buffers, claims or sequence numbers.
-        let revision = self.state.interaction_collection_revision_for(
-            &self.published,
-            &self.state.interactions,
-            &self.state.permissions,
-        )?;
+        let revision = self.next_interaction_revision()?;
         if self.interrupt.is_deleting() {
             // Deletion still publishes real execution/resource state to resident waiters, but
             // never creates a new cold-store obligation for the content being removed.
@@ -179,18 +175,21 @@ impl Owner {
             self.retry_plan = None;
         }
         let previous = self.state.commit_sequence;
-        self.publish_once()?;
+        self.publish_once(revision)?;
         Ok((self.state.commit_sequence > previous).then_some(self.state.commit_sequence))
     }
 
-    /// Commits the resident facts as exactly one effect batch and records its live summary.
-    fn publish_once(&mut self) -> Result<(), ThreadError> {
-        let history_progress = self.state.tool_progress.clone();
-        let revision = self.state.interaction_collection_revision_for(
+    fn next_interaction_revision(&self) -> Result<u64, ThreadError> {
+        self.state.interaction_collection_revision_for(
             &self.published,
             &self.state.interactions,
             &self.state.permissions,
-        )?;
+        )
+    }
+
+    /// Commits the resident facts as exactly one effect batch and records its live summary.
+    fn publish_once(&mut self, revision: u64) -> Result<(), ThreadError> {
+        let history_progress = self.state.tool_progress.clone();
         for (id, progress) in &self.state.tool_progress {
             if let Some(task) = self.state.tasks.get(id)
                 && (self.state.lifecycle != ThreadLifecycle::Open || task.status.is_terminal())

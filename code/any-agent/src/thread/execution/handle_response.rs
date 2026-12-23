@@ -6,13 +6,13 @@ impl Owner {
         &mut self,
         model: DynModelSession,
         step: StepWork,
+        facts: AttemptFacts,
         exit: crate::model::ModelCallExit,
-        steer: SamplingSteer,
     ) {
         self.model = Some(model);
         self.active.as_mut().unwrap().recovering_request = false;
-        let result = self.reduce_model_result(&step, exit, steer);
-        self.finish_step(&step.input.attempt_id);
+        let result = self.reduce_model_result(&step, facts, exit);
+        self.release_step(&step.input.attempt_id);
         if let Err(error) = self.count_completed_step() {
             self.begin_run_settlement(Err(error));
             return;

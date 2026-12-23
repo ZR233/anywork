@@ -13,14 +13,13 @@ pub(super) enum RunPhase {
     },
     FinishTurn(Result<TurnCompletion, ThreadError>),
     CompactContext(Compaction),
-    // Only while the owner synchronously moves the phase payload into its handler.
-    Transitioning,
 }
 
 impl Owner {
     pub(in crate::thread) fn advance_agent_loop(&mut self) -> RunAdvance {
         use RunPhase::*;
-        let outcome = match self.take_phase() {
+        let run = self.active.as_mut().expect("active run");
+        let outcome = match run.phase.take().expect("ready run owns its phase") {
             BeginTurn => self.begin_turn(),
             BuildContext(state) => self.build_context(state),
             CallLlm(call) => self.call_llm(call),
@@ -28,7 +27,6 @@ impl Owner {
             DecideNextStep { output, dispatch } => self.decide_next_step(output, dispatch),
             FinishTurn(result) => return self.finish_turn(result),
             CompactContext(state) => self.compact_context(state),
-            Transitioning => unreachable!("a phase handler did not restore the active run"),
         };
         match outcome {
             Ok(advance) => advance,
@@ -45,42 +43,40 @@ impl Owner {
         completion: PrimaryCompletion,
     ) {
         use PrimaryCompletion::*;
-        use RunPhase::*;
-        match (self.take_phase(), completion) {
-            (BuildContext(state), RequestTarget(result)) => {
-                self.resolve_context_target(state, result)
+        match completion {
+            RequestTarget(preparation, result) => self.target_prepared(preparation, result),
+            Preparation {
+                target,
+                mut step,
+                done,
+            } => {
+                let result = self.settle_step_context_preparation(&mut step, done, target.forced());
+                self.context_prepared(target, step, result);
             }
-            (CompactContext(state), RequestTarget(result)) => {
-                self.resolve_compaction_target(state, result)
+            PreparedModel {
+                candidate,
+                model,
+                step,
+                result,
+            } => {
+                self.complete_llm_preparation(candidate, model, step, result);
             }
-            (BuildContext(state), Preparation(done)) => self.complete_context_build(state, done),
-            (CompactContext(state), Preparation(done)) => self.complete_compaction(state, done),
-            (
-                CallLlm(LlmCall::Preparing(candidate)),
-                PreparedModel {
-                    model,
-                    step,
-                    result,
-                },
-            ) => self.complete_llm_preparation(candidate, model, step, result),
-            (CallLlm(LlmCall::Streaming { steer }), Model { model, step, exit }) => {
-                self.handle_response(model, step, exit, steer)
-            }
-            (ExecuteTools(batch), InlineTool(done)) => self.complete_inline_tool(batch, done),
-            _ => unreachable!("unexpected primary completion for active run phase"),
+            Model {
+                model,
+                step,
+                facts,
+                exit,
+            } => self.handle_response(model, step, *facts, exit),
+            InlineTool(batch, done) => self.complete_inline_tool(batch, done),
+            _ => unreachable!("shutdown work cannot own an active run"),
         }
-    }
-
-    fn take_phase(&mut self) -> RunPhase {
-        let run = self.active.as_mut().expect("the active run owns its phase");
-        std::mem::replace(&mut run.phase, RunPhase::Transitioning)
     }
 
     pub(super) fn set_phase(&mut self, phase: RunPhase) {
         self.active
             .as_mut()
             .expect("phase belongs to the active run")
-            .phase = phase;
+            .phase = Some(phase);
     }
 
     fn begin_turn(&mut self) -> Result<RunAdvance, ThreadError> {
@@ -110,7 +106,7 @@ impl Owner {
 
     fn record_turn_start(&mut self) -> Result<(), ThreadError> {
         let run = self.active.as_ref().unwrap();
-        if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
+        if run.reply.is_turn() {
             let mut turns = self.state.turns.to_vec();
             turns.push(TurnRecord {
                 turn_id: run.input.turn_id.clone(),

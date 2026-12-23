@@ -86,10 +86,11 @@ impl Owner {
     ) -> (Result<TurnCompletion, ThreadError>, bool) {
         self.ephemeral_wake_timer = None;
         let turn_id = &run.input.turn_id;
-        if let Some(attempt_id) = self
-            .current_call
-            .as_ref()
-            .map(|call| call.source_attempt_id.clone())
+        if self.state.model_execution.is_some()
+            && let Some(attempt_id) = self
+                .current_call
+                .as_ref()
+                .map(|call| call.source_attempt_id.clone())
         {
             self.finish_step(&attempt_id);
         }
@@ -148,7 +149,7 @@ impl Owner {
 
     fn record_turn_end(&mut self, run: &ActiveRun, result: &Result<TurnCompletion, ThreadError>) {
         let turn_id = &run.input.turn_id;
-        if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
+        if run.reply.is_turn() {
             let state = match result {
                 Ok(completion) => TurnState::Finished(completion.outcome),
                 Err(ThreadError::Cancelled) if self.stopping_turn.as_ref() == Some(turn_id) => {

@@ -77,6 +77,43 @@ async fn wait_for(thread: &AgentHost, pred: impl Fn(&any_agent::thread::ThreadSn
 }
 
 #[tokio::test]
+async fn resubmission_during_preparation_and_after_consumption_never_restarts_work() {
+    use crate::context_preparation::{
+        InputBatchFixture, batch_idle, batch_input, receive_frozen, user_ids,
+    };
+
+    let mut fixture = InputBatchFixture::start(true).await;
+    let thread = &fixture.thread;
+    let (preview, release) = receive_frozen(&mut fixture.gates).await;
+    let initial = thread.snapshot().inputs[0].clone();
+    let submit = || thread.submit_input(batch_input("initial"), Some(driver()));
+    assert_eq!(submit().await.unwrap(), initial);
+    assert!(matches!(
+        thread.submit_input(msg("initial", "changed"), None).await,
+        Err(ThreadError::InvalidIdentity)
+    ));
+    release.send(()).unwrap();
+    let (executed, release) = receive_frozen(&mut fixture.executes).await;
+    assert_eq!(preview, executed);
+    assert_eq!(user_ids(&executed), ["input:initial"]);
+    release.send(()).unwrap();
+    batch_idle(thread).await;
+
+    let commit = thread.snapshot().commit_sequence;
+    let receipt = submit().await.unwrap();
+    assert_eq!(receipt.ordinal, initial.ordinal);
+    assert!(matches!(receipt.state, InputState::Consumed { .. }));
+    assert!(matches!(
+        thread.submit_input(msg("initial", "changed"), None).await,
+        Err(ThreadError::InvalidIdentity)
+    ));
+    assert_eq!(thread.snapshot().commit_sequence, commit);
+    assert_eq!(fixture.prepared.load(Ordering::SeqCst), 1);
+    assert!(fixture.gates.try_recv().is_err());
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn interrupting_input_starts_its_own_turn_before_queued_input() {
     struct HeldFirstModel {
         first: bool,

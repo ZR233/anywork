@@ -1,4 +1,5 @@
-//! Execution decisions belong to the owner; futures own only the concrete I/O they perform.
+//! The owner makes execution decisions. Each primary future returns the suspended work
+//! with its I/O result so the owner can resume the run.
 use super::model_step::{ReducedModel, StepSeed, StepWork, with_model_repair};
 use super::*;
 use crate::tool::WakePolicy;
@@ -16,7 +17,8 @@ mod handle_response;
 mod shutdown;
 
 use agent_loop::RunPhase;
-use build_context::{ContextBuild, RequestTargetState, StepCandidate};
+pub(super) use build_context::StepCandidate;
+use build_context::{ContextBuild, ContextTarget, TargetPreparation};
 use call_llm::LlmCall;
 use compact_context::Compaction;
 use execute_tools::{DispatchSummary, ToolBatch};
@@ -39,20 +41,25 @@ impl PrimaryWork {
 }
 
 pub(super) enum PrimaryCompletion {
-    RequestTarget(Result<String, ThreadError>),
-    Preparation(context_preparation::PreparationCompletion),
+    RequestTarget(TargetPreparation, Result<String, ThreadError>),
+    Preparation {
+        target: ContextTarget,
+        step: Box<StepWork>,
+        done: context_preparation::PreparationCompletion,
+    },
     PreparedModel {
+        candidate: Box<StepCandidate>,
         model: DynModelSession,
         step: StepWork,
         result: Result<crate::model::PreparedModelCall, ModelError>,
     },
     Model {
         model: DynModelSession,
+        facts: Box<AttemptFacts>,
         step: StepWork,
         exit: crate::model::ModelCallExit,
     },
-
-    InlineTool(super::tool_execution::ToolExecutionCompletion),
+    InlineTool(ToolBatch, super::tool_execution::ToolExecutionCompletion),
     ExecutionsJoined(
         crate::tool::task::ExecutionTasks<super::tool_execution::ToolExecutionCompletion>,
     ),
@@ -76,6 +83,10 @@ pub(super) enum RunReply {
 }
 
 impl RunReply {
+    pub(super) fn is_turn(&self) -> bool {
+        matches!(self, Self::Turn(_) | Self::Current(_) | Self::Driver)
+    }
+
     pub(super) fn reject(self, error: ThreadError) {
         match self {
             Self::Driver => (),
@@ -110,7 +121,7 @@ pub(super) enum RunAdvance {
 pub(super) enum SamplingSteer {
     Disabled,
     Armed,
-    Requested,
+    Requested(tokio::time::Instant),
 }
 
 pub(super) struct ActiveRun {
@@ -136,7 +147,8 @@ pub(super) struct ActiveRun {
     pub(super) start_stops: u64,
     pub(super) restored: bool,
     pub(super) recovery_context: Option<ContextRecord>,
-    phase: RunPhase,
+    // A primary future owns the suspended step until its completion restores the next phase.
+    phase: Option<RunPhase>,
     // Own the cancellation installation until all primary work really returns.
     pub(super) _cancellation: cancellation::ActiveExecution,
 }
@@ -202,10 +214,7 @@ pub(super) enum MaintenanceCompletion {
 impl Owner {
     pub(super) fn is_native_auto_turn(&self) -> bool {
         !self.driver_mode.is_external()
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|run| !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)))
+            && self.active.as_ref().is_some_and(|run| run.reply.is_turn())
     }
 
     pub(super) fn finish_maintenance(&mut self, completion: MaintenanceCompletion) {
@@ -491,14 +500,12 @@ impl Owner {
         {
             return Err((ThreadError::Closed, reply));
         }
-        if self.turn_admission_held() && !matches!(reply, RunReply::Step(_) | RunReply::Compact(_))
-        {
+        if self.turn_admission_held() && reply.is_turn() {
             return Err((ThreadError::TurnAdmissionHeld, reply));
         }
         if input.turn_id.is_empty()
             || input.attempt_prefix.is_empty()
-            || (!matches!(reply, RunReply::Step(_) | RunReply::Compact(_))
-                && self.state.turns.iter().any(|t| t.turn_id == input.turn_id))
+            || (reply.is_turn() && self.state.turns.iter().any(|t| t.turn_id == input.turn_id))
         {
             return Err((ThreadError::InvalidIdentity, reply));
         }
@@ -554,7 +561,7 @@ impl Owner {
             request_selector: None,
             review_report_committed: false,
             review_report_reminded: false,
-            phase,
+            phase: Some(phase),
             _cancellation: cancellation,
         });
         Ok(())

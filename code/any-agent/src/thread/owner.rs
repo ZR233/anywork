@@ -77,15 +77,15 @@ impl Owner {
     }
 
     fn schedule_work(&mut self, io: &OwnerIo) -> AdvanceOutcome {
+        if self.primary.is_some() {
+            return AdvanceOutcome::Wait;
+        }
         if self.active.is_some() {
             return match self.advance_agent_loop() {
                 super::execution::RunAdvance::Continue => AdvanceOutcome::Continue,
                 super::execution::RunAdvance::Yield => AdvanceOutcome::Yield,
                 super::execution::RunAdvance::Wait => AdvanceOutcome::Wait,
             };
-        }
-        if self.primary.is_some() {
-            return AdvanceOutcome::Wait;
         }
         match self.advance_idle() {
             Ok(true) if self.active.is_some() => AdvanceOutcome::Continue,
@@ -115,9 +115,6 @@ impl Owner {
 
     fn can_exit(&self, io: &OwnerIo) -> bool {
         use super::execution::LifecycleControl;
-        if self.primary.is_some() {
-            return false;
-        }
         match &self.lifecycle {
             LifecycleControl::Open => !io.handles_alive,
             LifecycleControl::Closing(machine) => !io.handles_alive && machine.paused_on_error,
