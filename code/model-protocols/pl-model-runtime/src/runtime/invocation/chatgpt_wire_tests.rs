@@ -61,22 +61,6 @@ async fn record(listener: &TcpListener, retry: bool) -> String {
 }
 
 async fn record_with_prefix(listener: &TcpListener, retry: bool, prefix: &str) -> String {
-    let (socket, _) = listener.accept().await.unwrap();
-    let mut socket = BufReader::new(socket);
-    let mut request = String::new();
-    while !request.ends_with("\r\n\r\n") {
-        assert_ne!(socket.read_line(&mut request).await.unwrap(), 0);
-    }
-    let content_length = request
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length: "))
-        .unwrap()
-        .parse()
-        .unwrap();
-    socket
-        .read_exact(&mut vec![0; content_length])
-        .await
-        .unwrap();
     let (status, content_type, body) = if retry {
         (
             "503 Service Unavailable",
@@ -100,8 +84,31 @@ async fn record_with_prefix(listener: &TcpListener, retry: bool, prefix: &str) -
                 .concat(),
         )
     };
+    reply(listener, status, Some(content_type), &body).await
+}
+
+async fn reply(listener: &TcpListener, status: &str, mime: Option<&str>, body: &str) -> String {
+    let content_type = mime
+        .map(|value| format!("Content-Type: {value}\r\n"))
+        .unwrap_or_default();
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut socket = BufReader::new(socket);
+    let mut request = String::new();
+    while !request.ends_with("\r\n\r\n") {
+        assert_ne!(socket.read_line(&mut request).await.unwrap(), 0);
+    }
+    let content_length = request
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    socket
+        .read_exact(&mut vec![0; content_length])
+        .await
+        .unwrap();
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 {status}\r\n{content_type}Content-Length: {}\r\n\
          Connection: close\r\nRetry-After-Ms: 1\r\n\r\n{body}",
         body.len()
     );
@@ -281,4 +288,47 @@ async fn siwc_waits_for_responses_terminal_after_unnamed_done_marker() {
     .await
     .unwrap();
     assert_eq!(response.unwrap().content.as_deref(), Some("fixture output"));
+}
+
+#[tokio::test]
+async fn only_siwc_accepts_framed_responses_without_event_stream_mime() {
+    let body = ": keepalive\r\n\r\n".to_owned()
+        + &pl_provider_fixture::responses_text("fixture output", "response-1", "fixture-model")
+            .into_iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect::<String>();
+    for (subscription, mime, payload, success) in [
+        (true, None, body.as_str(), true),
+        (true, Some("application/json"), body.as_str(), true),
+        (false, None, body.as_str(), false),
+        (true, None, "", false),
+        (true, Some("text/html"), "<html>error</html>", false),
+        (
+            true,
+            Some("application/json"),
+            r#"{"error":{"message":"invalid request"}}"#,
+            false,
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_temp, mut runtime) = wire_fixture(subscription, &listener);
+        if !subscription {
+            runtime.endpoint.bearer_token = Some("api-key-fixture".into());
+        }
+        let (response, _) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                runtime.complete(prompt(), ModelInvocationContext::default()),
+                reply(&listener, "200 OK", mime, payload)
+            )
+        })
+        .await
+        .unwrap();
+        if success {
+            assert_eq!(response.unwrap().content.as_deref(), Some("fixture output"));
+        } else {
+            assert!(
+                matches!(*response.unwrap_err().source, PureError::Provider(failure) if failure.http_status == Some(200))
+            );
+        }
+    }
 }

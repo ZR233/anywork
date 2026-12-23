@@ -9,6 +9,7 @@ use pl_protocol::{PureError, Result};
 use reqwest::header::{CONTENT_TYPE, HeaderMap};
 use std::sync::{Arc, Mutex};
 
+const ERROR_BODY_LIMIT: usize = 16_384;
 pub const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 pub use super::provider_error::reqwest_error_to_pure;
@@ -86,15 +87,36 @@ pub async fn read_response_error_with_observation<T>(
     headers_received: ErrorObservedAt,
     observe: impl FnOnce(&[u8]) -> T,
 ) -> (HttpResponseFailure, Option<T>) {
+    read_error_body(
+        response,
+        binding,
+        stage,
+        diagnostics,
+        headers_received,
+        observe,
+        Vec::new(),
+    )
+    .await
+}
+
+async fn read_error_body<T>(
+    response: reqwest::Response,
+    binding: Option<ErrorPolicyBinding<'_>>,
+    stage: ProviderFailureStage,
+    diagnostics: Option<&RequestDiagnostics>,
+    headers_received: ErrorObservedAt,
+    observe: impl FnOnce(&[u8]) -> T,
+    mut body: Vec<u8>,
+) -> (HttpResponseFailure, Option<T>) {
     let status = response.status().as_u16();
     let headers = response.headers().clone();
-    let mut body = Vec::new();
+
     let mut stream = response.bytes_stream();
     let mut body_failure = None;
     let mut body_complete = false;
     let mut payload_received = headers_received;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-    loop {
+    while body.len() < ERROR_BODY_LIMIT {
         let chunk = match tokio::time::timeout_at(deadline, stream.next()).await {
             Ok(Some(Ok(chunk))) => chunk,
             Ok(Some(Err(error))) => {
@@ -115,11 +137,8 @@ pub async fn read_response_error_with_observation<T>(
             }
         };
         payload_received = ErrorObservedAt::now();
-        let remaining = 16_384_usize.saturating_sub(body.len());
+        let remaining = ERROR_BODY_LIMIT - body.len();
         body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-        if body.len() == 16_384 {
-            break;
-        }
     }
     let redact = |input: &str| match diagnostics {
         Some(diagnostics) => diagnostics.redact_text(input),
@@ -232,7 +251,7 @@ pub async fn sse_frames(
     let (client, request) = request.build_split();
     let request = request.map_err(reqwest_error_to_pure)?;
     let diagnostics = Arc::new(RequestDiagnostics::from_headers(request.headers()));
-    let response = tokio::time::timeout(HTTP_REQUEST_TIMEOUT, client.execute(request))
+    let mut response = tokio::time::timeout(HTTP_REQUEST_TIMEOUT, client.execute(request))
         .await
         .map_err(|error| {
             transport_failure(
@@ -243,18 +262,7 @@ pub async fn sse_frames(
         })?
         .map_err(reqwest_error_to_pure)?;
     let headers_received = ErrorObservedAt::now();
-    if !response.status().is_success() {
-        return Err(read_response_error(
-            response,
-            binding,
-            ProviderFailureStage::Request,
-            Some(&diagnostics),
-            headers_received,
-        )
-        .await
-        .failure
-        .into());
-    }
+    let responses = binding.is_some_and(|b| b.wire_api == crate::protocol::WireApi::Responses);
     let is_sse = match response.headers().get(CONTENT_TYPE) {
         Some(value) => value
             .to_str()
@@ -263,15 +271,57 @@ pub async fn sse_frames(
             .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream")),
         None => false,
     };
-    if !is_sse {
-        return Err(read_response_error(
+    let subscription = responses
+        && binding
+            .and_then(|b| b.endpoint)
+            .is_some_and(|endpoint| endpoint.chatgpt_subscription().is_some());
+    // A subscription response can have an absent or inaccurate media type.
+    // Keep JSON errors on the bounded error path. A possible SSE prefix still
+    // goes through the normal framer, size limits and typed terminal checks.
+    let prefix = if !is_sse && subscription && response.status() == reqwest::StatusCode::OK {
+        tokio::time::timeout(HTTP_REQUEST_TIMEOUT, response.chunk())
+            .await
+            .map_err(|error| {
+                transport_failure(
+                    ProviderFailureStage::Stream,
+                    "HTTP first chunk deadline exceeded",
+                )
+                .with_source(error)
+            })?
+            .map_err(reqwest_body_error_to_pure)?
+    } else {
+        None
+    };
+    let possible_event = prefix.as_deref().is_some_and(|bytes| {
+        // The first network chunk may end inside a field name or UTF-8 BOM.
+        let fields: &[&[u8]] = &[
+            b":",
+            b"data:",
+            b"event:",
+            b"id:",
+            b"retry:",
+            b"\xef\xbb\xbf",
+            b"\r",
+            b"\n",
+        ];
+        fields
+            .iter()
+            .any(|field| bytes.starts_with(field) || field.starts_with(bytes))
+    });
+    if !response.status().is_success() || (!is_sse && !possible_event) {
+        return Err(read_error_body(
             response,
             binding,
             ProviderFailureStage::Request,
             Some(&diagnostics),
             headers_received,
+            |_| (),
+            prefix.map_or_else(Vec::new, |chunk| {
+                chunk[..chunk.len().min(ERROR_BODY_LIMIT)].to_vec()
+            }),
         )
         .await
+        .0
         .failure
         .into());
     }
@@ -287,7 +337,7 @@ pub async fn sse_frames(
     // All those frames inherit the time that chunk was read from the HTTP body.
     let chunk_received = Arc::new(Mutex::new(headers_received));
     let record_chunk_time = chunk_received.clone();
-    let body = response.bytes_stream().map(move |chunk| match chunk {
+    let body = futures::stream::iter(prefix.into_iter().map(Ok)).chain(response.bytes_stream()).map(move |chunk| match chunk {
         Ok(chunk) => {
             *record_chunk_time.lock().expect("SSE receive clock") = ErrorObservedAt::now();
             received_bytes = received_bytes.saturating_add(chunk.len() as u64);
@@ -312,7 +362,6 @@ pub async fn sse_frames(
     let stream = sse_stream::SseByteStream::new(sse_limit::bounded(body, request_id.clone()));
     // Responses has its own typed terminal events. A standalone chat sentinel
     // cannot decide whether a Responses request completed or failed.
-    let responses = binding.is_some_and(|b| b.wire_api == crate::protocol::WireApi::Responses);
     Ok(stream
         .take_while(move |event| {
             futures::future::ready(

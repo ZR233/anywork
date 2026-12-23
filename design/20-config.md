@@ -400,7 +400,7 @@ Studio home 的 `lsp/host/<server-id>.toml` 是本地默认配置，格式相同
 
 ## 20.18 OpenAI API 与 ChatGPT 订阅认证
 
-本节定义原生 OpenAI 账号的认证契约。`chatGpt` 订阅登录唯一采用 OpenAI 面向开源第三方客户端公开的 [Sign in with ChatGPT 开源客户端协议（SIWC）](https://developers.openai.com/siwc/token-sharing-open-source)，在既有 OAuth/OIDC 和模型协议边界内接入：不启动另一个 Codex 服务，不读取操作者的 Codex 凭据文件，也不保留 Codex 专用订阅登录作为降级路径。开源、本地及符合官方条件的自托管场景属于支持范围；商业托管或公共多租户需另行取得官方许可。授权、资格与推理的线上可用性分别以实际证据判定。
+订阅登录和适用范围遵循 OpenAI [Sign in with ChatGPT 开源客户端协议](https://developers.openai.com/siwc/token-sharing-open-source)。Anywork 使用自己的注册与受保护凭据，不启动额外的 Codex 服务或读取其凭据。登录成功、取得订阅权限与推理成功分别验证。
 
 ### 注册、身份与保存
 
@@ -415,28 +415,25 @@ Studio home 的 `lsp/host/<server-id>.toml` 是本地默认配置，格式相同
 
 - Studio 持有登录操作、保存资格和关闭责任；独立的 `pl-model-auth` 持有 OAuth/OIDC 交换、身份校验与凭据刷新会话，`pl-model-openai` 通过已绑定的凭据读取当前令牌，负责订阅请求契约与专属错误分类，不再提供订阅额度查询。类型化命令开始和取消，按 `loginId` 定位的领域观察发布权威状态，Flutter 不建立第二份认证事实源。
 - 登录依次为准备、等待浏览器、交换和成功；拒绝、失败、取消为明确终态。每个编辑意图至多一个活跃登录，总计最多 16 个。等待浏览器受单次授权尝试的 10 分钟期限约束，回调、超时、取消、配置撤代和应用关闭共同驱动收束，过期后不再交换一次性 code 并释放 listener；成功结果的保存资格受实际 access token 到期时间约束。取消等待自身 listener 和网络请求汇合，不宣称撤销远端授权。关闭拒绝新登录并汇合所有操作；取消等待者不会丢失 worker 的汇合责任。
-- 首次注册或用户明确添加不同账号／工作区时，打开系统浏览器访问 `https://auth.openai.com/api/accounts/authorize`，携带 `client_id=dynamic_agent_client`、`agent_name_hint=anywork`（仅首次注册）、`ext_agent_host_id=<当前运行环境 host ID>`、`response_type=code`、`scope=openid profile email offline_access resource.invoke chatgpt.tokens.use.direct` 与 `resource=https://api.openai.com/v1`。每次生成全新的 state、OIDC nonce 和 S256 PKCE；先绑定 `127.0.0.1:0` 取得随机端口再打开浏览器，回调固定为 `http://127.0.0.1:<端口>/auth/callback`（只有端口可变，不得使用 localhost），同一次交换使用精确相同的 URI。
-- 回调保留请求大小检查、重复 query 字段拒绝、路径／方法／state 校验与唯一所有者。过期的 attempt 不得改变状态；取消或超时关闭 listener 并释放 socket，不以固定端口冲突作为登录失败。新注册的回调必须返回非空且不等于 `dynamic_agent_client` 的 issued client ID，并在交换一次性 code 之前先持久化为待验证注册（不成为 active）；`error=access_denied` 在验证 state 后不发起交换；code 过期或 `invalid_grant` 只丢弃 code，可用本次已发放的 ID 再次发起授权而不重复注册，未完成的注册提供显式的重试与放弃入口。
-- 交换使用 `POST https://auth.openai.com/api/accounts/oauth/token`，表单包含 `grant_type=authorization_code`、issued client ID、code、code_verifier、redirect_uri 与 resource，公开客户端不使用 secret；禁止自动重复一次性交换，也不跨重定向携带凭据。交换与刷新共享单次 30 秒网络预算与 1 MiB 响应上限，禁止自动重试与重定向；诊断不包含完整回调、授权 URL、code、state、nonce 或令牌，Dart 不转发 `id_token_hint`。
-- 成熟 OIDC/JWKS 组件校验 ID token 的签名、issuer、issued client audience、有效期、nonce、非空 subject 与存在时的 access-token hash；回调 scope 不代表 grant，以令牌响应的 scopes 为准。身份有效但缺少 `chatgpt.tokens.use.direct` 时保存身份并禁用订阅推理；缺少 `offline_access` 导致没有 refresh token 时不得伪造刷新或把身份判为无效，仅在访问令牌实际有效期内使用，到期需重新登录。授权被拒绝则不创建可用会话。
-- 对已有注册重新授权时复用原 issued client ID、当前 host ID 与新的 state/nonce/PKCE，省略 `agent_name_hint`，可用仍有效的 ID token 作为 `id_token_hint`、已验证 email 作为 `login_hint`；回调缺少 client ID 可使用待验证注册的旧 ID，带有则必须相等，并校验 issuer、subject 与 issued ID 一致才替换；失败或取消不覆盖 active。只有用户主动开启此前被拒绝的 plan usage 才再次申请完整 scopes，普通重新登录不强制 consent。
+- 授权、回调和交换遵循 OpenAI [登录流程](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)，身份与权限校验遵循[令牌参考](https://developers.openai.com/siwc/token-sharing-open-source/token-reference)。使用系统浏览器，回调由当前尝试独占，取消或超时释放监听。过期回调不改变状态。
+- 交换一次性授权码前持久化待验证注册，不自动重放授权码。允许重试或放弃未完成的注册。重新授权校验注册与用户身份一致后才替换原连接，失败或取消保留原连接。
+- 身份有效但缺少订阅授权时可保存账号，禁用订阅推理。只有用户主动开启此前拒绝的订阅用量时才再次申请权限。没有刷新凭据时，到期需重新登录。
 
 ### SIWC 请求头与身份标记
 
-- ChatGPT 账号的 `http_headers` 与模型级 `headers` 使用同一个大小写无关的校验器，配置入口与最终 HTTP 请求双层调用：`User-Agent`、`Authorization`、`Host`、OpenAI account/organization/project、转发身份，以及 `originator`、`client_version`、`x-codex-*`、`x-openai-internal-*` 等未由公开规范确认的私有身份或路由标记（含大小写、下划线与重复变体）一律拒绝。不通过自定义 `User-Agent`、`originator=anywork` 或目录 `client_version` 查询参数表达产品身份，也不复制其他客户端的 client ID、私有头或私有后端。
-- 目录请求只允许应用提供的单一 `Authorization: Bearer …` 与可选 `If-None-Match`；推理请求只允许单一 Bearer、`Content-Type: application/json` 与 `Accept: text/event-stream`。HTTP 库自动生成的标准传输头不属于应用层声明。目录保持 `GET https://api.openai.com/v1/models`，不带 `client_version` 查询参数，也不按版本自动探测或回退。
+- 请求遵循 OpenAI [模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)。Anywork 在配置入口与最终请求边界使用同一规则，禁止订阅账号和模型注入自定义头或其他客户端的身份标记。
 - **启用**的 ChatGPT 账号（含尚未完成注册的）在配置入口即按上述规则拒绝自定义头；`chatgpt_needs_migration` 或禁用账号保留的旧别名声明属惰性意图，不阻止配置加载，重新启用或保存为启用连接时由同一校验器拒绝。API Key 账号与其他 provider 的自定义头能力不变。
 
 ### 凭据、刷新、退出与执行
 
 - access、refresh、ID token、granted scopes 和到期信息只存于 Rust 受保护记录，复用系统凭据库与 `account:<id>` 关联，不写入配置、数据库、DTO 或日志。耐久保存和进程凭据租约必须可区分，不能把 lease 回读当持久化成功。API 凭据与订阅凭据不得混用，禁止自动降为收费 API Key 或尝试 Codex 专用端点。
-- 每次请求由所选账号的共享凭据所有者解析有效 token，临近到期时串行刷新。刷新使用同一订阅令牌端点，表单为 `grant_type=refresh_token`、issued client ID、保存的 refresh token 与 resource，不传 scope；成功后整体替换 access token、旋转后的 refresh token、scope 与到期信息，响应携带有效 ID token 时按同一规则校验签名、issuer、audience、有效期与 subject（不要求原 nonce），否则保留原已验证 ID token。刷新响应省略 scope 表示沿用原 grant；显式返回则以新值为准，direct 权限消失时立即禁用调用。
-- 轮换记录整体耐久提交并回读后才发布新 token，遵循 `earliest_refresh_at`。明确未发出请求的暂时失败可释放在途标记后退避；明确无效（`invalid_grant`、`invalid_refresh_token`、`token_expired` 等）清除失效 token、保留 issued 注册映射并要求重新授权；`invalid_client` 属于配置错误，不循环登录；服务端 5xx 或网络中断导致无法确认轮换结果时维持在途标记并报告需恢复或重新登录，不盲目重放。不能把所有错误一律归为令牌失效，更不因未知结果清空已验证注册。
+- 凭据更新和撤销遵循 OpenAI [账户与会话](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)。所选账号的凭据所有者在到期前串行刷新，权限失效时立即停止订阅调用。
+- 轮换结果整体持久化并回读后才发布。确认未发出的暂时失败可退避，明确失效时保留注册并要求重新授权。结果不明时保留在途标记，提示恢复，不盲目重放或清空已验证注册。
 - 同一账号重叠的令牌解析由凭据所有者合并执行。取消某个回合仅撤销该回合的等待，不中断已启动的轮换；文件锁与凭据存储操作不占用异步执行线程；跨进程使用同一锁与严格回读，不依赖进程内缓存判断账号是否已替换。账号替换或删除撤销旧所有者，迟到刷新不得覆盖新连接。
-- 退出登录先停止所选所有者接受新请求、取消并结算相关在途推理、隔离迟到刷新，再由同一所有者读取当前 refresh token，调用 discovery 的 `revocation_endpoint`（校验 HTTPS、官方 issuer 与允许主机，表单含 `token_type_hint=refresh_token` 与 issued client ID）；空 HTTP 200（包括已失效的 token）即确认成功，暂时网络或 5xx 有界退避。远端未确认时仍结束本地使用并明确提示用户在 ChatGPT settings 中中断连接；清除 token 与 ID hint、保留注册和 Host ID，其他注册不受影响；删除账号才按用户明确操作清除本地映射。切换回 API Key 不沿用订阅凭据。
+- 退出登录先停止所选账号的新请求，取消并结算在途推理，再撤销凭据。远端未确认时仍结束本地使用，提示用户在 ChatGPT 设置中断开连接。其他注册不受影响，删除账号才清除本地映射。
 - 退出意图本身持久化在唯一的受保护凭据记录上：在同一代际下先原子写入并回读 `SigningOut`，此时推理、目录与刷新都被栅栏拒绝，只有登出 worker 能读取 refresh token；收到空 200 记为 `SignedOutRemoteConfirmed`，有界尝试耗尽或无法确认记为 `SignedOut`（本地已清除、远端未确认），终态保留 issued client 映射、Host ID 与账号身份。并发刷新若已确认拿到 replacement，先在同一代际下持久化该 replacement 供撤销，永不发布给推理。可写配置加载把中断的 `SigningOut` 收尾为未确认退出，只读加载不改写存储，也不向 UI 或 FRB 投影待撤销令牌。
-- 订阅继续走唯一模型运行时：推理只发往 `https://api.openai.com/v1/responses`，目录只发往 `https://api.openai.com/v1/models`，Bearer 均为所选账号自身令牌；工具、参数、禁用字段与终态限制见 [6.4](./06-model.md#chatgpt-订阅的-responses-请求契约)，不推定 Files、Images、独立搜索或其他传输能力，目录成功不证明推理成功。
-- 当前官方订阅接入没有已验证的额度窗口查询：不请求 `backend-api/wham/usage`，不展示剩余百分比、重置时间或套餐推断，只展示真实连接状态、订阅权限、最近错误与限额原因，并提供官方「Manage usage」入口 `https://chatgpt.com/settings/usage`。用量发布沿用已有共享 `subscription` 形态，Runtime、FRB 与 Client 的 `zhipuCodingPlan` 命名替换为 `subscription`，历史存档只在原迁移边界解码。订阅成本缺少服务端凭证时标记为未知或未报告，不伪造扣款或一概为零；API 等效标准参考价与历史成本保持原样。
+- [订阅推理](./06-model.md#chatgpt-订阅的-responses-请求契约)沿用唯一模型运行时。[用量入口与授权提示](./25-frontend-state.md#chatgpt-plan-呈现与确认)由前端呈现。
+- 不推断订阅额度、重置时间或套餐。用量发布沿用共享 `subscription` 类型。缺少服务端计费凭证时标记为未知或未报告，保留 API 等效参考价与历史成本。
 - 目录与用量缓存的私有查询身份包含注册身份与凭据代次，不包含访问令牌或刷新令牌。换账号或注册变更清理对应身份，同一注册内的正常刷新不串用资格缓存；权限失效、退出或注册变更不得使用旧快照。
 
 ### 配置迁移与旧连接退出
