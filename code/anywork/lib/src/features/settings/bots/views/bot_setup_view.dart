@@ -169,25 +169,15 @@ class _BotSetupViewState extends State<BotSetupView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  const BotStepBadge(number: 1),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      context.l10n.botsManualStep1Title,
-                      style: Theme.of(context).textTheme.titleSmall
-                          ?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  OutlinedButton.icon(
-                    key: StudioDriverKeys.botsOpenConsoleManual,
-                    onPressed: widget.onOpenConsole,
-                    icon: const Icon(Icons.open_in_new, size: 16),
-                    label: Text(context.l10n.settingsBotsOpenConsole),
-                  ),
-                ],
+              _ManualStepHeading(
+                number: 1,
+                title: context.l10n.botsManualStep1Title,
+                action: OutlinedButton.icon(
+                  key: StudioDriverKeys.botsOpenConsoleManual,
+                  onPressed: widget.onOpenConsole,
+                  icon: const Icon(Icons.open_in_new, size: 16),
+                  label: Text(context.l10n.settingsBotsOpenConsole),
+                ),
               ),
               const SizedBox(height: 14),
               _StepItemRow(
@@ -386,6 +376,77 @@ class _BotSetupViewState extends State<BotSetupView> {
   }
 }
 
+class _ManualStepHeading extends StatelessWidget {
+  const _ManualStepHeading({
+    required this.number,
+    required this.title,
+    required this.action,
+  });
+
+  final int number;
+  final String title;
+  final Widget action;
+
+  @override
+  Widget build(BuildContext context) {
+    final heading = Row(
+      children: [
+        BotStepBadge(number: number),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            title,
+            style: Theme.of(context).textTheme.titleSmall
+                ?.copyWith(fontWeight: FontWeight.w600),
+          ),
+        ),
+      ],
+    );
+    return _SetupActionLayout(content: heading, action: action);
+  }
+}
+
+/// Keep each official setup step's description readable before its action.
+class _SetupActionLayout extends StatelessWidget {
+  const _SetupActionLayout({
+    required this.content,
+    required this.action,
+    this.actionIndent = 0,
+  });
+
+  final Widget content;
+  final Widget action;
+  final double actionIndent;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final stacked =
+          constraints.maxWidth <
+          560 * MediaQuery.textScalerOf(context).scale(14) / 14;
+      if (stacked) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            content,
+            Padding(
+              padding: EdgeInsets.only(left: actionIndent, top: 10),
+              child: action,
+            ),
+          ],
+        );
+      }
+      return Row(
+        children: [
+          Expanded(child: content),
+          const SizedBox(width: 12),
+          action,
+        ],
+      );
+    },
+  );
+}
+
 class _SetupModeTabs extends StatelessWidget {
   const _SetupModeTabs({
     required this.manualMode,
@@ -410,28 +471,38 @@ class _SetupModeTabs extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.all(4),
-        child: Row(
-          children: [
-            Expanded(
-              child: _ModeTabButton(
-                selected: !manualMode,
-                icon: Icons.qr_code_scanner_rounded,
-                title: context.l10n.settingsBotsScan,
-                badge: context.l10n.botsSetupRecommended,
-                onTap: disabled ? null : () => onChanged(false),
-              ),
-            ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: _ModeTabButton(
-                buttonKey: StudioDriverKeys.botsManual,
-                selected: manualMode,
-                icon: Icons.key_outlined,
-                title: context.l10n.settingsBotsManual,
-                onTap: disabled ? null : () => onChanged(true),
-              ),
-            ),
-          ],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final scan = _ModeTabButton(
+              selected: !manualMode,
+              icon: Icons.qr_code_scanner_rounded,
+              title: context.l10n.settingsBotsScan,
+              badge: context.l10n.botsSetupRecommended,
+              onTap: disabled ? null : () => onChanged(false),
+            );
+            final manual = _ModeTabButton(
+              buttonKey: StudioDriverKeys.botsManual,
+              selected: manualMode,
+              icon: Icons.key_outlined,
+              title: context.l10n.settingsBotsManual,
+              onTap: disabled ? null : () => onChanged(true),
+            );
+            if (constraints.maxWidth <
+                480 * MediaQuery.textScalerOf(context).scale(14) / 14) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 4,
+                children: [scan, manual],
+              );
+            }
+            return Row(
+              spacing: 4,
+              children: [
+                Expanded(child: scan),
+                Expanded(child: manual),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -480,7 +551,6 @@ class _ModeTabButton extends StatelessWidget {
               Flexible(
                 child: Text(
                   title,
-                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelLarge?.copyWith(
                     color: selected
                         ? scheme.onSurface
@@ -511,8 +581,8 @@ class _StepItemRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
+    final description = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Icon(icon, size: 16, color: scheme.onSurfaceVariant),
         const SizedBox(width: 10),
@@ -523,8 +593,13 @@ class _StepItemRow extends StatelessWidget {
                 ?.copyWith(color: scheme.onSurface),
           ),
         ),
-        if (trailing != null) ...[const SizedBox(width: 10), trailing!],
       ],
+    );
+    if (trailing == null) return description;
+    return _SetupActionLayout(
+      content: description,
+      action: trailing!,
+      actionIndent: 26,
     );
   }
 }

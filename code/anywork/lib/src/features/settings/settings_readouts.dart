@@ -13,21 +13,30 @@ class SettingsReadout extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 140,
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final labelText = Text(
+            label,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
-          ),
-          Expanded(
-            child: Text(value, maxLines: 1, overflow: TextOverflow.ellipsis),
-          ),
-        ],
+          );
+          if (constraints.maxWidth <
+              500 * MediaQuery.textScalerOf(context).scale(16) / 16) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [labelText, const SizedBox(height: 4), Text(value)],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: constraints.maxWidth * 0.3, child: labelText),
+              const SizedBox(width: 12),
+              Expanded(child: Text(value)),
+            ],
+          );
+        },
       ),
     );
   }
@@ -49,8 +58,6 @@ class SettingsMiniMeta extends StatelessWidget {
         Flexible(
           child: Text(
             label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: context.text.bodySmall?.copyWith(
               color: context.colors.onSurfaceVariant,
             ),

@@ -249,7 +249,7 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(l10n.costTelemetryTitle),
+                            Flexible(child: Text(l10n.costTelemetryTitle)),
                             Semantics(
                               label: l10n.costTelemetryTitle,
                               child: Switch(
@@ -299,8 +299,8 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                           groups.length,
                         ),
                       ),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           IconButton(
                             tooltip: l10n.statisticsPreviousPage,

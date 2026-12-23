@@ -185,13 +185,18 @@ class _ModeCatalogTabState extends ConsumerState<ModeCatalogTab> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      mode.displayName.isEmpty ? mode.id : mode.displayName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.text.bodyMedium?.copyWith(
-                        color: context.colors.onSurface,
-                        fontWeight: FontWeight.w600,
+                    Tooltip(
+                      message: mode.displayName.isEmpty
+                          ? mode.id
+                          : mode.displayName,
+                      child: Text(
+                        mode.displayName.isEmpty ? mode.id : mode.displayName,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.text.bodyMedium?.copyWith(
+                          color: context.colors.onSurface,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 2),

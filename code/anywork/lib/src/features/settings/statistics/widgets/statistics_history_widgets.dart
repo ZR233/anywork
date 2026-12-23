@@ -42,9 +42,14 @@ class StatisticsHistoryHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final narrow = constraints.maxWidth < 620;
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final narrow = constraints.maxWidth < 620 * textScale;
         final modelWidth = narrow ? constraints.maxWidth : 240.0;
-        final filterWidth = narrow ? (constraints.maxWidth - 12) / 2 : 180.0;
+        final filterWidth = narrow
+            ? constraints.maxWidth >= 372 * textScale
+                  ? (constraints.maxWidth - 12) / 2
+                  : constraints.maxWidth
+            : 180.0 * textScale;
         final filter = SizedBox(
           key: StudioDriverKeys.statisticsFilter,
           width: modelWidth,
@@ -163,10 +168,7 @@ class StatisticsHistoryHeader extends StatelessWidget {
                   visualDensity: VisualDensity.compact,
                 ),
                 Flexible(
-                  child: Text(
-                    context.l10n.settingsStatisticsMismatchesOnly,
-                    maxLines: 2,
-                  ),
+                  child: Text(context.l10n.settingsStatisticsMismatchesOnly),
                 ),
               ],
             ),
@@ -430,8 +432,7 @@ class _WideCells extends StatelessWidget {
                       ? Theme.of(context).textTheme.labelMedium!
                             .copyWith(fontWeight: FontWeight.w600)
                       : Theme.of(context).textTheme.bodySmall!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  softWrap: true,
                   textAlign: index >= _firstMeasurementColumn
                       ? TextAlign.end
                       : TextAlign.start,

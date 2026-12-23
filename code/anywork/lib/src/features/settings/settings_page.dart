@@ -381,79 +381,251 @@ class _SettingsNavDivider extends StatelessWidget {
   }
 }
 
-class _SettingsNav extends ConsumerWidget {
+const _settingsNavGroups = [
+  [0, 4, 1, 2],
+  [3, 5, 6, 7],
+  [8, 9, 10, 11],
+];
+
+String _settingsGroupLabel(BuildContext context, int group) => switch (group) {
+  0 => context.l10n.settingsModelsGroup,
+  1 => context.l10n.settingsExtensionsGroup,
+  _ => context.l10n.settingsPreferencesGroup,
+};
+
+class _SettingsNav extends StatefulWidget {
   const _SettingsNav({required this.compact, required this.section});
 
   final bool compact;
   final SettingsSection section;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final controller = DefaultTabController.of(context);
-    void select(int index) {
-      if (index == section.index) return;
-      SettingsRoute(section: SettingsSection.values[index]).go(context);
-    }
+  State<_SettingsNav> createState() => _SettingsNavState();
+}
 
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) {
-        final selected = section.index;
-        final navItems = [
-          for (var index = 0; index < _settingsTabs.length; index++)
-            _SettingsNavItem(
-              tab: _settingsTabs[index],
-              selected: selected == index,
-              compact: compact,
-              onTap: () => select(index),
-            ),
-        ];
-        if (compact) {
-          return Material(
-            color: context.colors.surfaceContainer,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(color: context.colors.outlineVariant),
-                ),
-              ),
-              child: SizedBox(
-                height: 56,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
+class _SettingsNavState extends State<_SettingsNav> {
+  final _scroll = ScrollController();
+  final _itemKeys = [for (final _ in _settingsTabs) GlobalKey()];
+  Size? _viewport;
+  double? _textScale;
+  bool _revealScheduled = false;
+
+  @override
+  void didUpdateWidget(covariant _SettingsNav oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.section != widget.section ||
+        oldWidget.compact != widget.compact) {
+      _revealSelection();
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _select(SettingsSection section) {
+    if (!mounted || section == widget.section) return;
+    SettingsRoute(section: section).go(context);
+  }
+
+  void _revealSelection() {
+    if (_revealScheduled) return;
+    _revealScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _revealScheduled = false;
+      if (!mounted || widget.compact || !_scroll.hasClients) return;
+      final item = _itemKeys[widget.section.index].currentContext;
+      if (item == null) return;
+      // Reveal only after a route or geometry change. Ordinary rebuilds and
+      // manual scrolling must not pull the reader back to the selected item.
+      final object = item.findRenderObject();
+      if (object == null) return;
+      _scroll.position.ensureVisible(
+        object,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+      _scroll.position.ensureVisible(
+        object,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: context.colors.surfaceContainer,
+    child: widget.compact ? _buildMenuBar() : _buildSidebar(),
+  );
+
+  Widget _buildMenuBar() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+    child: Row(
+      children: [
+        const _SettingsBackTile(compact: true),
+        const SizedBox(width: 8),
+        Expanded(
+          child: PopupMenuButton<SettingsSection>(
+            key: const ValueKey('settings-section-menu'),
+            constraints: const BoxConstraints(minWidth: 260, maxWidth: 380),
+            initialValue: widget.section,
+            requestFocus: true,
+            tooltip: _settingsTabs[widget.section.index].label(context),
+            itemBuilder: _menuEntries,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(_settingsTabs[widget.section.index].icon, size: 18),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      _settingsTabs[widget.section.index].label(context),
+                      style: context.text.labelLarge,
+                    ),
                   ),
-                  children: [
-                    _SettingsBackTile(compact: true),
-                    const SizedBox(width: 8),
-                    ...navItems,
-                  ],
-                ),
+                  const SizedBox(width: 8),
+                  const Icon(Icons.expand_more, size: 18),
+                ],
               ),
-            ),
-          );
-        }
-        return Material(
-          color: context.colors.surfaceContainer,
-          child: SizedBox(
-            width: StudioLayout.settingsNavigationWidth,
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(12, 18, 12, 16),
-              children: [
-                const _SettingsBackTile(compact: false),
-                _SettingsNavGroupLabel(context.l10n.settingsModelsGroup),
-                for (final index in [0, 4, 1, 2]) navItems[index],
-                _SettingsNavGroupLabel(context.l10n.settingsExtensionsGroup),
-                for (final index in [3, 5, 6, 7]) navItems[index],
-                _SettingsNavGroupLabel(context.l10n.settingsPreferencesGroup),
-                for (final index in [8, 9, 10, 11]) navItems[index],
-              ],
             ),
           ),
+        ),
+      ],
+    ),
+  );
+
+  List<PopupMenuEntry<SettingsSection>> _menuEntries(BuildContext context) => [
+    for (var group = 0; group < _settingsNavGroups.length; group++) ...[
+      PopupMenuItem<SettingsSection>(
+        enabled: false,
+        child: Text(
+          _settingsGroupLabel(context, group),
+          style: context.text.labelSmall,
+        ),
+      ),
+      for (final index in _settingsNavGroups[group]) _buildMenuItem(index),
+    ],
+  ];
+
+  PopupMenuItem<SettingsSection> _buildMenuItem(int index) {
+    final tab = _settingsTabs[index];
+    final selected = widget.section.index == index;
+    return PopupMenuItem<SettingsSection>(
+      key: StudioDriverKeys.settingsTab(tab.tab.name),
+      value: tab.tab,
+      // The nav owner survives a breakpoint change even if the popup's
+      // anchor is removed. The existing open menu can still commit a route.
+      onTap: () => _select(tab.tab),
+      child: Builder(
+        builder: (context) => _buildMenuLabel(context, tab, selected),
+      ),
+    );
+  }
+
+  Widget _buildMenuLabel(
+    BuildContext context,
+    _SettingsTabInfo tab,
+    bool selected,
+  ) {
+    final focused = Focus.of(context).hasFocus;
+    // initialValue highlights the item with a ColoredBox above the menu's
+    // Material. Paint the focus outline in the content so it remains visible.
+    return Semantics(
+      selected: selected,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(StudioRadii.sm),
+          border: Border.all(
+            color: focused ? context.colors.primary : Colors.transparent,
+            width: 2,
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 18,
+                child: selected ? const Icon(Icons.check, size: 18) : null,
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: Text(tab.label(context))),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSidebar() => SizedBox(
+    width: StudioLayout.settingsNavigationWidth,
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+        final compactBack = constraints.maxHeight < 240 * textScale;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ConstrainedBox(
+              // Even an exceptionally short panel keeps directory space.
+              constraints: BoxConstraints(
+                maxHeight: constraints.maxHeight * 0.45,
+              ),
+              child: SingleChildScrollView(
+                primary: false,
+                padding: EdgeInsets.fromLTRB(
+                  12,
+                  compactBack ? 4 : 18,
+                  12,
+                  compactBack ? 4 : 8,
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: _SettingsBackTile(compact: compactBack),
+                ),
+              ),
+            ),
+            Expanded(child: LayoutBuilder(builder: _buildSidebarDirectory)),
+          ],
         );
       },
+    ),
+  );
+
+  Widget _buildSidebarDirectory(
+    BuildContext context,
+    BoxConstraints constraints,
+  ) {
+    final viewport = constraints.biggest;
+    final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+    if (_viewport != viewport || _textScale != textScale) {
+      _viewport = viewport;
+      _textScale = textScale;
+      _revealSelection();
+    }
+    return SingleChildScrollView(
+      key: const ValueKey('settings-navigation-scroll'),
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var group = 0; group < _settingsNavGroups.length; group++) ...[
+            _SettingsNavGroupLabel(_settingsGroupLabel(context, group)),
+            for (final index in _settingsNavGroups[group])
+              KeyedSubtree(
+                key: _itemKeys[index],
+                child: _SettingsNavItem(
+                  tab: _settingsTabs[index],
+                  selected: widget.section.index == index,
+                  onTap: () => _select(_settingsTabs[index].tab),
+                ),
+              ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -478,8 +650,6 @@ class _SettingsBackTile extends ConsumerWidget {
           Expanded(
             child: Text(
               context.l10n.settingsBackToChat,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
               style: context.text.labelMedium?.copyWith(
                 color: context.colors.onSurfaceVariant,
                 fontWeight: FontWeight.w500,
@@ -490,7 +660,7 @@ class _SettingsBackTile extends ConsumerWidget {
       ],
     );
     return Tooltip(
-      message: context.l10n.settingsBack,
+      message: context.l10n.settingsBackToChat,
       child: Material(
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(StudioRadii.sm),
@@ -500,7 +670,7 @@ class _SettingsBackTile extends ConsumerWidget {
           onTap: () => const StudioRoute().go(context),
           child: Padding(
             padding: EdgeInsets.symmetric(
-              horizontal: compact ? 10 : 10,
+              horizontal: 10,
               vertical: compact ? 9 : 8,
             ),
             child: content,
@@ -536,13 +706,11 @@ class _SettingsNavItem extends StatelessWidget {
   const _SettingsNavItem({
     required this.tab,
     required this.selected,
-    required this.compact,
     required this.onTap,
   });
 
   final _SettingsTabInfo tab;
   final bool selected;
-  final bool compact;
   final VoidCallback onTap;
 
   @override
@@ -551,47 +719,32 @@ class _SettingsNavItem extends StatelessWidget {
         ? context.colors.onPrimaryContainer
         : context.colors.onSurfaceVariant;
     final label = tab.label(context);
-    return Padding(
-      padding: EdgeInsets.only(right: compact ? 8 : 0, bottom: compact ? 0 : 6),
-      child: Material(
-        color: selected
-            ? context.colors.surfaceContainerHigh
-            : Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(StudioRadii.sm),
-        ),
-        child: StudioSelectionMarker(
-          selected: selected,
-          child: InkWell(
-            key: StudioDriverKeys.settingsTab(tab.tab.name),
+    return Semantics(
+      selected: selected,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Material(
+          color: selected
+              ? context.colors.surfaceContainerHigh
+              : Colors.transparent,
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(StudioRadii.sm),
-            onTap: onTap,
-            child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: compact ? 12 : 10,
-                vertical: compact ? 8 : 10,
-              ),
-              child: Row(
-                mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
-                children: [
-                  Icon(tab.icon, size: 18, color: foreground),
-                  const SizedBox(width: 10),
-                  if (compact)
-                    Text(
-                      label,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.text.labelMedium?.copyWith(
-                        color: foreground,
-                        fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                      ),
-                    )
-                  else
+          ),
+          child: StudioSelectionMarker(
+            selected: selected,
+            child: InkWell(
+              key: StudioDriverKeys.settingsTab(tab.tab.name),
+              borderRadius: BorderRadius.circular(StudioRadii.sm),
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Row(
+                  children: [
+                    Icon(tab.icon, size: 18, color: foreground),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Text(
                         label,
-                        overflow: TextOverflow.ellipsis,
                         style: context.text.labelMedium?.copyWith(
                           color: foreground,
                           fontWeight: selected
@@ -600,7 +753,8 @@ class _SettingsNavItem extends StatelessWidget {
                         ),
                       ),
                     ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

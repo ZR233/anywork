@@ -6120,7 +6120,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsInstructionsSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Injected into each turn; changes save after typing stops.'**
+  /// **'Applies to every turn. Changes save automatically when you stop typing.'**
   String get settingsInstructionsSubtitle;
 
   /// No description provided for @settingsBaseInstructions.
@@ -6141,11 +6141,23 @@ abstract class AppLocalizations {
   /// **'User context'**
   String get settingsUserContext;
 
-  /// No description provided for @settingsInstructionHint.
+  /// No description provided for @settingsBaseInstructionsHint.
   ///
   /// In en, this message translates to:
-  /// **'Add project guidance here'**
-  String get settingsInstructionHint;
+  /// **'General rules for the assistant to follow'**
+  String get settingsBaseInstructionsHint;
+
+  /// No description provided for @settingsDeveloperInstructionsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Development conventions, tools and verification steps'**
+  String get settingsDeveloperInstructionsHint;
+
+  /// No description provided for @settingsUserContextHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Your preferences and background for the assistant'**
+  String get settingsUserContextHint;
 
   /// No description provided for @settingsSkillsTitle.
   ///
@@ -6156,7 +6168,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsSkillsSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Disable noisy skills or discover project/user/system catalogs.'**
+  /// **'Project, user and system skills'**
   String get settingsSkillsSubtitle;
 
   /// No description provided for @settingsDiscover.
@@ -6330,7 +6342,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsLspSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'View language server configuration sources, lifecycle phases, and runtime status.'**
+  /// **'Configuration sources and server status'**
   String get settingsLspSubtitle;
 
   /// No description provided for @settingsLspRefresh.
@@ -6453,16 +6465,10 @@ abstract class AppLocalizations {
   /// **'Security'**
   String get settingsSecurityTitle;
 
-  /// No description provided for @settingsSecuritySubtitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Choose the default approval posture for this workspace.'**
-  String get settingsSecuritySubtitle;
-
   /// No description provided for @settingsSecurityModeSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Tool execution permission is fixed to full access; workspace and worktree boundaries are not relaxed.'**
+  /// **'Tools always run with full access.'**
   String get settingsSecurityModeSubtitle;
 
   /// No description provided for @settingsCurrentMode.
@@ -6474,7 +6480,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsWorkspaceBoundary.
   ///
   /// In en, this message translates to:
-  /// **'Workspace boundary policy remains unchanged.'**
+  /// **'Workspace and worktree restrictions still apply.'**
   String get settingsWorkspaceBoundary;
 
   /// No description provided for @settingsGeneralTitle.
@@ -7274,12 +7280,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Disabled profiles keep their TOML file but no longer appear in the agent tool catalog.'**
   String get settingsAgentProfileEnabledSubtitle;
-
-  /// No description provided for @settingsAgentProfileSave.
-  ///
-  /// In en, this message translates to:
-  /// **'Save TOML atomically'**
-  String get settingsAgentProfileSave;
 
   /// No description provided for @settingsAgentProfileRequired.
   ///

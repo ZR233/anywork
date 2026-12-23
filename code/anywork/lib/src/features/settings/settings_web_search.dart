@@ -143,71 +143,14 @@ class WebSearchSettingsCardState extends State<WebSearchSettingsCard> {
   @override
   Widget build(BuildContext context) {
     final settings = widget.settings;
-    final sizeValue = _contextSize ?? '';
-    final contextSizeIsKnown =
-        sizeValue.isEmpty || _knownWebSearchContextSizes.contains(sizeValue);
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(
-                Icons.travel_explore,
-                color: context.colors.onSurfaceVariant,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      context.l10n.settingsWebSearchTitle,
-                      style: context.text.titleMedium?.copyWith(
-                        color: context.colors.onSurface,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      context.l10n.settingsWebSearchSubtitle,
-                      style: context.text.bodySmall?.copyWith(
-                        color: context.colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Chip(
-                visualDensity: VisualDensity.compact,
-                label: Text(_availabilityLabel(context, settings.availability)),
-              ),
-            ],
-          ),
+          _buildHeader(context, settings),
           const SizedBox(height: 16),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              _WebSearchStatusValue(
-                label: context.l10n.settingsWebSearchConfiguredMode,
-                value: _modeLabel(context, settings.configuredMode),
-              ),
-              _WebSearchStatusValue(
-                label: context.l10n.settingsWebSearchEffectiveMode,
-                value: _modeLabel(context, settings.effectiveMode),
-              ),
-              _WebSearchStatusValue(
-                label: context.l10n.settingsWebSearchAccount,
-                value: settings.accountId ?? context.l10n.settingsNotAvailable,
-              ),
-              _WebSearchStatusValue(
-                label: context.l10n.settingsWebSearchModel,
-                value: settings.modelId ?? context.l10n.settingsNotAvailable,
-              ),
-            ],
-          ),
+          _buildStatus(context, settings),
           if (!settings.isAvailable && settings.availability != 'disabled') ...[
             const SizedBox(height: 12),
             Text(
@@ -218,163 +161,254 @@ class WebSearchSettingsCardState extends State<WebSearchSettingsCard> {
             ),
           ],
           const SizedBox(height: 18),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final fieldWidth = constraints.maxWidth >= 620
-                  ? (constraints.maxWidth - 12) / 2
-                  : constraints.maxWidth;
-              return Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  SizedBox(
-                    width: fieldWidth,
-                    child: DropdownMenu<String>(
-                      key: const ValueKey('web_search_mode'),
-                      initialSelection: _mode,
-                      label: Text(context.l10n.settingsWebSearchMode),
-                      hintText: _knownWebSearchModes.contains(_mode)
-                          ? null
-                          : _modeLabel(context, _mode),
-                      expandedInsets: EdgeInsets.zero,
-                      dropdownMenuEntries: [
-                        for (final mode in _knownWebSearchModes)
-                          DropdownMenuEntry<String>(
-                            value: mode,
-                            label: _modeLabel(context, mode),
-                            labelWidget: KeyedSubtree(
-                              key: ValueKey('web_search_mode_$mode'),
-                              child: Text(_modeLabel(context, mode)),
-                            ),
-                          ),
-                      ],
-                      onSelected: _saving
-                          ? null
-                          : (value) => setState(() {
-                              _mode = value ?? _mode;
-                              _dirty = _computeDirty();
-                            }),
-                    ),
-                  ),
-                  SizedBox(
-                    width: fieldWidth,
-                    child: DropdownMenu<String>(
-                      key: const ValueKey('web_search_context_size'),
-                      initialSelection: sizeValue,
-                      label: Text(context.l10n.settingsWebSearchContextSize),
-                      hintText: contextSizeIsKnown
-                          ? null
-                          : _contextSizeLabel(context, sizeValue),
-                      expandedInsets: EdgeInsets.zero,
-                      dropdownMenuEntries: [
-                        DropdownMenuEntry<String>(
-                          value: '',
-                          label: context.l10n.settingsServiceDefault,
-                          labelWidget: KeyedSubtree(
-                            key: const ValueKey(
-                              'web_search_context_size_default',
-                            ),
-                            child: Text(context.l10n.settingsServiceDefault),
-                          ),
-                        ),
-                        for (final size in _knownWebSearchContextSizes)
-                          DropdownMenuEntry<String>(
-                            value: size,
-                            label: _contextSizeLabel(context, size),
-                            labelWidget: KeyedSubtree(
-                              key: ValueKey('web_search_context_size_$size'),
-                              child: Text(_contextSizeLabel(context, size)),
-                            ),
-                          ),
-                      ],
-                      onSelected: _saving
-                          ? null
-                          : (value) => setState(() {
-                              _contextSize = value?.isEmpty == true
-                                  ? null
-                                  : value;
-                              _dirty = _computeDirty();
-                            }),
-                    ),
-                  ),
-                  SizedBox(
-                    width: constraints.maxWidth,
-                    child: TextField(
-                      key: const ValueKey('web_search_domains'),
-                      controller: _domainsController,
-                      enabled: !_saving,
-                      decoration: InputDecoration(
-                        labelText: context.l10n.settingsWebSearchAllowedDomains,
-                        hintText: context.l10n.settingsWebSearchDomainsHint,
-                      ),
-                    ),
-                  ),
-                  for (final field in [
-                    (
-                      fieldKey: const ValueKey('web_search_country'),
-                      controller: _countryController,
-                      label: context.l10n.settingsWebSearchCountry,
-                    ),
-                    (
-                      fieldKey: const ValueKey('web_search_region'),
-                      controller: _regionController,
-                      label: context.l10n.settingsWebSearchRegion,
-                    ),
-                    (
-                      fieldKey: const ValueKey('web_search_city'),
-                      controller: _cityController,
-                      label: context.l10n.settingsWebSearchCity,
-                    ),
-                    (
-                      fieldKey: const ValueKey('web_search_timezone'),
-                      controller: _timezoneController,
-                      label: context.l10n.settingsWebSearchTimezone,
-                    ),
-                  ])
-                    SizedBox(
-                      width: fieldWidth,
-                      child: TextField(
-                        key: field.fieldKey,
-                        controller: field.controller,
-                        enabled: !_saving,
-                        decoration: InputDecoration(labelText: field.label),
+          _buildFields(context),
+          const SizedBox(height: 14),
+          _buildSaveStatus(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context, WebSearchSettingsView settings) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final heading = _buildHeading(context);
+        final status = Chip(
+          visualDensity: VisualDensity.compact,
+          label: Text(_availabilityLabel(context, settings.availability)),
+        );
+        final paired =
+            constraints.maxWidth >=
+            620 * MediaQuery.textScalerOf(context).scale(14) / 14;
+        if (paired) {
+          return Row(
+            children: [
+              Expanded(child: heading),
+              const SizedBox(width: 16),
+              status,
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [heading, const SizedBox(height: 8), status],
+        );
+      },
+    );
+  }
+
+  Widget _buildHeading(BuildContext context) {
+    return Row(
+      children: [
+        Icon(Icons.travel_explore, color: context.colors.onSurfaceVariant),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                context.l10n.settingsWebSearchTitle,
+                style: context.text.titleMedium?.copyWith(
+                  color: context.colors.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                context.l10n.settingsWebSearchSubtitle,
+                style: context.text.bodySmall?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStatus(BuildContext context, WebSearchSettingsView settings) {
+    return Wrap(
+      spacing: 12,
+      runSpacing: 12,
+      children: [
+        _WebSearchStatusValue(
+          label: context.l10n.settingsWebSearchConfiguredMode,
+          value: _modeLabel(context, settings.configuredMode),
+        ),
+        _WebSearchStatusValue(
+          label: context.l10n.settingsWebSearchEffectiveMode,
+          value: _modeLabel(context, settings.effectiveMode),
+        ),
+        _WebSearchStatusValue(
+          label: context.l10n.settingsWebSearchAccount,
+          value: settings.accountId ?? context.l10n.settingsNotAvailable,
+        ),
+        _WebSearchStatusValue(
+          label: context.l10n.settingsWebSearchModel,
+          value: settings.modelId ?? context.l10n.settingsNotAvailable,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFields(BuildContext context) {
+    final sizeValue = _contextSize ?? '';
+    final contextSizeIsKnown =
+        sizeValue.isEmpty || _knownWebSearchContextSizes.contains(sizeValue);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final fieldWidth =
+            constraints.maxWidth >=
+                620 * MediaQuery.textScalerOf(context).scale(14) / 14
+            ? (constraints.maxWidth - 12) / 2
+            : constraints.maxWidth;
+        return Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            SizedBox(
+              width: fieldWidth,
+              child: DropdownMenu<String>(
+                key: const ValueKey('web_search_mode'),
+                initialSelection: _mode,
+                label: Text(context.l10n.settingsWebSearchMode),
+                hintText: _knownWebSearchModes.contains(_mode)
+                    ? null
+                    : _modeLabel(context, _mode),
+                expandedInsets: EdgeInsets.zero,
+                dropdownMenuEntries: [
+                  for (final mode in _knownWebSearchModes)
+                    DropdownMenuEntry<String>(
+                      value: mode,
+                      label: _modeLabel(context, mode),
+                      labelWidget: KeyedSubtree(
+                        key: ValueKey('web_search_mode_$mode'),
+                        child: Text(_modeLabel(context, mode)),
                       ),
                     ),
                 ],
-              );
-            },
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              FilledButton.icon(
-                key: const ValueKey('web_search_save'),
-                onPressed: _saving ? null : _save,
-                icon: _saving
-                    ? const SizedBox.square(
-                        dimension: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.save_outlined),
-                label: Text(context.l10n.settingsSaveWebSearch),
+                onSelected: _saving
+                    ? null
+                    : (value) => setState(() {
+                        _mode = value ?? _mode;
+                        _dirty = _computeDirty();
+                      }),
               ),
-              if (_dirty && !_saving) ...[
-                const SizedBox(width: 12),
-                Text(
-                  context.l10n.settingsWebSearchUnsaved,
-                  style: context.text.bodySmall?.copyWith(
-                    color: context.colors.onSurfaceVariant,
+            ),
+            SizedBox(
+              width: fieldWidth,
+              child: DropdownMenu<String>(
+                key: const ValueKey('web_search_context_size'),
+                initialSelection: sizeValue,
+                label: Text(context.l10n.settingsWebSearchContextSize),
+                hintText: contextSizeIsKnown
+                    ? null
+                    : _contextSizeLabel(context, sizeValue),
+                expandedInsets: EdgeInsets.zero,
+                dropdownMenuEntries: [
+                  DropdownMenuEntry<String>(
+                    value: '',
+                    label: context.l10n.settingsServiceDefault,
+                    labelWidget: KeyedSubtree(
+                      key: const ValueKey('web_search_context_size_default'),
+                      child: Text(context.l10n.settingsServiceDefault),
+                    ),
                   ),
+                  for (final size in _knownWebSearchContextSizes)
+                    DropdownMenuEntry<String>(
+                      value: size,
+                      label: _contextSizeLabel(context, size),
+                      labelWidget: KeyedSubtree(
+                        key: ValueKey('web_search_context_size_$size'),
+                        child: Text(_contextSizeLabel(context, size)),
+                      ),
+                    ),
+                ],
+                onSelected: _saving
+                    ? null
+                    : (value) => setState(() {
+                        _contextSize = value?.isEmpty == true ? null : value;
+                        _dirty = _computeDirty();
+                      }),
+              ),
+            ),
+            SizedBox(
+              width: constraints.maxWidth,
+              child: TextField(
+                key: const ValueKey('web_search_domains'),
+                controller: _domainsController,
+                enabled: !_saving,
+                decoration: InputDecoration(
+                  labelText: context.l10n.settingsWebSearchAllowedDomains,
+                  hintText: context.l10n.settingsWebSearchDomainsHint,
                 ),
-              ],
-              if (_error != null) ...[
-                const SizedBox(width: 12),
-                Expanded(child: SettingsInlineError(message: _error!)),
-              ],
-            ],
+              ),
+            ),
+            for (final field in [
+              (
+                fieldKey: const ValueKey('web_search_country'),
+                controller: _countryController,
+                label: context.l10n.settingsWebSearchCountry,
+              ),
+              (
+                fieldKey: const ValueKey('web_search_region'),
+                controller: _regionController,
+                label: context.l10n.settingsWebSearchRegion,
+              ),
+              (
+                fieldKey: const ValueKey('web_search_city'),
+                controller: _cityController,
+                label: context.l10n.settingsWebSearchCity,
+              ),
+              (
+                fieldKey: const ValueKey('web_search_timezone'),
+                controller: _timezoneController,
+                label: context.l10n.settingsWebSearchTimezone,
+              ),
+            ])
+              SizedBox(
+                width: fieldWidth,
+                child: TextField(
+                  key: field.fieldKey,
+                  controller: field.controller,
+                  enabled: !_saving,
+                  decoration: InputDecoration(labelText: field.label),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildSaveStatus(BuildContext context) {
+    return Wrap(
+      spacing: 12,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        FilledButton.icon(
+          key: const ValueKey('web_search_save'),
+          onPressed: _saving ? null : _save,
+          icon: _saving
+              ? const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.save_outlined),
+          label: Text(context.l10n.settingsSaveWebSearch),
+        ),
+        if (_dirty && !_saving) ...[
+          Text(
+            context.l10n.settingsWebSearchUnsaved,
+            style: context.text.bodySmall?.copyWith(
+              color: context.colors.onSurfaceVariant,
+            ),
           ),
         ],
-      ),
+        if (_error != null) ...[SettingsInlineError(message: _error!)],
+      ],
     );
   }
 
@@ -480,8 +514,6 @@ class _WebSearchStatusValue extends StatelessWidget {
           const SizedBox(height: 2),
           Text(
             value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: context.text.bodyMedium?.copyWith(
               color: context.colors.onSurface,
             ),

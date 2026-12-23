@@ -54,18 +54,5 @@ macOS 使用完整 Xcode 和 Flutter 官方 Swift Package Manager，支持 macOS
 [构建技能](../../.agents/skills/flutter-studio-build/SKILL.md)及[发布契约](../../design/23-release-update.md)。
 `run-gui --release` 只启动已有 bundle，不执行构建或依赖解析。
 
-## 原生实验的额外边界
-
-需要真实业务时才使用隔离 `manual-gui`；Linux 无桌面可由系统 `xvfb-run` 提供虚拟显示。
-管道 stdin 可以发送完成信号，不要求伪终端，不重复录入 UI 动作；隔离验收复用已有 debug
-native launcher 及同一官方检查入口，用官方 VM Service 连接能力附着本次应用。截图后发送 `done`，
-等待原命令终态并校验真实退出报告及后代回收。EOF/取消、报告缺失、非零退出或强制回收残留都不是成功。
-该验收载体不提供 resident 热重载；纯界面迭代用预览，确需跨层开发热重载才用普通 `run-gui --inspect`。
-真实供应商仅在具体授权后使用 `run-gui --inspect` 和已有配置，不修改用户凭据。
-
-Dart MCP 使用实际 SDK 的 `dart mcp-server`，先注册当前工作区 roots、发现本次 DTD，再确认目标应用。
-DTD URI 与 VM Service URI 不能混用；先读 widget tree，再定位点击、输入、滚动或截图。
-不要用 MCP 启动另一个应用绕过 xtask；Driver 调试入口、正式入口和 integration-test binding 分离。
-纯预览不一定注册 Driver extension，按真实能力使用成熟浏览器工具，不新增私有桥接协议。
-
-证据口径和 CI 职责统一见[测试与人工验收](../../design/24-testing.md)，操作步骤不在本页另行复制。
+完整路由、持久化和系统资源的检查见[原生实验指南](../../.agents/skills/flutter-studio-build/references/manual-gui.md)。
+真实供应商仅在具体授权后使用；不要将模拟应用的结果外推为真实服务兼容性。

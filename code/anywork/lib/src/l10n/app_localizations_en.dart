@@ -3363,7 +3363,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsInstructionsSubtitle =>
-      'Injected into each turn; changes save after typing stops.';
+      'Applies to every turn. Changes save automatically when you stop typing.';
 
   @override
   String get settingsBaseInstructions => 'Base instructions';
@@ -3375,14 +3375,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsUserContext => 'User context';
 
   @override
-  String get settingsInstructionHint => 'Add project guidance here';
+  String get settingsBaseInstructionsHint =>
+      'General rules for the assistant to follow';
+
+  @override
+  String get settingsDeveloperInstructionsHint =>
+      'Development conventions, tools and verification steps';
+
+  @override
+  String get settingsUserContextHint =>
+      'Your preferences and background for the assistant';
 
   @override
   String get settingsSkillsTitle => 'Skills';
 
   @override
-  String get settingsSkillsSubtitle =>
-      'Disable noisy skills or discover project/user/system catalogs.';
+  String get settingsSkillsSubtitle => 'Project, user and system skills';
 
   @override
   String get settingsDiscover => 'Discover';
@@ -3480,8 +3488,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsLspTitle => 'Language servers';
 
   @override
-  String get settingsLspSubtitle =>
-      'View language server configuration sources, lifecycle phases, and runtime status.';
+  String get settingsLspSubtitle => 'Configuration sources and server status';
 
   @override
   String get settingsLspRefresh => 'Refresh';
@@ -3549,12 +3556,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsSecurityTitle => 'Security';
 
   @override
-  String get settingsSecuritySubtitle =>
-      'Choose the default approval posture for this workspace.';
-
-  @override
   String get settingsSecurityModeSubtitle =>
-      'Tool execution permission is fixed to full access; workspace and worktree boundaries are not relaxed.';
+      'Tools always run with full access.';
 
   @override
   String settingsCurrentMode(String mode) {
@@ -3563,7 +3566,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsWorkspaceBoundary =>
-      'Workspace boundary policy remains unchanged.';
+      'Workspace and worktree restrictions still apply.';
 
   @override
   String get settingsGeneralTitle => 'General';
@@ -4015,9 +4018,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsAgentProfileEnabledSubtitle =>
       'Disabled profiles keep their TOML file but no longer appear in the agent tool catalog.';
-
-  @override
-  String get settingsAgentProfileSave => 'Save TOML atomically';
 
   @override
   String get settingsAgentProfileRequired => 'Required';

@@ -20,33 +20,10 @@ class SettingsHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = constraints.maxWidth < 620;
-        final titleBlock = Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                color: context.colors.onSurface,
-                fontWeight: FontWeight.w600,
-                height: 1.12,
-              ),
-            ),
-            if (subtitle.isNotEmpty) ...[
-              const SizedBox(height: 5),
-              Tooltip(
-                message: subtitle,
-                child: Text(
-                  subtitle,
-                  maxLines: compact ? 2 : 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: context.colors.onSurfaceVariant),
-                ),
-              ),
-            ],
-          ],
-        );
+        final compact =
+            constraints.maxWidth <
+            720 * MediaQuery.textScalerOf(context).scale(16) / 16;
+        final titleBlock = _buildTitle(context);
         final titleWithLeading = leading == null
             ? titleBlock
             : Row(
@@ -57,12 +34,10 @@ class SettingsHeader extends StatelessWidget {
                   Expanded(child: titleBlock),
                 ],
               );
-        if (trailing == null) {
-          return titleWithLeading;
-        }
+        if (trailing == null) return titleWithLeading;
         if (compact) {
           return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               titleWithLeading,
               const SizedBox(height: 12),
@@ -75,12 +50,39 @@ class SettingsHeader extends StatelessWidget {
           children: [
             Expanded(child: titleWithLeading),
             const SizedBox(width: 16),
-            trailing!,
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: constraints.maxWidth * 0.60,
+              ),
+              child: trailing!,
+            ),
           ],
         );
       },
     );
   }
+
+  Widget _buildTitle(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        title,
+        style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+          color: context.colors.onSurface,
+          fontWeight: FontWeight.w600,
+          height: 1.12,
+        ),
+      ),
+      if (subtitle.isNotEmpty) ...[
+        const SizedBox(height: 5),
+        Text(
+          subtitle,
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: context.colors.onSurfaceVariant),
+        ),
+      ],
+    ],
+  );
 }
 
 class SettingsSectionPanel extends StatelessWidget {
@@ -157,7 +159,7 @@ class SettingsGroup extends StatelessWidget {
   }
 }
 
-/// Fixed page heading and actions with an independently scrolling content area.
+/// Shared heading, actions and scrollable content, adapted to the actual panel.
 class SettingsPane extends StatelessWidget {
   const SettingsPane({
     required this.header,
@@ -185,7 +187,10 @@ class SettingsPane extends StatelessWidget {
   );
 }
 
-class SettingsPageLayout extends StatelessWidget {
+/// The body inherits NestedScrollView's primary controller so short pages
+/// collapse their heading before scrolling their content. Body owners should
+/// use that controller rather than attach an unrelated vertical controller.
+class SettingsPageLayout extends StatefulWidget {
   const SettingsPageLayout({
     required this.header,
     required this.child,
@@ -202,36 +207,115 @@ class SettingsPageLayout extends StatelessWidget {
   final double maxWidth;
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: Alignment.topCenter,
-    child: ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: maxWidth),
-      child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: MediaQuery.sizeOf(context).width < 700 ? 16 : 28,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 22),
-              child: header,
+  State<SettingsPageLayout> createState() => _SettingsPageLayoutState();
+}
+
+class _SettingsPageLayoutState extends State<SettingsPageLayout> {
+  final _headingKey = GlobalKey();
+  bool _pinned = false;
+  bool _measurementScheduled = false;
+  double _availableHeight = 0;
+  double _textScale = 1;
+
+  bool get _showPinnedHeading =>
+      _pinned && _availableHeight >= 640 * _textScale;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final panelWidth = constraints.maxWidth.clamp(0.0, widget.maxWidth);
+      _availableHeight = constraints.maxHeight;
+      _textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+      _measureHeading();
+      return Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: widget.maxWidth),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: panelWidth < 700 ? 16 : 28,
             ),
-            if (toolbar != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: toolbar!,
-              ),
-            Expanded(child: child),
-            if (footer != null) ...[
-              const Divider(height: 1),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: footer!,
-              ),
-            ],
-          ],
+            child: _buildPage(),
+          ),
         ),
+      );
+    },
+  );
+
+  void _measureHeading() {
+    if (_measurementScheduled) return;
+    _measurementScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measurementScheduled = false;
+      if (!mounted) return;
+      final heading = _headingKey.currentContext?.size;
+      if (heading == null) return;
+      // Use the rendered heading, not an estimate based on title line counts.
+      // Reserve enough room for content even when a toolbar wraps to many rows.
+      final canPin =
+          _availableHeight >= 640 * _textScale &&
+          heading.height < _availableHeight * 0.45;
+      if (_pinned != canPin) setState(() => _pinned = canPin);
+    });
+  }
+
+  Widget _buildPage() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      // Moving only this keyed presentation block keeps the body, its primary
+      // controller and its form/focus subtree in the same slot at every size.
+      if (_showPinnedHeading)
+        ConstrainedBox(
+          // Also bound the first layout after a resize/content change, before
+          // the post-layout measurement can release the pinned heading.
+          constraints: BoxConstraints(maxHeight: _availableHeight * 0.45),
+          child: SingleChildScrollView(primary: false, child: _buildHeading()),
+        )
+      else
+        const SizedBox.shrink(),
+      Expanded(
+        child: NestedScrollView(
+          headerSliverBuilder: (context, innerBoxIsScrolled) => [
+            if (!_showPinnedHeading) SliverToBoxAdapter(child: _buildHeading()),
+          ],
+          body: widget.child,
+        ),
+      ),
+      if (widget.footer != null) _buildFooter(),
+    ],
+  );
+
+  Widget _buildHeading() => Column(
+    key: _headingKey,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 22),
+        child: widget.header,
+      ),
+      if (widget.toolbar != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: widget.toolbar!,
+        ),
+    ],
+  );
+
+  Widget _buildFooter() => ConstrainedBox(
+    constraints: BoxConstraints(maxHeight: _availableHeight * 0.35),
+    child: SingleChildScrollView(
+      primary: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: widget.footer!,
+          ),
+        ],
       ),
     ),
   );

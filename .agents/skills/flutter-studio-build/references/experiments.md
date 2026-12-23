@@ -10,11 +10,12 @@
 | --- | --- | --- |
 | 纯界面调整、局部交互、截图 | `cargo xtask preview-gui --headless --no-devtools` | 不编译 Rust bridge，不创建 Client/AppGraph 或模型服务，不证明业务保存 |
 | 确定性布局/交互回归 | 相关 `cargo flutter test --no-pub test/ui/...` | 不证明原生窗口、真实模型及物理进程退出 |
-| 模型调用、保存重开、跨层资源 | `cargo xtask manual-gui --preset gui --inspect` | 模拟对端不证明真实供应商，Flutter 内容不覆盖系统菜单或 IME |
+| 完整页面路由、保存重开、跨层资源 | `cargo xtask manual-gui --preset gui --inspect` | 模拟对端不证明真实供应商，Flutter 内容不覆盖系统菜单或 IME |
+| 必须在原生调试进程里热重载 Dart | `cargo xtask run-gui --inspect` | 非隔离验收；使用真实配置或服务需明确授权，工具退出码不代证产品退出 |
 
-预览复用生产 View、主题、本地化及薄合成呈现值，不复制 UI。项目依赖/缓存适配见
-[组件预览](widget-preview.md)，原生隔离与平台要求见[原生补充](manual-gui.md)。
-专项性能或 OS 生命周期只在需要相应证据时执行，不为了截图构建完整原生程序。
+组件编写、布局诊断、响应式设计与测试分别查 `flutter-add-widget-preview`、`flutter-fix-layout-issues`、
+`flutter-build-responsive-layout`、`flutter-add-widget-test` 或 `flutter-add-integration-test`。
+项目特有的连接和排障见[组件预览](widget-preview.md)与[原生补充](manual-gui.md)。
 
 ## 2. 准备并启动一次
 
@@ -32,25 +33,30 @@
 
 - 读取当前 Dart MCP/浏览器工具的实际能力和参数；注册本次工作区的 package root。
   Dart MCP 的 stdio 直接使用实际 SDK 的 `dart mcp-server`，不用会向 stdout 打印日志的 Cargo 包装。
-- 对 resident/预览先发现属于本次工作区的 DTD，再连接并确认目标应用；原生验收的直接启动
-  使用官方 VM Service 连接能力附着本次应用。DTD URI 用于连接 daemon，VM Service URI 用于
-  选择/附着应用；不要混用，不连接邻居会话，也不把认证地址提交到 Git。
-- 原生 debug 使用官方 Inspector 读取 widget tree，再用实际文本、tooltip、类型或 key 定位。
-  同名控件限定业务作用域，动态身份以本次树为准；先滚动入视口，不猜坐标或直接调用 callback。
-  后续诊断优先限定已发现的业务子树或 key，避免反复读取整棵树；仅按类型匹配可能命中多个控件，
-  此时收窄作用域，不以重复点击补偿查询失败。
-- Widget Previewer 不一定注册 Driver extension。按当前实际支持的 Dart MCP 能力及成熟浏览器工具
-  检查预览，不为统一工具名称注入原生 bridge、私有协议或第二套测试入口。
+- 可先用 `dtd` 的 `listDtdUris` 按工作区根、PID 与启动记录筛选本次 daemon，`connect` 后用
+  `listConnectedApps` 核实应用。**连上 DTD 不等于连上应用**。预览列表为空或原生验收直接启动时，
+  可用 `vm_service` 的 `connect` 附着本次日志给出的 VM Service；有多个应用时显式指定 `appUri`。
+  首选日志中的 `ws://…/ws`；若只打印 VM 的 `http://…/<令牌>/`，保留主机、端口和完整路径，
+  改用 `ws` 并在末尾接 `ws`。DTD、VM、DevTools 网页及 Chrome 调试端口不能混用。不要连接
+  其他会话，不把认证地址写入技能、截图或提交。
+- 用 `widget_inspector` 检查当前树、`get_runtime_errors` 读取异常。Inspector 可用不代表有 Driver：
+  预览用[已有浏览器](widget-preview.md)，原生用已注册的 Driver。按实际文本、tooltip、类型或 key 定位，
+  先滚动入视口，不猜坐标或直接调用 callback。保活页面可能有同名控件，限定当前业务子树再做局部诊断，
+  不反复读取或深层递归解码整棵树。
 - 明确等待可观察状态，不以固定 sleep、重复点击、停止全部动画或无条件重试补偿未确认的导航。
   预览 callback 只证明局部交互；保存必须在原生产品确认 canonical 结果，必要时保存后重开。
 
 ## 4. 迭代与取证
 
 先记录操作前状态，改变一个相关输入，再检查真实画面、交互后状态和运行时错误。
-预览复用官方热更新；确需真实跨层开发热重载时使用 resident `run-gui --inspect` 及 MCP。
-隔离人工验收复用已有 debug native launcher，以真实退出报告证明关闭，不提供 resident 热重载，
-也不为其新增 reload 服务。初始化变化按 SDK 限制重启；Rust/FRB/原生变化才经 xtask 构建并完整重开，
-热重启不替换已加载动态库。
+界面改动先复用当前载体；`vm_service` 的 `listRegisteredServices` 可确认是否有 `reloadSources`。
+检查预期更改和需要保留的输入是否同时存在，只有 `hot_reload` 成功回执不足以证明改动生效。
+初始化变化按 SDK 限制重启；Rust/FRB/原生变化经 xtask 构建并完整重开，热重启不替换已加载动态库。
+`manual-gui`、`--native-launch` 和 release 不是 resident 热重载入口。
+
+检查完整页面时，在同一实例从宽窗缩到短窗，再跨过导航切换点并恢复。先选末尾分区或输入合成草稿，
+核对当前项、键盘焦点、筛选、滚动和末尾操作；中英文和放大字号需另看。虚拟屏幕、浏览器窗口、
+预览卡片和组件真正获得的空间是不同尺寸。只改变浏览器外框不会改变固定大小的 `@Preview`。
 
 使用官方 MCP 或成熟浏览器工具截图，取得图片后必须实际打开，检查字体、裁剪、菜单、空态及溢出。
 截图注明预览/原生、平台、实际组件约束、主题字号及覆盖内容；纯界面 PR 可直接使用预览截图，

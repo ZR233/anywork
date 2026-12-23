@@ -158,3 +158,60 @@ Widget botsPlatformToolsPreview() => botsPreviewHost(
   (record) => BotPlatformToolsPreviewScenario(record: record),
   scenarioIdentity: 'bots-platform-tools',
 );
+
+@Preview(
+  name: 'Overview / Short window / 1.5x text',
+  group: 'Bots · Overview',
+  size: Size(420, 520),
+)
+Widget botsOverviewShortPreview() => botsPreviewHost(
+  (record) => BotsOverviewPreviewScenario(
+    snapshot: BotsPreviewFixtures.overviewSnapshot,
+    record: record,
+  ),
+  scenarioIdentity: 'bots-overview-short',
+  textScale: 1.5,
+);
+
+@Preview(
+  name: 'Manual setup / Short window / 1.5x text',
+  group: 'Bots · Setup',
+  size: Size(380, 520),
+)
+Widget botsSetupManualShortPreview() => botsPreviewHost(
+  (record) => BotSetupPreviewScenario(
+    initialManual: true,
+    modelConfigured: true,
+    record: record,
+  ),
+  scenarioIdentity: 'bots-setup-manual-short',
+  locale: const Locale('en'),
+  textScale: 1.5,
+);
+
+@Preview(
+  name: 'Details / Short window / 1.5x text',
+  group: 'Bots · Details',
+  size: Size(420, 520),
+)
+Widget botsDetailsShortPreview() => botsPreviewHost(
+  (record) => BotDetailsPreviewScenario(
+    bot: BotsPreviewFixtures.healthyBot,
+    conversationPage: BotsPreviewFixtures.conversationPage,
+    record: record,
+  ),
+  scenarioIdentity: 'bots-details-short',
+  textScale: 1.5,
+);
+
+@Preview(
+  name: 'Platform receipt / Short window / 1.5x text',
+  group: 'Bots · Platform Tools',
+  size: Size(420, 520),
+)
+Widget botsPlatformToolsShortPreview() => botsPreviewHost(
+  (record) => BotPlatformToolsPreviewScenario(record: record),
+  scenarioIdentity: 'bots-platform-tools-short',
+  locale: const Locale('en'),
+  textScale: 1.5,
+);

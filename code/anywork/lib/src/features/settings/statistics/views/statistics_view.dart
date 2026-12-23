@@ -59,31 +59,17 @@ class StatisticsHeaderView extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Row(
+      Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
         children: [
-          Expanded(
-            child: Text(
-              context.l10n.settingsStatisticsTitle,
-              style: context.text.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
+          SettingsHeader(
+            title: context.l10n.settingsStatisticsTitle,
+            subtitle: '',
           ),
-          FilledButton.tonalIcon(
-            key: StudioDriverKeys.statisticsRefresh,
-            onPressed: visible && !refreshing ? onRefresh : null,
-            icon: refreshing
-                ? const SizedBox.square(
-                    dimension: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh, size: 18),
-            label: Text(
-              refreshing
-                  ? context.l10n.statisticsRefreshing
-                  : context.l10n.statisticsRefresh,
-            ),
-          ),
+          _buildRefreshAction(context),
         ],
       ),
       if (showPerformanceStatus &&
@@ -100,6 +86,22 @@ class StatisticsHeaderView extends StatelessWidget {
           onRefresh: onRefresh,
         ),
     ],
+  );
+
+  Widget _buildRefreshAction(BuildContext context) => FilledButton.tonalIcon(
+    key: StudioDriverKeys.statisticsRefresh,
+    onPressed: visible && !refreshing ? onRefresh : null,
+    icon: refreshing
+        ? const SizedBox.square(
+            dimension: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.refresh, size: 18),
+    label: Text(
+      refreshing
+          ? context.l10n.statisticsRefreshing
+          : context.l10n.statisticsRefresh,
+    ),
   );
 }
 
@@ -130,31 +132,13 @@ class StatisticsToolbarView extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Align(
-        alignment: Alignment.centerLeft,
-        child: SegmentedButton<StatisticsSection>(
-          showSelectedIcon: false,
-          segments: [
-            ButtonSegment(
-              value: StatisticsSection.costs,
-              label: Text(context.l10n.statisticsTabCosts),
-            ),
-            ButtonSegment(
-              value: StatisticsSection.summaries,
-              label: Text(context.l10n.statisticsTabPerformance),
-            ),
-            ButtonSegment(
-              value: StatisticsSection.history,
-              label: Text(context.l10n.statisticsTabHistory),
-            ),
-          ],
-          selected: {section},
-          onSelectionChanged: (values) => onSectionChanged(values.single),
-        ),
-      ),
+      LayoutBuilder(builder: _buildSectionSwitch),
       if (section == StatisticsSection.history) ...[
         const SizedBox(height: 18),
         StatisticsHistoryHeader(
+          // DropdownMenu retains its display text when only the label changes.
+          // Recreate those fields on language changes, not on resize or selection.
+          key: ValueKey(Localizations.localeOf(context)),
           options: filters.options,
           value: filters.modelFilter,
           onChanged: onModelChanged,
@@ -170,6 +154,49 @@ class StatisticsToolbarView extends StatelessWidget {
       ],
     ],
   );
+
+  Widget _buildSectionSwitch(BuildContext context, BoxConstraints constraints) {
+    final labels = {
+      StatisticsSection.costs: context.l10n.statisticsTabCosts,
+      StatisticsSection.summaries: context.l10n.statisticsTabPerformance,
+      StatisticsSection.history: context.l10n.statisticsTabHistory,
+    };
+    // Equal-width segments must each fit the longest label plus its padding.
+    final segmentWidth = 7 * MediaQuery.textScalerOf(context).scale(14) + 20;
+    if (constraints.maxWidth < labels.length * segmentWidth) {
+      return Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        children: [
+          for (final entry in labels.entries)
+            ChoiceChip(
+              label: Text(entry.value),
+              labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+              showCheckmark: false,
+              selected: entry.key == section,
+              onSelected: (selected) {
+                if (selected) onSectionChanged(entry.key);
+              },
+            ),
+        ],
+      );
+    }
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: SegmentedButton<StatisticsSection>(
+        style: SegmentedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+        ),
+        showSelectedIcon: false,
+        segments: [
+          for (final entry in labels.entries)
+            ButtonSegment(value: entry.key, label: Text(entry.value)),
+        ],
+        selected: {section},
+        onSelectionChanged: (values) => onSectionChanged(values.single),
+      ),
+    );
+  }
 }
 
 /// Item range and page controls of the visible partition.
@@ -200,8 +227,8 @@ class StatisticsPaginationView extends StatelessWidget {
           color: context.colors.onSurfaceVariant,
         ),
       ),
-      Row(
-        mainAxisSize: MainAxisSize.min,
+      Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           IconButton(
             key: StudioDriverKeys.statisticsPreviousPage,
@@ -238,9 +265,9 @@ class StatisticsPaginationView extends StatelessWidget {
 
 /// Body of the visible partition.
 ///
-/// It owns the scroll position and keeps the child instance of every row and
-/// group it already rendered, so a publication that changes one entry rebuilds
-/// that entry only.
+/// It shares the settings page's coordinated scroll position and keeps the
+/// child instance of every row and group it already rendered, so a publication
+/// that changes one entry rebuilds that entry only.
 class StatisticsBodyView extends StatefulWidget {
   const StatisticsBodyView({
     required this.window,
@@ -269,6 +296,7 @@ class StatisticsBodyView extends StatefulWidget {
 
 class _StatisticsBodyViewState extends State<StatisticsBodyView> {
   final _scroll = ScrollController();
+  ScrollController? _inheritedScroll;
   final _rows = <String, _RenderedRow>{};
   StatisticsSummariesProjection? _renderedSummaries;
   bool? _renderedCompact;
@@ -276,13 +304,34 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
   Widget? _summarySection;
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _inheritedScroll = PrimaryScrollController.maybeOf(context);
+  }
+
+  @override
   void didUpdateWidget(covariant StatisticsBodyView oldWidget) {
     super.didUpdateWidget(oldWidget);
     // Only a change of what the reader is looking at resets the position; a
     // new publication of the same window keeps offset and expansions.
-    if (oldWidget.window != widget.window && _scroll.hasClients) {
-      _scroll.jumpTo(0);
+    if (oldWidget.window != widget.window) {
+      _resetScrollForWindow();
     }
+  }
+
+  void _resetScrollForWindow() {
+    final window = widget.window;
+    // Reset after the new heading/body geometry is laid out. In particular,
+    // NestedScrollView's coordinated jump must not notify ancestors mid-build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.window != window) return;
+      // An inner jump places the outer header at its maximum extent, even
+      // when the requested inner offset is zero. Jump the owning outer
+      // controller instead: Flutter then returns both header and body to start.
+      final nested = context.findAncestorStateOfType<NestedScrollViewState>();
+      final scroll = nested?.outerController ?? _inheritedScroll ?? _scroll;
+      if (scroll.hasClients) scroll.jumpTo(0);
+    });
   }
 
   @override
@@ -319,7 +368,9 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
     }
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = constraints.maxWidth < (isHistory ? 1100 : 900);
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final compact =
+            constraints.maxWidth < (isHistory ? 1100 : 900) * textScale;
         if (widget.section == StatisticsSection.summaries) {
           if (!identical(_renderedSummaries, widget.summaries) ||
               _renderedCompact != compact) {
@@ -343,7 +394,10 @@ class _StatisticsBodyViewState extends State<StatisticsBodyView> {
         }
         return CustomScrollView(
           key: StudioDriverKeys.statisticsHistory,
-          controller: _scroll,
+          // The settings layout coordinates header and body scrolling.
+          // Standalone consumers still retain this view's own controller.
+          controller: _inheritedScroll == null ? _scroll : null,
+          primary: _inheritedScroll != null,
           slivers: [
             if (isCosts)
               SliverToBoxAdapter(

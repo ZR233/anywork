@@ -144,32 +144,47 @@ class BotsOverviewView extends StatelessWidget {
             onStartManual: onStartManualSetup,
           )
         else if (snapshot.bots.isNotEmpty) ...[
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: StudioDriverKeys.botsFilter,
-                  controller: filterController,
-                  onChanged: onFilterChanged,
-                  decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search, size: 19),
-                    hintText: context.l10n.botsSearchHint,
-                    isDense: true,
-                    suffixIcon: query.isEmpty
-                        ? null
-                        : IconButton(
-                            onPressed: onClearFilter,
-                            icon: const Icon(Icons.close, size: 18),
-                          ),
-                  ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final search = TextField(
+                key: StudioDriverKeys.botsFilter,
+                controller: filterController,
+                onChanged: onFilterChanged,
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(Icons.search, size: 19),
+                  hintText: context.l10n.botsSearchHint,
+                  isDense: true,
+                  suffixIcon: query.isEmpty
+                      ? null
+                      : IconButton(
+                          onPressed: onClearFilter,
+                          icon: const Icon(Icons.close, size: 18),
+                        ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              BotStatusPill(
+              );
+              final count = BotStatusPill(
                 label: context.l10n.botsCountLabel(filtered.length),
                 tone: StudioTone.neutral,
-              ),
-            ],
+              );
+              if (constraints.maxWidth <
+                  480 * MediaQuery.textScalerOf(context).scale(14) / 14) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    search,
+                    const SizedBox(height: 8),
+                    Align(alignment: Alignment.centerLeft, child: count),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: search),
+                  const SizedBox(width: 12),
+                  count,
+                ],
+              );
+            },
           ),
           const SizedBox(height: 16),
           if (filtered.isEmpty)
@@ -468,10 +483,14 @@ class _BotOverviewCard extends StatelessWidget {
                                 color: scheme.onSurfaceVariant,
                               ),
                               const SizedBox(width: 4),
-                              Text(
-                                modelLabel,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              Flexible(
+                                child: Text(
+                                  modelLabel,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                ),
                               ),
                             ],
                           )

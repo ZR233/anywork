@@ -99,177 +99,7 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
         width: 560,
         child: Form(
           key: _formKey,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_error case final message?)
-                  Text(
-                    message,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                _field(
-                  _id,
-                  l10n.settingsAgentProfileIdField,
-                  enabled: widget.profile == null,
-                ),
-                _field(_displayName, l10n.settingsAgentProfileDisplayNameField),
-                _field(_description, l10n.settingsAgentProfileDescriptionField),
-                _field(_whenToUse, l10n.settingsAgentProfileWhenToUseField),
-                _field(
-                  _instructions,
-                  l10n.settingsAgentProfileInstructionsField,
-                  maxLines: 6,
-                ),
-                FormField<String>(
-                  initialValue: _model.isEmpty ? null : _model,
-                  validator: (value) => _accountId.isEmpty || value == null
-                      ? l10n.settingsAgentProfileRequired
-                      : null,
-                  builder: (field) {
-                    final options = _modelSelectionOptions;
-                    final accountName =
-                        widget.accounts
-                            .where((account) => account.id == _accountId)
-                            .firstOrNull
-                            ?.name ??
-                        _accountId;
-                    final unavailableLabel =
-                        modelTextFilterMessage(context, _selectedModel) ??
-                        (_providerUnavailable || _modelUnavailable
-                            ? l10n.settingsAgentRouteUnavailable(
-                                [
-                                  accountName,
-                                  _model,
-                                ].where((part) => part.isNotEmpty).join(' / '),
-                              )
-                            : null);
-                    final errorText = field.errorText;
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: SettingsFieldLabel(
-                                label: l10n.settingsModelField,
-                              ),
-                            ),
-                            Flexible(
-                              child: ModelRouteSelector(
-                                selectorKey: const ValueKey(
-                                  'agent-profile-model',
-                                ),
-                                fieldLabel: l10n.settingsModelField,
-                                options: options,
-                                accountId: _accountId,
-                                modelId: _model,
-                                unresolvedLabel: unavailableLabel,
-                                enabled: options.isNotEmpty,
-                                onSelected: (option) {
-                                  setState(() {
-                                    _accountId = option.accountId;
-                                    _model = option.modelId;
-                                    _effort = _canonicalEffort(null);
-                                  });
-                                  field.didChange(
-                                    option.modelId.isEmpty
-                                        ? null
-                                        : option.modelId,
-                                  );
-                                },
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (errorText != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4, left: 8),
-                            child: Semantics(
-                              liveRegion: true,
-                              child: Text(
-                                errorText,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .error,
-                                    ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 10),
-                DropdownMenu<String?>(
-                  key: const ValueKey('agent-profile-effort'),
-                  initialSelection: _effort,
-                  label: Text(l10n.statusReasoningEffort),
-                  // 空选择即“默认”：初始态以提示文案呈现；选中默认条目后由
-                  // 条目 label 接管显示。
-                  hintText: l10n.settingsAgentProfileEffortDefault,
-                  expandedInsets: EdgeInsets.zero,
-                  dropdownMenuEntries: [
-                    DropdownMenuEntry<String?>(
-                      value: null,
-                      label: l10n.settingsAgentProfileEffortDefault,
-                    ),
-                    if (_effortUnavailable)
-                      DropdownMenuEntry<String?>(
-                        value: _effort,
-                        label: _effort!,
-                      ),
-                    for (final effort in _efforts)
-                      DropdownMenuEntry<String?>(value: effort, label: effort),
-                  ],
-                  onSelected: (effort) => setState(() => _effort = effort),
-                ),
-                const SizedBox(height: 12),
-                DropdownMenu<AgentWorkspaceMode>(
-                  key: const ValueKey('agent-profile-workspace-mode'),
-                  initialSelection: _workspaceMode,
-                  label: Text(l10n.settingsAgentProfileWorkspaceModeField),
-                  expandedInsets: EdgeInsets.zero,
-                  dropdownMenuEntries: [
-                    for (final mode in AgentWorkspaceMode.values)
-                      DropdownMenuEntry<AgentWorkspaceMode>(
-                        value: mode,
-                        label: agentWorkspaceModeLabel(context, mode),
-                      ),
-                  ],
-                  onSelected: (mode) => setState(
-                    () => _workspaceMode = mode ?? AgentWorkspaceMode.directory,
-                  ),
-                ),
-                if (_workspaceMode == AgentWorkspaceMode.directory)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8, bottom: 10),
-                    child: Text(
-                      l10n.settingsAgentProfileWorkspaceDirectoryHint,
-                    ),
-                  ),
-                if (_workspaceMode == AgentWorkspaceMode.review)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8, bottom: 10),
-                    child: Text(l10n.settingsAgentProfileWorkspaceReviewHint),
-                  ),
-                SwitchListTile(
-                  key: const ValueKey('agent-profile-enabled'),
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(l10n.settingsAgentProfileEnabledTitle),
-                  subtitle: Text(l10n.settingsAgentProfileEnabledSubtitle),
-                  value: _enabled,
-                  onChanged: (value) => setState(() => _enabled = value),
-                ),
-              ],
-            ),
-          ),
+          child: SingleChildScrollView(child: _buildFormFields(context)),
         ),
       ),
       actions: [
@@ -280,11 +110,179 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
         FilledButton(
           key: const ValueKey('agent-profile-save'),
           onPressed: _saving ? null : _save,
-          child: Text(l10n.settingsAgentProfileSave),
+          child: Text(l10n.settingsSave),
         ),
       ],
     );
     return AbsorbPointer(absorbing: _saving, child: dialog);
+  }
+
+  Widget _buildFormFields(BuildContext context) {
+    final l10n = context.l10n;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (_error case final message?)
+          Text(
+            message,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        _field(
+          _id,
+          l10n.settingsAgentProfileIdField,
+          enabled: widget.profile == null,
+        ),
+        _field(_displayName, l10n.settingsAgentProfileDisplayNameField),
+        _field(_description, l10n.settingsAgentProfileDescriptionField),
+        _field(_whenToUse, l10n.settingsAgentProfileWhenToUseField),
+        _field(
+          _instructions,
+          l10n.settingsAgentProfileInstructionsField,
+          maxLines: 6,
+        ),
+        _buildModelField(context),
+        const SizedBox(height: 10),
+        _buildEffortField(context),
+        const SizedBox(height: 12),
+        _buildWorkspaceFields(context),
+        SwitchListTile(
+          key: const ValueKey('agent-profile-enabled'),
+          contentPadding: EdgeInsets.zero,
+          title: Text(l10n.settingsAgentProfileEnabledTitle),
+          subtitle: Text(l10n.settingsAgentProfileEnabledSubtitle),
+          value: _enabled,
+          onChanged: (value) => setState(() => _enabled = value),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEffortField(BuildContext context) {
+    final l10n = context.l10n;
+    return DropdownMenu<String?>(
+      key: const ValueKey('agent-profile-effort'),
+      initialSelection: _effort,
+      label: Text(l10n.statusReasoningEffort),
+      // 空选择即“默认”：初始态以提示文案呈现；选中默认条目后由
+      // 条目 label 接管显示。
+      hintText: l10n.settingsAgentProfileEffortDefault,
+      expandedInsets: EdgeInsets.zero,
+      dropdownMenuEntries: [
+        DropdownMenuEntry<String?>(
+          value: null,
+          label: l10n.settingsAgentProfileEffortDefault,
+        ),
+        if (_effortUnavailable)
+          DropdownMenuEntry<String?>(value: _effort, label: _effort!),
+        for (final effort in _efforts)
+          DropdownMenuEntry<String?>(value: effort, label: effort),
+      ],
+      onSelected: (effort) => setState(() => _effort = effort),
+    );
+  }
+
+  Widget _buildWorkspaceFields(BuildContext context) {
+    final l10n = context.l10n;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DropdownMenu<AgentWorkspaceMode>(
+          key: const ValueKey('agent-profile-workspace-mode'),
+          initialSelection: _workspaceMode,
+          label: Text(l10n.settingsAgentProfileWorkspaceModeField),
+          expandedInsets: EdgeInsets.zero,
+          dropdownMenuEntries: [
+            for (final mode in AgentWorkspaceMode.values)
+              DropdownMenuEntry<AgentWorkspaceMode>(
+                value: mode,
+                label: agentWorkspaceModeLabel(context, mode),
+              ),
+          ],
+          onSelected: (mode) => setState(
+            () => _workspaceMode = mode ?? AgentWorkspaceMode.directory,
+          ),
+        ),
+        if (_workspaceMode == AgentWorkspaceMode.directory)
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 10),
+            child: Text(l10n.settingsAgentProfileWorkspaceDirectoryHint),
+          ),
+        if (_workspaceMode == AgentWorkspaceMode.review)
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 10),
+            child: Text(l10n.settingsAgentProfileWorkspaceReviewHint),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildModelField(BuildContext context) {
+    return FormField<String>(
+      initialValue: _model.isEmpty ? null : _model,
+      validator: (value) => _accountId.isEmpty || value == null
+          ? context.l10n.settingsAgentProfileRequired
+          : null,
+      builder: (field) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SettingsFieldLabel(label: context.l10n.settingsModelField),
+          const SizedBox(height: 8),
+          _buildModelSelector(context, field),
+          if (field.errorText case final error?)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, left: 8),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  error,
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildModelSelector(
+    BuildContext context,
+    FormFieldState<String> field,
+  ) {
+    final options = _modelSelectionOptions;
+    return ModelRouteSelector(
+      selectorKey: const ValueKey('agent-profile-model'),
+      fieldLabel: context.l10n.settingsModelField,
+      options: options,
+      accountId: _accountId,
+      modelId: _model,
+      unresolvedLabel: _unavailableRouteLabel(context),
+      enabled: options.isNotEmpty,
+      onSelected: (option) {
+        setState(() {
+          _accountId = option.accountId;
+          _model = option.modelId;
+          _effort = _canonicalEffort(null);
+        });
+        field.didChange(option.modelId.isEmpty ? null : option.modelId);
+      },
+    );
+  }
+
+  String? _unavailableRouteLabel(BuildContext context) {
+    final filtered = modelTextFilterMessage(context, _selectedModel);
+    if (filtered != null) return filtered;
+    if (!_providerUnavailable && !_modelUnavailable) return null;
+    final accountName =
+        widget.accounts
+            .where((account) => account.id == _accountId)
+            .firstOrNull
+            ?.name ??
+        _accountId;
+    return context.l10n.settingsAgentRouteUnavailable(
+      [accountName, _model].where((part) => part.isNotEmpty).join(' / '),
+    );
   }
 
   Widget _field(
@@ -300,7 +298,7 @@ class _AgentProfileDialogState extends State<AgentProfileDialog> {
         controller: controller,
         enabled: enabled,
         maxLines: maxLines,
-        decoration: InputDecoration(labelText: label),
+        decoration: InputDecoration(labelText: label, errorMaxLines: 4),
         validator: required
             ? (value) => value == null || value.trim().isEmpty
                   ? context.l10n.settingsAgentProfileRequired

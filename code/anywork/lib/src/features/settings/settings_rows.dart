@@ -32,8 +32,6 @@ class _SettingsRow extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: context.text.bodyMedium?.copyWith(
                     color: context.colors.onSurface,
                     fontWeight: FontWeight.w600,
@@ -43,8 +41,6 @@ class _SettingsRow extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     subtitle!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                     style: context.text.bodySmall?.copyWith(
                       color: context.colors.onSurfaceVariant,
                     ),

@@ -76,6 +76,11 @@ class _InstructionsTabState extends State<InstructionsTab> {
       context.l10n.settingsDeveloperInstructions,
       context.l10n.settingsUserContext,
     ];
+    final hints = [
+      context.l10n.settingsBaseInstructionsHint,
+      context.l10n.settingsDeveloperInstructionsHint,
+      context.l10n.settingsUserContextHint,
+    ];
     final controllers = [
       _baseController,
       _developerController,
@@ -148,7 +153,7 @@ class _InstructionsTabState extends State<InstructionsTab> {
             decoration: InputDecoration(
               filled: true,
               fillColor: context.colors.surfaceContainerLowest,
-              hintText: context.l10n.settingsInstructionHint,
+              hintText: hints[_section],
               alignLabelWithHint: true,
               contentPadding: const EdgeInsets.all(20),
             ),

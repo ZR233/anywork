@@ -17,3 +17,5 @@
 
 应用测试通过 dev dependency 复用这些入口和素材，生产代码不依赖本包。
 组件边界和 UI 对 FRB 的隔离检查同样覆盖这里的源码。
+
+无头 Chrome 的定位、Dart MCP 直连、热更新取证和常见故障见[项目预览指南](../../.agents/skills/flutter-studio-build/references/widget-preview.md)。

@@ -458,9 +458,14 @@ void main() {
       router.pop();
       await tester.pumpAndSettle();
 
-      final enableSwitch = find.byKey(StudioDriverKeys.botsEnabled);
+      final enableSwitch = find.byKey(
+        StudioDriverKeys.botsEnabled,
+        skipOffstage: false,
+      );
       await tester.ensureVisible(enableSwitch);
       await tester.pumpAndSettle();
+      expect(enableSwitch.hitTestable(), findsOneWidget);
+      expect(tester.widget<Switch>(enableSwitch).onChanged, isNotNull);
       await tester.tap(enableSwitch);
       await tester.pump();
       await transport.enabledStarted.future;
