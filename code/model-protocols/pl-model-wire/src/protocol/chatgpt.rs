@@ -15,8 +15,14 @@ pub struct ChatGptAvailability(Arc<Mutex<AdmissionState>>);
 
 #[derive(Default)]
 struct AdmissionState {
-    paused: HashSet<String>,
+    paused: HashMap<String, SubscriptionPause>,
     catalog: Option<LiveCatalog>,
+}
+
+#[derive(Clone, Copy)]
+pub enum SubscriptionPause {
+    UsageLimit,
+    Ineligible,
 }
 
 struct LiveCatalog {
@@ -128,18 +134,27 @@ impl ChatGptSubscription {
                     .into(),
             ));
         }
-        let paused = state.paused.contains(&self.0.registration);
-        if paused {
-            return Err(PureError::ConfigError(format!(
-                "ChatGPT subscription usage is paused for this registration. Manage usage: {MANAGE_USAGE_URL}"
-            )));
+        if let Some(reason) = state.paused.get(&self.0.registration) {
+            return Err(PureError::ConfigError(match reason {
+                SubscriptionPause::UsageLimit => format!(
+                    "ChatGPT subscription usage is paused for this registration. Manage usage: {MANAGE_USAGE_URL}"
+                ),
+                SubscriptionPause::Ineligible => {
+                    "ChatGPT plan usage is unavailable for this account or workspace".into()
+                }
+            }));
         }
         Ok(())
     }
 
-    pub fn pause_usage(&self) {
-        if let Ok(mut state) = self.0.availability.lock() {
-            state.paused.insert(self.0.registration.clone());
+    pub fn pause_usage(&self, reason: SubscriptionPause) {
+        if let Ok(mut state) = self.0.availability.lock()
+            && state
+                .catalog
+                .as_ref()
+                .is_some_and(|catalog| self.matches_catalog(catalog))
+        {
+            state.paused.insert(self.0.registration.clone(), reason);
         }
     }
 
@@ -283,4 +298,37 @@ pub(super) fn validate_endpoint(endpoint: &ProtocolEndpoint) -> Result<()> {
         validate_headers(headers)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_denial_cannot_pause_a_replacement_credential() {
+        let availability = ChatGptAvailability::default();
+        let binding = |generation: &str| {
+            ChatGptSubscription::new(
+                "issued".into(),
+                generation.into(),
+                availability.clone(),
+                false,
+            )
+        };
+        let old = binding("old");
+        let current = binding("current");
+        availability
+            .publish_catalog(
+                "issued".into(),
+                "current".into(),
+                [("model".into(), false)].into(),
+            )
+            .unwrap();
+        old.pause_usage(SubscriptionPause::Ineligible);
+        current.validate_model("model", false).unwrap();
+        current.pause_usage(SubscriptionPause::Ineligible);
+        assert!(current.validate_model("model", false).is_err());
+        current.retry_usage().unwrap();
+        current.validate_model("model", false).unwrap();
+    }
 }

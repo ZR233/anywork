@@ -3,7 +3,6 @@ use pl_model_wire::completion::{CompletionRequest, ModelContextItem, ToolSpec};
 use pl_model_wire::model::{ModelDefinition, UsageReport, reasoning_fields};
 use pl_model_wire::protocol::{ProtocolEndpoint, WireApi};
 use pl_model_wire::provider_error::{ClassifiedProviderError, StreamFrameContext};
-use pl_model_wire::transport::SseContentTypePolicy;
 use pl_model_wire::wire_codec::{
     CapturedUsageObservation, DecodedSseFrame, EncodeHttpRequestInput, PreparedHttpRequest,
     VisibleOutputProtocol, WireCodec, WireStreamDecoder,
@@ -260,7 +259,6 @@ impl WireCodec for OpenAiWireCodec {
             }
             subscription.validate_model(&sent_model, web_search)?;
         }
-        let sse_content_type = SseContentTypePolicy::Required;
         let (path_and_query, map, capture_protocol, close_on_terminal) = match body {
             OpenAiRequestBody::Responses(map) => {
                 ("/responses".to_owned(), map, "responsesHttp", true)
@@ -278,7 +276,6 @@ impl WireCodec for OpenAiWireCodec {
             extra_headers: Vec::new(),
             sent_model,
             capture_protocol,
-            sse_content_type,
             visible_output: VisibleOutputProtocol::of(api),
             close_on_terminal,
         })

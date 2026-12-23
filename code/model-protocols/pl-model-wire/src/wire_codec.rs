@@ -7,7 +7,6 @@ use crate::completion::CompletionRequest;
 use crate::completion::stream::event::ModelStreamEvent;
 use crate::model::ModelDefinition;
 use crate::protocol::{ProtocolEndpoint, WireApi};
-use crate::transport::SseContentTypePolicy;
 use pl_protocol::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +40,6 @@ pub struct PreparedHttpRequest {
     pub extra_headers: Vec<(String, String)>,
     pub sent_model: String,
     pub capture_protocol: &'static str,
-    pub sse_content_type: SseContentTypePolicy,
     pub visible_output: VisibleOutputProtocol,
     pub close_on_terminal: bool,
 }

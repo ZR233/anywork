@@ -57,6 +57,10 @@ fn prompt() -> CompletionRequest {
 }
 
 async fn record(listener: &TcpListener, retry: bool) -> String {
+    record_with_prefix(listener, retry, "").await
+}
+
+async fn record_with_prefix(listener: &TcpListener, retry: bool, prefix: &str) -> String {
     let (socket, _) = listener.accept().await.unwrap();
     let mut socket = BufReader::new(socket);
     let mut request = String::new();
@@ -84,7 +88,12 @@ async fn record(listener: &TcpListener, retry: bool) -> String {
         (
             "200 OK",
             "text/event-stream",
-            pl_provider_fixture::responses_text("fixture output", "response-1", "fixture-model")
+            prefix.to_owned()
+                + &pl_provider_fixture::responses_text(
+                    "fixture output",
+                    "response-1",
+                    "fixture-model",
+                )
                 .into_iter()
                 .map(|event| format!("data: {event}\n\n"))
                 .collect::<Vec<_>>()
@@ -257,4 +266,19 @@ async fn official_api_key_responses_still_sends_legal_account_and_model_headers(
     assert!(headers.contains("\r\nuser-agent: custom-api-key-client\r\n"));
     assert!(headers.contains("\r\nopenai-project: project-fixture\r\n"));
     assert!(headers.contains("\r\nx-client-request-id: model-fixture\r\n"));
+}
+
+#[tokio::test]
+async fn siwc_waits_for_responses_terminal_after_unnamed_done_marker() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_temp, runtime) = wire_fixture(true, &listener);
+    let (response, _) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            runtime.complete(prompt(), ModelInvocationContext::default()),
+            record_with_prefix(&listener, false, ": keepalive\r\n\r\ndata: [DONE]\r\n\r\n"),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap().content.as_deref(), Some("fixture output"));
 }

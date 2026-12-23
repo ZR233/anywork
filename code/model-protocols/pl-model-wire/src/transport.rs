@@ -185,12 +185,6 @@ pub fn response_failure(
     classified.into_failure(context)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SseContentTypePolicy {
-    Required,
-    AllowMissingForChatGpt,
-}
-
 #[derive(Clone)]
 pub struct RawSseFrame {
     pub data: String,
@@ -231,7 +225,6 @@ impl RawSseFrame {
 
 pub async fn sse_frames(
     request: reqwest::RequestBuilder,
-    content_type_policy: SseContentTypePolicy,
     binding: Option<ErrorPolicyBinding<'_>>,
 ) -> Result<BoxStream<'static, Result<RawSseFrame>>> {
     // Inspect the built request once using reqwest's sensitive-header flags. This context
@@ -268,7 +261,7 @@ pub async fn sse_frames(
             .ok()
             .and_then(|value| value.split(';').next())
             .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream")),
-        None => content_type_policy == SseContentTypePolicy::AllowMissingForChatGpt,
+        None => false,
     };
     if !is_sse {
         return Err(read_response_error(
@@ -317,15 +310,17 @@ pub async fn sse_frames(
         }
     });
     let stream = sse_stream::SseByteStream::new(sse_limit::bounded(body, request_id.clone()));
+    // Responses has its own typed terminal events. A standalone chat sentinel
+    // cannot decide whether a Responses request completed or failed.
+    let responses = binding.is_some_and(|b| b.wire_api == crate::protocol::WireApi::Responses);
     Ok(stream
-        .take_while(|event| {
-            futures::future::ready(!event.as_ref().is_ok_and(|event| {
-                !is_failure_event(event.event.as_deref())
-                    && event
-                        .data
-                        .as_deref()
-                        .is_some_and(|data| data.trim() == "[DONE]")
-            }))
+        .take_while(move |event| {
+            futures::future::ready(
+                responses
+                    || !event.as_ref().is_ok_and(|event| {
+                        !is_failure_event(event.event.as_deref()) && is_done_marker(event)
+                    }),
+            )
         })
         .filter_map(move |event| {
             let diagnostics = diagnostics.clone();
@@ -333,6 +328,13 @@ pub async fn sse_frames(
             let observed_at = *chunk_received.lock().expect("SSE receive clock");
             async move {
                 match event {
+                    Ok(event)
+                        if responses
+                            && matches!(event.event.as_deref(), None | Some("" | "message"))
+                            && is_done_marker(&event) =>
+                    {
+                        None
+                    }
                     Ok(event)
                         if is_failure_event(event.event.as_deref())
                             && event
@@ -374,6 +376,13 @@ pub async fn sse_frames(
             }
         })
         .boxed())
+}
+
+fn is_done_marker(event: &sse_stream::Sse) -> bool {
+    event
+        .data
+        .as_deref()
+        .is_some_and(|data| data.trim() == "[DONE]")
 }
 
 fn is_failure_event(name: Option<&str>) -> bool {

@@ -171,7 +171,6 @@ impl ModelRuntime {
             };
             let stream = match crate::runtime::transport::sse_frames(
                 reqwest::RequestBuilder::from_parts(http_client, request),
-                prepared.sse_content_type,
                 Some(binding),
             )
             .await

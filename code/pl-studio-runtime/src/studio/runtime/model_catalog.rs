@@ -384,7 +384,7 @@ mod retry_tests {
         )?;
         let subscription =
             ChatGptSubscription::new("issued".into(), "credential".into(), availability, false);
-        subscription.pause_usage();
+        subscription.pause_usage(pl_model::protocol::chatgpt::SubscriptionPause::UsageLimit);
         let mut status = StudioModelCatalogStatus {
             query_generation: 3,
             operation_id: Some("user-check".into()),

@@ -8,7 +8,6 @@ use pl_model_wire::completion::{
     CompletionRequest, ContentPart, MessageRole, ModelContextItem, ToolSpec,
 };
 use pl_model_wire::model::{ModelDefinition, ModelProtocolOptions};
-use pl_model_wire::transport::SseContentTypePolicy;
 use pl_model_wire::wire_codec::{PreparedHttpRequest, VisibleOutputProtocol};
 use pl_protocol::{PureError, Result};
 use serde_json::{Map, Value, json};
@@ -361,7 +360,6 @@ pub fn build_http_request(
         extra_headers: Vec::new(),
         sent_model,
         capture_protocol: "geminiGenerateContent",
-        sse_content_type: SseContentTypePolicy::Required,
         visible_output: VisibleOutputProtocol::TaggedText,
         close_on_terminal: false,
     })

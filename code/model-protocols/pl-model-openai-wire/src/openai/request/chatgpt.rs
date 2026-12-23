@@ -18,6 +18,7 @@ const FORBIDDEN: &[&str] = &[
     "moderation",
     "multi_agent",
     "prompt",
+    "prompt_cache_options",
     "prompt_cache_retention",
     "safety_identifier",
     "temperature",
