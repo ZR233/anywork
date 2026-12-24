@@ -151,6 +151,23 @@ class AccountNativeConnectionFields extends StatelessWidget {
           Text(l10n.remoteCompactionResponsesOnly),
           const SizedBox(height: 12),
         ],
+        AccountRawTextField(
+          key: ValueKey(
+            AccountViewKeyValues.editorField(
+              value.editorId,
+              NativeAccountField.responseIdleTimeout.name,
+            ),
+          ),
+          value: value.responseIdleTimeout,
+          label: l10n.accountResponseIdleTimeout,
+          hint: '300',
+          suffix: l10n.accountResponseIdleTimeoutUnit,
+          keyboardType: TextInputType.number,
+          enabled: !value.saving,
+          onChanged: (raw) =>
+              onChanged(NativeAccountField.responseIdleTimeout, raw),
+        ),
+        const SizedBox(height: 12),
         LayoutBuilder(
           builder: (context, constraints) {
             final width = constraints.maxWidth >= 660

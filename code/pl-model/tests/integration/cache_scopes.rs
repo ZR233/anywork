@@ -176,6 +176,7 @@ async fn cache_scopes_isolate_agents_accounts_models_and_auxiliary_work_on_the_w
         });
         let route = ResolvedModelRoute {
             service_tier: None,
+            response_idle_timeout: pl_model::config::DEFAULT_RESPONSE_IDLE_TIMEOUT,
             remote_compaction_policy: pl_model::config::RemoteCompactionPolicy::Auto,
             compaction_mode: pl_model::config::ResolvedCompactionMode::TextSummary,
             account_id: AccountId::new(account).unwrap(),

@@ -6,11 +6,14 @@ use pl_protocol::{
 
 use super::{redact_secret_like_values, transport_failure};
 
-/// Whether the HTTP send failed on a timeout before response headers arrived.
-/// An HTTP status or a body-read failure does not carry that timing information.
-pub fn is_http_request_timeout(failure: &ProviderFailure) -> bool {
+/// Identifies local deadline expiry before response headers or during stream reads,
+/// without treating provider HTTP status codes or ordinary disconnects as timeouts.
+pub fn is_timeout_failure(failure: &ProviderFailure) -> bool {
     failure.kind == Kind::Transport
-        && failure.context.stage == ProviderFailureStage::Request
+        && matches!(
+            failure.context.stage,
+            ProviderFailureStage::Request | ProviderFailureStage::Stream
+        )
         && failure.http_status.is_none()
         && failure.sources().any(|source| {
             source.is::<tokio::time::error::Elapsed>()

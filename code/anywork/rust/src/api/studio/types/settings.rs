@@ -34,6 +34,8 @@ pub struct AccountInput {
     #[serde(default)]
     pub remote_compaction_policy: Option<BridgeRemoteCompactionPolicy>,
     #[serde(default)]
+    pub response_idle_timeout_secs: Option<u64>,
+    #[serde(default)]
     pub template_id: Option<String>,
     pub protocol: String,
     pub name: String,
@@ -420,6 +422,7 @@ pub struct BridgeAccountSettingsDto {
     pub enabled: bool,
     pub authentication: super::BridgeAccountAuthenticationMethod,
     pub remote_compaction_policy: BridgeRemoteCompactionPolicy,
+    pub response_idle_timeout_secs: Option<u64>,
     pub has_responses_models: bool,
     pub chatgpt_account: Option<super::BridgeChatGptAccountInfo>,
     pub chatgpt_connection: Option<super::BridgeChatGptConnectionState>,

@@ -112,6 +112,7 @@ async fn minimax_template_catalog_and_account_refresh_share_effective_endpoint_r
                 account_id: account_id.into(),
                 authentication: AccountAuthenticationIntent::Keep,
                 remote_compaction_policy: None,
+                response_idle_timeout_secs: Default::default(),
                 name: Default::default(),
                 base_url: AccountTextPatch::Set {
                     value: base_url.into(),

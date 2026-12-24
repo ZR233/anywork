@@ -947,6 +947,7 @@ fn resolved_route(runtime: &ModelRuntime) -> crate::config::ResolvedModelRoute {
         context: runtime.context().clone(),
         effort: None,
         service_tier: None,
+        response_idle_timeout: runtime.response_idle_timeout,
         remote_compaction_policy: runtime.remote_compaction_policy,
         compaction_mode: runtime.compaction_mode,
     }

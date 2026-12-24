@@ -379,7 +379,8 @@ async fn http_read_idle_is_bounded_and_preserves_an_unsafe_attempt_without_repla
         .await
         .unwrap();
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(179)).await;
+    tokio::time::advance(pl_model_wire::transport::HTTP_REQUEST_TIMEOUT - Duration::from_secs(1))
+        .await;
     assert!(!invocation.is_finished());
     tokio::time::advance(Duration::from_secs(2)).await;
     tokio::time::resume();

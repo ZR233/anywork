@@ -275,6 +275,7 @@ class AccountSettingsView {
     this.responsesProgrammaticToolCalling = false,
     this.remoteCompactionPolicy = RemoteCompactionPolicy.auto,
     this.hasResponsesModels = false,
+    this.responseIdleTimeoutSecs,
     this.iconKey,
   });
 
@@ -329,6 +330,7 @@ class AccountSettingsView {
   final bool responsesProgrammaticToolCalling;
   final RemoteCompactionPolicy remoteCompactionPolicy;
   final bool hasResponsesModels;
+  final int? responseIdleTimeoutSecs;
   final String? iconKey;
 
   List<AccountModelView> modelsWithOrigin(ModelOrigin origin) => [
@@ -404,6 +406,7 @@ class AccountSettingsView {
     bool? responsesProgrammaticToolCalling,
     RemoteCompactionPolicy? remoteCompactionPolicy,
     bool? hasResponsesModels,
+    Object? responseIdleTimeoutSecs = _accountSettingsUnset,
     Object? iconKey = _accountSettingsUnset,
   }) {
     return AccountSettingsView(
@@ -453,6 +456,10 @@ class AccountSettingsView {
       remoteCompactionPolicy:
           remoteCompactionPolicy ?? this.remoteCompactionPolicy,
       hasResponsesModels: hasResponsesModels ?? this.hasResponsesModels,
+      responseIdleTimeoutSecs:
+          identical(responseIdleTimeoutSecs, _accountSettingsUnset)
+          ? this.responseIdleTimeoutSecs
+          : responseIdleTimeoutSecs as int?,
       iconKey: identical(iconKey, _accountSettingsUnset)
           ? this.iconKey
           : iconKey as String?,

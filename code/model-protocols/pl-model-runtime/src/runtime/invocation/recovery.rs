@@ -15,7 +15,7 @@ use crate::runtime::transport_policy::{
 };
 use crate::runtime::{ModelInvocationContext, ModelRuntime};
 use pl_model_types::model::{ModelContextRecovery, ModelRecoveryPhase};
-use pl_model_wire::provider_error::is_http_request_timeout;
+use pl_model_wire::provider_error::is_timeout_failure;
 use pl_protocol::{
     ProviderFailureKind, ProviderFailureStage, ProviderRecovery, PureError, RetryDisposition,
 };
@@ -469,9 +469,10 @@ impl<'a> Invocation<'a> {
         let logical_id = self.logical_id;
         let now = Instant::now();
         let frame_fallback = can_fallback && is_frame_fault(failure);
-        let request_timeout = !preparation_failed
-            && transport == ConnectionMode::Http
-            && is_http_request_timeout(failure);
+        let timeout_failure = !preparation_failed
+            && (failure.context.stage == ProviderFailureStage::Stream
+                || transport == ConnectionMode::Http)
+            && is_timeout_failure(failure);
         let deadline = failure
             .retry_deadline()
             .map(Instant::from_std)
@@ -479,7 +480,7 @@ impl<'a> Invocation<'a> {
                 if frame_fallback {
                     now
                 } else {
-                    now + model_request_retry_delay(retry, logical_id, request_timeout)
+                    now + model_request_retry_delay(retry, logical_id, timeout_failure)
                 }
             });
         let is_connection_failure = failure.kind == ProviderFailureKind::Transport;

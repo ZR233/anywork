@@ -329,6 +329,7 @@ pub(crate) fn account_settings(
         enabled: account.enabled,
         authentication: account.authentication,
         remote_compaction_policy: account.remote_compaction_policy,
+        response_idle_timeout_secs: account.response_idle_timeout_secs,
         chatgpt_account: super::super::chatgpt_auth::account_info(account),
         chatgpt_connection: super::super::chatgpt_auth::connection_state(account),
         billing_kind: account.billing_kind()?,

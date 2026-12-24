@@ -4,7 +4,6 @@ use crate::completion::CompletionTraceContext;
 use crate::protocol::{ConnectionMode, WireApi};
 use crate::runtime::cache_key::SessionAffinity;
 use crate::runtime::invocation_context::InvocationPurpose;
-use crate::runtime::transport_policy::RESPONSES_WEBSOCKET_IDLE_TIMEOUT;
 use crate::runtime::{ModelRuntime, ModelSession, responses_websocket, wire_capture};
 use pl_model_wire::provider_error::{ErrorPolicyBinding, ProviderErrorEntry};
 use pl_model_wire::wire_codec::PreparedHttpRequest;
@@ -189,6 +188,7 @@ impl Connection<'_> {
         };
         let stream = crate::runtime::transport::sse_frames(
             reqwest::RequestBuilder::from_parts(self.runtime.http_client.clone(), request),
+            self.runtime.response_idle_timeout,
             Some(binding),
         )
         .await;
@@ -244,7 +244,7 @@ impl Connection<'_> {
         Ok(OpenedCompletionStream {
             events: opened.events,
             sent_model: opened.sent_model,
-            idle_timeout: Some(RESPONSES_WEBSOCKET_IDLE_TIMEOUT),
+            idle_timeout: Some(self.runtime.response_idle_timeout),
         })
     }
 }

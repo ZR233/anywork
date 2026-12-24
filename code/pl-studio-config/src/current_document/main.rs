@@ -15,7 +15,7 @@ pub const ENTITY: &str = "studio-config";
 pub const FIRST_MAINTAINED_SCHEMA: u32 = 34;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Versioned)]
-#[versioned(version = "38.0.0")]
+#[versioned(version = "39.0.0")]
 #[serde(transparent)]
 pub struct MainDocument(pub CurrentMainWire<AccountConfig>);
 

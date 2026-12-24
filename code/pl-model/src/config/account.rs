@@ -186,6 +186,8 @@ pub struct AccountConfig {
     #[serde(default, skip_serializing_if = "RemoteCompactionPolicy::is_auto")]
     pub remote_compaction_policy: RemoteCompactionPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_idle_timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<AccountTemplateId>,
     pub name: String,
     pub base_url: String,
@@ -256,6 +258,9 @@ impl ModelSelectionDisabled {
     }
 }
 
+pub const MIN_RESPONSE_IDLE_TIMEOUT_SECS: u64 = 15;
+pub const MAX_RESPONSE_IDLE_TIMEOUT_SECS: u64 = 3600;
+
 fn default_protocol() -> crate::protocol::ProtocolId {
     crate::protocol::providers::openai::COMPATIBLE_ID
 }
@@ -316,6 +321,7 @@ impl AccountConfig {
             template: None,
             billing_policy: None,
             remote_compaction_policy: RemoteCompactionPolicy::Auto,
+            response_idle_timeout_secs: None,
             name: info.name,
             base_url: info.base_url,
             bearer_token: info.bearer_token,
@@ -1581,11 +1587,27 @@ impl AccountConfig {
             })
     }
 
+    pub fn response_idle_timeout(&self) -> std::time::Duration {
+        use pl_model_wire::transport::DEFAULT_RESPONSE_IDLE_TIMEOUT_SECS;
+
+        std::time::Duration::from_secs(
+            self.response_idle_timeout_secs
+                .unwrap_or(DEFAULT_RESPONSE_IDLE_TIMEOUT_SECS),
+        )
+    }
+
     pub(super) fn validate(&self, account_id: &AccountId) -> Result<()> {
         self.validate_structure(account_id, true)
     }
 
     fn validate_structure(&self, account_id: &AccountId, strict_availability: bool) -> Result<()> {
+        if let Some(seconds) = self.response_idle_timeout_secs
+            && !(MIN_RESPONSE_IDLE_TIMEOUT_SECS..=MAX_RESPONSE_IDLE_TIMEOUT_SECS).contains(&seconds)
+        {
+            return Err(PureError::ConfigError(format!(
+                "account {account_id}: response_idle_timeout_secs must be between {MIN_RESPONSE_IDLE_TIMEOUT_SECS} and {MAX_RESPONSE_IDLE_TIMEOUT_SECS} seconds (got {seconds})"
+            )));
+        }
         self.validate_authentication_binding()?;
         if self.name.trim().is_empty() {
             return Err(PureError::ConfigError(format!(
@@ -1880,6 +1902,34 @@ fn validate_image_generation_declaration(
 #[cfg(test)]
 mod remote_compaction_policy_tests {
     use super::{AccountConfig, RemoteCompactionPolicy};
+
+    #[test]
+    fn account_response_idle_timeout_validates_bounds_and_distinguishes_default() {
+        let id = super::AccountId::new("fixture").unwrap();
+        let mut account = AccountConfig::deepseek_template();
+        for (seconds, effective, valid) in [
+            (None, 300, true),
+            (Some(0), 0, false),
+            (Some(14), 14, false),
+            (Some(15), 15, true),
+            (Some(300), 300, true),
+            (Some(3600), 3600, true),
+            (Some(3601), 3601, false),
+        ] {
+            account.response_idle_timeout_secs = seconds;
+            let result = account.validate(&id);
+            if valid {
+                result.unwrap();
+                assert_eq!(account.response_idle_timeout().as_secs(), effective);
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains("response_idle_timeout_secs") && error.contains("15 and 3600"),
+                    "{error}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn account_policy_defaults_to_auto_and_only_serializes_explicit_overrides() {

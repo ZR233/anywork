@@ -17,7 +17,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'types.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 class BridgeAccountCapabilities {
   final bool setDefault;
@@ -537,6 +537,7 @@ sealed class BridgeModelConnectionIntent with _$BridgeModelConnectionIntent {
 class BridgePatchAccountInput {
   final bool? enabled;
   final BridgeAccountAuthenticationIntent authentication;
+  final BridgeResponseIdleTimeoutPatch responseIdleTimeoutSecs;
   final BridgeAccountTextPatch name;
   final BridgeAccountTextPatch baseUrl;
   final BridgeAccountTextPatch templateId;
@@ -548,6 +549,7 @@ class BridgePatchAccountInput {
   const BridgePatchAccountInput({
     this.enabled,
     required this.authentication,
+    required this.responseIdleTimeoutSecs,
     required this.name,
     required this.baseUrl,
     required this.templateId,
@@ -561,6 +563,7 @@ class BridgePatchAccountInput {
   int get hashCode =>
       enabled.hashCode ^
       authentication.hashCode ^
+      responseIdleTimeoutSecs.hashCode ^
       name.hashCode ^
       baseUrl.hashCode ^
       templateId.hashCode ^
@@ -576,6 +579,7 @@ class BridgePatchAccountInput {
           runtimeType == other.runtimeType &&
           enabled == other.enabled &&
           authentication == other.authentication &&
+          responseIdleTimeoutSecs == other.responseIdleTimeoutSecs &&
           name == other.name &&
           baseUrl == other.baseUrl &&
           templateId == other.templateId &&
@@ -583,6 +587,19 @@ class BridgePatchAccountInput {
           secret == other.secret &&
           customModels == other.customModels &&
           remoteCompactionPolicy == other.remoteCompactionPolicy;
+}
+
+@freezed
+sealed class BridgeResponseIdleTimeoutPatch
+    with _$BridgeResponseIdleTimeoutPatch {
+  const BridgeResponseIdleTimeoutPatch._();
+
+  const factory BridgeResponseIdleTimeoutPatch.keep() =
+      BridgeResponseIdleTimeoutPatch_Keep;
+  const factory BridgeResponseIdleTimeoutPatch.set_({required BigInt value}) =
+      BridgeResponseIdleTimeoutPatch_Set;
+  const factory BridgeResponseIdleTimeoutPatch.restore() =
+      BridgeResponseIdleTimeoutPatch_Restore;
 }
 
 class BridgeSyncAccountModelsReply {

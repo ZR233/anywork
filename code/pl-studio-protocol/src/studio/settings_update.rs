@@ -213,6 +213,8 @@ pub struct AccountSettingsUpdate {
     pub authentication: super::AccountAuthenticationIntent,
     #[serde(default)]
     pub remote_compaction_policy: Option<super::RemoteCompactionPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_idle_timeout_secs: Option<u64>,
     /// 可选的内置账号模板引用；完全自定义账号为 `None`。
     pub template_id: Option<String>,
     /// 明确的厂商协议适配选择；不从地址或名称推断。
