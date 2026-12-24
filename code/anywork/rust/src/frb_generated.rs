@@ -24059,15 +24059,16 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
             0 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Preparing,
 1 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Compacting,
 2 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::WaitingApi,
-3 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Thinking,
-4 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Responding,
-5 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Planning,
-6 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::RunningTool,
-7 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Waiting,
-8 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Idle,
-9 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval,
-10 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput,
-11 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping,
+3 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Steering,
+4 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Thinking,
+5 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Responding,
+6 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Planning,
+7 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::RunningTool,
+8 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Waiting,
+9 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Idle,
+10 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval,
+11 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput,
+12 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping,
             _ => unreachable!("Invalid variant for BridgeThreadActivityKind: {}", inner),
         };
     }
@@ -50307,15 +50308,16 @@ impl flutter_rust_bridge::IntoDart
             Self::Preparing => 0.into_dart(),
             Self::Compacting => 1.into_dart(),
             Self::WaitingApi => 2.into_dart(),
-            Self::Thinking => 3.into_dart(),
-            Self::Responding => 4.into_dart(),
-            Self::Planning => 5.into_dart(),
-            Self::RunningTool => 6.into_dart(),
-            Self::Waiting => 7.into_dart(),
-            Self::Idle => 8.into_dart(),
-            Self::AwaitingApproval => 9.into_dart(),
-            Self::AwaitingInput => 10.into_dart(),
-            Self::Stopping => 11.into_dart(),
+            Self::Steering => 3.into_dart(),
+            Self::Thinking => 4.into_dart(),
+            Self::Responding => 5.into_dart(),
+            Self::Planning => 6.into_dart(),
+            Self::RunningTool => 7.into_dart(),
+            Self::Waiting => 8.into_dart(),
+            Self::Idle => 9.into_dart(),
+            Self::AwaitingApproval => 10.into_dart(),
+            Self::AwaitingInput => 11.into_dart(),
+            Self::Stopping => 12.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -66782,15 +66784,16 @@ impl SseEncode for crate::api::studio::types::thread_activity::BridgeThreadActiv
         <i32>::sse_encode(match self {crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Preparing => { 0 }
 crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Compacting => { 1 }
 crate::api::studio::types::thread_activity::BridgeThreadActivityKind::WaitingApi => { 2 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Thinking => { 3 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Responding => { 4 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Planning => { 5 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::RunningTool => { 6 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Waiting => { 7 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Idle => { 8 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval => { 9 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput => { 10 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping => { 11 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Steering => { 3 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Thinking => { 4 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Responding => { 5 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Planning => { 6 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::RunningTool => { 7 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Waiting => { 8 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Idle => { 9 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval => { 10 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput => { 11 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping => { 12 }
  _ => { unimplemented!(""); }}, serializer);
     }
 }

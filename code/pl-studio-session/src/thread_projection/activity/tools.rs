@@ -98,6 +98,7 @@ fn foreground_calls<'a>(
             .collect(),
         ThreadActivityKind::Preparing
         | ThreadActivityKind::Compacting
+        | ThreadActivityKind::Steering
         | ThreadActivityKind::WaitingApi
         | ThreadActivityKind::Thinking
         | ThreadActivityKind::Responding

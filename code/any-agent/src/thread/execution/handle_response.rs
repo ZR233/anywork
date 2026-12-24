@@ -19,11 +19,7 @@ impl Owner {
         }
 
         match result {
-            Ok(ReducedModel::Steered) => {
-                let mut seed = StepSeed::next();
-                seed.protect_from_steer = true;
-                self.start_next_step(seed);
-            }
+            Ok(ReducedModel::Steered) => self.start_next_step(StepSeed::next()),
             Ok(ReducedModel::Output(output)) if output.tool_calls.is_empty() => {
                 self.complete_step(output, DispatchSummary::default())
             }
@@ -68,7 +64,6 @@ impl Owner {
                     content: Vec::new(),
                     retry_of: Some(step.input.attempt_id),
                     recovery_error: Some(error),
-                    protect_from_steer: false,
                 }
             }
             error => {

@@ -10,7 +10,8 @@ impl Owner {
     pub(in crate::thread) fn publish_observation(&self) {
         self.announce_inbox_delivery();
         self.preview_deadline.set(None);
-        let withdrawn = self.stopping_turn.is_some()
+        let withdrawn = self.state.model_execution == Some(ModelExecutionPhase::Steering)
+            || self.stopping_turn.is_some()
             || self.interrupt.is_closing()
             || self.interrupt.active_cancelled();
         let snapshot = Arc::new(self.observation_snapshot(withdrawn));

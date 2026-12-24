@@ -208,11 +208,7 @@ impl Control {
 
     /// Holds the two real model responses of the `message-submission` story.
     ///
-    /// The first stage gates after visible content started, so the original
-    /// story covers "content observed ⇒ the running sampling is not preempted".
-    /// The second stage gates after `response.created` only, so the second
-    /// story covers "no visible content yet ⇒ the replacement request preempts
-    /// the running sampling inside the same Turn".
+    /// Both requests must be interruptible, with or without a public prefix.
     pub fn message_submission() -> Self {
         Self {
             names: vec![
@@ -229,13 +225,8 @@ impl Control {
         let mut script = RealtimeScript::new();
         script.optional_title(&session_title_prompt(first));
         script.add(|index| {
-            let events = responses_text("第一轮处理完成。", "submission-first", "fixture-model");
-            // `events[..3]` is `response.created`, `response.output_item.added` and a
-            // non-empty `response.output_text.delta`. Holding the rest (`item.done`
-            // and `completed`) after that point keeps the request in flight while
-            // visible content already started, which is the protected case: the
-            // second input must continue the Turn on the next Step instead of
-            // preempting this sampling.
+            let events = responses_text("我先说明第一点，", "submission-first", "fixture-model");
+            // Hold the stream after the first public delta, before item completion.
             Step::prompt(
                 Protocol::ResponsesHttp,
                 first,

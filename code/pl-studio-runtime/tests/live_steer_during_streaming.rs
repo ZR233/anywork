@@ -769,7 +769,11 @@ fn branch_of(rows: &[AttemptRow], streamed_before_insert: bool) -> &'static str 
         .iter()
         .any(|row| matches!(row.outcome, Outcome::Cancelled))
     {
-        "sampling_cancelled_before_observed_output"
+        if streamed_before_insert {
+            "sampling_cancelled_after_observed_output"
+        } else {
+            "sampling_cancelled_before_observed_output"
+        }
     } else if streamed_before_insert {
         "delivered_in_next_step_after_observed_output"
     } else {

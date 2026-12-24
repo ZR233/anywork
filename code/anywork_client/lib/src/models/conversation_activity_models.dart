@@ -10,8 +10,7 @@ import 'thread_wait_models.dart';
 
 /// 固定活动条（输入框上方单行）唯一的展示阶段。
 ///
-/// 它只由后端 typed 活动投影与 typed 存储状态派生：等待 API 与已开始 reasoning 都
-/// 落到 [thinking]（“思考中”），工具落到 [runningTool]（“执行中”+完整命令/目标），
+/// 区分等待响应、接续请求和实际推理。工具执行落到 [runningTool]，
 /// 保存被明确阻塞时落到 [storageBlocked]（显示准确原因而不是“思考中”）。这里不
 /// 从 Timeline 行、可见性窗口或错误字符串推断任何阶段。
 enum ConversationActivityKind {
@@ -21,7 +20,10 @@ enum ConversationActivityKind {
   /// 正在执行上下文压缩。
   compacting,
 
-  /// 思考中：等待 API 返回，或已开始产出 reasoning。
+  waitingApi,
+  steering,
+
+  /// 已观测到推理。
   thinking,
 
   /// 回复中：正在产出正文。
@@ -178,6 +180,8 @@ class ConversationActivityView {
   bool get waits =>
       kind == ConversationActivityKind.preparing ||
       kind == ConversationActivityKind.compacting ||
+      kind == ConversationActivityKind.waitingApi ||
+      kind == ConversationActivityKind.steering ||
       kind == ConversationActivityKind.thinking ||
       kind == ConversationActivityKind.runningTool ||
       kind == ConversationActivityKind.waiting ||
@@ -304,7 +308,8 @@ ConversationActivityView? projectConversationActivity({
   final kind = switch (activity.kind) {
     ThreadActivityKind.preparing => ConversationActivityKind.preparing,
     ThreadActivityKind.compacting => ConversationActivityKind.compacting,
-    ThreadActivityKind.waitingApi => ConversationActivityKind.thinking,
+    ThreadActivityKind.waitingApi => ConversationActivityKind.waitingApi,
+    ThreadActivityKind.steering => ConversationActivityKind.steering,
     ThreadActivityKind.thinking => ConversationActivityKind.thinking,
     ThreadActivityKind.responding => ConversationActivityKind.responding,
     ThreadActivityKind.planning => ConversationActivityKind.planning,

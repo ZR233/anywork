@@ -129,7 +129,8 @@ impl Owner {
             return CandidateAdmission::WaitForStorage;
         }
         if !self.is_native_auto_turn()
-            || !state.accepts_new_input()
+            || state.inputs_refreshed
+            || !state.is_ordinary_request()
             || !self.has_new_deliverable_input(&step.inputs)
         {
             return CandidateAdmission::Ready;
@@ -148,7 +149,7 @@ impl Owner {
     fn sampling_steer_for(&self, state: &StepCandidate) -> SamplingSteer {
         let run = self.active.as_ref().unwrap();
         if self.is_native_auto_turn()
-            && state.accepts_new_input()
+            && state.is_ordinary_request()
             && run
                 .steps
                 .checked_add(1)
@@ -159,97 +160,10 @@ impl Owner {
             SamplingSteer::Disabled
         }
     }
-
-    /// Content observed by this Owner is irreversible for steering, even if a later watch
-    /// generation no longer retains it. A watch is a snapshot, not an event queue.
-    pub(in crate::thread) fn observe_sampling_content(&mut self) {
-        let Some(call) = self.model_members.as_mut() else {
-            return;
-        };
-        if call.steer != SamplingSteer::Armed {
-            return;
-        }
-        let observed = call.retains_content_members()
-            || self
-                .model_progress
-                .as_ref()
-                .is_some_and(|(attempt_id, rx)| {
-                    attempt_id == &call.attempt_id && !rx.borrow().parts().is_empty()
-                });
-        if observed {
-            call.steer = SamplingSteer::Disabled;
-        }
-    }
-
-    pub(in crate::thread) fn maybe_preempt_sampling(&mut self) {
-        self.observe_sampling_content();
-        if !self.can_preempt_sampling() {
-            return;
-        }
-        // Storage admission can synchronize a fault, so recheck the run after it.
-        if !self.storage_admission_ready()
-            || self.active.as_ref().is_none_or(|run| {
-                run.fault.is_some() || run.is_turn_cancelled(self.interrupt.is_closing())
-            })
-        {
-            return;
-        }
-        self.request_sampling_cancel();
-    }
-
-    fn can_preempt_sampling(&self) -> bool {
-        let (Some(run), Some(call)) = (&self.active, &self.model_members) else {
-            return false;
-        };
-        if call.steer != SamplingSteer::Armed
-            || run.fault.is_some()
-            || run.is_turn_cancelled(self.interrupt.is_closing())
-            || self.state.lifecycle != ThreadLifecycle::Open
-            || self.lifecycle.is_closing()
-            || self.stopping_turn.is_some()
-            || self.has_pending_interaction()
-            || self.has_pending_model_switch()
-            || !self.has_fresh_steer()
-        {
-            return false;
-        }
-        call.turn_id == run.input.turn_id
-            && !call.has_error()
-            && !call.cancellation.is_cancelled()
-            && !call.sampling_cancel.is_cancelled()
-            && self
-                .operation_budgets
-                .get(&call.attempt_id)
-                .is_some_and(|budget| budget.local_failure().is_none())
-            && self
-                .model_progress
-                .as_ref()
-                .is_some_and(|(attempt_id, rx)| {
-                    attempt_id == &call.attempt_id && rx.borrow().parts().is_empty()
-                })
-    }
-
-    fn request_sampling_cancel(&mut self) {
-        let run = self.active.as_ref().unwrap();
-        let call = self.model_members.as_mut().unwrap();
-        call.steer = SamplingSteer::Requested(tokio::time::Instant::now());
-        tracing::debug!(
-            turn_id = %call.turn_id,
-            attempt_id = %call.attempt_id,
-            result = "sampling_cancelled",
-            turn_elapsed_ms = run.started.elapsed().as_millis() as u64,
-            "steer_requested"
-        );
-        call.sampling_cancel.cancel();
-    }
 }
 
 impl StepCandidate {
-    fn accepts_new_input(&self) -> bool {
-        !self.inputs_refreshed
-            && !self.seed.protect_from_steer
-            && self.seed.retry_of.is_none()
-            && self.seed.recovery_error.is_none()
-            && !self.compacted
+    fn is_ordinary_request(&self) -> bool {
+        self.seed.retry_of.is_none() && self.seed.recovery_error.is_none() && !self.compacted
     }
 }

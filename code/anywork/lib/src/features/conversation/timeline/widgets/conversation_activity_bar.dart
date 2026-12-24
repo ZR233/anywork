@@ -76,6 +76,7 @@ class ConversationResponseView extends StatelessWidget {
     this.startedAt,
     this.finishedAt,
     this.active = true,
+    this.steering = false,
     this.now,
     super.key,
   });
@@ -83,6 +84,7 @@ class ConversationResponseView extends StatelessWidget {
   final int? startedAt;
   final int? finishedAt;
   final bool active;
+  final bool steering;
   final DateTime Function()? now;
 
   @override
@@ -97,9 +99,11 @@ class ConversationResponseView extends StatelessWidget {
       builder: (context, seconds) {
         final spec = LiveStatusHeaderSpec.forActivity(
           context,
-          const ConversationActivityView(
+          ConversationActivityView(
             identity: 'response',
-            kind: ConversationActivityKind.responding,
+            kind: steering
+                ? ConversationActivityKind.steering
+                : ConversationActivityKind.responding,
           ),
           seconds: seconds,
         );

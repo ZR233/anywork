@@ -5341,6 +5341,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get timelineWaitStatusInterrupted => '已停止';
 
   @override
+  String get conversationActivityWaitingApi => '等待响应';
+
+  @override
+  String get conversationActivitySteering => '正在接续';
+
+  @override
   String get conversationActivityWaitingTools => '等待工具完成';
 
   @override

@@ -18,7 +18,7 @@ enum OwnerEvent {
     ProcessWaitDropped(u64),
     WakeRegistryChanged(bool),
     WakeTimerElapsed,
-    ModelProgressChanged(bool),
+    ModelProgressChanged,
     PreviewDue,
     ToolCleanupReady,
     StorageSignalChanged(bool),
@@ -201,12 +201,12 @@ impl Owner {
                     OwnerEvent::PreviewDue
                 }
             },
-            changed = async {
+            true = async {
                 match self.model_progress.as_mut() {
                     Some((_, receiver)) => receiver.changed().await.is_ok(),
                     None => std::future::pending::<bool>().await,
                 }
-            }, if self.model_progress.is_some() => OwnerEvent::ModelProgressChanged(changed),
+            }, if self.model_progress.is_some() => OwnerEvent::ModelProgressChanged,
             () = self.tools.next_cleanup(), if self.tools.has_cleanup() => OwnerEvent::ToolCleanupReady,
             changed = async {
                 match io.signal_updates.as_mut() {
@@ -231,7 +231,6 @@ impl Owner {
             OwnerEvent::PrimaryCompleted(completion) => self.complete_primary(*completion),
             OwnerEvent::ModelMember(admission) => {
                 self.admit_model_member(admission);
-                self.observe_sampling_content();
             }
             OwnerEvent::CompactionReply(reply) => self.admit_context_compaction(reply),
             OwnerEvent::TurnAdmissionReleased | OwnerEvent::InteractionWake => {}
@@ -260,7 +259,7 @@ impl Owner {
                 }
             }
             OwnerEvent::WakeTimerElapsed => self.poll_due_timers(),
-            OwnerEvent::ModelProgressChanged(ok) => self.accept_model_progress(ok),
+            OwnerEvent::ModelProgressChanged => self.accept_model_progress(),
             OwnerEvent::PreviewDue => self.publish_observation(),
             OwnerEvent::ToolCleanupReady => self.publish_observation(),
             OwnerEvent::StorageSignalChanged(ok) => {
@@ -274,14 +273,9 @@ impl Owner {
         }
     }
 
-    /// Admission and steering see every change immediately. Only redundant
-    /// display publications in the same generation can wait.
-    fn accept_model_progress(&mut self, open: bool) {
-        self.observe_sampling_content();
-        if !open {
-            self.finish_model_progress();
-            return;
-        }
+    // A closed progress sender does not settle the model. Retain its last
+    // snapshot until the primary future returns, including during cancellation.
+    fn accept_model_progress(&mut self) {
         let Some((id, receiver)) = &self.model_progress else {
             return;
         };

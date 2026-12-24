@@ -155,9 +155,9 @@ impl Agent {
     ///
     /// The receipt means the Owner accepted the input, not that it was persisted or read by the
     /// model. Delivery commits at model admission; the answer commits only after final validation.
-    /// Before observed output, a normal automatic step can replace an unexecuted candidate once
-    /// or request cooperative sampling cancellation. Providers that ignore cancellation finish
-    /// first; after observed content, input waits for the next step in the same Turn.
+    /// An automatic step may rebuild its candidate once. During sampling, each ordinary request
+    /// can be interrupted even after output starts. The next step in the same Turn waits for
+    /// settlement and retains the interrupted assistant text. Providers may ignore cancellation.
     pub async fn submit(&self, text: impl Into<String>) -> Result<InputRecord, ThreadError> {
         self.submit_text(text.into(), InputPurpose::Message).await
     }

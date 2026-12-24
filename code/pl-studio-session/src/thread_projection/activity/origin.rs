@@ -170,6 +170,9 @@ pub(super) fn kind(
     }) {
         return ThreadActivityKind::Waiting;
     }
+    if state.model_execution == Some(ModelExecutionPhase::Steering) {
+        return ThreadActivityKind::Steering;
+    }
     if let Some(attempt) = attempt
         && matches!(attempt.status, AttemptStatus::Running)
     {
@@ -221,6 +224,7 @@ fn phase_kind(phase: ModelExecutionPhase) -> ThreadActivityKind {
         | ModelExecutionPhase::BuildingRequest
         | ModelExecutionPhase::PreparingRequest
         | ModelExecutionPhase::Admitting => ThreadActivityKind::Preparing,
+        ModelExecutionPhase::Steering => ThreadActivityKind::Steering,
         ModelExecutionPhase::Running => ThreadActivityKind::WaitingApi,
     }
 }

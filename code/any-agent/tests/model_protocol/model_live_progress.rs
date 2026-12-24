@@ -1679,3 +1679,100 @@ async fn opaque_reasoning_does_not_crowd_out_the_answer() {
         ["answer"]
     );
 }
+
+#[tokio::test]
+async fn steer_during_responses_stream_preserves_only_public_text_without_waiting_for_eof() {
+    use any_agent::thread::input::{InputPurpose, ThreadInput};
+    let held = ReplyStage::new();
+    let next = ReplyStage::new();
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(Protocol::ResponsesHttp, "initial question", 0, held.gated(vec![
+            json!({"type":"response.created","response":{"id":"old","model":"live-fixture"}}),
+            json!({"type":"response.output_item.added","output_index":0,
+                "item":{"id":"reasoning","type":"reasoning","summary":[]}}),
+            json!({"type":"response.reasoning_text.delta","item_id":"reasoning","content_index":0,"delta":"private-thought"}),
+            json!({"type":"response.output_item.added","output_index":1,
+                "item":{"id":"tool-item","call_id":"call_0","type":"function_call","name":"read_file","arguments":""}}),
+            json!({"type":"response.function_call_arguments.delta","item_id":"tool-item","call_id":"call_0","delta":"{\"path\":\"private-arg"}),
+            json!({"type":"response.output_text.delta","item_id":"answer","content_index":0,"delta":"visible-prefix"}),
+        ], vec![])),
+        Step::prompt(Protocol::ResponsesHttp, "expand it", 1, next.gated(vec![],
+            pl_provider_fixture::responses_text("expanded", "replacement", "live-fixture"))),
+    ]).await.unwrap();
+    let runtime = pl_model::runtime::new_with_account_id(
+        "fixture",
+        pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()),
+        model("live-fixture", ModelTransportProfile::responses_http()),
+    )
+    .unwrap();
+    let session = ModelFactory::new(pl_model::runtime::ThreadModel::new(runtime, None))
+        .open_session()
+        .await
+        .unwrap();
+    let thread = crate::support::start("insert-in-stream".into(), session)
+        .await
+        .unwrap();
+    let run = {
+        let thread = thread.clone();
+        let mut turn = user_turn("initial question");
+        turn.max_model_steps = ModelStepLimit::Limited(3.try_into().unwrap());
+        tokio::spawn(async move { thread.run_turn(turn).await })
+    };
+    let mut updates = thread.subscribe();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !thread.snapshot().model_progress.as_ref().is_some_and(|p| {
+            p.progress
+                .parts()
+                .iter()
+                .any(|part| part.text() == "visible-prefix")
+        }) {
+            updates.next().await.expect("running response");
+        }
+    })
+    .await
+    .expect("the owner must already have observed the body");
+    thread
+        .submit_input(
+            ThreadInput {
+                id: "second".into(),
+                purpose: InputPurpose::Message,
+                payload: any_agent::context::OpaquePayload::text("expand it"),
+                context: vec![crate::support::text("expand it")],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let replacement = tokio::time::timeout(Duration::from_secs(3), next.wait_reached()).await;
+    assert!(!held.is_released());
+    held.release();
+    next.release();
+    replacement.expect("replacement must reach HTTP before the original stream is released");
+    let done = tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.model_steps, 2);
+    thread.close().await.unwrap();
+    let requests = fixture.finish().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let input = requests[1].body["input"].to_string();
+    assert_eq!(input.matches("visible-prefix").count(), 1, "{input}");
+    assert!(
+        requests[1].body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["role"] == "assistant" && item.to_string().contains("visible-prefix")),
+        "{input}"
+    );
+    assert!(
+        input.contains("未完成回复")
+            && !input.contains("private-thought")
+            && !input.contains("private-arg")
+            && !input.contains("call_0"),
+        "{input}"
+    );
+    assert!(input.find("visible-prefix").unwrap() < input.find("expand it").unwrap());
+}

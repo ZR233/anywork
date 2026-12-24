@@ -188,13 +188,23 @@ void main() {
   testWidgets('streaming owns one header, clock, and growing response body', (
     tester,
   ) async {
-    LiveStatusState streaming(String text) => _project(
+    LiveStatusState streaming(String text, {bool steering = false}) => _project(
       feed.LiveStatusStreamingText(
         attemptId: 'attempt-1',
         itemId: 'response-1',
         text: text,
         startedAtMs: DateTime.utc(2026).millisecondsSinceEpoch,
       ),
+      activity: steering
+          ? feed.ThreadActivityView(
+              threadId: 'thread-1',
+              identity: 'thread-1',
+              revision: 2,
+              turnId: 'turn-a',
+              kind: feed.ThreadActivityKind.steering,
+              summary: '',
+            )
+          : null,
     );
     final title = find.text('正在输出');
     final body = find.byType(ConversationCurrentWindowView);
@@ -212,6 +222,11 @@ void main() {
       matching: find.byType(TimelineActivityRow),
     );
     expect(tester.widget<TimelineActivityRow>(header).meta, isNotEmpty);
+    expect(tester.widget<ConversationCurrentWindowView>(body).text, 'Beacon');
+
+    await tester.pumpWidget(_host(streaming('Beacon', steering: true)));
+    expect(title, findsNothing);
+    expect(find.text('正在接续'), findsOneWidget);
     expect(tester.widget<ConversationCurrentWindowView>(body).text, 'Beacon');
 
     await tester.pumpWidget(_host(_project(const feed.LiveStatusIdle())));
@@ -352,43 +367,46 @@ void main() {
     },
   );
 
-  testWidgets('only the loop wait flag changes the empty working title', (
-    tester,
-  ) async {
-    for (final kind in [
-      feed.ThreadActivityKind.waitingApi,
-      feed.ThreadActivityKind.waiting,
-    ]) {
+  testWidgets(
+    'request phases replace stale reasoning and loop wait has priority',
+    (tester) async {
+      for (final (kind, title) in [
+        (feed.ThreadActivityKind.waitingApi, '等待响应'),
+        (feed.ThreadActivityKind.steering, '正在接续'),
+        (feed.ThreadActivityKind.preparing, '准备中'),
+        (feed.ThreadActivityKind.thinking, '推理摘要'),
+      ]) {
+        await tester.pumpWidget(
+          _host(
+            _project(
+              feed.LiveStatusWorking(items: const [], reasoningPreview: '推理摘要'),
+              activity: feed.ThreadActivityView(
+                threadId: 'thread-1',
+                identity: 'thread-1',
+                revision: 1,
+                turnId: 'turn-a',
+                kind: kind,
+                summary: '',
+              ),
+            ),
+          ),
+        );
+        expect(find.text(title), findsOneWidget);
+      }
       await tester.pumpWidget(
         _host(
           _project(
-            feed.LiveStatusWorking(items: const []),
-            activity: feed.ThreadActivityView(
-              threadId: 'thread-1',
-              identity: 'thread-1',
-              revision: 1,
-              turnId: 'turn-a',
-              kind: kind,
-              summary: '',
-            ),
+            feed.LiveStatusWorking(items: const [], waitingForEvent: true),
           ),
         ),
       );
-      expect(find.text('思考中'), findsOneWidget);
-    }
-    await tester.pumpWidget(
-      _host(
-        _project(
-          feed.LiveStatusWorking(items: const [], waitingForEvent: true),
-        ),
-      ),
-    );
-    expect(find.text('等待中'), findsOneWidget);
-    final header = tester.widget<TimelineActivityRow>(
-      find.byKey(const ValueKey('live-work-header:thread-1')),
-    );
-    expect(header.expandable, isFalse);
-  });
+      expect(find.text('等待中'), findsOneWidget);
+      final header = tester.widget<TimelineActivityRow>(
+        find.byKey(const ValueKey('live-work-header:thread-1')),
+      );
+      expect(header.expandable, isFalse);
+    },
+  );
 
   testWidgets('event wait overrides the summary until the loop resumes', (
     tester,

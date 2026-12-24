@@ -10,6 +10,7 @@ mod agent_loop;
 mod build_context;
 mod call_llm;
 mod compact_context;
+mod control;
 mod decide_next_step;
 mod execute_tools;
 mod finish_turn;

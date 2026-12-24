@@ -23,6 +23,7 @@ pub enum BridgeThreadActivityKind {
     Preparing,
     Compacting,
     WaitingApi,
+    Steering,
     Thinking,
     Responding,
     Planning,

@@ -2178,6 +2178,8 @@
   "timelineWaitStatusFailed": "已失败",
   "timelineWaitStatusCancelled": "已取消",
   "timelineWaitStatusInterrupted": "已停止",
+  "conversationActivityWaitingApi": "等待响应",
+  "conversationActivitySteering": "正在接续",
   "conversationActivityWaitingTools": "等待工具完成",
   "conversationActivityWaitingMessages": "等待子智能体或新消息",
   "conversationActivityWaitingTimer": "计时器",

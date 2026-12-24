@@ -5610,6 +5610,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get timelineWaitStatusInterrupted => 'Stopped';
 
   @override
+  String get conversationActivityWaitingApi => 'Waiting for response';
+
+  @override
+  String get conversationActivitySteering => 'Resuming with new input';
+
+  @override
   String get conversationActivityWaitingTools => 'Waiting for tools';
 
   @override
