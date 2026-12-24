@@ -217,7 +217,7 @@ MiniMax 账号用量按模板和地区分派：按量读同区官方 `/account/q
 
 使用默认能力的 `open_ai` 和 `open_ai_compatible` 账号会在 Responses 请求中发送 `prompt_cache_key`，包括更换 `base_url` 和没有模板的账号。Chat Completions 不发送此字段。若网关拒绝该字段，可在 `capabilities.source = "explicit"` 下设置 `capabilities.prompt_cache.dialect = "none"`。显式能力整体替换默认值，须保留其他需要的能力。已有显式配置保持原样，未声明缓存方言时也不发键，可设为 `open_ai_prompt_cache_key` 开启。每个智能体的缓存归属由运行时按 Thread 生成，用户配置、模型固定 body 和参数映射不提供原始键覆盖入口。
 
-当调用方提供缓存作用域时，推理传输层按账号、模型、会话和辅助任务用途生成同一个匿名标识。HTTP 和 WebSocket 握手共用该规则，标识或格式改变时重新建立连接。普通账号已有的同名请求头优先，订阅账号只允许传输层生成。目录、上传和其他独立服务不使用推理会话头。
+当调用方提供缓存作用域时，推理传输层按账号、模型、会话和辅助任务用途生成稳定的匿名标识。HTTP 和 WebSocket 握手共用该规则。即使关闭显式缓存键，WebSocket 也会在本地按账号和作用域隔离连接。切换账号、作用域或亲和头格式后，下一次请求重新建连、发送完整历史并丢弃旧的 `previous_response_id`。普通账号已有的同名请求头优先，订阅账号只允许传输层生成。目录、上传和其他独立服务不使用推理会话头。
 
 | 请求 | 默认自动发送的请求头 |
 | --- | --- |
@@ -226,6 +226,8 @@ MiniMax 账号用量按模板和地区分派：按量读同区官方 `/account/q
 | OpenCode 的 Responses | `x-client-request-id` |
 | Fireworks、Baseten 和 Cloudflare AI 网关及 Workers AI 的 Chat Completions | `session_id`、`x-client-request-id`、`x-session-affinity` |
 | 普通 Chat Completions、DeepSeek、MiniMax、智谱、小米和原生 Gemini | 不添加 |
+
+访问官方 OpenAI API（`https://api.openai.com/v1`）的 API Key 账号时，自动添加的 `x-client-request-id` 按[请求追踪约定](https://developers.openai.com/api/reference/overview)为每次 HTTP 请求或 WebSocket 握手生成独立 UUID，重试也会更新。它不参与连接复用判断。订阅和兼容网关沿用会话标识。
 
 手填模型通过 `extra.binding.request.protocol` 配置。Chat Completions 的 `sendSessionAffinityHeaders` 显式开关优先于默认值，开启后仍不写入请求体缓存键。普通 Responses 和 Chat Completions 的 `sessionAffinityFormat` 可选 `openai`、`openai-nosession` 或 `openrouter`。其中 `openai-nosession` 仅省略 `session-id` 或 `session_id`，其他头保持 OpenAI 格式。Responses 禁用显式缓存键时同时停用自动会话头。订阅格式固定。自动识别使用解析出的主机名，不从模型名和路径中的域名片段推断。
 

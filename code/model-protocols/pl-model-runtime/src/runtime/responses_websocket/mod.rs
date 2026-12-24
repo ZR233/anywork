@@ -95,13 +95,7 @@ pub(super) async fn stream_responses(
     let (url, mut request) =
         handshake_request(&api_base, token.as_deref(), provider_headers, model_headers)?;
     affinity.apply(request.headers_mut())?;
-    // A live socket cannot change the headers sent at handshake.
-    let connection_key = {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hash = DefaultHasher::new();
-        (connection_key, affinity).hash(&mut hash);
-        hash.finish()
-    };
+    let connection_key = (connection_key, affinity);
     let diagnostics = Arc::new(RequestDiagnostics::from_headers(request.headers()));
     normalize_websocket_request_body(&mut body);
 
@@ -115,7 +109,7 @@ pub(super) async fn stream_responses(
         replay: ReplayCollector::default(),
         diagnostics: diagnostics.clone(),
     };
-    if state.guard.connection_key != Some(connection_key)
+    if state.guard.connection_key.as_ref() != Some(&connection_key)
         || state
             .guard
             .connection

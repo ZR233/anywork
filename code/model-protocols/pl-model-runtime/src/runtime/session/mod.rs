@@ -221,7 +221,7 @@ impl ModelSession {
 
 #[derive(Default)]
 pub(crate) struct ResponsesWebSocketSession {
-    pub(crate) connection_key: Option<u64>,
+    pub(super) connection_key: Option<(u64, super::cache_key::SessionAffinity)>,
     pub(crate) connection: Option<ResponsesWebSocketConnection>,
     retired: Vec<ResponsesWebSocketConnection>,
     pub(crate) last_request: Option<Map<String, Value>>,

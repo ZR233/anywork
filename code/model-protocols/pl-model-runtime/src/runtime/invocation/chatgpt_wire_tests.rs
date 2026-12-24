@@ -638,26 +638,35 @@ async fn chat_affinity_uses_scoped_headers_without_a_body_key() {
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n"
     );
-    let context = ModelInvocationContext::default().with_prompt_cache_scope(
-        crate::runtime::PromptCacheScope::auxiliary("fixture-thread", "title"),
-    );
-    let (response, wire) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(
-            runtime.complete(prompt(), context),
-            reply(&listener, "200 OK", Some("text/event-stream"), body)
-        )
-    })
-    .await
-    .unwrap();
-    assert_eq!(response.unwrap().content.as_deref(), Some("ok"));
-    let (headers, body) = wire.split_once("\r\n\r\n").unwrap();
-    assert!(!body.contains("prompt_cache_key"));
-    assert!(!headers.contains("\r\nsession-id:"));
-    let key = headers
-        .lines()
-        .find_map(|line| line.strip_prefix("session_id: "))
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let context = ModelInvocationContext::default().with_prompt_cache_scope(
+            crate::runtime::PromptCacheScope::auxiliary("fixture-thread", "title"),
+        );
+        let (response, wire) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                runtime.complete(prompt(), context),
+                reply(&listener, "200 OK", Some("text/event-stream"), body)
+            )
+        })
+        .await
         .unwrap();
-    assert_eq!(key.len(), 64);
-    assert!(headers.contains(&format!("\r\nx-client-request-id: {key}")));
-    assert!(headers.contains(&format!("\r\nx-session-affinity: {key}")));
+        assert_eq!(response.unwrap().content.as_deref(), Some("ok"));
+        let (headers, body) = wire.split_once("\r\n\r\n").unwrap();
+        assert!(!body.contains("prompt_cache_key"));
+        assert!(!headers.contains("\r\nsession-id:"));
+        let header = |prefix: &str| {
+            headers
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap()
+                .to_owned()
+        };
+        let key = header("session_id: ");
+        assert_eq!(key.len(), 64);
+        assert_eq!(header("x-session-affinity: "), key);
+        ids.push((key, header("x-client-request-id: ")));
+    }
+    assert_eq!(ids[0].0, ids[1].0);
+    assert_ne!(ids[0].1, ids[1].1);
 }
