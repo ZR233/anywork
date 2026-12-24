@@ -242,7 +242,8 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
     .await?;
     calls_db
         .execute_unprepared(
-            "CREATE TRIGGER reject_cost_deletion BEFORE UPDATE OF aggregate_json ON session_cost_rollups WHEN NEW.aggregate_json = '{}'
+            "CREATE TRIGGER reject_cost_deletion BEFORE UPDATE OF revision ON call_session_revisions
+         WHEN NOT EXISTS (SELECT 1 FROM api_call_ledger WHERE COALESCE(session_id,root_thread_id)=NEW.session_id)
          BEGIN SELECT RAISE(ABORT, 'ledger cost deletion rejected'); END",
         )
         .await?;
@@ -4214,20 +4215,29 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     let original = calls_db
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
-            "SELECT aggregate_json FROM session_cost_rollups WHERE session_id = ?",
+            "SELECT c.amount_decimal FROM cost_assessments c
+             JOIN api_call_ledger l ON l.kind=c.ledger_kind AND l.inference_id=c.inference_id
+             WHERE l.root_thread_id=? AND c.cost_kind='standard' AND c.value_status='known'
+             ORDER BY l.inference_id LIMIT 1",
             [root.id.as_str().into()],
         ))
         .await?
         .context("original root cost material")?
-        .try_get::<String>("", "aggregate_json")?;
-    let replace_rollup = |value: String| {
+        .try_get::<String>("", "amount_decimal")?;
+    let replace_assessment = |value: String| {
         Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
-            "UPDATE session_cost_rollups SET aggregate_json = ? WHERE session_id = ?",
+            "UPDATE cost_assessments SET amount_decimal=?
+             WHERE ledger_kind='native' AND cost_kind='standard' AND value_status='known' AND inference_id=(
+                 SELECT l.inference_id FROM api_call_ledger l JOIN cost_assessments c
+                 ON c.ledger_kind=l.kind AND c.inference_id=l.inference_id
+                 WHERE l.kind='native' AND l.root_thread_id=? AND c.cost_kind='standard'
+                   AND c.value_status='known' ORDER BY l.inference_id LIMIT 1
+             )",
             [value.into(), root.id.as_str().into()],
         )
     };
-    calls_db.execute_raw(replace_rollup("{".into())).await?;
+    calls_db.execute_raw(replace_assessment("{".into())).await?;
 
     #[cfg(feature = "benchmarks")]
     let before_bootstrap = calls.observation().snapshot();
@@ -4307,7 +4317,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .await?
         .expect_err("the target costs read must report temporary SQLite failure");
     assert_eq!(failure.code, crate::StudioErrorCode::Storage);
-    calls_db.execute_raw(replace_rollup(original)).await?;
+    calls_db.execute_raw(replace_assessment(original)).await?;
     calls_db.close().await?;
     let recovered = tokio::time::timeout(std::time::Duration::from_secs(5), first.next()).await??;
     let Some(SessionCostsFrame::Snapshot {

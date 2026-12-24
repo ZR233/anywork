@@ -23,7 +23,7 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
 1. **对话事实**由驻留投影统一产生，以 `history_events.timeline_role`（`0=hidden`／`1=work`／`2=boundary`）分类。实时状态与后台写入器共享驻留投影准备的完成事件及正文引用。后台写入器将一个就绪队列前缀写入 Schema 29 历史库，在 SQLite 事务中分配序号并提交。事务成功后以 `watch<u64>` 发布最新提交水位。
 2. **瞬态实时信号**包括流式文本、思考增量、工具进度、压缩以及连接恢复进度。`ThreadPresentationSource` 从执行所有者的权威快照切面（`OwnerPublication`）与已提交历史投影实时状态与低频会话元数据，不再经由 `MetaEventBus` 串行转发或常驻 16 ms 轮询定时器；流式文本仅在存在 dirty 内容时安排一次性 deadline 合并。
 
-模型适配器在传输边界更新 `OwnerObservation` 唯一权威的 `ApiLiveCut`（含 `runtime_epoch`、`revision` 与 `Option<Arc<ApiLiveSample>>`，严格按 `(turn_id, request_id, transport_attempt)` 归属；结束、取消、绑定切换或非法样本置为 `None` 并递增 `revision`，旧尝试迟到回调不得复活已清除样本），仅在切面实际变更时于锁外通过共享 `pl-bus::Bus` 发送 `API_LIVE_CHANGED`（`Signal`），不再保留双源 `Latest` 缓存或无生产消费者的瞬态广播通道。不再为每个物化 Native 执行启动常驻订阅转发任务（`LiveForwarder`）：统计服务仅在目标 Agent 存在活跃观察者时按需登记 `API_LIVE_CHANGED` 信号、`mark_current()` 后拉取 `ApiLiveCut` 并比对 `(runtime_epoch, revision)`（以 `attachment_id` 隔离旧挂载迟到结果），在该 Agent 的快照内按同一 `(instance, run, transport_attempt)` 的两条有效累计观测差分计算实时速度。Live 只是当前前台执行的状态：不入账本、不累加到终态总量、不参与金额，也不读取数据库；遇到 `sample: None`、滞后或非法样本时同步清除本实例的差分基线并标记 `live_gap`（绝不污染累计完整度或写入 `statistics_admission_gaps`），后续两条有效同 attempt 观测重新计算。模型调用终态通过窄类型化 `ApiCallEventSink::try_admit_receipt` 与 `StatisticsFact` / `try_submit_fact` 进入调用库唯一 writer；受理失败显式返回错误并持久化有界准入缺口。GUI 与线程观察不再自行差分或累加速度。
+模型适配器在传输边界更新 `OwnerObservation` 唯一权威的 `ApiLiveCut`（含 `runtime_epoch`、`revision` 与 `Option<Arc<ApiLiveSample>>`，严格按 `(turn_id, request_id, transport_attempt)` 归属；结束、取消、绑定切换或非法样本置为 `None` 并递增 `revision`，旧尝试迟到回调不得复活已清除样本），仅在切面实际变更时于锁外通过共享 `pl-bus::Bus` 发送 `API_LIVE_CHANGED`（`Signal`），不再保留双源 `Latest` 缓存或无生产消费者的瞬态广播通道。不再为每个物化 Native 执行启动常驻订阅转发任务（`LiveForwarder`）：统计服务仅在目标 Agent 存在活跃观察者时按需登记 `API_LIVE_CHANGED` 信号、`mark_current()` 后拉取 `ApiLiveCut` 并比对 `(runtime_epoch, revision)`（以 `attachment_id` 隔离旧挂载迟到结果），在该 Agent 的快照内按同一 `(instance, run, transport_attempt)` 的两条有效累计观测差分计算实时速度。Live 只是当前前台执行的状态：不入账本、不累加到终态总量、不参与金额，也不读取数据库；遇到 `sample: None`、滞后或非法样本时同步清除本实例的差分基线并标记 `live_gap`（绝不污染累计完整度或写入 `statistics_admission_gaps`），后续两条有效同 attempt 观测重新计算。模型调用终态通过窄类型化 `ApiCallEventSink::try_admit_receipt` 与 `StatisticsFact` / `try_submit_fact` 进入调用库唯一 writer；受理失败显式返回错误并在进程内按原因记录准入缺口。GUI 与线程观察不再自行差分或累加速度。
 
 主时间线从独立只读连接读取已提交历史。通知只携带最新提交序号，观察者用自己的游标按主键范围分批追平。
 
@@ -74,7 +74,7 @@ CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史�
 
 普通观察（含 `AgentStatistics`、`TokenSpeed` 与 `RecoveryState`）统一通过单一跨桥入口 `open_observation` / `BridgeObservationHandle` 消费（不再保留独立 `open_agent_statistics_feed` 或 `BridgeAgentStatisticsFeed`）。`ConversationFeed`、历史与时间线读取以及全局统计冻结读取作用域 feed 继续保留其专属协议与确认规则。
 
-会话元数据中的累计用量使用调用库已提交的按线程摘要。运行期间由统计所有者在同一读事务取得所属 Agent 的统计和该线程的累计摘要，冷打开直接查询摘要。实时用量和速度从同一发布切面映射。选模资格观察该线程保存的账号及模型，存储状态取所属 History 通道和执行状态。Current 保存、History 交接和终态回执沿执行快照、所属通道与原重试信号驱动。可靠所有者接续 Current 和 History 后即可处理交接。首帧展示就绪时才公开观察源。打开会话登记本运行代次的展示请求，展示失败时返回该次读取错误；重新打开可重试，可靠交接照常进行。完成交接后登记待发布的元数据，由展示路径构建。展示失败保留最后成功内容，统计读失败由统计所有者按目标作用域补读。Plan 只推送状态和修订信息，详情经 `read_session_detail` 读取。待决交互和侧栏所需的当前集合也随元数据提供，详情读取失败只影响对应面板。
+会话元数据中的累计用量使用调用库按线程查询已提交明细的结果。运行期间由统计所有者在同一读事务取得所属 Agent 的统计和该线程的累计摘要，冷打开按范围聚合。实时用量和速度从同一发布切面映射。选模资格观察该线程保存的账号及模型，存储状态取所属 History 通道和执行状态。Current 保存、History 交接和终态回执沿执行快照、所属通道与原重试信号驱动。可靠所有者接续 Current 和 History 后即可处理交接。首帧展示就绪时才公开观察源。打开会话登记本运行代次的展示请求，展示失败时返回该次读取错误；重新打开可重试，可靠交接照常进行。完成交接后登记待发布的元数据，由展示路径构建。展示失败保留最后成功内容，统计读失败由统计所有者按目标作用域补读。Plan 只推送状态和修订信息，详情经 `read_session_detail` 读取。待决交互和侧栏所需的当前集合也随元数据提供，详情读取失败只影响对应面板。
 
 打开、切换和关闭 `ConversationFeed` 只管理观察，不激活或停止执行。打开时先登记观察，再取得基线。没有运行所有者时，从只读保存状态取得暂停信息并读取历史；已有执行时只消费原观察所有者发布的当前状态。观察所有者先接住事件并准备历史来源与首份元数据，再发布可用观察源；准备期间的读取等待同一生命周期的完成、失败或取消，不另从执行句柄拼装一份修订含义不同的元数据。执行恢复边界见 [15](./15-session-storage.md#冷加载暂停与继续)。
 
@@ -111,7 +111,7 @@ CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史�
 | MCP、LSP、技能 | 对应资源所有者，按 Host、工作区或会话作用域及该资源版本 | 桌面工具管理、编辑器和技能列表 |
 | 全局模型性能 | `StatisticsService` 内采用不可变汇总与历史，独立统计流使用同一快照与自身确认水位 | FRB 统计页 |
 | 会话费用 | 调用账本保存已提交的会话汇总，目录直接按会话身份核实归属。变化信号只唤醒目标会话的消费者，查询按会话主键读取 | FRB 当前会话费用 |
-| Agent 用量与实时统计 | 同一统计服务按 `AgentKey` 读取已提交累计行（含字段级 `FieldCoverage`、`legacy_usage_carry` 与水位对齐的 `admission_gaps`）并附上最近终态及按需由 `API_LIVE_CHANGED` 唤醒拉取的 `ApiLiveCut`；与 `TokenSpeed` 共用同一个 `AgentStatisticsWatch` | FRB `open_observation` (`AgentStatistics` / `TokenSpeed`) 及调用记录分页查询 |
+| Agent 用量与实时统计 | 同一统计服务按 `AgentKey` 聚合已提交明细（含字段级 `FieldCoverage`、`legacy_usage_carry` 与历史缺口）并附上最近终态及按需由 `API_LIVE_CHANGED` 唤醒拉取的 `ApiLiveCut`；与 `TokenSpeed` 共用同一个 `AgentStatisticsWatch` | FRB `open_observation` (`AgentStatistics` / `TokenSpeed`) 及调用记录分页查询 |
 | 持久化与队列 | 目录写入器、Current／History 协调器和调用写入器提供各自进度。先登记实际写入来源，诊断读者取得各来源的同源值及版本 | 保存提示读取轻量健康，展开的诊断面板读取队列 |
 | 恢复、更新与待决交互 | 观察按恢复修订、安装器展示修订或根会话身份读取当前值 | 桌面对应页面。可靠操作继续沿命令与历史入口结算 |
 | 机器人及 ACP 操作 | 实例、连接、注册、操作终态保留有序主题和领域修订，只在需要值交付时构造事件 | 桌面和连接管理。命令回执仍由操作所有者确认 |
@@ -119,6 +119,6 @@ CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史�
 
 模型性能主题与统计流共享冻结事实和修订，各有自己的读取窗口和确认方式。根费用主题先注册目录、目标会话写入和共享写入健康信号，再读取当前值。FRB 字段 `rootThreadId` 仍承载会话身份。真实根线程只用于复用目录唤醒。一次提交按所有受影响的会话键通知在用租约。其他会话的金额或票据推进无需查询目标会话，队列出现或清除共享错误时仍唤醒实际订阅。每个句柄最多一个在途读取，信号可合并，读期间的变化留给后续读取。若读取消或失败，句柄保留待读义务。关闭唤醒等待中的调用，交付层等待已准入读取结束后释放登记。FRB 在交付边界包装观察帧，产品总线无需维护根费用的值集合或重放。传输遇到读取故障时，FRB 返回类型化错误。
 
-智能体累计和会话费用在调用写入事务内更新各自的提交修订。智能体快照的 `committedRevision` 标识累计用量（按字段独立的 `FieldCoverage` / `CoverageReasons`）、`legacy_usage_carry` 历史结转、费用、最新终态与水位对齐的持久化 `admission_gaps` 所对应的数据库切面；实时信号滞后或 `sample: None` 只触发 `live_gap`/重置速度基线，绝不进入 `admission_gaps` 或污染累计完整度。连接内的 `revision` 还覆盖实时及健康变化。接纳票据只描述排队和处理进度。没有观察者时，写入器仍提交必要累计，统计服务仅保留待更新水位，无需读取展示数据或订阅 `API_LIVE_CHANGED`。
+智能体累计和会话费用在调用写入事务内更新各自的提交修订。智能体快照的 `committedRevision` 标识累计用量（按字段独立的 `FieldCoverage` / `CoverageReasons`）、`legacy_usage_carry` 历史结转、费用、最新终态与历史缺口 所对应的数据库切面；实时信号滞后或 `sample: None` 只触发 `live_gap`/重置速度基线，绝不进入 `admission_gaps` 或污染累计完整度。连接内的 `revision` 还覆盖实时及健康变化。接纳票据只描述排队和处理进度。没有观察者时，写入器仍提交调用事实，统计服务仅保留待更新水位，无需读取展示数据或订阅 `API_LIVE_CHANGED`。
 
 持久化、恢复、全局 LSP、技能、工作模式、更新器、MCP 配置目录、配置级智能体模板和根会话待决交互使用完整值替换。先登记 watch 或主题唤醒，再由实际读者生成首帧与更新。修订可以跳过中间展示状态，传输沿用相同的基线和类型化事件。会话级 MCP、LSP 的绑定和代次变化以及 ACP、机器人操作仍按原有有值通道交付。命令回执、安装结果、History flush 和退出汇合各有完成点。具体来源和通知范围见 [18.2.1](./18-studio-state.md#1821-按职责订阅)。

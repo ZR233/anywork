@@ -318,6 +318,7 @@ fn generation_input(agent: &AgentKey, parent: &str, index: u64) -> AcpGeneration
         generation_index: index,
         prompt_index: 1,
         completed_at: 5,
+        costs: UsageCosts::default(),
         usage: UsageCounters {
             output_tokens: Some(42),
             ..Default::default()

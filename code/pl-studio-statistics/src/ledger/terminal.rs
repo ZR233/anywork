@@ -13,7 +13,7 @@ use crate::{CostKind, CostValue, Decimal, UsageCosts};
 
 /// 一条 Native 终态账本行的持久字段。
 ///
-/// `inference_id` 是物理传输子尝试的身份；`billing_json` 是原始回执或旧日志正文字节；
+/// `inference_id` 是物理传输子尝试的身份；
 /// `identity` 为目录 owner 绑定的归属，旧库未归属的行保持 `None`。
 #[derive(Debug, Clone, Copy)]
 pub struct NativeTerminalEntry<'a> {
@@ -23,7 +23,6 @@ pub struct NativeTerminalEntry<'a> {
     pub run_id: Option<&'a str>,
     pub recorded_at: i64,
     pub content_hash: &'a str,
-    pub billing_json: &'a str,
     pub identity: Option<&'a CallIdentity>,
     pub effective_cost_account: Option<&'a str>,
     pub effective_cost_at: i64,
@@ -42,6 +41,7 @@ pub struct AcpTerminalEntry<'a> {
     /// 原观测 UTC 秒，不是入库时间。
     pub completed_at: i64,
     pub content_hash: &'a str,
+    pub historical_effective_hash: Option<&'a str>,
     pub observation_json: &'a str,
     pub effective_cost_account: Option<&'a str>,
     pub effective_cost_at: i64,
@@ -59,9 +59,9 @@ pub async fn insert_native_terminal(
     let inserted = db
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(
-                kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json,
+                kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,
                 session_id,agent_id,instance_id,effective_cost_account,effective_cost_at)
-             VALUES('native',?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,inference_id) DO NOTHING",
+             VALUES('native',?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,inference_id) DO NOTHING",
             vec![
                 entry.inference_id.into(),
                 entry.root_thread_id.into(),
@@ -69,7 +69,6 @@ pub async fn insert_native_terminal(
                 entry.run_id.into(),
                 entry.recorded_at.into(),
                 entry.content_hash.into(),
-                entry.billing_json.into(),
                 entry
                     .identity
                     .map(|identity| identity.agent.session_id.as_str())
@@ -92,7 +91,7 @@ pub async fn insert_native_terminal(
     }
     let existing = db
         .query_one_raw(statement(
-            "SELECT content_hash,root_thread_id,thread_id,run_id,session_id,agent_id
+            "SELECT content_hash,root_thread_id,thread_id,run_id,session_id,agent_id,instance_id
              FROM api_call_ledger WHERE kind='native' AND inference_id=?",
             vec![entry.inference_id.into()],
         ))
@@ -110,7 +109,9 @@ pub async fn insert_native_terminal(
             && existing.try_get::<Option<String>>("", "agent_id")?
                 == entry
                     .identity
-                    .map(|identity| identity.agent.agent_id.clone()),
+                    .map(|identity| identity.agent.agent_id.clone())
+            && existing.try_get::<Option<String>>("", "instance_id")?
+                == entry.identity.map(|identity| identity.instance_id.clone()),
         "model call {} conflicts with the durable call record",
         entry.inference_id
     );
@@ -125,9 +126,9 @@ pub async fn insert_acp_terminal(
     let inserted = db
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(
-                kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json,
+                kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,
                 session_id,agent_id,instance_id,observation_json,effective_cost_account,effective_cost_at)
-             VALUES('acp',?,?,?,?,?,?,NULL,?,?,?,?,?,?)
+             VALUES('acp',?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(kind,inference_id) DO NOTHING",
             vec![
                 entry.record_id.into(),
@@ -150,14 +151,18 @@ pub async fn insert_acp_terminal(
     }
     let existing = db
         .query_one_raw(statement(
-            "SELECT content_hash,root_thread_id,thread_id,run_id,session_id,agent_id
+            "SELECT content_hash,root_thread_id,thread_id,run_id,session_id,agent_id,instance_id,
+                    legacy_effective_hash
              FROM api_call_ledger WHERE kind='acp' AND inference_id=?",
             vec![entry.record_id.into()],
         ))
         .await?
         .context("conflicting ACP terminal is missing from the ledger")?;
+    let hash: String = existing.try_get("", "content_hash")?;
     ensure!(
-        existing.try_get::<String>("", "content_hash")? == entry.content_hash
+        (hash == entry.content_hash
+            || (entry.historical_effective_hash == Some(hash.as_str())
+                && existing.try_get::<bool>("", "legacy_effective_hash")?))
             && existing.try_get::<String>("", "root_thread_id")? == entry.root_thread_id
             && existing.try_get::<String>("", "thread_id")? == entry.thread_id
             && existing.try_get::<Option<String>>("", "run_id")?.as_deref() == entry.run_id
@@ -168,7 +173,11 @@ pub async fn insert_acp_terminal(
             && existing
                 .try_get::<Option<String>>("", "agent_id")?
                 .as_deref()
-                == Some(entry.agent.agent_id.as_str()),
+                == Some(entry.agent.agent_id.as_str())
+            && existing
+                .try_get::<Option<String>>("", "instance_id")?
+                .as_deref()
+                == Some(entry.instance_id),
         "ACP terminal {} conflicts with the durable ledger record",
         entry.record_id
     );
@@ -248,9 +257,10 @@ pub async fn insert_acp_generation(
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(
                 kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,
-                billing_json,session_id,agent_id,instance_id,observation_json,
-                agy_account_id,agy_conversation_id,agy_generation_index,acp_parent_record_id)
-             VALUES('acp',?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?)
+                session_id,agent_id,instance_id,observation_json,
+                agy_account_id,agy_conversation_id,agy_generation_index,acp_parent_record_id,
+                effective_cost_account,effective_cost_at)
+             VALUES('acp',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(kind,inference_id) DO NOTHING",
             vec![
                 entry.record_id.into(),
@@ -267,6 +277,8 @@ pub async fn insert_acp_generation(
                 entry.agy_conversation_id.into(),
                 entry.agy_generation_index.into(),
                 entry.parent_record_id.into(),
+                entry.agy_account_id.into(),
+                entry.completed_at.into(),
             ],
         ))
         .await?;
@@ -393,7 +405,8 @@ pub async fn delete_performance_sample(
     call_id: &str,
 ) -> Result<()> {
     db.execute_raw(statement(
-        "DELETE FROM performance_samples WHERE thread_id=? AND call_id=?",
+        "UPDATE api_call_ledger SET perf_source=NULL
+         WHERE kind='acp' AND thread_id=? AND inference_id=? AND perf_source='acpTextEstimate'",
         vec![thread_id.into(), call_id.into()],
     ))
     .await?;

@@ -509,7 +509,7 @@ impl StatisticsGapKind {
     }
 }
 
-/// Bounded reason label persisted in `statistics_admission_gaps`.
+/// Typed process-local loss reason; the same labels also decode preserved legacy gap rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AdmissionGapReason {

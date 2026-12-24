@@ -1,5 +1,5 @@
-//! Integration tests for per-field usage coverage, durable admission gaps, filtered history,
-//! and schema 14 -> 15 rebuild invariants.
+//! Integration tests for per-field usage coverage, process-local and historical admission
+//! gaps, filtered history, and schema rebuild invariants.
 
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ use pl_studio_statistics::{
     StatisticsGapKind, TerminalObservation, TimingObservation, UsageContribution, UsageCosts,
     UsageCounters, UsageReportStatus,
 };
+use sea_orm::{ConnectionTrait, Database};
 
 struct StaticDirectory(AgentKey, ThreadId);
 
@@ -216,7 +217,8 @@ fn non_terminal_and_invalid_cache_pairs_are_excluded_from_hit_rate() {
 }
 
 #[tokio::test]
-async fn admission_gaps_persist_across_reopen_and_live_gap_stays_isolated() -> anyhow::Result<()> {
+async fn new_admission_gaps_are_process_local_and_historical_evidence_survives_reopen()
+-> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let db_path = temp.path().join("calls.sqlite");
     let agent = AgentKey {
@@ -226,7 +228,7 @@ async fn admission_gaps_persist_across_reopen_and_live_gap_stays_isolated() -> a
     let thread_id = ThreadId::new("thread-gap")?;
     let directory = Arc::new(StaticDirectory(agent.clone(), thread_id.clone()));
 
-    let calls = CallsStore::open(&db_path).await?;
+    let calls = CallsStore::open_with_bus(&db_path, pl_bus::Bus::new()).await?;
     let service = StatisticsService::with_owner(
         calls.clone(),
         "gap-epoch".into(),
@@ -254,6 +256,10 @@ async fn admission_gaps_persist_across_reopen_and_live_gap_stays_isolated() -> a
     valid.source = Source::AcpProtocol;
     let ticket = sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(valid)))?;
     assert!(ticket.0 > 0);
+    // Freeze only the admitted fact: later intentional post-lease rejections are
+    // process-local gaps, not part of this committed-prefix write target.
+    let committed_target = calls.freeze_run_write_target("run-1");
+    assert_eq!(committed_target.ticket(), ticket.0);
     service
         .end_native_execution(&AgentExecutionKey {
             agent: agent.clone(),
@@ -273,12 +279,58 @@ async fn admission_gaps_persist_across_reopen_and_live_gap_stays_isolated() -> a
         );
         rejected.unit = ObservationUnit::AcpPrompt;
         rejected.source = Source::AcpProtocol;
-        let _ = sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(rejected)));
+        assert!(
+            sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(rejected)))
+                .is_err()
+        );
     }
+    calls.flush_write_target(&committed_target).await?;
+    let live = service.query_agent(agent.clone()).await?;
+    assert!(live.health.statistics_gap);
+    let gap = live
+        .health
+        .admission_gaps
+        .iter()
+        .find(|gap| gap.reason == AdmissionGapReason::PostLeaseRejected)
+        .expect("process-local PostLeaseRejected gap");
+    assert_eq!(gap.count, 20);
+    assert!(
+        gap.recent_record_ids.is_empty(),
+        "new gaps contain no diagnostic prose"
+    );
+    assert_eq!(live.totals.measured.input_tokens.known, 10);
+    assert_eq!(
+        live.totals.measured.input_tokens.completeness,
+        Completeness::Partial
+    );
+    assert!(
+        live.totals
+            .measured
+            .input_tokens
+            .reasons
+            .contains(CoverageReason::LedgerAdmissionGap)
+    );
     service.close().await?;
 
-    // Reopen and verify gaps persisted durably, capped at 16 recent record IDs, and LiveGap absent.
-    let reopened_calls = CallsStore::open(&db_path).await?;
+    // New gaps never enter the old table. Seed historical evidence to prove it remains readable.
+    let db = Database::connect(
+        pl_studio_db_support::sqlite_file::sqlite_file_options(
+            &db_path,
+            pl_studio_db_support::sqlite_file::SqliteFileMode::ReadWrite,
+            |options| options,
+        )
+        .await?,
+    )
+    .await?;
+    db.execute_unprepared(
+        "INSERT INTO statistics_admission_gaps \
+         (session_id, agent_id, reason, gap_count, first_at, last_at) \
+         VALUES ('session-gap', 'agent-gap', 'conflict', 3, 10, 20)",
+    )
+    .await?;
+    db.close().await?;
+
+    let reopened_calls = CallsStore::open_with_bus(&db_path, pl_bus::Bus::new()).await?;
     let reopened_service = StatisticsService::with_owner(
         reopened_calls,
         "gap-epoch-2".into(),
@@ -287,18 +339,25 @@ async fn admission_gaps_persist_across_reopen_and_live_gap_stays_isolated() -> a
     );
     let snapshot = reopened_service.query_agent(agent.clone()).await?;
     assert!(!snapshot.health.live_gap);
-    assert!(snapshot.health.statistics_gap);
-    let gap = snapshot
+    assert!(
+        snapshot.health.statistics_gap,
+        "historical evidence still marks a gap"
+    );
+    assert!(
+        snapshot
+            .health
+            .admission_gaps
+            .iter()
+            .all(|gap| gap.reason != AdmissionGapReason::PostLeaseRejected)
+    );
+    let historical = snapshot
         .health
         .admission_gaps
         .iter()
-        .find(|gap| gap.reason == AdmissionGapReason::PostLeaseRejected)
-        .expect("persisted PostLeaseRejected gap");
-    assert_eq!(gap.count, 20);
-    assert_eq!(gap.recent_record_ids.len(), 16);
-    assert!(gap.recent_record_ids.contains(&"acp:rej:19".to_owned()));
-    assert!(!gap.recent_record_ids.contains(&"acp:rej:0".to_owned()));
-    // Existing settled counters remain intact, demoted to Partial with LedgerAdmissionGap.
+        .find(|gap| gap.reason == AdmissionGapReason::Conflict)
+        .expect("old persisted Conflict gap");
+    assert_eq!(historical.count, 3);
+    // Existing settled counters remain intact, demoted only by historical evidence.
     assert_eq!(snapshot.totals.measured.input_tokens.known, 10);
     assert_eq!(
         snapshot.totals.measured.input_tokens.completeness,
@@ -326,7 +385,7 @@ async fn history_query_filters_missing_only_and_specific_field_via_keyset() -> a
     };
     let thread_id = ThreadId::new("thread-filter")?;
     let directory = Arc::new(StaticDirectory(agent.clone(), thread_id.clone()));
-    let calls = CallsStore::open(&db_path).await?;
+    let calls = CallsStore::open_with_bus(&db_path, pl_bus::Bus::new()).await?;
     let service =
         StatisticsService::with_owner(calls, "filter-epoch".into(), directory, pl_bus::Bus::new());
     let sink = service.bind(AgentExecutionKey {
@@ -365,10 +424,10 @@ async fn history_query_filters_missing_only_and_specific_field_via_keyset() -> a
     for obs in [complete, missing_reasoning, missing_input] {
         sink.try_submit_fact(StatisticsFact::AcpTerminal(Box::new(obs)))?;
     }
-    service.close_projections().await?;
+    service.close().await?;
 
     // Reopen to query settled history.
-    let calls = CallsStore::open(&db_path).await?;
+    let calls = CallsStore::open_with_bus(&db_path, pl_bus::Bus::new()).await?;
     let directory = Arc::new(StaticDirectory(agent.clone(), thread_id));
     let service =
         StatisticsService::with_owner(calls, "filter-2".into(), directory, pl_bus::Bus::new());

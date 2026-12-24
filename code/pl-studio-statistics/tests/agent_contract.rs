@@ -70,6 +70,7 @@ fn generation(record_id: &str, account_id: &str) -> AcpGeneration {
         generation_index: 0,
         prompt_index: 3,
         completed_at: 1_700_000_000,
+        costs: Default::default(),
         usage: UsageCounters {
             output_tokens: Some(120),
             ..Default::default()

@@ -17,8 +17,15 @@ struct Loss {
 impl CallsLosses {
     pub(super) fn record(&mut self, run_id: Option<&str>, rejected: Option<u64>) {
         let scoped = match run_id {
-            Some(id) => self.by_run.entry(id.to_owned()).or_default(),
+            Some(id)
+                if self.by_run.contains_key(id) || (self.by_run.len() < 256 && id.len() <= 128) =>
+            {
+                self.by_run.entry(id.to_owned()).or_default()
+            }
+            // Conservative global loss: no later run may claim a complete export when its
+            // identity could not be retained inside the process-local budget.
             None => &mut self.unattributed,
+            Some(_) => &mut self.unattributed,
         };
         for loss in [&mut self.any, scoped] {
             if let Some(ticket) = rejected {
@@ -34,6 +41,23 @@ impl CallsLosses {
             Some(id) => self.by_run.get(id),
             None => Some(&self.any),
         }
+    }
+}
+
+#[cfg(test)]
+mod loss_tests {
+    use super::*;
+
+    #[test]
+    fn overflowing_run_identities_become_unattributed_instead_of_falsely_complete() {
+        let mut losses = CallsLosses::default();
+        for i in 0..257 {
+            losses.record(Some(&format!("run-{i}")), Some(i + 1));
+        }
+        assert_eq!(losses.by_run.len(), 256);
+        assert_eq!(losses.unattributed.rejected, Some(257));
+        losses.record(Some(&"x".repeat(129)), None);
+        assert!(losses.unattributed.before_admission);
     }
 }
 
@@ -93,15 +117,13 @@ impl CallsWriter {
         );
     }
 
-    /// Synchronously records a durable admission gap without awaiting SQL on the caller thread.
-    ///
-    /// Flushed lazily on the next writer batch commit and explicitly during shutdown drain.
+    /// Synchronously records a bounded process-local loss; no SQL or durable retry ticket.
     pub(super) fn record_admission_loss_detailed(
         &self,
         agent: Option<&CallAgentKey>,
         run_id: Option<&str>,
         reason: crate::AdmissionGapReason,
-        record_id: Option<&str>,
+        _record_id: Option<&str>,
     ) {
         let exhausted = {
             let _queue = self
@@ -112,9 +134,7 @@ impl CallsWriter {
             if let Some(agent) = agent {
                 progress.agents.entry(agent.clone()).or_default().gap = true;
             }
-            progress
-                .gap_records
-                .record(agent, reason, record_id, crate::unix_seconds());
+            progress.gap_records.record(agent, reason);
             progress.losses.record(run_id, None);
             let error = progress.last_error.clone();
             progress.update_health(true, error)
@@ -122,7 +142,6 @@ impl CallsWriter {
         publish_status(self);
         self.wake_observation_exhaustion(exhausted);
         self.materials.send_modify(|_| {});
-        self.work_notify.notify_one();
     }
 }
 
@@ -256,8 +275,7 @@ impl CallsStore {
         ensure!(self.is_stopping(), "calls writer has not been sealed");
         let mut task = self.task.lock().await;
         if task.joined.is_none() {
-            let has_gap_work = self.writer.progress().gap_records.has_unflushed();
-            if task.running.is_none() && (self.admitted_ticket() != 0 || has_gap_work) {
+            if task.running.is_none() && self.admitted_ticket() != 0 {
                 task.running = Some(self.spawn_writer());
             }
             task.joined = Some(match task.running.as_mut() {
@@ -272,14 +290,6 @@ impl CallsStore {
             .expect("join result retained")
             .clone()
             .context("failed to join calls writer")?;
-        let progress = self.writer.progress();
-        if let Some(error) = &progress.shutdown_gap_error {
-            bail!("{error}");
-        }
-        ensure!(
-            !progress.gap_records.has_unflushed(),
-            "calls writer retains unflushed admission gaps after join"
-        );
         Ok(())
     }
 
@@ -305,10 +315,6 @@ impl CallsStore {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_empty(),
             "calls writer retains unprocessed mutations after join"
-        );
-        ensure!(
-            !self.writer.progress().gap_records.has_unflushed(),
-            "calls writer retains unflushed admission gaps before closing databases"
         );
         let mut log = self.writer.log.lock().await;
         if self.writer.db.get_sqlite_connection_pool().is_closed() {

@@ -9,14 +9,13 @@ use pl_model::runtime::ModelSubAttemptReceipt;
 pub(super) struct BatchFailure {
     pub(super) message: String,
     pub(super) retryable: bool,
+    pub(super) reason: crate::AdmissionGapReason,
 }
 
 #[derive(Default)]
 pub(super) struct MaterialChanges {
     pub(super) performance: bool,
     pub(super) costs: bool,
-    pub(super) usage: Vec<usage::UsageChange>,
-    pub(super) native_cost: Option<crate::TerminalObservation>,
     pub(super) acp_cost: Option<cost_material::AcpCostChange>,
     pub(super) new_billing: bool,
     pub(super) agent_ledger: bool,
@@ -25,7 +24,7 @@ pub(super) struct MaterialChanges {
 
 pub(super) struct AppliedBatch {
     pub(super) completed: usize,
-    pub(super) failures: Vec<(usize, String)>,
+    pub(super) failures: Vec<(usize, String, crate::AdmissionGapReason)>,
     pub(super) changed_agents: BTreeSet<CallAgentKey>,
     pub(super) revision: u64,
     pub(super) deferred: Option<BatchFailure>,
@@ -56,41 +55,6 @@ pub(super) async fn apply_material_batch(
     };
     let mut changes = MaterialChanges::default();
     let mut cost_batch = cost_material::CostBatch::default();
-    let mut batch_gaps: Vec<gaps::MaterialRejectionGap> = Vec::new();
-    let mut record_rejection_gap =
-        |ticket: u64, agent: Option<&CallAgentKey>, record_id: Option<&str>, message: &str| {
-            let lower = message.to_ascii_lowercase();
-            let reason = if lower.contains("conflict")
-                || lower.contains("already attributed")
-                || lower.contains("differs")
-            {
-                crate::AdmissionGapReason::Conflict
-            } else if lower.contains("overflow") || lower.contains("exceeds") {
-                crate::AdmissionGapReason::Overflow
-            } else {
-                crate::AdmissionGapReason::Invalid
-            };
-            let (session_id, agent_id) = match agent {
-                Some(agent) => (agent.session_id.clone(), agent.agent_id.clone()),
-                None => (String::new(), String::new()),
-            };
-            let sub_index = u32::try_from(
-                batch_gaps
-                    .iter()
-                    .filter(|existing| existing.ticket == ticket)
-                    .count(),
-            )
-            .unwrap_or(u32::MAX);
-            batch_gaps.push(gaps::MaterialRejectionGap {
-                ticket,
-                sub_index,
-                session_id,
-                agent_id,
-                reason,
-                at: crate::unix_seconds(),
-                record_id: record_id.filter(|id| !id.is_empty()).map(ToOwned::to_owned),
-            });
-        };
     for entry in pending {
         let thread_id = match &entry.mutation {
             #[cfg(test)]
@@ -110,6 +74,7 @@ pub(super) async fn apply_material_batch(
             batch.failures.push((
                 batch.completed,
                 "call statistics were deleted before commit".into(),
+                crate::AdmissionGapReason::PostLeaseRejected,
             ));
             batch.completed += 1;
             continue;
@@ -131,8 +96,11 @@ pub(super) async fn apply_material_batch(
                 }
                 Err(error) => {
                     let message = error.to_string();
-                    record_rejection_gap(entry.ticket, agent, Some(event.record_id()), &message);
-                    batch.failures.push((batch.completed, message));
+                    batch.failures.push((
+                        batch.completed,
+                        message,
+                        crate::AdmissionGapReason::Invalid,
+                    ));
                     batch.completed += 1;
                     continue;
                 }
@@ -167,26 +135,22 @@ pub(super) async fn apply_material_batch(
         .await
         {
             Ok(change) => {
-                for change in change.usage {
-                    let agent = agent.context("usage contribution requires an attributed Agent")?;
-                    cost_batch.agents.apply(&tx, agent, change).await?;
-                }
-                if let Some(terminal) = change.native_cost.as_ref() {
-                    let key =
-                        material_agent.context("Native contribution requires a material key")?;
-                    cost_batch
-                        .apply_uncovered(&tx, key, terminal, false)
-                        .await?;
+                if change.new_billing {
+                    let key = material_agent.context("Native call requires a root scope")?;
+                    cost_batch.touch_session(&key.session_id);
                 }
                 if let Some(message) = change.rejection {
-                    record_rejection_gap(entry.ticket, agent, entry.mutation.record_id(), &message);
-                    batch.failures.push((batch.completed, message));
+                    batch.failures.push((
+                        batch.completed,
+                        message,
+                        crate::AdmissionGapReason::Invalid,
+                    ));
                 }
                 if (change.performance || change.costs || change.new_billing || change.agent_ledger)
                     && let Some(agent) = agent
                 {
                     batch.changed_agents.insert(agent.clone());
-                    cost_batch.agents.touch(&tx, agent).await?;
+                    cost_batch.touch_agent(agent);
                 }
                 changes.performance |= change.performance;
                 changes.costs |= change.costs;
@@ -208,58 +172,22 @@ pub(super) async fn apply_material_batch(
                 break;
             }
             Err(failure) => {
-                record_rejection_gap(
-                    entry.ticket,
-                    agent,
-                    entry.mutation.record_id(),
-                    &failure.message,
-                );
-                batch.failures.push((batch.completed, failure.message));
+                batch
+                    .failures
+                    .push((batch.completed, failure.message, failure.reason));
             }
         }
         batch.completed += 1;
     }
 
-    let revision = if changes.costs || cost_batch.agents.agents().next().is_some() {
+    let revision = if changes.costs || !batch.changed_agents.is_empty() {
         summary::advance_projection_revision(&tx).await?
     } else {
         revision
     };
     batch.revision = u64::try_from(revision)?;
     cost_batch.write(&tx, revision).await?;
-    if changes.performance {
-        #[cfg(feature = "benchmarks")]
-        shared
-            .observation
-            .increment(observation::Metric::PerformanceTrimSql);
-        performance::trim(&tx).await?;
-    }
-    let gap_batch = shared.progress().gap_records.take_batch();
-    let deleted = if gap_batch.is_some() || !batch_gaps.is_empty() {
-        shared
-            .deleted_agents
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    } else {
-        BTreeSet::new()
-    };
-    if let Some(batch) = &gap_batch {
-        gaps::flush_batch_in_tx(&tx, batch, |s, a| {
-            deleted.contains(&(s.to_owned(), a.to_owned()))
-        })
-        .await?;
-    }
-    if !batch_gaps.is_empty() {
-        gaps::apply_material_rejections_in_tx(&tx, &batch_gaps, |s, a| {
-            deleted.contains(&(s.to_owned(), a.to_owned()))
-        })
-        .await?;
-    }
     tx.commit().await?;
-    if let Some(batch) = &gap_batch {
-        shared.progress().gap_records.ack_flushed(batch.flush_id);
-    }
     #[cfg(feature = "benchmarks")]
     shared
         .observation
@@ -333,9 +261,12 @@ async fn apply_mutation(
         }
         Err(error) => {
             tx.rollback().await.map_err(|rollback| {
-                classify_failure(anyhow::anyhow!(
-                    "{error}; savepoint rollback failed: {rollback}"
-                ))
+                let rollback = classify_failure(rollback.into());
+                BatchFailure {
+                    message: format!("{error}; savepoint rollback failed: {}", rollback.message),
+                    retryable: false,
+                    reason: rollback.reason,
+                }
             })?;
             Err(classify_failure(error))
         }
@@ -343,10 +274,48 @@ async fn apply_mutation(
 }
 
 pub(super) fn classify_failure(error: anyhow::Error) -> BatchFailure {
-    let message = error.to_string();
+    use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr, SqlxError};
+    let code = error.chain().find_map(|cause| {
+        let db = cause.downcast_ref::<DbErr>()?;
+        match db {
+            DbErr::Conn(RuntimeErr::SqlxError(error))
+            | DbErr::Exec(RuntimeErr::SqlxError(error))
+            | DbErr::Query(RuntimeErr::SqlxError(error)) => match error.as_ref() {
+                SqlxError::Database(error) => {
+                    error.code()?.parse::<i32>().ok().map(|code| code & 0xff)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    });
+    let retryable = matches!(code, Some(5 | 6 | 10))
+        || error
+            .chain()
+            .any(|cause| match cause.downcast_ref::<DbErr>() {
+                Some(DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)) => true,
+                Some(DbErr::Conn(RuntimeErr::SqlxError(source)))
+                | Some(DbErr::Exec(RuntimeErr::SqlxError(source)))
+                | Some(DbErr::Query(RuntimeErr::SqlxError(source))) => match source.as_ref() {
+                    SqlxError::PoolTimedOut => true,
+                    SqlxError::Io(io) => matches!(
+                        io.kind(),
+                        std::io::ErrorKind::Interrupted
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                    ),
+                    _ => false,
+                },
+                _ => false,
+            });
     BatchFailure {
-        retryable: is_retryable_write(&message),
-        message,
+        retryable,
+        reason: if code == Some(19) {
+            crate::AdmissionGapReason::Conflict
+        } else {
+            crate::AdmissionGapReason::Invalid
+        },
+        message: error.to_string(),
     }
 }
 
@@ -371,7 +340,6 @@ async fn apply_billing(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
-    let billing = native_billing.as_deref().unwrap_or(&record.line);
     let run_id = record.run_id.as_deref();
     let native_hash = native_billing
         .as_ref()
@@ -401,7 +369,6 @@ async fn apply_billing(
             run_id,
             recorded_at: record.recorded_at,
             content_hash: hash,
-            billing_json: billing,
             identity: record.identity.as_ref(),
             effective_cost_account: terminal.account_id.as_deref(),
             effective_cost_at: terminal.completed_at,
@@ -411,25 +378,13 @@ async fn apply_billing(
     if !inserted {
         return Ok(MaterialChanges::default());
     }
-    let identity = record.identity.as_ref();
     write_cost_assessments(db, "native", &record.call_id, 0, &terminal.costs).await?;
-    let usage = match receipt {
-        Some(receipt) => {
-            native::add_thread_usage(
-                db,
-                &record.thread_id,
-                receipt,
-                run_id.map(str::to_owned),
-                identity,
-            )
-            .await?
-        }
-        None => None,
-    };
+    if let Some(receipt) = receipt {
+        native_facts::write(db, receipt, &terminal.costs).await?;
+    }
     let mut changes = MaterialChanges {
         new_billing: true,
         costs: true,
-        usage: usage.into_iter().collect(),
         ..Default::default()
     };
     if record.status == CallStatus::Committed.as_str()
@@ -437,10 +392,13 @@ async fn apply_billing(
     {
         #[cfg(feature = "benchmarks")]
         observation.increment(observation::Metric::PerformanceWriteSql);
-        performance::record(db, &sample).await?;
+        if receipt.is_some() {
+            crate::ledger::performance::record_native(db, &sample).await?;
+        } else {
+            performance::record(db, "native", &sample).await?;
+        }
         changes.performance = true;
     }
-    changes.native_cost = Some(terminal);
     Ok(changes)
 }
 
@@ -507,4 +465,20 @@ pub(super) async fn prune_index(db: &impl ConnectionTrait, segments: &[String]) 
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
+
+    #[test]
+    fn display_text_never_authorizes_a_write_retry() {
+        let text =
+            classify_failure(DbErr::Exec(RuntimeErr::Internal("database is locked".into())).into());
+        assert!(!text.retryable);
+        assert_eq!(text.reason, crate::AdmissionGapReason::Invalid);
+        let timeout = classify_failure(DbErr::ConnectionAcquire(ConnAcquireErr::Timeout).into());
+        assert!(timeout.retryable);
+    }
 }

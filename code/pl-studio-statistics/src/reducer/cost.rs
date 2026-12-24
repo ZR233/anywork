@@ -154,7 +154,18 @@ impl CostReducer {
             StatisticsFact::AcpCost(report) => {
                 self.record_report(execution, report, self.is_current(execution))
             }
-            StatisticsFact::AcpGeneration(_) => return Ok(false),
+            StatisticsFact::AcpGeneration(generation) => {
+                if generation.agent != execution.agent {
+                    return Err(conflict("generation belongs to another agent"));
+                }
+                if [&generation.costs.standard, &generation.costs.actual]
+                    .into_iter()
+                    .all(|cost| matches!(cost.value, crate::CostValue::Unknown { .. }))
+                {
+                    return Ok(false);
+                }
+                self.record_terminal(execution, generation.observation()?)
+            }
             #[cfg(feature = "ledger")]
             StatisticsFact::NativeReceipt { .. } => return Ok(false),
         };

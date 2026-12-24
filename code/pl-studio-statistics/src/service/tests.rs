@@ -737,6 +737,7 @@ fn generation(
         generation_index: index,
         prompt_index: 2,
         completed_at: 1_700_000_000,
+        costs: Default::default(),
         usage: crate::UsageCounters {
             output_tokens: Some(output_tokens),
             ..Default::default()
@@ -856,7 +857,7 @@ async fn live_samples_publish_the_differential_rate_and_end_with_the_execution()
         )))),
         Err(StatisticsAdmissionError::Closed)
     );
-    // Rejecting a durable AcpTerminal after ExecutionEnded records a durable PostLeaseRejected gap.
+    // A rejected terminal after ExecutionEnded records a process-local PostLeaseRejected gap.
     let gap_frame = wait_for(&mut subscription, |snapshot| snapshot.health.statistics_gap).await?;
     assert!(gap_frame.health.statistics_gap);
     settle(&fixture.calls).await?;
@@ -885,7 +886,7 @@ async fn live_samples_publish_the_differential_rate_and_end_with_the_execution()
         "an unchanged state publishes nothing"
     );
     fixture.close().await?;
-    // Close publishes the final refreshed snapshot containing the persisted PostLeaseRejected gap.
+    // Close publishes the final in-process snapshot containing the PostLeaseRejected gap.
     let final_snapshot = wait_for(&mut subscription, |snapshot| {
         snapshot
             .health
@@ -2231,7 +2232,7 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
             .health
             .admission_gaps
             .iter()
-            .any(|gap| gap.reason == crate::AdmissionGapReason::Conflict)
+            .any(|gap| gap.reason == crate::AdmissionGapReason::Invalid)
     );
     let usd = &snapshot.costs.standard.amounts[0];
     assert_eq!(usd.estimated_amount, Some(Decimal::from_str_exact("0.9")?));

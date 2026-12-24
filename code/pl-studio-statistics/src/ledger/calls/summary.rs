@@ -5,6 +5,55 @@
 use super::*;
 use crate::CostSummary;
 
+pub(super) async fn session_material(
+    db: &impl ConnectionTrait,
+    session: &pl_protocol::SessionId,
+) -> Result<crate::ledger::GroupedCosts> {
+    cost_material::read_session_costs(db, session.as_str()).await
+}
+
+pub(super) async fn read_session_rollup(
+    db: &impl ConnectionTrait,
+    session: Option<&pl_protocol::SessionId>,
+) -> Result<crate::ledger::SessionCostRollupRead> {
+    let ledger_clock = u64::try_from(projection_revision(db).await?)?;
+    let (scope_revision, rollup) = if let Some(session) = session {
+        let revision = db
+            .query_one_raw(statement(
+                "SELECT revision FROM call_session_revisions WHERE session_id=?",
+                vec![session.as_str().into()],
+            ))
+            .await?
+            .map(|row| row.try_get::<i64>("", "revision"))
+            .transpose()?
+            .unwrap_or_default();
+        (
+            u64::try_from(revision)?,
+            session_material(db, session)
+                .await?
+                .session_rollup(session.as_str()),
+        )
+    } else {
+        (0, None)
+    };
+    Ok(crate::ledger::SessionCostRollupRead {
+        ledger_clock,
+        scope_revision,
+        rollup,
+    })
+}
+
+#[cfg(any(test, feature = "benchmarks", feature = "test-support"))]
+pub(super) async fn read_session_rollups(
+    db: &impl ConnectionTrait,
+) -> Result<Vec<crate::ledger::SessionCostRollup>> {
+    Ok(cost_material::read_committed_session_costs(db)
+        .await?
+        .into_iter()
+        .filter_map(|(session, material)| material.session_rollup(&session))
+        .collect())
+}
+
 /// 旧版本摘要的编码，用于验证或迁移已经保存的摘要。
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, serde::Serialize)]
@@ -43,20 +92,18 @@ pub(super) async fn read_material(
 ) -> Result<SummaryMaterial> {
     let agents = match agent {
         Some(agent) => vec![agent.clone()],
-        None => db
-            .query_all_raw(statement(
-                "SELECT session_id,agent_id FROM agent_statistics ORDER BY session_id,agent_id",
-                vec![],
-            ))
+        None => {
+            analysis_agents(
+                db,
+                &crate::CostQuery {
+                    scope: crate::CostScope::Global,
+                    time_range: None,
+                    group_by: None,
+                    include_report_details: false,
+                },
+            )
             .await?
-            .iter()
-            .map(|row| {
-                Ok(CallAgentKey {
-                    session_id: row.try_get("", "session_id")?,
-                    agent_id: row.try_get("", "agent_id")?,
-                })
-            })
-            .collect::<Result<_>>()?,
+        }
     };
     let mut rows = SummaryMaterial::new();
     for agent in agents {
@@ -89,7 +136,7 @@ pub(super) async fn query_costs(
     let mut groups = BTreeMap::<CostGroupKey, CostQueryTotals>::new();
     let mut health = crate::StatisticsHealth::default();
     for agent in analysis_agents(db, query).await? {
-        let (_, reducer) = agent_read::agent_cost_reducer(db, &agent).await?;
+        let (_, reducer) = agent_read::agent_cost_reducer_for_query(db, &agent, query).await?;
         let part = reducer.select_query(query);
         overall.add_selection(part.overall)?;
         health.statistics_gap |= part.health.statistics_gap;
@@ -135,14 +182,20 @@ async fn analysis_agents(
             vec![time.start.into(), time.end.into()],
         ),
         (CostScope::Agent(agent), _) => (
-            "SELECT session_id,agent_id FROM agent_statistics WHERE session_id=? AND agent_id=?",
+            "SELECT session_id,agent_id FROM call_agent_revisions WHERE session_id=? AND agent_id=?",
             vec![agent.session_id.as_str().into(), agent.agent_id.as_str().into()],
         ),
         (CostScope::Session(session), _) => (
-            "SELECT session_id,agent_id FROM agent_statistics WHERE session_id=?",
+            "SELECT session_id,agent_id FROM call_agent_revisions WHERE session_id=?1
+             UNION SELECT root_thread_id,'' FROM api_call_ledger
+                   WHERE root_thread_id=?1 AND session_id IS NULL AND agent_id IS NULL",
             vec![session.as_str().into()],
         ),
-        (CostScope::Global, None) => ("SELECT session_id,agent_id FROM agent_statistics", vec![]),
+        (CostScope::Global, None) => (
+            "SELECT session_id,agent_id FROM call_agent_revisions
+             UNION SELECT root_thread_id,'' FROM api_call_ledger WHERE session_id IS NULL AND agent_id IS NULL",
+            vec![],
+        ),
         (CostScope::Account(account), _) => (
             "SELECT COALESCE(session_id,root_thread_id) AS session_id, COALESCE(agent_id,'') AS agent_id
                FROM api_call_ledger WHERE effective_cost_account=?1
@@ -174,78 +227,54 @@ async fn query_committed_costs(
         CostGroup, CostGroupBy, CostGroupKey, CostProjection, CostScope, StatisticsHealth,
     };
 
-    let (sql, params) = match (query.scope, query.group_by) {
-        (CostScope::Account(_), _)
-        | (_, Some(CostGroupBy::Account | CostGroupBy::Model | CostGroupBy::UtcDay)) => {
-            return Ok(None);
-        }
-        (CostScope::Agent(agent), _) => (
-            "SELECT session_id,agent_id,cost_json AS aggregate_json FROM agent_statistics WHERE session_id=? AND agent_id=?",
-            vec![
-                agent.session_id.as_str().into(),
-                agent.agent_id.as_str().into(),
-            ],
-        ),
-        (CostScope::Session(session), Some(CostGroupBy::Agent)) => (
-            "SELECT session_id,agent_id,cost_json AS aggregate_json FROM agent_statistics WHERE session_id=?",
-            vec![session.as_str().into()],
-        ),
-        (CostScope::Global, Some(CostGroupBy::Agent)) => (
-            "SELECT session_id,agent_id,cost_json AS aggregate_json FROM agent_statistics",
-            vec![],
-        ),
-        (CostScope::Session(session), _) => (
-            "SELECT session_id,NULL AS agent_id,aggregate_json FROM session_cost_rollups WHERE session_id=?",
-            vec![session.as_str().into()],
-        ),
-        (CostScope::Global, _) => (
-            "SELECT session_id,NULL AS agent_id,aggregate_json FROM session_cost_rollups",
-            vec![],
-        ),
-    };
+    if matches!(query.scope, CostScope::Account(_))
+        || matches!(
+            query.group_by,
+            Some(CostGroupBy::Account | CostGroupBy::Model | CostGroupBy::UtcDay)
+        )
+    {
+        return Ok(None);
+    }
     let mut overall = crate::CommittedCosts::default();
     let mut groups = BTreeMap::<CostGroupKey, crate::CommittedCosts>::new();
-    let rows = db.query_all_raw(statement(sql, params)).await?;
-    tracing::debug!(
-        operation = "committed_cost_query",
-        material_rows = rows.len(),
-        sql
-    );
-    for row in rows {
-        let material: cost_material::GroupedCosts =
-            serde_json::from_str(&row.try_get::<String>("", "aggregate_json")?)?;
-        if material == Default::default() {
-            continue;
+    if query.group_by != Some(CostGroupBy::Agent) {
+        let material = match query.scope {
+            CostScope::Global => cost_material::read_global_costs(db).await?,
+            CostScope::Session(session) => session_material(db, session).await?,
+            CostScope::Agent(agent) => {
+                let key = CallAgentKey::new(agent.session_id.as_str(), agent.agent_id.as_str())?;
+                cost_material::read_agent_costs(db, &key).await?
+            }
+            CostScope::Account(_) => unreachable!("account scope uses the attribution query"),
+        };
+        overall = material.overall;
+        if query.group_by == Some(CostGroupBy::Purpose) {
+            groups.extend(material.by_purpose.into_iter().map(|(purpose, costs)| {
+                (
+                    purpose.map_or(CostGroupKey::Unattributed, CostGroupKey::Purpose),
+                    costs,
+                )
+            }));
         }
-        overall.replace_aggregate(None, Some(&material.overall))?;
-        match query.group_by {
-            Some(CostGroupBy::Agent) => {
-                let agent_id: String = row.try_get("", "agent_id")?;
-                let key = if agent_id.is_empty() {
-                    CostGroupKey::Unattributed
-                } else {
-                    CostGroupKey::Agent(crate::AgentKey {
-                        session_id: pl_protocol::SessionId::new(
-                            row.try_get::<String>("", "session_id")?,
-                        )?,
-                        agent_id: pl_protocol::AgentId::new(agent_id)?,
-                    })
-                };
-                groups
-                    .entry(key)
-                    .or_default()
-                    .replace_aggregate(None, Some(&material.overall))?;
+    } else {
+        for agent in analysis_agents(db, query).await? {
+            let material = cost_material::read_agent_costs(db, &agent).await?;
+            if material == Default::default() {
+                continue;
             }
-            Some(CostGroupBy::Purpose) => {
-                for (purpose, costs) in material.by_purpose {
-                    let key = purpose.map_or(CostGroupKey::Unattributed, CostGroupKey::Purpose);
-                    groups
-                        .entry(key)
-                        .or_default()
-                        .replace_aggregate(None, Some(&costs))?;
-                }
-            }
-            _ => {}
+            overall.replace_aggregate(None, Some(&material.overall))?;
+            let key = if agent.agent_id.is_empty() {
+                CostGroupKey::Unattributed
+            } else {
+                CostGroupKey::Agent(crate::AgentKey {
+                    session_id: pl_protocol::SessionId::new(agent.session_id)?,
+                    agent_id: pl_protocol::AgentId::new(agent.agent_id)?,
+                })
+            };
+            groups
+                .entry(key)
+                .or_default()
+                .replace_aggregate(None, Some(&material.overall))?;
         }
     }
     let has_source_gap =
@@ -329,11 +358,21 @@ mod tests {
             .context("fixture cost row")?;
         let revision = advance_projection_revision(db).await?;
         let target_stamp = u64::try_from(revision)?;
-        cost_material::write_session_costs(db, target, &aggregate, revision).await?;
         use crate::{CostGroupBy, CostQuery, CostScope};
         let session = pl_protocol::SessionId::new(target)?;
         let other_revision = advance_projection_revision(db).await?;
-        cost_material::write_session_costs(db, "other", &aggregate, other_revision).await?;
+        for (root, stamp) in [(target, revision), ("other", other_revision)] {
+            db.execute_raw(statement(
+                "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,recorded_at,content_hash)
+                 VALUES('native',?1,?1,?1,100,'fixture')",
+                vec![root.into()],
+            )).await?;
+            db.execute_raw(statement(
+                "INSERT INTO call_session_revisions VALUES(?,?)",
+                vec![root.into(), stamp.into()],
+            ))
+            .await?;
+        }
         let global = calls
             .read_cost_query(&CostQuery {
                 group_by: Some(CostGroupBy::Purpose),
@@ -347,10 +386,14 @@ mod tests {
         assert_eq!(read.rollup.as_ref(), Some(&rollup));
         assert!(!calls.has_session_cost_subscribers(&session));
         db.execute_unprepared(
-            "INSERT INTO session_cost_rollups(session_id, aggregate_json)
-             VALUES ('unrelated-invalid', '{invalid unrelated row')",
+            "INSERT INTO call_agent_revisions VALUES ('unrelated-invalid','a',2);
+             INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,
+                                        recorded_at,content_hash,session_id,agent_id,observation_json)
+             VALUES ('acp','invalid','unrelated-invalid','bad',100,'hash',
+                     'unrelated-invalid','a',
+                     '{\"unit\":\"acpPrompt\",\"costs\":{\"standard\":{\"value\":\"{invalid assessment\"}}}')",
         )
-        .await?;
+        .await.context("inject a malformed assessment without violating the generated ACP JSON indexes")?;
         assert_eq!(
             calls
                 .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(target)?))
@@ -365,7 +408,12 @@ mod tests {
             })
             .await?;
         assert_eq!(keyed.costs, read.rollup.context("target rollup")?.costs);
-        assert!(calls.read_cost_query(&CostQuery::default()).await.is_err());
+        let error = calls
+            .read_cost_query(&CostQuery::default())
+            .await
+            .err()
+            .context("global cost read must surface the unrelated malformed assessment")?;
+        assert!(error.is::<serde_json::Error>(), "{error:#}");
         calls.close().await?;
         Ok(())
     }

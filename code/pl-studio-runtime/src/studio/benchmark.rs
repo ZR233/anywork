@@ -327,6 +327,10 @@ impl PreparedCase {
                         .map(|index| billing(index, false, ROTATION_PADDING))
                         .collect();
                     save_billing(self.calls(), &seed).await?;
+                    // Accounting durability alone does not cover the independent JSONL worker.
+                    self.calls()
+                        .wait_diagnostics_through(self.calls().admitted_ticket())
+                        .await?;
                 }
                 self.billing_records = (10_000..10_000 + count)
                     .map(|index| billing(index, false, if rotate { ROTATION_PADDING } else { 0 }))
@@ -378,6 +382,12 @@ impl PreparedCase {
             }
             Workload::Billing { count, rotate } => {
                 let (elapsed, samples) = save_billing(self.calls(), &self.billing_records).await?;
+                if rotate {
+                    // Rotation is observed only after the actual diagnostic append and sync.
+                    self.calls()
+                        .wait_diagnostics_through(self.calls().admitted_ticket())
+                        .await?;
+                }
                 let after = observation.snapshot().since(&before);
                 if rotate {
                     ensure!(

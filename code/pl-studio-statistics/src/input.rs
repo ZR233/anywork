@@ -528,6 +528,10 @@ pub struct AcpGeneration {
     pub usage: UsageCounters,
     /// This generation's own first-token, post-first-token and total response time.
     pub timing: TimingObservation,
+    /// Independently attested generation assessments. Archive counters alone
+    /// do not prove a charge, and cumulative session reports stay separate.
+    #[serde(default)]
+    pub costs: UsageCosts,
     /// Source-reported model of this generation; never the configured model.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reported_model: Option<String>,
@@ -583,7 +587,7 @@ impl AcpGeneration {
                 reason: "generation timing cannot pair with its output tokens",
             });
         }
-        Ok(())
+        validate_costs(&self.costs)
     }
 
     /// The normalized terminal this generation contributes to the ledger.
@@ -630,9 +634,7 @@ impl AcpGeneration {
             timing: self.timing,
             usage_status,
             evidence: Evidence::Measured,
-            // An archive's token counters never attest to a settlement amount; the owning
-            // prompt keeps its own cost state.
-            costs: UsageCosts::default(),
+            costs: self.costs.clone(),
             acp_cost_scope: None,
             field_issues: Vec::new(),
         })

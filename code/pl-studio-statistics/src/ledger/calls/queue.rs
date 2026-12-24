@@ -38,19 +38,6 @@ impl CallMutation {
         }
     }
 
-    /// Physical record identifier for bounded admission-gap diagnostics (never payloads).
-    pub(super) fn record_id(&self) -> Option<&str> {
-        match self {
-            Self::Native(event) => Some(event.record_id()),
-            Self::Billing(record) => Some(record.call_id.as_str()),
-            Self::AcpTerminal(fact) => Some(fact.record_id.as_str()),
-            Self::AcpGeneration(fact) => Some(fact.record_id.as_str()),
-            Self::AcpCost(_) => None,
-            #[cfg(test)]
-            Self::Records(records) => records.first().map(|record| record.call_id.as_str()),
-        }
-    }
-
     pub(super) fn cost_session(&self) -> Option<&str> {
         self.agent()
             .map(|agent| agent.session_id.as_str())
@@ -266,6 +253,10 @@ pub(super) fn take_batch(shared: &CallsWriter, reserve: bool) -> Vec<QueuedCallM
         entries.push(queue.pop_front().expect("front entry checked"));
     }
     if reserve && !entries.is_empty() {
+        shared.in_flight_last_ticket.store(
+            entries.last().expect("nonempty batch").ticket,
+            Ordering::Release,
+        );
         shared
             .in_flight_mutations
             .store(entries.len() as u64, Ordering::Release);
@@ -285,6 +276,7 @@ pub(super) fn requeue(shared: &CallsWriter, entries: VecDeque<QueuedCallMutation
         .unwrap_or_else(|error| error.into_inner());
     shared.in_flight_bytes.store(0, Ordering::Release);
     shared.in_flight_mutations.store(0, Ordering::Release);
+    shared.in_flight_last_ticket.store(0, Ordering::Release);
     for entry in entries.into_iter().rev() {
         queue.push_front(entry);
     }
@@ -298,6 +290,7 @@ pub(super) fn clear_reservation(shared: &CallsWriter) {
         .unwrap_or_else(|error| error.into_inner());
     shared.in_flight_bytes.store(0, Ordering::Release);
     shared.in_flight_mutations.store(0, Ordering::Release);
+    shared.in_flight_last_ticket.store(0, Ordering::Release);
     shared.queue_changed();
 }
 

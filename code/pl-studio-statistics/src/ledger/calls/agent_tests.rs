@@ -156,8 +156,7 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
             db,
             "SELECT 'ledger',quote(thread_id),quote(session_id),quote(agent_id) FROM api_call_ledger
              UNION ALL SELECT 'summary',quote(thread_id),quote(session_id),quote(agent_id) FROM legacy_call_usage_summary
-             UNION ALL SELECT 'totals',quote(thread_id),quote(session_id),quote(agent_id) FROM call_usage_totals
-             UNION ALL SELECT 'samples',quote(thread_id),quote(session_id),quote(agent_id) FROM performance_samples
+             UNION ALL SELECT 'samples',quote(thread_id),quote(session_id),quote(agent_id) FROM call_performance_facts
              ORDER BY 1,2",
             4,
         )
@@ -172,8 +171,6 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
             &["samples", "'thread-a'", "NULL", "NULL"],
             &["samples", "'thread-b'", "NULL", "NULL"],
             &["samples", "'thread-c'", "'session-1'", "'agent-3'"],
-            &["totals", "'thread-a'", "NULL", "NULL"],
-            &["totals", "'thread-b'", "NULL", "NULL"],
         ]),
         "native writes without a bound identity stay unattributed; ACP terminals carry theirs"
     );
@@ -185,7 +182,7 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
         ThreadAgentMapping::new("thread-a", agent("session-1", "agent-1")?)?,
         ThreadAgentMapping::new("thread-b", agent("session-1", "agent-2")?)?,
     ];
-    assert_eq!(store.backfill_agent_identity(&mappings).await?, 6);
+    assert_eq!(store.backfill_agent_identity(&mappings).await?, 2);
     assert_eq!(
         owners().await?,
         expected(&[
@@ -195,8 +192,6 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
             &["samples", "'thread-a'", "'session-1'", "'agent-1'"],
             &["samples", "'thread-b'", "'session-1'", "'agent-2'"],
             &["samples", "'thread-c'", "'session-1'", "'agent-3'"],
-            &["totals", "'thread-a'", "'session-1'", "'agent-1'"],
-            &["totals", "'thread-b'", "'session-1'", "'agent-2'"],
         ]),
         "every identity table of a mapped thread is filled; rows admitted with an identity keep it"
     );
@@ -507,6 +502,75 @@ async fn reject_generation(fact: AcpGenerationFact, store: &CallsStore) -> Resul
 }
 
 #[tokio::test]
+async fn independent_generation_costs_survive_prompt_and_archive_replay() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("calls.sqlite");
+    let store = CallsStore::prepare(&path).await?;
+    let parent = acp_terminal("acp:gen:1", true)?;
+    let key = parent.agent.clone();
+    let initial = acp_generation(&parent.record_id, 42, 120, true)?;
+    let mut measured = initial.clone();
+    let mut terminal: crate::TerminalObservation = serde_json::from_str(&initial.observation_json)?;
+    terminal.costs = super::test_support::estimated_usd("0.0000000000000000000000000001");
+    terminal.costs.actual = crate::CostAssessment {
+        value: crate::CostValue::Known {
+            amount: crate::Money {
+                currency: crate::Currency::new("EUR")?,
+                amount: crate::Decimal::from_str_exact("0.123456789987654321")?,
+            },
+            evidence: crate::CostEvidence::ProviderConfirmed,
+        },
+        ..Default::default()
+    };
+    measured.observation_json = serde_json::to_string(&terminal)?;
+
+    store.admit_acp_generation(initial.clone())?;
+    store.admit_acp_terminal(parent.clone())?;
+    store.admit_acp_generation(measured.clone())?;
+    let applied = flush_material(&store).await?;
+    assert!(
+        applied.failures.is_empty(),
+        "{applied:?}",
+        applied = applied.failures
+    );
+    let before = store.read_agent_material(&key).await?;
+    assert_eq!(before.totals.measured.output_tokens.known, 120);
+    assert_eq!(before.totals.estimated.output_tokens.known, 0);
+    assert_eq!(before.cost.standard.amounts[0].currency.as_str(), "USD");
+    assert_eq!(
+        before.cost.standard.amounts[0].known_amount,
+        crate::Decimal::from_str_exact("0.0000000000000000000000000001")?
+    );
+    assert_eq!(before.cost.actual.amounts[0].currency.as_str(), "EUR");
+    assert_eq!(
+        before.cost.actual.amounts[0].known_amount,
+        crate::Decimal::from_str_exact("0.123456789987654321")?
+    );
+    assert_eq!(
+        before
+            .cost
+            .actual
+            .coverage
+            .acp_prompts
+            .known_nonzero_records,
+        0
+    );
+
+    store.admit_acp_terminal(parent)?;
+    store.admit_acp_generation(initial)?;
+    store.admit_acp_generation(measured)?;
+    let replay = flush_material(&store).await?;
+    assert!(replay.failures.is_empty(), "{:?}", replay.failures);
+    assert_eq!(replay.revision, applied.revision);
+    store.close().await?;
+    let reopened = CallsStore::prepare(&path).await?;
+    let after = reopened.read_agent_material(&key).await?;
+    assert_eq!(after.cost, before.cost);
+    assert_eq!(after.totals, before.totals);
+    reopened.close().await
+}
+
+#[tokio::test]
 async fn invalid_terminal_is_rejected_in_its_savepoint_and_kind_owns_record_identity() -> Result<()>
 {
     use crate::{CostGroupBy, CostQuery, TerminalObservation};
@@ -528,7 +592,7 @@ async fn invalid_terminal_is_rejected_in_its_savepoint_and_kind_owns_record_iden
     store.admit_acp_terminal(acp_terminal("same-id", false)?)?;
     let batch = flush_material(&store).await?;
     assert!(
-        matches!(batch.failures.as_slice(), [(_, message)] if message.contains("durable identity"))
+        matches!(batch.failures.as_slice(), [(_, message, _)] if message.contains("durable identity"))
     );
     assert_cold_cost_summary(&store.writer.db, &owner).await?;
     let material = store.read_agent_material(&owner).await?;
@@ -650,7 +714,7 @@ async fn a_late_generation_retracts_the_settled_estimate() -> Result<()> {
     assert_eq!(
         scalar(
             db,
-            "SELECT quote(COUNT(*)) FROM performance_samples WHERE call_id='acp:gen:1'"
+            "SELECT quote(COUNT(*)) FROM call_performance_facts WHERE call_id='acp:gen:1'"
         )
         .await?,
         Some("0".to_owned()),
@@ -741,6 +805,178 @@ async fn assert_cold_cost_summary(db: &impl ConnectionTrait, agent: &CallAgentKe
 async fn flush_material(store: &CallsStore) -> Result<AppliedBatch> {
     let pending = drain_batch(&store.writer).into();
     apply_material_batch(&store.writer, &pending).await
+}
+
+#[tokio::test]
+async fn session_rollups_batch_by_effective_root_without_replaying_other_scopes() -> Result<()> {
+    use crate::{
+        AcpCostCoverageScope, AcpCostGap, AcpCostInterval, CostGroupBy, CostQuery, CostValue,
+        Currency, Decimal,
+    };
+
+    let trace = TraceCollector::default();
+    let _dispatch = tracing::dispatcher::set_default(&trace.dispatch());
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let tiny = Decimal::from_str_exact("0.0000000000000000000000000001")?;
+    for number in 1..=8 {
+        let root = format!("batch-root-{number:02}");
+        let bound = store.native_call_sink_for_agent(
+            "execution-root-is-not-the-session",
+            &format!("{root}-bound"),
+            None,
+            Some(CallIdentity::new(agent(&root, "same-member")?, "instance")?),
+        );
+        for copy in 0..2 {
+            let mut receipt = native_receipt(&format!("{root}-bound-{copy}"), 10, 0.0)?;
+            receipt.billing.accounting.costs =
+                super::test_support::estimated_usd(&Decimal::new(number, 4).to_string());
+            bound.try_admit_receipt(receipt_event(receipt)?)?;
+        }
+        let mut unbound = native_receipt(&format!("{root}-unbound"), 10, 0.0)?;
+        unbound.billing.purpose = None;
+        unbound.billing.accounting.costs = super::test_support::estimated_usd(&tiny.to_string());
+        let CostValue::Known { amount, .. } = &mut unbound.billing.accounting.costs.standard.value
+        else {
+            unreachable!()
+        };
+        amount.currency = Currency::new("EUR")?;
+        store
+            .native_call_sink(&root, &format!("{root}-unbound"), None)
+            .try_admit_receipt(receipt_event(unbound)?)?;
+    }
+    let mut report = cost(0.75, 1, AcpCostSessionOrigin::Fresh, "GBP", "batch-remote")?;
+    report.agent = agent("batch-root-02", "same-member")?;
+    report.thread_id = "batch-root-02-acp".into();
+    report.observation.coverage_scope =
+        AcpCostCoverageScope::LocalInterval(AcpCostInterval { start: 0, end: 1 });
+    store.admit_acp_cost(report)?;
+    let mut unknown = cost(
+        9.5,
+        1,
+        AcpCostSessionOrigin::Fresh,
+        "GBP",
+        "batch-unknown-coverage",
+    )?;
+    unknown.agent = agent("batch-root-03", "same-member")?;
+    unknown.thread_id = "batch-root-03-acp".into();
+    store.admit_acp_cost(unknown)?;
+    let applied = flush_material(&store).await?;
+    assert!(applied.failures.is_empty(), "{:?}", applied.failures);
+    store
+        .writer
+        .db
+        .execute_unprepared("INSERT INTO call_session_revisions VALUES('empty-tombstone',0)")
+        .await?;
+
+    trace.take("cost_scope_aggregate");
+    let rows = store.session_cost_rollups().await?;
+    let reads = trace.take("cost_scope_aggregate");
+    assert_eq!(
+        reads.len(),
+        1,
+        "expected one partitioned read, not one per root: {reads:?}"
+    );
+    assert!(reads[0].contains("partitioned=true"), "{reads:?}");
+    assert!(reads[0].contains("remote_selections=2"), "{reads:?}");
+    assert_eq!(rows.len(), 8);
+    for (index, row) in rows.iter().enumerate() {
+        let number = i64::try_from(index + 1)?;
+        assert_eq!(row.session_id, format!("batch-root-{number:02}"));
+        let expected_usd = Decimal::new(number * 2, 4);
+        let amounts = &row.costs.standard.amounts;
+        assert_eq!(amounts.len(), 2);
+        assert_eq!(
+            (amounts[0].currency.as_str(), amounts[0].known_amount),
+            ("EUR", tiny)
+        );
+        assert_eq!(
+            (amounts[1].currency.as_str(), amounts[1].known_amount),
+            ("USD", expected_usd)
+        );
+        assert_eq!(
+            row.costs
+                .standard
+                .coverage
+                .native_attempts
+                .known_nonzero_records,
+            3
+        );
+        assert_eq!(row.purpose_costs.len(), 2);
+        assert_eq!(row.purpose_costs[0].purpose, None);
+        assert_eq!(
+            row.purpose_costs[0].costs.standard.amounts[0].known_amount,
+            tiny
+        );
+        assert_eq!(row.purpose_costs[1].purpose.as_deref(), Some("turn"));
+        assert_eq!(
+            row.purpose_costs[1].costs.standard.amounts[0].known_amount,
+            expected_usd
+        );
+        if number == 2 {
+            let actual = &row.costs.actual.amounts;
+            assert_eq!(actual.len(), 1);
+            assert_eq!(
+                (actual[0].currency.as_str(), actual[0].known_amount),
+                ("GBP", Decimal::new(75, 2))
+            );
+        } else {
+            assert!(row.costs.actual.amounts.is_empty());
+        }
+        assert_eq!(
+            row.costs.actual.coverage.has_unresolved_reports,
+            number == 3
+        );
+        let session = pl_protocol::SessionId::new(&row.session_id)?;
+        assert_eq!(
+            store
+                .read_session_cost_rollup(Some(&session))
+                .await?
+                .rollup
+                .as_ref(),
+            Some(row)
+        );
+    }
+
+    let global = store
+        .read_cost_query(&CostQuery {
+            group_by: Some(CostGroupBy::Purpose),
+            include_report_details: true,
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(global.groups.len(), 2);
+    assert_eq!(
+        global.costs.standard.amounts[0].known_amount,
+        tiny * Decimal::from(8)
+    );
+    assert_eq!(
+        global.costs.standard.amounts[1].known_amount,
+        Decimal::new(72, 4)
+    );
+    let actual = &global.costs.actual;
+    assert_eq!(actual.amounts.len(), 1);
+    assert_eq!(
+        (
+            actual.amounts[0].currency.as_str(),
+            actual.amounts[0].known_amount
+        ),
+        ("GBP", Decimal::new(75, 2))
+    );
+    let unknown = actual
+        .coverage
+        .session_reports
+        .iter()
+        .find(|scope| scope.session.external_session_id == "batch-unknown-coverage")
+        .context("unresolved report evidence is still available")?;
+    assert!(unknown.covered_scope.is_none());
+    assert!(
+        unknown
+            .unresolved_scope
+            .contains(&AcpCostGap::UnspecifiedCoverage)
+    );
+    advance_processed(&store.writer, store.admitted_ticket());
+    store.close().await
 }
 
 #[tokio::test]
@@ -1256,7 +1492,7 @@ async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Re
     let db = &store.writer.db;
     db.execute_unprepared(
         "CREATE TABLE observed_rollup_writes (session_id TEXT NOT NULL);
-         CREATE TRIGGER observe_rollup_write AFTER INSERT ON session_cost_rollups BEGIN
+         CREATE TRIGGER observe_rollup_write AFTER INSERT ON call_session_revisions BEGIN
              INSERT INTO observed_rollup_writes VALUES (NEW.session_id);
          END;",
     )
@@ -1332,15 +1568,31 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
         ))
         .await?;
     }
+    let v13 = temp.path().join("v13.sqlite");
+    db.execute_raw(statement(
+        "VACUUM INTO ?",
+        vec![v13.to_str().context("fixture path")?.into()],
+    ))
+    .await?;
+    let earlier = temp.path().join("maintenance-1.sqlite");
+    let later = temp.path().join("maintenance-2.sqlite");
+    schema::prepare_schema_15_for_test(&db, temp.path()).await?;
+    for target in [&earlier, &later] {
+        db.execute_raw(statement(
+            "VACUUM INTO ?",
+            vec![target.to_str().context("fixture path")?.into()],
+        ))
+        .await?;
+    }
     db.close().await?;
 
-    let store = CallsStore::prepare(&path).await?;
+    let store = CallsStore::prepare(&v13).await?;
     let db = &store.writer.db;
     assert_eq!(
         scalar(db, "SELECT quote(schema_version) FROM calls_meta")
             .await?
             .as_deref(),
-        Some("15")
+        Some("16")
     );
     assert_cold_session_rollup(&store, "session").await?;
     assert_cold_session_rollup(&store, "unbound").await?;
@@ -1350,7 +1602,7 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
     store.close().await?;
     drop(store);
 
-    let db = raw_database(&path).await?;
+    let db = raw_database(&earlier).await?;
     db.execute_unprepared(
         "DROP TABLE session_cost_rollups; DROP TABLE agent_statistics;
          DROP INDEX acp_cost_reports_current; DROP INDEX acp_cost_reports_by_lease;
@@ -1374,7 +1626,7 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
     )
     .await?;
     db.close().await?;
-    let reopened = CallsStore::prepare(&path).await?;
+    let reopened = CallsStore::prepare(&earlier).await?;
     assert_eq!(reopened.session_cost_rollups().await?, migrated);
     assert_eq!(
         summary::read_material(&reopened.writer.db, None).await?,
@@ -1382,7 +1634,7 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
     );
     reopened.close().await?;
     drop(reopened);
-    let db = raw_database(&path).await?;
+    let db = raw_database(&later).await?;
     db.execute_unprepared(
         "ALTER TABLE session_cost_rollups DROP COLUMN committed_revision;
          ALTER TABLE session_cost_rollups DROP COLUMN aggregate_json;
@@ -1409,7 +1661,7 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
     )
     .await?;
     db.close().await?;
-    let reopened = CallsStore::prepare(&path).await?;
+    let reopened = CallsStore::prepare(&later).await?;
     assert_eq!(reopened.session_cost_rollups().await?, migrated);
     let cut = reopened
         .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("session")?))
@@ -1450,7 +1702,7 @@ async fn unbound_billing_retracts_only_committed_facts() -> Result<()> {
     db.execute_unprepared(
         "CREATE TABLE parent(id INTEGER PRIMARY KEY);
          CREATE TABLE probe(parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
-         CREATE TRIGGER reject_rollup_commit AFTER UPDATE ON session_cost_rollups BEGIN
+         CREATE TRIGGER reject_rollup_commit AFTER UPDATE ON call_session_revisions BEGIN
              INSERT INTO probe VALUES(1);
          END;",
     )
@@ -1545,7 +1797,7 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
     store.admit_acp_cost(report(0.3, 2, 2)?)?;
     let batch = flush_material(&store).await?;
     assert!(
-        matches!(batch.failures.as_slice(), [(_, message)] if message.contains("out of order"))
+        matches!(batch.failures.as_slice(), [(_, message, _)] if message.contains("out of order"))
     );
     assert_cold_cost_summary(db, &agent).await?;
 
@@ -1922,9 +2174,18 @@ async fn native_and_acp_share_admission_capacity_including_the_in_flight_batch()
 }
 
 #[tokio::test]
-async fn trimming_samples_keeps_the_full_ledger_and_accumulated_costs() -> Result<()> {
+async fn recent_performance_window_keeps_the_full_ledger_and_accumulated_costs() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
+    let mut old = native_receipt("old-thread-call", 25, 0.0)?;
+    old.turn_id = Some("old-turn".into());
+    old.billing.recorded_at = 100;
+    let old_id = old.billing.inference_id.clone();
+    let mut old_event = receipt_event(old)?;
+    old_event.turn_id = Some("old-turn".into());
+    store
+        .native_call_sink("root", "old-thread", None)
+        .try_admit_receipt(old_event)?;
     let sink = store.native_call_sink("root", "thread", None);
     for index in 0..(PERFORMANCE_SAMPLE_LIMIT + 5) {
         let _ = sink.try_admit_receipt(native_event(&format!("call-{index:04}"), 10, 0.01)?);
@@ -1934,13 +2195,19 @@ async fn trimming_samples_keeps_the_full_ledger_and_accumulated_costs() -> Resul
     let db = &store.writer.db;
     assert_eq!(
         scalar(db, "SELECT quote(COUNT(*)) FROM api_call_ledger").await?,
-        Some("3005".to_owned())
+        Some("3006".to_owned())
     );
     assert_eq!(
-        scalar(db, "SELECT quote(COUNT(*)) FROM performance_samples").await?,
-        Some("3000".to_owned())
+        scalar(db, "SELECT quote(COUNT(*)) FROM call_performance_facts").await?,
+        Some("3006".to_owned())
     );
-    assert_eq!(store.recent_performance_samples(5_000).await?.len(), 3_000);
+    let recent = store.recent_performance_samples(5_000).await?;
+    assert_eq!(recent.len(), 3_000);
+    assert!(!recent.iter().any(|sample| sample.call_id == old_id));
+    let speed = store.thread_usage("old-thread").await?.throughput;
+    assert_eq!(speed.turn_id, "old-turn");
+    assert_eq!(speed.completion_tokens, 25);
+    assert_eq!(speed.response_millis, 1_000);
     let rollup = &store.session_cost_rollups().await?[0];
     assert_eq!(rollup.costs.standard.amounts[0].currency.as_str(), "USD");
     assert_eq!(
@@ -1958,26 +2225,8 @@ async fn trimming_samples_keeps_the_full_ledger_and_accumulated_costs() -> Resul
 #[tokio::test]
 async fn native_append_reads_and_writes_bounded_material_at_each_history_size() -> Result<()> {
     const SAMPLES: usize = 2;
-    // Seed physical legacy facts without timing their import. The fixture has a real compact
-    // aggregate for those facts. Ordinary appends and cold reads use their actual entry points.
-    let seed_terminal = agent_read::legacy_unknown_terminal("seed".into(), None, 0);
-    let mut fixture_unit = cost_material::GroupedCosts::default();
-    fixture_unit.apply_terminal(&seed_terminal, false)?;
-    let scaled = |mut count: usize| -> Result<cost_material::GroupedCosts> {
-        let mut total = cost_material::GroupedCosts::default();
-        let mut power = fixture_unit.clone();
-        while count != 0 {
-            if count & 1 != 0 {
-                total.replace_aggregate(None, Some(&power))?;
-            }
-            count >>= 1;
-            if count != 0 {
-                let previous = power.clone();
-                power.replace_aggregate(None, Some(&previous))?;
-            }
-        }
-        Ok(total)
-    };
+    // Seed actual older calls; writer decisions must not depend on an accumulated
+    // usage or cost payload. The triggers below count only scope revision changes.
     for (history, members) in [(10, 1), (12, 3)] {
         let directory = tempfile::tempdir()?;
         let store = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
@@ -1988,30 +2237,27 @@ async fn native_append_reads_and_writes_bounded_material_at_each_history_size() 
                  SELECT 0 UNION ALL SELECT n+1 FROM calls WHERE n+1<?1
              )
              INSERT INTO api_call_ledger(
-                kind,inference_id,root_thread_id,thread_id,recorded_at,content_hash,billing_json,session_id,agent_id
+                kind,inference_id,root_thread_id,thread_id,recorded_at,content_hash,legacy_billing_evidence,session_id,agent_id
              )
              SELECT 'native','legacy-'||n,'bench','thread-'||(n%?2),0,'legacy','{}','bench','agent-'||(n%?2)
              FROM calls",
-            vec![i64::try_from(history)?.into(), i64::try_from(members)?.into()],
+            vec![i64::from(history).into(), i64::from(members).into()],
         )).await?;
-        let per_agent = scaled(history / members)?;
-        let usage = serde_json::to_string(&crate::AgentUsageAccumulator::default())?;
-        let costs = serde_json::to_string(&per_agent)?;
         for id in 0..members {
             tx.execute_raw(statement(
-                "INSERT INTO agent_statistics(session_id,agent_id,usage_json,cost_json,committed_revision)
-                 VALUES('bench',?,?,?,0)",
-                vec![format!("agent-{id}").into(), usage.clone().into(), costs.clone().into()],
+                "INSERT INTO call_agent_revisions(session_id,agent_id,revision) VALUES('bench',?,0)",
+                vec![format!("agent-{id}").into()],
             )).await?;
         }
-        cost_material::write_session_costs(&tx, "bench", &scaled(history)?, 0).await?;
+        tx.execute_unprepared("INSERT INTO call_session_revisions VALUES('bench',0)")
+            .await?;
         tx.commit().await?;
 
         db.execute_unprepared(
             "CREATE TABLE aggregate_writes(scope TEXT NOT NULL);
-             CREATE TRIGGER count_agent_writes AFTER UPDATE ON agent_statistics BEGIN
+             CREATE TRIGGER count_agent_writes AFTER UPDATE ON call_agent_revisions BEGIN
                 INSERT INTO aggregate_writes VALUES('agent'); END;
-             CREATE TRIGGER count_session_writes AFTER UPDATE ON session_cost_rollups BEGIN
+             CREATE TRIGGER count_session_writes AFTER UPDATE ON call_session_revisions BEGIN
                 INSERT INTO aggregate_writes VALUES('session'); END",
         )
         .await?;
@@ -2224,9 +2470,9 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
         db.execute_unprepared(
             "CREATE TABLE IF NOT EXISTS acp_probe_writes(scope TEXT);
              DELETE FROM acp_probe_writes;
-             CREATE TRIGGER IF NOT EXISTS acp_probe_agent AFTER UPDATE ON agent_statistics
+             CREATE TRIGGER IF NOT EXISTS acp_probe_agent AFTER UPDATE ON call_agent_revisions
              BEGIN INSERT INTO acp_probe_writes VALUES('agent'); END;
-             CREATE TRIGGER IF NOT EXISTS acp_probe_session AFTER UPDATE ON session_cost_rollups
+             CREATE TRIGGER IF NOT EXISTS acp_probe_session AFTER UPDATE ON call_session_revisions
              BEGIN INSERT INTO acp_probe_writes VALUES('session'); END;
              CREATE TRIGGER IF NOT EXISTS acp_probe_remote AFTER UPDATE ON acp_cost_selections
              BEGIN INSERT INTO acp_probe_writes VALUES('remote'); END;",
@@ -2288,13 +2534,16 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
                 .iter()
                 .any(|line| line.contains("cost_query_ledger"))
         );
-        assert_eq!(
-            observed_queries
-                .iter()
-                .filter(|line| line.contains("committed_cost_query")
-                    && line.contains("material_rows=1"))
-                .count(),
-            6
+        let scoped_reads: Vec<_> = observed_queries
+            .iter()
+            .filter(|line| line.contains("cost_scope_aggregate"))
+            .collect();
+        assert_eq!(scoped_reads.len(), 6, "{scoped_reads:?}");
+        assert!(
+            scoped_reads.iter().all(|line| {
+                line.contains("direct_groups=0") && line.contains("remote_selections=1")
+            }),
+            "{scoped_reads:?}"
         );
 
         let writes = cells(db, "SELECT quote(scope),quote(COUNT(*)) FROM acp_probe_writes GROUP BY scope ORDER BY scope", 2).await?;
@@ -2440,7 +2689,10 @@ async fn schema_14_v3_migrates_remote_history_measurements_and_tombstones_atomic
 
     let store = CallsStore::prepare(&path).await?;
     let db = &store.writer.db;
-    assert_eq!(scalar(db, applied_sql).await?, applied_before);
+    let applied_after = scalar(db, applied_sql).await?.context("applied versions")?;
+    let applied_before = applied_before.context("fixture versions")?;
+    assert!(applied_after.starts_with(&applied_before));
+    assert!(applied_after.contains("m20261222_000014_calls_compact_facts@"));
     let owner = agent("session-1", "agent-1")?;
     let cut = store.read_agent_material(&owner).await?;
     assert_eq!(cut.totals.measured.output_tokens.known, 120);
@@ -2764,7 +3016,7 @@ async fn a_generation_may_precede_its_prompt_terminal_and_suppresses_the_estimat
     assert_eq!(
         scalar(
             &store.writer.db,
-            "SELECT quote(COUNT(*)) FROM performance_samples WHERE call_id='acp:gen:1'"
+            "SELECT quote(COUNT(*)) FROM call_performance_facts WHERE call_id='acp:gen:1'"
         )
         .await?,
         Some("0".to_owned())
@@ -2809,23 +3061,11 @@ async fn generation_replay_is_a_no_op_and_a_settled_field_change_conflicts() -> 
         after_conflict.totals.measured.output_tokens.known,
         settled.totals.measured.output_tokens.known
     );
+    // This test drives the transaction helper directly, not the writer's loss publisher.
+    // Rejected material cannot change the already committed measurement.
     assert_eq!(
-        after_conflict.totals.measured.output_tokens.completeness,
-        crate::Completeness::Partial
-    );
-    assert!(
-        after_conflict
-            .totals
-            .measured
-            .output_tokens
-            .reasons
-            .contains(crate::CoverageReason::LedgerAdmissionGap)
-    );
-    assert!(
-        after_conflict
-            .admission_gaps
-            .iter()
-            .any(|gap| gap.reason == crate::AdmissionGapReason::Conflict && gap.count >= 1)
+        after_conflict.totals.measured.output_tokens,
+        settled.totals.measured.output_tokens
     );
     store.close().await
 }
@@ -3086,8 +3326,8 @@ async fn same_second_rounds_resolve_the_newest_sequence() -> Result<()> {
     for record in [older, newer] {
         db.execute_raw(statement(
             "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
-                content_hash,billing_json,session_id,agent_id,instance_id,observation_json)
-             VALUES('acp',?,'root','acp-thread','run-1',100,?,NULL,'session-1','agent-1','instance-1',?)",
+                content_hash,session_id,agent_id,instance_id,observation_json)
+             VALUES('acp',?,'root','acp-thread','run-1',100,?,'session-1','agent-1','instance-1',?)",
             vec![
                 record.into(),
                 format!("hash-{record}").into(),
@@ -3106,9 +3346,9 @@ async fn same_second_rounds_resolve_the_newest_sequence() -> Result<()> {
     ) -> Result<()> {
         db.execute_raw(statement(
             "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
-                content_hash,billing_json,session_id,agent_id,instance_id,observation_json,
+                content_hash,session_id,agent_id,instance_id,observation_json,
                 agy_account_id,agy_conversation_id,agy_generation_index,acp_parent_record_id)
-             VALUES('acp',?,'root','acp-thread','run-1',?,?,NULL,'session-1','agent-1','instance-1',?,
+             VALUES('acp',?,'root','acp-thread','run-1',?,?,'session-1','agent-1','instance-1',?,
                 'agy','conversation-uuid',?,?)",
             vec![
                 record.into(),
@@ -3305,7 +3545,8 @@ async fn a_terminal_arriving_after_details_must_match_their_run() -> Result<()> 
 }
 
 #[tokio::test]
-async fn legacy_carry_survives_new_receipt_rebuild_and_retracts_on_thread_delete() -> Result<()> {
+async fn legacy_carry_survives_new_receipts_and_reopen_and_retracts_on_thread_delete() -> Result<()>
+{
     use any_agent::thread::ApiCallEventSink as _;
 
     let temp = tempfile::tempdir()?;
@@ -3440,38 +3681,43 @@ async fn legacy_carry_survives_new_receipt_rebuild_and_retracts_on_thread_delete
     assert_eq!(thread_after_add.totals.inference_count, 3);
     assert!(thread_after_add.diagnostics.legacy_unknown);
 
-    // Re-run rebuild_from_ledger: must be 100% idempotent on BOTH Thread AND Agent reads.
-    let changed = usage::rebuild_from_ledger(&store.writer.db).await?;
-    assert!(!changed, "repeated rebuild must be strictly idempotent");
-    let thread_after_rebuild = native::read_thread_usage(&store.writer.db, "thread-old").await?;
+    // Current startup must not rebuild or accumulate any derived state.
+    // Reopen and compare both consumers and the immutable historical carry.
+    let carry_sql = "SELECT carry_json FROM legacy_usage_carry WHERE thread_id='thread-old'";
+    let carry_before = scalar(&store.writer.db, carry_sql)
+        .await?
+        .context("historical carry")?;
+    store.close().await?;
+    let store = CallsStore::open(&path).await?;
+    let carry_after = scalar(&store.writer.db, carry_sql).await?;
+    assert_eq!(carry_after.as_deref(), Some(carry_before.as_str()));
+    let thread_after_reopen = native::read_thread_usage(&store.writer.db, "thread-old").await?;
     assert_eq!(
-        thread_after_rebuild.totals.prompt_tokens,
+        thread_after_reopen.totals.prompt_tokens,
         thread_after_add.totals.prompt_tokens
     );
     assert_eq!(
-        thread_after_rebuild.totals.completion_tokens,
+        thread_after_reopen.totals.completion_tokens,
         thread_after_add.totals.completion_tokens
     );
     assert_eq!(
-        thread_after_rebuild.totals.inference_count,
+        thread_after_reopen.totals.inference_count,
         thread_after_add.totals.inference_count
     );
-    assert!(thread_after_rebuild.diagnostics.legacy_unknown);
-    let after_rebuild = store.read_agent_material(&key).await?;
+    assert!(thread_after_reopen.diagnostics.legacy_unknown);
+    let after_reopen = store.read_agent_material(&key).await?;
+    assert_eq!(after_reopen.committed_revision, combined.committed_revision);
     assert_eq!(
-        after_rebuild.totals.measured.input_tokens.known,
+        after_reopen.totals.measured.input_tokens.known,
         combined.totals.measured.input_tokens.known
     );
     assert_eq!(
-        after_rebuild.totals.measured.output_tokens.known,
+        after_reopen.totals.measured.output_tokens.known,
         combined.totals.measured.output_tokens.known
     );
-    store.close().await?;
-
-    // Reopen with live writer and delete `thread-old`: MUST retract BOTH `new-on-old` AND
+    // Delete `thread-old`: MUST retract BOTH `new-on-old` AND
     // `legacy_usage_carry`, even though `thread-old` now has raw native ledger rows! Sibling
     // `thread-keep` remains exact!
-    let store = CallsStore::open(&path).await?;
     store.delete_threads(&["thread-old".to_owned()]).await?;
     let after_delete = store.read_agent_material(&key).await?;
     let carry_left = store
@@ -3527,59 +3773,48 @@ async fn legacy_carry_survives_new_receipt_rebuild_and_retracts_on_thread_delete
 }
 
 #[tokio::test]
-async fn shutdown_drains_gap_only_in_flight_and_pending_and_reports_unrecoverable_failure()
--> Result<()> {
-    // (d) Unstarted writer with gap-only work (prior in_flight + pending) drains completely on close.
+async fn new_gap_observations_are_local_and_never_write_legacy_evidence() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("calls.sqlite");
     let store = CallsStore::prepare(&path).await?;
     let a = agent("s", "gap-only")?;
     {
         let mut progress = store.writer.progress();
-        progress.gap_records.record(
-            Some(&a),
-            crate::AdmissionGapReason::QueueFull,
-            Some("g1"),
-            10,
-        );
-        let _ = progress.gap_records.take_batch().expect("in_flight batch");
-        progress.gap_records.record(
-            Some(&a),
-            crate::AdmissionGapReason::QueueFull,
-            Some("g2"),
-            20,
-        );
+        progress
+            .gap_records
+            .record(Some(&a), crate::AdmissionGapReason::QueueFull);
+        progress
+            .gap_records
+            .record(Some(&a), crate::AdmissionGapReason::QueueFull);
     }
+    let live = store.read_agent_material(&a).await?;
+    assert_eq!(live.admission_gaps.len(), 1);
+    assert_eq!(live.admission_gaps[0].count, 2);
+    assert_eq!(
+        scalar(
+            &store.writer.db,
+            "SELECT quote(COUNT(*)) FROM statistics_admission_gaps"
+        )
+        .await?,
+        Some("0".into())
+    );
     store.close().await?;
 
     let reopened = CallsStore::open(&path).await?;
     let mat = reopened.read_agent_material(&a).await?;
-    assert_eq!(mat.admission_gaps.len(), 1);
-    assert_eq!(mat.admission_gaps[0].count, 2);
+    assert!(mat.admission_gaps.is_empty());
+    reopened.writer.db.execute_raw(statement(
+        "INSERT INTO statistics_admission_gaps(session_id,agent_id,reason,gap_count,first_at,last_at)
+         VALUES(?,?,?,?,?,?)",
+        vec!["s".into(), "gap-only".into(), "conflict".into(), 3i64.into(), 10i64.into(), 20i64.into()],
+    )).await?;
+    let historical = reopened.read_agent_material(&a).await?;
+    assert_eq!(historical.admission_gaps.len(), 1);
+    assert_eq!(
+        historical.admission_gaps[0].reason,
+        crate::AdmissionGapReason::Conflict
+    );
+    assert_eq!(historical.admission_gaps[0].count, 3);
     reopened.close().await?;
-
-    // (e) Unrecoverable SQLite write failure during shutdown returns explicit Err (never clean!).
-    let temp2 = tempfile::tempdir()?;
-    let path2 = temp2.path().join("calls-fail.sqlite");
-    let failing = CallsStore::prepare(&path2).await?;
-    failing
-        .writer
-        .db
-        .execute_unprepared(
-            "CREATE TRIGGER reject_shutdown_gap BEFORE INSERT ON statistics_admission_gaps
-             BEGIN SELECT RAISE(ABORT, 'disk full during shutdown'); END;",
-        )
-        .await?;
-    failing.writer.record_admission_loss_detailed(
-        Some(&a),
-        None,
-        crate::AdmissionGapReason::WriterClosed,
-        Some("lost-1"),
-    );
-    let err = failing.close().await;
-    assert!(
-        err.is_err(),
-        "unrecoverable gap drain failure must return explicit Err on shutdown"
-    );
     Ok(())
 }

@@ -148,7 +148,9 @@ History 分级读的扩展性以只存在于测试中的自定义契约证明。
 
 ## 24.5 显式统计管线性能基准
 
-统计写入与读取性能使用 `pl-studio-runtime` 中由 `benchmarks` 特性门控的独立 Criterion 基准，不纳入日常 CI 门禁：
+原生人工验收使用 `cargo xtask manual-gui --preset statistics --inspect`。连接官方 Dart MCP，在隔离项目中分别发送 `Local statistics fast response` 和 `Local statistics paced response`，核对会话、Agent 和设置页的费用、性能与调用记录。输入 `done` 后等待同一数据目录重新启动，重新连接并核对历史，再输入 `done`。两次正常退出和前后明细计数一致不能替代人工看图；本地模拟响应也不证明真实供应商的计价。
+
+对比单份明细与旧版时，使用相同历史规模，检查局部查询的 `EXPLAIN QUERY PLAN`、写入、热会话、排行和全历史读取；区分进程内采集遗漏与历史缺口。统计写入与读取性能使用 `pl-studio-runtime` 中由 `benchmarks` 特性门控的独立 Criterion 基准，不纳入日常 CI 门禁：
 
 ```sh
 cargo bench --locked -p pl-studio-runtime --features benchmarks --bench statistics_pipeline -- --save-baseline before

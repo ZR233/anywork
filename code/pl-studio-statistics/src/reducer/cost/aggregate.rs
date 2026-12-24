@@ -451,6 +451,21 @@ impl CostReducer {
 }
 
 impl SelectedCosts {
+    /// One group of identical, independently selected assessments from SQLite.
+    #[cfg(feature = "ledger")]
+    pub(crate) fn from_uncovered_assessment(
+        unit: ObservationUnit,
+        kind: CostKind,
+        value: &CostValue,
+        copies: u64,
+    ) -> Self {
+        let mut summary = SummaryFold::default();
+        summary
+            .dimension(kind)
+            .assessment(unit, value, false, copies);
+        summary.selected()
+    }
+
     /// Select an individual terminal's assessments when no cumulative report can cover it.
     pub fn from_uncovered_terminal(terminal: &TerminalObservation) -> Self {
         Self::from_terminal_selection(terminal, |_| false)
@@ -625,18 +640,54 @@ impl TotalsFold {
     }
 
     fn terminal(&mut self, terminal: &TerminalObservation, kind: CostKind, suppressed: bool) {
-        let unit = match terminal.unit {
+        self.assessment(
+            terminal.unit,
+            &terminal.costs.get(kind).value,
+            suppressed,
+            1,
+        );
+    }
+
+    fn assessment(
+        &mut self,
+        unit: ObservationUnit,
+        value: &CostValue,
+        suppressed: bool,
+        copies: u64,
+    ) {
+        let unit = match unit {
             ObservationUnit::ApiAttempt => &mut self.coverage.native_attempts,
             ObservationUnit::AcpPrompt => &mut self.coverage.acp_prompts,
-            // Generation details never enter cost attribution; their prompt owns cost.
-            ObservationUnit::AcpGeneration => return,
+            ObservationUnit::AcpGeneration => {
+                // Independent generation charges are not prompt coverage.
+                // Unknown dimensions on a generation must not create a second gap.
+                let (currency, amount) = match value {
+                    CostValue::Known { amount, .. } => (Some(&amount.currency), amount.amount),
+                    CostValue::Zero { currency, .. } => (currency.as_ref(), Decimal::ZERO),
+                    CostValue::Unknown { .. } => return,
+                };
+                if let Some(currency) = currency
+                    && self
+                        .amounts
+                        .apply_amount_copies(currency, amount, cost_rank(value) == 2, copies, false)
+                        .is_err()
+                {
+                    self.coverage.arithmetic_gap = true;
+                    return;
+                }
+                if amount.is_zero() {
+                    self.session_zero = true;
+                } else {
+                    self.session_nonzero = true;
+                }
+                return;
+            }
         };
         let gap = &mut self.coverage.arithmetic_gap;
         if suppressed {
-            bump(&mut unit.covered_by_session_report, gap);
+            bump_by(&mut unit.covered_by_session_report, copies, gap);
             return;
         }
-        let value = &terminal.costs.get(kind).value;
         let confirmed = cost_rank(value) == 2;
         let (currency, amount) = match value {
             CostValue::Known { amount, .. } if amount.amount >= Decimal::ZERO => {
@@ -644,33 +695,33 @@ impl TotalsFold {
             }
             CostValue::Zero { currency, .. } => (currency.as_ref(), Decimal::ZERO),
             CostValue::Known { .. } | CostValue::Unknown { .. } => {
-                bump(&mut unit.unknown_records, gap);
-                bump(&mut self.coverage.unknown_records, gap);
+                bump_by(&mut unit.unknown_records, copies, gap);
+                bump_by(&mut self.coverage.unknown_records, copies, gap);
                 return;
             }
         };
         if let Some(currency) = currency
             && self
                 .amounts
-                .apply_amount(currency, amount, confirmed, false)
+                .apply_amount_copies(currency, amount, confirmed, copies, false)
                 .is_err()
         {
             *gap = true;
-            bump(&mut unit.unknown_records, gap);
-            bump(&mut self.coverage.unknown_records, gap);
+            bump_by(&mut unit.unknown_records, copies, gap);
+            bump_by(&mut self.coverage.unknown_records, copies, gap);
             return;
         }
         if amount.is_zero() {
-            bump(&mut unit.zero_cost_records, gap);
-            bump(&mut self.coverage.zero_cost_records, gap);
+            bump_by(&mut unit.zero_cost_records, copies, gap);
+            bump_by(&mut self.coverage.zero_cost_records, copies, gap);
         } else {
-            bump(&mut unit.known_nonzero_records, gap);
-            bump(&mut self.coverage.known_nonzero_records, gap);
+            bump_by(&mut unit.known_nonzero_records, copies, gap);
+            bump_by(&mut self.coverage.known_nonzero_records, copies, gap);
         }
         if confirmed {
-            bump(&mut unit.confirmed_records, gap);
+            bump_by(&mut unit.confirmed_records, copies, gap);
         } else {
-            bump(&mut unit.estimated_records, gap);
+            bump_by(&mut unit.estimated_records, copies, gap);
         }
     }
 
@@ -782,7 +833,11 @@ impl TotalsFold {
 }
 
 fn bump(counter: &mut u64, arithmetic_gap: &mut bool) {
-    if let Some(value) = counter.checked_add(1) {
+    bump_by(counter, 1, arithmetic_gap);
+}
+
+fn bump_by(counter: &mut u64, count: u64, arithmetic_gap: &mut bool) {
+    if let Some(value) = counter.checked_add(count) {
         *counter = value;
     } else {
         *arithmetic_gap = true;

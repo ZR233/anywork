@@ -59,8 +59,11 @@ impl Ingress {
 
     /// `stopping` 单调且在队列锁内设置：受理因停机失败后它一定为真；否则只能是队列满。
     fn classify(&self, error: anyhow::Error) -> StatisticsAdmissionError {
-        if self.calls.is_stopping() || error.to_string().contains("deleted") {
-            tracing::debug!(%error, "statistics admission rejected because the writer is stopping or agent deleted");
+        if let Some(reason) = error.downcast_ref::<StatisticsAdmissionError>() {
+            return *reason;
+        }
+        if self.calls.is_stopping() {
+            tracing::debug!(%error, "statistics admission rejected because the writer is stopping");
             StatisticsAdmissionError::Closed
         } else {
             tracing::warn!(%error, "statistics admission rejected");
