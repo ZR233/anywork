@@ -69,8 +69,8 @@ const TOOL_PROMPT: &str = "Call the run_code tool exactly once with this Lua pro
      sleep(8000)\nreturn 'waited'\n\
      Do not call any other tool and never call tools in parallel. After the tool returns, \
      summarize what happened in one short sentence.";
-const TOOL_INSERT_PROMPT: &str = "Additional instruction from the user: your final answer must \
-     contain the exact token INSERT-OK.";
+const TOOL_INSERT_PROMPT: &str = "Let the current program finish. Do not start, cancel, or poll \
+     any tools. Include the exact token INSERT-OK in your final answer after its result arrives.";
 /// Bootstrap plus the steps of one inserted Turn. Every request may still spend the runtime's
 /// bounded retry allowance, so the ceiling counts physical attempts, not domain requests.
 const MAX_REQUESTS: u32 = 5;
@@ -613,6 +613,12 @@ async fn read_history(runtime: &StudioRuntime, id: &str) -> Result<HistoryFacts>
                         .call_id
                         .clone()
                         .context("missing tool invocation id")?;
+                    println!(
+                        "tool seq={} kind={} tool={:?}",
+                        event.seq,
+                        event.kind.as_str(),
+                        event.tool_name
+                    );
                     if event.kind == HistoryEventKind::ToolCalled {
                         facts.tool_started.push((event.seq, call));
                     } else {
@@ -628,7 +634,8 @@ async fn read_history(runtime: &StudioRuntime, id: &str) -> Result<HistoryFacts>
                                     outcome: ChatTerminalOutcome::Completed
                                 }
                             ),
-                            "tool did not complete successfully"
+                            "tool {:?} did not complete successfully: {state:?}",
+                            event.tool_name
                         );
                         facts.tool_completed.push((event.seq, call));
                     }
