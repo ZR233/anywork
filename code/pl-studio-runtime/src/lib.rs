@@ -219,3 +219,8 @@ pub mod observation {
         TypedSessionCostsObservation,
     };
 }
+
+// Explicit support for the isolated disabled-migration regression target only.
+#[cfg(feature = "migration-test-support")]
+#[doc(hidden)]
+pub use studio::migration_test_support;

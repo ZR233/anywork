@@ -80,3 +80,7 @@ pub(crate) async fn registered_test_store(
     store.product().persist_directory_summaries(&delta).await?;
     Ok(store)
 }
+
+#[cfg(any(test, feature = "migration-test-support"))]
+#[doc(hidden)]
+pub mod migration_test_support;

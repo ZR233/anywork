@@ -19,8 +19,14 @@ history-migration = ["pl-studio-migration/history-migration"]
 config-document-migration = ["pl-studio-config/config-document-migration", "pl-studio-migration/config-document-migration"]
 # Gates frozen product-record codecs; the current owner still validates every row.
 product-state-migration = ["pl-studio-migration/product-state-migration"]
+# Isolated disabled-migration scenarios; does not enable migrations or bot support.
+migration-test-support = []
 live-tests = []
 benchmarks = ["dep:criterion", "pl-studio-statistics/benchmarks", "pl-studio-session/test-support"]
+
+[[test]]
+name = "migration_disabled"
+required-features = ["migration-test-support"]
 
 [[test]]
 name = "live_model_switch"
