@@ -412,11 +412,9 @@ mod tests {
         model
     }
 
-    #[test]
-    fn probe_publishes_admission_only_after_validation_and_durable_cache_write()
-    -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        let id = AccountId::new("chatgpt-publication")?;
+    fn subscription_account(
+        home: &tempfile::TempDir,
+    ) -> anyhow::Result<pl_model::config::AccountConfig> {
         let mut account = builtin_account_catalog()?
             .templates
             .into_iter()
@@ -456,6 +454,45 @@ mod tests {
             home.path().join("account.lock"),
         )?);
         account.chatgpt_credentials = Some(record);
+        Ok(account)
+    }
+
+    #[test]
+    fn transient_subscription_preserves_only_a_bound_in_memory_inventory() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut account = subscription_account(&home)?;
+        let id = AccountId::new("transient-subscription")?;
+        let query = ModelCatalogQuery::for_account(&account)?;
+        let model = observed("transient-model");
+        account.set_chatgpt_catalog_overlay(query.identity(), vec![model.clone()])?;
+        let mut desired = StudioConfig::default_config()?;
+        desired.models.accounts.insert(id.clone(), account);
+        let disk = crate::model_catalog::reconcile(
+            Some(home.path()),
+            &desired,
+            &Default::default(),
+            1,
+            Ok,
+        )?;
+        let persistent = super::super::effective_runtime_config(&desired, &disk, None)?;
+        assert!(!persistent.models.accounts[&id].has_model_catalog_overlay());
+
+        let observations =
+            crate::model_catalog::reconcile(None, &desired, &Default::default(), 1, Ok)?;
+        let mut effective = super::super::effective_runtime_config(&desired, &observations, None)?;
+        super::super::commit_staged_catalogs(&mut effective)?;
+        let account = &effective.models.accounts[&id];
+        assert!(account.has_model_catalog_overlay());
+        account.to_endpoint()?.validate_chatgpt_binding(&model)?;
+        Ok(())
+    }
+
+    #[test]
+    fn probe_publishes_admission_only_after_validation_and_durable_cache_write()
+    -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let id = AccountId::new("chatgpt-publication")?;
+        let mut account = subscription_account(&home)?;
         let identity = ModelCatalogQuery::for_account(&account)?
             .identity()
             .to_owned();
