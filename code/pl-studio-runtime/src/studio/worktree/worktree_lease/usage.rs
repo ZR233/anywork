@@ -248,24 +248,38 @@ impl WorktreeLeaseOwner {
         endpoint: WorkspaceEndpoint,
     ) -> Result<WorkspaceUsageLease> {
         let mut state = lock_state(&self.state);
+        // A restored worktree already has a physical identity. Keep it pinned through
+        // assign_workspace's recheck, including if the removal finishes first.
+        // New, unbound and relocating checkouts still need endpoint-wide protection.
+        let target = match state.workspace.resources.get(owner) {
+            Some(UsageTarget::Assigned(identity))
+                if identity.endpoint == endpoint
+                    && state.entries.get(owner).is_some_and(|entry| {
+                        identity.matches_root(&entry.lease.path)
+                            && !super::super::migration::needs_remote_move(&entry.lease)
+                    }) =>
+            {
+                UsageTarget::Assigned(identity.clone())
+            }
+            _ => UsageTarget::Resolving(endpoint),
+        };
         let deleting = state
             .workspace
             .removals
             .values()
-            .filter(|(_, identity)| identity.endpoint == endpoint)
+            .filter(|(_, identity)| target.may_use(identity))
             .map(|(owner, _)| owner.clone())
             .collect::<Vec<_>>();
         ensure!(
             deleting.is_empty(),
-            "workspace resolution is temporarily sealed for removal by agents: {}",
-            deleting.join(", ")
+            super::WorkspaceRemovalBusy(deleting.join(", "))
         );
         let serial = state.workspace.next()?;
         state.workspace.active.insert(
             serial,
             Usage {
                 owner: owner.into(),
-                target: UsageTarget::Resolving(endpoint),
+                target,
                 purpose: UsagePurpose::Execution,
             },
         );

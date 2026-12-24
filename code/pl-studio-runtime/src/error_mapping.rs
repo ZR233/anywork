@@ -61,6 +61,12 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
     }) {
         return StudioError::new(StudioErrorCode::Storage, error.to_string(), false);
     }
+    if error
+        .chain()
+        .any(|cause| cause.is::<crate::studio::WorkspaceRemovalBusy>())
+    {
+        return StudioError::new(StudioErrorCode::Busy, "工作树正在清理，请稍后重试。", true);
+    }
     if let Some(error) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<crate::agent::worktree::WorktreeError>())

@@ -11,6 +11,10 @@ pub(crate) use usage::WeakWorkspaceUsageLease;
 pub(in crate::studio) use usage::WorkspaceCloseSeal;
 pub use usage::WorkspaceUsageLease;
 
+#[derive(Debug, thiserror::Error)]
+#[error("workspace resolution is temporarily sealed for removal by agents: {0}")]
+pub(crate) struct WorkspaceRemovalBusy(String);
+
 #[cfg(test)]
 mod migration;
 
