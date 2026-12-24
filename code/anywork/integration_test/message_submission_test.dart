@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/frb_startup_host.dart';
@@ -18,6 +19,7 @@ import 'package:anywork/src/infrastructure/frb/statistics/frb_agent_statistics_p
 import 'package:anywork/src/infrastructure/frb/studio_api.dart';
 import 'package:anywork/src/infrastructure/frb/studio_update_api.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
@@ -564,6 +566,45 @@ void main() {
             },
         ],
       },
+    );
+    final answers = observed.main.whereType<TimelineAssistantText>().where(
+      (item) => item.turnId == completedTurn.turnId,
+    );
+    final progress = answers.firstWhere(
+      (item) => item.text.contains(_firstReply),
+    );
+    final answer = answers.firstWhere(
+      (item) => item.text.contains(_secondReply),
+    );
+    await observed.revealSingle(progress);
+    expect(
+      tester
+          .widget<ChatItemView>(observed.itemRow(progress.id))
+          .item
+          .showsTextCopy,
+      isFalse,
+    );
+    await observed.revealSingle(answer);
+    final copy = find.byKey(
+      StudioDriverKeys.timelineContentCopyWindow(answer.id, 'body'),
+    );
+    await until(
+      () => copy.evaluate().isNotEmpty,
+      'final reply receives completion metadata',
+    );
+    final answerRow = observed.itemRow(answer.id);
+    expect(tester.widget<ChatItemView>(answerRow).item.completedAt, isNotNull);
+    expect(copy.hitTestable(), findsNothing);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(answerRow));
+    await until(
+      () => copy.hitTestable().evaluate().isNotEmpty,
+      'hover reveals final reply actions',
+    );
+    await mouse.removePointer();
+    await until(
+      () => copy.hitTestable().evaluate().isEmpty,
+      'leaving hides final reply actions',
     );
     expect(
       observed.main.whereType<TimelineTurnOutcome>().where(

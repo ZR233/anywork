@@ -113,6 +113,10 @@ void main() {
       // gesture should request the next page.
       position.jumpTo(position.maxScrollExtent);
       await tester.pumpAndSettle();
+      // The lazy list first estimates the extent from the visible messages.
+      // Align the actual oldest row once its variable height is known.
+      await tester.ensureVisible(find.byKey(ValueKey(initialIds.first)));
+      await tester.pumpAndSettle();
       expect(_rowIds(tester), initialIds);
       expect(position.extentAfter, 0);
       final initialExtent = position.maxScrollExtent;

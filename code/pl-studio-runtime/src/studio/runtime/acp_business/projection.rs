@@ -3,6 +3,15 @@ use pl_acp::session as sdk;
 
 pub(super) fn entry_change(change: sdk::EntryChange) -> AcpEntryChange {
     match change {
+        sdk::EntryChange::FinalText {
+            index,
+            part,
+            completed_at_ms,
+        } => AcpEntryChange::FinalText {
+            index,
+            part,
+            completed_at_ms,
+        },
         sdk::EntryChange::Message {
             index,
             part,

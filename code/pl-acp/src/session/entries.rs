@@ -65,6 +65,12 @@ pub struct HistoryText {
 /// A change at a stable, zero-based position in the current session instance.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntryChange {
+    /// Marks an existing text part after its prompt ended successfully.
+    FinalText {
+        index: u64,
+        part: u64,
+        completed_at_ms: i64,
+    },
     /// Append these blocks to the given part of a message.
     Message {
         index: u64,
@@ -144,11 +150,21 @@ enum Entry {
     Other(Stamped<SessionUpdate>),
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FinalText {
+    pub index: usize,
+    pub part: usize,
+    pub completed_at_ms: i64,
+}
+
 #[derive(Default)]
 pub(super) struct Thread {
     entries: Vec<Entry>,
     tool_indices: HashMap<ToolCallId, usize>,
     message_boundary: usize,
+    last_text: Option<(usize, usize)>,
+    // Ordered after all entries of the prompt, without occupying a display row.
+    completions: HashMap<usize, (Position, FinalText)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -156,9 +172,11 @@ pub(super) struct Cursor {
     pub(super) entry: usize,
     part: usize,
     chunk: usize,
+    completion_read: bool,
 }
 
 pub(super) enum Item {
+    Completion(FinalText),
     Chunk {
         index: usize,
         part: usize,
@@ -269,6 +287,7 @@ impl Thread {
         blocks: Vec<ContentBlock>,
         client_input_id: Option<Arc<str>>,
     ) {
+        self.last_text = None;
         if !blocks.is_empty() {
             self.entries.push(Entry::User {
                 part: Part {
@@ -296,10 +315,13 @@ impl Thread {
     }
 
     pub(super) fn start_prompt_without_user_entry(&mut self) {
+        self.last_text = None;
         self.message_boundary = self.entries.len();
     }
 
     pub(super) fn message(&mut self, position: Position, kind: EntryKind, chunk: ContentChunk) {
+        let has_text = kind == EntryKind::Text
+            && matches!(&chunk.content, ContentBlock::Text(text) if !text.text.trim().is_empty());
         let id = chunk.message_id.as_ref();
         let tail = (self.entries.len() > self.message_boundary)
             .then(|| self.entries.last_mut())
@@ -341,6 +363,26 @@ impl Thread {
         } else {
             self.entries
                 .push(Entry::Assistant(vec![Part::new(kind, position, chunk)]));
+        }
+        if has_text && let Some(Entry::Assistant(parts)) = self.entries.last() {
+            self.last_text = Some((self.entries.len() - 1, parts.len() - 1));
+        }
+    }
+
+    pub(super) fn finish_text(&mut self, position: Position, completed_at_ms: i64) {
+        if let Some((index, part)) = self.last_text.take() {
+            self.message_boundary = self.entries.len();
+            self.completions.insert(
+                self.message_boundary,
+                (
+                    position,
+                    FinalText {
+                        index,
+                        part,
+                        completed_at_ms,
+                    },
+                ),
+            );
         }
     }
 
@@ -395,6 +437,12 @@ impl Thread {
     pub(super) fn next(&self, mut cursor: Cursor) -> Option<(Position, Item, Cursor)> {
         loop {
             let index = cursor.entry;
+            if !cursor.completion_read
+                && let Some((position, change)) = self.completions.get(&index)
+            {
+                cursor.completion_read = true;
+                return Some((*position, Item::Completion(*change), cursor));
+            }
             let (parts, client_input_id) = match self.entries.get(index)? {
                 Entry::User {
                     part,

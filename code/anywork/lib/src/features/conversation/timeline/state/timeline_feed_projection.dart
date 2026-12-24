@@ -19,6 +19,7 @@ TimelineConnectionIncident? timelineConnectionIncidentOf(Message message) =>
 
 Message timelineFeedMessage(
   TimelineItem item, {
+  DateTime? completedAt,
   TimelineExpansionIntent? expansion,
   TimelineConnectionIncident? incident,
 }) {
@@ -66,6 +67,7 @@ Message timelineFeedMessage(
         },
         modelRecovery: modelRecovery,
         finalTurnDelivery: isFinalTurnDelivery,
+        completedAt: completedAt,
         bodies: [
           if (contentRef != null)
             _resource(contentRef, key: 'body')
@@ -430,6 +432,7 @@ ChatItemPresentation _item(
   String author = 'assistant',
   Map<String, Object?> data = const {},
   List<ChatBodyPresentation> bodies = const [],
+  DateTime? completedAt,
   bool finalTurnDelivery = false,
   StudioModelRecoveryNotice? modelRecovery,
 }) => ChatItemPresentation(
@@ -440,6 +443,7 @@ ChatItemPresentation _item(
   data: Map.unmodifiable(data),
   bodies: List.unmodifiable(bodies),
   createdAt: _date(time),
+  completedAt: completedAt,
   finalTurnDelivery: finalTurnDelivery,
   recoveryNotice: modelRecovery,
 );

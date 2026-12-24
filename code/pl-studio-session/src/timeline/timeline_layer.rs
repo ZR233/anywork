@@ -9,7 +9,10 @@ use crate::history::{
     HistoryTimelineEntry, HistoryTimelinePage, HistoryTimelineRole,
 };
 use crate::{StudioError, StudioErrorCode};
-use pl_studio_storage::history::{WorkEndpoint, WorkInterval};
+use pl_studio_storage::history::{
+    HistoryBusinessRowHead, HistoryTurnState, WorkEndpoint, WorkInterval,
+    event::decode_business_head_from_record,
+};
 
 use super::decoder::{decode_boundary_item, work_group_item_id};
 use super::models::{
@@ -192,7 +195,16 @@ impl TimelineDataLayer {
                     });
                 }
             }
-            HistoryTimelineRole::Hidden => {}
+            HistoryTimelineRole::Hidden => {
+                if record.kind == HistoryEventKind::TurnEnded
+                    && let Ok(head) = decode_business_head_from_record(record)
+                    && let Some(completion) = completed_turn(record.seq, head)
+                {
+                    out.push(ConversationEvent::Timeline(TimelinePatch::Append {
+                        items: vec![completion],
+                    }));
+                }
+            }
         }
         out
     }
@@ -279,6 +291,27 @@ fn work_item(work: WorkInterval, after: Option<u64>, before: u64) -> TimelineIte
     }
 }
 
+// A completion annotates the last report without sealing or splitting a work group.
+fn completed_turn(seq: u64, head: HistoryBusinessRowHead) -> Option<TimelineItem> {
+    let HistoryBusinessRowHead::Turn(turn) = head else {
+        return None;
+    };
+    if turn.state != HistoryTurnState::Completed {
+        return None;
+    }
+    Some(TimelineItem::TurnOutcome {
+        id: super::decoder::boundary_item_id(seq),
+        seq,
+        turn_id: Some(turn.turn_id),
+        input_id: turn.input_id,
+        outcome: "completed".into(),
+        message: None,
+        turn_failure: None,
+        message_ref: None,
+        occurred_at_ms: Some(turn.finished_at?),
+    })
+}
+
 async fn materialize_page_items(
     reader: &HistoryReader,
     page: &HistoryTimelinePage,
@@ -303,10 +336,25 @@ async fn materialize_page_items(
         }
     }
 
+    let mut completed = std::collections::HashSet::new();
     let mut previous_boundary_seq = None;
     for (idx, entry) in entries.iter().enumerate() {
         if !covers_model_recovery(reader, &entry.event).await? {
-            items.push(boundary_item(&entry.event, previous_boundary_seq));
+            let item = boundary_item(&entry.event, previous_boundary_seq);
+            if let TimelineItem::AssistantText {
+                is_final_turn_delivery: true,
+                turn_id: Some(turn),
+                ..
+            } = &item
+                && completed.insert(turn.clone())
+                && let Some(row) = reader
+                    .latest_row(format!("turn:{turn}"), Some(page.cut.clone()))
+                    .await?
+                && let Some(completion) = completed_turn(row.head_seq, row.head)
+            {
+                items.push(completion);
+            }
+            items.push(item);
         }
         previous_boundary_seq = Some(entry.event.seq);
         if entry.has_folded_after {
@@ -328,6 +376,7 @@ async fn materialize_page_items(
         }
     }
 
+    items.sort_by_key(TimelineItem::seq);
     Ok((
         items,
         entries.last().map(|entry| entry.event.seq),

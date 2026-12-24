@@ -379,6 +379,15 @@ pub(crate) fn close(v: p::AcpBusinessClose) -> R<BridgeAcpBusinessClose> {
 }
 fn entry_change(change: p::AcpEntryChange) -> R<BridgeAcpEntryChange> {
     Ok(match change {
+        p::AcpEntryChange::FinalText {
+            index,
+            part,
+            completed_at_ms,
+        } => BridgeAcpEntryChange::FinalText {
+            index,
+            part,
+            completed_at_ms,
+        },
         p::AcpEntryChange::Message {
             index,
             part,

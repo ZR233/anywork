@@ -620,7 +620,8 @@ pub(super) async fn committed_timeline_events(
     let rows = db.query_all_raw(statement(
         &format!("SELECT {columns}
                   ({}) AS visible_work,
-                  CASE WHEN timeline_role=2 THEN payload_json ELSE '' END AS payload_json
+                  CASE WHEN timeline_role=2 OR (row_scope='turn' AND kind='turn_ended')
+                       THEN payload_json ELSE '' END AS payload_json
                   FROM history_events WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?", visible_work("")),
         vec![number(after)?.into(), number(through)?.into(), number(limit as u64)?.into()],
     )).await.inspect(|_| {

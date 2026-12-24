@@ -486,6 +486,12 @@ pub enum BridgeAcpEntryKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeAcpEntryChange {
+    /// Marks an existing text part after its prompt ended successfully.
+    FinalText {
+        index: u64,
+        part: u64,
+        completed_at_ms: i64,
+    },
     Message {
         index: u64,
         part: u64,

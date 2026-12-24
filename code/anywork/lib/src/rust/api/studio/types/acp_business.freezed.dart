@@ -1449,10 +1449,11 @@ extension BridgeAcpEntryChangePatterns on BridgeAcpEntryChange {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpEntryChange_Message value)?  message,TResult Function( BridgeAcpEntryChange_Tool value)?  tool,TResult Function( BridgeAcpEntryChange_Other value)?  other,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpEntryChange_FinalText value)?  finalText,TResult Function( BridgeAcpEntryChange_Message value)?  message,TResult Function( BridgeAcpEntryChange_Tool value)?  tool,TResult Function( BridgeAcpEntryChange_Other value)?  other,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
-case BridgeAcpEntryChange_Message() when message != null:
+case BridgeAcpEntryChange_FinalText() when finalText != null:
+return finalText(_that);case BridgeAcpEntryChange_Message() when message != null:
 return message(_that);case BridgeAcpEntryChange_Tool() when tool != null:
 return tool(_that);case BridgeAcpEntryChange_Other() when other != null:
 return other(_that);case _:
@@ -1473,10 +1474,11 @@ return other(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpEntryChange_Message value)  message,required TResult Function( BridgeAcpEntryChange_Tool value)  tool,required TResult Function( BridgeAcpEntryChange_Other value)  other,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpEntryChange_FinalText value)  finalText,required TResult Function( BridgeAcpEntryChange_Message value)  message,required TResult Function( BridgeAcpEntryChange_Tool value)  tool,required TResult Function( BridgeAcpEntryChange_Other value)  other,}){
 final _that = this;
 switch (_that) {
-case BridgeAcpEntryChange_Message():
+case BridgeAcpEntryChange_FinalText():
+return finalText(_that);case BridgeAcpEntryChange_Message():
 return message(_that);case BridgeAcpEntryChange_Tool():
 return tool(_that);case BridgeAcpEntryChange_Other():
 return other(_that);}
@@ -1493,10 +1495,11 @@ return other(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpEntryChange_Message value)?  message,TResult? Function( BridgeAcpEntryChange_Tool value)?  tool,TResult? Function( BridgeAcpEntryChange_Other value)?  other,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpEntryChange_FinalText value)?  finalText,TResult? Function( BridgeAcpEntryChange_Message value)?  message,TResult? Function( BridgeAcpEntryChange_Tool value)?  tool,TResult? Function( BridgeAcpEntryChange_Other value)?  other,}){
 final _that = this;
 switch (_that) {
-case BridgeAcpEntryChange_Message() when message != null:
+case BridgeAcpEntryChange_FinalText() when finalText != null:
+return finalText(_that);case BridgeAcpEntryChange_Message() when message != null:
 return message(_that);case BridgeAcpEntryChange_Tool() when tool != null:
 return tool(_that);case BridgeAcpEntryChange_Other() when other != null:
 return other(_that);case _:
@@ -1516,9 +1519,10 @@ return other(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)?  message,TResult Function( BigInt index,  BridgeAcpToolCall call)?  tool,TResult Function( BigInt index,  BridgeAcpSessionUpdate update)?  other,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BigInt index,  BigInt part_,  PlatformInt64 completedAtMs)?  finalText,TResult Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)?  message,TResult Function( BigInt index,  BridgeAcpToolCall call)?  tool,TResult Function( BigInt index,  BridgeAcpSessionUpdate update)?  other,required TResult orElse(),}) {final _that = this;
 switch (_that) {
-case BridgeAcpEntryChange_Message() when message != null:
+case BridgeAcpEntryChange_FinalText() when finalText != null:
+return finalText(_that.index,_that.part_,_that.completedAtMs);case BridgeAcpEntryChange_Message() when message != null:
 return message(_that.index,_that.part_,_that.kind,_that.operationId,_that.chunks);case BridgeAcpEntryChange_Tool() when tool != null:
 return tool(_that.index,_that.call);case BridgeAcpEntryChange_Other() when other != null:
 return other(_that.index,_that.update);case _:
@@ -1539,9 +1543,10 @@ return other(_that.index,_that.update);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)  message,required TResult Function( BigInt index,  BridgeAcpToolCall call)  tool,required TResult Function( BigInt index,  BridgeAcpSessionUpdate update)  other,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BigInt index,  BigInt part_,  PlatformInt64 completedAtMs)  finalText,required TResult Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)  message,required TResult Function( BigInt index,  BridgeAcpToolCall call)  tool,required TResult Function( BigInt index,  BridgeAcpSessionUpdate update)  other,}) {final _that = this;
 switch (_that) {
-case BridgeAcpEntryChange_Message():
+case BridgeAcpEntryChange_FinalText():
+return finalText(_that.index,_that.part_,_that.completedAtMs);case BridgeAcpEntryChange_Message():
 return message(_that.index,_that.part_,_that.kind,_that.operationId,_that.chunks);case BridgeAcpEntryChange_Tool():
 return tool(_that.index,_that.call);case BridgeAcpEntryChange_Other():
 return other(_that.index,_that.update);}
@@ -1558,9 +1563,10 @@ return other(_that.index,_that.update);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)?  message,TResult? Function( BigInt index,  BridgeAcpToolCall call)?  tool,TResult? Function( BigInt index,  BridgeAcpSessionUpdate update)?  other,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BigInt index,  BigInt part_,  PlatformInt64 completedAtMs)?  finalText,TResult? Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)?  message,TResult? Function( BigInt index,  BridgeAcpToolCall call)?  tool,TResult? Function( BigInt index,  BridgeAcpSessionUpdate update)?  other,}) {final _that = this;
 switch (_that) {
-case BridgeAcpEntryChange_Message() when message != null:
+case BridgeAcpEntryChange_FinalText() when finalText != null:
+return finalText(_that.index,_that.part_,_that.completedAtMs);case BridgeAcpEntryChange_Message() when message != null:
 return message(_that.index,_that.part_,_that.kind,_that.operationId,_that.chunks);case BridgeAcpEntryChange_Tool() when tool != null:
 return tool(_that.index,_that.call);case BridgeAcpEntryChange_Other() when other != null:
 return other(_that.index,_that.update);case _:
@@ -1568,6 +1574,78 @@ return other(_that.index,_that.update);case _:
 
 }
 }
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpEntryChange_FinalText extends BridgeAcpEntryChange {
+  const BridgeAcpEntryChange_FinalText({required this.index, required this.part_, required this.completedAtMs}): super._();
+
+
+@override final  BigInt index;
+ final  BigInt part_;
+ final  PlatformInt64 completedAtMs;
+
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@override @JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpEntryChange_FinalTextCopyWith<BridgeAcpEntryChange_FinalText> get copyWith => _$BridgeAcpEntryChange_FinalTextCopyWithImpl<BridgeAcpEntryChange_FinalText>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpEntryChange_FinalText&&(identical(other.index, index) || other.index == index)&&(identical(other.part_, part_) || other.part_ == part_)&&(identical(other.completedAtMs, completedAtMs) || other.completedAtMs == completedAtMs));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,index,part_,completedAtMs);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpEntryChange.finalText(index: $index, part_: $part_, completedAtMs: $completedAtMs)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpEntryChange_FinalTextCopyWith<$Res> implements $BridgeAcpEntryChangeCopyWith<$Res> {
+  factory $BridgeAcpEntryChange_FinalTextCopyWith(BridgeAcpEntryChange_FinalText value, $Res Function(BridgeAcpEntryChange_FinalText) _then) = _$BridgeAcpEntryChange_FinalTextCopyWithImpl;
+@override @useResult
+$Res call({
+ BigInt index, BigInt part_, PlatformInt64 completedAtMs
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpEntryChange_FinalTextCopyWithImpl<$Res>
+    implements $BridgeAcpEntryChange_FinalTextCopyWith<$Res> {
+  _$BridgeAcpEntryChange_FinalTextCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpEntryChange_FinalText _self;
+  final $Res Function(BridgeAcpEntryChange_FinalText) _then;
+
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@override @pragma('vm:prefer-inline') $Res call({Object? index = null,Object? part_ = null,Object? completedAtMs = null,}) {
+  return _then(BridgeAcpEntryChange_FinalText(
+index: null == index ? _self.index : index // ignore: cast_nullable_to_non_nullable
+as BigInt,part_: null == part_ ? _self.part_ : part_ // ignore: cast_nullable_to_non_nullable
+as BigInt,completedAtMs: null == completedAtMs ? _self.completedAtMs : completedAtMs // ignore: cast_nullable_to_non_nullable
+as PlatformInt64,
+  ));
+}
+
 
 }
 

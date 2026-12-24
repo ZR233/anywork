@@ -2683,11 +2683,11 @@ return sessionUpdate(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String id,  List<AcpContentBlockPresentation> blocks)?  userMessage,TResult Function( String id,  List<AcpContentBlockPresentation> blocks)?  assistantMessage,TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String id,  List<AcpContentBlockPresentation> blocks)?  userMessage,TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)?  assistantMessage,TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case AcpTimelineUserMessage() when userMessage != null:
 return userMessage(_that.id,_that.blocks);case AcpTimelineAssistantMessage() when assistantMessage != null:
-return assistantMessage(_that.id,_that.blocks);case AcpTimelineThoughtItem() when thought != null:
+return assistantMessage(_that.id,_that.blocks,_that.completedAt);case AcpTimelineThoughtItem() when thought != null:
 return thought(_that.id,_that.summary,_that.blocks,_that.active);case AcpTimelineToolCallItem() when toolCall != null:
 return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem() when sessionUpdate != null:
 return sessionUpdate(_that.id,_that.update);case _:
@@ -2708,11 +2708,11 @@ return sessionUpdate(_that.id,_that.update);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String id,  List<AcpContentBlockPresentation> blocks)  userMessage,required TResult Function( String id,  List<AcpContentBlockPresentation> blocks)  assistantMessage,required TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)  thought,required TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)  toolCall,required TResult Function( String id,  AcpUpdatePresentation update)  sessionUpdate,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String id,  List<AcpContentBlockPresentation> blocks)  userMessage,required TResult Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)  assistantMessage,required TResult Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)  thought,required TResult Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)  toolCall,required TResult Function( String id,  AcpUpdatePresentation update)  sessionUpdate,}) {final _that = this;
 switch (_that) {
 case AcpTimelineUserMessage():
 return userMessage(_that.id,_that.blocks);case AcpTimelineAssistantMessage():
-return assistantMessage(_that.id,_that.blocks);case AcpTimelineThoughtItem():
+return assistantMessage(_that.id,_that.blocks,_that.completedAt);case AcpTimelineThoughtItem():
 return thought(_that.id,_that.summary,_that.blocks,_that.active);case AcpTimelineToolCallItem():
 return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem():
 return sessionUpdate(_that.id,_that.update);}
@@ -2729,11 +2729,11 @@ return sessionUpdate(_that.id,_that.update);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String id,  List<AcpContentBlockPresentation> blocks)?  userMessage,TResult? Function( String id,  List<AcpContentBlockPresentation> blocks)?  assistantMessage,TResult? Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult? Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult? Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String id,  List<AcpContentBlockPresentation> blocks)?  userMessage,TResult? Function( String id,  List<AcpContentBlockPresentation> blocks,  DateTime? completedAt)?  assistantMessage,TResult? Function( String id,  String summary,  List<AcpContentBlockPresentation> blocks,  bool active)?  thought,TResult? Function( String id,  String toolCallId,  TimelineToolPresentation tool,  AcpToolStatusKind status,  String? kindLabel,  String? rawName,  String? fileDisplayId,  List<String> locations,  List<String> terminals,  List<TimelinePatchDocument> diffs,  List<AcpContentBlockPresentation> contentBlocks)?  toolCall,TResult? Function( String id,  AcpUpdatePresentation update)?  sessionUpdate,}) {final _that = this;
 switch (_that) {
 case AcpTimelineUserMessage() when userMessage != null:
 return userMessage(_that.id,_that.blocks);case AcpTimelineAssistantMessage() when assistantMessage != null:
-return assistantMessage(_that.id,_that.blocks);case AcpTimelineThoughtItem() when thought != null:
+return assistantMessage(_that.id,_that.blocks,_that.completedAt);case AcpTimelineThoughtItem() when thought != null:
 return thought(_that.id,_that.summary,_that.blocks,_that.active);case AcpTimelineToolCallItem() when toolCall != null:
 return toolCall(_that.id,_that.toolCallId,_that.tool,_that.status,_that.kindLabel,_that.rawName,_that.fileDisplayId,_that.locations,_that.terminals,_that.diffs,_that.contentBlocks);case AcpTimelineSessionUpdateItem() when sessionUpdate != null:
 return sessionUpdate(_that.id,_that.update);case _:
@@ -2824,7 +2824,7 @@ as List<AcpContentBlockPresentation>,
 
 
 class AcpTimelineAssistantMessage implements AcpTimelineItemPresentation {
-  const AcpTimelineAssistantMessage({required this.id, required  List<AcpContentBlockPresentation> blocks}): _blocks = blocks;
+  const AcpTimelineAssistantMessage({required this.id, required  List<AcpContentBlockPresentation> blocks, this.completedAt}): _blocks = blocks;
 
 
 @override final  String id;
@@ -2835,6 +2835,7 @@ class AcpTimelineAssistantMessage implements AcpTimelineItemPresentation {
   return EqualUnmodifiableListView(_blocks);
 }
 
+ final  DateTime? completedAt;
 
 /// Create a copy of AcpTimelineItemPresentation
 /// with the given fields replaced by the non-null parameter values.
@@ -2846,18 +2847,18 @@ $AcpTimelineAssistantMessageCopyWith<AcpTimelineAssistantMessage> get copyWith =
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpTimelineAssistantMessage&&(identical(other.id, id) || other.id == id)&&const DeepCollectionEquality().equals(other.blocks, _blocks));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpTimelineAssistantMessage&&(identical(other.id, id) || other.id == id)&&const DeepCollectionEquality().equals(other.blocks, _blocks)&&(identical(other.completedAt, completedAt) || other.completedAt == completedAt));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,id,const DeepCollectionEquality().hash(_blocks));
+    return Object.hash(runtimeType,id,const DeepCollectionEquality().hash(_blocks),completedAt);
 }
 
 @override
 String toString() {
-    return 'AcpTimelineItemPresentation.assistantMessage(id: $id, blocks: $blocks)';
+    return 'AcpTimelineItemPresentation.assistantMessage(id: $id, blocks: $blocks, completedAt: $completedAt)';
 }
 
 
@@ -2868,7 +2869,7 @@ abstract mixin class $AcpTimelineAssistantMessageCopyWith<$Res> implements $AcpT
   factory $AcpTimelineAssistantMessageCopyWith(AcpTimelineAssistantMessage value, $Res Function(AcpTimelineAssistantMessage) _then) = _$AcpTimelineAssistantMessageCopyWithImpl;
 @override @useResult
 $Res call({
- String id, List<AcpContentBlockPresentation> blocks
+ String id, List<AcpContentBlockPresentation> blocks, DateTime? completedAt
 });
 
 
@@ -2885,11 +2886,12 @@ class _$AcpTimelineAssistantMessageCopyWithImpl<$Res>
 
 /// Create a copy of AcpTimelineItemPresentation
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? blocks = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? blocks = null,Object? completedAt = freezed,}) {
   return _then(AcpTimelineAssistantMessage(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,blocks: null == blocks ? _self._blocks : blocks // ignore: cast_nullable_to_non_nullable
-as List<AcpContentBlockPresentation>,
+as List<AcpContentBlockPresentation>,completedAt: freezed == completedAt ? _self.completedAt : completedAt // ignore: cast_nullable_to_non_nullable
+as DateTime?,
   ));
 }
 

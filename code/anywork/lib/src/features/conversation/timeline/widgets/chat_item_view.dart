@@ -809,6 +809,8 @@ class _ChatItemViewState extends State<ChatItemView> {
       label: body.key,
       disclosed: disclosed || body.resource == null,
       showCopy: showCopy,
+      messageActions: item.type == 'text',
+      completedAt: item.completedAt,
       frameBody: frameBody,
       isDisplayActive: widget.isDisplayActive,
       bodyBuilder: (text) => code

@@ -165,6 +165,39 @@ Future<AcpConversationSession> _open(AcpSessionClient client) async {
 }
 
 void main() {
+  test('completion annotates only the indicated text part without changing the previous snapshot', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final client = AcpSessionClient(port: _port(source));
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    _push(
+      source,
+      _page([_message(0, 'progress'), _message(0, 'answer', part: 1)]),
+    );
+    await owner.source.waitFor((state) => state.content.isNotEmpty);
+    final before = owner.state.content.single as AcpConversationMessageItem;
+    final time = DateTime.utc(2026, 12, 24, 14, 32);
+    _push(
+      source,
+      _page([
+        AcpFinalTextEntryChangeView(index: 0, part: 1, completedAt: time),
+      ]),
+    );
+    await owner.source.waitFor(
+      (state) =>
+          (state.content.single as AcpConversationMessageItem)
+              .parts
+              .last
+              .completedAt !=
+          null,
+    );
+    final after = owner.state.content.single as AcpConversationMessageItem;
+    expect(before.parts.last.completedAt, isNull);
+    expect(after.parts.first.completedAt, isNull);
+    expect(after.parts.last.completedAt, time);
+    expect(after.chunks, orderedEquals(before.chunks));
+  });
+
   test('completed compactions invalidate detail reads once across entry and update delivery', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
     final client = AcpSessionClient(port: _port(source));

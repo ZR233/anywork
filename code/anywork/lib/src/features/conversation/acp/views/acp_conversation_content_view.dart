@@ -16,6 +16,7 @@ import '../../../../shared/studio_chrome.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/widgets/attachment_display.dart';
 import '../../../../shared/widgets/attachment_lightbox.dart';
+import '../../timeline/widgets/message_actions.dart';
 import '../../timeline/widgets/timeline_activity_row.dart';
 import '../../timeline/widgets/timeline_expandable_item.dart';
 import '../../timeline/widgets/timeline_prompt_bubble.dart';
@@ -905,7 +906,7 @@ String _plainCopyText(List<AcpContentBlockPresentation> blocks) {
   return buffer.toString();
 }
 
-class _UserMessageBubble extends StatefulWidget {
+class _UserMessageBubble extends StatelessWidget {
   const _UserMessageBubble({
     required this.item,
     this.isSafeLink,
@@ -923,15 +924,7 @@ class _UserMessageBubble extends StatefulWidget {
   final void Function(String uri, String text)? onOpenMarkdownResource;
 
   @override
-  State<_UserMessageBubble> createState() => _UserMessageBubbleState();
-}
-
-class _UserMessageBubbleState extends State<_UserMessageBubble> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    final item = widget.item;
     final copyText = _plainCopyText(item.blocks);
     final images = <AttachmentImage>[];
     final files = <Widget>[];
@@ -941,8 +934,8 @@ class _UserMessageBubbleState extends State<_UserMessageBubble> {
       final image = acpUserAttachmentImage(
         block,
         id: id,
-        userImageBuilder: widget.userImageBuilder,
-        submittedImageBuilder: widget.submittedImageBuilder,
+        userImageBuilder: userImageBuilder,
+        submittedImageBuilder: submittedImageBuilder,
       );
       if (image != null) {
         images.add(image);
@@ -959,9 +952,9 @@ class _UserMessageBubbleState extends State<_UserMessageBubble> {
           AcpContentBlockView(
             id: id,
             block: block,
-            isSafeLink: widget.isSafeLink ?? _defaultSafeLink,
-            onOpenLink: widget.onOpenLink,
-            onOpenMarkdownResource: widget.onOpenMarkdownResource,
+            isSafeLink: isSafeLink ?? _defaultSafeLink,
+            onOpenLink: onOpenLink,
+            onOpenMarkdownResource: onOpenMarkdownResource,
           ),
         );
       }
@@ -976,54 +969,35 @@ class _UserMessageBubbleState extends State<_UserMessageBubble> {
         ),
       );
     }
+    final bubble = TimelinePromptBubble(
+      collapsible: true,
+      toggleKey: ValueKey('acp-user-bubble-toggle:${item.id}'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: body,
+      ),
+    );
     return Align(
       alignment: AlignmentDirectional.centerEnd,
       child: ConstrainedBox(
         constraints: const BoxConstraints(
           maxWidth: StudioLayout.conversationPromptWidth,
         ),
-        child: MouseRegion(
-          onEnter: (_) => setState(() => _hovered = true),
-          onExit: (_) => setState(() => _hovered = false),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TimelinePromptBubble(
-                collapsible: true,
-                toggleKey: ValueKey('acp-user-bubble-toggle:${item.id}'),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: body,
-                ),
+        child: copyText.trim().isEmpty
+            ? bubble
+            : MessageActions(
+                buttonKey: ValueKey('acp-copy-message:${item.id}'),
+                text: copyText,
+                tooltip: context.l10n.acpCopyMessage,
+                trailing: true,
+                child: bubble,
               ),
-              if (copyText.trim().isNotEmpty) ...[
-                const SizedBox(height: 2),
-                StudioCopyIconButton(
-                  buttonKey: ValueKey('acp-copy-message:${item.id}'),
-                  text: copyText,
-                  tooltip: context.l10n.acpCopyMessage,
-                  copiedTooltip: context.l10n.timelineOutcomeCopied,
-                  iconSize: 14,
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints(
-                    minWidth: 26,
-                    minHeight: 26,
-                  ),
-                  idleOpacity: 0.38,
-                  revealed: _hovered,
-                ),
-              ],
-            ],
-          ),
-        ),
       ),
     );
   }
 }
 
-class _AssistantProseBlock extends StatefulWidget {
+class _AssistantProseBlock extends StatelessWidget {
   const _AssistantProseBlock({
     required this.item,
     this.isSafeLink,
@@ -1039,53 +1013,33 @@ class _AssistantProseBlock extends StatefulWidget {
   final void Function(String uri, String text)? onOpenMarkdownResource;
 
   @override
-  State<_AssistantProseBlock> createState() => _AssistantProseBlockState();
-}
-
-class _AssistantProseBlockState extends State<_AssistantProseBlock> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    final item = widget.item;
-    final copyText = _plainCopyText(item.blocks);
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < item.blocks.length; i++) ...[
-            if (i > 0) const SizedBox(height: 10),
-            AcpContentBlockView(
-              id: '${item.id}:$i',
-              block: item.blocks[i],
-              isSafeLink: widget.isSafeLink ?? _defaultSafeLink,
-              onOpenLink: widget.onOpenLink,
-              imageBuilder: widget.imageBuilder,
-              onOpenMarkdownResource: widget.onOpenMarkdownResource,
-            ),
-          ],
-          if (copyText.trim().isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: StudioCopyIconButton(
-                buttonKey: ValueKey('acp-copy-message:${item.id}'),
-                text: copyText,
-                tooltip: context.l10n.acpCopyMessage,
-                copiedTooltip: context.l10n.timelineOutcomeCopied,
-                iconSize: 14,
-                padding: const EdgeInsets.all(4),
-                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
-                idleOpacity: 0.38,
-                revealed: _hovered,
-              ),
-            ),
-          ],
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < item.blocks.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          AcpContentBlockView(
+            id: '${item.id}:$i',
+            block: item.blocks[i],
+            isSafeLink: isSafeLink ?? _defaultSafeLink,
+            onOpenLink: onOpenLink,
+            imageBuilder: imageBuilder,
+            onOpenMarkdownResource: onOpenMarkdownResource,
+          ),
         ],
-      ),
+      ],
+    );
+    if (item.completedAt == null) return body;
+    final text = _plainCopyText(item.blocks);
+    if (text.trim().isEmpty) return body;
+    return MessageActions(
+      buttonKey: ValueKey('acp-copy-message:${item.id}'),
+      text: text,
+      tooltip: context.l10n.acpCopyMessage,
+      completedAt: item.completedAt,
+      child: body,
     );
   }
 }

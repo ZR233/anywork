@@ -404,6 +404,64 @@ fn wait_and_sleep_fold_to_one_tool_with_original_turn_and_both_deferred_bodies()
 }
 
 #[tokio::test]
+async fn final_text_gets_the_same_completion_time_live_and_on_reopen() -> Result<()> {
+    use pl_studio_storage::history::HistoryBusinessRowScope;
+    let temp = tempfile::tempdir()?;
+    let db_path = temp.path().join("history.sqlite");
+    let store = HistoryStore::open(&db_path, "thread-1", HistoryLimits::default()).await?;
+    let resources = FileResourceStore::new(db_path.with_file_name("resources"));
+    let report = make_text_event(
+        "report",
+        HistoryEventKind::TextCompleted,
+        Some(ThreadTextChannel::Final),
+        "Done!",
+        "turn-1",
+        &resources,
+    )?;
+    let mut done = HistoryEvent::new(
+        "done",
+        HistoryEventKind::TurnEnded,
+        HistoryTimelineRole::Hidden,
+        124,
+    );
+    done.turn_id = Some("turn-1".into());
+    done.row_scope = Some(HistoryBusinessRowScope::Turn);
+    done.row_key = Some("turn:turn-1".into());
+    done.is_anchor = true;
+    done.payload_schema = "anywork.turn/1".into();
+    done.payload_json = json!({"head":{"turnId":"turn-1","state":"completed","contextDisposition":"active","updatedAt":123,"finishedAt":123}}).to_string();
+    store.accept_batch(&[report, done]).await?;
+    let reader = HistoryStore::open_reader(&db_path, "thread-1", HistoryLimits::default()).await?;
+    let mut live = super::TimelineDataLayer::new();
+    let mut items = vec![];
+    for record in reader.committed_events_after(0, 2, 2).await? {
+        for event in live.on_history_record(&record, None, false) {
+            if let ConversationEvent::Timeline(TimelinePatch::Append { items: rows }) = event {
+                items.extend(rows);
+            }
+        }
+    }
+    assert!(matches!(
+        items.as_slice(),
+        [
+            TimelineItem::AssistantText { .. },
+            TimelineItem::TurnOutcome {
+                occurred_at_ms: Some(123),
+                ..
+            }
+        ]
+    ));
+    let TimelinePatch::Reset { items: cold, .. } = super::TimelineDataLayer::new()
+        .load_initial_page(&reader, 64)
+        .await?
+    else {
+        panic!("expected reset")
+    };
+    assert_eq!(cold, items);
+    Ok(())
+}
+
+#[tokio::test]
 async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db_path = temp.path().join("history.sqlite");

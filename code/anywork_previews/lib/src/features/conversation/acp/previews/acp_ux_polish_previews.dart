@@ -537,3 +537,54 @@ Widget acpUxExternalHistorySearchPreview() => _shell(
     onClose: () {},
   ),
 );
+
+@Preview(name: 'ACP · 最终回复操作', group: 'ACP UX', size: Size(820, 420))
+Widget acpFinalMessagePreview() => _shell(
+  AcpConversationContentView(
+    threadId: 'preview-final-message',
+    header: const AcpTimelineHeaderViewState(
+      ready: true,
+      loading: false,
+      hasConversationalContent: true,
+    ),
+    rows: [
+      const AcpTimelineMessageRow(
+        AcpTimelineUserMessage(
+          id: 'input',
+          blocks: [
+            AcpTextBlockPresentation(text: '帮我检查切换项目后，语言服务是否还会连接到之前的项目。'),
+          ],
+        ),
+      ),
+      const AcpTimelineMessageRow(
+        AcpTimelineAssistantMessage(
+          id: 'progress',
+          blocks: [
+            AcpTextBlockPresentation(text: '我会先核对语言服务的启动参数，再检查切换项目时连接是怎么释放的。'),
+          ],
+        ),
+      ),
+      const AcpTimelineMessageRow(
+        AcpTimelineAssistantMessage(
+          id: 'checking',
+          blocks: [
+            AcpTextBlockPresentation(text: '已复现连接复用问题。修复后正在用两个独立工作区交叉验证。'),
+          ],
+        ),
+      ),
+      AcpTimelineMessageRow(
+        AcpTimelineAssistantMessage(
+          id: 'answer',
+          completedAt: DateTime.now().copyWith(hour: 14, minute: 32),
+          blocks: const [
+            AcpTextBlockPresentation(
+              text: '已修复跨项目复用连接的问题。现在切换项目后，语言服务只会访问当前工作区。',
+            ),
+          ],
+        ),
+      ),
+    ],
+    itemBuilder: (context, row) =>
+        AcpTimelineEntryView(item: (row as AcpTimelineMessageRow).item),
+  ),
+);

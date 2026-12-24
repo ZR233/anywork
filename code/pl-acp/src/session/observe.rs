@@ -328,6 +328,11 @@ fn entry_page(items: Vec<Item>) -> Event {
     let mut changes = Vec::with_capacity(items.len());
     for item in items {
         let change = match item {
+            Item::Completion(change) => EntryChange::FinalText {
+                index: change.index as u64,
+                part: change.part as u64,
+                completed_at_ms: change.completed_at_ms,
+            },
             Item::Chunk {
                 index,
                 part,
@@ -659,6 +664,18 @@ impl Sender {
                 .and_then(|probe| probe.gap)
                 .unwrap_or(Gap::Disconnected)
         })
+    }
+
+    pub(super) fn finish_text(&mut self, at: std::time::SystemTime) {
+        let Ok(elapsed) = at.duration_since(std::time::UNIX_EPOCH) else {
+            return;
+        };
+        let Ok(ms) = i64::try_from(elapsed.as_millis()) else {
+            return;
+        };
+        let mut feed = lock(&self.feed);
+        let position = feed.position();
+        feed.thread.finish_text(position, ms);
     }
 
     pub(super) fn publish_prompt(
