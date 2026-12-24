@@ -31,6 +31,32 @@ pub(crate) async fn install_failed_watcher(
     Ok(())
 }
 
+#[cfg(unix)]
+pub(crate) async fn attach_retryable_mcp_close_failure(
+    factory: &StudioThreadFactory,
+    id: &str,
+    scope: &Arc<crate::session::NativeResources>,
+) -> Result<(McpRuntime, Arc<ThreadMcpOwner>)> {
+    let binding = scope.binding().ok_or(ThreadAssemblyError::Closed)?;
+    let runtime = McpRuntime::new(McpConnector::default());
+    let owner = ThreadMcpOwner::new(
+        OwnerMembership::native(
+            id.into(),
+            binding.lifetime,
+            factory.mcp_index.observation(id),
+        ),
+        McpScope::Host,
+        binding.workspace.root().to_owned(),
+        None,
+        runtime.handle(),
+        BTreeMap::new(),
+    );
+    factory.mcp_index.register(&owner);
+    scope.mcp.attach(&owner);
+    install_failed_watcher(&owner, "LSP separation must not mask an MCP join failure").await?;
+    Ok((runtime, owner))
+}
+
 pub(crate) fn sample_resolved_server(id: &str, url: &str) -> ResolvedThreadMcpServer {
     let config = McpServerConfig {
         enabled: true,

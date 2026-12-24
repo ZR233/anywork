@@ -4,7 +4,7 @@ use super::{
     LspHostSpawnRequest, LspPathStyle,
 };
 use futures::{FutureExt, future::BoxFuture};
-use pl_remote_helper::{Executor, Stdio, TargetPath};
+use pl_remote_helper::{ExecutionError, Executor, Stdio, TargetPath};
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -137,11 +137,21 @@ impl LspHostBackend for ExecutorLspHost {
             let stdout = child.stdout.take().map(|pipe| Box::pin(pipe) as super::LspHostReader);
             let stderr = child.stderr.take().map(|pipe| Box::pin(pipe) as super::LspHostReader);
             let cancel = tokio_util::sync::CancellationToken::new(); let stop = cancel.clone();
+            let remote_executor = (!self.executor.is_local()).then(|| self.executor.id());
+            let wait_error = move |error| match (remote_executor, error) {
+                (Some(id), error @ ExecutionError::Disconnected(_)) => LspHostError::disconnected(id, error),
+                (_, error) => host_error(error),
+            };
             Ok(LspHostProcess::new(stdin, stdout, stderr, async move {
                 let exit = tokio::select! {
+                    biased;
                     result = child.wait() => result,
-                    _ = stop.cancelled() => { child.start_kill().await.map_err(host_error)?; child.wait().await },
-                }.map_err(host_error)?;
+                    _ = stop.cancelled() => {
+                        child.start_kill().await.map_err(wait_error)?;
+                        child.wait().await
+                    },
+                };
+                let exit = exit.map_err(wait_error)?;
                 Ok(LspHostProcessExit { exit_code: exit.code() })
             }, move || async move { cancel.cancel(); }.boxed()))
         }.boxed()

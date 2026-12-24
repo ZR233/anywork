@@ -467,19 +467,38 @@ impl Environment {
     }
 
     pub async fn finish(self, result: Result<()>) -> Result<()> {
-        let shutdown = self.runtime.shutdown_runtime().await;
-        let root = self.root_provider.finish().await;
-        let child = self.child_provider.finish().await;
+        let shutdown = self.runtime.shutdown_runtime().await.map(|_| ());
+        self.finish_after_shutdown(result, shutdown).await
+    }
+
+    /// Finishes the same provider contracts after a caller validates a typed exit report.
+    pub async fn finish_after_shutdown(
+        self,
+        result: Result<()>,
+        shutdown: Result<()>,
+    ) -> Result<()> {
+        let root = self
+            .root_provider
+            .finish()
+            .await
+            .map(|requests| requests.len());
+        let child = self
+            .child_provider
+            .finish()
+            .await
+            .map(|requests| requests.len());
         if let Err(error) = result {
             return Err(error.context(format!(
-                "cleanup results: runtime={:?}; root={:?}; child={:?}",
+                "cleanup results: runtime={:?}; root request count={root:?}; child request count={child:?}",
                 shutdown.as_ref().map(|_| ()),
-                root.as_ref().map(|_| ()),
-                child.as_ref().map(|_| ()),
             )));
         }
-        shutdown.context("runtime resource cleanup failed")?;
-        root.context("root provider script failed")?;
+        shutdown.with_context(|| {
+            format!(
+                "runtime resource cleanup failed; root request count={root:?}; child request count={child:?}"
+            )
+        })?;
+        root.with_context(|| format!("root provider script failed; child request count={child:?}"))?;
         child.context("child provider script failed")?;
         Ok(())
     }

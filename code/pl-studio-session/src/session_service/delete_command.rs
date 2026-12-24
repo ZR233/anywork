@@ -578,12 +578,23 @@ pub async fn deletion_step<T>(
     result
 }
 
+pub fn deletion_close_reason(error: &anyhow::Error) -> Option<crate::DeletionCloseReason> {
+    error.chain().find_map(|source| {
+        source
+            .downcast_ref::<crate::ThreadAssemblyError>()?
+            .deletion_close_reason()
+    })
+}
+
 pub fn deletion_reason(error: &anyhow::Error) -> &'static str {
     if let Some(private) = error.downcast_ref::<PrivateDeletionError>() {
         return match private {
             PrivateDeletionError::BindingChanged => "private_binding_changed",
             PrivateDeletionError::ProducersNotStopped => "private_producers_not_stopped",
         };
+    }
+    if let Some(reason) = deletion_close_reason(error) {
+        return reason.label();
     }
     if error.chain().any(|source| source.is::<std::io::Error>()) {
         "filesystem"
@@ -601,13 +612,6 @@ pub fn deletion_reason(error: &anyhow::Error) -> &'static str {
         "path_boundary"
     } else if error.chain().any(|source| source.is::<sea_orm::DbErr>()) {
         "database"
-    } else if error.chain().any(|source| {
-        matches!(
-            source.downcast_ref::<crate::ThreadAssemblyError>(),
-            Some(crate::ThreadAssemblyError::Preparing(_))
-        )
-    }) {
-        "preparation_owner_remaining"
     } else {
         "owner_or_storage"
     }

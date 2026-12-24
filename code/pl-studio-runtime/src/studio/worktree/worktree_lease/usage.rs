@@ -391,6 +391,34 @@ impl WorktreeLeaseOwner {
         drop(old);
     }
 
+    /// The registered physical owner used this exact ordinary workspace, not a
+    /// private checkout. The assignment of a borrower alone cannot prove that.
+    pub(in crate::studio) fn holds_shared_ssh_runtime_workspace(
+        &self,
+        owner: &str,
+        identity: &WorkspaceIdentity,
+    ) -> bool {
+        let state = lock_state(&self.state);
+        matches!(identity.endpoint, WorkspaceEndpoint::Ssh { .. })
+            && matches!(
+                state.workspace.resources.get(owner),
+                Some(UsageTarget::Assigned(original)) if original == identity
+            )
+            && !state.entries.contains_key(owner)
+            && !state.entries.values().any(|entry| {
+                let lease = &entry.lease;
+                if lease.ssh_alias.is_none() || lease.state == super::WorktreeLeaseState::Cleaned {
+                    return false;
+                }
+                // Prefer the bound endpoint. An old SSH checkout without that
+                // proof still protects its original path at any matching site.
+                match state.workspace.resources.get(&lease.owner_thread_id) {
+                    Some(UsageTarget::Assigned(checkout)) => identity.within(checkout),
+                    _ => UsageTarget::LegacySshWorktree(lease.path.clone()).may_use(identity),
+                }
+            })
+    }
+
     /// The tool/process owner joined; Entry/preparer tokens still cover any remaining live work.
     pub(in crate::studio) fn release_stopped_runtime_resources(&self, owner: &str) {
         lock_state(&self.state).workspace.resources.remove(owner);

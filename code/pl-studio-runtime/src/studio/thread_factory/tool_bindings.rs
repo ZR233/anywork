@@ -5,11 +5,12 @@ use super::{
     thread_tools::{CatalogPreparation, ThreadToolAssembly},
 };
 use crate::{
-    session::{StudioThreadTools, ThreadAssemblyError},
+    session::{ClosePurpose, StudioThreadTools, ThreadAssemblyError},
     studio::WorkspaceRecord,
 };
 use any_agent::thread::ThreadSnapshot;
-use pl_tool::workspace::ToolWorkspace;
+use pl_lsp::runtime::{LspResult, LspWorkspaceLease, LspWorkspaceRelease};
+use pl_tool::workspace::{ToolWorkspace, WorkspaceBoundary};
 
 pub(crate) struct SshExecutorCut {
     current: tokio::sync::watch::Receiver<Option<pl_remote_helper::ExecutorId>>,
@@ -50,10 +51,75 @@ pub(crate) struct ToolBinding {
 }
 
 impl ToolBinding {
+    /// A disconnected profile is not proof: recover the exact executor
+    /// and ordinary project root from this binding, without opening a connection.
+    fn disconnected_lsp_workspace(
+        &self,
+    ) -> Option<(
+        pl_remote_helper::Executor,
+        crate::studio::worktree::worktree_lease::WorkspaceIdentity,
+    )> {
+        use crate::studio::worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity};
+        use std::path::Path;
+
+        let remote = self.remote.as_ref()?;
+        let executor = remote.execution.executor();
+        let lsp = self.lsp_lease.as_ref()?;
+        let workspace = self.workspace.workspace();
+        let root = Path::new(remote.execution.root());
+        if executor.is_local()
+            || !executor.is_closed()
+            || self.project.ssh_alias.as_deref() != Some(remote.profile.alias.as_str())
+            || workspace.boundary() != WorkspaceBoundary::HostPermitted
+            || workspace
+                .session_files()
+                .is_some_and(|files| files.is_flat())
+            || root != workspace.root()
+            || root != workspace.project_root()
+            || root != Path::new(&self.project.path)
+            || self.assignment.as_ref().is_some_and(|assignment| {
+                assignment.worktree.is_some()
+                    || assignment.mode == crate::AgentWorkspaceMode::Worktree
+            })
+            || lsp.workspace_root() != root
+            || lsp.owner() != Some(self.project.id.as_str())
+        {
+            return None;
+        }
+        // The shared LSP host is bound only to this project root and executor;
+        // it does not own this member's dedicated SessionFiles allocation.
+        let identity = WorkspaceIdentity::canonical(
+            WorkspaceEndpoint::from_profile(Some(&remote.profile)),
+            remote.execution.root().to_owned(),
+        )
+        .ok()?;
+        Some((executor.clone(), identity))
+    }
+
     pub(in crate::studio) fn lsp_transport_active(&self) -> bool {
         self.remote
             .as_ref()
             .is_none_or(|remote| !remote.execution.executor().is_closed())
+    }
+
+    pub(in crate::studio) fn ssh_workspace_refresh_needed(
+        &self,
+        published: Option<pl_remote_helper::ExecutorId>,
+    ) -> bool {
+        let Some(remote) = &self.remote else {
+            return false;
+        };
+        if self.lifetime.target_invalidated() {
+            return !self.workspace_unavailable;
+        }
+        let executor = remote.execution.executor();
+        if self.workspace_unavailable {
+            // The offline bundle does not contain runnable remote tools. A
+            // newly published connection must be installed before admitting input.
+            published.is_some_and(|id| id != executor.id())
+        } else {
+            executor.is_closed() || published != Some(executor.id())
+        }
     }
 
     pub(crate) fn guard_registration(
@@ -221,6 +287,33 @@ impl StudioThreadFactory {
         }
     }
 
+    /// Runs under the same tool-installation gate as the rest of a Native refresh.
+    pub(in crate::studio) async fn retire_ssh_workspace_lsp_for_refresh(
+        &self,
+        id: &str,
+        binding: &ToolBinding,
+    ) -> Result<(), ThreadAssemblyError> {
+        self.revoke_workspace_binding(id, binding);
+        if let Some(lease) = &binding.lsp_lease {
+            let disconnected_shared_executor = if binding.lifetime.target_invalidated() {
+                None
+            } else {
+                binding
+                    .disconnected_lsp_workspace()
+                    .and_then(|(executor, identity)| {
+                        self.services
+                            .worktrees
+                            .holds_shared_ssh_runtime_workspace(id, &identity)
+                            .then_some(executor)
+                    })
+            };
+            retire_lsp_user(id, lease, disconnected_shared_executor.as_ref())
+                .await
+                .map_err(|error| resource_error("close old SSH LSP lease", error))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn bundle_facts(
         binding: &ToolBinding,
         snapshot: &ThreadSnapshot,
@@ -276,7 +369,8 @@ impl StudioThreadFactory {
         &self,
         id: &str,
         scope: &std::sync::Arc<crate::session::NativeResources>,
-    ) -> anyhow::Result<()> {
+        purpose: ClosePurpose,
+    ) -> Result<(), ThreadAssemblyError> {
         let lifetime = scope.tool_binding.with_binding(
             |binding: Option<&crate::studio::thread_factory::tool_bindings::ToolBinding>| {
                 binding.map(|binding| binding.lifetime.clone())
@@ -289,20 +383,61 @@ impl StudioThreadFactory {
             Some(lifetime) => Some(lifetime.gate.lock().await),
             None => None,
         };
-        let lsp_lease = scope.tool_binding.with_binding(
-            |binding: Option<&crate::studio::thread_factory::tool_bindings::ToolBinding>| {
-                binding.and_then(|binding| binding.lsp_lease.clone())
-            },
-        );
+        let may_separate = purpose == ClosePurpose::Delete && !scope.candidates.has_obligations();
+        let (lsp_lease, shared_workspace) =
+            scope
+                .tool_binding
+                .with_binding(|binding: Option<&ToolBinding>| {
+                    let Some(binding) = binding else {
+                        return (None, None);
+                    };
+                    // No new work can be accepted by the original binding after the
+                    // lifetime gate has drained its in-flight refreshes.
+                    binding.authorization.revoke();
+                    binding.workspace_authorization.revoke();
+                    let shared_workspace = if may_separate {
+                        binding.disconnected_lsp_workspace()
+                    } else {
+                        None
+                    };
+                    (binding.lsp_lease.clone(), shared_workspace)
+                });
+        if lifetime.is_some() {
+            scope.tool_binding.authorization_changed();
+        }
+        let disconnected_shared_executor = shared_workspace.and_then(|(executor, identity)| {
+            self.services
+                .worktrees
+                .holds_shared_ssh_runtime_workspace(id, &identity)
+                .then_some(executor)
+        });
         let (mcp_result, lsp_result) = tokio::join!(self.shutdown_scope_mcp(scope), async {
-            match lsp_lease {
-                Some(lease) => lease.close().await.map_err(anyhow::Error::from),
-                None => Ok(()),
-            }
+            let Some(lease) = lsp_lease else {
+                return Ok(());
+            };
+            retire_lsp_user(id, &lease, disconnected_shared_executor.as_ref())
+                .await
+                .map_err(|source| ThreadAssemblyError::LspRelease {
+                    source: Box::new(source),
+                })
         });
         // Preserve the binding when either owner failed, so close can be retried.
-        mcp_result?;
-        lsp_result?;
+        match (mcp_result, lsp_result) {
+            (Err(source), lsp) => {
+                let mcp = ThreadAssemblyError::McpRelease {
+                    source: source.into_boxed_dyn_error(),
+                };
+                return Err(match lsp {
+                    Ok(()) => mcp,
+                    Err(lsp) => ThreadAssemblyError::SubtreeClose {
+                        id: id.into(),
+                        first: Box::new(mcp),
+                        others: vec![(id.into(), lsp)],
+                    },
+                });
+            }
+            (Ok(()), result) => result?,
+        }
         scope.tool_binding.release_binding();
         if lifetime.is_some() {
             self.notify_lsp_binding_changed();
@@ -314,6 +449,7 @@ impl StudioThreadFactory {
         }
         Ok(())
     }
+
     pub(super) fn forget_tool_binding_if_current(
         &self,
         id: &str,
@@ -338,7 +474,7 @@ impl StudioThreadFactory {
         }
     }
 
-    pub(crate) async fn remote_instructions_changed(
+    pub(crate) async fn remote_bundle_refresh_needed(
         &self,
         id: &str,
         config: &crate::config::InstructionsConfig,
@@ -351,14 +487,20 @@ impl StudioThreadFactory {
         let Some(remote) = &binding.remote else {
             return Ok(false);
         };
+        let published = self
+            .services
+            .ssh_manager
+            .subscribe_executor(&remote.profile.alias)
+            .await;
+        if binding.ssh_workspace_refresh_needed(*published.borrow()) {
+            return Ok(true);
+        }
         if binding.workspace_unavailable {
             return Ok(false);
         }
-        if binding.lifetime.target_invalidated() || remote.execution.executor().is_closed() {
-            return Ok(true);
-        }
         let current = super::thread_seed::remote_project_fact(remote, config).await?;
-        Ok(!binding.execution_facts.contains(&current))
+        Ok(binding.ssh_workspace_refresh_needed(*published.borrow())
+            || !binding.execution_facts.contains(&current))
     }
 
     pub(crate) async fn refresh_thread_tools(
@@ -519,13 +661,8 @@ impl StudioThreadFactory {
             self.revoke_tool_binding(id, &binding);
         }
         if !same_connection || (workspace_unavailable.is_some() && !binding.workspace_unavailable) {
-            self.revoke_workspace_binding(id, &binding);
-            if let Some(lease) = &binding.lsp_lease {
-                lease
-                    .close()
-                    .await
-                    .map_err(|error| resource_error("close old SSH LSP lease", error))?;
-            }
+            self.retire_ssh_workspace_lsp_for_refresh(id, &binding)
+                .await?;
         }
         let workspace_authorization = if binding.workspace_authorization.is_active() {
             binding.workspace_authorization.clone()
@@ -606,6 +743,37 @@ impl StudioThreadFactory {
         });
         Ok((prepared.tools, ssh_executor, candidate))
     }
+}
+
+async fn retire_lsp_user(
+    id: &str,
+    lease: &LspWorkspaceLease,
+    disconnected_shared_executor: Option<&pl_remote_helper::Executor>,
+) -> LspResult<()> {
+    match lease.retire_user(disconnected_shared_executor).await? {
+        LspWorkspaceRelease::Released => {}
+        LspWorkspaceRelease::ReleasedWithIssues { issue_count } => {
+            tracing::warn!(
+                thread_id = id,
+                reason = "lsp_released_with_issues",
+                issue_count,
+                "member LSP user retired"
+            );
+        }
+        LspWorkspaceRelease::DisconnectedProcessRetained {
+            executor_id,
+            issue_count,
+        } => {
+            tracing::warn!(
+                thread_id = id,
+                %executor_id,
+                reason = "lsp_disconnected_process_retained",
+                issue_count,
+                "member LSP user retired; original partition retains process reclamation"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn obsolete_catalog_fact(

@@ -1,3 +1,4 @@
+use pl_remote_helper::ExecutorId;
 use std::sync::Arc;
 
 pub type LspResult<T> = Result<T, LspRuntimeError>;
@@ -25,7 +26,12 @@ pub enum LspRuntimeError {
     /// At least one owner has not confirmed release. The errors include
     /// diagnostics from both released and unconfirmed parts of the shutdown.
     #[error("LSP release not confirmed: {}", format_issues(.issues))]
-    ReleaseUnconfirmed { issues: Vec<Arc<LspRuntimeError>> },
+    ReleaseUnconfirmed {
+        issues: Vec<Arc<LspRuntimeError>>,
+        /// The sole missing confirmation is process exit on this remote executor.
+        /// No caller may infer that the executor is closed or the process exited.
+        disconnected_process_executor: Option<ExecutorId>,
+    },
     #[error("{step}: {source}")]
     ShutdownStep {
         step: &'static str,
@@ -57,7 +63,15 @@ fn format_issues(issues: &[Arc<LspRuntimeError>]) -> String {
 #[derive(Clone, Default)]
 pub(super) struct ShutdownOutcome {
     pub(super) issues: Vec<Arc<LspRuntimeError>>,
-    unconfirmed: bool,
+    confirmation: ReleaseConfirmation,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ReleaseConfirmation {
+    #[default]
+    Released,
+    DisconnectedProcess(ExecutorId),
+    Unconfirmed,
 }
 
 impl ShutdownOutcome {
@@ -65,15 +79,30 @@ impl ShutdownOutcome {
         match result {
             Ok(()) => {}
             Err(LspRuntimeError::ReleasedWithIssues { issues }) => self.record_issues(issues),
-            Err(LspRuntimeError::ReleaseUnconfirmed { issues }) => {
-                self.unconfirmed = true;
+            Err(LspRuntimeError::ReleaseUnconfirmed {
+                issues,
+                disconnected_process_executor,
+            }) => {
+                self.record_unconfirmed(disconnected_process_executor);
                 self.record_issues(issues);
             }
             Err(error) => {
-                self.unconfirmed = true;
+                self.record_unconfirmed(None);
                 self.issues.push(Arc::new(error));
             }
         }
+    }
+
+    fn record_unconfirmed(&mut self, executor: Option<ExecutorId>) {
+        self.confirmation = match (self.confirmation, executor) {
+            (ReleaseConfirmation::Released, Some(id)) => {
+                ReleaseConfirmation::DisconnectedProcess(id)
+            }
+            (ReleaseConfirmation::DisconnectedProcess(current), Some(id)) if current == id => {
+                self.confirmation
+            }
+            _ => ReleaseConfirmation::Unconfirmed,
+        };
     }
 
     pub(super) fn record_issues(&mut self, issues: Vec<Arc<LspRuntimeError>>) {
@@ -85,13 +114,17 @@ impl ShutdownOutcome {
     }
 
     pub(super) fn released(&self) -> bool {
-        !self.unconfirmed
+        self.confirmation == ReleaseConfirmation::Released
     }
 
     pub(super) fn into_result(self) -> LspResult<()> {
-        if self.unconfirmed {
+        if !self.released() {
             Err(LspRuntimeError::ReleaseUnconfirmed {
                 issues: self.issues,
+                disconnected_process_executor: match self.confirmation {
+                    ReleaseConfirmation::DisconnectedProcess(id) => Some(id),
+                    _ => None,
+                },
             })
         } else if self.issues.is_empty() {
             Ok(())
@@ -119,4 +152,46 @@ pub enum LspRoutingError {
         extension: String,
         servers: Vec<String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disconnected_process_does_not_cover_another_unconfirmed_release() {
+        let executor = pl_remote_helper::Executor::local().unwrap().id();
+        let lost = Arc::new(LspRuntimeError::Unavailable("fixture receipt lost".into()));
+        let unknown = Arc::new(LspRuntimeError::Unavailable(
+            "fixture transport join unknown".into(),
+        ));
+        for disconnected_first in [false, true] {
+            let disconnected = Err(LspRuntimeError::ReleaseUnconfirmed {
+                issues: vec![lost.clone()],
+                disconnected_process_executor: Some(executor),
+            });
+            let other = Err(LspRuntimeError::ReleaseUnconfirmed {
+                issues: vec![unknown.clone()],
+                disconnected_process_executor: None,
+            });
+            let mut outcome = ShutdownOutcome::default();
+            for result in if disconnected_first {
+                [disconnected, other]
+            } else {
+                [other, disconnected]
+            } {
+                outcome.record(result);
+            }
+            let Err(LspRuntimeError::ReleaseUnconfirmed {
+                issues,
+                disconnected_process_executor: None,
+            }) = outcome.into_result()
+            else {
+                panic!("one disconnected process cannot qualify the other unconfirmed owner");
+            };
+            assert_eq!(issues.len(), 2);
+            assert!(issues.iter().any(|issue| Arc::ptr_eq(issue, &lost)));
+            assert!(issues.iter().any(|issue| Arc::ptr_eq(issue, &unknown)));
+        }
+    }
 }

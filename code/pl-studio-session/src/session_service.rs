@@ -11,7 +11,7 @@ mod delete_command;
 pub(crate) use delete_command::unresolved_removal;
 pub use delete_command::{
     DeleteGeneration, DeleteHost, DeleteStage, DeleteThreadCommandReply, PrivateDeletionError,
-    StudioDeleteThreadResult, deletion_reason, deletion_step,
+    StudioDeleteThreadResult, deletion_close_reason, deletion_reason, deletion_step,
 };
 mod lifecycle;
 pub use lifecycle::RenameThreadCommandReply;

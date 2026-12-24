@@ -69,6 +69,330 @@ impl ProjectFixture {
     }
 }
 
+#[cfg(unix)] // The in-process SSH target must have POSIX absolute paths.
+#[tokio::test]
+async fn deleting_two_session_owners_does_not_claim_old_ssh_lsp_process_exit() -> Result<()> {
+    use crate::session::{SessionRuntime, session_close_tests::member};
+    use crate::studio::{
+        thread_factory::tool_bindings::{ThreadToolLifetime, ToolBinding},
+        worktree::worktree_lease::WorkspaceEndpoint,
+    };
+    use any_agent::tool::opaque::ToolAuthorization;
+    use pl_lsp::runtime::LspRuntimeError;
+    use pl_tool::{
+        command::WorkspaceExecutionBinding,
+        environment::{ExecutionEnvironment, ExecutionOs, ShellDialect},
+        remote::{SshServerProfile, SshWorkspaceBinding},
+        workspace::{AgentWorkspace, ToolWorkspace},
+    };
+
+    let env = ProjectFixture::new().await?;
+    env.install_lsp_fixture("Shared over SSH").await?;
+    let root = dunce::canonicalize(&env.root)?;
+    let runtime = &env.runtime;
+    let factory = &runtime.session_commands.thread_factory;
+    let profile = Arc::new(SshServerProfile {
+        alias: "in-process-helper".into(),
+        host_name: "fixture".into(),
+        port: 22,
+        username: "fixture".into(),
+        identity_file: None,
+    });
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let helper = tokio::spawn(pl_remote_helper::serve_connection(server));
+    let executor = pl_remote_helper::Executor::remote(client).await?;
+    let execution = WorkspaceExecutionBinding::new(executor.clone(), root.to_str().unwrap())?;
+    let host = factory.lsp_host_binding(&env.project_id, &execution)?;
+    let mut owners = Vec::new();
+    for (id, worktree) in [
+        ("first", false),
+        ("second", false),
+        ("private-checkout", true),
+    ] {
+        let session = SessionRuntime::default();
+        session.set_agent_services(
+            runtime.config_runtime.clone(),
+            runtime.store.clone(),
+            runtime.workspaces.directory_state.clone(),
+            factory.clone(),
+            runtime.statistics_service().clone(),
+            runtime.lifecycle.recovery.clone(),
+        )?;
+        let _conversation = runtime
+            .store
+            .conversation_store_for(&env.project_id, id)
+            .await?;
+        member(&session, id, None, &root).await?;
+        let thread = session.observed_thread(id).context("resident member")?;
+        let scope = session.native_resources(&thread)?;
+        let usage = runtime
+            .workspaces
+            .worktrees
+            .reserve_workspace(id, WorkspaceEndpoint::from_profile(Some(&profile)))?;
+        let identity = crate::studio::worktree::worktree_lease::WorkspaceIdentity::canonical(
+            WorkspaceEndpoint::from_profile(Some(&profile)),
+            execution.root().into(),
+        )?;
+        runtime
+            .workspaces
+            .worktrees
+            .assign_workspace(&usage, identity.clone())?;
+        runtime
+            .workspaces
+            .worktrees
+            .preserve_workspace_resources(id, identity);
+        let lease = host.acquire().await?;
+        let project_root = if worktree {
+            root.join("primary-checkout")
+        } else {
+            root.clone()
+        };
+        let workspace = if worktree {
+            AgentWorkspace::worktree(&project_root, &root)
+        } else {
+            AgentWorkspace::local(&root)
+        };
+        scope
+            .tool_binding
+            .prepare_binding(any_agent::thread::RuntimeBinding::new(ToolBinding {
+                assignment: None,
+                workspace_usage: usage.downgrade(),
+                lifetime: Arc::new(ThreadToolLifetime::default()),
+                incarnation: Arc::new(()),
+                authorization: ToolAuthorization::unique(),
+                catalog: None,
+                added_skills: Default::default(),
+                policy_key: String::new(),
+                policies: Default::default(),
+                project: crate::studio::WorkspaceRecord {
+                    id: env.project_id.clone(),
+                    kind: crate::WorkspaceKind::Project,
+                    name: "fixture".into(),
+                    path: project_root.to_string_lossy().into_owned(),
+                    ssh_alias: Some(profile.alias.clone()),
+                    updated_at: 0,
+                },
+                workspace: ToolWorkspace::new(workspace.with_session_id(id)),
+                execution_facts: Vec::new(),
+                workspace_unavailable: false,
+                workspace_authorization: ToolAuthorization::unique(),
+                remote: Some(SshWorkspaceBinding {
+                    profile: profile.clone(),
+                    execution: execution.clone(),
+                    execution_environment: ExecutionEnvironment::for_ssh(
+                        ExecutionOs::Linux,
+                        ShellDialect::Bash,
+                        "/bin/bash",
+                    ),
+                }),
+                lsp_lease: Some(lease.clone()),
+                lsp_binding_id: None,
+                mcp_owner: None,
+                ssh_profile: Some((*profile).clone()),
+            }))?;
+        factory.bind_resource_scope(id, &scope)?;
+        owners.push((id, session, scope, lease, usage, worktree));
+    }
+    tokio::time::timeout(Duration::from_secs(10), owners[0].3.wait_initialized()).await??;
+    assert!(
+        host.registry.has_ready_servers(&root).await,
+        "fixture LSP must be running"
+    );
+
+    // Close the original client transport, but join the fixture's actual helper and
+    // process on the server side. This cannot deliver a process receipt to the client.
+    executor.close().await?;
+    tokio::time::timeout(Duration::from_secs(10), helper).await???;
+    for (_, _, _, lease, _, _) in &owners {
+        for _ in 0..2 {
+            assert!(
+                matches!(
+                    lease.close().await,
+                    Err(LspRuntimeError::ReleaseUnconfirmed {
+                        disconnected_process_executor: Some(id),
+                        ..
+                    }) if id == executor.id()
+                ),
+                "strict close/retry must not turn transport loss into a process receipt"
+            );
+        }
+    }
+    let (id, _, scope, _, _, _) = &owners[0];
+    let preserve = factory
+        .close_scope_tools(id, scope, crate::session::ClosePurpose::Preserve)
+        .await
+        .expect_err("ordinary shutdown must still require process confirmation");
+    assert!(matches!(
+        preserve,
+        crate::session::ThreadAssemblyError::LspRelease { .. }
+    ));
+    assert!(scope.binding().is_some());
+
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let replacement_helper = tokio::spawn(pl_remote_helper::serve_connection(server));
+    let replacement = pl_remote_helper::Executor::remote(client).await?;
+    let replacement_execution =
+        WorkspaceExecutionBinding::new(replacement.clone(), root.to_str().unwrap())?;
+    let replacement_host = factory.lsp_host_binding(&env.project_id, &replacement_execution)?;
+    let replacement_lease = replacement_host.acquire().await?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        replacement_lease.wait_initialized(),
+    )
+    .await??;
+    assert!(replacement_host.registry.has_ready_servers(&root).await);
+    assert!(matches!(
+        owners[0].3.retire_user(Some(&replacement)).await,
+        Err(LspRuntimeError::ReleaseUnconfirmed { .. })
+    ));
+
+    // Exercise the same old-user retirement used before Native rebuilds its
+    // tools. The new generation does not provide a receipt for the old one.
+    let old = owners[1]
+        .2
+        .binding()
+        .context("original ordinary workspace")?;
+    assert!(old.workspace_authorization.is_active());
+    let mut offline = old.clone();
+    offline.workspace_unavailable = true;
+    assert!(!offline.ssh_workspace_refresh_needed(None));
+    assert!(!offline.ssh_workspace_refresh_needed(Some(executor.id())));
+    assert!(offline.ssh_workspace_refresh_needed(Some(replacement.id())));
+    factory
+        .retire_ssh_workspace_lsp_for_refresh(owners[1].0, &old)
+        .await?;
+    assert!(!old.workspace_authorization.is_active());
+    assert!(old.authorization.is_active(), "independent host tool grant");
+    assert!(
+        !old.lsp_lease
+            .as_ref()
+            .unwrap()
+            .is_bound_to(&replacement_host.registry, &root),
+        "the old lease must not be rebound to the new executor"
+    );
+    let private = owners[2].2.binding().context("original private checkout")?;
+    assert!(
+        factory
+            .retire_ssh_workspace_lsp_for_refresh(owners[2].0, &private)
+            .await
+            .is_err()
+    );
+    assert!(!private.workspace_authorization.is_active());
+
+    let (id, session, scope, ..) = &owners[0];
+    let (_mcp, old_mcp) =
+        crate::studio::thread_factory::mcp::tests::attach_retryable_mcp_close_failure(
+            factory, id, scope,
+        )
+        .await?;
+    let first_delete = session.close_tree_for_deletion(id, &[]).await;
+    let retained_mcp = scope
+        .mcp
+        .current()
+        .is_some_and(|current| Arc::ptr_eq(&current, &old_mcp))
+        && scope.binding().is_some()
+        && session.observed_thread(id).is_some();
+
+    // Collect outcomes before asserting so a red run still joins the replacement.
+    let mut closes = Vec::new();
+    for (id, session, _, _, _, _) in &owners {
+        closes.push(session.close_tree_for_deletion(id, &[]).await);
+    }
+    let replacement_survived = replacement_host.registry.has_ready_servers(&root).await;
+    replacement_lease.close().await?;
+    replacement.close().await?;
+    tokio::time::timeout(Duration::from_secs(10), replacement_helper).await???;
+    let global = runtime.tools.lsp.shutdown().await;
+    let shutdown = env.shutdown().await;
+    let first_failure = first_delete.expect_err("a tool-owner failure still blocks deletion");
+    assert_eq!(
+        pl_studio_session::session_service::deletion_reason(&first_failure.into()),
+        "mcp_release_unconfirmed"
+    );
+    assert!(retained_mcp);
+    for ((id, session, scope, _, _, worktree), close) in owners.iter().zip(closes) {
+        if *worktree {
+            let blocked = close.expect_err("private checkout must retain its original owner");
+            assert_eq!(
+                pl_studio_session::session_service::deletion_reason(&blocked.into()),
+                "lsp_release_unconfirmed"
+            );
+            assert!(scope.binding().is_some());
+            assert!(session.observed_thread(id).is_some());
+        } else {
+            close.with_context(|| format!("permanent-delete close must retire {id}"))?;
+            assert!(scope.binding().is_none());
+            assert!(scope.mcp.current().is_none());
+            assert!(session.observed_thread(id).is_none());
+            session.close_tree_for_deletion(id, &[]).await?;
+        }
+    }
+    assert!(replacement_survived);
+    assert!(matches!(
+        global,
+        Err(LspRuntimeError::ReleaseUnconfirmed { .. })
+    ));
+    assert!(
+        shutdown.is_err(),
+        "Studio shutdown must also report the retained old partition"
+    );
+    assert!(
+        matches!(
+            owners[0].3.retire_user(Some(&executor)).await,
+            Err(LspRuntimeError::ReleaseUnconfirmed { .. })
+        ),
+        "a stopped global manager cannot accept a new transfer"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn permanent_deletion_accepts_lsp_release_with_a_protocol_warning() -> Result<()> {
+    use pl_lsp::runtime::LspRuntimeError;
+    use tokio::io::AsyncWriteExt as _;
+
+    let env = ProjectFixture::new().await?;
+    env.install_lsp_fixture("Shutdown warning").await?;
+    let mut config = tokio::fs::OpenOptions::new()
+        .append(true)
+        .open(env.root.join(".anywork/lsp/fixture.toml"))
+        .await?;
+    config
+        .write_all(b"\n[env]\nLSP_FIXTURE_REJECT_SHUTDOWN = '1'\n")
+        .await?;
+    drop(config);
+    let member = env.create_active().await?;
+    let lease = env
+        .runtime
+        .session_commands
+        .thread_factory
+        .binding_snapshot(&member.id)
+        .context("active member tools")?
+        .lsp_lease
+        .context("LSP lease")?;
+    tokio::time::timeout(Duration::from_secs(10), lease.wait_initialized()).await??;
+    assert!(
+        lease
+            .registry()
+            .has_ready_servers(lease.workspace_root())
+            .await
+    );
+
+    env.runtime
+        .delete_thread("lsp-confirmed-delete".into(), member.id.clone())
+        .await?
+        .context("permanent deletion reply")?;
+    assert!(env.runtime.store.read_thread(&member.id).await?.is_none());
+    assert!(
+        matches!(
+            lease.close().await,
+            Err(LspRuntimeError::ReleasedWithIssues { issues }) if !issues.is_empty()
+        ),
+        "the warning must be kept, not mistaken for an unconfirmed release"
+    );
+    env.shutdown().await
+}
+
 #[tokio::test]
 async fn concurrent_project_probes_keep_same_named_servers_attributed() -> Result<()> {
     let env = ProjectFixture::new().await?;
@@ -484,7 +808,7 @@ async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Resul
     env.runtime
         .session_commands
         .thread_factory
-        .close_scope_tools(&first.id, &scope)
+        .close_scope_tools(&first.id, &scope, crate::session::ClosePurpose::Preserve)
         .await?;
     let retired = tokio::time::timeout(Duration::from_secs(10), async {
         loop {

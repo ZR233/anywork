@@ -13,9 +13,11 @@ use crate::{session::SessionRuntime, session::ThreadAssemblyError};
 #[cfg(test)]
 use pl_studio_session::session_service::{PrivateDeletionError, deletion_step};
 use pl_studio_session::{
+    DeletionCloseReason,
     archive::journal::ThreadArchiveOperation,
     session_service::{
-        ArchiveCommandHost, DeleteGeneration, DeleteHost, DeleteStage, deletion_reason,
+        ArchiveCommandHost, DeleteGeneration, DeleteHost, DeleteStage, deletion_close_reason,
+        deletion_reason,
     },
 };
 use pl_studio_storage::{
@@ -216,8 +218,22 @@ impl DeleteHost for DeletePhysical {
 
 fn deletion_error(error: &anyhow::Error, stage: &str, thread_id: &str) -> crate::StudioError {
     use crate::{StudioError, StudioErrorCode};
+    let reason = deletion_reason(error);
     let mut public = if let Some(public) = error.downcast_ref::<StudioError>() {
         public.clone()
+    } else if matches!(
+        deletion_close_reason(error),
+        Some(
+            DeletionCloseReason::LspReleaseUnconfirmed | DeletionCloseReason::McpReleaseUnconfirmed
+        )
+    ) {
+        // Never expose the underlying command, path or service output in deletion
+        // diagnostics, even if a tool's original error wraps an I/O error.
+        StudioError::new(
+            StudioErrorCode::Unavailable,
+            "原会话工具资源尚未确认释放，删除范围已保留",
+            true,
+        )
     } else if let Some(source) = error
         .chain()
         .find_map(|source| source.downcast_ref::<pl_tool::remote::SshError>())
@@ -266,6 +282,7 @@ fn deletion_error(error: &anyhow::Error, stage: &str, thread_id: &str) -> crate:
         ("operation".into(), "deleteThread".into()),
         ("stage".into(), stage.into()),
         ("threadId".into(), thread_id.into()),
+        ("deletionReason".into(), reason.into()),
     ]));
     public.with_details(serde_json::Value::Object(details))
 }
@@ -317,6 +334,47 @@ mod error_tests {
             assert_eq!(public.details.as_ref().unwrap()["stage"], stage);
             assert!(public.message.contains(stage));
             assert!(!public.message.contains("private deletion"));
+        }
+    }
+
+    #[test]
+    fn deletion_reports_nested_tool_owner_without_exposing_its_source() {
+        let source = || Box::new(std::io::Error::other("/private/path and command arguments"));
+        for (tool, reason) in [
+            (
+                ThreadAssemblyError::LspRelease { source: source() },
+                "lsp_release_unconfirmed",
+            ),
+            (
+                ThreadAssemblyError::McpRelease { source: source() },
+                "mcp_release_unconfirmed",
+            ),
+        ] {
+            let error = anyhow::Error::new(ThreadAssemblyError::SubtreeClose {
+                id: "blocked-parent".into(),
+                first: Box::new(ThreadAssemblyError::Descendant("failed-child".into())),
+                others: vec![(
+                    "failed-child".into(),
+                    ThreadAssemblyError::ActivationFailed(std::sync::Arc::new(
+                        ThreadAssemblyError::Cleanup {
+                            id: "failed-child".into(),
+                            setup: Box::new(ThreadAssemblyError::Closed),
+                            cleanup: Box::new(tool),
+                        },
+                    )),
+                )],
+            })
+            .context(DeleteStage("停止会话与释放存储"));
+            assert_eq!(deletion_reason(&error), reason);
+            let public = deletion_error(&error, "停止会话与释放存储", "fixture-root");
+            assert_eq!(public.details.as_ref().unwrap()["deletionReason"], reason);
+            assert_eq!(public.details.as_ref().unwrap()["threadId"], "fixture-root");
+            assert_eq!(public.code, crate::StudioErrorCode::Unavailable);
+            assert!(public.retryable);
+            assert!(!public.correlation_id.is_empty());
+            let serialized = serde_json::to_string(&public).unwrap();
+            assert!(!serialized.contains("/private/path"));
+            assert!(!serialized.contains("command arguments"));
         }
     }
 
