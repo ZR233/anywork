@@ -21,6 +21,7 @@ import '../support/fake_studio/statistics/demo_agent_statistics_port.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/studio_copy_button.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -72,11 +73,20 @@ void main() {
     expect(label('flutter-ui-polish', '用户'), findsOneWidget);
     expect(label('studio-settings', '内置'), findsOneWidget);
     expect(label('runtime-review', '项目'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'runtime-review');
+    const description = 'Review runtime behavior, lifecycle, and concurrency.';
+    expect(find.text(description), findsNothing);
+    await tester.enterText(find.byType(TextField), 'lifecycle');
     await tester.pump(const Duration(milliseconds: 160));
     await tester.pumpAndSettle();
     expect(label('runtime-review', '项目'), findsOneWidget);
     expect(find.text('studio-settings'), findsNothing);
+    expect(find.text(description), findsNothing);
+    await tester.tap(find.text('runtime-review'));
+    await tester.pumpAndSettle();
+    expect(find.text(description), findsOneWidget);
+    await tester.tap(find.text('runtime-review'));
+    await tester.pumpAndSettle();
+    expect(find.text(description), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     container.dispose();
     final report = await pumpClientFuture(
@@ -156,7 +166,7 @@ void main() {
           of: find.byKey(StudioDriverKeys.mcpServerRow('dart')),
           matching: find.text('主机'),
         ),
-        findsOneWidget,
+        findsNothing,
       );
 
       final desktop = find.byKey(StudioDriverKeys.mcpServerRow('dsh_cua'));
@@ -297,8 +307,20 @@ void main() {
     (tester) async {
       const hostScope = HostMcpScope();
       const sshScope = SshMcpScope(sshAlias: 'gpu-box');
+      const readerEndpoint = 'https://open.bigmodel.cn/api/mcp/web_reader/mcp';
       final edited = <String>[];
       final deleted = <String>[];
+      final clipboard = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboard.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
 
       Widget buildCatalog({
         required McpScope scope,
@@ -358,8 +380,7 @@ void main() {
               id: 'zhipu_reader',
               builtIn: true,
               transport: 'streamableHttp',
-              endpointSummary:
-                  'https://open.bigmodel.cn/api/mcp/web_reader/mcp',
+              endpointSummary: readerEndpoint,
               effectiveSource: McpEffectiveSource.hostBuiltin,
               configStatus: McpConfigStatusKind.enabled,
               document: McpDocumentRef(
@@ -384,7 +405,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Unavailable built-in Zhipu card: localized muted requirement, no switch, no menu, no red error, non-tappable.
+      // Unavailable built-in Zhipu card: localized requirement and read-only details.
       final searchRow = find.byKey(
         StudioDriverKeys.mcpServerRow('zhipu_search'),
       );
@@ -409,11 +430,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(edited, isNot(contains('zhipu_search')));
 
-      // Available built-in Zhipu card: switch + menu + endpoint summary + editable.
+      // The built-in endpoint is hidden until the user opens its read-only details.
       final readerRow = find.byKey(
         StudioDriverKeys.mcpServerRow('zhipu_reader'),
       );
       expect(readerRow, findsOneWidget);
+      expect(find.text(readerEndpoint), findsNothing);
       expect(
         find.byKey(const ValueKey('mcp-toggle-zhipu_reader')),
         findsOneWidget,
@@ -426,10 +448,37 @@ void main() {
             .value,
         isTrue,
       );
+      final more = find.byKey(const ValueKey('mcp-more-zhipu_reader'));
+      expect(more, findsOneWidget);
+      await tester.ensureVisible(more);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打开详情'));
+      await tester.pumpAndSettle();
+      final details = find.byType(AlertDialog);
       expect(
-        find.byKey(const ValueKey('mcp-more-zhipu_reader')),
+        find.descendant(of: details, matching: find.text(readerEndpoint)),
         findsOneWidget,
       );
+      expect(
+        find.descendant(of: details, matching: find.byType(TextField)),
+        findsNothing,
+      );
+      await tester.tap(
+        find.descendant(
+          of: details,
+          matching: find.byType(StudioCopyIconButton),
+        ),
+      );
+      await tester.pump();
+      expect(clipboard, [readerEndpoint]);
+      expect(edited, isEmpty);
+      await tester.tap(
+        find.descendant(of: details, matching: find.byType(TextButton)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(readerEndpoint), findsNothing);
+
       await tester.tap(find.text('zhipu_reader'));
       await tester.pumpAndSettle();
       expect(edited, contains('zhipu_reader'));
@@ -488,12 +537,14 @@ void main() {
         findsOneWidget,
       );
       final inherited = find.byKey(StudioDriverKeys.mcpServerRow('inherited'));
-      for (final label in ['内置', '主机']) {
-        expect(
-          find.descendant(of: inherited, matching: find.text(label)),
-          findsOneWidget,
-        );
-      }
+      expect(
+        find.descendant(of: inherited, matching: find.text('继承自本机')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: inherited, matching: find.text('主机')),
+        findsNothing,
+      );
       expect(
         find.descendant(of: inherited, matching: find.text('远程')),
         findsNothing,

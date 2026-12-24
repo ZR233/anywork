@@ -156,6 +156,9 @@ class _McpTabState extends ConsumerState<McpTab> {
       builder: (context) => McpEditor(
         scope: scope,
         current: current,
+        catalogNote: entry?.configStatus == McpConfigStatusKind.missingPrereq
+            ? null
+            : entry?.message,
         initial: initial,
         repair: repair != null,
         isOverride: override,

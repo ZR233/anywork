@@ -242,9 +242,6 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
           style: context.text.titleSmall,
         ),
       ),
-      subtitle: !expanded && summary.isNotEmpty
-          ? Text(summary, maxLines: 2, overflow: TextOverflow.ellipsis)
-          : null,
       trailing: _readOnly
           ? (disabled
                 ? Tooltip(

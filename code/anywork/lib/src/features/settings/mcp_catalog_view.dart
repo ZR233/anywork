@@ -1,9 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
-import '../../shared/resource_labels.dart';
 import '../../shared/studio_driver_keys.dart';
 import '../../shared/studio_messages.dart';
 import 'settings_layout.dart';
@@ -99,11 +100,25 @@ class _McpCatalogViewState extends State<McpCatalogView> {
         !widget.readOnly &&
         host &&
         !entries.any((e) => e.id == 'dsh_cua' && !e.builtIn) &&
-        matches('DeepSeek Harness dsh_cua Computer Use ${l.mcpComputer}');
+        matches(
+          [
+            'DeepSeek Harness dsh_cua Computer Use ${l.mcpComputer}',
+            ?computer?.endpointSummary,
+            ?computer?.document?.relativePath,
+            ?widget.detection?.command,
+          ].join(' '),
+        );
     final other = entries.where(
       (e) =>
           e != computer &&
-          matches('${e.id} ${e.endpointSummary ?? ''} ${e.transport ?? ''}'),
+          matches(
+            [
+              e.id,
+              ?e.endpointSummary,
+              ?e.transport,
+              ?e.document?.relativePath,
+            ].join(' '),
+          ),
     );
     final custom = other.where((e) => !e.builtIn);
     final builtin = other.where((e) => e.builtIn);
@@ -328,10 +343,7 @@ class _McpCatalogViewState extends State<McpCatalogView> {
             ComputerUseStatus.unsupported => l.mcpUnsupported,
             ComputerUseStatus.failed => l.mcpFailed,
             ComputerUseStatus.notFound => l.mcpNotFound,
-            _ => [
-              'DeepSeek Harness',
-              ?(widget.detection?.version ?? entry?.message),
-            ].join(' · '),
+            _ => null,
           };
     return ExpansionTile(
       key: StudioDriverKeys.mcpServerRow('dsh_cua'),
@@ -347,22 +359,8 @@ class _McpCatalogViewState extends State<McpCatalogView> {
             ? context.colors.primary
             : context.colors.onSurfaceVariant,
       ),
-      title: ResourceTitle(
-        l.mcpComputer,
-        labels: ResourceLabel.mcp(
-          entry?.effectiveSource ?? McpEffectiveSource.hostBuiltin,
-          entry?.executionLocation,
-        ),
-        style: context.text.titleSmall,
-      ),
-      subtitle: Text(
-        subtitle,
-        style: context.text.bodySmall?.copyWith(
-          color: status == ComputerUseStatus.failed
-              ? context.colors.error
-              : context.colors.onSurfaceVariant,
-        ),
-      ),
+      title: _rowTitle(l.mcpComputer, [?subtitle]),
+
       trailing: entry == null || entry.document?.scope != widget.scope
           ? null
           : Row(
@@ -384,11 +382,25 @@ class _McpCatalogViewState extends State<McpCatalogView> {
           entry == null ? l.mcpComputerHint : l.mcpComputerDetail,
           style: context.text.bodyMedium,
         ),
+        if (widget.detection?.version ?? entry?.message case final version?)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(version, style: context.text.bodySmall),
+          ),
         if (entry?.endpointSummary ?? widget.detection?.command
             case final command?)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: SelectableText(command, style: context.text.bodySmall),
+          ),
+        if (entry?.document?.relativePath case final path?)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: StudioDiagnosticText(
+              path,
+              copyable: true,
+              style: context.text.bodySmall,
+            ),
           ),
         if (widget.detection?.error case final error?)
           StudioDiagnosticText(
@@ -428,6 +440,43 @@ class _McpCatalogViewState extends State<McpCatalogView> {
             : (value) => widget.onToggle?.call(entry, value),
       );
 
+  Widget _rowTitle(String name, List<String> labels) => Wrap(
+    spacing: 8,
+    runSpacing: 2,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      Text(name, style: context.text.titleSmall),
+      for (final label in labels)
+        Text(
+          label,
+          style: context.text.labelSmall?.copyWith(
+            color: context.colors.onSurfaceVariant,
+          ),
+        ),
+    ],
+  );
+
+  void _showEndpoint(McpCatalogEntry entry) {
+    final endpoint = entry.endpointSummary;
+    if (endpoint == null || endpoint.trim().isEmpty) return;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(entry.id),
+          scrollable: true,
+          content: StudioDiagnosticText(endpoint, copyable: true),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _serverRow(McpCatalogEntry entry) {
     final l = context.l10n;
     final doc = entry.document;
@@ -436,162 +485,143 @@ class _McpCatalogViewState extends State<McpCatalogView> {
         entry.effectiveSource == McpEffectiveSource.sshDisabledTombstone;
     final missing = entry.configStatus == McpConfigStatusKind.missingPrereq;
     final builtinUnavailable = entry.builtIn && missing;
-    final message = builtinUnavailable
-        ? ''
-        : (entry.message ?? (missing ? l.mcpMissing : ''));
     final editable =
         !widget.readOnly &&
         widget.scopeAvailable &&
         !inherited &&
         doc != null &&
         doc.scope == widget.scope;
+    final canEdit = editable && !tombstone && !builtinUnavailable;
     final restore = entry.canRestoreInheritance;
-    final summary = [
+    final title = _rowTitle(entry.id, [
+      if (inherited && !tombstone) l.mcpInherited,
       if (tombstone)
         l.mcpDisabledHere
-      else if (inherited)
-        l.mcpInherited
-      else if (widget.readOnly)
-        switch (entry.effectiveSource) {
-          McpEffectiveSource.hostServer ||
-          McpEffectiveSource.hostBuiltin => l.mcpHost,
-          McpEffectiveSource.sshOverrideServer ||
-          McpEffectiveSource.sshOverrideBuiltin => l.settingsMcpConfiguredOnSsh,
-          _ => l.mcpInvalid,
-        },
-      if (widget.readOnly && !tombstone)
-        switch (entry.configStatus) {
-          McpConfigStatusKind.enabled => l.settingsMcpEntryEnabled,
+      else if (!canEdit)
+        ...switch (entry.configStatus) {
+          McpConfigStatusKind.enabled => [
+            if (widget.readOnly) l.settingsMcpEntryEnabled,
+          ],
           McpConfigStatusKind.disabled ||
-          McpConfigStatusKind.shadowedDisable => l.settingsStateDisabled,
-          McpConfigStatusKind.missingPrereq => l.settingsStateUnavailable,
-          McpConfigStatusKind.invalidDocument => l.mcpInvalid,
+          McpConfigStatusKind.shadowedDisable => [l.settingsStateDisabled],
+          McpConfigStatusKind.missingPrereq ||
+          McpConfigStatusKind.invalidDocument => const <String>[],
         },
-      if (widget.readOnly) ?doc?.relativePath,
-      if (builtinUnavailable)
-        l.mcpZhipuAccountRequired
-      else if (!tombstone)
-        ?entry.endpointSummary,
-    ].join(' · ');
+    ]);
+    final actions = [
+      if (canEdit) _switch(entry),
+      if ((tombstone || (builtinUnavailable && restore)) && editable)
+        IconButton(
+          key: ValueKey('mcp-delete-${entry.id}'),
+          tooltip: l.mcpRestore,
+          icon: const Icon(Icons.restore),
+          onPressed: () => widget.onDelete?.call(doc, entry.id, true),
+        )
+      else if (!widget.readOnly &&
+          widget.scopeAvailable &&
+          !builtinUnavailable &&
+          (editable ||
+              (inherited && (entry.canOverrideInSsh || entry.canDisableInSsh))))
+        PopupMenuButton<String>(
+          key: ValueKey('mcp-more-${entry.id}'),
+          tooltip: l.mcpMore,
+          onSelected: (value) => switch (value) {
+            'endpoint' => _showEndpoint(entry),
+            'edit' => widget.onEdit?.call(entry, false),
+            'override' => widget.onEdit?.call(entry, true),
+            'disable' => widget.onDisable?.call(entry),
+            _ => widget.onDelete?.call(doc!, entry.id, restore),
+          },
+          itemBuilder: (_) => [
+            if (canEdit &&
+                entry.builtIn &&
+                entry.endpointSummary?.trim().isNotEmpty == true)
+              PopupMenuItem(
+                value: 'endpoint',
+                child: Text(l.settingsOpenDetails),
+              ),
+            if (editable)
+              PopupMenuItem(value: 'edit', child: Text(l.settingsEdit)),
+            if (inherited && entry.canOverrideInSsh)
+              PopupMenuItem(value: 'override', child: Text(l.mcpOverride)),
+            if (inherited && entry.canDisableInSsh)
+              PopupMenuItem(
+                key: ValueKey('mcp-disable-${entry.id}'),
+                value: 'disable',
+                child: Text(l.mcpDisableHere),
+              ),
+            if (editable)
+              PopupMenuItem(
+                key: ValueKey('mcp-delete-${entry.id}'),
+                value: 'delete',
+                child: Text(restore ? l.mcpRestore : l.mcpDelete),
+              ),
+          ],
+        ),
+    ];
+    final trailing = actions.isEmpty
+        ? null
+        : Row(mainAxisSize: MainAxisSize.min, children: actions);
+    final details = [
+      if (doc case McpDocumentRef(:final relativePath))
+        (text: relativePath, copyable: true),
+      if (!tombstone)
+        if (entry.endpointSummary case final command?)
+          (text: command, copyable: true),
+      if (!missing && !tombstone)
+        if (entry.message case final message?) (text: message, copyable: false),
+    ].where((detail) => detail.text.trim().isNotEmpty);
     final row = Column(
       key: StudioDriverKeys.mcpServerRow(entry.id),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        InkWell(
-          onTap: editable && !tombstone && !builtinUnavailable
-              ? () => widget.onEdit?.call(entry, false)
-              : null,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
-            child: Row(
-              children: [
-                Icon(
-                  entry.transport == 'streamableHttp'
-                      ? Icons.language_outlined
-                      : Icons.terminal_outlined,
-                  size: 21,
-                  color: builtinUnavailable
-                      ? context.colors.onSurface.withValues(alpha: 0.38)
-                      : context.colors.onSurfaceVariant,
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ResourceTitle(
-                        entry.id,
-                        labels: ResourceLabel.mcp(
-                          entry.effectiveSource,
-                          entry.executionLocation,
-                        ),
-                        style: builtinUnavailable
-                            ? context.text.titleSmall?.copyWith(
-                                color: context.colors.onSurface.withValues(
-                                  alpha: 0.45,
-                                ),
-                              )
-                            : context.text.titleSmall,
-                      ),
-                      if (summary.isNotEmpty)
-                        Text(
-                          summary,
-                          style: context.text.bodySmall?.copyWith(
-                            color: builtinUnavailable
-                                ? context.colors.onSurfaceVariant.withValues(
-                                    alpha: 0.72,
-                                  )
-                                : context.colors.onSurfaceVariant,
-                          ),
-                        ),
-                    ],
+        if (!canEdit && details.isNotEmpty)
+          ExpansionTile(
+            key: PageStorageKey((widget.scope, entry.id)),
+            controlAffinity: ListTileControlAffinity.leading,
+            dense: true,
+            tilePadding: const EdgeInsets.symmetric(horizontal: 14),
+            childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            shape: const Border(),
+            collapsedShape: const Border(),
+            title: title,
+            trailing: trailing,
+            children: [
+              for (final detail in details)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: StudioDiagnosticText(
+                    detail.text,
+                    copyable: detail.copyable,
+                    style: context.text.bodySmall,
                   ),
                 ),
-                if (editable && !tombstone && !builtinUnavailable)
-                  _switch(entry),
-                if ((tombstone || (builtinUnavailable && restore)) && editable)
-                  TextButton(
-                    key: ValueKey('mcp-delete-${entry.id}'),
-                    onPressed: () => widget.onDelete?.call(doc, entry.id, true),
-                    child: Text(l.mcpRestore),
-                  )
-                else if (!widget.readOnly &&
-                    widget.scopeAvailable &&
-                    !builtinUnavailable &&
-                    (editable ||
-                        (inherited &&
-                            (entry.canOverrideInSsh || entry.canDisableInSsh))))
-                  PopupMenuButton<String>(
-                    key: ValueKey('mcp-more-${entry.id}'),
-                    tooltip: l.mcpMore,
-                    onSelected: (value) => switch (value) {
-                      'edit' => widget.onEdit?.call(entry, false),
-                      'override' => widget.onEdit?.call(entry, true),
-                      'disable' => widget.onDisable?.call(entry),
-                      _ => widget.onDelete?.call(doc!, entry.id, restore),
-                    },
-                    itemBuilder: (_) => [
-                      if (editable)
-                        PopupMenuItem(
-                          value: 'edit',
-                          child: Text(l.settingsEdit),
-                        ),
-                      if (inherited && entry.canOverrideInSsh)
-                        PopupMenuItem(
-                          value: 'override',
-                          child: Text(l.mcpOverride),
-                        ),
-                      if (inherited && entry.canDisableInSsh)
-                        PopupMenuItem(
-                          key: ValueKey('mcp-disable-${entry.id}'),
-                          value: 'disable',
-                          child: Text(l.mcpDisableHere),
-                        ),
-                      if (editable)
-                        PopupMenuItem(
-                          key: ValueKey('mcp-delete-${entry.id}'),
-                          value: 'delete',
-                          child: Text(restore ? l.mcpRestore : l.mcpDelete),
-                        ),
-                    ],
-                  ),
-              ],
-            ),
+            ],
+          )
+        else
+          ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+            title: title,
+            trailing: trailing,
+            onTap: canEdit ? () => widget.onEdit?.call(entry, false) : null,
           ),
-        ),
-        if (message.isNotEmpty)
+        if (missing)
           Padding(
-            padding: const EdgeInsets.only(left: 48, bottom: 10, right: 14),
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
             child: StudioDiagnosticText(
-              message,
-              textKey: missing
-                  ? StudioDriverKeys.mcpServerError(entry.id)
-                  : null,
-              copyable: missing,
+              builtinUnavailable
+                  ? l.mcpZhipuAccountRequired
+                  : (entry.message ?? l.mcpMissing),
+              textKey: builtinUnavailable
+                  ? null
+                  : StudioDriverKeys.mcpServerError(entry.id),
+              copyable: !builtinUnavailable,
               style: context.text.bodySmall?.copyWith(
-                color: missing
-                    ? context.colors.error
-                    : context.colors.onSurfaceVariant,
+                color: builtinUnavailable
+                    ? context.colors.onSurfaceVariant
+                    : context.colors.error,
               ),
             ),
           ),
