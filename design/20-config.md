@@ -227,7 +227,7 @@ MiniMax 账号用量按模板和地区分派：按量读同区官方 `/account/q
 | Fireworks、Baseten 和 Cloudflare AI 网关及 Workers AI 的 Chat Completions | `session_id`、`x-client-request-id`、`x-session-affinity` |
 | 普通 Chat Completions、DeepSeek、MiniMax、智谱、小米和原生 Gemini | 不添加 |
 
-访问官方 OpenAI API（`https://api.openai.com/v1`）的 API Key 账号时，自动添加的 `x-client-request-id` 按[请求追踪约定](https://developers.openai.com/api/reference/overview)为每次 HTTP 请求或 WebSocket 握手生成独立 UUID，重试也会更新。它不参与连接复用判断。订阅和兼容网关沿用会话标识。
+使用 API Key 或 ChatGPT 订阅访问官方 OpenAI API（`https://api.openai.com/v1`）时，自动添加的 `x-client-request-id` 按[请求追踪约定](https://developers.openai.com/api/reference/overview)为每次 HTTP 请求或 WebSocket 握手生成独立 UUID，重试也会更新。它不参与连接复用判断。兼容网关沿用会话标识。
 
 手填模型通过 `extra.binding.request.protocol` 配置。Chat Completions 的 `sendSessionAffinityHeaders` 显式开关优先于默认值，开启后仍不写入请求体缓存键。普通 Responses 和 Chat Completions 的 `sessionAffinityFormat` 可选 `openai`、`openai-nosession` 或 `openrouter`。其中 `openai-nosession` 仅省略 `session-id` 或 `session_id`，其他头保持 OpenAI 格式。Responses 禁用显式缓存键时同时停用自动会话头。订阅格式固定。自动识别使用解析出的主机名，不从模型名和路径中的域名片段推断。
 

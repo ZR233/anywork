@@ -177,9 +177,8 @@ impl SessionAffinity {
             .unwrap_or_else(|| {
                 scope.digest(&runtime.account_id, &runtime.endpoint, &runtime.model)
             });
-        let unique_request_id = runtime.endpoint.chatgpt_subscription().is_none()
-            && runtime.endpoint.base_url.trim_end_matches('/')
-                == pl_model_wire::protocol::chatgpt::RESOURCE;
+        let unique_request_id = runtime.endpoint.base_url.trim_end_matches('/')
+            == pl_model_wire::protocol::chatgpt::RESOURCE;
         Self {
             names,
             value,
