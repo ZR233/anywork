@@ -58,8 +58,19 @@ pub enum StudioAgentActivity {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioLspHealth {
-    pub lsp_servers: Vec<StudioLspServer>,
+    pub workspaces: Vec<StudioLspWorkspace>,
     pub active_lsp_servers: Vec<String>,
+}
+
+/// One physical LSP directory. Project associations are admitted users or an
+/// explicit retained probe, not inferred from the path or server identities.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioLspWorkspace {
+    pub executor_id: Option<String>,
+    pub workspace_root: String,
+    pub project_ids: Vec<String>,
+    pub servers: Vec<StudioLspServer>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

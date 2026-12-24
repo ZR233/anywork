@@ -319,7 +319,16 @@ pub enum BridgeAgentExecutionPhase {
 #[serde(rename_all = "camelCase")]
 pub struct BridgeLspHealthDto {
     pub active_lsp_servers: Vec<String>,
-    pub lsp_servers: Vec<BridgeLspServerDto>,
+    pub workspaces: Vec<BridgeLspWorkspaceDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeLspWorkspaceDto {
+    pub executor_id: Option<String>,
+    pub workspace_root: String,
+    pub project_ids: Vec<String>,
+    pub servers: Vec<BridgeLspServerDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -72,10 +72,19 @@ impl From<StudioLspHealth> for BridgeLspHealthDto {
     fn from(health: StudioLspHealth) -> Self {
         Self {
             active_lsp_servers: health.active_lsp_servers,
-            lsp_servers: health
-                .lsp_servers
+            workspaces: health
+                .workspaces
                 .into_iter()
-                .map(bridge_lsp_server)
+                .map(|workspace| BridgeLspWorkspaceDto {
+                    executor_id: workspace.executor_id,
+                    workspace_root: workspace.workspace_root,
+                    project_ids: workspace.project_ids,
+                    servers: workspace
+                        .servers
+                        .into_iter()
+                        .map(bridge_lsp_server)
+                        .collect(),
+                })
                 .collect(),
         }
     }

@@ -1,15 +1,20 @@
 part of 'studio_shell.dart';
 
-Future<void> showAddProjectDialog(BuildContext context) => showDialog<void>(
+Future<StudioProject?> showAddProjectDialog(
+  BuildContext context, {
+  bool forSettings = false,
+}) => showDialog<StudioProject>(
   context: context,
   barrierDismissible: false,
-  builder: (_) => const _AddProjectDialog(),
+  builder: (_) => _AddProjectDialog(forSettings: forSettings),
 );
 
 enum _AddProjectStep { location, connections, directory }
 
 class _AddProjectDialog extends ConsumerStatefulWidget {
-  const _AddProjectDialog();
+  const _AddProjectDialog({required this.forSettings});
+
+  final bool forSettings;
 
   @override
   ConsumerState<_AddProjectDialog> createState() => _AddProjectDialogState();
@@ -50,8 +55,14 @@ class _AddProjectDialogState extends ConsumerState<_AddProjectDialog> {
       final path = await ref.read(projectDirectoryPickerProvider)();
       if (mounted) setState(() => _picking = false);
       if (!mounted || path == null || path.isEmpty) return;
-      await ref.read(anyworkClientProvider).directoryCommands.openProject(path);
-      if (mounted) Navigator.of(context).pop();
+      final commands = ref.read(anyworkClientProvider).directoryCommands;
+      if (widget.forSettings) {
+        final project = await commands.registerProject(path);
+        if (mounted) Navigator.of(context).pop(project);
+      } else {
+        await commands.openProject(path);
+        if (mounted) Navigator.of(context).pop();
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     } finally {
@@ -224,6 +235,7 @@ class _AddProjectDialogState extends ConsumerState<_AddProjectDialog> {
         key: ValueKey('remote-directory-${_selected!.alias}'),
         server: _selected!,
         showProjectNameField: true,
+        forSettings: widget.forSettings,
         onBack: () => setState(() {
           _step = _AddProjectStep.connections;
           _error = null;

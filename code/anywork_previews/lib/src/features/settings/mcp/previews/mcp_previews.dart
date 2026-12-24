@@ -14,8 +14,47 @@ Widget mcpZhipuUnavailablePreview() => _catalog(zhipuAvailable: false);
 @Preview(group: 'MCP', name: 'Host · narrow', size: Size(380, 720))
 Widget mcpNarrowPreview() => _catalog();
 
+@Preview(group: 'MCP', name: 'Project · SSH catalog', size: Size(420, 720))
+Widget projectMcpPreview() {
+  const scope = SshMcpScope(sshAlias: 'gpu-box');
+  return _host(
+    McpCatalogView.readOnly(
+      scope: scope,
+      entries: const [
+        McpCatalogEntry(
+          id: 'dart',
+          configStatus: McpConfigStatusKind.enabled,
+          effectiveSource: McpEffectiveSource.sshOverrideServer,
+          document: McpDocumentRef(
+            scope: scope,
+            relativePath: 'ssh/gpu-box/mcp/dart.toml',
+          ),
+          executionLocation: SshRemoteMcpExecutionLocation(sshAlias: 'gpu-box'),
+          transport: 'stdio',
+          endpointSummary: 'dart mcp-server',
+        ),
+        McpCatalogEntry(
+          id: 'docs',
+          configStatus: McpConfigStatusKind.enabled,
+          effectiveSource: McpEffectiveSource.inheritedHostServer,
+          inheritedFromHost: true,
+          document: McpDocumentRef(
+            scope: HostMcpScope(),
+            relativePath: 'mcp/docs.toml',
+          ),
+          executionLocation: HostRemoteStreamableHttpMcpExecutionLocation(),
+          transport: 'streamableHttp',
+          endpointSummary: 'https://docs.example.com/mcp',
+        ),
+      ],
+      diagnostics: const [],
+      ready: true,
+      onManage: () {},
+    ),
+  );
+}
+
 Widget _catalog({bool zhipuAvailable = true}) {
-  const locale = Locale('zh');
   const host = HostMcpScope();
   McpCatalogEntry entry(
     String id,
@@ -39,6 +78,66 @@ Widget _catalog({bool zhipuAvailable = true}) {
   final zhipuStatus = zhipuAvailable
       ? McpConfigStatusKind.enabled
       : McpConfigStatusKind.missingPrereq;
+  return _host(
+    McpCatalogView(
+      scope: host,
+      entries: [
+        if (zhipuAvailable)
+          entry('dsh_cua', 'dsh --profile cua-mcp', builtIn: true),
+        entry(
+          'zhipu_search',
+          'https://open.bigmodel.cn/api/mcp/web_search_prime/mcp',
+          builtIn: true,
+          status: zhipuStatus,
+        ),
+        entry(
+          'zhipu_reader',
+          'https://open.bigmodel.cn/api/mcp/web_reader/mcp',
+          builtIn: true,
+          status: zhipuStatus,
+        ),
+        entry(
+          'zhipu_zread',
+          'https://open.bigmodel.cn/api/mcp/zread/mcp',
+          builtIn: true,
+          status: zhipuStatus,
+        ),
+        entry(
+          'zhipu_vision',
+          'npx -y @z_ai/mcp-server',
+          builtIn: true,
+          status: zhipuAvailable
+              ? McpConfigStatusKind.disabled
+              : McpConfigStatusKind.missingPrereq,
+        ),
+        entry('dart', 'dart mcp-server'),
+        entry('docs', 'https://docs.example.com/mcp'),
+      ],
+      diagnostics: const [],
+      aliases: const ['gpu-box'],
+      ready: true,
+      detection: zhipuAvailable
+          ? const ComputerUseDetection(
+              ComputerUseStatus.configured,
+              version: '1.0',
+            )
+          : const ComputerUseDetection(ComputerUseStatus.notFound),
+      onScope: (_) {},
+      onAdd: () {},
+      onRefresh: () {},
+      onRepair: (_) {},
+      onDelete: (_, _, _) {},
+      onDetect: () {},
+      onChoose: () {},
+      onToggle: (_, _) {},
+      onEdit: (_, _) {},
+      onDisable: (_) {},
+    ),
+  );
+}
+
+Widget _host(Widget body) {
+  const locale = Locale('zh');
   return MaterialApp(
     debugShowCheckedModeBanner: false,
     locale: locale,
@@ -50,61 +149,6 @@ Widget _catalog({bool zhipuAvailable = true}) {
     supportedLocales: AppLocalizations.supportedLocales,
     builder: (context, child) =>
         ListTileTheme(data: Theme.of(context).listTileTheme, child: child!),
-    home: Scaffold(
-      body: McpCatalogView(
-        scope: host,
-        entries: [
-          if (zhipuAvailable)
-            entry('dsh_cua', 'dsh --profile cua-mcp', builtIn: true),
-          entry(
-            'zhipu_search',
-            'https://open.bigmodel.cn/api/mcp/web_search_prime/mcp',
-            builtIn: true,
-            status: zhipuStatus,
-          ),
-          entry(
-            'zhipu_reader',
-            'https://open.bigmodel.cn/api/mcp/web_reader/mcp',
-            builtIn: true,
-            status: zhipuStatus,
-          ),
-          entry(
-            'zhipu_zread',
-            'https://open.bigmodel.cn/api/mcp/zread/mcp',
-            builtIn: true,
-            status: zhipuStatus,
-          ),
-          entry(
-            'zhipu_vision',
-            'npx -y @z_ai/mcp-server',
-            builtIn: true,
-            status: zhipuAvailable
-                ? McpConfigStatusKind.disabled
-                : McpConfigStatusKind.missingPrereq,
-          ),
-          entry('dart', 'dart mcp-server'),
-          entry('docs', 'https://docs.example.com/mcp'),
-        ],
-        diagnostics: const [],
-        aliases: const ['gpu-box'],
-        ready: true,
-        detection: zhipuAvailable
-            ? const ComputerUseDetection(
-                ComputerUseStatus.configured,
-                version: '1.0',
-              )
-            : const ComputerUseDetection(ComputerUseStatus.notFound),
-        onScope: (_) {},
-        onAdd: () {},
-        onRefresh: () {},
-        onRepair: (_) {},
-        onDelete: (_, _, _) {},
-        onDetect: () {},
-        onChoose: () {},
-        onToggle: (_, _) {},
-        onEdit: (_, _) {},
-        onDisable: (_) {},
-      ),
-    ),
+    home: Scaffold(body: body),
   );
 }

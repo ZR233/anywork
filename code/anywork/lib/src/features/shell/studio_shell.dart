@@ -47,6 +47,7 @@ import '../../shared/widgets/studio_menu_button.dart';
 import '../../shared/delegation_labels.dart';
 import 'agent_switcher_menu.dart';
 import '../settings/settings_common.dart';
+import '../settings/settings_section.dart';
 import '../settings/settings_ssh_password_dialog.dart';
 import '../settings/settings_ssh_server_dialog.dart';
 import '../settings/settings_remote_directory_dialog.dart';

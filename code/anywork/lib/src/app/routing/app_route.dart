@@ -100,9 +100,20 @@ class SettingsRoute extends GoRouteData with $SettingsRoute {
       decoder: _decodeSettingsSection,
     )
     this.section = SettingsSection.accounts,
+    this.scope = SettingsScope.global,
+    this.projectId,
+    this.skillSourceProjectId,
+    this.mcpSshAlias,
   });
 
   final SettingsSection section;
+  final SettingsScope scope;
+  final String? projectId;
+  final String? skillSourceProjectId;
+  final String? mcpSshAlias;
+
+  SettingsSection get effectiveSection =>
+      scope == SettingsScope.project ? section.inProject : section;
 
   @override
   Future<bool> onExit(BuildContext context, GoRouterState state) =>
@@ -114,7 +125,11 @@ class SettingsRoute extends GoRouteData with $SettingsRoute {
         key: state.pageKey,
         restorationId: 'settings-page',
         child: SettingsPage(
-          section: section,
+          section: effectiveSection,
+          scope: scope,
+          projectId: projectId,
+          skillSourceProjectId: skillSourceProjectId,
+          mcpSshAlias: mcpSshAlias,
           routeVisible:
               state.uri.path == Uri.parse(const SettingsRoute().location).path,
         ),
@@ -365,7 +380,7 @@ AccountRouteIdentity? readAccountRouteIdentity(GoRouter router) {
 AccountRouteIdentity _settingsIdentity(GoRouterState state) {
   final destination = $SettingsRoute._fromState(state);
   return AccountRouteIdentity(
-    page: destination.section == SettingsSection.accounts
+    page: destination.effectiveSection == SettingsSection.accounts
         ? AccountRoutePage.list
         : AccountRoutePage.other,
     location: destination.location,
@@ -433,7 +448,7 @@ AccountRouteIdentity _modelIdentity(GoRouterState state) {
 /// generated from-state factory owns query decoding for the settings root.
 SettingsSection? settingsSectionForMatchedRoute(GoRouterState state) =>
     switch (state.topRoute?.name) {
-      SettingsRoute.name => $SettingsRoute._fromState(state).section,
+      SettingsRoute.name => $SettingsRoute._fromState(state).effectiveSection,
       AccountCreateRoute.name ||
       AccountDetailsRoute.name ||
       AccountEditRoute.name ||

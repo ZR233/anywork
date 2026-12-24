@@ -15,18 +15,38 @@ import 'settings_scope.dart';
 import 'settings_views.dart';
 
 class McpTab extends ConsumerStatefulWidget {
-  const McpTab({super.key, required this.tabIndex});
+  const McpTab({
+    super.key,
+    required this.visible,
+    required this.onScope,
+    this.sshAlias,
+  });
 
-  /// 本页在设置壳中的 tab 索引，用于「仅在可见时做显示观察」。
-  final int tabIndex;
+  final bool visible;
+  final String? sshAlias;
+  final ValueChanged<McpScope> onScope;
+
+  McpScope get scope => switch (sshAlias) {
+    final alias? => McpScope.ssh(sshAlias: alias),
+    null => const McpScope.host(),
+  };
 
   @override
   ConsumerState<McpTab> createState() => _McpTabState();
 }
 
 class _McpTabState extends ConsumerState<McpTab> {
-  McpScope _selectedScope = const HostMcpScope();
-  List<SshServer> _sshServers = const [];
+  List<SshServer>? _sshServers;
+  String? _sshError;
+  int _sshRequest = 0;
+  int _scopeGeneration = 0;
+
+  McpScope get _selectedScope => widget.scope;
+  bool get _scopeAvailable =>
+      widget.sshAlias == null ||
+      (_sshServers?.any((server) => server.alias == widget.sshAlias) ?? false);
+  bool _ownsScope(int generation) =>
+      mounted && widget.visible && generation == _scopeGeneration;
   String? _error;
   bool _busy = false;
   ComputerUseDetection? _detection;
@@ -38,27 +58,45 @@ class _McpTabState extends ConsumerState<McpTab> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadSshServers());
-    unawaited(_detect(automatic: true));
+    _startVisibleWork(reloadAliases: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant McpTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sshAlias != widget.sshAlias ||
+        oldWidget.visible != widget.visible) {
+      _scopeGeneration++;
+      _error = null;
+      _busy = false;
+      _startVisibleWork(reloadAliases: !oldWidget.visible);
+    }
+  }
+
+  void _startVisibleWork({required bool reloadAliases}) {
+    if (!widget.visible) return;
+    if (reloadAliases) unawaited(_loadSshServers());
+    if (widget.sshAlias == null && _detection == null && !_detecting) {
+      unawaited(_detect(automatic: true));
+    }
   }
 
   Future<void> _loadSshServers() async {
+    final request = ++_sshRequest;
     try {
       final servers = await ref
           .read(anyworkClientProvider)
           .remote
           .listSshServers();
-      if (!mounted) return;
+      if (!mounted || request != _sshRequest) return;
       setState(() {
         _sshServers = servers;
-        if (_selectedScope case SshMcpScope(:final sshAlias)) {
-          if (!servers.any((server) => server.alias == sshAlias)) {
-            _selectedScope = const HostMcpScope();
-          }
-        }
+        _sshError = null;
       });
-    } catch (_) {
-      // SSH server list is optional for Host MCP configuration.
+    } catch (error) {
+      if (mounted && request == _sshRequest) {
+        setState(() => _sshError = error.toString());
+      }
     }
   }
 
@@ -78,7 +116,8 @@ class _McpTabState extends ConsumerState<McpTab> {
   }
 
   Future<void> _run(Future<void> Function() operation) async {
-    if (_busy) return;
+    if (_busy || !widget.visible) return;
+    final generation = _scopeGeneration;
     setState(() {
       _error = null;
       _busy = true;
@@ -86,9 +125,9 @@ class _McpTabState extends ConsumerState<McpTab> {
     try {
       await operation();
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (_ownsScope(generation)) setState(() => _error = error.toString());
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_ownsScope(generation)) setState(() => _busy = false);
     }
   }
 
@@ -98,11 +137,13 @@ class _McpTabState extends ConsumerState<McpTab> {
     bool override = false,
   }) async {
     final scope = _selectedScope;
+    final generation = _scopeGeneration;
+    final commands = _commands;
     final document = repair ?? entry?.document;
     final current = document == null || override
         ? null
-        : await _commands.readMcpDocument(document);
-    if (!mounted) return;
+        : await commands.readMcpDocument(document);
+    if (!mounted || !_ownsScope(generation)) return;
     // An SSH override starts empty. Never copy local args, headers or credentials to a remote host.
     final initial = McpForm(
       id: entry?.id ?? '',
@@ -120,16 +161,19 @@ class _McpTabState extends ConsumerState<McpTab> {
         isOverride: override,
         chooseExecutable: ref.read(executablePathPickerProvider),
         convert: (source, edit) =>
-            _commands.mcpDocumentDraft(scope, source, edit: edit),
+            commands.mcpDocumentDraft(scope, source, edit: edit),
         save: (draft) async {
+          if (!_ownsScope(generation) || !_scopeAvailable) {
+            throw StateError(context.l10n.settingsMcpScopeUnavailable);
+          }
           if (current != null) {
-            await _commands.updateMcpDocument(
+            await commands.updateMcpDocument(
               document: current.document,
               expectedRevision: current.revision,
               rawToml: draft.source,
             );
           } else {
-            await _commands.createMcpDocument(
+            await commands.createMcpDocument(
               scope: scope,
               id: draft.form.id,
               rawToml: draft.source,
@@ -141,18 +185,19 @@ class _McpTabState extends ConsumerState<McpTab> {
   }
 
   Future<void> _toggle(McpCatalogEntry entry, bool enabled) async {
+    final commands = _commands;
     final document = entry.document!;
-    final current = await _commands.readMcpDocument(document);
-    final original = await _commands.mcpDocumentDraft(
+    final current = await commands.readMcpDocument(document);
+    final original = await commands.mcpDocumentDraft(
       document.scope,
       current.rawToml,
     );
-    final next = await _commands.mcpDocumentDraft(
+    final next = await commands.mcpDocumentDraft(
       document.scope,
       current.rawToml,
       edit: original.form.withEnabled(enabled),
     );
-    await _commands.updateMcpDocument(
+    await commands.updateMcpDocument(
       document: document,
       expectedRevision: current.revision,
       rawToml: next.source,
@@ -161,13 +206,14 @@ class _McpTabState extends ConsumerState<McpTab> {
 
   Future<void> _disableHere(McpCatalogEntry entry) async {
     final scope = _selectedScope;
+    final commands = _commands;
     if (!entry.inheritedFromHost || !entry.canDisableInSsh) return;
-    final raw = await _commands.mcpDocumentDraft(
+    final raw = await commands.mcpDocumentDraft(
       scope,
       '',
       edit: McpForm(id: entry.id, kind: 'disabled', enabled: false),
     );
-    await _commands.createMcpDocument(
+    await commands.createMcpDocument(
       scope: scope,
       id: entry.id,
       rawToml: raw.source,
@@ -179,8 +225,10 @@ class _McpTabState extends ConsumerState<McpTab> {
     String id, {
     bool restore = false,
   }) async {
-    final current = await _commands.readMcpDocument(document);
-    if (!mounted) return;
+    final generation = _scopeGeneration;
+    final commands = _commands;
+    final current = await commands.readMcpDocument(document);
+    if (!mounted || !_ownsScope(generation)) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -203,8 +251,8 @@ class _McpTabState extends ConsumerState<McpTab> {
         ],
       ),
     );
-    if (confirm == true && mounted) {
-      await _commands.deleteMcpDocument(
+    if (confirm == true && _ownsScope(generation) && _scopeAvailable) {
+      await commands.deleteMcpDocument(
         document: document,
         expectedRevision: current.revision,
       );
@@ -213,10 +261,15 @@ class _McpTabState extends ConsumerState<McpTab> {
 
   @override
   Widget build(BuildContext context) {
-    final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
+    final visible = widget.visible && _scopeAvailable;
     final mcp = ref.watch(
       settingsScopedMcpViewProvider((scope: _selectedScope, visible: visible)),
     );
+    final alias = widget.sshAlias;
+    final aliases = {
+      for (final server in _sshServers ?? const <SshServer>[]) server.alias,
+      ?alias,
+    }.toList();
     return McpCatalogView(
       scope: _selectedScope,
       entries: mcp.entries,
@@ -228,18 +281,26 @@ class _McpTabState extends ConsumerState<McpTab> {
               resourceKey: _selectedScope,
             )
           : null,
-      aliases: _sshServers.map((s) => s.alias).toList(),
+      aliases: aliases,
+      scopeAvailable: _scopeAvailable,
       busy: _busy,
-      error: _error,
+      error:
+          _error ??
+          _sshError ??
+          (alias != null && _sshServers != null && !_scopeAvailable
+              ? context.l10n.settingsMcpScopeUnavailable
+              : null),
       detection: _detection,
       detecting: _detecting,
-      onScope: (scope) => setState(() {
-        _selectedScope = scope;
-        _error = null;
-      }),
+      onScope: widget.onScope,
       onRefresh: () => _run(() async {
+        final generation = _scopeGeneration;
+        final scope = _selectedScope;
+        final commands = _commands;
         await _loadSshServers();
-        if (mounted) await _commands.reloadMcpCatalog(_selectedScope);
+        if (_ownsScope(generation) && _scopeAvailable) {
+          await commands.reloadMcpCatalog(scope);
+        }
       }),
       onAdd: () => _run(() => _edit()),
       onRepair: (document) => _run(() => _edit(repair: document)),
@@ -247,8 +308,9 @@ class _McpTabState extends ConsumerState<McpTab> {
           _run(() => _delete(document, id, restore: restore)),
       onDetect: () => _detect(),
       onChoose: () => _run(() async {
+        final generation = _scopeGeneration;
         final path = await ref.read(executablePathPickerProvider)();
-        if (path != null && mounted) {
+        if (path != null && _ownsScope(generation)) {
           await _detect(command: path);
         }
       }),
@@ -256,6 +318,37 @@ class _McpTabState extends ConsumerState<McpTab> {
       onEdit: (entry, override) =>
           _run(() => _edit(entry: entry, override: override)),
       onDisable: (entry) => _run(() => _disableHere(entry)),
+    );
+  }
+}
+
+class ProjectMcpTab extends ConsumerWidget {
+  const ProjectMcpTab({
+    super.key,
+    required this.scope,
+    required this.visible,
+    required this.onManage,
+  });
+
+  final McpScope scope;
+  final bool visible;
+  final VoidCallback onManage;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final view = ref.watch(
+      settingsScopedMcpViewProvider((scope: scope, visible: visible)),
+    );
+    return McpCatalogView.readOnly(
+      scope: scope,
+      entries: view.entries,
+      diagnostics: view.diagnostics,
+      ready: view.sync.isReady,
+      observation: SettingsObservationStatus<McpCatalogSnapshot>(
+        sync: view.sync,
+        resourceKey: scope,
+      ),
+      onManage: onManage,
     );
   }
 }

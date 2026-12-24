@@ -10,7 +10,6 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
 import 'package:anywork/src/features/shell/shell_view.dart';
 import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
-import 'package:anywork/src/features/settings/settings_scope.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/presentation/providers/project_store.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -202,6 +201,8 @@ void main() {
       overrides: [appGraphProvider.overrideWithValue(graph)],
     );
     addTearDown(container.dispose);
+    final visible = ValueNotifier(false);
+    addTearDown(visible.dispose);
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
@@ -213,7 +214,13 @@ void main() {
             ...GlobalMaterialLocalizations.delegates,
           ],
           supportedLocales: AppLocalizations.supportedLocales,
-          home: const Scaffold(body: McpTab(tabIndex: 1)),
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: visible,
+              builder: (context, visible, _) =>
+                  McpTab(visible: visible, onScope: (_) {}),
+            ),
+          ),
         ),
       ),
     );
@@ -222,10 +229,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(demand(), 0);
-    container.read(settingsVisibleTabProvider.notifier).select(1);
+    visible.value = true;
     await tester.pumpAndSettle();
     expect(demand(), 1);
-    container.read(settingsVisibleTabProvider.notifier).select(0);
+    visible.value = false;
     await tester.pumpAndSettle();
     expect(demand(), 0);
     await tester.pumpWidget(const SizedBox.shrink());

@@ -83,6 +83,13 @@ class SidebarProjectMenu extends StatelessWidget {
             child: Text(context.l10n.runtimeFatalRetry),
           ),
         MenuItemButton(
+          key: const ValueKey('sidebar-project-settings'),
+          overflowAxis: Axis.vertical,
+          leadingIcon: const Icon(Icons.settings_outlined, size: 18),
+          onPressed: () => _select(SidebarProjectAction.settings),
+          child: Text(context.l10n.settingsProjectTitle),
+        ),
+        MenuItemButton(
           overflowAxis: Axis.vertical,
           onPressed: () => _select(SidebarProjectAction.pin),
           child: Text(

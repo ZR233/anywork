@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../presentation/providers/typed_observation.dart';
@@ -190,10 +189,12 @@ final settingsScopedMcpViewProvider = Provider.autoDispose
       final observation = target.visible
           ? ref.watch(observe<McpCatalogSnapshot>(target.scope))
           : null;
+      final value = observation?.value;
+      final catalog = value?.scope == target.scope ? value : null;
       return SettingsMcpView(
         scope: target.scope,
-        catalog: observation?.value,
-        revision: observation?.value?.revision ?? 0,
+        catalog: catalog,
+        revision: catalog?.revision ?? 0,
         sync: observation == null
             ? const DomainSyncStatus()
             : DomainSyncStatus.fromObservation(observation),
@@ -213,8 +214,12 @@ class SettingsLspView {
   final int runtimeRevision;
   final DomainSyncStatus sync;
 
-  List<LspServerStateView> get servers =>
-      runtime?.servers ?? const <LspServerStateView>[];
+  Iterable<LspWorkspaceStateView> get workspaces =>
+      (runtime?.workspaces ?? const <LspWorkspaceStateView>[]).where(
+        (workspace) =>
+            workspace.servers.isNotEmpty &&
+            (workspaceId == null || workspace.projectIds.contains(workspaceId)),
+      );
 
   @override
   bool operator ==(Object other) =>
@@ -235,15 +240,15 @@ class SettingsLspView {
 }
 
 final settingsLspViewProvider = Provider.autoDispose
-    .family<SettingsLspView, bool>((ref, visible) {
-      final workspaceId = ref.watch(
-        selectionStoreProvider.select(
-          (state) => _nonBlank(state.selectedProjectId),
-        ),
-      );
-      final runtime = visible ? ref.watch(observe<LspStateSnapshot>()) : null;
+    .family<SettingsLspView, ({bool visible, String? workspaceId})>((
+      ref,
+      target,
+    ) {
+      final runtime = target.visible
+          ? ref.watch(observe<LspStateSnapshot>())
+          : null;
       return SettingsLspView(
-        workspaceId: workspaceId,
+        workspaceId: target.workspaceId,
         runtime: runtime?.value,
         runtimeRevision: runtime?.value?.revision ?? 0,
         sync: runtime == null
@@ -252,64 +257,12 @@ final settingsLspViewProvider = Provider.autoDispose
       );
     }, name: 'settingsLspViewProvider');
 
-class SettingsSkillsView {
-  const SettingsSkillsView({
-    required this.workspaceId,
-    required this.settings,
-    required this.activeSkills,
-    required this.settingsRevision,
-    required this.threadRevision,
-  });
-
-  final String? workspaceId;
-  final SkillsSettingsView? settings;
-  final List<ActiveSkill> activeSkills;
-  final int settingsRevision;
-  final int threadRevision;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is SettingsSkillsView &&
-          workspaceId == other.workspaceId &&
-          settingsRevision == other.settingsRevision &&
-          threadRevision == other.threadRevision &&
-          identical(settings, other.settings) &&
-          listEquals(activeSkills, other.activeSkills);
-
-  @override
-  int get hashCode => Object.hash(
-    workspaceId,
-    settingsRevision,
-    threadRevision,
-    identityHashCode(settings),
-    Object.hashAll(activeSkills),
-  );
-}
-
-final settingsSkillsViewProvider = Provider.autoDispose<SettingsSkillsView>((
-  ref,
-) {
-  final workspaceId = ref.watch(
-    selectionStoreProvider.select(
-      (state) => _nonBlank(state.selectedProjectId),
-    ),
-  );
-  final settings = ref.watch(
-    settingsStoreProvider.select(
-      (state) =>
-          (skills: state.canonical?.skills, revision: state.settingsRevision),
-    ),
-  );
-  final session = _watchSelectedSession(ref);
-  return SettingsSkillsView(
-    workspaceId: workspaceId,
-    settings: settings.skills,
-    activeSkills: session?.activeSkills ?? const <ActiveSkill>[],
-    settingsRevision: settings.revision,
-    threadRevision: session?.revision ?? 0,
-  );
-}, name: 'settingsSkillsViewProvider');
+final settingsSkillsViewProvider = Provider.autoDispose<SkillsSettingsView?>(
+  (ref) => ref.watch(
+    settingsStoreProvider.select((state) => state.canonical?.skills),
+  ),
+  name: 'settingsSkillsViewProvider',
+);
 
 class SettingsBotsView {
   const SettingsBotsView({
@@ -458,15 +411,10 @@ final settingsRoleCommandPendingProvider = Provider.autoDispose
     }, name: 'settingsRoleCommandPendingProvider');
 
 class _SelectedSessionFacts {
-  const _SelectedSessionFacts({
-    required this.busy,
-    required this.revision,
-    required this.activeSkills,
-  });
+  const _SelectedSessionFacts({required this.busy, required this.revision});
 
   final bool busy;
   final int revision;
-  final List<ActiveSkill> activeSkills;
 }
 
 _SelectedSessionFacts? _watchSelectedSession(Ref ref) {
@@ -480,7 +428,6 @@ _SelectedSessionFacts? _watchSelectedSession(Ref ref) {
         (session.activeTurn?.state.isBusy ?? false) ||
         (session.runtime?.hasActiveWorkflow ?? false),
     revision: session.revision,
-    activeSkills: session.runtime?.activeSkills ?? const <ActiveSkill>[],
   );
 }
 

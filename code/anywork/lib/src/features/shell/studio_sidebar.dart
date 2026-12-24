@@ -202,6 +202,14 @@ class _SidebarState extends ConsumerState<_Sidebar> {
       onProjectAction: (project, action) => unawaited(
         _run(() async {
           switch (action) {
+            case SidebarProjectAction.settings:
+              retireNavigation();
+              widget.onNavigate?.call();
+              SettingsRoute(
+                scope: SettingsScope.project,
+                section: SettingsSection.skills,
+                projectId: project.id,
+              ).go(context);
             case SidebarProjectAction.pin:
               await _saveSidebarPreferences(
                 ref,

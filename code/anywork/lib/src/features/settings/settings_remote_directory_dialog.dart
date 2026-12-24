@@ -21,12 +21,14 @@ class RemoteDirectoryDialog extends ConsumerStatefulWidget {
     this.onBack,
     this.active = true,
     this.showProjectNameField = false,
+    this.forSettings = false,
   });
 
   final SshServer server;
   final VoidCallback? onBack;
   final bool active;
   final bool showProjectNameField;
+  final bool forSettings;
 
   @override
   ConsumerState<RemoteDirectoryDialog> createState() =>
@@ -211,23 +213,37 @@ class _RemoteDirectoryDialogState extends ConsumerState<RemoteDirectoryDialog> {
       _error = null;
     });
     var opened = false;
+    StudioProject? registered;
     try {
-      opened = await ref
-          .read(anyworkClientProvider)
-          .directoryCommands
-          .openRemoteProject(
-            widget.server.alias,
-            path,
-            name: _hasProjectNameField ? _projectName.text.trim() : null,
-          );
-    } on Object {
-      // Controller failures are normally converted to false; retain the same
-      // retryable dialog state if account access or another boundary fails.
+      final commands = ref.read(anyworkClientProvider).directoryCommands;
+      final name = _hasProjectNameField ? _projectName.text.trim() : null;
+      if (widget.forSettings) {
+        registered = await commands.registerRemoteProject(
+          widget.server.alias,
+          path,
+          name: name,
+        );
+        opened = true;
+      } else {
+        opened = await commands.openRemoteProject(
+          widget.server.alias,
+          path,
+          name: name,
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _opening = false;
+          _error = error.toString();
+        });
+      }
+      return;
     }
     if (!mounted) return;
     if (opened) {
       setState(() => _opening = false);
-      Navigator.of(context).pop(path);
+      Navigator.of(context).pop(registered);
     } else {
       setState(() {
         _opening = false;

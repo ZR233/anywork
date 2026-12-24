@@ -23,6 +23,7 @@ class McpCatalogView extends StatefulWidget {
     this.busy = false,
     this.detecting = false,
     this.detection,
+    this.scopeAvailable = true,
     required this.onScope,
     required this.onAdd,
     required this.onRefresh,
@@ -33,21 +34,49 @@ class McpCatalogView extends StatefulWidget {
     required this.onToggle,
     required this.onEdit,
     required this.onDisable,
-  });
+  }) : onManage = null;
+
+  const McpCatalogView.readOnly({
+    super.key,
+    required this.scope,
+    required this.entries,
+    required this.diagnostics,
+    required this.ready,
+    required VoidCallback this.onManage,
+    this.observation,
+  }) : aliases = const [],
+       scopeAvailable = true,
+       busy = false,
+       detecting = false,
+       error = null,
+       detection = null,
+       onScope = null,
+       onAdd = null,
+       onRefresh = null,
+       onRepair = null,
+       onDelete = null,
+       onDetect = null,
+       onChoose = null,
+       onToggle = null,
+       onEdit = null,
+       onDisable = null;
   final McpScope scope;
   final List<McpCatalogEntry> entries;
   final List<McpDocumentDiagnostic> diagnostics;
   final List<String> aliases;
-  final bool ready, busy, detecting;
+  final bool ready, busy, detecting, scopeAvailable;
   final Widget? observation;
   final String? error;
   final ComputerUseDetection? detection;
-  final ValueChanged<McpScope> onScope;
-  final VoidCallback onAdd, onRefresh, onDetect, onChoose;
-  final ValueChanged<McpDocumentRef> onRepair;
-  final void Function(McpDocumentRef, String, bool) onDelete;
-  final void Function(McpCatalogEntry, bool) onToggle, onEdit;
-  final ValueChanged<McpCatalogEntry> onDisable;
+  final VoidCallback? onManage;
+  final ValueChanged<McpScope>? onScope;
+  final VoidCallback? onAdd, onRefresh, onDetect, onChoose;
+  final ValueChanged<McpDocumentRef>? onRepair;
+  final void Function(McpDocumentRef, String, bool)? onDelete;
+  final void Function(McpCatalogEntry, bool)? onToggle, onEdit;
+  final ValueChanged<McpCatalogEntry>? onDisable;
+
+  bool get readOnly => onManage != null;
   @override
   State<McpCatalogView> createState() => _McpCatalogViewState();
 }
@@ -63,10 +92,11 @@ class _McpCatalogViewState extends State<McpCatalogView> {
     final entries = widget.entries.where(
       (e) => e.configStatus != McpConfigStatusKind.invalidDocument,
     );
-    final computer = entries
-        .where((e) => e.builtIn && e.id == 'dsh_cua')
-        .firstOrNull;
+    final computer = !widget.readOnly && host
+        ? entries.where((e) => e.builtIn && e.id == 'dsh_cua').firstOrNull
+        : null;
     final showComputer =
+        !widget.readOnly &&
         host &&
         !entries.any((e) => e.id == 'dsh_cua' && !e.builtIn) &&
         matches('DeepSeek Harness dsh_cua Computer Use ${l.mcpComputer}');
@@ -87,26 +117,43 @@ class _McpCatalogViewState extends State<McpCatalogView> {
           SettingsHeader(
             title: l.settingsMcpTitle,
             subtitle: '',
-            trailing: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                OutlinedButton.icon(
-                  key: StudioDriverKeys.mcpRefresh,
-                  onPressed: widget.busy ? null : widget.onRefresh,
-                  icon: const Icon(Icons.refresh, size: 17),
-                  label: Text(l.settingsMcpRefresh),
-                ),
-                FilledButton.icon(
-                  key: const ValueKey('mcp-create-document'),
-                  onPressed: widget.busy ? null : widget.onAdd,
-                  icon: const Icon(Icons.add, size: 18),
-                  label: Text(l.mcpAdd),
-                ),
-              ],
-            ),
+            trailing: widget.readOnly
+                ? OutlinedButton.icon(
+                    key: const ValueKey('settings-manage-mcp'),
+                    onPressed: widget.onManage,
+                    icon: const Icon(Icons.settings_outlined),
+                    label: Text(l.settingsManageGlobal),
+                  )
+                : Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      OutlinedButton.icon(
+                        key: StudioDriverKeys.mcpRefresh,
+                        onPressed: widget.busy ? null : widget.onRefresh,
+                        icon: const Icon(Icons.refresh, size: 17),
+                        label: Text(l.settingsMcpRefresh),
+                      ),
+                      FilledButton.icon(
+                        key: const ValueKey('mcp-create-document'),
+                        onPressed: widget.busy || !widget.scopeAvailable
+                            ? null
+                            : widget.onAdd,
+                        icon: const Icon(Icons.add, size: 18),
+                        label: Text(l.mcpAdd),
+                      ),
+                    ],
+                  ),
           ),
+          if (widget.readOnly)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(switch (widget.scope) {
+                HostMcpScope() => l.mcpHost,
+                SshMcpScope(:final sshAlias) => 'SSH · $sshAlias',
+              }, style: context.text.labelMedium),
+            ),
           ?widget.observation,
         ],
       ),
@@ -121,19 +168,23 @@ class _McpCatalogViewState extends State<McpCatalogView> {
               title: issue.document.relativePath,
               icon: Icons.warning_amber_outlined,
               actions: [
-                TextButton(
-                  onPressed: () => widget.onRepair(issue.document),
-                  child: Text(l.mcpRepair),
-                ),
-                IconButton(
-                  tooltip: l.mcpDelete,
-                  onPressed: () => widget.onDelete(
-                    issue.document,
-                    issue.document.relativePath,
-                    false,
+                if (!widget.readOnly &&
+                    widget.scopeAvailable &&
+                    issue.document.scope == widget.scope) ...[
+                  TextButton(
+                    onPressed: () => widget.onRepair?.call(issue.document),
+                    child: Text(l.mcpRepair),
                   ),
-                  icon: const Icon(Icons.delete_outline),
-                ),
+                  IconButton(
+                    tooltip: l.mcpDelete,
+                    onPressed: () => widget.onDelete?.call(
+                      issue.document,
+                      issue.document.relativePath,
+                      false,
+                    ),
+                    icon: const Icon(Icons.delete_outline),
+                  ),
+                ],
               ],
               children: [
                 StudioDiagnosticText(
@@ -249,7 +300,7 @@ class _McpCatalogViewState extends State<McpCatalogView> {
           onChanged: widget.busy
               ? null
               : (next) {
-                  if (next != null) widget.onScope(next);
+                  if (next != null) widget.onScope?.call(next);
                 },
         ),
       ),
@@ -312,7 +363,7 @@ class _McpCatalogViewState extends State<McpCatalogView> {
               : context.colors.onSurfaceVariant,
         ),
       ),
-      trailing: entry == null
+      trailing: entry == null || entry.document?.scope != widget.scope
           ? null
           : Row(
               mainAxisSize: MainAxisSize.min,
@@ -374,7 +425,7 @@ class _McpCatalogViewState extends State<McpCatalogView> {
         value: entry.configStatus != McpConfigStatusKind.disabled,
         onChanged: widget.busy || disabled
             ? null
-            : (value) => widget.onToggle(entry, value),
+            : (value) => widget.onToggle?.call(entry, value),
       );
 
   Widget _serverRow(McpCatalogEntry entry) {
@@ -388,10 +439,35 @@ class _McpCatalogViewState extends State<McpCatalogView> {
     final message = builtinUnavailable
         ? ''
         : (entry.message ?? (missing ? l.mcpMissing : ''));
-    final editable = !inherited && doc != null && doc.scope == widget.scope;
+    final editable =
+        !widget.readOnly &&
+        widget.scopeAvailable &&
+        !inherited &&
+        doc != null &&
+        doc.scope == widget.scope;
     final restore = entry.canRestoreInheritance;
     final summary = [
-      if (tombstone) l.mcpDisabledHere else if (inherited) l.mcpInherited,
+      if (tombstone)
+        l.mcpDisabledHere
+      else if (inherited)
+        l.mcpInherited
+      else if (widget.readOnly)
+        switch (entry.effectiveSource) {
+          McpEffectiveSource.hostServer ||
+          McpEffectiveSource.hostBuiltin => l.mcpHost,
+          McpEffectiveSource.sshOverrideServer ||
+          McpEffectiveSource.sshOverrideBuiltin => l.settingsMcpConfiguredOnSsh,
+          _ => l.mcpInvalid,
+        },
+      if (widget.readOnly && !tombstone)
+        switch (entry.configStatus) {
+          McpConfigStatusKind.enabled => l.settingsMcpEntryEnabled,
+          McpConfigStatusKind.disabled ||
+          McpConfigStatusKind.shadowedDisable => l.settingsStateDisabled,
+          McpConfigStatusKind.missingPrereq => l.settingsStateUnavailable,
+          McpConfigStatusKind.invalidDocument => l.mcpInvalid,
+        },
+      if (widget.readOnly) ?doc?.relativePath,
       if (builtinUnavailable)
         l.mcpZhipuAccountRequired
       else if (!tombstone)
@@ -403,7 +479,7 @@ class _McpCatalogViewState extends State<McpCatalogView> {
       children: [
         InkWell(
           onTap: editable && !tombstone && !builtinUnavailable
-              ? () => widget.onEdit(entry, false)
+              ? () => widget.onEdit?.call(entry, false)
               : null,
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
@@ -456,18 +532,23 @@ class _McpCatalogViewState extends State<McpCatalogView> {
                 if ((tombstone || (builtinUnavailable && restore)) && editable)
                   TextButton(
                     key: ValueKey('mcp-delete-${entry.id}'),
-                    onPressed: () => widget.onDelete(doc, entry.id, true),
+                    onPressed: () => widget.onDelete?.call(doc, entry.id, true),
                     child: Text(l.mcpRestore),
                   )
-                else if (!builtinUnavailable)
+                else if (!widget.readOnly &&
+                    widget.scopeAvailable &&
+                    !builtinUnavailable &&
+                    (editable ||
+                        (inherited &&
+                            (entry.canOverrideInSsh || entry.canDisableInSsh))))
                   PopupMenuButton<String>(
                     key: ValueKey('mcp-more-${entry.id}'),
                     tooltip: l.mcpMore,
                     onSelected: (value) => switch (value) {
-                      'edit' => widget.onEdit(entry, false),
-                      'override' => widget.onEdit(entry, true),
-                      'disable' => widget.onDisable(entry),
-                      _ => widget.onDelete(doc!, entry.id, restore),
+                      'edit' => widget.onEdit?.call(entry, false),
+                      'override' => widget.onEdit?.call(entry, true),
+                      'disable' => widget.onDisable?.call(entry),
+                      _ => widget.onDelete?.call(doc!, entry.id, restore),
                     },
                     itemBuilder: (_) => [
                       if (editable)

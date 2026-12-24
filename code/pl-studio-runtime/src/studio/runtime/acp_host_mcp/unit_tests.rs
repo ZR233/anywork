@@ -749,7 +749,7 @@ async fn acp_without_mcp_tracks_lsp_readiness_in_the_same_program_owner() -> Res
 
     with_ssh_workspace(|workspace| Box::pin(async move {
             let lsp = workspace.fixture.runtime.session_commands.thread_factory
-                .prepare_acp_lsp(&workspace.binding.workspace, &workspace.binding.execution).await?;
+                .prepare_acp_lsp("fixture-project", &workspace.binding.workspace, &workspace.binding.execution).await?;
             let registry = lsp.registry.clone();
             workspace.binding.lsp = Some(Arc::new(lsp));
             workspace.config.runtime.tool_capabilities.lsp = true;
@@ -835,14 +835,14 @@ LSP_FIXTURE_HOVER = '{label}'
             let request = || input(json!({"languageId":"fixture","operation":"hover","filePath":"source.fixture","line":1,"character":1}));
             let result = async {
                 write_config("first host").await?;
-                let acp = factory.prepare_acp_lsp(workspace, first).await?;
+                let acp = factory.prepare_acp_lsp("fixture-project", workspace, first).await?;
                 tokio::time::timeout(Duration::from_secs(10), acp.lease.wait_initialized()).await??;
                 let original = tool(&acp, LspToolKind::Query);
                 let first_data = original.execute(request()?, invocation()).await?;
                 ensure!(first_data.data().unwrap()["result"].as_str().unwrap().contains("first host"));
 
                 write_config("replacement host").await?;
-                let replacement = factory.prepare_acp_lsp(workspace, &second).await?;
+                let replacement = factory.prepare_acp_lsp("fixture-project", workspace, &second).await?;
                 tokio::time::timeout(Duration::from_secs(10), replacement.lease.wait_initialized()).await??;
                 for (lsp, name) in [(&acp, "first host"), (&replacement, "replacement host")] {
                     for kind in [LspToolKind::Status, LspToolKind::Capabilities] {
@@ -852,6 +852,24 @@ LSP_FIXTURE_HOVER = '{label}'
                     let data = tool(lsp, LspToolKind::Query).execute(request()?, invocation()).await?;
                     ensure!(data.data().unwrap()["result"].as_str().unwrap().contains(name));
                 }
+                let old_target = crate::LspProjectResetTarget {
+                    workspace_id: "fixture-project".into(),
+                    executor_id: first.executor().id().to_string(),
+                    workspace_root: first.root().to_owned(),
+                };
+                let current = factory.lsp_host_binding("fixture-project", &second)?;
+                let before_stale_reset = current.registry.snapshots_for_workspace(&current.root).await;
+                assert_eq!(before_stale_reset[0].phase, pl_lsp::runtime::LspLifecyclePhase::Ready);
+                let stale = current.reset(&old_target, Some("fixture".into())).await
+                    .expect_err("old SSH executor must not authorize a reset on its replacement")
+                    .downcast::<crate::StudioError>()?;
+                assert_eq!(stale.code, crate::StudioErrorCode::Conflict);
+                assert_eq!(stale.reason(), Some(crate::StudioErrorReason::StaleLspBinding.label()));
+                assert_eq!(current.registry.snapshots_for_workspace(&current.root).await, before_stale_reset);
+                let query_after_stale_reset = tool(&replacement, LspToolKind::Query)
+                    .execute(request()?, invocation()).await?;
+                ensure!(query_after_stale_reset.data().unwrap()["result"].as_str().unwrap().contains("replacement host"));
+
                 acp.lease.close().await?;
                 first.executor().close().await?;
                 for kind in [LspToolKind::Status, LspToolKind::Capabilities, LspToolKind::Query] {
@@ -861,7 +879,7 @@ LSP_FIXTURE_HOVER = '{label}'
                 let after_old_close = tool(&replacement, LspToolKind::Query).execute(request()?, invocation()).await?;
                 ensure!(after_old_close.data().unwrap()["result"].as_str().unwrap().contains("replacement host"));
                 write_config("first host reconnected").await?;
-                let returning = factory.prepare_acp_lsp(workspace, &third).await?;
+                let returning = factory.prepare_acp_lsp("fixture-project", workspace, &third).await?;
                 tokio::time::timeout(Duration::from_secs(10), returning.lease.wait_initialized()).await??;
                 let again = tool(&returning, LspToolKind::Query).execute(request()?, invocation()).await?;
                 ensure!(again.data().unwrap()["result"].as_str().unwrap().contains("first host reconnected"));

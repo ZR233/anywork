@@ -871,7 +871,16 @@ RecoveryStateSnapshot _recoveryStateFromFrb(
 LspStateSnapshot _lspStateFromFrb(frb.BridgeLspStateSnapshot snapshot) {
   LspStateData convert(frb.BridgeLspStateData data) => LspStateData(
     activeServers: data.health.activeLspServers,
-    servers: data.health.lspServers.map(_lspServerFromFrb).toList(),
+    workspaces: data.health.workspaces
+        .map(
+          (workspace) => LspWorkspaceStateView(
+            executorId: workspace.executorId,
+            workspaceRoot: workspace.workspaceRoot,
+            projectIds: workspace.projectIds,
+            servers: workspace.servers.map(_lspServerFromFrb).toList(),
+          ),
+        )
+        .toList(),
   );
   return LspStateSnapshot.fromState(
     state: switch (snapshot) {

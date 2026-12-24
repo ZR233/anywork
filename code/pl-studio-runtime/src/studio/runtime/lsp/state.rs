@@ -5,7 +5,6 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::{
     ObservedResource, ObservedResourceCommand, ObservedResourceKind, StateError, StateOperation,
 };
-use anyhow::Error;
 use pl_lsp::runtime::{
     LspActivityKind, LspAvailabilityKind, LspLifecyclePhase, LspRuntimeRegistry, LspServerSnapshot,
 };
@@ -16,6 +15,7 @@ use crate::studio::runtime::state_cell::StateCell;
 use crate::{
     LspAvailable, LspAvailableActivity, LspBusy, LspChecking, LspDisabled, LspIdle, LspIndexing,
     LspUnavailable, StudioLspHealth, StudioLspServer, StudioLspServerState, StudioLspStateSnapshot,
+    StudioLspWorkspace,
 };
 
 pl_bus::channel_family!(THREAD_LSP: String => (), Signal);
@@ -24,7 +24,7 @@ pl_bus::channel_family!(THREAD_LSP: String => (), Signal);
 #[derive(Clone)]
 pub(in crate::studio::runtime) struct LspStateRuntime {
     command_lock: Arc<Mutex<()>>,
-    probe_locks: pl_lifecycle::KeyedMutex<String>,
+    project_commands: pl_lifecycle::KeyedMutex<String>,
     state: Arc<RwLock<StudioLspStateSnapshot>>,
     updates: Arc<tokio::sync::watch::Sender<u64>>,
     thread_updates: pl_bus::Bus,
@@ -36,12 +36,6 @@ pub(in crate::studio::runtime) struct LspStateRuntime {
 struct ThreadLspStates {
     published: BTreeMap<String, crate::StudioThreadLspStateSnapshot>,
     revision: u64,
-}
-
-pub(super) enum LspOperation {
-    Activate,
-    Probe,
-    Reset,
 }
 
 impl LspStateRuntime {
@@ -90,7 +84,7 @@ impl LspStateRuntime {
     pub(in crate::studio::runtime) fn new(bus: pl_bus::Bus) -> Self {
         Self {
             command_lock: Arc::new(Mutex::new(())),
-            probe_locks: pl_lifecycle::KeyedMutex::new(),
+            project_commands: pl_lifecycle::KeyedMutex::new(),
             state: Arc::new(RwLock::new(StudioLspStateSnapshot {
                 state: ObservedResource::uninitialized(unix_seconds()),
             })),
@@ -105,12 +99,12 @@ impl LspStateRuntime {
         self.command_lock.lock().await
     }
 
-    pub(super) async fn probe_lock(
+    pub(super) async fn project_command(
         &self,
         workspace_id: &str,
         cancellation: &CancellationToken,
     ) -> Option<pl_lifecycle::KeyedMutexGuard<String>> {
-        self.probe_locks
+        self.project_commands
             .lock_cancellable(workspace_id.to_owned(), cancellation)
             .await
     }
@@ -130,63 +124,40 @@ impl LspStateRuntime {
         self.state.read().await.clone()
     }
 
-    pub(super) async fn begin(&self, operation: LspOperation) -> anyhow::Result<()> {
-        let (operation, name) = match operation {
-            LspOperation::Activate => (StateOperation::Activate, "activate"),
-            LspOperation::Probe => (StateOperation::Probe, "probe"),
-            LspOperation::Reset => (StateOperation::Reset, "reset"),
-        };
+    pub(super) async fn activate(&self, registry: &LspRuntimeRegistry) -> anyhow::Result<()> {
+        let _command = self.command().await;
+        let health = health(registry, None).await;
         self.transition(|previous| {
             Some(ObservedResourceCommand::Begin {
                 expected_revision: previous.revision(),
-                operation,
-                operation_id: format!("lsp-{name}-{}", previous.revision().saturating_add(1)),
+                operation: StateOperation::Activate,
+                operation_id: format!("lsp-activate-{}", previous.revision().saturating_add(1)),
                 started_at: unix_seconds(),
             })
         })
-        .await
-    }
-
-    pub(in crate::studio::runtime) async fn ready(
-        &self,
-        health: StudioLspHealth,
-        checked: bool,
-    ) -> anyhow::Result<()> {
+        .await?;
         self.transition(|previous| {
             let now = unix_seconds();
             Some(ObservedResourceCommand::Succeed {
                 expected_revision: previous.revision(),
                 updated_at: now,
-                last_checked_at: if checked {
-                    latest_checked_at(&health).or(Some(now))
-                } else {
-                    previous.last_checked_at()
-                },
+                last_checked_at: latest_checked_at(&health),
                 value: health,
             })
         })
         .await
     }
 
-    pub(in crate::studio::runtime) async fn failed(&self, error: &Error) -> anyhow::Result<()> {
-        self.transition(|previous| {
-            Some(ObservedResourceCommand::Fail {
-                expected_revision: previous.revision(),
-                failed_at: unix_seconds(),
-                error: StateError {
-                    code: "lspOperationFailed".into(),
-                    message: format!("{error:#}"),
-                    retryable: true,
-                },
-            })
-        })
-        .await
+    /// The aggregate has no per-command pending state: commands on distinct
+    /// projects can overlap, and failures belong to their original caller.
+    pub(super) async fn refresh_health(&self, registry: &LspRuntimeRegistry) -> anyhow::Result<()> {
+        let _command = self.command().await;
+        let previous = self.read().await;
+        self.refresh(health(registry, previous.state.value()).await)
+            .await
     }
 
-    pub(in crate::studio::runtime) async fn refresh(
-        &self,
-        health: StudioLspHealth,
-    ) -> anyhow::Result<()> {
+    async fn refresh(&self, health: StudioLspHealth) -> anyhow::Result<()> {
         self.transition(|previous| {
             if !matches!(
                 previous.kind(),
@@ -299,17 +270,34 @@ impl LspStateRuntime {
     }
 }
 
-pub(super) async fn health(
+async fn health(
     registry: &LspRuntimeRegistry,
     previous: Option<&StudioLspHealth>,
 ) -> StudioLspHealth {
-    let snapshots = registry.snapshots().await;
+    let workspaces = registry.workspace_snapshots().await;
     let active_lsp_servers = registry.active_server_names().await;
     StudioLspHealth {
-        lsp_servers: project_servers(
-            snapshots,
-            previous.map_or(&[], |health| &health.lsp_servers),
-        ),
+        workspaces: workspaces
+            .into_iter()
+            .map(|workspace| {
+                let executor_id = workspace.executor_id.map(|id| id.to_string());
+                let workspace_root = workspace.workspace_root.to_string_lossy().into_owned();
+                let previous_servers = previous
+                    .and_then(|health| {
+                        health.workspaces.iter().find(|directory| {
+                            directory.executor_id == executor_id
+                                && directory.workspace_root == workspace_root
+                        })
+                    })
+                    .map_or(&[][..], |directory| directory.servers.as_slice());
+                StudioLspWorkspace {
+                    executor_id,
+                    workspace_root,
+                    project_ids: workspace.owners.iter().map(|id| id.to_string()).collect(),
+                    servers: project_servers(workspace.servers, previous_servers),
+                }
+            })
+            .collect(),
         active_lsp_servers,
     }
 }
@@ -369,8 +357,9 @@ fn lsp_lifecycle_phase(phase: LspLifecyclePhase) -> &'static str {
 
 fn latest_checked_at(health: &StudioLspHealth) -> Option<i64> {
     health
-        .lsp_servers
+        .workspaces
         .iter()
+        .flat_map(|workspace| &workspace.servers)
         .filter_map(|server| server_checked_at(&server.state))
         .max()
 }

@@ -4,7 +4,7 @@ use std::{future::Future, path::Path};
 
 use super::super::StudioRuntime;
 use super::super::observation_lifecycle::{ObservationStartError, ObserverTask};
-use super::state::{LspOperation, health, project_servers};
+use super::state::project_servers;
 
 #[derive(Clone)]
 pub(in crate::studio::runtime) struct LspObservationServices {
@@ -103,14 +103,8 @@ impl LspObservationServices {
         // 先建立通知，再做初始读取；初始化期间的变化留给第一轮循环。
         let mut binding_updates = Box::pin(binding_source.clone().notified_owned());
         binding_updates.as_mut().enable();
-        {
-            let _command = self.state.command().await;
-            let initial = health(&self.registry, None).await;
-            if let Err(error) = self.state.begin(LspOperation::Activate).await {
-                tracing::warn!(%error, "failed to begin LSP observed state");
-            } else if let Err(error) = self.state.ready(initial, false).await {
-                tracing::warn!(%error, "failed to publish initial LSP observed state");
-            }
+        if let Err(error) = self.state.activate(&self.registry).await {
+            tracing::warn!(%error, "failed to publish initial LSP observed state");
         }
         self.refresh_thread_states(&source).await;
         let task_cancel = cancellation.clone();
@@ -131,13 +125,8 @@ impl LspObservationServices {
                 }
                 let updated = task_cancel
                     .run_until_cancelled(async {
-                        {
-                            let _command = self.state.command().await;
-                            let previous = self.state.read().await;
-                            let health = health(&self.registry, previous.state.value()).await;
-                            if let Err(error) = self.state.refresh(health).await {
-                                tracing::warn!(%error, "failed to refresh LSP observed state");
-                            }
+                        if let Err(error) = self.state.refresh_health(&self.registry).await {
+                            tracing::warn!(%error, "failed to refresh LSP observed state");
                         }
                         self.refresh_thread_states(&source).await;
                     })

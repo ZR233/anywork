@@ -370,22 +370,55 @@ final class LspIndexingActivity extends LspActivity {
   final int? percentage;
 }
 
-class LspStateData {
-  const LspStateData({this.activeServers = const [], this.servers = const []});
-  final List<String> activeServers;
+/// The observed project-root binding, frozen at reset intent.
+class LspProjectResetTarget {
+  const LspProjectResetTarget({
+    required this.workspaceId,
+    required this.executorId,
+    required this.workspaceRoot,
+  });
+
+  final String workspaceId;
+  final String executorId;
+  final String workspaceRoot;
+}
+
+class LspWorkspaceStateView {
+  const LspWorkspaceStateView({
+    required this.executorId,
+    required this.workspaceRoot,
+    this.projectIds = const [],
+    this.servers = const [],
+  });
+
+  final String? executorId;
+  final String workspaceRoot;
+  final List<String> projectIds;
   final List<LspServerStateView> servers;
+}
+
+class LspStateData {
+  const LspStateData({
+    this.activeServers = const [],
+    this.workspaces = const [],
+  });
+  final List<String> activeServers;
+  final List<LspWorkspaceStateView> workspaces;
 }
 
 class LspStateSnapshot extends ObservedStateSnapshot<LspStateData> {
   LspStateSnapshot({
     List<String> activeServers = const [],
-    List<LspServerStateView> servers = const [],
+    List<LspWorkspaceStateView> workspaces = const [],
     int revision = 0,
   }) : state = ReadyObservedResource<LspStateData>(
          revision: revision,
          updatedAt: 0,
          lastCheckedAt: null,
-         value: LspStateData(activeServers: activeServers, servers: servers),
+         value: LspStateData(
+           activeServers: activeServers,
+           workspaces: workspaces,
+         ),
        );
 
   const LspStateSnapshot.fromState({required this.state});
@@ -393,7 +426,7 @@ class LspStateSnapshot extends ObservedStateSnapshot<LspStateData> {
   final ObservedResource<LspStateData> state;
   LspStateData get _data => state.value ?? const LspStateData();
   List<String> get activeServers => _data.activeServers;
-  List<LspServerStateView> get servers => _data.servers;
+  List<LspWorkspaceStateView> get workspaces => _data.workspaces;
 }
 
 class ThreadLspStateSnapshot {

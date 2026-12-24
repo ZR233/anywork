@@ -36,6 +36,30 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     });
   }
 
+  /// Open a project for settings without activating it or navigating chat.
+  /// The project-directory observation publishes the newly opened project.
+  Future<StudioProject> registerProject(String path) => _lane.enqueue(() async {
+    _throwIfAccessBlocked(workspaceId: null);
+    final project = await _api.openProject(path);
+    _throwIfAccessBlocked(workspaceId: project.id);
+    return project;
+  });
+
+  /// SSH counterpart of [registerProject], including the existing name edit.
+  Future<StudioProject> registerRemoteProject(
+    String alias,
+    String path, {
+    String? name,
+  }) => _lane.enqueue(() async {
+    _throwIfAccessBlocked(workspaceId: null);
+    final project = await _api.openRemoteProject(alias, path);
+    _throwIfAccessBlocked(workspaceId: project.id);
+    if (name != null && name != project.name) {
+      return _api.renameProject(project.id, name);
+    }
+    return project;
+  });
+
   /// 返回 true 仅当打开、激活并采用快照后，选中项目与请求身份一致。
   Future<bool> openRemoteProject(String alias, String path, {String? name}) {
     final intent = _client.selection.beginNavigation();
@@ -404,19 +428,32 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     });
   }
 
-  Future<List<String>> discoverSkills() => _lane.run(() async {
-    final workspaceId = _client.selection.state.selectedProjectId;
-    if (workspaceId == null) return const [];
-    final snapshot = await _api.discoverSkills(workspaceId);
-    return snapshot.skills;
+  Future<List<String>> discoverSkills(String workspaceId) =>
+      _lane.run(() async {
+        final snapshot = await _api.discoverSkills(workspaceId);
+        _requireSkillTarget(workspaceId, snapshot.workspaceId);
+        return snapshot.skills;
+      });
+
+  Future<SkillSearchResultView> searchSkills(
+    String workspaceId,
+    String query, {
+    int limit = 50,
+  }) => _lane.run(() async {
+    final result = await _api.searchSkills(workspaceId, query, limit: limit);
+    _requireSkillTarget(workspaceId, result.workspaceId);
+    return result;
   });
 
-  Future<SkillSearchResultView?> searchSkills(String query, {int limit = 50}) =>
-      _lane.run(() async {
-        final workspaceId = _client.selection.state.selectedProjectId;
-        if (workspaceId == null) return null;
-        return _api.searchSkills(workspaceId, query, limit: limit);
-      });
+  void _requireSkillTarget(String requested, String received) {
+    if (requested == received) return;
+    throw const StudioFailure(
+      code: StudioFailureCode.protocol,
+      message: 'Skills response is for a different project',
+      retryable: false,
+      correlationId: 'client-skills-project',
+    );
+  }
 
   Future<ComputerUseDetection>? _computerUse;
   bool _detecting = false;
@@ -454,7 +491,18 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
   ]) => _lane.run(() => _api.reloadMcpCatalog(scope));
 
   Future<McpDocumentContent> readMcpDocument(McpDocumentRef document) =>
-      _lane.run(() => _api.readMcpDocument(document));
+      _lane.run(() async {
+        final content = await _api.readMcpDocument(document);
+        if (content.document != document) {
+          throw const StudioFailure(
+            code: StudioFailureCode.protocol,
+            message: 'MCP response is for a different document',
+            retryable: false,
+            correlationId: 'client-mcp-document',
+          );
+        }
+        return content;
+      });
 
   Future<McpDocumentCommitReceipt> createMcpDocument({
     required McpScope scope,
@@ -516,23 +564,19 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     ),
   );
 
-  Future<void> probeLspServer() => _lane.run(() async {
-    final workspaceId = _client.selection.state.selectedProjectId;
-    if (workspaceId == null) return;
+  Future<void> probeLspServer(String workspaceId) => _lane.run(() async {
     await _api.probeLspServer(workspaceId);
   });
 
-  Future<void> resetLspServer(String serverId) => _lane.run(() async {
-    final workspaceId = _client.selection.state.selectedProjectId;
-    if (workspaceId == null) return;
-    await _api.resetLspServer(workspaceId, serverId);
-  });
+  Future<void> resetLspServer(LspProjectResetTarget target, String serverId) =>
+      _lane.run(() async {
+        await _api.resetLspServer(target, serverId);
+      });
 
-  Future<void> resetLspWorkspace() => _lane.run(() async {
-    final workspaceId = _client.selection.state.selectedProjectId;
-    if (workspaceId == null) return;
-    await _api.resetLspWorkspace(workspaceId);
-  });
+  Future<void> resetLspWorkspace(LspProjectResetTarget target) =>
+      _lane.run(() async {
+        await _api.resetLspWorkspace(target);
+      });
 
   Future<void> retryRecovery() => _lane.run(() async {
     await _api.retryRecovery();

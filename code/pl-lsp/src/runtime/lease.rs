@@ -28,6 +28,7 @@ pub(super) struct DirectoryLease {
 #[derive(Default)]
 struct DirectoryMembers {
     users: usize,
+    owners: BTreeMap<Arc<str>, usize>,
     closing: bool,
     closed: bool,
     release: Option<ReleaseTask>,
@@ -50,6 +51,7 @@ struct WorkspaceUser {
     registry: LspRuntimeRegistry,
     root: PathBuf,
     directory: Arc<DirectoryLease>,
+    owner: Option<Arc<str>>,
     closed: AtomicBool,
     runtime: tokio::runtime::Handle,
 }
@@ -77,6 +79,14 @@ impl WorkspaceUser {
         }
         if !self.closed.swap(true, Ordering::AcqRel) {
             members.users -= 1;
+            if let Some(owner) = &self.owner {
+                let count = members.owners.get_mut(owner).expect("registered LSP user");
+                *count -= 1;
+                if *count == 0 {
+                    members.owners.remove(owner);
+                    self.registry.emit_update();
+                }
+            }
             if members.users != 0 {
                 return None;
             }
@@ -132,6 +142,11 @@ impl LspWorkspaceLease {
     /// The immutable registry partition this directory user acquired.
     pub fn registry(&self) -> &LspRuntimeRegistry {
         &self.0.registry
+    }
+
+    /// The product identity recorded when this directory user was admitted.
+    pub fn owner(&self) -> Option<&str> {
+        self.0.owner.as_deref()
     }
 
     /// Qualifies a retained user against the exact partition and canonical root.
@@ -217,17 +232,38 @@ impl LspWorkspaceLease {
             snapshot.activity_message = None;
             snapshot.activity_percentage = None;
         }
-        if let Some(workspace) = self
-            .0
-            .registry
-            .state
-            .lock()
-            .await
-            .workspaces
-            .get_mut(&self.0.root)
-        {
-            workspace.probe = Some(snapshots);
+        let mut state = self.0.registry.state.lock().await;
+        if self.is_closed() {
+            return Err(LspRuntimeError::Unavailable(
+                "LSP workspace lease is closed".into(),
+            ));
         }
+        let workspace = state.workspaces.get_mut(&self.0.root).ok_or_else(|| {
+            LspRuntimeError::Unavailable("LSP workspace is not configured".into())
+        })?;
+        workspace.probe = Some(super::registry::RetainedProbe {
+            owner: self.0.owner.clone(),
+            servers: snapshots,
+        });
+        self.0.registry.emit_update();
+        Ok(())
+    }
+
+    /// Retry configuration without touching a directory borrowed by another owner.
+    pub async fn retry_probe_configuration(&self) -> LspResult<()> {
+        let _gate = self.0.directory.gate.lock().await;
+        if self.is_closed() {
+            return Err(LspRuntimeError::Unavailable(
+                "LSP workspace lease is closed".into(),
+            ));
+        }
+        if let Some(owner) = self.owner() {
+            self.0.directory.check_mutation_owner(owner)?;
+        }
+        self.0
+            .registry
+            .retry_workspace_configuration(&self.0.root)
+            .await;
         Ok(())
     }
 
@@ -358,7 +394,43 @@ impl LspRuntimeRegistry {
         host: Option<Arc<dyn LspHostBackend>>,
         defaults_directory: Option<PathBuf>,
     ) -> LspResult<LspWorkspaceLease> {
-        let root = root.as_ref().to_owned();
+        self.acquire_workspace_user(root.as_ref(), host, defaults_directory, None, false)
+            .await
+    }
+
+    /// Admit an attributed directory user. An explicit probe must not rebind
+    /// or restart resources currently borrowed by a different owner.
+    pub async fn acquire_owned_workspace(
+        &self,
+        root: &Path,
+        host: Option<Arc<dyn LspHostBackend>>,
+        defaults_directory: Option<PathBuf>,
+        owner: &str,
+    ) -> LspResult<LspWorkspaceLease> {
+        self.acquire_workspace_user(root, host, defaults_directory, Some(owner.into()), false)
+            .await
+    }
+
+    pub async fn acquire_probe_workspace(
+        &self,
+        root: &Path,
+        host: Option<Arc<dyn LspHostBackend>>,
+        defaults_directory: Option<PathBuf>,
+        owner: &str,
+    ) -> LspResult<LspWorkspaceLease> {
+        self.acquire_workspace_user(root, host, defaults_directory, Some(owner.into()), true)
+            .await
+    }
+
+    async fn acquire_workspace_user(
+        &self,
+        root: &Path,
+        host: Option<Arc<dyn LspHostBackend>>,
+        defaults_directory: Option<PathBuf>,
+        owner: Option<Arc<str>>,
+        probe: bool,
+    ) -> LspResult<LspWorkspaceLease> {
+        let root = root.to_owned();
         let runtime = tokio::runtime::Handle::current();
         loop {
             if self.execution_closed() {
@@ -408,7 +480,13 @@ impl LspRuntimeRegistry {
                         &mut members,
                     ))
                 } else {
+                    if probe && let Some(owner) = owner.as_deref() {
+                        members.check_mutation_owner(owner)?;
+                    }
                     members.users += 1;
+                    if let Some(owner) = &owner {
+                        *members.owners.entry(owner.clone()).or_default() += 1;
+                    }
                     None
                 }
             };
@@ -423,6 +501,7 @@ impl LspRuntimeRegistry {
                 registry: self.clone(),
                 root: root.clone(),
                 directory: directory.clone(),
+                owner,
                 closed: AtomicBool::new(false),
                 runtime: runtime.clone(),
             }));
@@ -440,6 +519,7 @@ impl LspRuntimeRegistry {
                     "LSP runtime is stopped".into(),
                 ));
             }
+            self.emit_update();
             return Ok(lease);
         }
     }
@@ -540,11 +620,118 @@ impl LspRuntimeRegistry {
     }
 }
 
+impl DirectoryMembers {
+    fn check_mutation_owner(&self, owner: &str) -> LspResult<()> {
+        let attributed = self.owners.get(owner).copied().unwrap_or_default();
+        if attributed != self.users {
+            return Err(LspRuntimeError::Unavailable(
+                "LSP workspace is in use by another owner".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl DirectoryLease {
+    pub(super) fn active_owners(&self) -> Vec<Arc<str>> {
+        let members = self
+            .members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if members.closed {
+            return Vec::new();
+        }
+        members.owners.keys().cloned().collect()
+    }
+
+    pub(super) fn check_mutation_owner(&self, owner: &str) -> LspResult<()> {
+        let members = self
+            .members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if members.closed || members.closing {
+            return Err(LspRuntimeError::Unavailable(
+                "LSP workspace is closing".into(),
+            ));
+        }
+        members.check_mutation_owner(owner)
+    }
+
+    pub(super) async fn lock_admission(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.gate.lock().await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pl_remote_helper::Executor;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn same_absolute_root_keeps_executor_and_lease_attribution_separate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = LspRuntimeRegistry::new();
+        let executor_a = Executor::local()?;
+        let executor_b = Executor::local()?;
+        let root = Path::new(&executor_a.target_info().initial_directory);
+        let a = registry.execution_scope_for(&executor_a)?;
+        let b = registry.execution_scope_for(&executor_b)?;
+        let lease_a = a.acquire_owned_workspace(root, None, None, "a").await?;
+        let lease_b = b.acquire_owned_workspace(root, None, None, "b").await?;
+        let shared_a = a
+            .acquire_owned_workspace(root, None, None, "shared")
+            .await?;
+        let attributed = registry.workspace_snapshots().await;
+        let owners = |executor_id| {
+            attributed
+                .iter()
+                .find(|workspace| {
+                    workspace.executor_id == Some(executor_id) && workspace.workspace_root == root
+                })
+                .map(|workspace| {
+                    workspace
+                        .owners
+                        .iter()
+                        .map(|owner| owner.as_ref())
+                        .collect::<Vec<&str>>()
+                })
+        };
+        assert_eq!(owners(executor_a.id()), Some(vec!["a", "shared"]));
+        assert_eq!(owners(executor_b.id()), Some(vec!["b"]));
+        assert!(a.reset_owned_workspace(root, "a", None).await.is_err());
+        assert!(
+            a.acquire_probe_workspace(root, None, None, "a")
+                .await
+                .is_err()
+        );
+        assert!(b.reset_owned_workspace(root, "a", None).await.is_err());
+
+        // Implicitly dropping one user removes only its project qualification.
+        drop(shared_a);
+        let observed = registry.workspace_snapshots().await;
+        assert!(observed.iter().all(|workspace| {
+            !workspace
+                .owners
+                .iter()
+                .any(|owner| owner.as_ref() == "shared")
+        }));
+        a.reset_owned_workspace(root, "a", None).await?;
+
+        lease_a.retain_probe_result().await?;
+        lease_a.close().await?;
+        lease_b.retain_probe_result().await?;
+        lease_b.close().await?;
+        registry.forget_owned_workspace_probes("a").await;
+        let retained = registry.workspace_snapshots().await;
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].executor_id, Some(executor_b.id()));
+        assert_eq!(&*retained[0].owners[0], "b");
+        registry.shutdown().await?;
+        executor_a.close().await?;
+        executor_b.close().await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn admission_does_not_wait_behind_a_queued_partition_shutdown()

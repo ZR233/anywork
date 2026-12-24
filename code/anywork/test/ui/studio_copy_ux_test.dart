@@ -14,6 +14,7 @@ import 'package:anywork/src/features/settings/settings_lsp_tab.dart';
 import 'package:anywork/src/features/settings/mcp_catalog_view.dart';
 import 'package:anywork/src/features/settings/settings_views.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/presentation/providers/project_store.dart';
 import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/studio_messages.dart';
@@ -322,49 +323,57 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          settingsLspViewProvider(false).overrideWithValue(
-            SettingsLspView(
-              workspaceId: null,
-              runtimeRevision: 0,
-              sync: DomainSyncStatus.ready,
-              runtime: LspStateSnapshot(
-                servers: const [
-                  LspServerStateView(
-                    id: 'broken',
-                    displayName: 'Broken server',
-                    configurationPath: '/config/broken.toml',
-                    phase: 'ready',
-                    state: LspUnavailableState(
-                      checkedAt: 0,
-                      code: 'missing',
-                      message: error,
-                      retryable: false,
-                    ),
+          projectStoreProvider.overrideWithValue(const ProjectStoreState()),
+          settingsLspViewProvider((visible: true, workspaceId: null))
+              .overrideWithValue(
+                SettingsLspView(
+                  workspaceId: null,
+                  runtimeRevision: 0,
+                  sync: DomainSyncStatus.ready,
+                  runtime: LspStateSnapshot(
+                    workspaces: const [
+                      LspWorkspaceStateView(
+                        executorId: 'host',
+                        workspaceRoot: '/workspace',
+                        servers: [
+                          LspServerStateView(
+                            id: 'broken',
+                            displayName: 'Broken server',
+                            configurationPath: '/config/broken.toml',
+                            phase: 'ready',
+                            state: LspUnavailableState(
+                              checkedAt: 0,
+                              code: 'missing',
+                              message: error,
+                              retryable: false,
+                            ),
+                          ),
+                          LspServerStateView(
+                            id: 'busy',
+                            displayName: 'Busy server',
+                            configurationPath: '/config/busy.toml',
+                            phase: 'ready',
+                            state: LspAvailableState(
+                              checkedAt: 0,
+                              diagnosticCount: 0,
+                              activity: LspIndexingActivity(message: activity),
+                            ),
+                          ),
+                          LspServerStateView(
+                            id: 'checking',
+                            displayName: 'Checking server',
+                            configurationPath: '/config/checking.toml',
+                            phase: 'initializing',
+                            state: LspCheckingState(message: info),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                  LspServerStateView(
-                    id: 'busy',
-                    displayName: 'Busy server',
-                    configurationPath: '/config/busy.toml',
-                    phase: 'ready',
-                    state: LspAvailableState(
-                      checkedAt: 0,
-                      diagnosticCount: 0,
-                      activity: LspIndexingActivity(message: activity),
-                    ),
-                  ),
-                  LspServerStateView(
-                    id: 'checking',
-                    displayName: 'Checking server',
-                    configurationPath: '/config/checking.toml',
-                    phase: 'initializing',
-                    state: LspCheckingState(message: info),
-                  ),
-                ],
+                ),
               ),
-            ),
-          ),
         ],
-        child: _app(const LspTab(tabIndex: 4)),
+        child: _app(const LspTab(visible: true)),
       ),
     );
 

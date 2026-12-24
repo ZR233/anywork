@@ -100,14 +100,32 @@ pub struct AccountModelAutoCompactInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspProjectResetTargetInput {
+    pub workspace_id: String,
+    pub executor_id: String,
+    pub workspace_root: String,
+}
+
+impl From<LspProjectResetTargetInput> for pl_studio_runtime::LspProjectResetTarget {
+    fn from(input: LspProjectResetTargetInput) -> Self {
+        Self {
+            workspace_id: input.workspace_id,
+            executor_id: input.executor_id,
+            workspace_root: input.workspace_root,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "scope")]
 pub enum LspScopeInput {
     Server {
-        workspace_id: String,
+        target: LspProjectResetTargetInput,
         server_id: String,
     },
     Workspace {
-        workspace_id: String,
+        target: LspProjectResetTargetInput,
     },
     All,
 }

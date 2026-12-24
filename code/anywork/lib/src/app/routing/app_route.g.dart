@@ -104,6 +104,16 @@ mixin $SettingsRoute on GoRouteData {
             ? null
             : _decodeSettingsSection(state.uri.queryParameters['section']!)) ??
         SettingsSection.accounts,
+    scope:
+        _$convertMapValue(
+          'scope',
+          state.uri.queryParameters,
+          _$SettingsScopeEnumMap._$fromName,
+        ) ??
+        SettingsScope.global,
+    projectId: state.uri.queryParameters['project-id'],
+    skillSourceProjectId: state.uri.queryParameters['skill-source-project-id'],
+    mcpSshAlias: state.uri.queryParameters['mcp-ssh-alias'],
   );
 
   SettingsRoute get _self => this as SettingsRoute;
@@ -114,6 +124,12 @@ mixin $SettingsRoute on GoRouteData {
     queryParams: {
       if (_self.section != SettingsSection.accounts)
         'section': _encodeSettingsSection(_self.section),
+      if (_self.scope != SettingsScope.global)
+        'scope': _$SettingsScopeEnumMap[_self.scope],
+      if (_self.projectId != null) 'project-id': _self.projectId,
+      if (_self.skillSourceProjectId != null)
+        'skill-source-project-id': _self.skillSourceProjectId,
+      if (_self.mcpSshAlias != null) 'mcp-ssh-alias': _self.mcpSshAlias,
     },
   );
 
@@ -144,6 +160,11 @@ const _$SettingsSectionEnumMap = {
   SettingsSection.security: 'security',
   SettingsSection.general: 'general',
   SettingsSection.bots: 'bots',
+};
+
+const _$SettingsScopeEnumMap = {
+  SettingsScope.global: 'global',
+  SettingsScope.project: 'project',
 };
 
 mixin $AccountCreateRoute on GoRouteData {
@@ -391,11 +412,6 @@ mixin $BotPlatformToolsRoute on GoRouteData {
   void replace(BuildContext context) => context.replace(location);
 }
 
-extension<T extends Enum> on Map<T, String> {
-  T? _$fromName(String? value) =>
-      entries.where((element) => element.value == value).firstOrNull?.key;
-}
-
 T? _$convertMapValue<T>(
   String key,
   Map<String, String> map,
@@ -403,6 +419,11 @@ T? _$convertMapValue<T>(
 ) {
   final value = map[key];
   return value == null ? null : converter(value);
+}
+
+extension<T extends Enum> on Map<T, String> {
+  T? _$fromName(String? value) =>
+      entries.where((element) => element.value == value).firstOrNull?.key;
 }
 
 bool _$boolConverter(String value) {

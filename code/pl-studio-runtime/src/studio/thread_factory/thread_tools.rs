@@ -277,7 +277,7 @@ impl StudioThreadFactory {
             })?;
         let lsp_host = if workspace_unavailable.is_none() {
             Some(
-                self.lsp_host_binding(&execution)
+                self.lsp_host_binding(&project.id, &execution)
                     .map_err(|error| resource_error("bind LSP executor", error))?,
             )
         } else {

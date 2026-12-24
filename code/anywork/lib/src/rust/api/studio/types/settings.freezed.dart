@@ -1097,11 +1097,11 @@ return all(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String workspaceId,  String serverId)?  server,TResult Function( String workspaceId)?  workspace,TResult Function()?  all,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( LspProjectResetTargetInput target,  String serverId)?  server,TResult Function( LspProjectResetTargetInput target)?  workspace,TResult Function()?  all,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case LspScopeInput_Server() when server != null:
-return server(_that.workspaceId,_that.serverId);case LspScopeInput_Workspace() when workspace != null:
-return workspace(_that.workspaceId);case LspScopeInput_All() when all != null:
+return server(_that.target,_that.serverId);case LspScopeInput_Workspace() when workspace != null:
+return workspace(_that.target);case LspScopeInput_All() when all != null:
 return all();case _:
   return orElse();
 
@@ -1120,11 +1120,11 @@ return all();case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String workspaceId,  String serverId)  server,required TResult Function( String workspaceId)  workspace,required TResult Function()  all,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( LspProjectResetTargetInput target,  String serverId)  server,required TResult Function( LspProjectResetTargetInput target)  workspace,required TResult Function()  all,}) {final _that = this;
 switch (_that) {
 case LspScopeInput_Server():
-return server(_that.workspaceId,_that.serverId);case LspScopeInput_Workspace():
-return workspace(_that.workspaceId);case LspScopeInput_All():
+return server(_that.target,_that.serverId);case LspScopeInput_Workspace():
+return workspace(_that.target);case LspScopeInput_All():
 return all();}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -1139,11 +1139,11 @@ return all();}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String workspaceId,  String serverId)?  server,TResult? Function( String workspaceId)?  workspace,TResult? Function()?  all,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( LspProjectResetTargetInput target,  String serverId)?  server,TResult? Function( LspProjectResetTargetInput target)?  workspace,TResult? Function()?  all,}) {final _that = this;
 switch (_that) {
 case LspScopeInput_Server() when server != null:
-return server(_that.workspaceId,_that.serverId);case LspScopeInput_Workspace() when workspace != null:
-return workspace(_that.workspaceId);case LspScopeInput_All() when all != null:
+return server(_that.target,_that.serverId);case LspScopeInput_Workspace() when workspace != null:
+return workspace(_that.target);case LspScopeInput_All() when all != null:
 return all();case _:
   return null;
 
@@ -1156,10 +1156,10 @@ return all();case _:
 
 
 class LspScopeInput_Server extends LspScopeInput {
-  const LspScopeInput_Server({required this.workspaceId, required this.serverId}): super._();
+  const LspScopeInput_Server({required this.target, required this.serverId}): super._();
 
 
- final  String workspaceId;
+ final  LspProjectResetTargetInput target;
  final  String serverId;
 
 /// Create a copy of LspScopeInput
@@ -1172,18 +1172,18 @@ $LspScopeInput_ServerCopyWith<LspScopeInput_Server> get copyWith => _$LspScopeIn
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is LspScopeInput_Server&&(identical(other.workspaceId, workspaceId) || other.workspaceId == workspaceId)&&(identical(other.serverId, serverId) || other.serverId == serverId));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LspScopeInput_Server&&(identical(other.target, target) || other.target == target)&&(identical(other.serverId, serverId) || other.serverId == serverId));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,workspaceId,serverId);
+    return Object.hash(runtimeType,target,serverId);
 }
 
 @override
 String toString() {
-    return 'LspScopeInput.server(workspaceId: $workspaceId, serverId: $serverId)';
+    return 'LspScopeInput.server(target: $target, serverId: $serverId)';
 }
 
 
@@ -1194,7 +1194,7 @@ abstract mixin class $LspScopeInput_ServerCopyWith<$Res> implements $LspScopeInp
   factory $LspScopeInput_ServerCopyWith(LspScopeInput_Server value, $Res Function(LspScopeInput_Server) _then) = _$LspScopeInput_ServerCopyWithImpl;
 @useResult
 $Res call({
- String workspaceId, String serverId
+ LspProjectResetTargetInput target, String serverId
 });
 
 
@@ -1211,10 +1211,10 @@ class _$LspScopeInput_ServerCopyWithImpl<$Res>
 
 /// Create a copy of LspScopeInput
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? workspaceId = null,Object? serverId = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? target = null,Object? serverId = null,}) {
   return _then(LspScopeInput_Server(
-workspaceId: null == workspaceId ? _self.workspaceId : workspaceId // ignore: cast_nullable_to_non_nullable
-as String,serverId: null == serverId ? _self.serverId : serverId // ignore: cast_nullable_to_non_nullable
+target: null == target ? _self.target : target // ignore: cast_nullable_to_non_nullable
+as LspProjectResetTargetInput,serverId: null == serverId ? _self.serverId : serverId // ignore: cast_nullable_to_non_nullable
 as String,
   ));
 }
@@ -1226,10 +1226,10 @@ as String,
 
 
 class LspScopeInput_Workspace extends LspScopeInput {
-  const LspScopeInput_Workspace({required this.workspaceId}): super._();
+  const LspScopeInput_Workspace({required this.target}): super._();
 
 
- final  String workspaceId;
+ final  LspProjectResetTargetInput target;
 
 /// Create a copy of LspScopeInput
 /// with the given fields replaced by the non-null parameter values.
@@ -1241,18 +1241,18 @@ $LspScopeInput_WorkspaceCopyWith<LspScopeInput_Workspace> get copyWith => _$LspS
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is LspScopeInput_Workspace&&(identical(other.workspaceId, workspaceId) || other.workspaceId == workspaceId));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LspScopeInput_Workspace&&(identical(other.target, target) || other.target == target));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,workspaceId);
+    return Object.hash(runtimeType,target);
 }
 
 @override
 String toString() {
-    return 'LspScopeInput.workspace(workspaceId: $workspaceId)';
+    return 'LspScopeInput.workspace(target: $target)';
 }
 
 
@@ -1263,7 +1263,7 @@ abstract mixin class $LspScopeInput_WorkspaceCopyWith<$Res> implements $LspScope
   factory $LspScopeInput_WorkspaceCopyWith(LspScopeInput_Workspace value, $Res Function(LspScopeInput_Workspace) _then) = _$LspScopeInput_WorkspaceCopyWithImpl;
 @useResult
 $Res call({
- String workspaceId
+ LspProjectResetTargetInput target
 });
 
 
@@ -1280,10 +1280,10 @@ class _$LspScopeInput_WorkspaceCopyWithImpl<$Res>
 
 /// Create a copy of LspScopeInput
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? workspaceId = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? target = null,}) {
   return _then(LspScopeInput_Workspace(
-workspaceId: null == workspaceId ? _self.workspaceId : workspaceId // ignore: cast_nullable_to_non_nullable
-as String,
+target: null == target ? _self.target : target // ignore: cast_nullable_to_non_nullable
+as LspProjectResetTargetInput,
   ));
 }
 

@@ -113,29 +113,26 @@ pub async fn read_lsp_state() -> Result<BridgeLspStateSnapshot, BridgeError> {
     Ok(bridge_lsp_state(state.state))
 }
 
-pub async fn probe_lsp_server(workspace_id: String) -> Result<BridgeLspStateSnapshot, BridgeError> {
+pub async fn probe_lsp_server(workspace_id: String) -> Result<(), BridgeError> {
     let bridge = active_bridge().await?;
     bridge.studio.lsp().probe_server(&workspace_id).await?;
-    read_lsp_state().await
+    Ok(())
 }
 
-pub async fn reset_lsp(input: LspScopeInput) -> Result<BridgeLspStateSnapshot, BridgeError> {
+pub async fn reset_lsp(input: LspScopeInput) -> Result<(), BridgeError> {
     let bridge = active_bridge().await?;
     let request = match input {
-        LspScopeInput::Server {
-            workspace_id,
-            server_id,
-        } => pl_studio_runtime::LspResetRequest::Server {
-            workspace_id,
+        LspScopeInput::Server { target, server_id } => pl_studio_runtime::LspResetRequest::Server {
+            target: target.into(),
             server_id,
         },
-        LspScopeInput::Workspace { workspace_id } => {
-            pl_studio_runtime::LspResetRequest::Workspace { workspace_id }
-        }
+        LspScopeInput::Workspace { target } => pl_studio_runtime::LspResetRequest::Workspace {
+            target: target.into(),
+        },
         LspScopeInput::All => pl_studio_runtime::LspResetRequest::All,
     };
     bridge.studio.lsp().reset_request(request).await?;
-    read_lsp_state().await
+    Ok(())
 }
 
 pub async fn detect_computer_use(

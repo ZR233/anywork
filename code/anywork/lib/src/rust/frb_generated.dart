@@ -805,8 +805,7 @@ abstract class RustLibApi extends BaseApi {
     required BridgeWorkflowPreviewRequest request,
   });
 
-  Future<BridgeLspStateSnapshot>
-  crateApiStudioHandlersExternalStateProbeLspServer({
+  Future<void> crateApiStudioHandlersExternalStateProbeLspServer({
     required String workspaceId,
   });
 
@@ -984,7 +983,7 @@ abstract class RustLibApi extends BaseApi {
     required BridgeAcpReplaceRequest request,
   });
 
-  Future<BridgeLspStateSnapshot> crateApiStudioHandlersExternalStateResetLsp({
+  Future<void> crateApiStudioHandlersExternalStateResetLsp({
     required LspScopeInput input,
   });
 
@@ -6608,8 +6607,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<BridgeLspStateSnapshot>
-  crateApiStudioHandlersExternalStateProbeLspServer({
+  Future<void> crateApiStudioHandlersExternalStateProbeLspServer({
     required String workspaceId,
   }) {
     return handler.executeNormal(
@@ -6625,7 +6623,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_bridge_lsp_state_snapshot,
+          decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiStudioHandlersExternalStateProbeLspServerConstMeta,
@@ -7866,7 +7864,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<BridgeLspStateSnapshot> crateApiStudioHandlersExternalStateResetLsp({
+  Future<void> crateApiStudioHandlersExternalStateResetLsp({
     required LspScopeInput input,
   }) {
     return handler.executeNormal(
@@ -7882,7 +7880,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_bridge_lsp_state_snapshot,
+          decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiStudioHandlersExternalStateResetLspConstMeta,
@@ -13470,6 +13468,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_i_64(raw);
+  }
+
+  @protected
+  LspProjectResetTargetInput
+  dco_decode_box_autoadd_lsp_project_reset_target_input(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_lsp_project_reset_target_input(raw);
   }
 
   @protected
@@ -19631,7 +19636,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
     return BridgeLspHealthDto(
       activeLspServers: dco_decode_list_String(arr[0]),
-      lspServers: dco_decode_list_bridge_lsp_server_dto(arr[1]),
+      workspaces: dco_decode_list_bridge_lsp_workspace_dto(arr[1]),
     );
   }
 
@@ -19732,6 +19737,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       default:
         throw Exception("unreachable");
     }
+  }
+
+  @protected
+  BridgeLspWorkspaceDto dco_decode_bridge_lsp_workspace_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return BridgeLspWorkspaceDto(
+      executorId: dco_decode_opt_String(arr[0]),
+      workspaceRoot: dco_decode_String(arr[1]),
+      projectIds: dco_decode_list_String(arr[2]),
+      servers: dco_decode_list_bridge_lsp_server_dto(arr[3]),
+    );
   }
 
   @protected
@@ -25997,6 +26016,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<BridgeLspWorkspaceDto> dco_decode_list_bridge_lsp_workspace_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_bridge_lsp_workspace_dto)
+        .toList();
+  }
+
+  @protected
   List<BridgeMcpCatalogEntry> dco_decode_list_bridge_mcp_catalog_entry(
     dynamic raw,
   ) {
@@ -26618,16 +26647,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  LspProjectResetTargetInput dco_decode_lsp_project_reset_target_input(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return LspProjectResetTargetInput(
+      workspaceId: dco_decode_String(arr[0]),
+      executorId: dco_decode_String(arr[1]),
+      workspaceRoot: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
   LspScopeInput dco_decode_lsp_scope_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     switch (raw[0]) {
       case 0:
         return LspScopeInput_Server(
-          workspaceId: dco_decode_String(raw[1]),
+          target: dco_decode_box_autoadd_lsp_project_reset_target_input(raw[1]),
           serverId: dco_decode_String(raw[2]),
         );
       case 1:
-        return LspScopeInput_Workspace(workspaceId: dco_decode_String(raw[1]));
+        return LspScopeInput_Workspace(
+          target: dco_decode_box_autoadd_lsp_project_reset_target_input(raw[1]),
+        );
       case 2:
         return LspScopeInput_All();
       default:
@@ -31932,6 +31978,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_i_64(deserializer));
+  }
+
+  @protected
+  LspProjectResetTargetInput
+  sse_decode_box_autoadd_lsp_project_reset_target_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_lsp_project_reset_target_input(deserializer));
   }
 
   @protected
@@ -39847,10 +39902,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_activeLspServers = sse_decode_list_String(deserializer);
-    var var_lspServers = sse_decode_list_bridge_lsp_server_dto(deserializer);
+    var var_workspaces = sse_decode_list_bridge_lsp_workspace_dto(deserializer);
     return BridgeLspHealthDto(
       activeLspServers: var_activeLspServers,
-      lspServers: var_lspServers,
+      workspaces: var_workspaces,
     );
   }
 
@@ -39998,6 +40053,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       default:
         throw UnimplementedError('');
     }
+  }
+
+  @protected
+  BridgeLspWorkspaceDto sse_decode_bridge_lsp_workspace_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_executorId = sse_decode_opt_String(deserializer);
+    var var_workspaceRoot = sse_decode_String(deserializer);
+    var var_projectIds = sse_decode_list_String(deserializer);
+    var var_servers = sse_decode_list_bridge_lsp_server_dto(deserializer);
+    return BridgeLspWorkspaceDto(
+      executorId: var_executorId,
+      workspaceRoot: var_workspaceRoot,
+      projectIds: var_projectIds,
+      servers: var_servers,
+    );
   }
 
   @protected
@@ -48355,6 +48427,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<BridgeLspWorkspaceDto> sse_decode_list_bridge_lsp_workspace_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BridgeLspWorkspaceDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_bridge_lsp_workspace_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<BridgeMcpCatalogEntry> sse_decode_list_bridge_mcp_catalog_entry(
     SseDeserializer deserializer,
   ) {
@@ -49337,21 +49423,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  LspProjectResetTargetInput sse_decode_lsp_project_reset_target_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_workspaceId = sse_decode_String(deserializer);
+    var var_executorId = sse_decode_String(deserializer);
+    var var_workspaceRoot = sse_decode_String(deserializer);
+    return LspProjectResetTargetInput(
+      workspaceId: var_workspaceId,
+      executorId: var_executorId,
+      workspaceRoot: var_workspaceRoot,
+    );
+  }
+
+  @protected
   LspScopeInput sse_decode_lsp_scope_input(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     var tag_ = sse_decode_i_32(deserializer);
     switch (tag_) {
       case 0:
-        var var_workspaceId = sse_decode_String(deserializer);
-        var var_serverId = sse_decode_String(deserializer);
-        return LspScopeInput_Server(
-          workspaceId: var_workspaceId,
-          serverId: var_serverId,
+        var var_target = sse_decode_box_autoadd_lsp_project_reset_target_input(
+          deserializer,
         );
+        var var_serverId = sse_decode_String(deserializer);
+        return LspScopeInput_Server(target: var_target, serverId: var_serverId);
       case 1:
-        var var_workspaceId = sse_decode_String(deserializer);
-        return LspScopeInput_Workspace(workspaceId: var_workspaceId);
+        var var_target = sse_decode_box_autoadd_lsp_project_reset_target_input(
+          deserializer,
+        );
+        return LspScopeInput_Workspace(target: var_target);
       case 2:
         return LspScopeInput_All();
       default:
@@ -55868,6 +55970,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_lsp_project_reset_target_input(
+    LspProjectResetTargetInput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_lsp_project_reset_target_input(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_lsp_scope_input(
     LspScopeInput self,
     SseSerializer serializer,
@@ -62185,7 +62296,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_String(self.activeLspServers, serializer);
-    sse_encode_list_bridge_lsp_server_dto(self.lspServers, serializer);
+    sse_encode_list_bridge_lsp_workspace_dto(self.workspaces, serializer);
   }
 
   @protected
@@ -62295,6 +62406,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_i_32(7, serializer);
         sse_encode_box_autoadd_bridge_stopped_resource(field0, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_bridge_lsp_workspace_dto(
+    BridgeLspWorkspaceDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_String(self.executorId, serializer);
+    sse_encode_String(self.workspaceRoot, serializer);
+    sse_encode_list_String(self.projectIds, serializer);
+    sse_encode_list_bridge_lsp_server_dto(self.servers, serializer);
   }
 
   @protected
@@ -68782,6 +68905,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_bridge_lsp_workspace_dto(
+    List<BridgeLspWorkspaceDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_bridge_lsp_workspace_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_bridge_mcp_catalog_entry(
     List<BridgeMcpCatalogEntry> self,
     SseSerializer serializer,
@@ -69620,22 +69755,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_lsp_project_reset_target_input(
+    LspProjectResetTargetInput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.workspaceId, serializer);
+    sse_encode_String(self.executorId, serializer);
+    sse_encode_String(self.workspaceRoot, serializer);
+  }
+
+  @protected
   void sse_encode_lsp_scope_input(
     LspScopeInput self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     switch (self) {
-      case LspScopeInput_Server(
-        workspaceId: final workspaceId,
-        serverId: final serverId,
-      ):
+      case LspScopeInput_Server(target: final target, serverId: final serverId):
         sse_encode_i_32(0, serializer);
-        sse_encode_String(workspaceId, serializer);
+        sse_encode_box_autoadd_lsp_project_reset_target_input(
+          target,
+          serializer,
+        );
         sse_encode_String(serverId, serializer);
-      case LspScopeInput_Workspace(workspaceId: final workspaceId):
+      case LspScopeInput_Workspace(target: final target):
         sse_encode_i_32(1, serializer);
-        sse_encode_String(workspaceId, serializer);
+        sse_encode_box_autoadd_lsp_project_reset_target_input(
+          target,
+          serializer,
+        );
       case LspScopeInput_All():
         sse_encode_i_32(2, serializer);
     }

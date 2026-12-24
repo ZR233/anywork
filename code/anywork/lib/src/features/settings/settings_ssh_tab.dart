@@ -291,7 +291,7 @@ class _SshTabState extends ConsumerState<SshTab> {
       _runServerOperation(server, SshServerOperation.open, () async {
         // 目录对话框自己处理认证失败；此处不再按“无密码/无 IdentityFile”预弹框。
         if (!mounted) return;
-        await showDialog<String>(
+        await showDialog<void>(
           context: context,
           builder: (context) => RemoteDirectoryDialog(server: server),
         );

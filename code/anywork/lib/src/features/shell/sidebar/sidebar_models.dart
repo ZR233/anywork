@@ -1,7 +1,7 @@
 import 'package:anywork_client/models.dart';
 import 'package:flutter/foundation.dart';
 
-enum SidebarProjectAction { pin, copyPath, close, retryRecovery }
+enum SidebarProjectAction { settings, pin, copyPath, close, retryRecovery }
 
 enum SidebarThreadAction {
   pin,

@@ -177,21 +177,32 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
     steps
 }
 
-fn has_state(snapshot: &StudioLspStateSnapshot, id: &str, ready: bool) -> bool {
+fn has_state(snapshot: &StudioLspStateSnapshot, project_id: &str, id: &str, ready: bool) -> bool {
     snapshot.state.value().is_some_and(|health| {
-        health.lsp_servers.iter().any(|server| {
-            server.id == id
-                && if ready {
-                    matches!(server.state, StudioLspServerState::Available(_))
-                } else {
-                    matches!(server.state, StudioLspServerState::Unavailable(_))
-                }
-        })
+        health
+            .workspaces
+            .iter()
+            .filter(|workspace| {
+                workspace
+                    .project_ids
+                    .iter()
+                    .any(|owner| owner == project_id)
+            })
+            .flat_map(|workspace| &workspace.servers)
+            .any(|server| {
+                server.id == id
+                    && if ready {
+                        matches!(server.state, StudioLspServerState::Available(_))
+                    } else {
+                        matches!(server.state, StudioLspServerState::Unavailable(_))
+                    }
+            })
     })
 }
 
 async fn wait_lsp(
     subscription: &LatestObservation<StudioLspStateSnapshot>,
+    project_id: &str,
     id: &str,
     ready: bool,
 ) -> Result<()> {
@@ -202,7 +213,7 @@ async fn wait_lsp(
             .await?
             .context("LSP observation closed")?
             .value;
-        if has_state(&snapshot, id, ready) {
+        if has_state(&snapshot, project_id, id, ready) {
             return Ok(());
         }
     }
@@ -210,6 +221,7 @@ async fn wait_lsp(
 
 async fn wait_lsp_revision(
     subscription: &LatestObservation<StudioLspStateSnapshot>,
+    project_id: &str,
     id: &str,
     after_revision: u64,
 ) -> Result<()> {
@@ -219,7 +231,8 @@ async fn wait_lsp_revision(
             .await?
             .context("LSP observation closed")?
             .value;
-        if snapshot.state.revision() > after_revision && has_state(&snapshot, id, true) {
+        if snapshot.state.revision() > after_revision && has_state(&snapshot, project_id, id, true)
+        {
             return Ok(());
         }
     }
@@ -316,11 +329,11 @@ async fn configuration_journey(shell: bool) -> Result<()> {
         ensure!(PathBuf::from(&started.thread.workspace_path) == env.repo);
         completed(&env, thread, "plain").await?;
         if !shell {
-            wait_lsp(&events, "fixture", false).await?;
+            wait_lsp(&events, &env.project.id, "fixture", false).await?;
         }
         // A fresh subscription includes the latest baseline even if both failures coalesced.
         events = env.runtime.lsp().observe(Default::default());
-        wait_lsp(&events, "missing", false).await?;
+        wait_lsp(&events, &env.project.id, "missing", false).await?;
         let thread_lsp = env
             .runtime
             .lsp()
@@ -370,7 +383,7 @@ async fn configuration_journey(shell: bool) -> Result<()> {
         events = env.runtime.lsp().observe(Default::default());
         submit(&env, thread, "repair configuration").await?;
         ensure!(std::fs::read_to_string(env.repo.join(REPAIR_PATH))? == configuration);
-        wait_lsp(&events, "fixture", true).await?;
+        wait_lsp(&events, &env.project.id, "fixture", true).await?;
         let published = wait_thread_lsp(&thread_lsp, &["fixture", "missing"]).await?;
         ensure!(published.binding_id == association.binding_id);
         let expected = ["lsp_capabilities", "lsp_query", "lsp_status"];
@@ -445,7 +458,13 @@ async fn configuration_journey(shell: bool) -> Result<()> {
                 .is_some_and(|server| server.phase == "failed"),
             "reset of fixture must not reset the neighboring missing server"
         );
-        wait_lsp_revision(&reset_events, "fixture", before_reset_revision).await?;
+        wait_lsp_revision(
+            &reset_events,
+            &env.project.id,
+            "fixture",
+            before_reset_revision,
+        )
+        .await?;
         let after_reset = env.runtime.lsp().read_thread_state(thread).await?;
         ensure!(after_reset.binding_id.as_deref() == Some(binding.as_str()));
         ensure!(

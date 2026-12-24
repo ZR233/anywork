@@ -1,25 +1,556 @@
+import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/routing/app_route.dart';
 import 'package:anywork/src/app/routing/application_router.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/settings/settings_form_dialog.dart';
 import 'package:anywork/src/features/settings/settings_layout.dart';
+import 'package:anywork/src/features/settings/settings_skills_tab.dart';
 import 'package:anywork/src/features/settings/settings_resource_row.dart';
 import 'package:anywork/src/features/settings/settings_section.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/platform/file_picking.dart';
+import 'package:anywork/src/presentation/providers/client_provider.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork_client/observation_composition.dart';
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/studio_client.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../anywork_client/test/support/studio_observation_fixture.dart';
 import '../support/pump_client_future.dart';
 import '../support/test_app_lifecycle.dart'
-    show ClientCloseBudget, TestDemoStudioTransport, testAppGraph;
+    show TestDemoStudioTransport, TestObservationFrames, testAppGraph;
 import '../support/test_statistics_feed.dart';
 
 void main() {
+  testWidgets(
+    'sidebar targets the clicked project; settings resize keeps the filter and chat',
+    (tester) async {
+      _setWindow(tester, const Size(1280, 720));
+      final transport = _ScopedSettingsTransport();
+      await transport.activateProject('project-local');
+      await transport.saveSshServer(
+        const SaveSshServerCommand(
+          alias: 'test-box',
+          hostName: 'box.test',
+          port: 22,
+          username: 'user',
+        ),
+      );
+      final remote = await transport.openRemoteProject(
+        'test-box',
+        '/workspace/remote',
+      );
+      transport.lspSnapshot = LspStateSnapshot(
+        workspaces: [
+          LspWorkspaceStateView(
+            executorId: 'observed-ssh',
+            workspaceRoot: remote.path,
+            projectIds: [remote.id],
+            servers: [_fixtureLsp('Remote project status')],
+          ),
+        ],
+      );
+      const scope = SshMcpScope(sshAlias: 'test-box');
+      await transport.createMcpDocument(
+        scope: scope,
+        id: 'ssh_only',
+        rawToml:
+            'schema_version = 1\nid = "ssh_only"\nkind = "server"\n'
+            'transport = "stdio"\ncommand = "dart"\nenabled = true\n',
+      );
+      final router = await _startSettings(tester, transport: transport);
+      final settings = find.byKey(StudioDriverKeys.settingsPage);
+      final departingSettings = tester.element(settings);
+      final client = ProviderScope.containerOf(departingSettings)
+          .read(anyworkClientProvider);
+      await pumpClientFuture(
+        tester,
+        client.directoryCommands.selectThread('thread-main'),
+        'select an existing chat',
+      );
+      final chat = client.selection.state;
+      expect(chat.selectedProjectId, 'project-local');
+      expect(chat.selectedThreadId, 'thread-main');
+      expect(
+        find.byKey(const ValueKey('settings-project-selector')),
+        findsNothing,
+      );
+      bool at(String location) =>
+          router.routeInformationProvider.value.uri.toString() == location;
+      bool reachable(Finder finder) =>
+          finder.hitTestable().evaluate().length == 1;
+      final remoteRow = find.byKey(StudioDriverKeys.projectExpand(remote.id));
+      await tester.tap(find.byKey(StudioDriverKeys.settingsBack));
+      await _pumpUntil(
+        tester,
+        () =>
+            at(const StudioRoute().location) &&
+            !departingSettings.mounted &&
+            reachable(remoteRow),
+        'old settings route exits and chat shows the remote project row',
+      );
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: tester.getCenter(remoteRow));
+      addTearDown(mouse.removePointer);
+      final projectMenu = find.byKey(StudioDriverKeys.projectMenu(remote.id));
+      await _pumpUntil(
+        tester,
+        () => reachable(projectMenu),
+        'hovered project menu',
+      );
+      await tester.tap(projectMenu);
+      final projectSettings = find.byKey(
+        const ValueKey('sidebar-project-settings'),
+      );
+      await _pumpUntil(
+        tester,
+        () => reachable(projectSettings),
+        'Project settings action',
+      );
+      await tester.tap(projectSettings);
+
+      SettingsRoute route(SettingsSection section) => SettingsRoute(
+        scope: SettingsScope.project,
+        section: section,
+        projectId: remote.id,
+      );
+      await _pumpUntil(
+        tester,
+        () =>
+            at(route(SettingsSection.skills).location) &&
+            reachable(find.byKey(const ValueKey('settings-manage-skills'))) &&
+            client.observations.demandCount<SkillsStateSnapshot>(remote.id) ==
+                1,
+        'clicked project skills route, controls and observation',
+      );
+      expect(
+        router.routeInformationProvider.value.uri.toString(),
+        route(SettingsSection.skills).location,
+      );
+      expect(client.selection.state.selectedProjectId, chat.selectedProjectId);
+      expect(client.selection.state.selectedThreadId, chat.selectedThreadId);
+      expect(
+        find.byKey(StudioDriverKeys.settingsTab('accounts')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('skill-enabled-runtime-review')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-manage-skills')),
+        findsOneWidget,
+      );
+      expect(
+        client.observations.demandCount<SkillsStateSnapshot>(remote.id),
+        1,
+      );
+      expect(
+        client.observations.demandCount<SkillsStateSnapshot>('project-local'),
+        0,
+      );
+
+      final filter = find.descendant(
+        of: find.byType(SkillsTab),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(filter, 'runtime-review');
+      await tester.pump(const Duration(milliseconds: 160));
+      final input = _editable(tester, filter);
+      expect(input.focusNode.hasFocus, isTrue);
+      tester.view.physicalSize = const Size(420, 480);
+      final sections = find.byKey(const ValueKey('settings-section-menu'));
+      await _pumpUntil(
+        tester,
+        () => reachable(sections),
+        'compact section menu',
+      );
+      final narrowInput = _editable(tester, filter);
+      expect(narrowInput.focusNode, same(input.focusNode));
+      expect(narrowInput.focusNode.hasFocus, isTrue);
+      expect(narrowInput.controller.text, 'runtime-review');
+      expect(
+        router.routeInformationProvider.value.uri.toString(),
+        route(SettingsSection.skills).location,
+      );
+
+      final lspEntry = find.byKey(StudioDriverKeys.settingsTab('lsp'));
+      await tester.tap(sections);
+      await _pumpUntil(
+        tester,
+        () => reachable(lspEntry),
+        'language services in compact menu',
+      );
+      expect(
+        tester
+            .widgetList<PopupMenuItem<SettingsSection>>(
+              find.byWidgetPredicate(
+                (w) => w is PopupMenuItem<SettingsSection> && w.enabled,
+              ),
+            )
+            .map((item) => item.value),
+        SettingsSection.projectSections,
+      );
+      await tester.tap(lspEntry);
+      final probe = find.byKey(StudioDriverKeys.lspProbe);
+      final reset = find.byKey(StudioDriverKeys.lspResetWorkspace);
+      await _pumpUntil(
+        tester,
+        () =>
+            at(route(SettingsSection.lsp).location) &&
+            reachable(probe) &&
+            reachable(reset),
+        'language services controls',
+      );
+      await tester.tap(probe);
+      await _pumpUntil(
+        tester,
+        () =>
+            transport.lspTargets.isNotEmpty &&
+            tester.widget<TextButton>(reset).onPressed != null,
+        'probe completes on the clicked project',
+      );
+      await tester.tap(reset);
+      await _pumpUntil(
+        tester,
+        () => transport.resetTargets.isNotEmpty,
+        'reset reaches transport',
+      );
+      expect(transport.lspTargets, [
+        ('probe', remote.id),
+        ('reset', remote.id),
+      ]);
+      expect(transport.resetTargets.single.executorId, 'observed-ssh');
+      expect(transport.resetTargets.single.workspaceRoot, remote.path);
+      expect(find.byKey(StudioDriverKeys.lspRefresh), findsNothing);
+
+      final previousMenuEntries = find.byWidgetPredicate(
+        (widget) => widget is PopupMenuItem<SettingsSection>,
+        skipOffstage: false,
+      );
+      await _pumpUntil(
+        tester,
+        () => previousMenuEntries.evaluate().isEmpty,
+        'previous compact section menu exits',
+      );
+      final mcpEntry = find.byKey(StudioDriverKeys.settingsTab('mcp'));
+      await tester.tap(sections);
+      await _pumpUntil(
+        tester,
+        () => reachable(mcpEntry),
+        'MCP in compact menu',
+      );
+      await tester.tap(mcpEntry);
+      await _pumpUntil(
+        tester,
+        () =>
+            at(route(SettingsSection.mcp).location) &&
+            find
+                .byKey(StudioDriverKeys.mcpServerRow('ssh_only'))
+                .evaluate()
+                .isNotEmpty,
+        'project SSH catalog',
+      );
+      expect(
+        router.routeInformationProvider.value.uri.toString(),
+        route(SettingsSection.mcp).location,
+      );
+      expect(
+        find.byKey(StudioDriverKeys.mcpServerRow('ssh_only')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('mcp-create-document')), findsNothing);
+      expect(find.byKey(const ValueKey('mcp-toggle-ssh_only')), findsNothing);
+      final manage = find.byKey(const ValueKey('settings-manage-mcp'));
+      await tester.ensureVisible(manage);
+      await tester.tap(manage);
+      await _pumpUntil(
+        tester,
+        () =>
+            at(
+              SettingsRoute(
+                section: SettingsSection.mcp,
+                projectId: remote.id,
+                mcpSshAlias: 'test-box',
+              ).location,
+            ) &&
+            find
+                .byKey(const ValueKey('mcp-toggle-ssh_only'))
+                .evaluate()
+                .isNotEmpty,
+        'global editor for the same SSH environment',
+      );
+      expect(
+        router.routeInformationProvider.value.uri.toString(),
+        SettingsRoute(
+          section: SettingsSection.mcp,
+          projectId: remote.id,
+          mcpSshAlias: 'test-box',
+        ).location,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-project-selector')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('mcp-toggle-ssh_only')), findsOneWidget);
+      router.go(
+        const SettingsRoute(
+          section: SettingsSection.mcp,
+          mcpSshAlias: 'unknown-alias',
+        ).location,
+      );
+      await _pumpUntil(
+        tester,
+        () => find
+            .text('This SSH environment is unavailable.')
+            .evaluate()
+            .isNotEmpty,
+        'unknown SSH environment error',
+      );
+      expect(find.text('This SSH environment is unavailable.'), findsOneWidget);
+      expect(find.byKey(StudioDriverKeys.mcpServerRow('dart')), findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('mcp-create-document')),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(client.selection.state.selectedProjectId, chat.selectedProjectId);
+      expect(client.selection.state.selectedThreadId, chat.selectedThreadId);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'project LSP uses admitted ownership, not a matching path or server id',
+    (tester) async {
+      _setWindow(tester, const Size(1280, 720));
+      final transport = _ScopedSettingsTransport();
+      final remote = await transport.openRemoteProject(
+        'test-box',
+        '/workspace/same-root',
+      );
+      final pendingProbe = Completer<void>();
+      transport.lspProbeGate = pendingProbe;
+      transport.lspSnapshot = LspStateSnapshot(
+        workspaces: [
+          LspWorkspaceStateView(
+            executorId: 'ssh-a',
+            workspaceRoot: '/workspace/same-root',
+            projectIds: [remote.id],
+            servers: [_fixtureLsp('Remote project status')],
+          ),
+          LspWorkspaceStateView(
+            executorId: 'ssh-b',
+            workspaceRoot: '/workspace/same-root',
+            projectIds: const ['other-ssh-project'],
+            servers: [_fixtureLsp('Other SSH project status')],
+          ),
+          LspWorkspaceStateView(
+            executorId: 'host',
+            workspaceRoot: '/workspace/local',
+            projectIds: const ['project-local'],
+            servers: [_fixtureLsp('Local project status')],
+          ),
+        ],
+      );
+      final router = await _startSettings(tester, transport: transport);
+      addTearDown(() {
+        if (!pendingProbe.isCompleted) pendingProbe.complete();
+      });
+
+      router.go(
+        SettingsRoute(
+          scope: SettingsScope.project,
+          section: SettingsSection.lsp,
+          projectId: remote.id,
+        ).location,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Remote project status'), findsOneWidget);
+      expect(find.text('Other SSH project status'), findsNothing);
+      expect(find.text('Local project status'), findsNothing);
+
+      await tester.tap(find.byKey(StudioDriverKeys.lspProbe));
+      await tester.pump();
+      expect(transport.lspTargets, [('probe', remote.id)]);
+      await tester.tap(find.byKey(const ValueKey('settings-project-selector')));
+      // The original probe is pending and deliberately keeps its spinner active.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(
+        find.byKey(const ValueKey('settings-project-project-local')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Local project status'), findsOneWidget);
+      expect(find.text('Remote project status'), findsNothing);
+      pendingProbe.completeError(StateError('late project LSP error'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('late project LSP error'), findsNothing);
+
+      router.go(const SettingsRoute(section: SettingsSection.lsp).location);
+      await tester.pumpAndSettle();
+      expect(find.text('Remote project status'), findsOneWidget);
+      expect(find.text('Other SSH project status'), findsOneWidget);
+      expect(find.text('Local project status'), findsOneWidget);
+      expect(find.byKey(StudioDriverKeys.lspRefresh), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a removed target releases its observation; late search cannot reach the next target',
+    (tester) async {
+      _setWindow(tester, const Size(1280, 720));
+      final transport = _ScopedSettingsTransport();
+      final remote = await transport.openRemoteProject(
+        'test-box',
+        '/workspace/remote',
+      );
+      await transport.activateProject(remote.id);
+      final lateSearch = Completer<void>();
+      transport.deferLocalSearch = lateSearch;
+      final router = await _startSettings(tester, transport: transport);
+      addTearDown(() {
+        if (!lateSearch.isCompleted) lateSearch.complete();
+      });
+      router.go(
+        const SettingsRoute(
+          scope: SettingsScope.project,
+          section: SettingsSection.skills,
+          projectId: 'project-local',
+        ).location,
+      );
+      await tester.pumpAndSettle();
+      final client = ProviderScope.containerOf(
+        tester.element(find.byKey(StudioDriverKeys.settingsPage)),
+      ).read(anyworkClientProvider);
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(SkillsTab),
+          matching: find.byType(TextField),
+        ),
+        'runtime',
+      );
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(transport.searchTargets, ['project-local']);
+      await transport.archiveProject('project-local');
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'This project is no longer available. Select another project.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(SkillsTab), findsNothing);
+      expect(
+        client.observations.demandCount<SkillsStateSnapshot>('project-local'),
+        0,
+      );
+      expect(
+        client.observations.demandCount<SkillsStateSnapshot>(remote.id),
+        0,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('settings-project-selector')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('settings-project-${remote.id}')));
+      await tester.pumpAndSettle();
+      expect(
+        client.observations.demandCount<SkillsStateSnapshot>(remote.id),
+        1,
+      );
+      lateSearch.complete();
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('late search for the previous project'),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('settings-manage-skills')));
+      await tester.pumpAndSettle();
+      expect(
+        router.routeInformationProvider.value.uri.toString(),
+        SettingsRoute(
+          section: SettingsSection.skills,
+          projectId: remote.id,
+          skillSourceProjectId: remote.id,
+        ).location,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-skill-source-selector')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('skill-enabled-runtime-review')),
+        findsOneWidget,
+      );
+      expect(client.selection.state.selectedProjectId, remote.id);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'empty project scope can open a project without selecting it in chat',
+    (tester) async {
+      _setWindow(tester, const Size(720, 560));
+      final transport = _ScopedSettingsTransport();
+      await transport.archiveProject('project-local');
+      final router = await _startSettings(
+        tester,
+        transport: transport,
+        projectPicker: () async => '/workspace/local',
+      );
+      final scope = find.byKey(const ValueKey('settings-scope'));
+      await tester.tap(
+        find.descendant(of: scope, matching: find.text('Project')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('No open projects'), findsOneWidget);
+      final settings = find.byKey(StudioDriverKeys.settingsPage);
+      final client = ProviderScope.containerOf(tester.element(settings))
+          .read(anyworkClientProvider);
+      final chat = client.selection.state;
+      final activationCount = transport.activated.length;
+      await tester.tap(find.widgetWithText(FilledButton, 'Open project'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('add-project-local')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('add-project-continue-ready')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.selection.state.selectedProjectId, chat.selectedProjectId);
+      expect(client.selection.state.selectedThreadId, chat.selectedThreadId);
+      expect(transport.activated, hasLength(activationCount));
+      final opened = transport.openedLocal;
+      expect(opened?.id, 'project-local');
+      expect(opened?.id, isNot(chat.selectedProjectId));
+      expect(
+        router.routeInformationProvider.value.uri.toString(),
+        SettingsRoute(
+          scope: SettingsScope.project,
+          section: SettingsSection.skills,
+          projectId: opened!.id,
+        ).location,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-manage-skills')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final locale in [const Locale('en'), const Locale('zh')]) {
     testWidgets(
       'compact grouped navigation selects, cancels and returns: $locale',
@@ -320,51 +851,19 @@ void main() {
             of: header,
             matching: find.text(l10n.settingsLspTitle),
           );
-          final subtitle = find.descendant(
-            of: header,
-            matching: find.text(l10n.settingsLspSubtitle),
-          );
+          expect(find.byKey(StudioDriverKeys.lspProbe), findsNothing);
+          expect(find.byKey(StudioDriverKeys.lspResetWorkspace), findsNothing);
           final bounds = tester.getRect(header);
-          final actions = [
-            tester.getRect(refresh),
-            tester.getRect(find.byKey(StudioDriverKeys.lspProbe)),
-            tester.getRect(find.byKey(StudioDriverKeys.lspResetWorkspace)),
-          ];
-          for (final action in actions) {
-            expect(action.left, greaterThanOrEqualTo(bounds.left - 0.5));
-            expect(action.right, lessThanOrEqualTo(bounds.right + 0.5));
-          }
-          if (scale == 1) {
-            expect(actions[1].center.dy, closeTo(actions[0].center.dy, 0.5));
-            // The test font makes Latin labels much wider than desktop fonts.
-            // Check both fitting and wrapping without assuming a glyph width.
-            final rowWidth =
-                actions.fold<double>(0, (sum, rect) => sum + rect.width) +
-                2 * 8;
-            if (rowWidth + 360 + 16 <= bounds.width) {
-              expect(actions[2].center.dy, closeTo(actions[0].center.dy, 0.5));
-            } else {
-              expect(actions[2].top, greaterThan(actions[0].bottom));
-              expect(actions[2].bottom, lessThanOrEqualTo(bounds.bottom + 0.5));
-            }
-            expect(
-              actions[0].left - bounds.left,
-              greaterThanOrEqualTo(360 + 16 - 0.5),
-            );
-          } else {
-            expect(
-              actions[0].top,
-              greaterThan(tester.getRect(subtitle).bottom),
-            );
-          }
+          final action = tester.getRect(refresh);
+          expect(action.left, greaterThanOrEqualTo(bounds.left - 0.5));
+          expect(action.right, lessThanOrEqualTo(bounds.right + 0.5));
           tester.view.physicalSize = const Size(900, 560);
           await tester.pumpAndSettle();
           expect(
             tester.getRect(refresh).top,
-            greaterThan(tester.getRect(subtitle).bottom),
+            greaterThan(tester.getRect(title).bottom),
           );
           expect(title.hitTestable(), findsOneWidget);
-          expect(subtitle.hitTestable(), findsOneWidget);
           expect(tester.takeException(), isNull);
         },
       );
@@ -675,14 +1174,111 @@ Widget _host(Widget child, {double scale = 1}) => MaterialApp(
   home: Scaffold(body: child),
 );
 
+LspServerStateView _fixtureLsp(String status) => LspServerStateView(
+  id: 'reused-service-id',
+  displayName: 'Same service name',
+  configurationPath: '.anywork/lsp/fixture.toml',
+  phase: 'failed',
+  state: LspUnavailableState(
+    checkedAt: 0,
+    code: 'fixture',
+    message: status,
+    retryable: true,
+  ),
+);
+
+class _ScopedSettingsTransport extends TestDemoStudioTransport {
+  final activated = <String>[];
+  final lspTargets = <(String, String)>[];
+  final resetTargets = <LspProjectResetTarget>[];
+  StudioProject? openedLocal;
+  final searchTargets = <String>[];
+  Completer<void>? deferLocalSearch;
+  Completer<void>? lspProbeGate;
+  LspStateSnapshot? lspSnapshot;
+
+  @override
+  TestObservationFrames testObservationFrames(
+    ObservationRequest<Object?> topic,
+    TestObservationFrames upstream,
+  ) {
+    final state = lspSnapshot;
+    if (state == null || StudioObservation.of(topic) != StudioObservation.lsp) {
+      return upstream;
+    }
+    late final StreamController<ObservationRawFrame> controller;
+    controller = StreamController<ObservationRawFrame>(
+      onListen: () => controller.add(observationSnapshot(topic, state)),
+    );
+    return TestObservationFrames.controller(controller);
+  }
+
+  @override
+  Future<StudioProject> openProject(String path) async {
+    final project = await super.openProject(path);
+    openedLocal = project;
+    return project;
+  }
+
+  @override
+  Future<void> activateProject(String workspaceId) async {
+    activated.add(workspaceId);
+    await super.activateProject(workspaceId);
+  }
+
+  @override
+  Future<SkillSearchResultView> searchSkills(
+    String workspaceId,
+    String query, {
+    int limit = 50,
+  }) async {
+    searchTargets.add(workspaceId);
+    final delayed = deferLocalSearch;
+    if (workspaceId == 'project-local' && delayed != null) {
+      await delayed.future;
+      throw StateError('late search for the previous project');
+    }
+    return super.searchSkills(workspaceId, query, limit: limit);
+  }
+
+  @override
+  Future<void> probeLspServer(String workspaceId) async {
+    lspTargets.add(('probe', workspaceId));
+    final gate = lspProbeGate;
+    if (gate != null) await gate.future;
+    await super.probeLspServer(workspaceId);
+  }
+
+  @override
+  Future<void> resetLspWorkspace(LspProjectResetTarget target) {
+    lspTargets.add(('reset', target.workspaceId));
+    resetTargets.add(target);
+    return super.resetLspWorkspace(target);
+  }
+}
+
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() ready,
+  String description,
+) async {
+  for (var frame = 0; frame < 125; frame++) {
+    if (ready()) return;
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  expect(ready(), isTrue, reason: 'Timed out waiting for $description');
+}
+
 Future<GoRouter> _startSettings(
   WidgetTester tester, {
   Locale locale = const Locale('en'),
   double scale = 1,
+  TestDemoStudioTransport? transport,
+  ProjectDirectoryPicker? projectPicker,
 }) async {
   final graph = testAppGraph(
     statisticsFeed: const TestStatisticsFeedPort(),
-    transport: TestDemoStudioTransport(),
+    transport: transport ?? TestDemoStudioTransport(),
     clientId: 'settings-responsive',
   );
   final router = createApplicationRouter();
@@ -705,7 +1301,11 @@ Future<GoRouter> _startSettings(
   );
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [appGraphProvider.overrideWithValue(graph)],
+      overrides: [
+        appGraphProvider.overrideWithValue(graph),
+        if (projectPicker != null)
+          projectDirectoryPickerProvider.overrideWithValue(projectPicker),
+      ],
       child: MaterialApp.router(
         routerConfig: router,
         theme: pureStudioTheme(),

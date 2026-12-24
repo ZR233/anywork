@@ -12,7 +12,6 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/settings/mcp_catalog_view.dart';
 import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
 import 'package:anywork/src/features/settings/settings_skills_tab.dart';
-import 'package:anywork/src/features/settings/settings_scope.dart';
 import 'package:anywork/src/features/status/thread_status_bar.dart';
 import 'package:anywork/src/features/status/status_view.dart';
 import 'package:anywork/src/features/status/started_items_panel.dart';
@@ -43,7 +42,6 @@ void main() {
     final container = ProviderContainer(
       overrides: [appGraphProvider.overrideWithValue(graph)],
     );
-    container.read(settingsVisibleTabProvider.notifier).select(3);
     await pumpClientFuture(
       tester,
       graph.client.bootstrap(),
@@ -60,7 +58,9 @@ void main() {
             ...GlobalMaterialLocalizations.delegates,
           ],
           supportedLocales: AppLocalizations.supportedLocales,
-          home: const Scaffold(body: SkillsTab(tabIndex: 3)),
+          home: const Scaffold(
+            body: SkillsTab(visible: true, workspaceId: 'project-local'),
+          ),
         ),
       ),
     );
@@ -107,12 +107,12 @@ void main() {
       final container = ProviderContainer(
         overrides: [appGraphProvider.overrideWithValue(graph)],
       );
-      container.read(settingsVisibleTabProvider.notifier).select(4);
       await pumpClientFuture(
         tester,
         graph.client.bootstrap(),
         'mcp settings bootstrap',
       );
+      String? sshAlias;
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
@@ -124,11 +124,22 @@ void main() {
               ...GlobalMaterialLocalizations.delegates,
             ],
             supportedLocales: AppLocalizations.supportedLocales,
-            home: const Scaffold(
+            home: Scaffold(
               body: SizedBox(
                 width: 1100,
                 height: 800,
-                child: McpTab(tabIndex: 4),
+                child: StatefulBuilder(
+                  builder: (context, setState) => McpTab(
+                    visible: true,
+                    sshAlias: sshAlias,
+                    onScope: (scope) => setState(() {
+                      sshAlias = switch (scope) {
+                        SshMcpScope(:final sshAlias) => sshAlias,
+                        _ => null,
+                      };
+                    }),
+                  ),
+                ),
               ),
             ),
           ),
