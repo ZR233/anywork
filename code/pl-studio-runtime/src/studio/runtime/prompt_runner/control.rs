@@ -237,15 +237,16 @@ mod tests {
     #[tokio::test]
     async fn cold_activation_refreshes_resume_token_and_live_replay_preserves_its_receipt()
     -> Result<()> {
-        const PROMPT: &str = "continue the interrupted work";
+        const PROMPT: &str = "review the project";
+        const RESUME: &str = "The user has chosen to continue. Please resume the previous task from where it left off.";
         let first = ReplyStage::new();
         let second = ReplyStage::new();
         let third = ReplyStage::new();
         let env = support::Environment::new(
             vec![
                 support::prompt_step(PROMPT, 0, support::held_reply(&first, "first")),
-                support::prompt_step(PROMPT, 1, support::held_reply(&second, "continued")),
-                support::prompt_step(PROMPT, 2, support::held_reply(&third, "hot-continued")),
+                support::prompt_step(RESUME, 1, support::held_reply(&second, "continued")),
+                support::prompt_step(RESUME, 2, support::held_reply(&third, "hot-continued")),
             ],
             vec![],
         )
