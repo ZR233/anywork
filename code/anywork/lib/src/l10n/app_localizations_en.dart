@@ -10392,4 +10392,14 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get remoteCompactionResponsesOnly =>
       'Applies only to Responses models.';
+
+  @override
+  String get accountResponseIdleTimeout => 'Response idle timeout (seconds)';
+
+  @override
+  String get accountResponseIdleTimeoutUnit => 's';
+
+  @override
+  String get accountResponseIdleTimeoutRange =>
+      'Enter a whole number from 15 to 3600 seconds.';
 }

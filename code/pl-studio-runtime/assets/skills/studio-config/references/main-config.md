@@ -1,6 +1,6 @@
 # Main configuration
 
-`<studio-home>/config.toml` is UTF-8 TOML with `schema_version = 38`. A missing
+`<studio-home>/config.toml` is UTF-8 TOML with `schema_version = 39`. A missing
 file uses in-memory defaults in interactive hosts; `anywk exec` requires an existing
 file and fails strictly. An invalid existing file is an error. Use Settings
 to create accounts from templates and preserve their provider-specific metadata.
@@ -162,7 +162,7 @@ This minimal API-account example requires a real credential supplied through the
 environment. Do not replace an existing file wholesale with this example:
 
 ```toml
-schema_version = 38
+schema_version = 39
 
 [models.accounts.deepseek]
 template = "deepseek"
@@ -278,6 +278,25 @@ Only Responses routes are affected. To verify the setting, reload after a file
 edit or reopen the saved Settings account, then check the actual implementation
 on a successful manual compaction. This setting does not change automatic
 compaction thresholds.
+
+### Response idle timeout
+
+Native accounts default to a 300-second response idle timeout covering HTTP
+response headers, HTTP body read idle wait, and Responses WebSocket idle wait.
+Add `response_idle_timeout_secs` inside an existing `[models.accounts.<id>]`
+table to override it:
+
+```toml
+[models.accounts.my-slow-gateway]
+response_idle_timeout_secs = 600
+```
+
+Allowed values are integers from `15` through `3600` seconds. Omit the field
+(or leave the field empty in Settings) to restore the 300-second default.
+Values outside `15..=3600` (including `0`) are rejected during validation.
+Connection establishment and WebSocket handshake/send remain capped at 15
+seconds. Reload settings after a manual file edit or reopen the account in
+Settings to verify the saved value.
 
 ## Account billing policy
 

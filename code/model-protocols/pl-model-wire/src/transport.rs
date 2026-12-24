@@ -8,10 +8,14 @@ use futures::{StreamExt, stream::BoxStream};
 use pl_protocol::{ProviderFailure, ProviderFailureKind as Kind, ProviderFailureStage};
 use pl_protocol::{PureError, Result};
 use reqwest::header::{CONTENT_TYPE, HeaderMap};
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 const ERROR_BODY_LIMIT: usize = 16_384;
-pub const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+pub const DEFAULT_RESPONSE_IDLE_TIMEOUT_SECS: u64 = 300;
+pub const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(DEFAULT_RESPONSE_IDLE_TIMEOUT_SECS);
 
 pub use super::provider_error::reqwest_error_to_pure;
 use super::provider_error::{
@@ -245,15 +249,23 @@ impl RawSseFrame {
 
 pub async fn sse_frames(
     request: reqwest::RequestBuilder,
+    request_timeout: Duration,
     binding: Option<ErrorPolicyBinding<'_>>,
 ) -> Result<BoxStream<'static, Result<RawSseFrame>>> {
     let policy = binding
         .map(|b| SsePolicy::for_wire(b.wire_api, b.endpoint))
         .unwrap_or_default();
-    let (response, diagnostics) = send_stream_request(request).await?;
+    let (response, diagnostics) = send_stream_request(request, request_timeout).await?;
     let headers_received = ErrorObservedAt::now();
-    let (response, prefix) =
-        validate_stream_response(response, policy, binding, &diagnostics, headers_received).await?;
+    let (response, prefix) = validate_stream_response(
+        response,
+        request_timeout,
+        policy,
+        binding,
+        &diagnostics,
+        headers_received,
+    )
+    .await?;
     Ok(frame_response(
         response,
         prefix,
@@ -265,13 +277,14 @@ pub async fn sse_frames(
 
 async fn send_stream_request(
     request: reqwest::RequestBuilder,
+    request_timeout: Duration,
 ) -> Result<(reqwest::Response, Arc<RequestDiagnostics>)> {
     // Inspect the built request once using reqwest's sensitive-header flags. This context
     // belongs only to this send/stream and is never logged, cached globally or Debug-derived.
     let (client, request) = request.build_split();
     let request = request.map_err(reqwest_error_to_pure)?;
     let diagnostics = Arc::new(RequestDiagnostics::from_headers(request.headers()));
-    let response = tokio::time::timeout(HTTP_REQUEST_TIMEOUT, client.execute(request))
+    let response = tokio::time::timeout(request_timeout, client.execute(request))
         .await
         .map_err(|error| {
             transport_failure(
@@ -287,6 +300,7 @@ async fn send_stream_request(
 
 async fn validate_stream_response(
     mut response: reqwest::Response,
+    request_timeout: Duration,
     policy: SsePolicy,
     binding: Option<ErrorPolicyBinding<'_>>,
     diagnostics: &RequestDiagnostics,
@@ -306,7 +320,7 @@ async fn validate_stream_response(
         && policy.probe_unlabelled_body
         && response.status() == reqwest::StatusCode::OK
     {
-        tokio::time::timeout(HTTP_REQUEST_TIMEOUT, response.chunk())
+        tokio::time::timeout(request_timeout, response.chunk())
             .await
             .map_err(|error| {
                 transport_failure(
@@ -449,11 +463,14 @@ fn observed_body(
             Ok(chunk)
         }
         Err(error) => {
+            let timed_out = error.is_timeout();
             let mut error = reqwest_body_error_to_pure(error);
             if let PureError::Provider(failure) = &mut error {
                 failure.context.stage = pl_protocol::ProviderFailureStage::Stream;
                 failure.context.request_id = body_request_id.clone();
-                failure.http_status = Some(status);
+                // A successful response status is diagnostic context, not the cause of
+                // a locally expired stream deadline. Keep the status for other body failures.
+                failure.http_status = (!timed_out).then_some(status);
                 failure.message.push_str(&format!(
                     "; version={version:?}; received_bytes={received_bytes}; read_elapsed_ms={}; request_id={}",
                     started.elapsed().as_millis(),

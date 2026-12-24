@@ -1207,6 +1207,11 @@ class FrbStudioTransport
               remoteCompactionPolicy: _remoteCompactionPolicyToFrb(
                 command.remoteCompactionPolicy,
               ),
+              responseIdleTimeoutSecs:
+                  switch (command.responseIdleTimeoutSecs) {
+                    final value? => BigInt.from(value),
+                    null => null,
+                  },
               templateId: command.templateId,
               protocol: command.protocol,
               name: command.name,

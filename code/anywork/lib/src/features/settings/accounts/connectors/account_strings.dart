@@ -3,6 +3,7 @@ import '../view_models/account_projection.dart';
 
 /// Localization only. Validation, calculations and projection stay in VMs.
 AccountStrings accountStrings(AppLocalizations l10n) => AccountStrings({
+  'responseIdleTimeoutRange': l10n.accountResponseIdleTimeoutRange,
   'acpInvalidCommand': l10n.acpInvalidCommand,
   'acpInvalidEnvironment': l10n.acpInvalidEnvironment,
   'failed': l10n.acpAuthCommandUnavailable,

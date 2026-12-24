@@ -286,6 +286,9 @@ class _NativeEditorScenarioState extends State<_NativeEditorScenario> {
         NativeAccountField.credential => _value.copyWith(
           credential: _value.credential.copyWith(raw: raw),
         ),
+        NativeAccountField.responseIdleTimeout => _value.copyWith(
+          responseIdleTimeout: _value.responseIdleTimeout.copyWith(raw: raw),
+        ),
       };
     }),
     onTemplateChanged: (key) {

@@ -36,9 +36,12 @@ ACP 用户定义的 command、args、env 和认证始终属于 Studio 宿主；S
 启动时校验版本键并直接解码当前主配置和用户 Profile。Settings、Catalog、附件清单和会话布局各自采用同样的当前版本读取方式。升级入口复用已构建的迁移链。配置迁移准备阶段共享同一次主文档解析的结果，用于目标配置与旧资源提取。
 
 现役配置迁移窗口（更早的历史版本已在截断点正式退役，遇到时按 fail-closed 返回明确错误，绝不删除或静默覆盖磁盘原件）：
-- **主配置 `34 → 35 → 36 → 37`**（`schema_version < 34` 及 `v1` 操作日志已退役）：
+- **主配置 `34 → 35 → 36 → 37 → 38 → 39`**（`schema_version < 34` 及 `v1` 操作日志已退役）：
   - `34 → 35`：将内建工作模式路由从 `mode.simple` 与 `mode.task` 收敛为唯一的 `mode.auto`（优先继承原 `mode.task` 路由，缺失时回退原 `mode.simple` 路由），移除旧双模式路由键。
   - `35 → 36`：将 Native 与 ACP 账号的旧 `billing_kind` 升级为结构化 `billing_policy`（`metered`、`subscription`、`noCharge`、`unknown`），保留账号身份、凭据关联、路由及模型覆盖；旧 `subscription` 默认保持 `overage = unknown`，同时模型费率字段升级为精确十进制 `Decimal`。
+  - `36 → 37`：为 Native 账号引入账号级 `remote_compaction_policy` 并迁出旧全局压缩策略。
+  - `37 → 38`：将 OpenAI 订阅认证演进为 `chatGpt` SIWC 注册，旧 Codex 订阅标记为需重新授权并退役旧凭据。
+  - `38 → 39`：为 Native 账号引入可选 `response_idle_timeout_secs`（`15..=3600` 秒）；既有账号显式迁移为 `None`（运行时继承统一的 300 秒默认响应空闲超时）。
 - **用户 Profile `1 → 2 → 3`**（并继续保留专属无版本旧 `provider/model` 单文件导入）：`1 → 2` 将 Native 账号、模型、effort 与指令迁入封闭 `binding`；`2 → 3` 移除 ACP 进程内 `connection_revision`，改为直接引用稳定用户级 ACP ID。
 
 （早期 `18 → 33` 主配置链、`planner`/`Provider→Account` 术语迁移及 `[mcp]` 单文件拆迁已在历史版本完成；现行代码不再内置这些前置链路。）
@@ -80,6 +83,8 @@ Profile 的专属无版本 DTO 分别接收 `provider` / `account_id` 与 `model
 账号设置以 `Native` 与 `Acp` 类型化分支汇集两类接入，不使用空 `base_url` 或空模型目录伪装 ACP。ACP 定义唯一位于 `<StudioHome>/acp/<id>.toml`，所有项目与会话消费 ConfigRuntime 发布的同一用户级资源快照；不扫描项目、checkout、worktree、会话或父目录，不继承 LSP 的覆盖规则。文件不复制进会话目录，workspace 只决定本次真实 cwd。普通查询/订阅不扫描、不联网、不安装或启动服务；启动及显式重载读取目录，无配置是正常空目录。
 
 原生账号可在自身账号表保存 `remote_compaction_policy = "enabled"` 或 `"disabled"`，只影响该账号的 Responses 路由。缺省或选择 `auto` 表示由资源能力自动决定；保存时省略 Auto。账号包含 Responses 模型时在账号编辑中提供三态选择，其他账号不展示该项；编辑其他字段不清除已有策略。它与模型级自动压缩阈值独立，决策和历史回放见[模型协议](./06-model.md#上下文窗口自动压缩阈值与远程压缩)。
+
+原生账号还可在自身账号表保存可选的 `response_idle_timeout_secs`（正整数秒，合法范围 `15..=3600`），统一覆写该账号下 HTTP 响应头等待、HTTP 响应体读空闲与 Responses WebSocket 业务事件空闲的超时上限；缺省时省略序列化并在运行时使用 300 秒默认值（详见[连接生命周期与超时边界](./06-model.md#连接生命周期与超时边界)）。账号编辑界面将该项放在连接配置区，留空即恢复默认，编辑其他字段不会意外清除已有覆写。
 
 旧全局压缩设置只在配置迁移边界读取：明确选择过文本压缩（旧值 `local`）时，为迁移时已有的适用账号保留关闭意愿；缺省或旧值 `remote_v2` 迁为默认 Auto。已有明确账号级选择优先，新建账号不继承旧全局设置。迁移保留账号身份、注册类型、凭据关联和历史，当前格式不再读取或写入全局选择。
 

@@ -72,6 +72,8 @@ pub struct StudioAccountSettings {
     /// Account-local choice for native Responses compaction; never inferred by the UI.
     #[serde(default)]
     pub remote_compaction_policy: RemoteCompactionPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_idle_timeout_secs: Option<u64>,
     pub has_responses_models: bool,
     pub chatgpt_account: Option<crate::ChatGptAccountInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

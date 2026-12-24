@@ -18458,6 +18458,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Applies only to Responses models.'**
   String get remoteCompactionResponsesOnly;
+
+  /// No description provided for @accountResponseIdleTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Response idle timeout (seconds)'**
+  String get accountResponseIdleTimeout;
+
+  /// No description provided for @accountResponseIdleTimeoutUnit.
+  ///
+  /// In en, this message translates to:
+  /// **'s'**
+  String get accountResponseIdleTimeoutUnit;
+
+  /// No description provided for @accountResponseIdleTimeoutRange.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a whole number from 15 to 3600 seconds.'**
+  String get accountResponseIdleTimeoutRange;
 }
 
 class _AppLocalizationsDelegate

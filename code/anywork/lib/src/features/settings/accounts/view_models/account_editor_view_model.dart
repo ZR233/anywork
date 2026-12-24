@@ -1108,6 +1108,9 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                 ),
             ],
             billing: wasCreating ? raw.billing : baseline.billing,
+            responseIdleTimeout: raw.responseIdleTimeout,
+            remoteCompactionPolicy: raw.remoteCompactionPolicy,
+            hasResponsesModels: raw.hasResponsesModels,
             authentication: raw.authentication,
             loginId: null,
             apiEndpoint: raw.apiEndpoint,
@@ -1539,6 +1542,10 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                   _initialNative?.credentialRequired ??
                   template?.credentialEnv.isNotEmpty ??
                   false,
+              responseIdleTimeout: AccountTextPresentation(
+                raw: draft.responseIdleTimeout,
+                error: draft.validateResponseIdleTimeout(_strings),
+              ),
               showRemoteCompactionPolicy:
                   draft.hasResponsesModels ||
                   (catalog.modelCatalogs[template?.modelCatalogId]?.any(

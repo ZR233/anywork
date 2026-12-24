@@ -191,6 +191,7 @@ NativeAccountDetails vmNative({
       account_domain.AccountAuthenticationMethod.apiKey,
   RemoteCompactionPolicy remoteCompactionPolicy = RemoteCompactionPolicy.auto,
   bool hasResponsesModels = false,
+  int? responseIdleTimeoutSecs,
 }) => NativeAccountDetails(
   identity: NativeAccountIdentity(id),
   name: name,
@@ -198,6 +199,7 @@ NativeAccountDetails vmNative({
   authentication: authentication,
   remoteCompactionPolicy: remoteCompactionPolicy,
   hasResponsesModels: hasResponsesModels,
+  responseIdleTimeoutSecs: responseIdleTimeoutSecs,
   protocol: 'open_ai',
   templateId: 'native',
   baseUrl: 'https://native.example/v1',

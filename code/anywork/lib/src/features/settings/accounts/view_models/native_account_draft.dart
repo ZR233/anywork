@@ -24,6 +24,7 @@ final class NativeAccountDraft {
     this.mustEnterApiKey = false,
     this.remoteCompactionPolicy = account_domain.RemoteCompactionPolicy.auto,
     this.hasResponsesModels = false,
+    this.responseIdleTimeout = '',
   });
   final String name;
   final String endpoint;
@@ -38,6 +39,7 @@ final class NativeAccountDraft {
   final bool mustEnterApiKey;
   final account_domain.RemoteCompactionPolicy remoteCompactionPolicy;
   final bool hasResponsesModels;
+  final String responseIdleTimeout;
 
   factory NativeAccountDraft.fromDetails(
     NativeAccountDetails details,
@@ -51,6 +53,7 @@ final class NativeAccountDraft {
     authentication: details.authentication,
     remoteCompactionPolicy: details.remoteCompactionPolicy,
     hasResponsesModels: details.hasResponsesModels,
+    responseIdleTimeout: details.responseIdleTimeoutSecs?.toString() ?? '',
     apiEndpoint:
         details.authentication ==
             account_domain.AccountAuthenticationMethod.apiKey
@@ -85,6 +88,9 @@ final class NativeAccountDraft {
         templateId: templateId,
         rows: rows,
         billing: billing,
+        responseIdleTimeout: field == NativeAccountField.responseIdleTimeout
+            ? raw
+            : responseIdleTimeout,
         remoteCompactionPolicy: remoteCompactionPolicy,
         hasResponsesModels: hasResponsesModels,
         authentication: authentication,
@@ -122,6 +128,7 @@ final class NativeAccountDraft {
     billing: billing,
     remoteCompactionPolicy: remoteCompactionPolicy,
     hasResponsesModels: hasResponsesModels,
+    responseIdleTimeout: responseIdleTimeout,
     authentication: value,
     loginId: loginId,
     mustEnterApiKey: mustEnterApiKey || authentication != value,
@@ -146,6 +153,7 @@ final class NativeAccountDraft {
         mustEnterApiKey: mustEnterApiKey,
         remoteCompactionPolicy: remoteCompactionPolicy,
         hasResponsesModels: hasResponsesModels,
+        responseIdleTimeout: responseIdleTimeout,
       );
   NativeAccountDraft withBilling(BillingPolicy? value) => NativeAccountDraft(
     name: name,
@@ -161,6 +169,7 @@ final class NativeAccountDraft {
     mustEnterApiKey: mustEnterApiKey,
     remoteCompactionPolicy: remoteCompactionPolicy,
     hasResponsesModels: hasResponsesModels,
+    responseIdleTimeout: responseIdleTimeout,
   );
 
   NativeAccountDraft withRemoteCompactionPolicy(
@@ -179,6 +188,7 @@ final class NativeAccountDraft {
     mustEnterApiKey: mustEnterApiKey,
     remoteCompactionPolicy: value,
     hasResponsesModels: hasResponsesModels,
+    responseIdleTimeout: responseIdleTimeout,
   );
 
   bool sameFields(NativeAccountDraft other) =>
@@ -194,7 +204,8 @@ final class NativeAccountDraft {
       loginId == other.loginId &&
       apiEndpoint == other.apiEndpoint &&
       mustEnterApiKey == other.mustEnterApiKey &&
-      remoteCompactionPolicy == other.remoteCompactionPolicy;
+      remoteCompactionPolicy == other.remoteCompactionPolicy &&
+      responseIdleTimeout == other.responseIdleTimeout;
 
   bool sameModels(NativeAccountDraft other) =>
       rows.length == other.rows.length &&
@@ -211,7 +222,24 @@ final class NativeAccountDraft {
             rows[i].connection == other.rows[i].connection,
       ).every((value) => value);
 
+  int? get _timeoutSeconds =>
+      int.tryParse(responseIdleTimeout.trim(), radix: 10);
+
+  String? validateResponseIdleTimeout(AccountStrings strings) {
+    final raw = responseIdleTimeout.trim();
+    if (raw.isEmpty) return null;
+    final seconds = _timeoutSeconds;
+    if (!RegExp(r'^[0-9]+$').hasMatch(raw) ||
+        seconds == null ||
+        seconds < 15 ||
+        seconds > 3600) {
+      return strings['responseIdleTimeoutRange'];
+    }
+    return null;
+  }
+
   String? validate(AccountStrings strings) {
+    if (validateResponseIdleTimeout(strings) case final error?) return error;
     if (name.trim().isEmpty ||
         endpoint.trim().isEmpty ||
         protocol.trim().isEmpty) {
@@ -248,6 +276,7 @@ final class NativeAccountDraft {
         ? const AccountSecretCommand.preserve()
         : AccountSecretCommand.replace(credential.trim()),
     initialBillingPolicy: billing,
+    responseIdleTimeoutSecs: _timeoutSeconds,
     remoteCompactionPolicy: remoteCompactionPolicy,
     customModels: commands,
     modelConnectionModes: [
@@ -297,6 +326,12 @@ final class NativeAccountDraft {
     customModels: sameModels(baseline)
         ? const AccountModelsPatch.keep()
         : AccountModelsPatch.set(commands),
+    responseIdleTimeoutSecs: _timeoutSeconds == baseline._timeoutSeconds
+        ? const ResponseIdleTimeoutPatch.keep()
+        : switch (_timeoutSeconds) {
+            final value? => ResponseIdleTimeoutPatch.set(value),
+            null => const ResponseIdleTimeoutPatch.restore(),
+          },
     remoteCompactionPolicy:
         remoteCompactionPolicy == baseline.remoteCompactionPolicy
         ? null

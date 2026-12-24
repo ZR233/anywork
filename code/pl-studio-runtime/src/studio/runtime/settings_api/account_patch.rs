@@ -4,7 +4,8 @@ use crate::PureError;
 use crate::{
     AccountAuthenticationIntent, AccountConnectionMode, AccountModelsPatch, AccountTextPatch,
     AutoCompactIntent, CommandEffectPoint, ModelConnectionIntent, PatchAccountRequest,
-    SetAccountModelAutoCompactRequest, SetAccountModelConnectionRequest, SettingsCommandReply,
+    ResponseIdleTimeoutPatch, SetAccountModelAutoCompactRequest, SetAccountModelConnectionRequest,
+    SettingsCommandReply,
 };
 use anyhow::Result;
 use pl_model::config::{AccountId, AccountModelCatalogConfig, builtin_account_catalog};
@@ -71,6 +72,7 @@ impl crate::studio::runtime::AccountServices {
                             && matches!(request.secret, crate::AccountSecretUpdate::Preserve)
                             && matches!(request.custom_models, AccountModelsPatch::Keep)
                             && request.remote_compaction_policy.is_none()
+                            && request.response_idle_timeout_secs == ResponseIdleTimeoutPatch::Keep
                         {
                             // A switch must not rebuild the account or touch sibling intents.
                             let mut next = desired.clone();
@@ -164,6 +166,13 @@ impl crate::studio::runtime::AccountServices {
                         let input = crate::AccountSettingsUpdate {
                             authentication: request.authentication,
                             remote_compaction_policy: request.remote_compaction_policy,
+                            response_idle_timeout_secs: match request.response_idle_timeout_secs {
+                                ResponseIdleTimeoutPatch::Keep => {
+                                    account.response_idle_timeout_secs
+                                }
+                                ResponseIdleTimeoutPatch::Set { value } => Some(value),
+                                ResponseIdleTimeoutPatch::Restore => None,
+                            },
                             account_id: id.to_string(),
                             template_id,
                             protocol,

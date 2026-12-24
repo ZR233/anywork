@@ -55,6 +55,7 @@ pub struct ResolvedModelRoute {
     pub effort: Option<ReasoningEffort>,
     pub service_tier: Option<String>,
     pub remote_compaction_policy: RemoteCompactionPolicy,
+    pub response_idle_timeout: std::time::Duration,
     pub compaction_mode: ResolvedCompactionMode,
 }
 

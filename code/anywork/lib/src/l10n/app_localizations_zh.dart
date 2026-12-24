@@ -9824,4 +9824,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get remoteCompactionResponsesOnly => '仅影响 Responses 模型。';
+
+  @override
+  String get accountResponseIdleTimeout => '响应空闲超时（秒）';
+
+  @override
+  String get accountResponseIdleTimeoutUnit => '秒';
+
+  @override
+  String get accountResponseIdleTimeoutRange => '请输入 15–3600 秒之间的整数。';
 }

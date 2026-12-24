@@ -226,6 +226,7 @@ AccountSettingsView _accountSettingsFromFrb(
         RemoteCompactionPolicy.disabled,
     },
     hasResponsesModels: value.hasResponsesModels,
+    responseIdleTimeoutSecs: value.responseIdleTimeoutSecs?.toInt(),
   );
 }
 

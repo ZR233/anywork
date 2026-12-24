@@ -9,10 +9,11 @@ use crate::protocol::{ProtocolEndpoint, WireApi};
 use pl_model_wire::files::{
     LocationResolver, NativeFileIo, WirePart, attachment_delivery::BoundMethods,
 };
+use pl_model_wire::transport::HTTP_REQUEST_TIMEOUT;
 use pl_model_wire::wire_codec::WireCodec;
 use pl_protocol::PureError;
 use pl_protocol::Result;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 /// A product-owned local check, called immediately before outbound model work.
 /// It must be synchronous and must not perform I/O or revoke admitted sends.
@@ -23,6 +24,7 @@ pub type ModelRequestAdmission = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 pub struct ModelRuntime {
     pub(super) account_id: String,
     pub(super) endpoint: ProtocolEndpoint,
+    pub(super) response_idle_timeout: Duration,
     pub(super) http_client: reqwest::Client,
     #[cfg(test)]
     pub(super) http_fixture_origin: Option<reqwest::Url>,
@@ -50,13 +52,16 @@ impl ModelRuntime {
         files: &dyn pl_model_wire::files::ProtocolFiles,
     ) -> Result<Self> {
         pl_model_wire::service_tiers::validate(&route.model, route.service_tier.as_deref())?;
-        let runtime = Self::bind_with_files(
+        route.endpoint.validate_chatgpt_binding(&route.model)?;
+        let files = files.bind(&route.endpoint, &route.model)?;
+        let runtime = Self::bind_inner(
             route.account_id.as_str(),
             route.endpoint,
             route.model,
             codec,
             error_policy,
             files,
+            route.response_idle_timeout,
         )?
         .with_billing_context(route.billing_context);
         Ok(Self {
@@ -102,7 +107,15 @@ impl ModelRuntime {
     ) -> Result<Self> {
         endpoint.validate_chatgpt_binding(&model)?;
         let files = files.bind(&endpoint, &model)?;
-        Self::bind_inner(account_id, endpoint, model, codec, error_policy, files)
+        Self::bind_inner(
+            account_id,
+            endpoint,
+            model,
+            codec,
+            error_policy,
+            files,
+            HTTP_REQUEST_TIMEOUT,
+        )
     }
 
     fn bind_inner(
@@ -112,6 +125,7 @@ impl ModelRuntime {
         codec: &'static dyn WireCodec,
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
         files: BoundMethods<NativeFileIo, WirePart>,
+        response_idle_timeout: Duration,
     ) -> Result<Self> {
         model
             .validate()
@@ -132,7 +146,7 @@ impl ModelRuntime {
             .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(super::transport_policy::HTTP_CONNECT_TIMEOUT)
-            .read_timeout(super::transport_policy::HTTP_READ_IDLE_TIMEOUT)
+            .read_timeout(response_idle_timeout)
             .build()
             .map_err(|e| PureError::HttpError(e.to_string()))?;
 
@@ -151,6 +165,7 @@ impl ModelRuntime {
             account_id: account_id.clone(),
             endpoint,
             http_client,
+            response_idle_timeout,
             #[cfg(test)]
             http_fixture_origin: None,
             files: Arc::new(files),

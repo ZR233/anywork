@@ -361,6 +361,103 @@ void main() {
   );
 
   testWidgets(
+    'Native response idle timeout validates and submits three-state intents',
+    (tester) async {
+      for (final (input, expected) in [
+        (null, isA<ResponseIdleTimeoutKeep>()),
+        (
+          '45',
+          isA<ResponseIdleTimeoutSet>().having(
+            (patch) => patch.value,
+            'seconds',
+            45,
+          ),
+        ),
+        ('', isA<ResponseIdleTimeoutRestore>()),
+      ]) {
+        final h = await _mountRouter(tester, responseIdleTimeoutSecs: 30);
+        Object? caseFailure;
+        StackTrace? caseStack;
+        try {
+          const route = AccountEditRoute(
+            kind: AccountKind.native,
+            accountId: 'native',
+          );
+          h.router.go(route.location);
+          await _at(tester, h.router, route.location);
+          final entry = _actualEditorEntry(tester);
+          final sessionProvider = accountEditorSessionViewModelProvider(entry);
+          await pumpClientUntil(
+            tester,
+            () =>
+                h.container.read(sessionProvider).asData?.value.editor != null,
+            'Native editor for idle timeout',
+          );
+          final editor = h.container.read(sessionProvider).requireValue.editor!;
+          final field = _editorInput(editor.editorId, 'responseIdleTimeout');
+          await pumpClientUntil(
+            tester,
+            () => field.evaluate().isNotEmpty,
+            'timeout field',
+          );
+          expect(tester.widget<EditableText>(field).controller.text, '30');
+          final timeoutField = find.ancestor(
+            of: field,
+            matching: find.byType(TextField),
+          );
+          expect(
+            tester.widget<TextField>(timeoutField).decoration!.hintText,
+            '300',
+          );
+          final save = find.byKey(const ValueKey('account-save'));
+          if (input != null) {
+            for (final invalid in ['14', '-10', 'abc']) {
+              await tester.enterText(field, invalid);
+              await tester.pump();
+              expect(
+                find.text('Enter a whole number from 15 to 3600 seconds.'),
+                findsWidgets,
+                reason: '$invalid must show the timeout range error',
+              );
+              await tester.ensureVisible(save);
+              await tester.tap(save);
+              await tester.pump();
+              expect(
+                h.accounts.patches,
+                isEmpty,
+                reason: '$invalid must not submit an account patch',
+              );
+            }
+            await tester.enterText(field, input);
+          } else {
+            final name = _editorInput(editor.editorId, 'name');
+            await tester.ensureVisible(name);
+            await tester.enterText(name, 'Unrelated name change');
+          }
+          await tester.pump();
+          h.accounts.patchWrite = () async => failedVmOperation(
+            OperationPhase.rejected,
+            id: 'capture-idle-timeout-intent',
+            error: StateError(
+              'The captured save intent is intentionally rejected',
+            ),
+          );
+          await tester.ensureVisible(save);
+          await tester.tap(save);
+          await tester.pumpAndSettle();
+          expect(h.accounts.patches.single.responseIdleTimeoutSecs, expected);
+        } catch (error, stack) {
+          caseFailure = error;
+          caseStack = stack;
+          rethrow;
+        } finally {
+          await _closeAfterCase(h.close, caseFailure, caseStack);
+        }
+      }
+    },
+  );
+
+  testWidgets(
     'new templates are pristine, reverted input leaves freely, and real changes remain protected',
     (tester) async {
       final h = await _mountRouter(tester);
@@ -2655,6 +2752,7 @@ Future<
 _mountRouter(
   WidgetTester tester, {
   bool manualModel = false,
+  int? responseIdleTimeoutSecs,
   RemoteCompactionPolicy remoteCompactionPolicy = RemoteCompactionPolicy.auto,
   bool hasResponsesModels = false,
 }) async {
@@ -2668,6 +2766,7 @@ _mountRouter(
       vmNative(
         remoteCompactionPolicy: remoteCompactionPolicy,
         hasResponsesModels: hasResponsesModels,
+        responseIdleTimeoutSecs: responseIdleTimeoutSecs,
         manual: manualModel
             ? const [
                 AccountModelCommand(

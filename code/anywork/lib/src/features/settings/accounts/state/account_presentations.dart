@@ -127,7 +127,7 @@ enum ChatGptLoginFailureCode {
   other,
 }
 
-enum NativeAccountField { name, endpoint, credential }
+enum NativeAccountField { name, endpoint, credential, responseIdleTimeout }
 
 enum ManualModelField { id, name, contextWindow, maxOutputTokens }
 
@@ -723,6 +723,8 @@ abstract class NativeAccountEditorPresentation
     required AccountTextPresentation name,
     required AccountTextPresentation endpoint,
     required AccountTextPresentation credential,
+    @Default(AccountTextPresentation())
+    AccountTextPresentation responseIdleTimeout,
     @Default(AccountAuthenticationMethod.apiKey)
     AccountAuthenticationMethod authentication,
     @Default(false) bool isOpenAiTemplate,

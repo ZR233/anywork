@@ -40,6 +40,46 @@ void main() {
     expect(enabled.hasResponsesModels, isTrue);
   });
 
+  test(
+    'timeout settings distinguish inheritance from an explicit override',
+    () {
+      const account = AccountSettingsView(
+        id: 'account',
+        name: 'Fixture',
+        baseUrl: 'https://example.invalid/v1',
+        defaultModelId: 'gpt',
+        models: [],
+        status: 'ready',
+        usageLabel: '',
+        responseIdleTimeoutSecs: 45,
+      );
+      expect(account.copyWith(name: 'Updated').responseIdleTimeoutSecs, 45);
+      expect(
+        account.copyWith(responseIdleTimeoutSecs: null).responseIdleTimeoutSecs,
+        isNull,
+      );
+
+      const identity = NativeAccountIdentity('account');
+      expect(
+        const PatchAccountCommand(identity: identity).responseIdleTimeoutSecs,
+        isA<ResponseIdleTimeoutKeep>(),
+      );
+      const update = PatchAccountCommand(
+        identity: identity,
+        responseIdleTimeoutSecs: ResponseIdleTimeoutPatch.set(15),
+      );
+      expect(
+        (update.responseIdleTimeoutSecs as ResponseIdleTimeoutSet).value,
+        15,
+      );
+      const clear = PatchAccountCommand(
+        identity: identity,
+        responseIdleTimeoutSecs: ResponseIdleTimeoutPatch.restore(),
+      );
+      expect(clear.responseIdleTimeoutSecs, isA<ResponseIdleTimeoutRestore>());
+    },
+  );
+
   test('explicit Auto remains an intent distinct from keeping a value', () {
     const command = PatchAccountCommand(
       identity: NativeAccountIdentity('account'),
