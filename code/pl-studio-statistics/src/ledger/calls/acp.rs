@@ -227,6 +227,16 @@ fn completes_only(
         && previous.completed_at == next.completed_at
         && previous.account_id == next.account_id
         && previous.correlation == next.correlation
+        && [crate::CostKind::Standard, crate::CostKind::Actual]
+            .into_iter()
+            .all(|kind| {
+                let prior = previous.costs.get(kind);
+                let updated = next.costs.get(kind);
+                prior == updated
+                    || (matches!(prior.value, crate::CostValue::Unknown { .. })
+                        && !matches!(updated.value, crate::CostValue::Unknown { .. }))
+            })
+        && previous.purpose == next.purpose
         && counter(previous.usage.input_tokens, next.usage.input_tokens)
         && counter(previous.usage.output_tokens, next.usage.output_tokens)
         && counter(
@@ -264,6 +274,8 @@ pub(super) async fn apply_terminal(
             && terminal.correlation.run_id == fact.run_id,
         "ACP terminal differs from its durable identity"
     );
+    let original = serde_json::to_string(&terminal)?;
+    let original_hash = any_agent::context::content_hash(original.as_bytes());
     // 生成明细可以先于终态提交；已有明细的轮次不再叠加整轮正文估算。
     let has_details = has_generation_for_parent(db, &fact.record_id).await?;
     if has_details {
@@ -296,7 +308,9 @@ pub(super) async fn apply_terminal(
         bind_cost_owner(db, &scope.session, &fact.agent).await?;
     }
     let observation_json = serde_json::to_string(&terminal)?;
-    let hash = any_agent::context::content_hash(observation_json.as_bytes());
+    // Earlier releases hashed the effective (stripped) prompt when its
+    // generations arrived first. Preserve that one historical replay form.
+    let effective_hash = any_agent::context::content_hash(observation_json.as_bytes());
     let inserted = insert_acp_terminal(
         db,
         &AcpTerminalEntry {
@@ -307,8 +321,9 @@ pub(super) async fn apply_terminal(
             thread_id: &fact.thread_id,
             run_id: fact.run_id.as_deref(),
             completed_at: fact.completed_at,
-            content_hash: &hash,
-            observation_json: &observation_json,
+            content_hash: &original_hash,
+            historical_effective_hash: has_details.then_some(effective_hash.as_str()),
+            observation_json: &original,
             effective_cost_account: terminal_cost_account(&terminal).as_deref(),
             effective_cost_at: terminal.completed_at,
         },
@@ -318,8 +333,10 @@ pub(super) async fn apply_terminal(
         // 重放不得把已被生成明细取代的估算重新写回。
         return Ok(MaterialChanges::default());
     }
+    if has_details {
+        replace_acp_terminal_observation(db, &fact.record_id, &observation_json).await?;
+    }
     write_cost_assessments(db, "acp", &fact.record_id, 0, &terminal.costs).await?;
-    let usage = vec![usage::UsageChange::terminal(None, &terminal, None)];
     let acp_cost = Some(cost_material::AcpCostChange::Prompt {
         before: None,
         after: Box::new(terminal.clone()),
@@ -328,13 +345,13 @@ pub(super) async fn apply_terminal(
         return Ok(MaterialChanges {
             agent_ledger: true,
             costs: true,
-            usage,
             acp_cost,
             ..Default::default()
         });
     };
     performance::record(
         db,
+        "acp",
         &performance::PerformanceSample {
             thread_id: fact.thread_id.clone(),
             call_id: fact.record_id.clone(),
@@ -366,7 +383,6 @@ pub(super) async fn apply_terminal(
     Ok(MaterialChanges {
         performance: true,
         costs: true,
-        usage,
         acp_cost,
         ..Default::default()
     })
@@ -411,7 +427,7 @@ pub(super) async fn apply_generation(
             );
             let previous: crate::TerminalObservation =
                 serde_json::from_str(&existing.observation_json)?;
-            if previous == observation {
+            if previous == observation || completes_only(&observation, &previous) {
                 return Ok(MaterialChanges::default());
             }
             ensure!(
@@ -420,11 +436,24 @@ pub(super) async fn apply_generation(
                 fact.record_id
             );
             update_acp_generation_observation(db, &fact.record_id, &fact.observation_json).await?;
-            changes.usage.push(usage::UsageChange::terminal(
-                Some(&previous),
-                &observation,
-                None,
-            ));
+            if previous.costs != observation.costs {
+                let row = db
+                    .query_one_raw(statement(
+                        "SELECT COALESCE(MAX(evidence_revision),-1) AS evidence_revision
+                     FROM cost_assessments WHERE ledger_kind='acp' AND inference_id=?",
+                        vec![fact.record_id.clone().into()],
+                    ))
+                    .await?
+                    .context("missing ACP assessment revision query")?;
+                let revision = row
+                    .try_get::<i64>("", "evidence_revision")?
+                    .checked_add(1)
+                    .context("ACP assessment revisions exhausted")?;
+                write_cost_assessments(db, "acp", &fact.record_id, revision, &observation.costs)
+                    .await?;
+                changes.costs = true;
+                changes.acp_cost = Some(cost_material::AcpCostChange::Stamp);
+            }
         }
         None => {
             ensure!(
@@ -461,14 +490,25 @@ pub(super) async fn apply_generation(
                 },
             )
             .await?;
-            changes
-                .usage
-                .push(usage::UsageChange::terminal(None, &observation, None));
+            write_cost_assessments(db, "acp", &fact.record_id, 0, &observation.costs).await?;
+            if [crate::CostKind::Standard, crate::CostKind::Actual]
+                .into_iter()
+                .any(|kind| {
+                    !matches!(
+                        observation.costs.get(kind).value,
+                        crate::CostValue::Unknown { .. }
+                    )
+                })
+            {
+                changes.costs = true;
+                changes.acp_cost = Some(cost_material::AcpCostChange::Stamp);
+            }
         }
     }
 
     performance::record(
         db,
+        "acp",
         &performance::PerformanceSample {
             thread_id: fact.thread_id.clone(),
             call_id: fact.record_id.clone(),
@@ -550,9 +590,6 @@ pub(super) async fn apply_generation(
             )
             .await?;
             delete_performance_sample(db, &fact.thread_id, &fact.parent_record_id).await?;
-            changes
-                .usage
-                .push(usage::UsageChange::terminal(Some(&before), &after, None));
             changes.performance = true;
         }
     }

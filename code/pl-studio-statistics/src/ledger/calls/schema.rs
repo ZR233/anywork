@@ -1,10 +1,12 @@
-//! `calls.sqlite` 的当前 schema (15)、schema 13 → 14 → 15 保源迁移与启动维护。
+//! `calls.sqlite` 的保源迁移与启动维护。
 //!
 //! 早于 schema 13 的旧调用库（含旧 `model_calls` 导出链）已退役；遇到 `< 13` 版本时
 //! fail-closed 拒绝并完整保留磁盘原件。
 
 use super::*;
 use sea_orm_migration::{DbErr, MigrationName, MigrationTrait, MigratorTraitSelf, SchemaManager};
+
+mod compact_facts;
 
 const LEGACY_BLOBS_DIR_NAME: &str = "blobs";
 const SCHEMA_13_MIGRATION: &str = "m20261202_000011_calls_agent_ledger";
@@ -92,7 +94,7 @@ async fn backup_before_upgrade(db: &DatabaseConnection, path: &Path, version: i6
 /// Build the published schema 14 / maintenance 3 layout with the original migration steps.
 #[cfg(test)]
 pub(super) async fn prepare_schema_14_v3(db: &DatabaseConnection, _root_dir: &Path) -> Result<()> {
-    Migrator::Fresh.up(db, None).await?;
+    Migrator::Fresh.up(db, Some(2)).await?;
     // Frozen bookkeeping from the published schema 14, independent of the current registry.
     db.execute_unprepared(
         "INSERT INTO seaql_migrations(version, applied_at) VALUES
@@ -114,11 +116,45 @@ pub(super) async fn prepare_schema_14_v3(db: &DatabaseConnection, _root_dir: &Pa
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) async fn prepare_schema_15_for_test(
+    db: &DatabaseConnection,
+    _root_dir: &Path,
+) -> Result<()> {
+    let migrator = admit(db).await?;
+    let pending = migrator.get_pending_migrations_read_only(db).await?;
+    let count = u32::try_from(
+        pending
+            .len()
+            .checked_sub(1)
+            .context("missing compact migration")?,
+    )?;
+    if count != 0 {
+        migrator.up(db, Some(count)).await?;
+    }
+    finish_summary_maintenance(db).await
+}
+
 pub(super) async fn initialize(db: &DatabaseConnection, root_dir: &Path) -> Result<()> {
     let migrator = admit(db).await.map_err(|error| {
         pl_studio_db_support::migration_policy::migration_error("calls", "preflight", error)
     })?;
-    if let Err(error) = migrator.up(db, None).await {
+    let result = async {
+        let pending = migrator.get_pending_migrations_read_only(db).await?;
+        if !pending.is_empty() {
+            // Maintenance 1–6 is part of the published schema 15 input, not a
+            // runtime fallback for schema 16. Complete it before converting it.
+            let count = u32::try_from(pending.len() - 1)?;
+            if count != 0 {
+                migrator.up(db, Some(count)).await?;
+            }
+            finish_summary_maintenance(db).await?;
+            migrator.up(db, Some(1)).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = result {
         let pending = migrator
             .get_pending_migrations_read_only(db)
             .await
@@ -130,13 +166,6 @@ pub(super) async fn initialize(db: &DatabaseConnection, root_dir: &Path) -> Resu
             "calls", step, error,
         ));
     }
-    finish_summary_maintenance(db).await.map_err(|error| {
-        pl_studio_db_support::migration_policy::migration_error(
-            "calls",
-            "summary maintenance",
-            error,
-        )
-    })?;
     retry_pending_cleanup(db, root_dir).await.map_err(|error| {
         pl_studio_db_support::migration_policy::migration_error(
             "calls",
@@ -176,6 +205,10 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
             (13..=CALLS_SCHEMA_VERSION).contains(&version),
             "unsupported calls schema {version}; existing data preserved"
         );
+        if version == CALLS_SCHEMA_VERSION {
+            compact_facts::validate_current(db).await?;
+            return Ok(Some(version));
+        }
         let legacy_summary = if version >= 14 {
             "legacy_call_usage_summary"
         } else {
@@ -369,7 +402,8 @@ async fn checked_migrator(db: &DatabaseConnection, version: Option<i64>) -> Resu
                 ensure!(
                     applied == SCHEMA_13_MIGRATION
                         || applied == DualCostLedger.name()
-                        || applied == FieldCoverageLedger.name(),
+                        || applied == FieldCoverageLedger.name()
+                        || applied == compact_facts::CompactFacts.name(),
                     "calls format conflicts with migration bookkeeping; existing data preserved"
                 );
             }
@@ -384,8 +418,22 @@ async fn checked_migrator(db: &DatabaseConnection, version: Option<i64>) -> Resu
     let names: Vec<_> = pending.iter().map(|step| step.name()).collect();
     let matches = match version {
         Some(CALLS_SCHEMA_VERSION) => names.is_empty(),
-        Some(14) => names == [FieldCoverageLedger.name()],
-        Some(13) => names == [DualCostLedger.name(), FieldCoverageLedger.name()],
+        Some(15) => names == [compact_facts::CompactFacts.name()],
+        Some(14) => {
+            names
+                == [
+                    FieldCoverageLedger.name(),
+                    compact_facts::CompactFacts.name(),
+                ]
+        }
+        Some(13) => {
+            names
+                == [
+                    DualCostLedger.name(),
+                    FieldCoverageLedger.name(),
+                    compact_facts::CompactFacts.name(),
+                ]
+        }
         None => !names.is_empty(),
         _ => false,
     };
@@ -431,6 +479,7 @@ impl MigratorTraitSelf for Migrator {
         };
         migrations.push(Box::new(DualCostLedger));
         migrations.push(Box::new(FieldCoverageLedger));
+        migrations.push(Box::new(compact_facts::CompactFacts));
         migrations
     }
 }

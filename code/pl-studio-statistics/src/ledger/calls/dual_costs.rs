@@ -202,7 +202,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn v13_commits_v14_and_pre_cutoff_rejects_without_modifying_file() -> Result<()> {
+    async fn v13_upgrades_to_current_and_pre_cutoff_preserves_the_original_file() -> Result<()> {
         for version in [11, 12] {
             let directory = tempfile::tempdir()?;
             let path = directory.path().join("calls.sqlite");
@@ -231,7 +231,10 @@ mod tests {
             ))
             .await?
             .context("calls metadata")?;
-        assert_eq!(metadata.try_get::<i64>("", "schema_version")?, 15);
+        assert_eq!(
+            metadata.try_get::<i64>("", "schema_version")?,
+            CALLS_SCHEMA_VERSION
+        );
         let backup = std::fs::read_dir(directory.path())?
             .collect::<std::io::Result<Vec<_>>>()?
             .into_iter()
@@ -259,9 +262,21 @@ mod tests {
         assert_eq!(metadata.try_get::<i64>("", "schema_version")?, 13);
         original.close().await?;
         let manager = sea_orm_migration::SchemaManager::new(&store.writer.db);
-        for table in TABLES {
+        for table in TABLES
+            .iter()
+            .copied()
+            .filter(|table| *table != SESSION_ROLLUPS_TABLE)
+        {
             assert!(manager.has_table(table).await?, "{table}");
         }
+        for retired in [
+            SESSION_ROLLUPS_TABLE,
+            "agent_statistics",
+            "call_usage_totals",
+        ] {
+            assert!(!manager.has_table(retired).await?, "{retired}");
+        }
+        assert!(manager.has_table("call_session_revisions").await?);
         store.close().await?;
         Ok(())
     }
@@ -311,7 +326,10 @@ mod tests {
             .query_one_raw(statement("SELECT schema_version FROM calls_meta", vec![]))
             .await?
             .context("retried metadata")?;
-        assert_eq!(row.try_get::<i64>("", "schema_version")?, 15);
+        assert_eq!(
+            row.try_get::<i64>("", "schema_version")?,
+            CALLS_SCHEMA_VERSION
+        );
         store.close().await
     }
 

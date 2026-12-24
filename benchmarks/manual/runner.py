@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from decimal import Context, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -980,87 +981,117 @@ def collect_studio_telemetry(studio_home: Path) -> dict[str, Any]:
         finally:
             conn.close()
 
-    ledger_by_agent: dict[str, list[dict[str, Any]]] = {}
-    stats_by_agent: dict[str, dict[str, Any]] = {}
+    ledger_by_agent: dict[tuple[str | None, str], list[dict[str, Any]]] = {}
+    usage_by_agent: dict[tuple[str | None, str], list[int]] = {}
     perf_by_thread: dict[str, list[dict[str, Any]]] = {}
-    std_usd_by_agent: dict[str, float] = {}
+    std_usd_by_agent: dict[tuple[str | None, str], Decimal] = {}
+    # The widest stored Decimal has 29 digits and up to 28 decimal places.
+    # Keep enough precision to merge dissimilar scales across SQLite row counts.
+    cost_math = Context(prec=80)
+
+    def ledger_scope(row: sqlite3.Row) -> tuple[str | None, str]:
+        if row["agent_id"] is None:
+            return None, row["thread_id"]
+        return row["session_id"], row["agent_id"]
+
+    def add_usage(
+        scope: tuple[str | None, str], counts: tuple[Any, Any, Any]
+    ) -> None:
+        totals = usage_by_agent.setdefault(scope, [0, 0, 0])
+        for index, count in enumerate(counts):
+            if count is not None:
+                totals[index] += int(count)
 
     if calls_db is not None:
         conn = sqlite3.connect(f"file:{calls_db}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
-            tables = {
-                row[0]
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                ).fetchall()
-            }
-            if "agent_statistics" in tables:
-                for row in conn.execute(
-                    "SELECT session_id, agent_id, usage_json, cost_json FROM agent_statistics"
-                ).fetchall():
-                    stats_by_agent[row["agent_id"]] = {
-                        "usage": _parse_json_safe(row["usage_json"]),
-                        "cost": _parse_json_safe(row["cost_json"]),
+            for row in conn.execute(
+                """
+                SELECT l.session_id, l.agent_id, l.thread_id, c.amount_decimal
+                FROM api_call_ledger l
+                JOIN cost_assessments c
+                  ON c.ledger_kind = l.kind AND c.inference_id = l.inference_id
+                WHERE c.cost_kind = 'standard' AND c.currency = 'USD'
+                  AND c.amount_decimal IS NOT NULL
+                  AND c.evidence_revision = (
+                      SELECT MAX(latest.evidence_revision)
+                      FROM cost_assessments latest
+                      WHERE latest.ledger_kind = c.ledger_kind
+                        AND latest.inference_id = c.inference_id
+                        AND latest.cost_kind = c.cost_kind
+                  )
+                """
+            ):
+                key = ledger_scope(row)
+                std_usd_by_agent[key] = cost_math.add(
+                    std_usd_by_agent.get(key, Decimal(0)), Decimal(row["amount_decimal"]),
+                )
+
+            for row in conn.execute(
+                """
+                SELECT kind, thread_id, session_id, agent_id,
+                       call_account_id, call_model_id, call_reported_model, call_effort,
+                       usage_input, usage_cache_read, usage_output,
+                       COALESCE(effective_observation_json, observation_json) AS observation
+                FROM api_call_ledger
+                ORDER BY recorded_at, kind, inference_id
+                """
+            ):
+                key = ledger_scope(row)
+                if row["kind"] == "native":
+                    observation = {
+                        "kind": "native",
+                        "accountId": row["call_account_id"],
+                        "configuredModel": row["call_model_id"],
+                        "reportedModel": row["call_reported_model"],
+                        "effort": row["call_effort"],
                     }
-            if "api_call_ledger" in tables and "cost_assessments" in tables:
-                for row in conn.execute(
-                    """
-                    SELECT l.agent_id, l.thread_id, c.amount_decimal
-                    FROM api_call_ledger l
-                    JOIN cost_assessments c
-                      ON c.ledger_kind = l.kind AND c.inference_id = l.inference_id
-                    WHERE c.cost_kind = 'standard' AND c.currency = 'USD'
-                      AND c.amount_decimal IS NOT NULL
-                    """
-                ).fetchall():
-                    key = row["agent_id"] or row["thread_id"]
-                    try:
-                        std_usd_by_agent[key] = std_usd_by_agent.get(key, 0.0) + float(
-                            row["amount_decimal"]
-                        )
-                    except (TypeError, ValueError):
-                        pass
-            if "api_call_ledger" in tables:
-                for row in conn.execute(
-                    """
-                    SELECT kind, inference_id, thread_id, agent_id, billing_json, observation_json
-                    FROM api_call_ledger
-                    ORDER BY recorded_at ASC
-                    """
-                ).fetchall():
-                    key = row["agent_id"] or row["thread_id"]
-                    ledger_by_agent.setdefault(key, []).append(
-                        {
-                            "kind": row["kind"],
-                            "inferenceId": row["inference_id"],
-                            "threadId": row["thread_id"],
-                            "agentId": row["agent_id"],
-                            "billing": _parse_json_safe(row["billing_json"]),
-                            "observation": _parse_json_safe(row["observation_json"]),
-                        }
-                    )
-            if "performance_samples" in tables:
-                for row in conn.execute(
-                    """
-                    SELECT thread_id, account_id, model_id, sent_model, reported_model,
-                           effort, output_tokens, response_millis, purpose
-                    FROM performance_samples
-                    ORDER BY completed_at ASC
-                    """
-                ).fetchall():
-                    perf_by_thread.setdefault(row["thread_id"], []).append(
-                        {
-                            "accountId": row["account_id"],
-                            "modelId": row["model_id"],
-                            "sentModel": row["sent_model"],
-                            "reportedModel": row["reported_model"],
-                            "effort": row["effort"],
-                            "outputTokens": row["output_tokens"],
-                            "responseMillis": row["response_millis"],
-                            "purpose": row["purpose"],
-                        }
-                    )
+                    add_usage(key, (row["usage_input"], row["usage_cache_read"], row["usage_output"]))
+                else:
+                    observation = json.loads(row["observation"])
+                    if (
+                        observation["evidence"] == "measured"
+                        and observation["source"] != "legacyUnknown"
+                        and observation["usageStatus"] != "legacyUnknown"
+                    ):
+                        usage = observation["usage"]
+                        add_usage(key, (
+                            usage.get("inputTokens"), usage.get("cacheReadTokens"),
+                            usage.get("outputTokens"),
+                        ))
+                ledger_by_agent.setdefault(key, []).append(observation)
+
+            for row in conn.execute(
+                "SELECT session_id, agent_id, thread_id, carry_json FROM legacy_usage_carry"
+            ):
+                measured = json.loads(row["carry_json"])["measured"]
+                add_usage(ledger_scope(row), (
+                    measured["input"]["sum"], measured["cache_read"]["sum"],
+                    measured["output"]["sum"],
+                ))
+
+            for row in conn.execute(
+                """
+                SELECT thread_id, account_id, model_id, reported_model, effort
+                FROM (
+                    SELECT thread_id, call_id, completed_at, source,
+                           account_id, model_id, reported_model, effort
+                    FROM call_performance_facts
+                    ORDER BY completed_at DESC, thread_id DESC, call_id DESC, source
+                    LIMIT 3000
+                )
+                ORDER BY completed_at, thread_id, call_id, source
+                """
+            ):
+                perf_by_thread.setdefault(row["thread_id"], []).append(
+                    {
+                        "accountId": row["account_id"],
+                        "modelId": row["model_id"],
+                        "reportedModel": row["reported_model"],
+                        "effort": row["effort"],
+                    }
+                )
         finally:
             conn.close()
 
@@ -1086,9 +1117,9 @@ def collect_studio_telemetry(studio_home: Path) -> dict[str, Any]:
         if not frozen and isinstance(backend.get("route"), dict):
             frozen = backend["route"]
 
-        ledger = ledger_by_agent.get(aid) or ledger_by_agent.get(tid) or []
+        keys = list(dict.fromkeys(((agent.get("sessionId"), aid), (None, tid))))
+        ledger = [fact for key in keys for fact in ledger_by_agent.get(key, [])]
         samples = perf_by_thread.get(tid, [])
-        stats = stats_by_agent.get(aid, {})
         hist = history_by_thread.get(tid) or history_by_thread.get(aid) or {}
 
         account_id = frozen.get("accountId") or ref.get("accountId")
@@ -1099,32 +1130,29 @@ def collect_studio_telemetry(studio_home: Path) -> dict[str, Any]:
             model_id = samples[0].get("modelId") or samples[0].get("reportedModel")
             effort = effort or samples[0].get("effort")
         if not model_id and ledger:
-            obs = ledger[0].get("observation") or {}
-            bill = ledger[0].get("billing") or {}
-            account_id = account_id or obs.get("accountId") or bill.get("accountId")
-            model_id = (
-                obs.get("reportedModel")
-                or obs.get("configuredModel")
-                or bill.get("reportedModel")
-                or bill.get("modelId")
+            obs = next(
+                (fact for fact in ledger if fact.get("configuredModel") or fact.get("reportedModel")),
+                ledger[0],
             )
-            effort = effort or obs.get("effort") or bill.get("effort")
+            account_id = account_id or obs.get("accountId")
+            if obs.get("kind") == "native":
+                model_id = obs.get("configuredModel") or obs.get("reportedModel")
+            else:
+                model_id = obs.get("reportedModel") or obs.get("configuredModel")
+            effort = effort or obs.get("effort")
 
-        input_tokens = 0
-        cache_read_tokens = 0
-        output_tokens = 0
-        usage_obj = stats.get("usage") if isinstance(stats, dict) else None
-        if isinstance(usage_obj, dict):
-            measured = usage_obj.get("measured") or {}
-            input_tokens = (measured.get("input") or {}).get("sum") or 0
-            cache_read_tokens = (measured.get("cache_read") or {}).get("sum") or 0
-            output_tokens = (measured.get("output") or {}).get("sum") or 0
+        input_tokens, cache_read_tokens, output_tokens = (
+            sum(usage_by_agent[key][index] for key in keys if key in usage_by_agent)
+            for index in range(3)
+        )
 
         std_usd = None
-        if aid in std_usd_by_agent:
-            std_usd = f"${std_usd_by_agent[aid]:.5f}"
-        elif tid in std_usd_by_agent:
-            std_usd = f"${std_usd_by_agent[tid]:.5f}"
+        amounts = [std_usd_by_agent[key] for key in keys if key in std_usd_by_agent]
+        if amounts:
+            amount = Decimal(0)
+            for contribution in amounts:
+                amount = cost_math.add(amount, contribution)
+            std_usd = f"${amount:.5f}"
 
         sess = session_by_id.get(agent.get("sessionId"), {})
         title = agent.get("title") or (sess.get("title") if parent_id is None else "") or ""

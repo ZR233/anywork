@@ -35,6 +35,26 @@ pub struct CommittedCosts {
 }
 
 impl CommittedCosts {
+    /// Append to a private read accumulator. On error the reader discards it.
+    #[cfg(feature = "ledger")]
+    pub(crate) fn append_selected(
+        &mut self,
+        source: &SelectedCosts,
+    ) -> Result<(), StatisticsArithmeticError> {
+        self.standard.apply(&source.standard, false)?;
+        self.actual.apply(&source.actual, false)
+    }
+
+    /// Merge another read aggregate without cloning the destination on every row.
+    #[cfg(feature = "ledger")]
+    pub(crate) fn append_aggregate(
+        &mut self,
+        source: &Self,
+    ) -> Result<(), StatisticsArithmeticError> {
+        self.standard.merge(&source.standard, false)?;
+        self.actual.merge(&source.actual, false)
+    }
+
     /// Replace one selected contribution after applying the pricing and coverage rules.
     ///
     /// # Errors
@@ -273,16 +293,30 @@ impl CostAccumulator {
         confirmed: bool,
         retract: bool,
     ) -> Result<(), StatisticsArithmeticError> {
-        let Some(coefficient) = coefficient(amount) else {
+        self.apply_amount_copies(currency, amount, confirmed, 1, retract)
+    }
+
+    pub(super) fn apply_amount_copies(
+        &mut self,
+        currency: &Currency,
+        amount: Decimal,
+        confirmed: bool,
+        copies: u64,
+        retract: bool,
+    ) -> Result<(), StatisticsArithmeticError> {
+        let Some(mut coefficient) = coefficient(amount) else {
             return Err(StatisticsArithmeticError::Underflow { counter: AMOUNT });
         };
+        if copies != 1 {
+            coefficient *= copies;
+        }
         let mut result = self.0.get(currency).cloned().unwrap_or_default();
         let bucket = if confirmed {
             &mut result.confirmed
         } else {
             &mut result.estimated
         };
-        bucket.apply(&coefficient, 1, retract)?;
+        bucket.apply(&coefficient, copies, retract)?;
         self.store(currency, result);
         Ok(())
     }

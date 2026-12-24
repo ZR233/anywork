@@ -160,67 +160,6 @@ impl GroupedCosts {
     }
 }
 
-/// Read one committed projection per session; never scan agent material on this path.
-pub async fn read_session_rollup(
-    db: &impl ConnectionTrait,
-    session_id: Option<&str>,
-) -> Result<SessionCostRollupRead> {
-    // Capture the material and its last committed change in the same statement.
-    let row = db
-        .query_one_raw(statement(
-            "SELECT r.session_id, m.cost_projection_revision, r.committed_revision,
-                    r.aggregate_json
-             FROM calls_meta m LEFT JOIN session_cost_rollups r ON r.session_id=? WHERE m.id=1",
-            vec![session_id.map(str::to_owned).into()],
-        ))
-        .await?
-        .context("missing calls metadata")?;
-    decode_session_rollup(&row)
-}
-
-fn decode_session_rollup(row: &sea_orm::QueryResult) -> Result<SessionCostRollupRead> {
-    let rollup = row
-        .try_get::<Option<String>>("", "session_id")?
-        .map(|session| decode_aggregate_rollup(row, &session))
-        .transpose()?
-        .flatten();
-    Ok(SessionCostRollupRead {
-        ledger_clock: u64::try_from(row.try_get::<i64>("", "cost_projection_revision")?)?,
-        scope_revision: u64::try_from(
-            row.try_get::<Option<i64>>("", "committed_revision")?
-                .unwrap_or(0),
-        )?,
-        rollup,
-    })
-}
-
-fn decode_aggregate_rollup(
-    row: &sea_orm::QueryResult,
-    session_id: &str,
-) -> Result<Option<SessionCostRollup>> {
-    let aggregate: GroupedCosts =
-        serde_json::from_str(&row.try_get::<String>("", "aggregate_json")?)?;
-    Ok(aggregate.session_rollup(session_id))
-}
-
-pub async fn read_session_rollups(db: &impl ConnectionTrait) -> Result<Vec<SessionCostRollup>> {
-    let rows = db
-        .query_all_raw(statement(
-            "SELECT session_id,aggregate_json FROM session_cost_rollups ORDER BY session_id",
-            vec![],
-        ))
-        .await?;
-    let mut rollups = Vec::new();
-    for row in rows {
-        if let Some(rollup) =
-            decode_aggregate_rollup(&row, &row.try_get::<String>("", "session_id")?)?
-        {
-            rollups.push(rollup);
-        }
-    }
-    Ok(rollups)
-}
-
 pub async fn projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
     Ok(db
         .query_one_raw(statement(
@@ -230,42 +169,6 @@ pub async fn projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
         .await?
         .context("missing calls metadata")?
         .try_get("", "cost_projection_revision")?)
-}
-
-pub async fn read_agent_aggregate(
-    db: &impl ConnectionTrait,
-    agent: &CallAgentKey,
-) -> Result<(crate::AgentUsageAccumulator, CostSummary, u64, bool)> {
-    let row = db.query_one_raw(statement(
-        "SELECT usage_json,cost_json,committed_revision FROM agent_statistics WHERE session_id=? AND agent_id=?",
-        identity::agent_values(agent),
-    )).await?;
-    let Some(row) = row else {
-        return Ok(Default::default());
-    };
-    let aggregate: GroupedCosts = serde_json::from_str(&row.try_get::<String>("", "cost_json")?)?;
-    Ok((
-        serde_json::from_str(&row.try_get::<String>("", "usage_json")?)?,
-        aggregate.snapshot(),
-        u64::try_from(row.try_get::<i64>("", "committed_revision")?)?,
-        aggregate.overall.has_source_gap(),
-    ))
-}
-
-pub async fn read_session_costs(db: &impl ConnectionTrait, session: &str) -> Result<GroupedCosts> {
-    let row = db
-        .query_one_raw(statement(
-            "SELECT aggregate_json FROM session_cost_rollups WHERE session_id=?",
-            vec![session.into()],
-        ))
-        .await?;
-    row.map(|row| {
-        Ok(serde_json::from_str(
-            &row.try_get::<String>("", "aggregate_json")?,
-        )?)
-    })
-    .transpose()
-    .map(Option::unwrap_or_default)
 }
 
 pub async fn write_agent_costs(

@@ -338,6 +338,8 @@ pub struct TraceSummaryV4 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UsageCoverage {
+    /// The committed receipts reconcile with the available evidence. Collection
+    /// is best effort: this does not certify that every provider call was captured.
     Complete,
     Partial,
 }

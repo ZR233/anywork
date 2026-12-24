@@ -43,7 +43,6 @@ pub(super) async fn backfill(
     let mut updated = 0usize;
     let mut changed_agents = BTreeSet::new();
     let mut changed_roots = BTreeSet::new();
-    let mut cost_batch = cost_material::CostBatch::default();
     for mapping in mappings {
         ensure_thread_owner(&tx, &mapping.thread_id, &mapping.agent).await?;
         for row in tx
@@ -57,69 +56,22 @@ pub(super) async fn backfill(
             changed_roots.insert(row.try_get::<String>("", "root_thread_id")?);
             changed_agents.insert(mapping.agent.clone());
         }
-        for (owner, terminal) in
-            agent_read::read_native_thread_costs(&tx, &mapping.thread_id, true).await?
-        {
-            cost_batch
-                .apply_uncovered(&tx, &owner, &terminal, true)
-                .await?;
-            cost_batch
-                .apply_uncovered(&tx, &mapping.agent, &terminal, false)
-                .await?;
-        }
         for row in tx
             .query_all_raw(statement(
-                "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,observation_json
-                 FROM api_call_ledger
-                 WHERE thread_id=? AND kind='native' AND session_id IS NULL AND agent_id IS NULL",
+                "SELECT 1 FROM legacy_usage_carry
+             WHERE thread_id=? AND session_id IS NULL AND agent_id IS NULL",
                 vec![mapping.thread_id.clone().into()],
             ))
             .await?
         {
-            let (terminal, is_terminal) = agent_read::native_row_with_terminal(&row)?;
-            let contribution = crate::UsageContribution::from_terminal(&terminal, is_terminal);
-            cost_batch
-                .agents
-                .apply(
-                    &tx,
-                    &mapping.agent,
-                    usage::UsageChange {
-                        before: None,
-                        after: Some(contribution),
-                    },
-                )
-                .await?;
-            changed_agents.insert(mapping.agent.clone());
-        }
-        if let Some(row) = tx
-            .query_one_raw(statement(
-                "SELECT carry_json FROM legacy_usage_carry
-                 WHERE thread_id=? AND session_id IS NULL AND agent_id IS NULL",
-                vec![mapping.thread_id.clone().into()],
-            ))
-            .await?
-        {
-            let carry: crate::UsageContribution =
-                serde_json::from_str(&row.try_get::<String>("", "carry_json")?)?;
-            cost_batch
-                .agents
-                .apply(
-                    &tx,
-                    &mapping.agent,
-                    usage::UsageChange {
-                        before: None,
-                        after: Some(carry),
-                    },
-                )
-                .await?;
+            let _ = row;
             changed_agents.insert(mapping.agent.clone());
         }
         for table in [
             "api_call_ledger",
             "legacy_call_usage_summary",
             "legacy_usage_carry",
-            "call_usage_totals",
-            "performance_samples",
+            "legacy_performance_evidence",
         ] {
             updated += usize::try_from(
                 tx.execute_raw(statement(
@@ -141,8 +93,12 @@ pub(super) async fn backfill(
     }
     let mut sessions = changed_roots.clone();
     sessions.extend(changed_agents.iter().map(|agent| agent.session_id.clone()));
+    let mut cost_batch = cost_material::CostBatch::default();
+    for agent in &changed_agents {
+        cost_batch.touch_agent(agent);
+    }
     for session in &sessions {
-        cost_batch.touch_session(&tx, session).await?;
+        cost_batch.touch_session(session);
     }
     let revision = if sessions.is_empty() {
         summary::projection_revision(&tx).await?

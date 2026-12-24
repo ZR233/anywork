@@ -582,6 +582,8 @@ impl AcpStatistics {
             prompt_index: usage.prompt_index,
             completed_at: usage.completed_at,
             usage: usage.counters,
+            // The AGY archive currently proves counters and timing, not a settlement amount.
+            costs: Default::default(),
             timing: TimingObservation {
                 ttft_millis,
                 decode_millis,

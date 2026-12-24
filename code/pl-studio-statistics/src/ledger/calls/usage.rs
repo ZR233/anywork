@@ -1,13 +1,4 @@
-//! Agent per-field usage material, maintained by the calls writer alongside its source facts.
-//!
-//! `record_native_thread` (the lossy single-`complete` bridge) is completely deleted.
-//! Native receipts contribute directly via [`UsageContribution::from_terminal`]; historical
-//! thread usage that cannot be reconstructed from raw ledger rows is stored explicitly with
-//! provenance in `legacy_usage_carry` (never as fake API receipts or calls).
-//!
-//! Incremental adds, Schema 15 rebuilds, and thread deletions all share the single reversible
-//! [`AgentUsageAccumulator`] reducer. Thread deletion ALWAYS retracts the thread's
-//! `legacy_usage_carry` row (if any) regardless of whether raw ledger rows also exist.
+//! Scoped usage queries, plus the frozen schema 15 rebuild of historical carry.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,201 +33,110 @@ pub(super) async fn migrate(db: &impl ConnectionTrait) -> Result<()> {
     Ok(())
 }
 
-pub(super) struct UsageChange {
-    pub(super) before: Option<UsageContribution>,
-    pub(super) after: Option<UsageContribution>,
-}
-
-impl UsageChange {
-    pub(super) fn terminal(
-        before: Option<&TerminalObservation>,
-        after: &TerminalObservation,
-        is_terminal: Option<bool>,
-    ) -> Self {
-        Self {
-            before: before.map(|obs| UsageContribution::from_terminal(obs, is_terminal)),
-            after: Some(UsageContribution::from_terminal(after, is_terminal)),
-        }
-    }
-
-    pub(super) fn native_receipt(
-        receipt: &pl_model::runtime::ModelSubAttemptReceipt,
-        run_id: Option<String>,
-    ) -> Self {
-        let is_terminal = receipt
-            .billing
-            .attempt
-            .as_ref()
-            .map(|attempt| attempt.usage_is_terminal);
-        let terminal = agent_read::native_receipt_terminal(receipt, run_id);
-        Self {
-            before: None,
-            after: Some(UsageContribution::from_terminal(&terminal, is_terminal)),
-        }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct UsageBatch(BTreeMap<CallAgentKey, AgentState>);
-
-#[derive(Default)]
-pub(super) struct AgentState {
-    pub(super) usage: AgentUsageAccumulator,
-    pub(super) costs: cost_material::GroupedCosts,
-}
-
-impl UsageBatch {
-    pub(super) async fn apply(
-        &mut self,
-        db: &impl ConnectionTrait,
-        agent: &CallAgentKey,
-        change: UsageChange,
-    ) -> Result<()> {
-        let aggregate = self.load(db, agent).await?;
-        aggregate
-            .usage
-            .apply_change(change.before.as_ref(), change.after.as_ref())?;
-        Ok(())
-    }
-
-    pub(super) async fn touch(
-        &mut self,
-        db: &impl ConnectionTrait,
-        agent: &CallAgentKey,
-    ) -> Result<()> {
-        self.load(db, agent).await?;
-        Ok(())
-    }
-
-    pub(super) async fn load(
-        &mut self,
-        db: &impl ConnectionTrait,
-        agent: &CallAgentKey,
-    ) -> Result<&mut AgentState> {
-        use std::collections::btree_map::Entry;
-        Ok(match self.0.entry(agent.clone()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(read_state(db, agent).await?.0),
-        })
-    }
-
-    pub(super) fn agents(&self) -> impl Iterator<Item = &CallAgentKey> {
-        self.0.keys()
-    }
-
-    pub(super) fn into_entries(self) -> impl Iterator<Item = (CallAgentKey, AgentState)> {
-        self.0.into_iter()
-    }
-
-    /// Retracts all contributions of `thread_id` directly from raw `api_call_ledger` rows
-    /// (V1/V2/V3 via the shared decoder) AND unconditionally retracts any `legacy_usage_carry`
-    /// row for `thread_id` (never gated on whether raw ledger rows also exist).
-    pub(super) async fn remove_thread(
-        &mut self,
-        db: &impl ConnectionTrait,
-        thread_id: &str,
-    ) -> Result<Vec<(CallAgentKey, TerminalObservation)>> {
-        let thread_values = || vec![thread_id.into()];
-        for row in db
-            .query_all_raw(statement(
-                "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
-                        observation_json,session_id,agent_id
-                 FROM api_call_ledger
-                 WHERE thread_id=? AND kind='native' AND session_id IS NOT NULL",
-                thread_values(),
-            ))
-            .await?
-        {
-            let agent = row_agent(&row)?;
-            let (terminal, is_terminal) = agent_read::native_row_with_terminal(&row)?;
-            let before = UsageContribution::from_terminal(&terminal, is_terminal);
-            self.apply(
-                db,
-                &agent,
-                UsageChange {
-                    before: Some(before),
-                    after: None,
-                },
-            )
-            .await?;
-        }
-        // ALWAYS retract explicit `legacy_usage_carry` even when raw native receipts were also
-        // added after migration!
-        if let Some(row) = db
-            .query_one_raw(statement(
-                "SELECT session_id,agent_id,carry_json FROM legacy_usage_carry
-                 WHERE thread_id=? AND session_id IS NOT NULL AND agent_id IS NOT NULL",
-                thread_values(),
-            ))
-            .await?
-        {
-            let agent = row_agent(&row)?;
-            let carry: UsageContribution =
-                serde_json::from_str(&row.try_get::<String>("", "carry_json")?)?;
-            self.apply(
-                db,
-                &agent,
-                UsageChange {
-                    before: Some(carry),
-                    after: None,
-                },
-            )
-            .await?;
-        }
-        let mut acp = Vec::new();
-        for row in db
-            .query_all_raw(statement(
-                "SELECT session_id,agent_id,
-                        COALESCE(effective_observation_json,observation_json) AS observation_json
-                 FROM api_call_ledger WHERE thread_id=? AND kind='acp' AND session_id IS NOT NULL",
-                thread_values(),
-            ))
-            .await?
-        {
-            let agent = row_agent(&row)?;
-            let terminal: TerminalObservation =
-                serde_json::from_str(&row.try_get::<String>("", "observation_json")?)?;
-            let before = UsageContribution::from_terminal(&terminal, None);
-            self.apply(
-                db,
-                &agent,
-                UsageChange {
-                    before: Some(before),
-                    after: None,
-                },
-            )
-            .await?;
-            acp.push((agent, terminal));
-        }
-        Ok(acp)
-    }
-}
-
-pub(super) fn row_agent(row: &sea_orm::QueryResult) -> Result<CallAgentKey> {
-    CallAgentKey::new(
-        row.try_get::<String>("", "session_id")?,
-        row.try_get::<String>("", "agent_id")?,
-    )
-}
-
-async fn read_state(db: &impl ConnectionTrait, agent: &CallAgentKey) -> Result<(AgentState, u64)> {
-    let row = db
-        .query_one_raw(statement(
-            "SELECT usage_json,cost_json,committed_revision FROM agent_statistics WHERE session_id=? AND agent_id=?",
+/// Read the Agent and its explicitly attributable historical carry in one read cut.
+pub(super) async fn read_agent(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+) -> Result<AgentUsageAccumulator> {
+    let mut usage = AgentUsageAccumulator::default();
+    for row in db
+        .query_all_raw(statement(
+            "WITH facts AS (
+             SELECT 'apiAttempt' AS unit,'nativeApi' AS source,call_outcome AS outcome,
+                    'measured' AS evidence,'missing' AS status,usage_terminal AS terminal,
+                    usage_input AS input,usage_output AS output,usage_cache_read AS cache_read,
+                    usage_cache_write AS cache_write,usage_reasoning AS reasoning,
+                    usage_total AS total,NULL AS call_count
+             FROM api_call_ledger WHERE session_id=?1 AND agent_id=?2
+               AND kind='native' AND native_supplement_json IS NOT NULL
+             UNION ALL
+             SELECT body->>'$.unit',body->>'$.source',body->>'$.outcome',body->>'$.evidence',
+                    body->>'$.usageStatus',NULL,
+                    NULLIF(body->'$.usage.inputTokens','null'),
+                    NULLIF(body->'$.usage.outputTokens','null'),
+                    NULLIF(body->'$.usage.cacheReadTokens','null'),
+                    NULLIF(body->'$.usage.cacheWriteTokens','null'),
+                    NULLIF(body->'$.usage.reasoningTokens','null'),
+                    NULLIF(body->'$.usage.totalTokens','null'),
+                    NULLIF(body->'$.callCount','null')
+             FROM (
+                 SELECT COALESCE(effective_observation_json,observation_json) AS body
+                 FROM api_call_ledger WHERE session_id=?1 AND agent_id=?2 AND kind='acp'
+             )
+         ) SELECT *,COUNT(*) AS copies FROM facts
+           GROUP BY unit,source,outcome,evidence,status,terminal,input,output,cache_read,
+                    cache_write,reasoning,total,call_count",
             agent_read::agent_values(agent),
         ))
-        .await?;
-    row.map(|row| {
-        Ok((
-            AgentState {
-                usage: serde_json::from_str(&row.try_get::<String>("", "usage_json")?)?,
-                costs: serde_json::from_str(&row.try_get::<String>("", "cost_json")?)?,
-            },
-            u64::try_from(row.try_get::<i64>("", "committed_revision")?)?,
+        .await?
+    {
+        let enum_value =
+            |column| -> Result<serde_json::Value> { Ok(row.try_get::<String>("", column)?.into()) };
+        let counter = |column| -> Result<Option<u64>> {
+            Ok(row
+                .try_get::<Option<String>>("", column)?
+                .map(|value| value.parse())
+                .transpose()?)
+        };
+        let mut observation = agent_read::legacy_unknown_terminal(String::new(), None, 0);
+        observation.unit = serde_json::from_value(enum_value("unit")?)?;
+        observation.source = serde_json::from_value(enum_value("source")?)?;
+        observation.outcome = serde_json::from_value(enum_value("outcome")?)?;
+        observation.evidence = serde_json::from_value(enum_value("evidence")?)?;
+        observation.usage_status = serde_json::from_value(enum_value("status")?)?;
+        observation.usage = crate::UsageCounters {
+            input_tokens: counter("input")?,
+            output_tokens: counter("output")?,
+            cache_read_tokens: counter("cache_read")?,
+            cache_write_tokens: counter("cache_write")?,
+            reasoning_tokens: counter("reasoning")?,
+            total_tokens: counter("total")?,
+        };
+        observation.call_count = counter("call_count")?;
+        let mut part = UsageContribution::from_terminal(
+            &observation,
+            row.try_get::<Option<bool>>("", "terminal")?,
+        );
+        let mut copies = u64::try_from(row.try_get::<i64>("", "copies")?)?;
+        // The reversible reducer also merges repeated contributions exactly;
+        // SQLite never narrows wide counters or substitutes zero for NULL.
+        while copies != 0 {
+            if copies & 1 != 0 {
+                usage.apply_change(None, Some(&part))?;
+            }
+            copies >>= 1;
+            if copies != 0 {
+                let original = part;
+                part.merge_from(&original)?;
+            }
+        }
+    }
+    for row in db
+        .query_all_raw(statement(
+            "SELECT recorded_at,inference_id,run_id,legacy_billing_evidence AS billing_json
+         FROM api_call_ledger WHERE session_id=? AND agent_id=? AND kind='native'
+           AND native_supplement_json IS NULL",
+            agent_read::agent_values(agent),
         ))
-    })
-    .transpose()
-    .map(Option::unwrap_or_default)
+        .await?
+    {
+        let (terminal, is_terminal) = agent_read::native_row_with_terminal(&row)?;
+        usage.apply_change(
+            None,
+            Some(&UsageContribution::from_terminal(&terminal, is_terminal)),
+        )?;
+    }
+    for row in db
+        .query_all_raw(statement(
+            "SELECT carry_json FROM legacy_usage_carry WHERE session_id=? AND agent_id=?",
+            agent_read::agent_values(agent),
+        ))
+        .await?
+    {
+        let carry = serde_json::from_str(&row.try_get::<String>("", "carry_json")?)?;
+        usage.apply_change(None, Some(&carry))?;
+    }
+    Ok(usage)
 }
 
 pub(super) async fn write(

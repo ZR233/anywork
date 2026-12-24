@@ -1,13 +1,15 @@
-//! Compact cost material shared by Agent and Session aggregate rows.
+//! Per-remote attribution state and read-time cost selection.
 
 use crate::{
-    AcpPromptCoverage, AcpPromptMatch, AcpRemoteSession, SelectedCosts, TerminalObservation,
+    AcpPromptCoverage, AcpPromptMatch, AcpRemoteSession, CommittedCosts, CostEvidence, CostKind,
+    CostUnknownReason, CostValue, Currency, Money, ObservationUnit, SelectedCosts,
+    TerminalObservation, ZeroCostReason,
 };
 
 use super::*;
 
-pub(super) use crate::ledger::{GroupedCosts, read_agent_aggregate, write_session_costs};
-use crate::ledger::{read_session_costs, write_agent_costs};
+pub(super) use crate::ledger::GroupedCosts;
+use crate::ledger::{write_agent_costs, write_session_costs};
 
 /// Compact state for one remote. Prompts carry no duplicated report diagnostics.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -179,38 +181,22 @@ pub(super) enum AcpCostChange {
     Stamp,
 }
 
-/// Cost state loaded at most once per affected Agent and Session in a writer batch.
+/// Source selection and scope stamps changed by one committed writer batch.
 #[derive(Default)]
 pub(super) struct CostBatch {
-    pub(super) agents: usage::UsageBatch,
-    sessions: BTreeMap<String, GroupedCosts>,
+    agents: BTreeSet<CallAgentKey>,
+    sessions: BTreeSet<String>,
     dirty_remotes: BTreeSet<(CallAgentKey, AcpRemoteSession)>,
     remotes: BTreeMap<(CallAgentKey, AcpRemoteSession), (RemoteCosts, RemoteCosts)>,
 }
 
 impl CostBatch {
-    pub(super) async fn apply_uncovered(
-        &mut self,
-        db: &impl ConnectionTrait,
-        agent: &CallAgentKey,
-        observation: &TerminalObservation,
-        retract: bool,
-    ) -> Result<()> {
-        self.agent(db, agent)
-            .await?
-            .apply_terminal(observation, retract)?;
-        self.session(db, &agent.session_id)
-            .await?
-            .apply_terminal(observation, retract)
+    pub(super) fn touch_agent(&mut self, agent: &CallAgentKey) {
+        self.agents.insert(agent.clone());
     }
 
-    pub(super) async fn touch_session(
-        &mut self,
-        db: &impl ConnectionTrait,
-        session: &str,
-    ) -> Result<()> {
-        self.session(db, session).await?;
-        Ok(())
+    pub(super) fn touch_session(&mut self, session: &str) {
+        self.sessions.insert(session.to_owned());
     }
 
     pub(super) async fn apply_acp(
@@ -220,7 +206,7 @@ impl CostBatch {
         change: AcpCostChange,
     ) -> Result<()> {
         // An account attribution change can affect explicit analysis even if totals are equal.
-        self.touch_session(db, &agent.session_id).await?;
+        self.touch_session(&agent.session_id);
         match change {
             AcpCostChange::Prompt { before, after } => {
                 self.update_prompt(db, agent, before.as_deref(), Some(&after))
@@ -276,13 +262,11 @@ impl CostBatch {
         after: Option<&TerminalObservation>,
     ) -> Result<()> {
         let mut remotes = BTreeSet::new();
-        for (prompt, retract) in [(before, true), (after, false)] {
-            let Some(prompt) = prompt else { continue };
+        for prompt in [before, after].into_iter().flatten() {
             if let Some(scope) = &prompt.acp_cost_scope {
                 remotes.insert(scope.session.clone());
                 continue;
             }
-            self.apply_uncovered(db, agent, prompt, retract).await?;
             remotes.extend(coverage_remotes(db, agent, prompt.account_id.as_deref()).await?);
             // Material changed earlier in this transaction may not have been written yet.
             for ((owner, remote), (_, current)) in &self.remotes {
@@ -336,7 +320,6 @@ impl CostBatch {
             self.dirty_remotes
                 .insert((agent.clone(), scope.session.clone()));
         } else {
-            self.apply_uncovered(db, agent, prompt, true).await?;
             for remote in coverage_remotes(db, agent, prompt.account_id.as_deref()).await? {
                 self.dirty_remotes.insert((agent.clone(), remote));
             }
@@ -363,77 +346,388 @@ impl CostBatch {
             *self.remote(db, &agent, &remote).await? = rebuilt;
         }
         for ((agent, remote), (before, after)) in std::mem::take(&mut self.remotes) {
-            if before == after {
-                continue;
+            if before != after {
+                write_remote_selection(db, &agent, &remote, &after).await?;
             }
-            let aggregate = self.agent(db, &agent).await?;
-            before.apply(aggregate, true)?;
-            after.apply(aggregate, false)?;
-            let aggregate = self.session(db, &agent.session_id).await?;
-            before.apply(aggregate, true)?;
-            after.apply(aggregate, false)?;
-            write_remote_selection(db, &agent, &remote, &after).await?;
         }
         Ok(())
     }
 
-    async fn agent(
-        &mut self,
-        db: &impl ConnectionTrait,
-        agent: &CallAgentKey,
-    ) -> Result<&mut GroupedCosts> {
-        Ok(&mut self.agents.load(db, agent).await?.costs)
-    }
-
-    async fn session(
-        &mut self,
-        db: &impl ConnectionTrait,
-        session: &str,
-    ) -> Result<&mut GroupedCosts> {
-        use std::collections::btree_map::Entry;
-        Ok(match self.sessions.entry(session.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(read_session_costs(db, session).await?),
-        })
-    }
-
     pub(super) async fn write(mut self, db: &impl ConnectionTrait, revision: i64) -> Result<()> {
         self.refresh_remotes(db).await?;
-        for (agent, aggregate) in self.agents.into_entries() {
-            write_agent_costs(
-                db,
-                &agent,
-                &aggregate.costs,
-                Some(&aggregate.usage),
-                revision,
-            )
+        for agent in self.agents {
+            db.execute_raw(statement(
+                "INSERT INTO call_agent_revisions(session_id,agent_id,revision) VALUES(?,?,?)
+                 ON CONFLICT(session_id,agent_id) DO UPDATE SET revision=excluded.revision",
+                vec![
+                    agent.session_id.into(),
+                    agent.agent_id.into(),
+                    revision.into(),
+                ],
+            ))
             .await?;
         }
-        for (session, aggregate) in self.sessions {
-            write_session_costs(db, &session, &aggregate, revision).await?;
+        for session in self.sessions {
+            db.execute_raw(statement(
+                "INSERT INTO call_session_revisions(session_id,revision) VALUES(?,?)
+                 ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision",
+                vec![session.into(), revision.into()],
+            ))
+            .await?;
         }
         Ok(())
     }
 }
 
-#[cfg(test)]
 pub(super) async fn read_agent_costs(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
 ) -> Result<GroupedCosts> {
-    let row = db
+    read_one_scope(db, CostReadScope::Agent(agent)).await
+}
+
+pub(super) async fn read_session_costs(
+    db: &impl ConnectionTrait,
+    session: &str,
+) -> Result<GroupedCosts> {
+    read_one_scope(db, CostReadScope::Session(session)).await
+}
+
+pub(super) async fn read_global_costs(db: &impl ConnectionTrait) -> Result<GroupedCosts> {
+    read_one_scope(db, CostReadScope::Global).await
+}
+
+pub(super) async fn read_committed_session_costs(
+    db: &impl ConnectionTrait,
+) -> Result<BTreeMap<String, GroupedCosts>> {
+    read_costs(db, CostReadScope::CommittedSessions)
+        .await?
+        .into_iter()
+        .map(|(scope, material)| {
+            Ok((
+                scope.context("missing session key in cost rollup")?,
+                material.finish()?,
+            ))
+        })
+        .collect()
+}
+
+async fn read_one_scope(
+    db: &impl ConnectionTrait,
+    scope: CostReadScope<'_>,
+) -> Result<GroupedCosts> {
+    read_costs(db, scope)
+        .await?
+        .remove(&None)
+        .unwrap_or_default()
+        .finish()
+}
+
+enum CostReadScope<'a> {
+    Agent(&'a CallAgentKey),
+    Session(&'a str),
+    Global,
+    CommittedSessions,
+}
+
+struct CostReadPlan {
+    ledger: &'static str,
+    filter: &'static str,
+    bucket: &'static str,
+    remote_filter: Option<&'static str>,
+    remote_bucket: &'static str,
+    values: Vec<Value>,
+}
+
+impl CostReadScope<'_> {
+    fn plan(self) -> CostReadPlan {
+        const LEDGER: &str = "api_call_ledger";
+        // Bound sessions and unbound roots are disjoint populations. Each arm
+        // has a separate index prefix; no OR across a table-sized ledger scan.
+        const ONE_SESSION: &str = "(
+            SELECT * FROM api_call_ledger INDEXED BY api_call_ledger_by_agent
+                WHERE session_id=?1
+            UNION ALL
+            SELECT * FROM api_call_ledger INDEXED BY api_call_ledger_by_root
+                WHERE root_thread_id=?1 AND session_id IS NULL AND agent_id IS NULL
+        )";
+        let (ledger, filter, remote_filter, values) = match self {
+            Self::Agent(agent) if agent.agent_id.is_empty() => (
+                LEDGER,
+                "l.root_thread_id=?1 AND l.session_id IS NULL AND l.agent_id IS NULL",
+                None,
+                vec![agent.session_id.clone().into()],
+            ),
+            Self::Agent(agent) => (
+                LEDGER,
+                "l.session_id=?1 AND l.agent_id=?2",
+                Some("r.session_id=?1 AND r.agent_id=?2"),
+                agent_read::agent_values(agent),
+            ),
+            Self::Session(session) => (
+                ONE_SESSION,
+                "TRUE",
+                Some("r.session_id=?1"),
+                vec![session.into()],
+            ),
+            Self::Global => (LEDGER, "TRUE", Some("TRUE"), vec![]),
+            Self::CommittedSessions => {
+                return CostReadPlan {
+                    ledger: LEDGER,
+                    // A stamp is membership/revision only, never a source of money.
+                    filter: "EXISTS (SELECT 1 FROM call_session_revisions s
+                                     WHERE s.session_id=COALESCE(l.session_id,l.root_thread_id))",
+                    bucket: "COALESCE(l.session_id,l.root_thread_id)",
+                    remote_filter: Some(
+                        "EXISTS (SELECT 1 FROM call_session_revisions s
+                                                 WHERE s.session_id=r.session_id)",
+                    ),
+                    remote_bucket: "r.session_id",
+                    values: vec![],
+                };
+            }
+        };
+        CostReadPlan {
+            ledger,
+            filter,
+            bucket: "NULL",
+            remote_filter,
+            remote_bucket: "NULL",
+            values,
+        }
+    }
+}
+
+impl CostReadPlan {
+    fn direct_sql(&self) -> String {
+        let Self {
+            ledger,
+            filter,
+            bucket,
+            ..
+        } = self;
+        // Native values are already frozen scalar columns. Return one counted
+        // contribution per dimension, not JSON per physical row and not a REAL sum.
+        // For ACP use the effective prompt/generation evidence; covered prompts
+        // belong solely to the independent remote selection below.
+        format!(
+            "WITH dimensions(cost_kind) AS (VALUES ('standard'),('actual')),
+             direct AS (
+                 SELECT {bucket} AS scope_key, 'native' AS source, 'apiAttempt' AS unit,
+                        l.call_purpose AS purpose, d.cost_kind,
+                        c.value_status,c.currency,c.amount_decimal,c.evidence,c.reason,NULL AS acp_value
+                 FROM {ledger} AS l CROSS JOIN dimensions d
+                 LEFT JOIN cost_assessments c ON c.ledger_kind=l.kind AND c.inference_id=l.inference_id
+                     AND c.cost_kind=d.cost_kind AND c.evidence_revision=0
+                 WHERE {filter} AND l.kind='native' AND l.native_supplement_json IS NOT NULL
+                 UNION ALL
+                 SELECT {bucket}, 'acp',
+                        json_extract(COALESCE(l.effective_observation_json,l.observation_json),'$.unit'),
+                        json_extract(COALESCE(l.effective_observation_json,l.observation_json),'$.purpose'),
+                        d.cost_kind,NULL,NULL,NULL,NULL,NULL,
+                        json_extract(COALESCE(l.effective_observation_json,l.observation_json),
+                                     '$.costs.' || d.cost_kind || '.value')
+                 FROM {ledger} AS l CROSS JOIN dimensions d
+                 WHERE {filter} AND l.kind='acp' AND l.acp_remote_id IS NULL
+             )
+             SELECT scope_key,source,unit,purpose,cost_kind,value_status,currency,amount_decimal,
+                    evidence,reason,acp_value,COUNT(*) AS copies
+             FROM direct GROUP BY scope_key,source,unit,purpose,cost_kind,value_status,currency,
+                                  amount_decimal,evidence,reason,acp_value",
+        )
+    }
+}
+
+/// A read-private builder: accumulate directly into keyed purposes, then
+/// merge each purpose once for the overall totals. Never clone the growing
+/// scope or maintain a sorted Vec by inserting one call at a time.
+#[derive(Default)]
+struct ReadCosts(BTreeMap<Option<String>, CommittedCosts>);
+
+/// Reads only the selected amounts. Writer-only rules and the redundant
+/// per-remote overall (reconstructed from its purposes) are not decoded.
+#[derive(serde::Deserialize)]
+struct ReadRemoteCosts {
+    prompts: ReadRemotePrompts,
+    reports: SelectedCosts,
+}
+
+#[derive(serde::Deserialize)]
+struct ReadRemotePrompts {
+    by_purpose: Vec<(Option<String>, CommittedCosts)>,
+}
+
+impl ReadCosts {
+    fn add(&mut self, purpose: Option<String>, selected: &SelectedCosts) -> Result<()> {
+        self.0
+            .entry(purpose)
+            .or_default()
+            .append_selected(selected)?;
+        Ok(())
+    }
+
+    fn add_remote(&mut self, remote: ReadRemoteCosts) -> Result<()> {
+        for (purpose, costs) in remote.prompts.by_purpose {
+            self.0
+                .entry(purpose)
+                .or_default()
+                .append_aggregate(&costs)?;
+        }
+        if remote.reports != SelectedCosts::default() {
+            self.add(None, &remote.reports)?;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<GroupedCosts> {
+        let mut result = GroupedCosts::default();
+        for (purpose, costs) in self.0 {
+            if costs == CommittedCosts::default() {
+                continue;
+            }
+            result.overall.append_aggregate(&costs)?;
+            result.by_purpose.push((purpose, costs));
+        }
+        Ok(result)
+    }
+}
+
+async fn read_costs(
+    db: &impl ConnectionTrait,
+    scope: CostReadScope<'_>,
+) -> Result<BTreeMap<Option<String>, ReadCosts>> {
+    let plan = scope.plan();
+    let CostReadPlan {
+        ledger,
+        filter,
+        bucket,
+        remote_filter,
+        remote_bucket,
+        values,
+    } = &plan;
+    let mut costs = BTreeMap::<Option<String>, ReadCosts>::new();
+    let direct = db
+        .query_all_raw(statement(&plan.direct_sql(), values.clone()))
+        .await?;
+    let direct_groups = direct.len();
+    for row in direct {
+        let (unit, value) = if row.try_get::<String>("", "source")? == "native" {
+            (ObservationUnit::ApiAttempt, frozen_native_value(&row)?)
+        } else {
+            let unit = serde_json::from_value(row.try_get::<String>("", "unit")?.into())?;
+            let value = row
+                .try_get::<Option<String>>("", "acp_value")?
+                .map(|value| serde_json::from_str(&value))
+                .transpose()?
+                .unwrap_or_else(|| crate::CostAssessment::default().value);
+            (unit, value)
+        };
+        let kind = match row.try_get::<String>("", "cost_kind")?.as_str() {
+            "standard" => CostKind::Standard,
+            "actual" => CostKind::Actual,
+            other => bail!("invalid grouped cost dimension {other}"),
+        };
+        let selected = SelectedCosts::from_uncovered_assessment(
+            unit,
+            kind,
+            &value,
+            u64::try_from(row.try_get::<i64>("", "copies")?)?,
+        );
+        costs
+            .entry(row.try_get("", "scope_key")?)
+            .or_default()
+            .add(row.try_get("", "purpose")?, &selected)?;
+    }
+    // V1/V2 and undecodable originals retain their old evidence classification.
+    for row in db.query_all_raw(statement(
+        &format!("SELECT {bucket} AS scope_key,l.recorded_at,l.inference_id,l.run_id,
+                          l.legacy_billing_evidence AS billing_json
+                 FROM {ledger} AS l WHERE {filter} AND l.kind='native' AND l.native_supplement_json IS NULL"),
+        values.clone(),
+    )).await? {
+        let terminal = agent_read::native_row_with_terminal(&row)?.0;
+        let selected = SelectedCosts::from_uncovered_terminal(&terminal);
+        costs.entry(row.try_get("", "scope_key")?).or_default().add(terminal.purpose, &selected)?;
+    }
+    let selections = if let Some(predicate) = remote_filter {
+        db.query_all_raw(statement(
+            &format!("SELECT {remote_bucket} AS scope_key,selection_json FROM acp_cost_selections r WHERE {predicate}"),
+            values.clone(),
+        )).await?
+    } else {
+        Vec::new()
+    };
+    tracing::debug!(
+        operation = "cost_scope_aggregate",
+        partitioned = *bucket != "NULL",
+        direct_groups,
+        remote_selections = selections.len(),
+    );
+    for row in selections {
+        let remote = serde_json::from_str(&row.try_get::<String>("", "selection_json")?)?;
+        costs
+            .entry(row.try_get("", "scope_key")?)
+            .or_default()
+            .add_remote(remote)?;
+    }
+    Ok(costs)
+}
+
+fn frozen_native_value(row: &sea_orm::QueryResult) -> Result<CostValue> {
+    let evidence = || -> Result<CostEvidence> {
+        Ok(serde_json::from_value(
+            row.try_get::<String>("", "evidence")?.into(),
+        )?)
+    };
+    Ok(match row.try_get::<String>("", "value_status")?.as_str() {
+        "known" => CostValue::Known {
+            amount: Money {
+                currency: Currency::new(row.try_get::<String>("", "currency")?)?,
+                amount: pl_model_types::model::parse_decimal(
+                    &row.try_get::<String>("", "amount_decimal")?,
+                )?,
+            },
+            evidence: evidence()?,
+        },
+        "zero" => CostValue::Zero {
+            currency: row
+                .try_get::<Option<String>>("", "currency")?
+                .map(Currency::new)
+                .transpose()?,
+            reason: serde_json::from_value::<ZeroCostReason>(
+                row.try_get::<String>("", "reason")?.into(),
+            )?,
+            evidence: evidence()?,
+        },
+        "unknown" => CostValue::Unknown {
+            reason: serde_json::from_value::<CostUnknownReason>(
+                row.try_get::<String>("", "reason")?.into(),
+            )?,
+        },
+        other => bail!("invalid grouped Native cost value {other}"),
+    })
+}
+
+pub(super) async fn read_agent_aggregate(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+) -> Result<(crate::AgentUsageAccumulator, crate::CostSummary, u64, bool)> {
+    let revision = db
         .query_one_raw(statement(
-            "SELECT cost_json FROM agent_statistics WHERE session_id=? AND agent_id=?",
+            "SELECT revision FROM call_agent_revisions WHERE session_id=? AND agent_id=?",
             agent_read::agent_values(agent),
         ))
-        .await?;
-    row.map(|row| {
-        Ok(serde_json::from_str(
-            &row.try_get::<String>("", "cost_json")?,
-        )?)
-    })
-    .transpose()
-    .map(Option::unwrap_or_default)
+        .await?
+        .map(|row| row.try_get::<i64>("", "revision"))
+        .transpose()?
+        .unwrap_or_default();
+    let costs = read_agent_costs(db, agent).await?;
+    Ok((
+        usage::read_agent(db, agent).await?,
+        costs.snapshot(),
+        u64::try_from(revision)?,
+        costs.overall.has_source_gap(),
+    ))
 }
 
 /// Detailed coverage is read only when a caller explicitly requests it.
@@ -639,4 +933,63 @@ pub(super) async fn migrate(db: &impl ConnectionTrait) -> Result<()> {
         write_session_costs(db, &session, &aggregate, version).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod query_plan_tests {
+    use anyhow::Result;
+    use sea_orm::ConnectionTrait;
+
+    use crate::ledger::calls::{CallsStore, statement};
+
+    use super::CostReadScope;
+
+    #[tokio::test]
+    async fn cost_reads_seek_session_ownership_and_frozen_assessment_keys() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+        for scope in [
+            CostReadScope::Session("one-root"),
+            CostReadScope::CommittedSessions,
+        ] {
+            let plan = scope.plan();
+            let keyed = !plan.values.is_empty();
+            let rows = store
+                .writer
+                .db
+                .query_all_raw(statement(
+                    &format!("EXPLAIN QUERY PLAN {}", plan.direct_sql()),
+                    plan.values,
+                ))
+                .await?;
+            let details = rows
+                .iter()
+                .map(|row| row.try_get::<String>("", "detail"))
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .join("\n");
+            assert!(
+                details.contains("ledger_kind=? AND inference_id=? AND cost_kind=?"),
+                "{details}"
+            );
+            if keyed {
+                assert!(
+                    details.contains("api_call_ledger_by_agent (session_id=?)"),
+                    "{details}"
+                );
+                assert!(
+                    details.contains("api_call_ledger_by_root (root_thread_id=?)"),
+                    "{details}"
+                );
+            } else {
+                assert!(
+                    details.lines().any(|line| {
+                        line.starts_with("SEARCH s ")
+                            && line.ends_with("USING PRIMARY KEY (session_id=?)")
+                    }),
+                    "{details}"
+                );
+            }
+        }
+        store.close().await
+    }
 }

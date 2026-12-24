@@ -67,8 +67,8 @@
 ```mermaid
 flowchart LR
   subgraph Runtime["Rust (pl-studio-runtime) 现有能力，无需改库"]
-    R1["session_cost_rollups"] -->|"SessionCostsTopic"| P1["visibleSessionCostsProvider"]
-    R2["agent_statistics (session_id, agent_id)"] -->|"queryUsageCosts(groupBy: agent)"| P2["costLedgerProvider"]
+    R1["按会话查询明细"] -->|"SessionCostsTopic"| P1["visibleSessionCostsProvider"]
+    R2["按 Agent 查询明细"] -->|"queryUsageCosts(groupBy: agent)"| P2["costLedgerProvider"]
     R3["api_call_ledger / acp_cost_reports"] -->|"queryUsageCosts(model/account/purpose/utcDay)"| P2
   end
   subgraph UI["Flutter UI (code/anywork)"]

@@ -6,7 +6,7 @@ pub(crate) use crate::ledger::performance::{ACP_TEXT_ESTIMATE, PERFORMANCE_SAMPL
 pub(super) use crate::ledger::performance::{
     EVIDENCE_ESTIMATED, EVIDENCE_MEASURED, EVIDENCE_UNKNOWN, PerformanceSample,
     SOURCE_ACP_TEXT_ESTIMATE, SOURCE_AGY_LOG, SOURCE_NATIVE_API, UNIT_ACP_GENERATION,
-    UNIT_ACP_PROMPT, UNIT_API_ATTEMPT, UNIT_UNKNOWN, read_history, read_summary, record, trim,
+    UNIT_ACP_PROMPT, UNIT_API_ATTEMPT, UNIT_UNKNOWN, read_history, read_summary, record,
 };
 
 /// 从轻量日志记录构造性能样本；旧统计口径的记录只保留为原始调用日志。
@@ -82,6 +82,150 @@ fn sample_with_validity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn record(db: &DatabaseTransaction, sample: &PerformanceSample) -> Result<()> {
+        let kind = if sample.source == SOURCE_NATIVE_API {
+            "native"
+        } else {
+            "acp"
+        };
+        db.execute_raw(statement(
+            "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,recorded_at,
+                                        content_hash,session_id,agent_id)
+             VALUES(?,?,?3,?3,?4,'fixture',?5,?6)",
+            vec![
+                kind.into(),
+                sample.call_id.clone().into(),
+                sample.thread_id.clone().into(),
+                sample.completed_at.into(),
+                sample.session_id.clone().into(),
+                sample.agent_id.clone().into(),
+            ],
+        ))
+        .await?;
+        super::record(db, kind, sample).await
+    }
+
+    #[tokio::test]
+    async fn latest_thread_speed_seeks_the_partial_thread_index() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+        let rows = store
+            .writer
+            .db
+            .query_all_raw(statement(
+                &format!("EXPLAIN QUERY PLAN {}", native::LATEST_THREAD_SPEED_SQL),
+                vec!["thread-with-independent-speed".into()],
+            ))
+            .await?;
+        let plan = rows
+            .iter()
+            .map(|row| row.try_get::<String>("", "detail"))
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .join("\n");
+        assert!(
+            plan.contains("api_call_ledger_thread_speed (thread_id=?)"),
+            "{plan}"
+        );
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        store.close().await
+    }
+
+    #[tokio::test]
+    async fn performance_window_seeks_both_sources_without_sorting_full_history() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+        for (view, index) in [
+            (
+                "call_performance_current_facts",
+                "api_call_ledger_performance_window",
+            ),
+            (
+                "call_performance_legacy_facts",
+                "legacy_performance_evidence_window",
+            ),
+        ] {
+            let rows = store
+                .writer
+                .db
+                .query_all_raw(statement(
+                    &format!(
+                        "EXPLAIN QUERY PLAN SELECT * FROM {view}
+                          ORDER BY completed_at DESC,thread_id DESC,call_id DESC,source LIMIT ?"
+                    ),
+                    vec![i64::try_from(PERFORMANCE_SAMPLE_LIMIT)?.into()],
+                ))
+                .await?;
+            let plan = rows
+                .iter()
+                .map(|row| row.try_get::<String>("", "detail"))
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .join("\n");
+            assert!(plan.contains(index), "{view}: {plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{view}: {plan}");
+        }
+        store.close().await
+    }
+
+    #[tokio::test]
+    async fn performance_window_merges_before_filtering_and_excludes_shadowed_legacy_rows()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+        store
+            .writer
+            .db
+            .execute_unprepared(
+                "WITH RECURSIVE ids(n) AS (
+                 SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<2999
+             )
+             INSERT INTO api_call_ledger(
+                 kind,inference_id,root_thread_id,thread_id,recorded_at,content_hash,
+                 perf_completed_at,perf_account_id,perf_model_id,perf_output_tokens,
+                 perf_response_millis,perf_usage_status,perf_first_output_source,
+                 perf_throughput_valid,perf_source,perf_evidence,perf_unit)
+             SELECT 'native',printf('new-%04d',n),'root','thread',0,'fixture',
+                    10000+n,'account','model',10,100,'partial','unobserved',
+                    CASE WHEN n=2999 THEN 0 ELSE 1 END,
+                    'nativeApi','measured','apiAttempt' FROM ids;
+             INSERT INTO legacy_performance_evidence(
+                 thread_id,call_id,completed_at,account_id,model_id,output_tokens,
+                 response_millis,usage_status,first_output_source,throughput_valid,
+                 source,evidence,unit)
+             VALUES
+                 ('thread','new-2999',30000,'account','model',999,100,
+                  'partial','unobserved',1,'nativeApi','measured','apiAttempt'),
+                 ('thread','legacy-1',9000,'account','model',10,100,
+                  'partial','unobserved',1,'nativeApi','measured','apiAttempt'),
+                 ('thread','legacy-2',8999,'account','model',10,100,
+                  'partial','unobserved',1,'nativeApi','measured','apiAttempt');",
+            )
+            .await?;
+        let history = store.recent_performance_samples(5_000).await?;
+        assert_eq!(history.len(), PERFORMANCE_SAMPLE_LIMIT);
+        assert_eq!(history[0].call_id, "new-2999");
+        assert_eq!(history.last().unwrap().call_id, "legacy-1");
+        assert!(!history.iter().any(|row| row.call_id == "legacy-2"));
+        assert_eq!(
+            history
+                .iter()
+                .filter(|row| row.call_id == "new-2999")
+                .count(),
+            1
+        );
+        let statistics = store.read_performance_statistics().await?;
+        let account = statistics
+            .summary
+            .iter()
+            .find(|row| row.account_id == "account" && row.model_id == "model")
+            .expect("eligible account/model");
+        assert_eq!(
+            account.sample_count, 2999,
+            "the invalid newest row consumes a window slot"
+        );
+        assert_eq!(account.completion_tokens, 29_990);
+        store.close().await
+    }
 
     #[tokio::test]
     async fn agy_summary_requires_measured_reported_model_and_preserves_native_scope() -> Result<()>
@@ -209,7 +353,7 @@ mod tests {
 
     /// 当前口径样本：`b` 没有首字，`e` 输出为零，`f` 的首字边界与总响应矛盾。
     const CURRENT_EPOCH_SAMPLES: &str = "
-INSERT INTO performance_samples(
+INSERT INTO legacy_performance_evidence(
     thread_id,call_id,completed_at,account_id,account_display_name,model_id,sent_model,
     reported_model,effort,output_tokens,ttft_millis,decode_millis,response_millis,
     usage_status,first_output_source,throughput_valid,source,evidence,unit

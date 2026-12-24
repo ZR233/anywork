@@ -86,6 +86,8 @@ class CostDetails extends StatelessWidget {
     super.key,
     required this.costs,
     this.compact = false,
+    this.showStandard = true,
+    this.showActual = true,
     this.standardDetails,
     this.actualDetails,
     this.standardCacheSavings = const [],
@@ -94,6 +96,8 @@ class CostDetails extends StatelessWidget {
 
   final CostSummary costs;
   final bool compact;
+  final bool showStandard;
+  final bool showActual;
   final Widget? standardDetails;
   final Widget? actualDetails;
   final List<Money> standardCacheSavings;
@@ -105,20 +109,22 @@ class CostDetails extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     spacing: compact ? 4 : 8,
     children: [
-      _CostDimension(
-        totals: costs.standard,
-        standard: true,
-        compact: compact,
-        details: standardDetails,
-        cacheSavings: standardCacheSavings,
-      ),
-      _CostDimension(
-        totals: costs.actual,
-        standard: false,
-        compact: compact,
-        details: actualDetails,
-        cacheSavings: actualCacheSavings,
-      ),
+      if (showStandard)
+        _CostDimension(
+          totals: costs.standard,
+          standard: true,
+          compact: compact,
+          details: standardDetails,
+          cacheSavings: standardCacheSavings,
+        ),
+      if (showActual)
+        _CostDimension(
+          totals: costs.actual,
+          standard: false,
+          compact: compact,
+          details: actualDetails,
+          cacheSavings: actualCacheSavings,
+        ),
     ],
   );
 }

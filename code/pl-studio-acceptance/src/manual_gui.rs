@@ -67,7 +67,7 @@ pub(crate) struct ManualGuiOptions {
     #[arg(long, default_value = "gui", value_parser = parse_manual_gui_scenario)]
     pub(crate) preset: String,
     /// Enable official Flutter MCP/Driver interaction for gui, plan-recovery,
-    /// history-fault, or tool-scroll with --execution-domains.
+    /// history-fault or statistics; tool-scroll requires --execution-domains.
     /// The gui preset uses debug native launch with an exit report, not a
     /// resident hot-reload session.
     #[arg(long)]
@@ -151,9 +151,9 @@ fn validate_inspect_options(options: &ManualGuiOptions) -> Result<()> {
             || (!options.bots_fixture
                 && (matches!(
                     options.preset.as_str(),
-                    "gui" | "plan-recovery" | "history-fault"
+                    "gui" | "plan-recovery" | "history-fault" | "statistics"
                 ) || (options.preset == "tool-scroll" && options.execution_domains))),
-        "--inspect requires gui, plan-recovery, history-fault or tool-scroll --execution-domains \
+        "--inspect requires gui, plan-recovery, history-fault, statistics or tool-scroll --execution-domains \
          without --bots-fixture"
     );
     Ok(())
@@ -1380,6 +1380,7 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
                 interrupt: &interrupt_rx,
             },
             fixture,
+            options.inspect,
         );
     }
 
@@ -3154,6 +3155,31 @@ fn wait_for_vm(
     )
 }
 
+fn statistics_vm_startup_phase(inspect: bool) -> VmStartupPhase {
+    if inspect {
+        VmStartupPhase::NativePreparation
+    } else {
+        VmStartupPhase::Immediate
+    }
+}
+
+fn wait_for_statistics_vm(
+    path: &Path,
+    gui: &mut OwnedProcess,
+    fixture: &mut OwnedProcess,
+    interrupt: &mpsc::Receiver<()>,
+    inspect: bool,
+) -> Result<String> {
+    wait_for_vm_in_phase(
+        path,
+        gui,
+        fixture,
+        interrupt,
+        statistics_vm_startup_phase(inspect),
+        Duration::from_secs(600),
+    )
+}
+
 const NATIVE_LAUNCH_BOUNDARY: &str = "startup_stage=native_launch_ready\n";
 
 fn native_launch_started(log: &str) -> bool {
@@ -3521,6 +3547,7 @@ fn observe_capture_exit(
 fn run_statistics_scenario(
     context: &StatisticsScenario<'_>,
     mut fixture: OwnedProcess,
+    inspect: bool,
 ) -> Result<()> {
     let StatisticsScenario {
         workspace,
@@ -3535,6 +3562,8 @@ fn run_statistics_scenario(
     } = context;
     let first_log = working.join("statistics-first-gui.log");
     let restart_log = working.join("statistics-restart-gui.log");
+    let first_exit = output.join("statistics-first-native-exit.json");
+    let restart_exit = output.join("statistics-restart-native-exit.json");
     let project = working.join("statistics-project");
     let journey = (|| -> Result<()> {
         fs::create_dir(&project)?;
@@ -3547,8 +3576,9 @@ fn run_statistics_scenario(
             "failed to initialize isolated statistics project"
         );
         {
-            let mut gui = start_statistics_gui(workspace, home, &first_log)?;
-            let vm_url = wait_for_vm(&first_log, &mut gui, &mut fixture, interrupt)?;
+            let mut gui = start_statistics_gui(workspace, home, &first_log, inspect, &first_exit)?;
+            let vm_url =
+                wait_for_statistics_vm(&first_log, &mut gui, &mut fixture, interrupt, inspect)?;
             observe_capture_exit(
                 app_dir,
                 &vm_url,
@@ -3562,6 +3592,9 @@ fn run_statistics_scenario(
                 ),
             )?;
             let _ = wait_for_gui_exit(&mut gui, Duration::from_secs(120), "first")?;
+            if inspect {
+                require_native_exit(&first_exit, None)?;
+            }
         }
         let before = statistics_db_counts(home)?;
         ensure!(
@@ -3573,8 +3606,10 @@ fn run_statistics_scenario(
             serde_json::to_vec_pretty(&before)?,
         )?;
         {
-            let mut gui = start_statistics_gui(workspace, home, &restart_log)?;
-            let vm_url = wait_for_vm(&restart_log, &mut gui, &mut fixture, interrupt)?;
+            let mut gui =
+                start_statistics_gui(workspace, home, &restart_log, inspect, &restart_exit)?;
+            let vm_url =
+                wait_for_statistics_vm(&restart_log, &mut gui, &mut fixture, interrupt, inspect)?;
             observe_capture_exit(
                 app_dir,
                 &vm_url,
@@ -3585,6 +3620,9 @@ fn run_statistics_scenario(
                 "statistics restart: reopen the same home, confirm restored statistics, then type done.",
             )?;
             let _ = wait_for_gui_exit(&mut gui, Duration::from_secs(120), "restart")?;
+            if inspect {
+                require_native_exit(&restart_exit, None)?;
+            }
         }
         let after = statistics_db_counts(home)?;
         fs::write(
@@ -3799,7 +3837,13 @@ fn start_catalog_fixture(
     Ok(fixture)
 }
 
-fn start_statistics_gui(workspace: &Path, home: &Path, log_path: &Path) -> Result<OwnedProcess> {
+fn start_statistics_gui(
+    workspace: &Path,
+    home: &Path,
+    log_path: &Path,
+    inspect: bool,
+    native_exit: &Path,
+) -> Result<OwnedProcess> {
     let log = File::create(log_path)?;
     let mut command = Command::new("cargo");
     command
@@ -3808,6 +3852,12 @@ fn start_statistics_gui(workspace: &Path, home: &Path, log_path: &Path) -> Resul
         .env("ANYWORK_HOME", home)
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
+    if inspect {
+        command
+            .arg("--inspect")
+            .args(["--native-launch", "--native-exit-report"])
+            .arg(native_exit);
+    }
     OwnedProcess::start(&mut command, false)
 }
 
@@ -3839,9 +3889,9 @@ fn statistics_db_counts(home: &Path) -> Result<StatisticsDbCounts> {
         let mut connection = SqliteConnection::connect_with(&options).await?;
         let (rows, committed, samples): (i64, i64, i64) = sea_orm::sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM call_log_index WHERE kind='attempt'),
-                    COUNT(*),
-                    COALESCE(SUM(CASE WHEN response_millis>0 AND output_tokens IS NOT NULL THEN 1 ELSE 0 END),0)
-             FROM performance_samples",
+                    (SELECT COUNT(*) FROM api_call_ledger WHERE kind='native' AND call_outcome='succeeded'),
+                    (SELECT COUNT(*) FROM call_performance_facts
+                     WHERE source='nativeApi' AND response_millis>0 AND output_tokens IS NOT NULL)",
         )
         .fetch_one(&mut connection)
         .await
@@ -7585,15 +7635,30 @@ mod manual_cleanup_tests {
 
 #[cfg(test)]
 mod manual_startup_tests {
-    use super::{NATIVE_LAUNCH_BOUNDARY, VmStartupBudget, VmStartupPhase, native_launch_started};
+    use super::{
+        NATIVE_LAUNCH_BOUNDARY, VmStartupBudget, VmStartupPhase, native_launch_started,
+        statistics_vm_startup_phase,
+    };
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn statistics_inspect_uses_preparation_phase_and_non_inspect_stays_immediate() {
+        assert!(matches!(
+            statistics_vm_startup_phase(true),
+            VmStartupPhase::NativePreparation
+        ));
+        assert!(matches!(
+            statistics_vm_startup_phase(false),
+            VmStartupPhase::Immediate
+        ));
+    }
 
     #[test]
     fn preparation_does_not_spend_or_reset_the_vm_budget() {
         let start = Instant::now();
         let timeout = Duration::from_millis(20);
         let prepared = start + Duration::from_secs(6000);
-        let mut budget = VmStartupBudget::new(VmStartupPhase::NativePreparation, timeout, start);
+        let mut budget = VmStartupBudget::new(statistics_vm_startup_phase(true), timeout, start);
         budget.observe("startup_stage=build_bridge elapsed_ms=6000000\n", prepared);
         assert_eq!(budget.deadline, None);
         assert!(!native_launch_started(NATIVE_LAUNCH_BOUNDARY.trim_end()));
@@ -7674,6 +7739,31 @@ mod manual_startup_tests {
         assert!(
             cancelled.to_string().contains("manual GUI cancelled"),
             "{cancelled:#}"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn statistics_wait_propagates_native_preparation_failure() -> anyhow::Result<()> {
+        use super::{OwnedProcess, wait_for_statistics_vm};
+        use std::{fs, process::Command, sync::mpsc};
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("gui.log");
+        fs::write(&path, "native build failed\n")?;
+        let mut gui = OwnedProcess::start(Command::new("sh").args(["-c", "exit 17"]), false)?;
+        let mut fixture =
+            OwnedProcess::start(Command::new("sh").args(["-c", "exec sleep 60"]), true)?;
+        let (_tx, rx) = mpsc::channel();
+
+        let error = wait_for_statistics_vm(&path, &mut gui, &mut fixture, &rx, true)
+            .expect_err("failed launcher must not be hidden by statistics waiting");
+        assert!(
+            error
+                .to_string()
+                .contains("GUI exited before publishing VM service"),
+            "{error:#}"
         );
         Ok(())
     }
@@ -7878,6 +7968,7 @@ mod scenario_cli_tests {
             vec!["acceptance", "--preset", "gui", "--inspect"],
             vec!["acceptance", "--preset", "plan-recovery", "--inspect"],
             vec!["acceptance", "--preset", "history-fault", "--inspect"],
+            vec!["acceptance", "--preset", "statistics", "--inspect"],
         ] {
             let options = ManualGuiOptions::try_parse_from(args).expect("valid inspect args");
             validate_inspect_options(&options).expect("inspect is allowed for this preset");

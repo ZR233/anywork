@@ -33,13 +33,30 @@ impl std::fmt::Debug for NativeCallSink {
 impl NativeCallSink {
     /// Synchronously admits one Native receipt into the single `CallsWriter` queue.
     ///
-    /// Never awaits and never silently drops rejections: failures are recorded in the bounded
-    /// gap buffer and returned explicitly.
+    /// Never awaits and never silently drops rejections: losses are counted in memory.
     pub(crate) fn try_admit_native(
         &self,
-        receipt: ApiCallEvent,
+        mut receipt: ApiCallEvent,
     ) -> Result<u64, crate::StatisticsAdmissionError> {
-        let record_id = receipt.attempt_id.clone();
+        if self
+            .identity
+            .as_ref()
+            .is_some_and(|identity| deleted_agent(&self.writer, &identity.agent))
+        {
+            return Err(crate::StatisticsAdmissionError::Closed);
+        }
+        if NativeCall::compact_diagnostic(&mut receipt).is_err() {
+            self.writer.record_admission_loss_detailed(
+                self.identity.as_ref().map(|identity| &identity.agent),
+                self.run_id.as_deref(),
+                crate::AdmissionGapReason::Invalid,
+                Some(&receipt.attempt_id),
+            );
+            // The bounded gap buffer counts and rate-limits warnings by typed reason.
+            return Err(crate::StatisticsAdmissionError::Invalid {
+                reason: "oversized native receipt could not be decoded",
+            });
+        }
         let event = NativeCall {
             root_thread_id: self.root_thread_id.clone(),
             thread_id: self.thread_id.clone(),
@@ -49,21 +66,17 @@ impl NativeCallSink {
         };
         self.writer
             .admit_mutation(CallMutation::Native(Box::new(event)))
-            .map_err(|error| {
-                let reason = if self.writer.stopping.load(Ordering::Acquire)
-                    || error.to_string().contains("deleted")
+            .map_err(|_error| {
+                if self.writer.stopping.load(Ordering::Acquire)
+                    || self
+                        .identity
+                        .as_ref()
+                        .is_some_and(|identity| deleted_agent(&self.writer, &identity.agent))
                 {
                     crate::StatisticsAdmissionError::Closed
                 } else {
                     crate::StatisticsAdmissionError::QueueFull
-                };
-                tracing::warn!(
-                    record_id,
-                    thread_id = %self.thread_id,
-                    %error,
-                    "native call receipt admission rejected"
-                );
-                reason
+                }
             })
     }
 }
@@ -122,7 +135,10 @@ impl CallsStore {
     }
 
     pub async fn thread_usage(&self, thread_id: &str) -> Result<any_agent::thread::UsageSummary> {
-        read_thread_usage(&self.reads, thread_id).await
+        let tx = self.reads.begin().await?;
+        let summary = read_thread_usage(&tx, thread_id).await?;
+        tx.commit().await?;
+        Ok(summary)
     }
 
     async fn list_run_ledger(
@@ -132,7 +148,8 @@ impl CallsStore {
         after: Option<&(i64, String)>,
         execution: Option<&crate::AgentExecutionKey>,
     ) -> Result<Vec<RunLedgerEntry>> {
-        const SELECT: &str = "SELECT recorded_at,inference_id,billing_json FROM api_call_ledger
+        const SELECT: &str =
+            "SELECT recorded_at,inference_id,billing_json FROM native_call_receipts
             WHERE kind='native' AND thread_id=? AND run_id=?";
         const ORDER: &str = "ORDER BY recorded_at,inference_id LIMIT 64";
         let mut params = vec![thread_id.into(), run_id.into()];
@@ -177,20 +194,37 @@ pub(super) async fn read_thread_usage(
     db: &impl ConnectionTrait,
     thread_id: &str,
 ) -> Result<any_agent::thread::UsageSummary> {
-    let row = db
-        .query_one_raw(statement(
-            "SELECT summary_json FROM call_usage_totals WHERE thread_id=?",
-            vec![thread_id.into()],
-        ))
-        .await?;
-    let mut summary: any_agent::thread::UsageSummary = row
-        .map(|row| {
-            Ok::<_, anyhow::Error>(serde_json::from_str(
-                &row.try_get::<String>("", "summary_json")?,
-            )?)
-        })
-        .transpose()?
-        .unwrap_or_default();
+    let mut summary = any_agent::thread::UsageSummary::default();
+    // The richer execution summary includes ordered source diagnostics and
+    // pricing breakdowns, not just counters. Bound each fetch to this thread's
+    // index range, without exporting or accumulating all its receipts in RAM.
+    const BASE: &str = "SELECT recorded_at,inference_id,run_id,billing_json,compact_receipt
+                         FROM native_call_receipts WHERE kind='native' AND thread_id=?";
+    const ORDER: &str = "ORDER BY recorded_at,inference_id LIMIT 256";
+    let mut after: Option<(i64, String)> = None;
+    loop {
+        let (sql, values) = match &after {
+            None => (format!("{BASE} {ORDER}"), vec![thread_id.into()]),
+            Some((at, id)) => (
+                format!("{BASE} AND (recorded_at,inference_id)>(?,?) {ORDER}"),
+                vec![thread_id.into(), (*at).into(), id.clone().into()],
+            ),
+        };
+        let rows = db.query_all_raw(statement(&sql, values)).await?;
+        for row in &rows {
+            let (terminal, is_terminal, receipt) = agent_read::current_native_row_decoded(row)?;
+            if let Some(receipt) = receipt {
+                fold_receipt(&mut summary, thread_id, &receipt);
+            } else if terminal.source != crate::Source::LegacyUnknown {
+                fold_terminal(&mut summary, thread_id, &terminal, is_terminal);
+            }
+            after = Some((row.try_get("", "recorded_at")?, terminal.record_id));
+        }
+        if rows.len() < 256 {
+            break;
+        }
+    }
+    apply_latest_thread_speed(db, thread_id, &mut summary).await?;
     if let Some(carry_row) = db
         .query_one_raw(statement(
             "SELECT carry_json FROM legacy_usage_carry WHERE thread_id=?",
@@ -290,45 +324,54 @@ pub(super) async fn read_thread_usage(
     Ok(summary)
 }
 
-/// Folds one Native receipt into `call_usage_totals` and returns its exact single-receipt
-/// [`usage::UsageChange`] for `agent_statistics` (never re-folding the thread summary).
-pub(super) async fn add_thread_usage(
-    tx: &DatabaseTransaction,
+pub(super) const LATEST_THREAD_SPEED_SQL: &str =
+    "SELECT json_extract(native_supplement_json,'$.turnId') AS turn_id
+         FROM api_call_ledger WHERE thread_id=? AND kind='native'
+           AND perf_source IS NOT NULL AND perf_throughput_valid=1 AND call_purpose='turn'
+           AND json_extract(native_supplement_json,'$.turnId') IS NOT NULL
+         ORDER BY perf_completed_at DESC,inference_id DESC,kind LIMIT 1";
+
+/// Independent of model history's global LIMIT. Start at the indexed latest
+/// eligible completion, then aggregate only that turn's valid pairs.
+async fn apply_latest_thread_speed(
+    db: &impl ConnectionTrait,
     thread_id: &str,
-    receipt: &pl_model::runtime::ModelSubAttemptReceipt,
-    run_id: Option<String>,
-    identity: Option<&CallIdentity>,
-) -> Result<Option<usage::UsageChange>> {
-    let row = tx
-        .query_one_raw(statement(
-            "SELECT summary_json FROM call_usage_totals WHERE thread_id=?",
-            vec![thread_id.into()],
-        ))
-        .await?;
-    let mut summary = if let Some(row) = row {
-        serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?
-    } else {
-        any_agent::thread::UsageSummary::default()
+    summary: &mut any_agent::thread::UsageSummary,
+) -> Result<()> {
+    let Some(row) = db
+        .query_one_raw(statement(LATEST_THREAD_SPEED_SQL, vec![thread_id.into()]))
+        .await?
+    else {
+        return Ok(());
     };
-    fold_receipt(&mut summary, thread_id, receipt);
-    tx.execute_raw(statement(
-        "INSERT INTO call_usage_totals(thread_id,summary_json,session_id,agent_id) VALUES(?,?,?,?)
-         ON CONFLICT(thread_id) DO UPDATE SET summary_json=excluded.summary_json,
-            session_id=COALESCE(call_usage_totals.session_id,excluded.session_id),
-            agent_id=COALESCE(call_usage_totals.agent_id,excluded.agent_id)",
-        vec![
-            thread_id.into(),
-            serde_json::to_string(&summary)?.into(),
-            identity
-                .map(|identity| identity.agent.session_id.clone())
-                .into(),
-            identity
-                .map(|identity| identity.agent.agent_id.clone())
-                .into(),
-        ],
-    ))
-    .await?;
-    Ok(identity.map(|_| usage::UsageChange::native_receipt(receipt, run_id)))
+    let turn_id: String = row.try_get("", "turn_id")?;
+    let mut output = 0_u64;
+    let mut response = 0_u64;
+    for row in db
+        .query_all_raw(statement(
+            "SELECT usage_output,call_response FROM api_call_ledger
+         WHERE thread_id=? AND kind='native' AND call_purpose='turn'
+           AND perf_source IS NOT NULL AND perf_throughput_valid=1
+           AND json_extract(native_supplement_json,'$.turnId')=?
+         ORDER BY perf_completed_at,inference_id",
+            vec![thread_id.into(), turn_id.clone().into()],
+        ))
+        .await?
+    {
+        let tokens: u64 = row.try_get::<String>("", "usage_output")?.parse()?;
+        let millis: u64 = row.try_get::<String>("", "call_response")?.parse()?;
+        if let Some((tokens, millis)) = output.checked_add(tokens).zip(response.checked_add(millis))
+        {
+            output = tokens;
+            response = millis;
+        }
+    }
+    summary.throughput = any_agent::usage::UsageThroughputSummary {
+        turn_id,
+        completion_tokens: output,
+        response_millis: response,
+    };
+    Ok(())
 }
 
 /// Folds a normalized V1/V2 [`TerminalObservation`] into a thread [`UsageSummary`] during rebuild.
@@ -414,8 +457,25 @@ pub(super) fn fold_receipt(
 }
 
 impl NativeCall {
-    pub(super) fn record_id(&self) -> &str {
-        &self.receipt.attempt_id
+    /// Only diagnostic prose is optional. Preserve typed failure, identity and billing
+    /// evidence when an oversized receipt would otherwise consume the accounting budget.
+    pub(super) fn compact_diagnostic(receipt: &mut ApiCallEvent) -> Result<()> {
+        const DIAGNOSTIC_BUDGET: usize = 64 * 1024;
+        if receipt.payload.byte_len() <= DIAGNOSTIC_BUDGET {
+            return Ok(());
+        }
+        let mut decoded = pl_model::runtime::model_sub_attempt_receipt(receipt)?;
+        decoded.message = None;
+        if let Some(failure) = decoded.provider_failure.as_mut() {
+            failure.message.clear();
+            failure.details = None;
+        }
+        receipt.payload = any_agent::context::OpaquePayload::new(
+            receipt.payload.format().to_owned(),
+            receipt.payload.version(),
+            serde_json::to_string(&decoded)?,
+        )?;
+        Ok(())
     }
 
     pub(super) fn retained_bytes(&self) -> usize {

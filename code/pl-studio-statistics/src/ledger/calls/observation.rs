@@ -26,7 +26,6 @@ metrics! {
     LogIndexWriteSql => "sql_log_index_write",
     SummaryReadSql => "sql_summary_read",
     PerformanceWriteSql => "sql_performance_write",
-    PerformanceTrimSql => "sql_performance_trim",
     PerformanceSummarySql => "sql_performance_summary_read",
     BatchCommit => "calls_batch_commit",
     EffectEncode => "effect_encode",

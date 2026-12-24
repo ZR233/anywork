@@ -134,10 +134,79 @@ pub(super) async fn apply_batch(
         applied
             .failures
             .into_iter()
-            .map(|(_, message)| message)
+            .map(|(_, message, _)| message)
             .collect(),
         applied.deferred,
     ))
+}
+
+#[tokio::test]
+async fn oversized_diagnostic_prose_does_not_consume_accounting_queue_budget() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let mut receipt = super::test_support::native_receipt("large-diagnostic", 42, 0.5)?;
+    receipt.message = Some("diagnostic-only".repeat(150_000));
+    let event = super::test_support::receipt_event(receipt)?;
+    assert!(event.payload.byte_len() > 1024 * 1024);
+    let sink = store.native_call_sink("root", "thread", Some(Arc::from("run")));
+    let ticket = sink.try_admit_native(event)?;
+    assert_eq!(ticket, 1);
+    assert!(
+        store.queue_progress().pending_bytes < 64 * 1024,
+        "large diagnostic prose must not consume the accounting admission budget"
+    );
+    store.start().await;
+    store
+        .flush_write_target(&store.freeze_run_write_target("run"))
+        .await?;
+    let rows = store
+        .read_capture_page("thread", "run", None, &mut Default::default())
+        .await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].billing.accounting.usage.output_tokens, Some(42));
+    store.close().await
+}
+
+#[cfg(feature = "benchmarks")]
+#[tokio::test]
+async fn explicit_diagnostic_barrier_preserves_normal_bodies_over_one_mib_batch() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let display = "x".repeat(300 * 1024);
+    let mut last_ticket = 0;
+    // Four records fit the accounting batch but exceed the former diagnostic batch cap.
+    for index in 0..4 {
+        let CallMutation::Billing(record) = billing(&format!("thread-{index}"))? else {
+            unreachable!("billing fixture creates a billing mutation")
+        };
+        let mut complete = record.record.clone();
+        complete.account_display_name = Some(display.clone());
+        last_ticket = store.admit_mutation(CallMutation::Billing(Box::new(
+            PreparedRecord::new(complete)?,
+        )))?;
+    }
+    store.start().await;
+    let mut processed = store.subscribe_processed_ticket();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while *processed.borrow_and_update() < last_ticket {
+            processed.changed().await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        store.wait_diagnostics_through(last_ticket),
+    )
+    .await??;
+    let bodies = indexed_bodies(&store).await?;
+    assert_eq!(bodies.len(), 4);
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body.account_display_name.as_deref() == Some(display.as_str()))
+    );
+    store.close().await
 }
 
 /// Exercise actual byte offsets and hashes, rather than only counting locator rows.
@@ -200,16 +269,16 @@ async fn permanent_delete_calls_preserves_unrelated_segments_and_performance_sam
         .writer
         .db
         .execute_unprepared(
-            "UPDATE performance_samples SET output_tokens=1234 WHERE thread_id='neighbor';
+            "UPDATE api_call_ledger SET perf_output_tokens=1234 WHERE thread_id='neighbor';
          CREATE TRIGGER forbid_unrelated_delete BEFORE DELETE ON call_log_index
          WHEN OLD.thread_id='unrelated' BEGIN SELECT RAISE(ABORT,'unrelated locator deleted'); END;
          CREATE TRIGGER forbid_unrelated_insert BEFORE INSERT ON call_log_index
          WHEN NEW.thread_id='unrelated' BEGIN SELECT RAISE(ABORT,'unrelated locator replayed'); END;
          CREATE TRIGGER forbid_unrelated_update BEFORE UPDATE ON call_log_index
          WHEN OLD.thread_id='unrelated' BEGIN SELECT RAISE(ABORT,'unrelated locator updated'); END;
-         CREATE TRIGGER forbid_sample_insert BEFORE INSERT ON performance_samples
+         CREATE TRIGGER forbid_sample_insert BEFORE UPDATE OF perf_source ON api_call_ledger
          BEGIN SELECT RAISE(ABORT,'performance replayed'); END;
-         CREATE TRIGGER forbid_sample_update BEFORE UPDATE ON performance_samples
+         CREATE TRIGGER forbid_sample_update BEFORE UPDATE OF perf_output_tokens ON api_call_ledger
          BEGIN SELECT RAISE(ABORT,'performance updated'); END;",
         )
         .await?;
@@ -227,7 +296,7 @@ async fn permanent_delete_calls_preserves_unrelated_segments_and_performance_sam
         .writer
         .db
         .query_one_raw(statement(
-            "SELECT output_tokens FROM performance_samples WHERE thread_id='neighbor'",
+            "SELECT output_tokens FROM call_performance_facts WHERE thread_id='neighbor'",
             vec![],
         ))
         .await?
@@ -611,7 +680,7 @@ async fn permanent_delete_calls_failed_segment_repair(restart: bool) -> Result<(
         .writer
         .db
         .execute_unprepared(
-            "CREATE TRIGGER forbid_sample_replay BEFORE INSERT ON performance_samples
+            "CREATE TRIGGER forbid_sample_replay BEFORE UPDATE OF perf_source ON api_call_ledger
          BEGIN SELECT RAISE(ABORT,'performance replayed'); END;",
         )
         .await?;
@@ -958,7 +1027,7 @@ async fn billing_sample_failure_rolls_back_ledger_and_preserves_other_items() ->
         .db
         .execute_unprepared(
             "CREATE TABLE sample_probe(thread_id TEXT);
-         CREATE TRIGGER reject_sample BEFORE INSERT ON performance_samples
+         CREATE TRIGGER reject_sample BEFORE UPDATE OF perf_source ON api_call_ledger
          WHEN NEW.thread_id='bad' BEGIN
            INSERT INTO sample_probe VALUES(NEW.thread_id);
            SELECT RAISE(FAIL,'injected sample failure');
@@ -1054,7 +1123,7 @@ async fn outer_commit_failure_cannot_publish_material_success() -> Result<()> {
             "CREATE TABLE commit_parent(id INTEGER PRIMARY KEY);
          CREATE TABLE commit_probe(parent INTEGER REFERENCES commit_parent(id)
              DEFERRABLE INITIALLY DEFERRED);
-         CREATE TRIGGER reject_commit AFTER INSERT ON performance_samples BEGIN
+         CREATE TRIGGER reject_commit AFTER UPDATE OF perf_source ON api_call_ledger BEGIN
              INSERT INTO commit_probe VALUES(1);
          END;",
         )

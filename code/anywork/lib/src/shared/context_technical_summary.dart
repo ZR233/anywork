@@ -7,12 +7,89 @@ import 'billing/cost_overview.dart';
 import 'statistics_coverage_labels.dart';
 import 'status_detail_panel.dart';
 
+class _HoverCoverage extends StatefulWidget {
+  const _HoverCoverage({required this.message, required this.child});
+
+  final String message;
+  final Widget child;
+
+  @override
+  State<_HoverCoverage> createState() => _HoverCoverageState();
+}
+
+class _HoverCoverageState extends State<_HoverCoverage> {
+  final GlobalKey _targetKey = GlobalKey();
+  final LayerLink _link = LayerLink();
+  final OverlayPortalController _overlayController = OverlayPortalController();
+
+  @override
+  Widget build(BuildContext context) => OverlayPortal(
+    controller: _overlayController,
+    overlayChildBuilder: (overlayContext) {
+      final colors = overlayContext.colors;
+      final targetObject = _targetKey.currentContext?.findRenderObject();
+      final maxWidth = targetObject is RenderBox && targetObject.hasSize
+          ? (targetObject.localToGlobal(Offset.zero).dx - 8)
+                .clamp(0.0, MediaQuery.sizeOf(overlayContext).width)
+                .toDouble()
+          : 0.0;
+      return Align(
+        alignment: Alignment.topLeft,
+        child: CompositedTransformFollower(
+          link: _link,
+          targetAnchor: Alignment.centerLeft,
+          followerAnchor: Alignment.centerRight,
+          offset: const Offset(-8, 0),
+          showWhenUnlinked: false,
+          child: IgnorePointer(
+            child: ExcludeSemantics(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: DecoratedBox(
+                  key: const ValueKey('context_coverage_tooltip'),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainerHigh,
+                    border: Border.all(color: colors.outlineVariant),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: Text(
+                      widget.message,
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: overlayContext.text.bodySmall?.copyWith(
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+    child: CompositedTransformTarget(
+      key: _targetKey,
+      link: _link,
+      child: MouseRegion(
+        onEnter: (_) => _overlayController.show(),
+        onExit: (_) => _overlayController.hide(),
+        child: widget.child,
+      ),
+    ),
+  );
+}
+
 /// Committed per-field totals and health flags for the agent shown above.
 ///
-/// Each counter renders its primary value right-aligned on row 1 and any
-/// coverage metadata (`n/m · reason`) on a muted right-aligned second line so
-/// narrow popovers avoid orphan mid-word wraps. `liveGap` stays visually
-/// separate from durable `admissionGaps` and never marks cumulative usage incomplete.
+/// Coverage metadata is available on hover and to assistive technology without
+/// occupying a permanent line. `liveGap` stays visually separate from durable
+/// `admissionGaps` and never marks cumulative usage incomplete.
 class ContextTechnicalSummary extends StatelessWidget {
   const ContextTechnicalSummary({
     super.key,
@@ -52,10 +129,7 @@ class ContextTechnicalSummary extends StatelessWidget {
   final ValueChanged<UsageField?>? onInspectField;
 
   bool _shouldShowCounter(KnownCounter counter) =>
-      counter.isKnown ||
-      counter.overflow ||
-      counter.applicable > 0 ||
-      counter.reasons.isNotEmpty;
+      counter.isKnown || counter.overflow;
 
   bool _hasIssue(KnownCounter counter) =>
       counter.overflow ||
@@ -70,12 +144,19 @@ class ContextTechnicalSummary extends StatelessWidget {
     final showTotal =
         _shouldShowCounter(total) &&
         ((!input.isKnown && !output.isKnown) || _hasIssue(total));
-    final cacheParts = formatNativeCacheUsageParts(l10n, cacheUsage);
+    final cache = cacheUsage;
+    final cacheParts = switch (cache) {
+      final cache?
+          when (cache.sampleCount > 0 && cache.hitRate != null) ||
+              cache.invalidCount > 0 ||
+              cache.overflow =>
+        formatNativeCacheUsageParts(l10n, cache),
+      _ => null,
+    };
     final cacheHasIssue =
-        cacheUsage != null &&
-        (cacheUsage!.incomplete ||
-            cacheUsage!.overflow ||
-            cacheUsage!.reasons.isNotEmpty);
+        cache?.incomplete == true ||
+        cache?.overflow == true ||
+        cache?.reasons.isNotEmpty == true;
 
     Widget row(
       String label,
@@ -83,32 +164,47 @@ class ContextTechnicalSummary extends StatelessWidget {
       UsageField? field,
       bool clickable = false,
     }) {
-      final content = Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          StatusDetailRow(label: label, value: parts.value),
-          if (parts.meta case final meta?)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 3),
-              child: Text(
-                meta,
-                textAlign: TextAlign.right,
-                style: text.labelSmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                  height: 1.2,
-                ),
-              ),
-            ),
-        ],
+      final content = Semantics(
+        container: true,
+        excludeSemantics: true,
+        label: [label, parts.value, ?parts.meta].join(', '),
+        child: StatusDetailRow(label: label, value: parts.value),
       );
-      if (!clickable || onInspectField == null) return content;
-      return InkWell(
-        borderRadius: BorderRadius.circular(4),
-        onTap: () => onInspectField!(field),
-        child: content,
-      );
+      final inspected = clickable && onInspectField != null
+          ? InkWell(
+              borderRadius: BorderRadius.circular(4),
+              onTap: () => onInspectField!(field),
+              child: content,
+            )
+          : content;
+      if (parts.meta case final meta?) {
+        return _HoverCoverage(message: meta, child: inspected);
+      }
+      return inspected;
     }
+
+    bool hasCostValue(CostTotals totals) =>
+        totals.amounts.isNotEmpty ||
+        totals.completeness == CostCompleteness.completeZero ||
+        totals.coverage.zeroCostRecords > 0;
+
+    CostTotals displayedCostTotals(CostTotals totals) =>
+        totals.amounts.isEmpty && totals.coverage.zeroCostRecords > 0
+        ? CostTotals(
+            amounts: const [],
+            completeness: CostCompleteness.completeZero,
+            coverage: totals.coverage,
+          )
+        : totals;
+
+    final cacheRow = cacheParts == null
+        ? null
+        : row(
+            l10n.contextCacheHitRate,
+            cacheParts,
+            field: UsageField.cachePair,
+            clickable: cacheHasIssue,
+          );
 
     final usage = <Widget>[
       if (_shouldShowCounter(input))
@@ -132,7 +228,7 @@ class ContextTechnicalSummary extends StatelessWidget {
           field: UsageField.total,
           clickable: _hasIssue(total),
         ),
-      // Show reasoning whenever it is known (including explicit 0!) or carries coverage evidence.
+      // Show only reported values, including explicit 0; applicability alone is not a value.
       if (_shouldShowCounter(reasoning))
         row(
           l10n.contextReasoningTokens,
@@ -147,16 +243,12 @@ class ContextTechnicalSummary extends StatelessWidget {
           field: UsageField.inferenceCount,
           clickable: _hasIssue(calls),
         ),
-      if (cacheParts != null)
-        row(
-          l10n.contextCacheHitRate,
-          cacheParts,
-          field: UsageField.cachePair,
-          clickable: cacheHasIssue,
-        ),
+      ?cacheRow,
     ];
 
-    final hasCosts = costs != CostSummary.empty;
+    final showStandardCost = hasCostValue(costs.standard);
+    final showActualCost = hasCostValue(costs.actual);
+    final hasCosts = showStandardCost || showActualCost;
     final health = ledgerHealthLabels(
       context,
       pending: costPending,
@@ -175,28 +267,47 @@ class ContextTechnicalSummary extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    final showStandardCoverage =
-        hasCosts &&
-        (costs.standard.completeness == CostCompleteness.unknown ||
-            costs.standard.completeness == CostCompleteness.partial) &&
-        costCoverageRatio(context, costs.standard.coverage) != '—';
-    final showActualCoverage =
-        hasCosts &&
-        (costs.actual.completeness == CostCompleteness.unknown ||
-            costs.actual.completeness == CostCompleteness.partial) &&
-        costCoverageRatio(context, costs.actual.coverage) != '—';
+    final standardCoverage = costCoverageRatio(
+      context,
+      costs.standard.coverage,
+    );
+    final actualCoverage = costCoverageRatio(context, costs.actual.coverage);
+    final costCoverage = [
+      if (showStandardCost && standardCoverage != '—')
+        '${l10n.costStandard}: $standardCoverage',
+      if (showActualCost && actualCoverage != '—')
+        '${l10n.costActual}: $actualCoverage',
+    ].join('\n');
+    final costDetails = CostDetails(
+      costs: CostSummary(
+        standard: displayedCostTotals(costs.standard),
+        actual: displayedCostTotals(costs.actual),
+      ),
+      compact: true,
+      showStandard: showStandardCost,
+      showActual: showActualCost,
+    );
+    final costLabel = [
+      l10n.contextAgentCosts,
+      if (showStandardCost)
+        '${l10n.costStandard}: ${costTotalsLabel(context, displayedCostTotals(costs.standard))}',
+      if (showActualCost)
+        '${l10n.costActual}: ${costTotalsLabel(context, displayedCostTotals(costs.actual))}',
+      if (costCoverage.isNotEmpty) costCoverage,
+    ].join(', ');
     final costRows = [
-      if (hasCosts) CostDetails(costs: costs, compact: true),
-      if (showStandardCoverage)
-        Text(
-          '${l10n.costStandard} · ${costCoverageRatio(context, costs.standard.coverage)}',
-          style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
-        ),
-      if (showActualCoverage)
-        Text(
-          '${l10n.costActual} · ${costCoverageRatio(context, costs.actual.coverage)}',
-          style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
-        ),
+      if (hasCosts)
+        costCoverage.isEmpty
+            ? costDetails
+            : Semantics(
+                container: true,
+                excludeSemantics: true,
+                label: costLabel,
+                child: _HoverCoverage(
+                  message: costCoverage,
+                  child: costDetails,
+                ),
+              ),
       for (final label in health)
         Text(
           label,

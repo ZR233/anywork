@@ -1,5 +1,5 @@
-//! Current performance samples: one bounded population, persisted in the caller's
-//! existing calls transaction. The input adapter supplies approved Native/ACP facts.
+//! Performance evidence belongs to the original call. Only the setting-page
+//! read window is bounded, not the durable facts.
 use super::statement;
 use crate::{FirstOutputSource, PerformanceSampleRow, PerformanceSummaryRow, Source};
 use anyhow::{Context, Result};
@@ -55,62 +55,83 @@ pub struct PerformanceSample {
     pub call_count: Option<i64>,
 }
 
-/// 幂等写入一条性能样本；同身份以最新事实覆盖，已归属的 Agent 不会被 `None` 清空。
-pub async fn record(db: &impl ConnectionTrait, sample: &PerformanceSample) -> Result<()> {
-    db.execute_raw(statement(
-        "INSERT INTO performance_samples(
-            thread_id,call_id,completed_at,account_id,account_display_name,
-            model_id,sent_model,reported_model,effort,output_tokens,
-            ttft_millis,decode_millis,response_millis,purpose,usage_status,first_output_source,throughput_valid,requested_service_tier,
-            session_id,agent_id,source,evidence,unit,call_count)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-         ON CONFLICT(thread_id,call_id) DO UPDATE SET
-            completed_at=excluded.completed_at,
-            account_id=excluded.account_id,
-            account_display_name=excluded.account_display_name,
-            model_id=excluded.model_id,
-            sent_model=excluded.sent_model,
-            reported_model=excluded.reported_model,
-            effort=excluded.effort,
-            requested_service_tier=excluded.requested_service_tier,
-            output_tokens=excluded.output_tokens,
-            ttft_millis=excluded.ttft_millis,
-            decode_millis=excluded.decode_millis,
-            response_millis=excluded.response_millis,
-            purpose=excluded.purpose,usage_status=excluded.usage_status,
-            first_output_source=excluded.first_output_source,throughput_valid=excluded.throughput_valid,
-            session_id=COALESCE(performance_samples.session_id,excluded.session_id),
-            agent_id=COALESCE(performance_samples.agent_id,excluded.agent_id),
-            source=excluded.source,evidence=excluded.evidence,unit=excluded.unit,
-            call_count=excluded.call_count",
-        vec![
-            sample.thread_id.clone().into(),
-            sample.call_id.clone().into(),
-            sample.completed_at.into(),
-            sample.account_id.clone().into(),
-            sample.account_display_name.clone().into(),
-            sample.model_id.clone().into(),
-            sample.sent_model.clone().into(),
-            sample.reported_model.clone().into(),
-            sample.effort.clone().into(),
-            sample.output_tokens.into(),
-            sample.ttft_millis.into(),
-            sample.decode_millis.into(),
-            sample.response_millis.into(),
-            sample.purpose.clone().into(),
-            enum_text(sample.usage_status)?.into(),
-            enum_text(sample.first_output_source)?.into(),
-            (sample.throughput_valid as i32).into(),
-            sample.requested_service_tier.clone().into(),
-            sample.session_id.clone().into(),
-            sample.agent_id.clone().into(),
-            sample.source.into(),
-            sample.evidence.into(),
-            sample.unit.into(),
-            sample.call_count.into(),
-        ],
-    ))
-    .await?;
+/// Attach effective performance evidence to the terminal in the same transaction.
+pub async fn record(
+    db: &impl ConnectionTrait,
+    kind: &str,
+    sample: &PerformanceSample,
+) -> Result<()> {
+    let result = db
+        .execute_raw(statement(
+            "UPDATE api_call_ledger SET
+            perf_completed_at=?,perf_account_id=?,perf_account_display_name=?,
+            perf_model_id=?,perf_sent_model=?,perf_reported_model=?,perf_effort=?,
+            perf_output_tokens=?,perf_ttft_millis=?,perf_decode_millis=?,perf_response_millis=?,
+            perf_purpose=?,perf_usage_status=?,perf_first_output_source=?,
+            perf_throughput_valid=?,perf_requested_service_tier=?,perf_source=?,perf_evidence=?,
+            perf_unit=?,perf_call_count=?
+         WHERE kind=? AND inference_id=? AND thread_id=? AND session_id IS ? AND agent_id IS ?",
+            vec![
+                sample.completed_at.into(),
+                sample.account_id.clone().into(),
+                sample.account_display_name.clone().into(),
+                sample.model_id.clone().into(),
+                sample.sent_model.clone().into(),
+                sample.reported_model.clone().into(),
+                sample.effort.clone().into(),
+                sample.output_tokens.into(),
+                sample.ttft_millis.into(),
+                sample.decode_millis.into(),
+                sample.response_millis.into(),
+                sample.purpose.clone().into(),
+                enum_text(sample.usage_status)?.into(),
+                enum_text(sample.first_output_source)?.into(),
+                (sample.throughput_valid as i32).into(),
+                sample.requested_service_tier.clone().into(),
+                sample.source.into(),
+                sample.evidence.into(),
+                sample.unit.into(),
+                sample.call_count.into(),
+                kind.into(),
+                sample.call_id.clone().into(),
+                sample.thread_id.clone().into(),
+                sample.session_id.clone().into(),
+                sample.agent_id.clone().into(),
+            ],
+        ))
+        .await?;
+    anyhow::ensure!(
+        result.rows_affected() == 1,
+        "performance evidence has no matching call"
+    );
+    Ok(())
+}
+
+/// A current Native receipt already owns timing, attribution and output tokens.
+/// Store eligibility without duplicating those fields.
+pub(crate) async fn record_native(
+    db: &impl ConnectionTrait,
+    sample: &PerformanceSample,
+) -> Result<()> {
+    let result = db
+        .execute_raw(statement(
+            "UPDATE api_call_ledger SET perf_completed_at=call_completed_at,
+            perf_source='nativeApi',perf_evidence='measured',perf_unit='apiAttempt',
+            perf_usage_status=?,perf_throughput_valid=?,perf_native_columns=1
+         WHERE kind='native' AND inference_id=? AND thread_id=?
+           AND native_supplement_json IS NOT NULL",
+            vec![
+                enum_text(sample.usage_status)?.into(),
+                (sample.throughput_valid as i32).into(),
+                sample.call_id.clone().into(),
+                sample.thread_id.clone().into(),
+            ],
+        ))
+        .await?;
+    anyhow::ensure!(
+        result.rows_affected() == 1,
+        "Native performance evidence has no matching receipt"
+    );
     Ok(())
 }
 
@@ -125,15 +146,26 @@ pub async fn read_history(
     db: &impl ConnectionTrait,
     limit: u32,
 ) -> Result<Vec<PerformanceSampleRow>> {
+    // Bound each indexed stream before merging; eligibility is intentionally not
+    // pushed into this window (the summary uses the same global population).
     let rows = db.query_all_raw(statement(
-        "SELECT sample.*, json_extract(COALESCE(ledger.effective_observation_json, ledger.observation_json), '$.usage') AS agy_usage
-         FROM performance_samples AS sample
+        "WITH current_recent AS (
+             SELECT *, 0 AS fact_origin FROM call_performance_current_facts
+             ORDER BY completed_at DESC,thread_id DESC,call_id DESC,source LIMIT ?1
+         ), legacy_recent AS (
+             SELECT *, 1 AS fact_origin FROM call_performance_legacy_facts
+             ORDER BY completed_at DESC,thread_id DESC,call_id DESC,source LIMIT ?1
+         ), recent AS (
+             SELECT * FROM current_recent UNION ALL SELECT * FROM legacy_recent
+             ORDER BY completed_at DESC,thread_id DESC,call_id DESC,source,fact_origin LIMIT ?1
+         )
+         SELECT sample.*, json_extract(COALESCE(ledger.effective_observation_json, ledger.observation_json), '$.usage') AS agy_usage
+         FROM recent AS sample
          LEFT JOIN api_call_ledger AS ledger
            ON sample.source = 'agyLog' AND sample.evidence = 'measured'
           AND ledger.kind = 'acp' AND ledger.inference_id = sample.call_id
           AND ledger.thread_id = sample.thread_id
-         ORDER BY sample.completed_at DESC, sample.thread_id DESC, sample.call_id DESC
-         LIMIT ?",
+         ORDER BY sample.completed_at DESC,sample.thread_id DESC,sample.call_id DESC,sample.source,sample.fact_origin",
         vec![i64::from(limit.min(PERFORMANCE_SAMPLE_LIMIT as u32)).into()]
     )).await?;
     rows.iter()
@@ -217,14 +249,23 @@ pub async fn read_summary(
 ) -> Result<(Vec<PerformanceSummaryRow>, Vec<PerformanceSummaryRow>)> {
     let rows = db
         .query_all_raw(statement(
-            "WITH eligible AS (
+            "WITH current_recent AS (
+                SELECT *, 0 AS fact_origin FROM call_performance_current_facts
+                ORDER BY completed_at DESC,thread_id DESC,call_id DESC,source LIMIT ?1
+            ), legacy_recent AS (
+                SELECT *, 1 AS fact_origin FROM call_performance_legacy_facts
+                ORDER BY completed_at DESC,thread_id DESC,call_id DESC,source LIMIT ?1
+            ), recent AS (
+                SELECT * FROM current_recent UNION ALL SELECT * FROM legacy_recent
+                ORDER BY completed_at DESC,thread_id DESC,call_id DESC,source,fact_origin LIMIT ?1
+            ), eligible AS (
                 SELECT *, CASE WHEN source='agyLog' AND evidence='measured'
                     AND unit IN ('acpPrompt','acpGeneration') AND reported_model IS NOT NULL
                     AND TRIM(reported_model)<>'' THEN reported_model END AS agy_model
-                FROM performance_samples
+                FROM recent
                 WHERE account_id IS NOT NULL AND account_id<>''
                   AND throughput_valid=1 AND output_tokens>0 AND response_millis>0
-                  AND usage_status NOT IN ('invalid','legacyUnknown') AND evidence<>?
+                  AND usage_status NOT IN ('invalid','legacyUnknown') AND evidence<>?2
             ), scoped AS (
                 SELECT 0 AS scope, *, model_id AS summary_model FROM eligible
                 WHERE source IN ('nativeApi','legacyUnknown')
@@ -245,7 +286,10 @@ pub async fn read_summary(
             GROUP BY scope,account_id,summary_model,effort,requested_service_tier
             ORDER BY scope,account_id,summary_model,effort IS NOT NULL,effort,
                      requested_service_tier IS NOT NULL,requested_service_tier",
-            vec![EVIDENCE_ESTIMATED.into()],
+            vec![
+                (PERFORMANCE_SAMPLE_LIMIT as i64).into(),
+                EVIDENCE_ESTIMATED.into(),
+            ],
         ))
         .await?;
     let mut native = Vec::new();
@@ -259,18 +303,6 @@ pub async fn read_summary(
         }
     }
     Ok((display, native))
-}
-
-/// 裁剪到固定上限；调用方与其它统计共用一个批次事务提交。
-pub async fn trim(db: &impl ConnectionTrait) -> Result<()> {
-    db.execute_raw(statement(
-        "DELETE FROM performance_samples WHERE (thread_id,call_id) IN (
-           SELECT thread_id,call_id FROM performance_samples
-           ORDER BY completed_at DESC,thread_id DESC,call_id DESC LIMIT -1 OFFSET ?)",
-        vec![(PERFORMANCE_SAMPLE_LIMIT as i64).into()],
-    ))
-    .await?;
-    Ok(())
 }
 
 fn performance_summary_row(row: &QueryResult) -> Result<PerformanceSummaryRow> {

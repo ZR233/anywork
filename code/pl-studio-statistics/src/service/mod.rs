@@ -286,8 +286,8 @@ impl ServiceInner {
 
     /// Synchronously admits one durable [`StatisticsFact`] bound to this lease.
     ///
-    /// Never awaits SQL or executes callbacks. Rejections record a bounded non-blocking
-    /// admission gap with the exact reason and record ID (never masquerading as `LiveGap`).
+    /// Never awaits SQL or executes callbacks. Rejections count typed, process-local
+    /// admission losses without persisting new gap tickets or masquerading as `LiveGap`.
     fn submit_fact(
         &self,
         lease: &Arc<Lease>,

@@ -90,10 +90,10 @@ pub async fn ensure_thread_owner(
                 SELECT session_id,agent_id FROM legacy_call_usage_summary
                  WHERE thread_id=? AND session_id IS NOT NULL AND agent_id IS NOT NULL LIMIT 1)
              UNION ALL SELECT session_id,agent_id FROM (
-                SELECT session_id,agent_id FROM call_usage_totals
+                SELECT session_id,agent_id FROM legacy_usage_carry
                  WHERE thread_id=? AND session_id IS NOT NULL AND agent_id IS NOT NULL LIMIT 1)
              UNION ALL SELECT session_id,agent_id FROM (
-                SELECT session_id,agent_id FROM performance_samples
+                SELECT session_id,agent_id FROM legacy_performance_evidence
                  WHERE thread_id=? AND session_id IS NOT NULL AND agent_id IS NOT NULL LIMIT 1)",
             vec![
                 thread_id.into(),
