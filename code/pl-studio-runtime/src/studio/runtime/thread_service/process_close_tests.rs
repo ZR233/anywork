@@ -28,7 +28,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const DROP_GATE: &str = "DROP TRIGGER IF EXISTS hold_original_exec_terminal";
 const MODEL: &str = "standalone-model";
 const START_COMMAND: &str = r#"
-    local pid = tools.exec({command="printf stdout; printf stderr >&2"})
+    local pid = tools.exec({purpose='验证命令执行与输出', command="printf stdout; printf stderr >&2"})
     local waited = proc.wait(pid)
     assert(waited.code == 0, "process wait receipt: " .. json.encode(waited))
     return 'original command observed'
@@ -444,7 +444,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
     const DROP_REPAIR_GATE: &str = "DROP TRIGGER IF EXISTS hold_descriptor_repair";
     const GATED_COMMAND: &str = r#"
         local pid = tools.exec({
-            command="printf stdout; printf stderr >&2; read -r release",
+            purpose='验证命令执行与输出', command="printf stdout; printf stderr >&2; read -r release",
             interactive=true
         })
         local waited = proc.wait(pid)

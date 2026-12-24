@@ -41,6 +41,12 @@ pub fn publish_event_resources(
         .unwrap_or_default();
     match name {
         "exec" | "exec_command" => {
+            if name == "exec"
+                && let Some(purpose) = args.get("purpose").and_then(Value::as_str)
+                && !purpose.trim().is_empty()
+            {
+                fields.insert("purpose".into(), json!(purpose));
+            }
             if let Some(command) = args["command"].as_str().or_else(|| args.as_str()) {
                 fields.insert("command".into(), json!(command));
                 fields.remove("arguments");
@@ -49,7 +55,7 @@ pub fn publish_event_resources(
             let data_fields = fields.get("data").unwrap_or(&Value::Null);
             let execution = &data_fields["execution"];
             let cwd = execution
-                .get("resolvedCwd")
+                .get("cwd")
                 .or_else(|| args.get("cwd"))
                 .cloned()
                 .unwrap_or(Value::Null);

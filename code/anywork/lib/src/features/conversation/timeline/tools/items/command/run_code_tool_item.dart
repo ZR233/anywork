@@ -42,7 +42,6 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
       const TimelineToolIcon.data(
         Icons.code,
         activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
-        preserveWhenIssue: true,
       );
 
   @override
@@ -83,7 +82,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
         value: {'id': String(), 'status': 'queued' || 'running'},
       ) =>
         l10n.promptAccepted,
-      _ => l10n.timelineToolStateCompleted,
+      _ => null,
     },
     'queued' => l10n.timelineToolStateQueued,
     'running' ||

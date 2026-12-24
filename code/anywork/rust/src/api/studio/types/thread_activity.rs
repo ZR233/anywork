@@ -65,6 +65,8 @@ pub struct BridgeThreadActivityToolEntry {
     pub output_preview: Option<String>,
     pub name: String,
     pub summary: String,
+    pub purpose: Option<String>,
+    pub cwd: Option<String>,
     pub arguments: BridgeThreadActivityArguments,
     pub state: BridgeThreadActivityToolState,
     pub ordinal: Option<u64>,

@@ -473,29 +473,96 @@ Widget agentInfoNativeBackgroundAndChildren() => _shell(
         callId: 'call-run-code',
         kind: AgentBackgroundTaskKind.program,
         name: 'run_code',
-        summary: 'chromium --version',
+        summary: '检查截图浏览器环境',
         state: AgentBackgroundTaskState.running,
         domain: 'host',
         wakeIntervalMs: -1,
         startedAtMs: 142_000,
-        arguments: '{"code":"exec({command = \'chromium --version\'})"}',
+        arguments: 'return proc.wait(tools.exec{command="chromium --version", purpose="确认截图浏览器版本", domain="host"})',
       ),
       AgentBackgroundTaskViewData(
         identity: 'pid-chromium',
         callId: 'call-exec',
         kind: AgentBackgroundTaskKind.process,
         name: 'exec',
-        summary: 'chromium --version',
+        summary: '确认截图浏览器版本',
         state: AgentBackgroundTaskState.running,
         domain: 'host',
         originProgramId: 'program-check',
         startedAtMs: 142_000,
-        arguments: '{"command":"chromium --version"}',
+        arguments: 'chromium --version',
         outputPreview: 'Chromium 135.0.7049.52',
       ),
     ],
   ),
   acp: false,
+);
+
+const _purposeProcess = AgentBackgroundTaskViewData(
+  identity: 'process-verify-order-summary',
+  callId: 'exec-verify-order-summary',
+  kind: AgentBackgroundTaskKind.process,
+  name: 'exec',
+  summary: '验证订单汇总在窄窗口下的显示',
+  state: AgentBackgroundTaskState.running,
+  domain: 'workspace',
+  originProgramId: 'program-check-order-summary',
+  arguments: 'cargo flutter test --no-pub test/ui/order_summary_test.dart --plain-name "订单汇总保留金额与状态"',
+  workingDirectory: '/workspace/星河工作台',
+  outputPreview: '00:02 +7: 订单汇总保留金额与状态\n正在检查 360px 窄窗口布局…',
+  startedAtMs: 142_000,
+);
+
+@Preview(
+  name: 'EXEC-purpose-sidebar · 右栏进程 · 目的收起',
+  group: 'EXEC-purpose · 命令目的',
+  size: Size(440, 820),
+)
+Widget agentInfoPurposeProcessCollapsed() => _host(
+  AgentInfoPanelView(
+    data: _nativeRoot,
+    backgroundTasks: const [_purposeProcess],
+    now: () => DateTime.fromMillisecondsSinceEpoch(148_000),
+  ),
+);
+
+@Preview(
+  name: 'EXEC-purpose-sidebar-expanded · 右栏进程 · 完整命令与输出',
+  group: 'EXEC-purpose · 命令目的',
+  size: Size(560, 920),
+)
+Widget agentInfoPurposeProcessExpanded() => _host(
+  AgentInfoPanelView(
+    data: _nativeRoot,
+    backgroundTasks: const [_purposeProcess],
+    initiallyExpandBackgroundTasks: true,
+    now: () => DateTime.fromMillisecondsSinceEpoch(148_000),
+  ),
+);
+
+@Preview(
+  name: 'EXEC-purpose-sidebar-host · 右栏进程 · 主机标记',
+  group: 'EXEC-purpose · 命令目的',
+  size: Size(440, 820),
+)
+Widget agentInfoPurposeHostProcess() => _host(
+  AgentInfoPanelView(
+    data: _acpFull,
+    backgroundTasks: const [
+      AgentBackgroundTaskViewData(
+        identity: 'process-chromium-version',
+        callId: 'host-mcp-exec-chromium',
+        kind: AgentBackgroundTaskKind.process,
+        name: 'exec',
+        summary: '确认截图浏览器版本',
+        state: AgentBackgroundTaskState.running,
+        domain: 'host',
+        arguments: 'chromium --version',
+        outputPreview: 'Chromium 135.0.7049.52',
+      ),
+    ],
+    initiallyExpandBackgroundTasks: true,
+  ),
 );
 
 @Preview(

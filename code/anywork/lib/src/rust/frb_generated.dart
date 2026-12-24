@@ -23024,8 +23024,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 17)
-      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    if (arr.length != 19)
+      throw Exception('unexpected arr length: expect 19 but see ${arr.length}');
     return BridgeThreadActivityToolEntry(
       callId: dco_decode_String(arr[0]),
       taskId: dco_decode_opt_String(arr[1]),
@@ -23038,13 +23038,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       outputPreview: dco_decode_opt_String(arr[8]),
       name: dco_decode_String(arr[9]),
       summary: dco_decode_String(arr[10]),
-      arguments: dco_decode_bridge_thread_activity_arguments(arr[11]),
-      state: dco_decode_bridge_thread_activity_tool_state(arr[12]),
-      ordinal: dco_decode_opt_box_autoadd_u_64(arr[13]),
-      startedAt: dco_decode_opt_box_autoadd_i_64(arr[14]),
-      wait: dco_decode_opt_box_autoadd_bridge_thread_wait_presentation(arr[15]),
+      purpose: dco_decode_opt_String(arr[11]),
+      cwd: dco_decode_opt_String(arr[12]),
+      arguments: dco_decode_bridge_thread_activity_arguments(arr[13]),
+      state: dco_decode_bridge_thread_activity_tool_state(arr[14]),
+      ordinal: dco_decode_opt_box_autoadd_u_64(arr[15]),
+      startedAt: dco_decode_opt_box_autoadd_i_64(arr[16]),
+      wait: dco_decode_opt_box_autoadd_bridge_thread_wait_presentation(arr[17]),
       backgroundExecution:
-          dco_decode_opt_box_autoadd_bridge_tool_execution_metadata(arr[16]),
+          dco_decode_opt_box_autoadd_bridge_tool_execution_metadata(arr[18]),
     );
   }
 
@@ -44387,6 +44389,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_outputPreview = sse_decode_opt_String(deserializer);
     var var_name = sse_decode_String(deserializer);
     var var_summary = sse_decode_String(deserializer);
+    var var_purpose = sse_decode_opt_String(deserializer);
+    var var_cwd = sse_decode_opt_String(deserializer);
     var var_arguments = sse_decode_bridge_thread_activity_arguments(
       deserializer,
     );
@@ -44410,6 +44414,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       outputPreview: var_outputPreview,
       name: var_name,
       summary: var_summary,
+      purpose: var_purpose,
+      cwd: var_cwd,
       arguments: var_arguments,
       state: var_state,
       ordinal: var_ordinal,
@@ -65714,6 +65720,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.outputPreview, serializer);
     sse_encode_String(self.name, serializer);
     sse_encode_String(self.summary, serializer);
+    sse_encode_opt_String(self.purpose, serializer);
+    sse_encode_opt_String(self.cwd, serializer);
     sse_encode_bridge_thread_activity_arguments(self.arguments, serializer);
     sse_encode_bridge_thread_activity_tool_state(self.state, serializer);
     sse_encode_opt_box_autoadd_u_64(self.ordinal, serializer);

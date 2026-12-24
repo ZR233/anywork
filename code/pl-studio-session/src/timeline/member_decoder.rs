@@ -113,6 +113,20 @@ fn decode_tool_call_member(
     let call_id = call_id.to_owned();
     let tool_name = tool_name.to_owned();
     let arguments = content_text(envelope, "arguments");
+    let summary = if envelope.meta.presentation_contract.as_deref() == Some("builtin.exec@3") {
+        content_text(envelope, "purpose")
+            .filter(|purpose| !purpose.trim().is_empty())
+            .or_else(|| {
+                let args: Value = serde_json::from_str(arguments.as_deref()?).ok()?;
+                args.get("purpose")
+                    .and_then(Value::as_str)
+                    .filter(|purpose| !purpose.trim().is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| tool_name.clone())
+    } else {
+        tool_name.clone()
+    };
     let result_preview = content_text(envelope, "result");
     let wait_json = envelope
         .data
@@ -135,7 +149,7 @@ fn decode_tool_call_member(
             || tool_status(&record.kind, &envelope.meta.state, &envelope.data).to_owned(),
             |head| head.status.clone(),
         ),
-        summary: tool_name,
+        summary,
         arguments,
         result_preview,
         payload_json: record.payload_json.clone(),

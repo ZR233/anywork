@@ -294,7 +294,7 @@ async fn revoked_workspace_lease_blocks_spawn_after_preparation_and_leaves_host_
     };
     let mut workspace_call = Box::pin(invoke(
         "workspace",
-        json!({"command":"printf executed > forbidden"}),
+        json!({"purpose":"验证命令生命周期","command":"printf executed > forbidden"}),
     ));
     tokio::select! {
         result = &mut workspace_call => panic!("workspace call finished before preparation: {result:?}"),
@@ -317,7 +317,11 @@ async fn revoked_workspace_lease_blocks_spawn_after_preparation_and_leaves_host_
     assert_eq!(workspace_backend.starts.load(Ordering::SeqCst), 0);
     assert!(!workspace.path().join("forbidden").exists());
 
-    let host_output = invoke("host", json!({"command":"printf host", "domain":"host"})).await?;
+    let host_output = invoke(
+        "host",
+        json!({"purpose":"验证命令生命周期","command":"printf host", "domain":"host"}),
+    )
+    .await?;
     let data = host_output.data().unwrap();
     let details = host_output.details().unwrap();
     assert_eq!(data["domain"], "host");
@@ -352,15 +356,15 @@ async fn lua_exec_returns_pid_before_start_and_keeps_capacity_until_settlement()
         let thread = start_program(
             "command-startup",
             r#"
-            local valid, invalid = pcall(tools.exec, {command="touch invalid-launch", timeoutMs=0})
+            local valid, invalid = pcall(tools.exec, {purpose='验证命令执行与输出', command="touch invalid-launch", timeoutMs=0})
             assert(not valid and invalid.code == "invalid_argument", json.encode(invalid))
             local pid = tools.exec(args)
             assert(type(pid) == "string")
-            local ok, err = pcall(tools.exec, {command="touch extra-launch"})
+            local ok, err = pcall(tools.exec, {purpose='验证命令执行与输出', command="touch extra-launch"})
             assert(not ok and err.code == "capacity_unavailable", json.encode(err))
             return {pid=pid}
             "#,
-            json!({"command":"printf 'once\n' > launches; printf ready; printf diagnostic >&2", "timeoutMs": if case == "expired" {2000} else {10000}}),
+            json!({"purpose":"验证命令生命周期","command":"printf 'once\n' > launches; printf ready; printf diagnostic >&2", "timeoutMs": if case == "expired" {2000} else {10000}}),
             [gated_exec(backend.clone(), manager.clone(), archive.clone())],
         ).await;
         let runner = tokio::spawn({
@@ -473,7 +477,7 @@ async fn two_lua_exec_calls_start_before_either_process_is_released() {
     let manager = Arc::new(CommandProcessManager::unbound());
     let thread = start_program(
         "parallel-command",
-        "local a=tools.exec({command='printf first'}); local b=tools.exec({command='printf second'}); return {a=a,b=b}",
+        "local a=tools.exec({purpose='验证命令执行与输出', command='printf first'}); local b=tools.exec({purpose='验证命令执行与输出', command='printf second'}); return {a=a,b=b}",
         json!({}),
         [gated_exec(
             backend.clone(),

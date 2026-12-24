@@ -70,7 +70,7 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
         program_reply(
             "exec",
             "ordinary-stat",
-            json!({"command":"test -f tracked.txt && printf tracked-ok"}),
+            json!({"purpose":"验证工作区文件及语言服务环境","command":"test -f tracked.txt && printf tracked-ok"}),
         ),
     );
     after(
@@ -83,7 +83,7 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
         program_reply(
             "exec",
             "repair-file",
-            json!({"command":format!(
+            json!({"purpose":"验证工作区文件及语言服务环境","command":format!(
                 "python3 - <<'PY'\nfrom pathlib import Path\nPath({}).write_text({})\nprint({})\nPY",
                 serde_json::to_string(REPAIR_PATH).unwrap(),
                 serde_json::to_string(configuration).unwrap(),

@@ -24,6 +24,99 @@ pub fn history_display_head(
             let status = tool_status(&record.kind, &meta.state, data);
             let output = &data["state"]["output"];
             let mut preview = serde_json::Map::new();
+            let contract = meta.presentation_contract.as_deref();
+            let tool_name = record
+                .tool_name
+                .as_deref()
+                .or_else(|| meta.tool.as_ref().map(|tool| tool.name.as_str()));
+            let is_exec = matches!(contract, Some("builtin.exec@3" | "builtin.exec@2"))
+                || (matches!(contract, None | Some(""))
+                    && matches!(tool_name, Some("exec" | "exec_command")));
+            let has_input_target = is_exec
+                || matches!(
+                    contract,
+                    Some(
+                        "builtin.deepseek_web_search@1"
+                            | "builtin.lsp_query@1"
+                            | "builtin.lsp_capabilities@1"
+                    )
+                );
+            let args = has_input_target
+                .then(|| {
+                    envelope
+                        .fields
+                        .get("arguments")
+                        .and_then(Value::as_str)
+                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                })
+                .flatten();
+            if is_exec {
+                if let Some(purpose) = envelope
+                    .fields
+                    .get("purpose")
+                    .or_else(|| args.as_ref()?.get("purpose"))
+                    .and_then(Value::as_str)
+                    .filter(|purpose| !purpose.trim().is_empty())
+                {
+                    preview.insert(
+                        "purpose".into(),
+                        json!(purpose.chars().take(200).collect::<String>()),
+                    );
+                } else if let Some(command) = envelope
+                    .fields
+                    .get("command")
+                    .or_else(|| args.as_ref()?.get("command"))
+                    .and_then(Value::as_str)
+                    .filter(|command| !command.trim().is_empty())
+                {
+                    preview.insert(
+                        "command".into(),
+                        json!(command.chars().take(200).collect::<String>()),
+                    );
+                }
+                if let Some(domain) = data
+                    .get("execution")
+                    .and_then(|execution| execution.get("domain"))
+                    .or_else(|| envelope.fields.get("domain"))
+                    .or_else(|| args.as_ref()?.get("domain"))
+                    .and_then(Value::as_str)
+                    .filter(|domain| !domain.trim().is_empty())
+                {
+                    preview.insert("domain".into(), json!(domain));
+                }
+            }
+            if contract == Some("builtin.deepseek_web_search@1")
+                && let Some(queries) = args.as_ref().and_then(|args| args["queries"].as_array())
+            {
+                let mut queries = queries.iter().filter_map(head_target_text);
+                if let Some(first) = queries.next() {
+                    let count = 1 + queries.count();
+                    preview.insert("query".into(), json!(first));
+                    preview.insert("queryCount".into(), json!(count));
+                }
+            }
+            if matches!(
+                contract,
+                Some("builtin.lsp_query@1" | "builtin.lsp_capabilities@1")
+            ) && let Some(args) = &args
+            {
+                for key in ["operation", "query", "languageId"] {
+                    if let Some(text) = args.get(key).and_then(head_target_text) {
+                        preview.insert(key.into(), json!(text));
+                    }
+                }
+                if let Some(path) = args.get("filePath").and_then(Value::as_str) {
+                    // Retain the basename even when a remote absolute path is very long.
+                    let tail = path.trim().chars().rev().take(200).collect::<Vec<_>>();
+                    let path = tail.into_iter().rev().collect::<String>();
+                    if !path.is_empty() {
+                        preview.insert("filePath".into(), json!(path));
+                    }
+                }
+                if let Some(line) = args.get("line").and_then(Value::as_u64) {
+                    preview.insert("line".into(), json!(line));
+                }
+            }
             if let Some(exit_code) = output["exitCode"].as_i64() {
                 preview.insert("exitCode".into(), json!(exit_code));
             }
@@ -87,6 +180,11 @@ pub fn history_display_head(
         status: status.to_owned(),
         preview,
     })
+}
+
+fn head_target_text(value: &Value) -> Option<String> {
+    let line = value.as_str()?.split('\n').next()?.trim();
+    (!line.is_empty()).then(|| line.chars().take(200).collect())
 }
 
 pub fn prepare_product_history(

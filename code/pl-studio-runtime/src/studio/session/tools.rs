@@ -530,8 +530,8 @@ mod tests {
                 "start" => (
                     "host-command",
                     r#"
-                    local host = tools.exec({domain="host", command="cat; printf host-done", interactive=true, timeoutMs=30000})
-                    local workspace = tools.exec({command="printf workspace-private"})
+                    local host = tools.exec({purpose='验证命令执行与输出', domain="host", command="cat; printf host-done", interactive=true, timeoutMs=30000})
+                    local workspace = tools.exec({purpose='验证命令执行与输出', command="printf workspace-private"})
                     assert(proc.wait(workspace).stdout == "workspace-private")
                     return {host = host, workspace = workspace}
                     "#,
@@ -552,7 +552,7 @@ mod tests {
                 "denied" => (
                     "revoked-workspace",
                     r#"
-                    local admitted, pid = pcall(tools.exec, {command="printf forbidden > denied", timeoutMs=10000})
+                    local admitted, pid = pcall(tools.exec, {purpose='验证命令执行与输出', command="printf forbidden > denied", timeoutMs=10000})
                     assert(not admitted or proc.wait(pid).status == "failed")
                     local function denied(operation, ...)
                         local ok, err = pcall(operation, ...)

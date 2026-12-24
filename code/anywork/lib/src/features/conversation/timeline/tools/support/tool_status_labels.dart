@@ -37,6 +37,42 @@ bool isTimelineToolIssue(String status) =>
 bool isTimelineToolStopped(String status) =>
     timelineStoppedStatuses.contains(status);
 
+/// Compact lifecycle metadata, separate from the operation's target. A receipt
+/// or background start remains visible; only a real successful end is silent.
+String? toolRowState(AppLocalizations l10n, TimelineToolPresentation item) {
+  if (isTimelineToolIssue(item.statusString)) {
+    final reason =
+        toolFirstLine(item.error) ??
+        (item.acpResult?.isError == true
+            ? toolFirstLine(item.acpResult?.text)
+            : null);
+    if (reason != null) {
+      final short = String.fromCharCodes(reason.runes.take(80));
+      return short == reason ? short : '$short…';
+    }
+  }
+  return switch (item.statusString) {
+    'succeeded' || 'completed' || 'unknown' => null,
+    'queued' || 'pending' => l10n.timelineToolStateQueued,
+    'running' ||
+    'streaming' ||
+    'started' ||
+    'approved' ||
+    'inProgress' => l10n.timelineToolStateRunning,
+    'failed' => l10n.toolStatusFailed,
+    'denied' => l10n.toolStatusDenied,
+    'cancelled' => l10n.toolStatusCancelled,
+    'interrupted' => l10n.timelineToolStateInterrupted,
+    'budgetLimited' => l10n.timelineToolStateBudgetLimited,
+    'waiting' => l10n.timelineToolStateWaiting,
+    'cancelling' => l10n.toolStatusCancelling,
+    'awaitingApproval' || 'waitingApproval' => l10n.toolStatusAwaitingApproval,
+    'backgroundStarted' => l10n.timelineToolStateBackgroundStarted,
+    'backgrounded' => l10n.timelineToolStateBackgrounded,
+    _ => item.statusString.trim().isEmpty ? null : item.statusString,
+  };
+}
+
 /// Selects a tool's action wording without treating queued, stopped or unknown
 /// states as successful completion. Those states use the full status title.
 String? toolLifecycleVerb(

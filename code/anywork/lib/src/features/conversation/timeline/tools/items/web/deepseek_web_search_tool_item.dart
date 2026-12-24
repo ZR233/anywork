@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
+import '../../../../../../shared/typed_json.dart';
 import '../../../state/tool_presentation.dart';
 import '../../support/structured_tool_adapter.dart';
 import '../../support/tool_detail_values.dart';
@@ -32,6 +33,27 @@ class DeepseekWebSearchToolItem extends StructuredTimelineToolAdapter {
   @override
   TimelineToolIcon buildIcon(TimelineToolItemContext context) =>
       const TimelineToolIcon.data(Icons.search);
+
+  @override
+  String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
+    final args = decodeJsonObject(item.arguments);
+    final queries = args['queries'];
+    if (queries is! List) {
+      final first = toolFirstLine(jsonStringValue(args['query']));
+      if (first == null) return null;
+      final count = args['queryCount'];
+      return count is int && count > 1 ? '$first · +${count - 1}' : first;
+    }
+    final text = queries
+        .whereType<String>()
+        .map(toolFirstLine)
+        .nonNulls
+        .toList();
+    if (text.isEmpty) return null;
+    return text.length == 1
+        ? text.first
+        : '${text.first} · +${text.length - 1}';
+  }
 
   @override
   String? verb(AppLocalizations l10n, TimelineToolPresentation item) =>

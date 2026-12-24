@@ -875,7 +875,7 @@ async fn studio_exec_and_patch_programs_reuse_the_reference_on_both_protocols() 
                 let item = index / 2;
                 let code = if index % 2 == 0 {
                     format!(
-                        "local p = proc.wait(tools.exec{{command='cat item-{item}'}}); assert(p.code == 0); return p.stdout"
+                        "local p = proc.wait(tools.exec{{purpose='验证命令执行与输出', command='cat item-{item}'}}); assert(p.code == 0); return p.stdout"
                     )
                 } else {
                     let next = item + 1;
@@ -1026,8 +1026,43 @@ async fn studio_exec_and_patch_programs_reuse_the_reference_on_both_protocols() 
                 1
             );
             assert!(wire.contains("id: exec") && wire.contains("id: apply_patch"));
-            assert!(wire.contains("args: {command: string"));
-            assert!(wire.contains("timeoutMs?: integer"));
+            assert_eq!(wire.matches("id: exec\\n").count(), 1, "{wire}");
+            let exec = wire
+                .split_once("id: exec\\n")
+                .with_context(|| format!("resident exec declaration missing from request: {wire}"))?
+                .1
+                .split("\\nid: ")
+                .next()
+                .context("resident exec entry")?;
+            let signature = exec
+                .split_once("args: ")
+                .with_context(|| {
+                    format!("resident exec argument signature missing; actual exec entry: {exec}")
+                })?
+                .1
+                .split("\\n")
+                .next()
+                .context("resident exec signature line")?;
+            assert!(signature.starts_with('{'), "{signature}");
+            for required in ["command: string", "purpose: string"] {
+                assert_eq!(signature.matches(required).count(), 1, "{signature}");
+            }
+            assert!(signature.contains("timeoutMs?: integer"), "{signature}");
+            for optional in [
+                "cwd?: string",
+                "domain?: string",
+                "interactive?: boolean",
+                "maxOutputBytes?: integer",
+            ] {
+                assert!(signature.contains(optional), "{signature}");
+            }
+            assert!(signature.contains("minLength=1"), "{signature}");
+            assert!(
+                signature.contains("One-line action and goal."),
+                "{signature}"
+            );
+            assert!(signature.ends_with("(closed)"), "{signature}");
+            assert!(!signature.contains("pattern="), "{signature}");
             let tools = request.body["tools"]
                 .as_array()
                 .context("top-level tools")?;
