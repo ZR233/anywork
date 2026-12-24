@@ -90,6 +90,89 @@ List<String> _ids(TimelineDisplayLease lease) => [
 ];
 
 void main() {
+  testWidgets('only the last report gets actions once its turn completes', (
+    tester,
+  ) async {
+    final (:graph, :feed) = await _openTimeline(tester, 'final-report');
+    final lease = graph.timeline.lease(_threadId)!;
+    TimelineAssistantText report(int seq) => TimelineAssistantText(
+      id: 'msg:$seq',
+      seq: seq,
+      turnId: 'turn',
+      channel: 'final',
+      text: 'report $seq',
+      outcome: 'completed',
+      isFinalTurnDelivery: true,
+    );
+    const done = TimelineTurnOutcome(
+      id: 'msg:4',
+      seq: 4,
+      turnId: 'turn',
+      outcome: 'completed',
+      occurredAtMs: 1700000000000,
+    );
+    ChatItemPresentation row(int i) =>
+        chatItemPresentationOf(lease.controller.messages[i])!;
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineReset(
+        items: [report(2), report(3)],
+        hasMoreOlder: true,
+        olderCursor: 'older',
+        revision: 10,
+      ),
+      () => lease.loadedCount == 2,
+      'running',
+    );
+    expect(row(0).showsTextCopy, isFalse);
+    expect(row(1).showsTextCopy, isFalse);
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineAppend(items: const [done]),
+      () => row(1).showsTextCopy,
+      'completed',
+    );
+    expect(row(1).completedAt?.millisecondsSinceEpoch, done.occurredAtMs);
+    expect(row(0).showsTextCopy, isFalse);
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelinePrependOlder(items: [report(1)], hasMoreOlder: false),
+      () => lease.loadedCount == 3,
+      'older',
+    );
+    expect(row(0).showsTextCopy, isFalse);
+    expect(row(2).showsTextCopy, isTrue);
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineReset(
+        items: [done, report(2)],
+        hasMoreOlder: false,
+        revision: 11,
+      ),
+      () => lease.loadedCount == 1,
+      'cold',
+    );
+    expect(row(0).showsTextCopy, isTrue);
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineAppend(items: [report(3)]),
+      () => lease.loadedCount == 2,
+      'last',
+    );
+    expect(row(0).showsTextCopy, isFalse);
+    expect(row(1).showsTextCopy, isTrue);
+  });
+
   testWidgets('an undisplayed boundary prevents cold and live pairing', (
     tester,
   ) async {

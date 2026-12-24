@@ -13,6 +13,7 @@ import 'timeline_resource_reader.dart';
 import '../state/timeline_display_unit.dart';
 import '../state/timeline_resource_handoff.dart';
 import 'content_layout_witness.dart';
+import 'message_actions.dart';
 import 'timeline_activity_row.dart';
 import 'timeline_expandable_item.dart';
 
@@ -37,6 +38,8 @@ class TimelineResourceRangeView extends StatefulWidget {
     this.reader,
     this.disclosed = false,
     this.showCopy = true,
+    this.messageActions = false,
+    this.completedAt,
     this.summary = false,
     this.maxBodyHeight,
     this.bodyBuilder,
@@ -56,6 +59,8 @@ class TimelineResourceRangeView extends StatefulWidget {
   final TimelineResourceReader? reader;
   final bool disclosed;
   final bool showCopy;
+  final bool messageActions;
+  final DateTime? completedAt;
   final bool summary;
   final double? maxBodyHeight;
   final Widget Function(String)? bodyBuilder;
@@ -358,7 +363,8 @@ class _TimelineResourceRangeState extends State<TimelineResourceRangeView> {
         text != null &&
         text.isNotEmpty &&
         (resource == null || page != null);
-    final openBody = Column(
+    final inlineCopy = canCopy && !widget.messageActions;
+    Widget openBody = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (page != null &&
@@ -383,7 +389,7 @@ class _TimelineResourceRangeState extends State<TimelineResourceRangeView> {
             const LinearProgressIndicator(minHeight: 1)
           else if (!_active && page == null)
             Text(context.l10n.timelineToolDeferredReason),
-        if (hasNext || canCopy)
+        if (hasNext || inlineCopy)
           Wrap(
             alignment: widget.frameBody == null
                 ? WrapAlignment.start
@@ -400,7 +406,7 @@ class _TimelineResourceRangeState extends State<TimelineResourceRangeView> {
                       : null,
                   child: const Text('下一段'),
                 ),
-              if (canCopy)
+              if (inlineCopy)
                 IconButton(
                   key: StudioDriverKeys.timelineContentCopyWindow(
                     widget.itemId,
@@ -420,6 +426,21 @@ class _TimelineResourceRangeState extends State<TimelineResourceRangeView> {
           ),
       ],
     );
+    if (canCopy &&
+        widget.messageActions &&
+        (widget.isDisplayActive?.call() ?? true) &&
+        (resource == null || _active)) {
+      openBody = MessageActions(
+        buttonKey: StudioDriverKeys.timelineContentCopyWindow(
+          widget.itemId,
+          widget.field,
+        ),
+        text: text,
+        completedAt: widget.completedAt,
+        trailing: widget.frameBody != null,
+        child: openBody,
+      );
+    }
     final child = widget.disclosed
         ? openBody
         : TimelineExpandableItem(

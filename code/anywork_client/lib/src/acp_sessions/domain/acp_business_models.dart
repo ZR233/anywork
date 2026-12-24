@@ -456,6 +456,16 @@ sealed class AcpEntryChangeView {
   final int index;
 }
 
+final class AcpFinalTextEntryChangeView extends AcpEntryChangeView {
+  const AcpFinalTextEntryChangeView({
+    required super.index,
+    required this.part,
+    required this.completedAt,
+  });
+  final int part;
+  final DateTime completedAt;
+}
+
 final class AcpMessageEntryChangeView extends AcpEntryChangeView {
   AcpMessageEntryChangeView({
     required super.index,

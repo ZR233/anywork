@@ -812,6 +812,7 @@ abstract final class TimelinePreviewFixtures {
   static const _copyBodies = {
     'preview-copy-event-1': '排查连接池获取超时后未及时释放句柄的问题，并补齐取消安全测试。',
     'preview-copy-event-2': '已定位到忙碌重试循环没有及时响应取消信号，正在验证超时后的资源释放。',
+    'preview-copy-event-3': '取消信号已接入重试循环。接下来会分别检查超时和主动取消两种情况。',
     'preview-copy-event-4': '已修复连接池取消后未及时释放句柄的问题。超时和取消两条路径均已通过回归测试。',
   };
 
@@ -819,6 +820,7 @@ abstract final class TimelinePreviewFixtures {
     _copyActionMessage(1, ThreadTextChannel.user),
     _copyActionMessage(2, ThreadTextChannel.commentary),
     timelineFeedMessage(runEntry('copy-work', 3, count: 3)),
+    _copyActionMessage(3, ThreadTextChannel.commentary),
     _copyActionMessage(4, ThreadTextChannel.finalAnswer),
   ];
 
@@ -834,6 +836,9 @@ abstract final class TimelinePreviewFixtures {
         type: 'text',
         authorId: channel == ThreadTextChannel.user ? 'user' : 'assistant',
         finalTurnDelivery: channel == ThreadTextChannel.finalAnswer,
+        completedAt: channel == ThreadTextChannel.finalAnswer
+            ? DateTime.now().copyWith(hour: 14, minute: 32)
+            : null,
         data: const {},
         bodies: [
           ChatBodyPresentation(

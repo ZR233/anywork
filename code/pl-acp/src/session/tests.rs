@@ -477,6 +477,7 @@ fn remote_display_updates(changes: Vec<EntryChange>) -> Vec<SessionNotification>
     let mut result = Vec::new();
     for change in changes {
         match change {
+            EntryChange::FinalText { .. } => {}
             EntryChange::Message {
                 kind: EntryKind::User,
                 ..
@@ -2590,6 +2591,9 @@ async fn reattach_reads_folded_tools_at_its_cut_then_live_updates_and_preserves_
                 vec![chunk("answer"), chunk("after the tool")]
             )]
         );
+        assert!(
+            matches!(entry_page(&mut restored).await.as_slice(), [EntryChange::FinalText {index: 2, part: 0, completed_at_ms}] if *completed_at_ms > 0)
+        );
         assert!(matches!(
             receive(&mut restored).await,
             Event::Completed(done) if done.run == run && done.completion_sequence == 1
@@ -4187,6 +4191,11 @@ async fn reattach_recovers_a_completion_after_a_lost_submit_reply_before_ready()
             ));
         }
         assert_eq!(entry_page(&mut restored).await, history);
+        if !newer_active_at_cut {
+            assert!(
+                matches!(entry_page(&mut restored).await.as_slice(), [EntryChange::FinalText {index: 1, part: 0, completed_at_ms}] if *completed_at_ms > 0)
+            );
+        }
         let Event::Completed(recovered) = receive(&mut restored).await else {
             panic!("the lost completion must be delivered before Ready");
         };
@@ -4236,6 +4245,9 @@ async fn reattach_recovers_a_completion_after_a_lost_submit_reply_before_ready()
             EntryKind::Text,
             vec![chunk("output after reattachment")],
         ));
+        assert!(
+            matches!(live_entries.pop(), Some(EntryChange::FinalText {index: 3, part: 0, completed_at_ms}) if completed_at_ms > 0)
+        );
         assert_eq!(live_entries, expected);
         assert_eq!(live.run, next_run);
         assert_eq!(live.completion_sequence, 2);
@@ -4323,7 +4335,10 @@ async fn reattach_keeps_the_same_message_contiguous_across_ready() {
     } else {
         completion
     };
-    assert!(matches!(completion, Event::Completed(done) if done.run == active));
+    assert!(
+        matches!(completion, Event::EntryPage {changes} if matches!(changes.as_slice(), [EntryChange::FinalText {index: 2, part: 0, completed_at_ms}] if *completed_at_ms > 0))
+    );
+    assert!(matches!(receive(&mut restored).await, Event::Completed(done) if done.run == active));
     harness.finish().await;
 }
 

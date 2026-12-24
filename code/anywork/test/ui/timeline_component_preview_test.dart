@@ -670,7 +670,25 @@ void main() {
     expect(tester.getTopRight(userCopy).dx, tester.getTopRight(bubble).dx);
     expect(copy(2), findsNothing);
     expect(copy(4), findsOneWidget);
-    expect(find.byIcon(Icons.copy_rounded), findsNWidgets(2));
+    expect(copy(3), findsNothing);
+    expect(userCopy.hitTestable(), findsNothing);
+    expect(copy(4).hitTestable(), findsNothing);
+    final bounds = tester.getRect(copy(4));
+    final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(bubble));
+    await tester.pumpAndSettle();
+    expect(userCopy.hitTestable(), findsOneWidget);
+    await mouse.moveTo(bounds.center - const Offset(0, 24));
+    await tester.pumpAndSettle();
+    expect(copy(4).hitTestable(), findsOneWidget);
+    expect(find.text('14:32'), findsOneWidget);
+    await mouse.moveTo(bounds.center);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(copy(4)), bounds);
+    expect(copy(4).hitTestable(), findsOneWidget);
+    await mouse.removePointer();
+    await tester.pumpAndSettle();
+    expect(copy(4).hitTestable(), findsNothing);
     expect(find.text('复制'), findsNothing);
     final copyLabel = MaterialLocalizations.of(tester.element(userCopy))
         .copyButtonLabel;

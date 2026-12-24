@@ -61,6 +61,8 @@ final class TimelineDisplayLease implements TimelineUiControllers {
   final _released = Completer<void>();
   final _expansions = <String, TimelineExpansionIntent>{};
   final _groups = <TimelineGroupDisplay>{};
+  final _reports = <String, ({String id, int seq})>{};
+  final _completed = <String, DateTime>{};
   final _pausedItems = <String, TimelineItem>{};
   bool _overflow = false;
   bool _mounted = false;
@@ -207,9 +209,56 @@ final class TimelineDisplayLease implements TimelineUiControllers {
   Message? _message(String id) =>
       _controller.messages.where((message) => message.id == id).firstOrNull;
 
+  // Completion and final text can arrive in either order, even across pages.
+  // Update only the former last report when a newer one takes its place.
+  List<TimelineItem> _indexReports(
+    List<TimelineItem> items,
+    Set<String> refresh,
+  ) {
+    final visible = <TimelineItem>[];
+    for (final item in items) {
+      if (item case TimelineTurnOutcome(
+        outcome: 'completed',
+        turnId: final turn?,
+        occurredAtMs: final ms?,
+      )) {
+        if (!_completed.containsKey(turn)) {
+          _completed[turn] = DateTime.fromMillisecondsSinceEpoch(
+            ms,
+            isUtc: true,
+          );
+          if (_reports[turn] case final previous?) refresh.add(previous.id);
+        }
+        continue;
+      }
+      if (item
+          case TimelineAssistantText(
+            isFinalTurnDelivery: true,
+            turnId: final turn?,
+            modelRecovery: null,
+          )
+          when item.contentRef != null || item.text.trim().isNotEmpty) {
+        final previous = _reports[turn];
+        if (previous == null || previous.seq < item.seq) {
+          if (previous != null && _completed.containsKey(turn)) {
+            refresh.add(previous.id);
+          }
+          _reports[turn] = (id: item.id, seq: item.seq);
+        }
+      }
+      visible.add(item);
+    }
+    return visible;
+  }
+
   Message _project(TimelineItem item, {TimelineConnectionIncident? incident}) =>
       timelineFeedMessage(
         item,
+        completedAt:
+            item is TimelineAssistantText &&
+                _reports[item.turnId]?.id == item.id
+            ? _completed[item.turnId]
+            : null,
         expansion: item is TimelineWorkGroup
             ? _expansions.putIfAbsent(item.id, TimelineExpansionIntent.new)
             : null,
@@ -241,7 +290,9 @@ final class TimelineDisplayLease implements TimelineUiControllers {
   }
 
   Future<void> _reset(TimelineReset patch) => _mutate(() async {
-    final rows = _foldWithin(patch.items);
+    _reports.clear();
+    _completed.clear();
+    final rows = _foldWithin(_indexReports(patch.items, {}));
     final retained = {for (final row in rows) row.item.id};
     final messages = [
       for (final row in rows) _project(row.item, incident: row.incident),
@@ -261,7 +312,16 @@ final class TimelineDisplayLease implements TimelineUiControllers {
   Future<void> _insert(List<TimelineItem> items, {bool prepend = false}) =>
       _mutate(() async {
         if (items.isEmpty) return;
-        final rows = _foldWithin(items);
+        final refresh = <String>{};
+        final rows = _foldWithin(_indexReports(items, refresh));
+        for (final id in refresh) {
+          final message = _message(id);
+          if (message == null) continue;
+          if (timelineFeedItemOf(message)
+              case final TimelineAssistantText text) {
+            await _controller.updateMessage(message, _project(text));
+          }
+        }
         final folded = <Message>[];
         if (!prepend) await _foldAcrossAppend(rows, folded);
         final messages = [

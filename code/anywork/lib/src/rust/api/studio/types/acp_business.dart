@@ -556,6 +556,12 @@ class BridgeAcpCostSnapshot {
 sealed class BridgeAcpEntryChange with _$BridgeAcpEntryChange {
   const BridgeAcpEntryChange._();
 
+  /// Marks an existing text part after its prompt ended successfully.
+  const factory BridgeAcpEntryChange.finalText({
+    required BigInt index,
+    required BigInt part_,
+    required PlatformInt64 completedAtMs,
+  }) = BridgeAcpEntryChange_FinalText;
   const factory BridgeAcpEntryChange.message({
     required BigInt index,
     required BigInt part_,

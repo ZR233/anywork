@@ -47,6 +47,46 @@ Widget _messageView(BuildContext context, AcpTimelineRow row) =>
     AcpTimelineEntryView(item: (row as AcpTimelineMessageRow).item);
 
 void main() {
+  testWidgets('ACP only reveals actions when hovering the completed answer', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _zhApp(
+        Column(
+          children: [
+            for (final id in ['progress', 'answer'])
+              AcpTimelineEntryView(
+                item: AcpTimelineAssistantMessage(
+                  id: id,
+                  completedAt: id == 'answer'
+                      ? DateTime(2020, 1, 2, 14, 32)
+                      : null,
+                  blocks: [AcpTextBlockPresentation(text: id)],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final copy = find.byKey(const ValueKey('acp-copy-message:answer'));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(find.text('progress')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('acp-copy-message:progress')),
+      findsNothing,
+    );
+    expect(copy.hitTestable(), findsNothing);
+    await mouse.moveTo(tester.getCenter(find.text('answer')));
+    await tester.pumpAndSettle();
+    expect(copy.hitTestable(), findsOneWidget);
+    expect(find.text('2020-01-02 14:32'), findsOneWidget);
+    await mouse.removePointer();
+    await tester.pumpAndSettle();
+    expect(copy.hitTestable(), findsNothing);
+  });
+
   testWidgets('diff 统计徽标、工具 meta 统计与路径一键复制', (tester) async {
     String? copiedText;
     final messenger =
@@ -480,7 +520,11 @@ void main() {
     final returnButton = find.byKey(StudioDriverKeys.timelineReturnLatest);
     final copyShort = find.byKey(const ValueKey('acp-copy-message:u-short'));
     await tester.scrollUntilVisible(copyShort, 300, scrollable: _messages);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(copyShort));
+    await tester.pumpAndSettle();
     await tester.tap(copyShort);
+    await mouse.removePointer();
     expect(copied, '短消息不折叠');
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();

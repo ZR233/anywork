@@ -790,6 +790,7 @@ AcpTimelineItemPresentation _mapMessagePart(
     ),
     AcpEntryKindView.text => AcpTimelineItemPresentation.assistantMessage(
       id: id,
+      completedAt: part.completedAt,
       blocks: blocks,
     ),
     AcpEntryKindView.thought => AcpTimelineItemPresentation.thought(

@@ -15,7 +15,12 @@ sealed class AcpConversationContentItem {
 }
 
 final class AcpConversationMessagePart {
-  const AcpConversationMessagePart._(this.kind, this.chunks);
+  const AcpConversationMessagePart._(
+    this.kind,
+    this.chunks, [
+    this.completedAt,
+  ]);
+  final DateTime? completedAt;
   final AcpEntryKindView kind;
   final List<AcpContentChunkView> chunks;
 }
@@ -55,6 +60,16 @@ final class _AcpMessageEntryBuffer {
   final _changedParts = <int>{};
   String? operationId;
 
+  ({int part, DateTime at})? _completion;
+
+  void complete(int part, DateTime at) {
+    if (_kinds[part] != AcpEntryKindView.text) {
+      throw StateError('ACP completion must identify an assistant text part');
+    }
+    _completion = (part: part, at: at);
+    _changedParts.add(part);
+  }
+
   void append(AcpMessageEntryChangeView change) {
     final part = change.part;
     if (part == _chunks.length) {
@@ -76,6 +91,7 @@ final class _AcpMessageEntryBuffer {
       final item = AcpConversationMessagePart._(
         _kinds[part],
         _chunks[part].snapshot(),
+        _completion?.part == part ? _completion?.at : null,
       );
       if (part == _parts.length) {
         _parts.add(item);
@@ -805,6 +821,10 @@ final class AcpConversationSession {
       final appending = index == nextIndex;
       if (appending) nextIndex++;
       switch (change) {
+        case AcpFinalTextEntryChangeView(:final part, :final completedAt):
+          final message = _messageEntries[index]!;
+          message.complete(part, completedAt);
+          writes[index] = message;
         case AcpMessageEntryChangeView():
           final message = appending
               ? (_messageEntries[index] = _AcpMessageEntryBuffer())

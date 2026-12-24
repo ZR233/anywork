@@ -12392,6 +12392,16 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpEntryChange
             0 => {
                 let mut var_index = <u64>::sse_decode(deserializer);
                 let mut var_part_ = <u64>::sse_decode(deserializer);
+                let mut var_completedAtMs = <i64>::sse_decode(deserializer);
+                return crate::api::studio::types::acp_business::BridgeAcpEntryChange::FinalText {
+                    index: var_index,
+                    part: var_part_,
+                    completed_at_ms: var_completedAtMs,
+                };
+            }
+            1 => {
+                let mut var_index = <u64>::sse_decode(deserializer);
+                let mut var_part_ = <u64>::sse_decode(deserializer);
                 let mut var_kind =
                     <crate::api::studio::types::acp_business::BridgeAcpEntryKind>::sse_decode(
                         deserializer,
@@ -12408,7 +12418,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpEntryChange
                     chunks: var_chunks,
                 };
             }
-            1 => {
+            2 => {
                 let mut var_index = <u64>::sse_decode(deserializer);
                 let mut var_call = <crate::api::studio::types::acp_business::notification::BridgeAcpToolCall>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpEntryChange::Tool {
@@ -12416,7 +12426,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpEntryChange
                     call: var_call,
                 };
             }
-            2 => {
+            3 => {
                 let mut var_index = <u64>::sse_decode(deserializer);
                 let mut var_update = <crate::api::studio::types::acp_business::notification::BridgeAcpSessionUpdate>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpEntryChange::Other {
@@ -36001,6 +36011,17 @@ impl flutter_rust_bridge::IntoDart
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
+            crate::api::studio::types::acp_business::BridgeAcpEntryChange::FinalText {
+                index,
+                part,
+                completed_at_ms,
+            } => [
+                0.into_dart(),
+                index.into_into_dart().into_dart(),
+                part.into_into_dart().into_dart(),
+                completed_at_ms.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
             crate::api::studio::types::acp_business::BridgeAcpEntryChange::Message {
                 index,
                 part,
@@ -36008,7 +36029,7 @@ impl flutter_rust_bridge::IntoDart
                 operation_id,
                 chunks,
             } => [
-                0.into_dart(),
+                1.into_dart(),
                 index.into_into_dart().into_dart(),
                 part.into_into_dart().into_dart(),
                 kind.into_into_dart().into_dart(),
@@ -36018,7 +36039,7 @@ impl flutter_rust_bridge::IntoDart
             .into_dart(),
             crate::api::studio::types::acp_business::BridgeAcpEntryChange::Tool { index, call } => {
                 [
-                    1.into_dart(),
+                    2.into_dart(),
                     index.into_into_dart().into_dart(),
                     call.into_into_dart().into_dart(),
                 ]
@@ -36028,7 +36049,7 @@ impl flutter_rust_bridge::IntoDart
                 index,
                 update,
             } => [
-                2.into_dart(),
+                3.into_dart(),
                 index.into_into_dart().into_dart(),
                 update.into_into_dart().into_dart(),
             ]
@@ -57629,6 +57650,16 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpEntryChange
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         match self {
+            crate::api::studio::types::acp_business::BridgeAcpEntryChange::FinalText {
+                index,
+                part,
+                completed_at_ms,
+            } => {
+                <i32>::sse_encode(0, serializer);
+                <u64>::sse_encode(index, serializer);
+                <u64>::sse_encode(part, serializer);
+                <i64>::sse_encode(completed_at_ms, serializer);
+            }
             crate::api::studio::types::acp_business::BridgeAcpEntryChange::Message {
                 index,
                 part,
@@ -57636,7 +57667,7 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpEntryChange
                 operation_id,
                 chunks,
             } => {
-                <i32>::sse_encode(0, serializer);
+                <i32>::sse_encode(1, serializer);
                 <u64>::sse_encode(index, serializer);
                 <u64>::sse_encode(part, serializer);
                 <crate::api::studio::types::acp_business::BridgeAcpEntryKind>::sse_encode(
@@ -57646,7 +57677,7 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpEntryChange
                 <Vec<crate::api::studio::types::acp_business::notification::BridgeAcpContentChunk>>::sse_encode(chunks, serializer);
             }
             crate::api::studio::types::acp_business::BridgeAcpEntryChange::Tool { index, call } => {
-                <i32>::sse_encode(1, serializer);
+                <i32>::sse_encode(2, serializer);
                 <u64>::sse_encode(index, serializer);
                 <crate::api::studio::types::acp_business::notification::BridgeAcpToolCall>::sse_encode(call, serializer);
             }
@@ -57654,7 +57685,7 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpEntryChange
                 index,
                 update,
             } => {
-                <i32>::sse_encode(2, serializer);
+                <i32>::sse_encode(3, serializer);
                 <u64>::sse_encode(index, serializer);
                 <crate::api::studio::types::acp_business::notification::BridgeAcpSessionUpdate>::sse_encode(update, serializer);
             }

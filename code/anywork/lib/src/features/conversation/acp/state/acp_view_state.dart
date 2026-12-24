@@ -239,6 +239,7 @@ sealed class AcpTimelineItemPresentation with _$AcpTimelineItemPresentation {
   const factory AcpTimelineItemPresentation.assistantMessage({
     required String id,
     required List<AcpContentBlockPresentation> blocks,
+    DateTime? completedAt,
   }) = AcpTimelineAssistantMessage;
 
   const factory AcpTimelineItemPresentation.thought({

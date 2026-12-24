@@ -789,6 +789,19 @@ int _entryPosition(BigInt value) {
 
 AcpEntryChangeView _entryChange(b.BridgeAcpEntryChange value) =>
     switch (value) {
+      b.BridgeAcpEntryChange_FinalText(
+        :final index,
+        part_: final part,
+        :final completedAtMs,
+      ) =>
+        AcpFinalTextEntryChangeView(
+          index: _entryPosition(index),
+          part: _entryPosition(part),
+          completedAt: DateTime.fromMillisecondsSinceEpoch(
+            completedAtMs.toInt(),
+            isUtc: true,
+          ),
+        ),
       b.BridgeAcpEntryChange_Message(
         :final index,
         part_: final part,

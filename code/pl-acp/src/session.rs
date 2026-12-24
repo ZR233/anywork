@@ -2869,6 +2869,9 @@ fn start_prompt(
                             cost: owner.latest_cost.clone(),
                         }))
                     });
+                    if success {
+                        owner.events.finish_text(completed_at);
+                    }
                     owner.emit(Event::Completed(completed.clone()));
                     let sequence = completed.completion_sequence;
                     owner.last_completed = Some(completed);

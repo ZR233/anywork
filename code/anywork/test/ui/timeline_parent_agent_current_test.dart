@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
@@ -128,7 +130,13 @@ void main() {
           expect(copy, findsNothing);
         } else {
           expect(find.text(text), findsOneWidget);
+          final mouse = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await mouse.addPointer(location: tester.getCenter(find.text(text)));
+          await tester.pumpAndSettle();
           await tester.tap(copy);
+          await mouse.removePointer();
           await tester.pump();
           expect(copied, text);
         }

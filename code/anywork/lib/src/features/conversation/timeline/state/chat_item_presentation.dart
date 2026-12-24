@@ -24,6 +24,7 @@ final class ChatItemPresentation {
     required this.bodies,
     this.raw,
     this.createdAt,
+    this.completedAt,
     this.authorId = 'unknown',
     this.presentationContract,
     this.diagnostic,
@@ -44,6 +45,7 @@ final class ChatItemPresentation {
   final List<ChatBodyPresentation> bodies;
   final String? raw;
   final DateTime? createdAt;
+  final DateTime? completedAt;
   final String authorId;
   final String? presentationContract;
   final String? diagnostic;
@@ -57,7 +59,9 @@ final class ChatItemPresentation {
   final String? publicStatus;
 
   bool get showsTextCopy =>
-      authorId == 'user' || authorId == 'parentAgent' || finalTurnDelivery;
+      authorId == 'user' ||
+      authorId == 'parentAgent' ||
+      (finalTurnDelivery && completedAt != null);
 
   bool get isKnownEmptyText =>
       !finalTurnDelivery &&
@@ -222,6 +226,7 @@ final class ChatItemPresentation {
         bodies: bodies,
         raw: raw,
         createdAt: createdAt,
+        completedAt: completedAt,
         authorId: authorId,
         presentationContract: presentationContract,
         diagnostic: diagnostic,

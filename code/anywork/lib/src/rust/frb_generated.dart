@@ -15222,6 +15222,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     switch (raw[0]) {
       case 0:
+        return BridgeAcpEntryChange_FinalText(
+          index: dco_decode_u_64(raw[1]),
+          part_: dco_decode_u_64(raw[2]),
+          completedAtMs: dco_decode_i_64(raw[3]),
+        );
+      case 1:
         return BridgeAcpEntryChange_Message(
           index: dco_decode_u_64(raw[1]),
           part_: dco_decode_u_64(raw[2]),
@@ -15229,12 +15235,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           operationId: dco_decode_opt_String(raw[4]),
           chunks: dco_decode_list_bridge_acp_content_chunk(raw[5]),
         );
-      case 1:
+      case 2:
         return BridgeAcpEntryChange_Tool(
           index: dco_decode_u_64(raw[1]),
           call: dco_decode_box_autoadd_bridge_acp_tool_call(raw[2]),
         );
-      case 2:
+      case 3:
         return BridgeAcpEntryChange_Other(
           index: dco_decode_u_64(raw[1]),
           update: dco_decode_box_autoadd_bridge_acp_session_update(raw[2]),
@@ -34243,6 +34249,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 0:
         var var_index = sse_decode_u_64(deserializer);
         var var_part_ = sse_decode_u_64(deserializer);
+        var var_completedAtMs = sse_decode_i_64(deserializer);
+        return BridgeAcpEntryChange_FinalText(
+          index: var_index,
+          part_: var_part_,
+          completedAtMs: var_completedAtMs,
+        );
+      case 1:
+        var var_index = sse_decode_u_64(deserializer);
+        var var_part_ = sse_decode_u_64(deserializer);
         var var_kind = sse_decode_bridge_acp_entry_kind(deserializer);
         var var_operationId = sse_decode_opt_String(deserializer);
         var var_chunks = sse_decode_list_bridge_acp_content_chunk(deserializer);
@@ -34253,13 +34268,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           operationId: var_operationId,
           chunks: var_chunks,
         );
-      case 1:
+      case 2:
         var var_index = sse_decode_u_64(deserializer);
         var var_call = sse_decode_box_autoadd_bridge_acp_tool_call(
           deserializer,
         );
         return BridgeAcpEntryChange_Tool(index: var_index, call: var_call);
-      case 2:
+      case 3:
         var var_index = sse_decode_u_64(deserializer);
         var var_update = sse_decode_box_autoadd_bridge_acp_session_update(
           deserializer,
@@ -57751,6 +57766,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     switch (self) {
+      case BridgeAcpEntryChange_FinalText(
+        index: final index,
+        part_: final part_,
+        completedAtMs: final completedAtMs,
+      ):
+        sse_encode_i_32(0, serializer);
+        sse_encode_u_64(index, serializer);
+        sse_encode_u_64(part_, serializer);
+        sse_encode_i_64(completedAtMs, serializer);
       case BridgeAcpEntryChange_Message(
         index: final index,
         part_: final part_,
@@ -57758,18 +57782,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         operationId: final operationId,
         chunks: final chunks,
       ):
-        sse_encode_i_32(0, serializer);
+        sse_encode_i_32(1, serializer);
         sse_encode_u_64(index, serializer);
         sse_encode_u_64(part_, serializer);
         sse_encode_bridge_acp_entry_kind(kind, serializer);
         sse_encode_opt_String(operationId, serializer);
         sse_encode_list_bridge_acp_content_chunk(chunks, serializer);
       case BridgeAcpEntryChange_Tool(index: final index, call: final call):
-        sse_encode_i_32(1, serializer);
+        sse_encode_i_32(2, serializer);
         sse_encode_u_64(index, serializer);
         sse_encode_box_autoadd_bridge_acp_tool_call(call, serializer);
       case BridgeAcpEntryChange_Other(index: final index, update: final update):
-        sse_encode_i_32(2, serializer);
+        sse_encode_i_32(3, serializer);
         sse_encode_u_64(index, serializer);
         sse_encode_box_autoadd_bridge_acp_session_update(update, serializer);
     }
