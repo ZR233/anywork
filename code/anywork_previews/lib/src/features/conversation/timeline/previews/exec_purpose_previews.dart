@@ -60,7 +60,7 @@ TimelineToolPresentation _nativeExec({
   execution: ToolExecutionMetadata(domain: domain),
   payload: {
     'command': _command,
-    if (purpose != null) 'purpose': purpose,
+    'purpose': ?purpose,
     'cwd': '/workspace/星河工作台',
     'domain': domain,
     if (status != 'running') 'exitCode': status == 'failed' ? 1 : 0,
