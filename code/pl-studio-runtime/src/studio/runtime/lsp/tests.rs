@@ -69,6 +69,95 @@ impl ProjectFixture {
     }
 }
 
+#[tokio::test]
+async fn concurrent_project_probes_keep_same_named_servers_attributed() -> Result<()> {
+    let env = ProjectFixture::new().await?;
+    let observed = tokio::time::timeout(Duration::from_secs(20), async {
+        let other_root = env
+            .root
+            .parent()
+            .context("fixture parent")?
+            .join("other-workspace");
+        let document = "schema_version = 1\nid = 'fixture'\n\
+            display_name = 'Identical service'\n\
+            command = 'anywork-test-intentionally-missing-lsp-program'\n\
+            language_ids = ['fixture']\nextensions = ['fixture']\n";
+        for root in [&env.root, &other_root] {
+            let configuration = root.join(".anywork/lsp");
+            tokio::fs::create_dir_all(&configuration).await?;
+            tokio::fs::write(configuration.join("fixture.toml"), document).await?;
+        }
+        let other = env.runtime.open_project(&other_root).await?;
+        let lsp = env.runtime.lsp();
+        tokio::try_join!(
+            lsp.probe_server(&env.project_id),
+            lsp.probe_server(&other.id)
+        )?;
+
+        let snapshot = lsp.read_state().await;
+        let health = snapshot.state.value().context("published LSP health")?;
+        assert_eq!(health.workspaces.len(), 2);
+        for (project, root) in [(&env.project_id, &env.root), (&other.id, &other_root)] {
+            let workspace = health
+                .workspaces
+                .iter()
+                .find(|w| w.project_ids == [project.as_str()])
+                .context("owned probe")?;
+            assert_eq!(
+                PathBuf::from(&workspace.workspace_root),
+                dunce::canonicalize(root)?
+            );
+            assert_eq!(workspace.servers.len(), 1);
+            assert_eq!(workspace.servers[0].id, "fixture");
+            assert_eq!(workspace.servers[0].display_name, "Identical service");
+        }
+
+        let observed_root = health
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.project_ids == [env.project_id.as_str()])
+            .context("project root before archive")?;
+        let target = crate::LspProjectResetTarget {
+            workspace_id: env.project_id.clone(),
+            executor_id: observed_root
+                .executor_id
+                .clone()
+                .context("project executor")?,
+            workspace_root: observed_root.workspace_root.clone(),
+        };
+        let observation = lsp.observe(Default::default());
+        env.runtime.archive_project(&env.project_id).await?;
+        loop {
+            let frame = observation
+                .next()
+                .await?
+                .context("LSP observation closed")?;
+            if frame
+                .value
+                .state
+                .value()
+                .is_some_and(|health| health.workspaces.len() == 1)
+            {
+                let remaining = &frame.value.state.value().unwrap().workspaces[0];
+                assert_eq!(remaining.project_ids, [other.id.as_str()]);
+                assert_eq!(remaining.servers[0].id, "fixture");
+                break;
+            }
+        }
+        assert!(
+            lsp.reset_request(crate::LspResetRequest::Workspace { target })
+                .await
+                .is_err()
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("project LSP state did not converge");
+    let shutdown = env.shutdown().await;
+    observed??;
+    shutdown
+}
+
 async fn wait_thread_lsp(
     runtime: &StudioRuntime,
     thread_id: &str,
@@ -178,11 +267,46 @@ async fn cold_reads_and_reset_preserve_binding_then_hot_reset_applies_configurat
     assert_eq!(reset.binding_id.as_deref(), Some(binding_id.as_str()));
     assert!(reset.revision > first.revision);
 
+    let project_target = crate::LspProjectResetTarget {
+        workspace_id: env.project_id.clone(),
+        executor_id: env
+            .runtime
+            .session_commands
+            .thread_factory
+            .local_executor()
+            .id()
+            .to_string(),
+        workspace_root: dunce::canonicalize(&env.root)?
+            .to_str()
+            .context("registered LSP root")?
+            .to_owned(),
+    };
+    let stale = env
+        .runtime
+        .lsp()
+        .reset_request(crate::LspResetRequest::Workspace {
+            target: crate::LspProjectResetTarget {
+                executor_id: "retired-executor".into(),
+                ..project_target.clone()
+            },
+        })
+        .await
+        .expect_err("reset must not substitute the current executor");
+    let stale = stale.downcast::<crate::StudioError>()?;
+    assert_eq!(
+        stale.reason(),
+        Some(crate::StudioErrorReason::StaleLspBinding.label())
+    );
+    assert_eq!(
+        env.runtime.lsp().read_thread_state(&thread.id).await?,
+        reset
+    );
+
     env.install_lsp_fixture("project reset").await?;
     env.runtime
         .lsp()
         .reset_request(crate::LspResetRequest::Workspace {
-            workspace_id: env.project_id.clone(),
+            target: project_target,
         })
         .await?;
     let project_reset = wait_thread_lsp(&env.runtime, &thread.id, |state| {

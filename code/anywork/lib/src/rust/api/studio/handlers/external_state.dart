@@ -67,15 +67,13 @@ Future<BridgeThreadLspStateSnapshot> resetThreadLspServer({
 Future<BridgeLspStateSnapshot> readLspState() =>
     RustLib.instance.api.crateApiStudioHandlersExternalStateReadLspState();
 
-Future<BridgeLspStateSnapshot> probeLspServer({required String workspaceId}) =>
+Future<void> probeLspServer({required String workspaceId}) =>
     RustLib.instance.api.crateApiStudioHandlersExternalStateProbeLspServer(
       workspaceId: workspaceId,
     );
 
-Future<BridgeLspStateSnapshot> resetLsp({required LspScopeInput input}) =>
-    RustLib.instance.api.crateApiStudioHandlersExternalStateResetLsp(
-      input: input,
-    );
+Future<void> resetLsp({required LspScopeInput input}) => RustLib.instance.api
+    .crateApiStudioHandlersExternalStateResetLsp(input: input);
 
 Future<BridgeComputerUseDetection> detectComputerUse({
   String? command,

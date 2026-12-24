@@ -349,9 +349,9 @@ abstract class StudioTransport
     required String serverId,
   });
   Future<LspStateSnapshot> readLspState();
-  Future<LspStateSnapshot> probeLspServer(String workspaceId);
-  Future<LspStateSnapshot> resetLspServer(String workspaceId, String serverId);
-  Future<LspStateSnapshot> resetLspWorkspace(String workspaceId);
+  Future<void> probeLspServer(String workspaceId);
+  Future<void> resetLspServer(LspProjectResetTarget target, String serverId);
+  Future<void> resetLspWorkspace(LspProjectResetTarget target);
 
   Future<BotsCommandReply> saveBot(SaveBotRequest request);
   Future<BotsCommandReply> startBotRegistration(

@@ -2225,6 +2225,102 @@ abstract class AppLocalizations {
   /// **'{mode} · updated {time}'**
   String shellSessionUpdated(String mode, String time);
 
+  /// No description provided for @settingsScopeGlobal.
+  ///
+  /// In en, this message translates to:
+  /// **'Global'**
+  String get settingsScopeGlobal;
+
+  /// No description provided for @settingsScopeProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Project'**
+  String get settingsScopeProject;
+
+  /// No description provided for @settingsProjectTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Project settings'**
+  String get settingsProjectTitle;
+
+  /// No description provided for @settingsSelectProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a project'**
+  String get settingsSelectProject;
+
+  /// No description provided for @settingsNoProjects.
+  ///
+  /// In en, this message translates to:
+  /// **'No open projects'**
+  String get settingsNoProjects;
+
+  /// No description provided for @settingsProjectUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This project is no longer available. Select another project.'**
+  String get settingsProjectUnavailable;
+
+  /// No description provided for @settingsSkillDiscoveryProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Discovery project'**
+  String get settingsSkillDiscoveryProject;
+
+  /// No description provided for @settingsChooseSkillDiscoveryProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a project to discover skills'**
+  String get settingsChooseSkillDiscoveryProject;
+
+  /// No description provided for @settingsProjectSkillsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No skills discovered'**
+  String get settingsProjectSkillsEmpty;
+
+  /// No description provided for @settingsSkillUnknownSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown source'**
+  String get settingsSkillUnknownSource;
+
+  /// No description provided for @settingsSkillDisabledGlobally.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabled globally'**
+  String get settingsSkillDisabledGlobally;
+
+  /// No description provided for @settingsSkillGlobalSwitch.
+  ///
+  /// In en, this message translates to:
+  /// **'Global skill switch'**
+  String get settingsSkillGlobalSwitch;
+
+  /// No description provided for @settingsManageGlobal.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage in global settings'**
+  String get settingsManageGlobal;
+
+  /// No description provided for @settingsMcpScopeUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This SSH environment is unavailable.'**
+  String get settingsMcpScopeUnavailable;
+
+  /// No description provided for @settingsMcpConfiguredOnSsh.
+  ///
+  /// In en, this message translates to:
+  /// **'Configured on SSH'**
+  String get settingsMcpConfiguredOnSsh;
+
+  /// No description provided for @settingsMcpEntryEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Enabled'**
+  String get settingsMcpEntryEnabled;
+
   /// No description provided for @settingsBack.
   ///
   /// In en, this message translates to:
@@ -6354,7 +6450,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsLspReload.
   ///
   /// In en, this message translates to:
-  /// **'Reload and initialize'**
+  /// **'Probe project'**
   String get settingsLspReload;
 
   /// No description provided for @settingsLspReset.
@@ -6366,7 +6462,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsLspResetWorkspace.
   ///
   /// In en, this message translates to:
-  /// **'Reset workspace'**
+  /// **'Reset project root'**
   String get settingsLspResetWorkspace;
 
   /// No description provided for @settingsLspConfigurationMissing.

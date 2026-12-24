@@ -248,40 +248,44 @@ mixin _FrbIntegrationsTransport {
     return _lspStateFromFrb(await _callBridge(frb.readLspState));
   }
 
-  Future<LspStateSnapshot> probeLspServer(String workspaceId) async {
+  Future<void> probeLspServer(String workspaceId) async {
     await _ensureReady();
-    return _lspStateFromFrb(
-      await _callBridge(() => frb.probeLspServer(workspaceId: workspaceId)),
-    );
+    await _callBridge(() => frb.probeLspServer(workspaceId: workspaceId));
   }
 
-  Future<LspStateSnapshot> resetLspServer(
-    String workspaceId,
+  Future<void> resetLspServer(
+    LspProjectResetTarget target,
     String serverId,
   ) async {
     await _ensureReady();
-    return _lspStateFromFrb(
-      await _callBridge(
-        () => frb.resetLsp(
-          input: frb.LspScopeInput.server(
-            workspaceId: workspaceId,
-            serverId: serverId,
-          ),
+    await _callBridge(
+      () => frb.resetLsp(
+        input: frb.LspScopeInput.server(
+          target: _projectLspResetTarget(target),
+          serverId: serverId,
         ),
       ),
     );
   }
 
-  Future<LspStateSnapshot> resetLspWorkspace(String workspaceId) async {
+  Future<void> resetLspWorkspace(LspProjectResetTarget target) async {
     await _ensureReady();
-    return _lspStateFromFrb(
-      await _callBridge(
-        () => frb.resetLsp(
-          input: frb.LspScopeInput.workspace(workspaceId: workspaceId),
+    await _callBridge(
+      () => frb.resetLsp(
+        input: frb.LspScopeInput.workspace(
+          target: _projectLspResetTarget(target),
         ),
       ),
     );
   }
+
+  frb.LspProjectResetTargetInput _projectLspResetTarget(
+    LspProjectResetTarget target,
+  ) => frb.LspProjectResetTargetInput(
+    workspaceId: target.workspaceId,
+    executorId: target.executorId,
+    workspaceRoot: target.workspaceRoot,
+  );
 
   Future<BotsCommandReply> saveBot(SaveBotRequest request) async {
     await _ensureReady();

@@ -154,29 +154,40 @@ impl LspRuntimeRegistry {
         }
         views
     }
-    /// Remove the explicit probe result when its project is archived.
-    pub async fn forget_workspace_probe(&self, executor: &Executor, root: &std::path::Path) {
-        let partition = self.scopes.upgrade().and_then(|owner| {
-            owner
-                .lock()
-                .expect("LSP execution scopes are not poisoned")
-                .partitions
-                .get(&executor.id())
-                .cloned()
-        });
-        if let Some(partition) = partition {
-            let _lifecycle = partition.lifecycle.lock().await;
-            let registered = partition
-                .directories
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(root);
+    pub(super) fn directory_lease(
+        &self,
+        root: &std::path::Path,
+    ) -> Option<Arc<super::lease::DirectoryLease>> {
+        self.directories
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(root)
+            .cloned()
+    }
+
+    pub(super) fn executor_id(&self) -> Option<ExecutorId> {
+        self.execution.as_ref().map(|(id, _)| *id)
+    }
+
+    /// Remove only this owner's retained probes, without resolving paths or opening an executor.
+    pub async fn forget_owned_workspace_probes(&self, owner: &str) {
+        for partition in self.partition_views() {
             let mut state = partition.state.lock().await;
-            if let Some(workspace) = state.workspaces.get_mut(root) {
-                workspace.probe = None;
-                if !registered && !workspace.configured {
-                    state.workspaces.remove(root);
+            let mut changed = false;
+            state.workspaces.retain(|root, workspace| {
+                if workspace
+                    .probe
+                    .as_ref()
+                    .and_then(|probe| probe.owner.as_deref())
+                    != Some(owner)
+                {
+                    return true;
                 }
+                workspace.probe = None;
+                changed = true;
+                workspace.configured || partition.directory_lease(root).is_some()
+            });
+            if changed {
                 partition.emit_update();
             }
         }
@@ -320,9 +331,14 @@ pub(super) struct LspWorkspaceState {
     pub member_generation: u64,
     pub scan_cancel: CancellationToken,
     pub errors: Vec<LspServerSnapshot>,
-    pub probe: Option<Vec<LspServerSnapshot>>,
+    pub probe: Option<RetainedProbe>,
     pub retiring: BTreeMap<String, (ManagedTask, Arc<LspClient>)>,
 }
+pub(super) struct RetainedProbe {
+    pub owner: Option<Arc<str>>,
+    pub servers: Vec<LspServerSnapshot>,
+}
+
 pub(super) struct LspRuntimeServerState {
     pub diagnostics: Arc<Mutex<HashMap<String, Vec<LspDiagnostic>>>>,
     pub resolved: ResolvedLspServer,

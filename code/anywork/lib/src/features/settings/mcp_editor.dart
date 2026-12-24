@@ -6,6 +6,7 @@ import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../shared/resource_labels.dart';
+import '../../shared/studio_messages.dart';
 import 'settings_feedback.dart';
 
 class McpEditor extends StatefulWidget {
@@ -19,9 +20,11 @@ class McpEditor extends StatefulWidget {
     required this.isOverride,
     required this.convert,
     required this.save,
+    this.catalogNote,
   });
   final McpScope scope;
   final McpDocumentContent? current;
+  final String? catalogNote;
   final McpForm initial;
   final bool repair, isOverride;
   final Future<String?> Function() chooseExecutable;
@@ -275,6 +278,23 @@ class _McpEditorState extends State<McpEditor> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (widget.current?.document.relativePath case final path?)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: StudioDiagnosticText(
+                          path,
+                          copyable: true,
+                          style: context.text.bodySmall,
+                        ),
+                      ),
+                    if (widget.catalogNote case final note?)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: StudioDiagnosticText(
+                          note,
+                          style: context.text.bodySmall,
+                        ),
+                      ),
                     if (_raw)
                       _input('toml', 'TOML', lines: 12)
                     else ...[

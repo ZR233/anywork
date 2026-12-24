@@ -1,7 +1,18 @@
 import 'package:anywork_client/studio_client.dart'
-    show DeepSeekWebFetchEnabledCommand, DeepSeekWebSearchEnabledCommand;
+    show
+        DeepSeekWebFetchEnabledCommand,
+        DeepSeekWebSearchEnabledCommand,
+        ProjectDirectoryState;
+
+import '../../domain/models/studio_models.dart'
+    show StudioProject, McpScope, SshMcpScope;
+import '../../presentation/providers/project_store.dart';
+import '../../presentation/providers/selection_store.dart';
+import '../shell/studio_shell.dart' show showAddProjectDialog;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../app/theme/studio_tokens.dart';
 import '../../app/routing/app_route.dart';
@@ -18,6 +29,7 @@ import '../modes/modes.dart' show ModeCatalogTab;
 import 'accounts/connectors/accounts_connector.dart';
 import 'settings_scope.dart';
 import 'settings_section.dart';
+import 'settings_project_selector.dart';
 import 'settings_security_tab.dart';
 import 'settings_skills_tab.dart';
 import 'settings_ssh_tab.dart';
@@ -28,59 +40,50 @@ import 'bots/bots.dart';
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     this.section = SettingsSection.accounts,
+    this.scope = SettingsScope.global,
+    this.projectId,
+    this.skillSourceProjectId,
+    this.mcpSshAlias,
     this.accountChild,
     this.routeVisible = true,
     super.key,
   });
 
   final SettingsSection section;
+  final SettingsScope scope;
+  final String? projectId;
+  final String? skillSourceProjectId;
+  final String? mcpSshAlias;
   final Widget? accountChild;
   final bool routeVisible;
 
   @override
-  Widget build(BuildContext context) => _SettingsPageShell(
-    section: section,
-    accountChild: accountChild,
-    routeVisible: routeVisible,
-  );
-}
-
-/// Owns the tab controller independently from the reactive settings projection.
-/// A model/account save refreshes canonical content without recreating the
-/// navigation controller or restarting the whole settings page animation.
-class _SettingsPageShell extends StatelessWidget {
-  const _SettingsPageShell({
-    required this.section,
-    required this.routeVisible,
-    this.accountChild,
-  });
-
-  final SettingsSection section;
-  final Widget? accountChild;
-  final bool routeVisible;
-
-  @override
-  Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: _settingsTabs.length,
-      initialIndex: section.index,
-      child: _SettingsPageBody(
+  Widget build(BuildContext context) => DefaultTabController(
+    length: _settingsTabs.length,
+    initialIndex:
+        (scope == SettingsScope.project ? section.inProject : section).index,
+    child: _SettingsPageBody(
+      destination: SettingsRoute(
         section: section,
-        accountChild: accountChild,
-        routeVisible: routeVisible,
+        scope: scope,
+        projectId: projectId,
+        skillSourceProjectId: skillSourceProjectId,
+        mcpSshAlias: mcpSshAlias,
       ),
-    );
-  }
+      accountChild: accountChild,
+      routeVisible: routeVisible,
+    ),
+  );
 }
 
 class _SettingsPageBody extends ConsumerWidget {
   const _SettingsPageBody({
-    required this.section,
+    required this.destination,
     required this.routeVisible,
     this.accountChild,
   });
 
-  final SettingsSection section;
+  final SettingsRoute destination;
   final Widget? accountChild;
   final bool routeVisible;
 
@@ -103,10 +106,11 @@ class _SettingsPageBody extends ConsumerWidget {
       body: KeyedSubtree(
         key: StudioDriverKeys.settingsPage,
         child: _SettingsRouteVisibilitySync(
-          section: section,
+          section: destination.effectiveSection,
+          global: destination.scope == SettingsScope.global,
           routeVisible: routeVisible,
           child: _SettingsScaffold(
-            section: section,
+            destination: destination,
             accountChild: accountChild,
             routeVisible: routeVisible,
           ),
@@ -124,11 +128,13 @@ class _SettingsRouteVisibilitySync extends ConsumerStatefulWidget {
   const _SettingsRouteVisibilitySync({
     required this.section,
     required this.routeVisible,
+    required this.global,
     required this.child,
   });
 
   final SettingsSection section;
   final bool routeVisible;
+  final bool global;
   final Widget child;
 
   @override
@@ -157,7 +163,8 @@ class _SettingsRouteVisibilitySyncState
   void didUpdateWidget(covariant _SettingsRouteVisibilitySync oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.section != widget.section ||
-        oldWidget.routeVisible != widget.routeVisible) {
+        oldWidget.routeVisible != widget.routeVisible ||
+        oldWidget.global != widget.global) {
       _syncRouteSection();
       _syncControllerToRoute();
     }
@@ -165,19 +172,25 @@ class _SettingsRouteVisibilitySyncState
 
   void _syncRouteSection() {
     if (!widget.routeVisible) return;
-    final index = widget.section.index;
     Future<void>.microtask(() {
-      if (!mounted) return;
-      ref.read(settingsVisibleTabProvider.notifier).select(index);
+      if (!mounted || !widget.routeVisible) return;
+      ref
+          .read(settingsVisibleTabProvider.notifier)
+          .select(widget.global ? widget.section.index : -1);
     });
   }
 
   void _syncControllerToRoute() {
-    if (!widget.routeVisible) return;
+    if (!widget.routeVisible || !widget.global) return;
     final controller = _controller;
     final section = widget.section;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !widget.routeVisible || widget.section != section) return;
+      if (!mounted ||
+          !widget.routeVisible ||
+          !widget.global ||
+          widget.section != section) {
+        return;
+      }
       if (controller != null && controller.index != section.index) {
         controller.animateTo(section.index);
       }
@@ -301,29 +314,101 @@ class _SettingsTabInfo {
 
 class _SettingsScaffold extends ConsumerWidget {
   const _SettingsScaffold({
-    required this.section,
+    required this.destination,
     required this.routeVisible,
     this.accountChild,
   });
 
-  final SettingsSection section;
+  final SettingsRoute destination;
   final Widget? accountChild;
   final bool routeVisible;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final visibleTab = routeVisible ? section.index : -1;
+    final section = destination.effectiveSection;
+    final projectScope = destination.scope == SettingsScope.project;
+    final globalVisible = routeVisible && !projectScope;
+    final visibleTab = globalVisible ? section.index : -1;
+    final directory = ref.watch(projectStoreProvider.select((s) => s.projects));
+    final projects =
+        [
+          for (final project in directory?.values ?? const <StudioProject>[])
+            if (!project.isStandalone) project,
+        ]..sort((a, b) {
+          final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+          return byName == 0 ? a.id.compareTo(b.id) : byName;
+        });
+    final selectedProject = projects
+        .where((p) => p.id == destination.projectId)
+        .firstOrNull;
+    final skillSource = projects
+        .where((p) => p.id == destination.skillSourceProjectId)
+        .firstOrNull;
+    // Session selection is only read on the explicit switch into project scope.
+    void selectScope(SettingsScope scope) {
+      if (scope == destination.scope) return;
+      final chatProjectId =
+          scope == SettingsScope.project && destination.projectId == null
+          ? ref.read(selectionStoreProvider).selectedProjectId
+          : null;
+      SettingsRoute(
+        scope: scope,
+        section: scope == SettingsScope.project ? section.inProject : section,
+        projectId:
+            destination.projectId ??
+            (projects.any((p) => p.id == chatProjectId) ? chatProjectId : null),
+        skillSourceProjectId: destination.skillSourceProjectId,
+        mcpSshAlias: destination.mcpSshAlias,
+      ).go(context);
+    }
+
+    void selectProject(String id) => SettingsRoute(
+      scope: SettingsScope.project,
+      section: section,
+      projectId: id,
+      skillSourceProjectId: destination.skillSourceProjectId,
+      mcpSshAlias: destination.mcpSshAlias,
+    ).go(context);
+
     final views = [
       _ProvidersSettingsTab(
-        routeVisible: routeVisible,
+        routeVisible: globalVisible,
         accountChild: accountChild,
       ),
       const _InstructionsSettingsTab(),
       ModeCatalogTab(tabIndex: SettingsSection.workModes.index),
-      SkillsTab(tabIndex: SettingsSection.skills.index),
+      SkillsTab(
+        key: ValueKey(skillSource?.id),
+        visible: visibleTab == SettingsSection.skills.index,
+        workspaceId: skillSource?.id,
+        discoverySource: SettingsProjectSelector(
+          key: const ValueKey('settings-skill-source-selector'),
+          projects: projects,
+          selected: skillSource,
+          label: context.l10n.settingsSelectProject,
+          onSelected: (id) => SettingsRoute(
+            section: SettingsSection.skills,
+            projectId: destination.projectId,
+            skillSourceProjectId: id,
+            mcpSshAlias: destination.mcpSshAlias,
+          ).go(context),
+        ),
+      ),
       AgentsTab(tabIndex: SettingsSection.agents.index),
-      McpTab(tabIndex: SettingsSection.mcp.index),
-      LspTab(tabIndex: SettingsSection.lsp.index),
+      McpTab(
+        visible: visibleTab == SettingsSection.mcp.index,
+        sshAlias: destination.mcpSshAlias,
+        onScope: (scope) => SettingsRoute(
+          section: SettingsSection.mcp,
+          projectId: destination.projectId,
+          skillSourceProjectId: destination.skillSourceProjectId,
+          mcpSshAlias: switch (scope) {
+            SshMcpScope(:final sshAlias) => sshAlias,
+            _ => null,
+          },
+        ).go(context),
+      ),
+      LspTab(visible: visibleTab == SettingsSection.lsp.index),
       const SshTab(),
       StatisticsConnector(
         visible: visibleTab == SettingsSection.statistics.index,
@@ -343,20 +428,166 @@ class _SettingsScaffold extends ConsumerWidget {
           direction: compact ? Axis.vertical : Axis.horizontal,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _SettingsNav(compact: compact, section: section),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: compact
+                    ? constraints.maxHeight * 0.65
+                    : constraints.maxHeight,
+              ),
+              child: _SettingsNav(
+                compact: compact,
+                destination: destination,
+                projects: projects,
+                project: selectedProject,
+                onScope: selectScope,
+                onProject: selectProject,
+              ),
+            ),
             _SettingsNavDivider(
               direction: compact ? Axis.vertical : Axis.horizontal,
             ),
             Expanded(
-              child: TabBarView(
-                physics: const NeverScrollableScrollPhysics(),
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  for (final view in views) _RetainedSettingsTab(child: view),
+                  Offstage(
+                    offstage: projectScope,
+                    child: ExcludeFocus(
+                      excluding: projectScope,
+                      child: TickerMode(
+                        enabled: !projectScope,
+                        child: TabBarView(
+                          physics: const NeverScrollableScrollPhysics(),
+                          children: [
+                            for (final view in views)
+                              _RetainedSettingsTab(child: view),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (projectScope)
+                    _ProjectSettingsContent(
+                      section: section,
+                      targetId: destination.projectId,
+                      directoryLoaded: directory != null,
+                      projectsEmpty: projects.isEmpty,
+                      project: selectedProject,
+                      visible: routeVisible,
+                      skillSourceProjectId: destination.skillSourceProjectId,
+                    ),
                 ],
               ),
             ),
           ],
         );
+      },
+    );
+  }
+}
+
+class _ProjectSettingsContent extends ConsumerWidget {
+  const _ProjectSettingsContent({
+    required this.section,
+    required this.targetId,
+    required this.directoryLoaded,
+    required this.projectsEmpty,
+    required this.project,
+    required this.visible,
+    required this.skillSourceProjectId,
+  });
+
+  final SettingsSection section;
+  final String? targetId;
+  final bool directoryLoaded;
+  final bool projectsEmpty;
+  final StudioProject? project;
+  final bool visible;
+  final String? skillSourceProjectId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final target = project;
+    if (target == null) {
+      if (!directoryLoaded) {
+        final sync = ref.watch(
+          projectStoreProvider.select((s) => s.projectSync),
+        );
+        return Center(
+          child: sync.errorMessage == null
+              ? const CircularProgressIndicator()
+              : SettingsObservationStatus<ProjectDirectoryState>(sync: sync),
+        );
+      }
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                projectsEmpty
+                    ? context.l10n.settingsNoProjects
+                    : targetId == null
+                    ? context.l10n.settingsSelectProject
+                    : context.l10n.settingsProjectUnavailable,
+                textAlign: TextAlign.center,
+              ),
+              if (projectsEmpty) ...[
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  icon: const Icon(Icons.create_new_folder_outlined),
+                  label: Text(context.l10n.sidebarOpenProject),
+                  onPressed: () async {
+                    final location = GoRouterState.of(context).uri;
+                    final opened = await showAddProjectDialog(
+                      context,
+                      forSettings: true,
+                    );
+                    if (!context.mounted ||
+                        opened == null ||
+                        GoRouterState.of(context).uri != location) {
+                      return;
+                    }
+                    SettingsRoute(
+                      scope: SettingsScope.project,
+                      section: section,
+                      projectId: opened.id,
+                    ).go(context);
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    return KeyedSubtree(
+      key: ValueKey((target.id, target.sshAlias)),
+      child: switch (section.inProject) {
+        SettingsSection.skills => SkillsTab(
+          visible: visible,
+          workspaceId: target.id,
+          onManage: () => SettingsRoute(
+            section: SettingsSection.skills,
+            projectId: target.id,
+            skillSourceProjectId: target.id,
+          ).go(context),
+        ),
+        SettingsSection.mcp => ProjectMcpTab(
+          scope: switch (target.sshAlias) {
+            final alias? => McpScope.ssh(sshAlias: alias),
+            null => const McpScope.host(),
+          },
+          visible: visible,
+          onManage: () => SettingsRoute(
+            section: SettingsSection.mcp,
+            projectId: target.id,
+            mcpSshAlias: target.sshAlias,
+            skillSourceProjectId: skillSourceProjectId,
+          ).go(context),
+        ),
+        _ => LspTab(visible: visible, project: target),
       },
     );
   }
@@ -394,10 +625,24 @@ String _settingsGroupLabel(BuildContext context, int group) => switch (group) {
 };
 
 class _SettingsNav extends StatefulWidget {
-  const _SettingsNav({required this.compact, required this.section});
+  const _SettingsNav({
+    required this.compact,
+    required this.destination,
+    required this.projects,
+    required this.project,
+    required this.onScope,
+    required this.onProject,
+  });
 
   final bool compact;
-  final SettingsSection section;
+  final SettingsRoute destination;
+  final List<StudioProject> projects;
+  final StudioProject? project;
+  final ValueChanged<SettingsScope> onScope;
+  final ValueChanged<String> onProject;
+
+  SettingsSection get section => destination.effectiveSection;
+  bool get projectScope => destination.scope == SettingsScope.project;
 
   @override
   State<_SettingsNav> createState() => _SettingsNavState();
@@ -414,7 +659,8 @@ class _SettingsNavState extends State<_SettingsNav> {
   void didUpdateWidget(covariant _SettingsNav oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.section != widget.section ||
-        oldWidget.compact != widget.compact) {
+        oldWidget.compact != widget.compact ||
+        oldWidget.projectScope != widget.projectScope) {
       _revealSelection();
     }
   }
@@ -427,7 +673,15 @@ class _SettingsNavState extends State<_SettingsNav> {
 
   void _select(SettingsSection section) {
     if (!mounted || section == widget.section) return;
-    SettingsRoute(section: section).go(context);
+    final destination = widget.destination;
+    if (widget.projectScope && section.inProject != section) return;
+    SettingsRoute(
+      section: section,
+      scope: destination.scope,
+      projectId: destination.projectId,
+      skillSourceProjectId: destination.skillSourceProjectId,
+      mcpSshAlias: destination.mcpSshAlias,
+    ).go(context);
   }
 
   void _revealSelection() {
@@ -459,54 +713,100 @@ class _SettingsNavState extends State<_SettingsNav> {
     child: widget.compact ? _buildMenuBar() : _buildSidebar(),
   );
 
-  Widget _buildMenuBar() => Padding(
+  Widget _buildMenuBar() => SingleChildScrollView(
+    primary: false,
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-    child: Row(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _SettingsBackTile(compact: true),
-        const SizedBox(width: 8),
-        Expanded(
-          child: PopupMenuButton<SettingsSection>(
-            key: const ValueKey('settings-section-menu'),
-            constraints: const BoxConstraints(minWidth: 260, maxWidth: 380),
-            initialValue: widget.section,
-            requestFocus: true,
-            tooltip: _settingsTabs[widget.section.index].label(context),
-            itemBuilder: _menuEntries,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
-                children: [
-                  Icon(_settingsTabs[widget.section.index].icon, size: 18),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      _settingsTabs[widget.section.index].label(context),
-                      style: context.text.labelLarge,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Icon(Icons.expand_more, size: 18),
-                ],
-              ),
-            ),
-          ),
+        Row(
+          children: [
+            const _SettingsBackButton(),
+            const SizedBox(width: 8),
+            Expanded(child: _buildScopeSegments()),
+          ],
         ),
+        const SizedBox(height: 4),
+        if (widget.projectScope) _buildProjectSelector(),
+        _buildSectionMenu(),
       ],
     ),
   );
 
-  List<PopupMenuEntry<SettingsSection>> _menuEntries(BuildContext context) => [
-    for (var group = 0; group < _settingsNavGroups.length; group++) ...[
-      PopupMenuItem<SettingsSection>(
-        enabled: false,
-        child: Text(
-          _settingsGroupLabel(context, group),
-          style: context.text.labelSmall,
-        ),
+  Widget _buildSectionMenu() => PopupMenuButton<SettingsSection>(
+    key: const ValueKey('settings-section-menu'),
+    constraints: const BoxConstraints(minWidth: 260, maxWidth: 380),
+    initialValue: widget.section,
+    requestFocus: true,
+    tooltip: _settingsTabs[widget.section.index].label(context),
+    itemBuilder: _menuEntries,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      child: Row(
+        children: [
+          Icon(_settingsTabs[widget.section.index].icon, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _settingsTabs[widget.section.index].label(context),
+              style: context.text.labelLarge,
+            ),
+          ),
+          const SizedBox(width: 8),
+          const Icon(Icons.expand_more, size: 18),
+        ],
       ),
-      for (final index in _settingsNavGroups[group]) _buildMenuItem(index),
+    ),
+  );
+
+  Widget _buildScopeSegments() => SegmentedButton<SettingsScope>(
+    key: const ValueKey('settings-scope'),
+    showSelectedIcon: false,
+    segments: [
+      ButtonSegment(
+        value: SettingsScope.global,
+        label: Text(context.l10n.settingsScopeGlobal),
+      ),
+      ButtonSegment(
+        value: SettingsScope.project,
+        label: Text(context.l10n.settingsScopeProject),
+      ),
     ],
+    selected: {widget.destination.scope},
+    onSelectionChanged: (scopes) => widget.onScope(scopes.single),
+    style: SegmentedButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      minimumSize: const Size(0, 36),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      selectedBackgroundColor: context.colors.secondaryContainer,
+      selectedForegroundColor: context.colors.onSecondaryContainer,
+      side: BorderSide(color: context.colors.outlineVariant),
+    ),
+  );
+
+  Widget _buildProjectSelector() => SettingsProjectSelector(
+    key: const ValueKey('settings-project-selector'),
+    projects: widget.projects,
+    selected: widget.project,
+    label: context.l10n.settingsSelectProject,
+    onSelected: widget.onProject,
+  );
+
+  List<PopupMenuEntry<SettingsSection>> _menuEntries(BuildContext context) => [
+    if (widget.projectScope)
+      for (final section in SettingsSection.projectSections)
+        _buildMenuItem(section.index)
+    else
+      for (var group = 0; group < _settingsNavGroups.length; group++) ...[
+        PopupMenuItem<SettingsSection>(
+          enabled: false,
+          child: Text(
+            _settingsGroupLabel(context, group),
+            style: context.text.labelSmall,
+          ),
+        ),
+        for (final index in _settingsNavGroups[group]) _buildMenuItem(index),
+      ],
   ];
 
   PopupMenuItem<SettingsSection> _buildMenuItem(int index) {
@@ -568,26 +868,56 @@ class _SettingsNavState extends State<_SettingsNav> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ConstrainedBox(
-              // Even an exceptionally short panel keeps directory space.
-              constraints: BoxConstraints(
-                maxHeight: constraints.maxHeight * 0.45,
-              ),
-              child: SingleChildScrollView(
-                primary: false,
-                padding: EdgeInsets.fromLTRB(
-                  12,
-                  compactBack ? 4 : 18,
-                  12,
-                  compactBack ? 4 : 8,
+            if (compactBack)
+              SizedBox(
+                height: (constraints.maxHeight / 2).clamp(0, 56).toDouble(),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    children: [
+                      const _SettingsBackButton(),
+                      const SizedBox(width: 4),
+                      Expanded(child: _buildScopeSegments()),
+                    ],
+                  ),
                 ),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: _SettingsBackTile(compact: compactBack),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const _SettingsBackButton(),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            context.l10n.sidebarSettings,
+                            style: context.text.titleLarge,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    _buildScopeSegments(),
+                    if (widget.projectScope) ...[
+                      const SizedBox(height: 8),
+                      _buildProjectSelector(),
+                    ],
+                  ],
+                ),
+              ),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, bounds) => _buildSidebarDirectory(
+                  context,
+                  bounds,
+                  showProjectSelector: compactBack && widget.projectScope,
                 ),
               ),
             ),
-            Expanded(child: LayoutBuilder(builder: _buildSidebarDirectory)),
           ],
         );
       },
@@ -596,8 +926,9 @@ class _SettingsNavState extends State<_SettingsNav> {
 
   Widget _buildSidebarDirectory(
     BuildContext context,
-    BoxConstraints constraints,
-  ) {
+    BoxConstraints constraints, {
+    required bool showProjectSelector,
+  }) {
     final viewport = constraints.biggest;
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     if (_viewport != viewport || _textScale != textScale) {
@@ -612,73 +943,49 @@ class _SettingsNavState extends State<_SettingsNav> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (var group = 0; group < _settingsNavGroups.length; group++) ...[
-            _SettingsNavGroupLabel(_settingsGroupLabel(context, group)),
-            for (final index in _settingsNavGroups[group])
-              KeyedSubtree(
-                key: _itemKeys[index],
-                child: _SettingsNavItem(
-                  tab: _settingsTabs[index],
-                  selected: widget.section.index == index,
-                  onTap: () => _select(_settingsTabs[index].tab),
-                ),
-              ),
+          if (showProjectSelector) ...[
+            _buildProjectSelector(),
+            const SizedBox(height: 8),
           ],
+          if (widget.projectScope)
+            for (final section in SettingsSection.projectSections)
+              _buildSidebarItem(section.index)
+          else
+            for (var group = 0; group < _settingsNavGroups.length; group++) ...[
+              _SettingsNavGroupLabel(_settingsGroupLabel(context, group)),
+              for (final index in _settingsNavGroups[group])
+                _buildSidebarItem(index),
+            ],
         ],
       ),
     );
   }
+
+  Widget _buildSidebarItem(int index) => KeyedSubtree(
+    key: _itemKeys[index],
+    child: _SettingsNavItem(
+      tab: _settingsTabs[index],
+      selected: widget.section.index == index,
+      onTap: () => _select(_settingsTabs[index].tab),
+    ),
+  );
 }
 
-class _SettingsBackTile extends ConsumerWidget {
-  const _SettingsBackTile({required this.compact});
-
-  final bool compact;
+class _SettingsBackButton extends StatelessWidget {
+  const _SettingsBackButton();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final content = Row(
-      mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
-      children: [
-        Icon(
-          Icons.arrow_back,
-          size: 16,
-          color: context.colors.onSurfaceVariant,
-        ),
-        if (!compact) ...[
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              context.l10n.settingsBackToChat,
-              style: context.text.labelMedium?.copyWith(
-                color: context.colors.onSurfaceVariant,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
-    return Tooltip(
-      message: context.l10n.settingsBackToChat,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(StudioRadii.sm),
-        child: InkWell(
-          key: StudioDriverKeys.settingsBack,
-          borderRadius: BorderRadius.circular(StudioRadii.sm),
-          onTap: () => const StudioRoute().go(context),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: 10,
-              vertical: compact ? 9 : 8,
-            ),
-            child: content,
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => IconButton(
+    key: StudioDriverKeys.settingsBack,
+    tooltip: context.l10n.settingsBackToChat,
+    onPressed: () => const StudioRoute().go(context),
+    visualDensity: VisualDensity.standard,
+    style: IconButton.styleFrom(
+      minimumSize: const Size.square(kMinInteractiveDimension),
+    ),
+    iconSize: 24,
+    icon: const BackButtonIcon(),
+  );
 }
 
 class _SettingsNavGroupLabel extends StatelessWidget {

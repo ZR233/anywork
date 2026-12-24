@@ -69,8 +69,68 @@ final class _Transport extends TestConversationTransport {
   final renames = <(String, String)>[];
   final archives = <String>[];
   final deletes = <String>[];
+  final skillTargets = <(String, String)>[];
+  final lspTargets = <(String, String, String?)>[];
+  final resetTargets = <LspProjectResetTarget>[];
+  String? searchResponseTarget;
+  McpDocumentRef? documentResponseTarget;
   List<String> removed = [];
   OperationId? lastOperation;
+
+  @override
+  Future<SkillsStateSnapshot> discoverSkills(String workspaceId) async {
+    skillTargets.add(('discover', workspaceId));
+    return SkillsStateSnapshot(
+      workspaceId: workspaceId,
+      configFingerprint: 'fixture',
+      catalogRevision: 1,
+      skills: ['fixture-skill'],
+      warnings: const [],
+    );
+  }
+
+  @override
+  Future<SkillSearchResultView> searchSkills(
+    String workspaceId,
+    String query, {
+    int limit = 50,
+  }) async {
+    skillTargets.add((query, workspaceId));
+    return SkillSearchResultView(
+      workspaceId: searchResponseTarget ?? workspaceId,
+      catalogRevision: 1,
+      matches: const [],
+      truncated: false,
+    );
+  }
+
+  @override
+  Future<void> probeLspServer(String workspaceId) async {
+    lspTargets.add(('probe', workspaceId, null));
+  }
+
+  @override
+  Future<void> resetLspServer(
+    LspProjectResetTarget target,
+    String serverId,
+  ) async {
+    resetTargets.add(target);
+    lspTargets.add(('resetServer', target.workspaceId, serverId));
+  }
+
+  @override
+  Future<void> resetLspWorkspace(LspProjectResetTarget target) async {
+    resetTargets.add(target);
+    lspTargets.add(('resetWorkspace', target.workspaceId, null));
+  }
+
+  @override
+  Future<McpDocumentContent> readMcpDocument(McpDocumentRef document) async =>
+      McpDocumentContent(
+        document: documentResponseTarget ?? document,
+        revision: 1,
+        rawToml: '',
+      );
 
   @override
   Future<SessionDirectoryRow> restoreThread(String threadId) async {
@@ -142,6 +202,83 @@ AnyworkClient _client(_Transport port) {
 }
 
 void main() {
+  test(
+    'settings commands preserve the explicit project independently of chat',
+    () async {
+      final port = _Transport();
+      final client = _client(port);
+      client.selection.selectThread(workspaceId: 'chat', threadId: 'thread');
+      final commands = client.directoryCommands;
+
+      expect(await commands.discoverSkills('target'), ['fixture-skill']);
+      final search = await commands.searchSkills('target', 'fixture');
+      expect(search.workspaceId, 'target');
+      await commands.probeLspServer('target');
+      const resetTarget = LspProjectResetTarget(
+        workspaceId: 'target',
+        executorId: 'observed-executor',
+        workspaceRoot: '/target',
+      );
+      await commands.resetLspServer(resetTarget, 'dart');
+      await commands.resetLspWorkspace(resetTarget);
+
+      expect(port.skillTargets, [
+        ('discover', 'target'),
+        ('fixture', 'target'),
+      ]);
+      expect(port.lspTargets, [
+        ('probe', 'target', null),
+        ('resetServer', 'target', 'dart'),
+        ('resetWorkspace', 'target', null),
+      ]);
+      expect(port.resetTargets, [same(resetTarget), same(resetTarget)]);
+      expect(client.selection.state.selectedProjectId, 'chat');
+      expect(client.selection.state.selectedThreadId, 'thread');
+    },
+  );
+
+  test('skill search rejects a reply from a different project', () async {
+    final port = _Transport()..searchResponseTarget = 'other';
+    final client = _client(port);
+    await expectLater(
+      client.directoryCommands.searchSkills('target', 'fixture'),
+      throwsA(
+        isA<StudioFailure>().having(
+          (error) => error.code,
+          'code',
+          StudioFailureCode.protocol,
+        ),
+      ),
+    );
+    expect(port.skillTargets, [('fixture', 'target')]);
+  });
+
+  test(
+    'MCP document reads reject a reply from a different environment',
+    () async {
+      const requested = McpDocumentRef(
+        scope: SshMcpScope(sshAlias: 'target'),
+        relativePath: 'mcp/dart.toml',
+      );
+      final port = _Transport()
+        ..documentResponseTarget = const McpDocumentRef(
+          scope: HostMcpScope(),
+          relativePath: 'mcp/dart.toml',
+        );
+      final client = _client(port);
+      await expectLater(
+        client.directoryCommands.readMcpDocument(requested),
+        throwsA(
+          isA<StudioFailure>().having(
+            (error) => error.code,
+            'code',
+            StudioFailureCode.protocol,
+          ),
+        ),
+      );
+    },
+  );
+
   for (final backend in <AgentBackendView>[_native, _acp]) {
     final label = backend is NativeAgentBackendView ? 'Native' : 'ACP';
 

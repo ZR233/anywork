@@ -18951,11 +18951,13 @@ impl SseDecode for crate::api::studio::types::runtime::BridgeLspHealthDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_activeLspServers = <Vec<String>>::sse_decode(deserializer);
-        let mut var_lspServers =
-            <Vec<crate::api::studio::types::runtime::BridgeLspServerDto>>::sse_decode(deserializer);
+        let mut var_workspaces =
+            <Vec<crate::api::studio::types::runtime::BridgeLspWorkspaceDto>>::sse_decode(
+                deserializer,
+            );
         return crate::api::studio::types::runtime::BridgeLspHealthDto {
             active_lsp_servers: var_activeLspServers,
-            lsp_servers: var_lspServers,
+            workspaces: var_workspaces,
         };
     }
 }
@@ -19141,6 +19143,23 @@ impl SseDecode for crate::api::studio::types::response::BridgeLspStateSnapshot {
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseDecode for crate::api::studio::types::runtime::BridgeLspWorkspaceDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_executorId = <Option<String>>::sse_decode(deserializer);
+        let mut var_workspaceRoot = <String>::sse_decode(deserializer);
+        let mut var_projectIds = <Vec<String>>::sse_decode(deserializer);
+        let mut var_servers =
+            <Vec<crate::api::studio::types::runtime::BridgeLspServerDto>>::sse_decode(deserializer);
+        return crate::api::studio::types::runtime::BridgeLspWorkspaceDto {
+            executor_id: var_executorId,
+            workspace_root: var_workspaceRoot,
+            project_ids: var_projectIds,
+            servers: var_servers,
+        };
     }
 }
 
@@ -28565,6 +28584,22 @@ impl SseDecode for Vec<crate::api::studio::types::runtime::BridgeLspServerDto> {
     }
 }
 
+impl SseDecode for Vec<crate::api::studio::types::runtime::BridgeLspWorkspaceDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(
+                <crate::api::studio::types::runtime::BridgeLspWorkspaceDto>::sse_decode(
+                    deserializer,
+                ),
+            );
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::studio::types::mcp::BridgeMcpCatalogEntry> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -29613,23 +29648,43 @@ impl SseDecode for Vec<crate::api::studio::types::ssh::SshServerDto> {
     }
 }
 
+impl SseDecode for crate::api::studio::types::settings::LspProjectResetTargetInput {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_workspaceId = <String>::sse_decode(deserializer);
+        let mut var_executorId = <String>::sse_decode(deserializer);
+        let mut var_workspaceRoot = <String>::sse_decode(deserializer);
+        return crate::api::studio::types::settings::LspProjectResetTargetInput {
+            workspace_id: var_workspaceId,
+            executor_id: var_executorId,
+            workspace_root: var_workspaceRoot,
+        };
+    }
+}
+
 impl SseDecode for crate::api::studio::types::settings::LspScopeInput {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut tag_ = <i32>::sse_decode(deserializer);
         match tag_ {
             0 => {
-                let mut var_workspaceId = <String>::sse_decode(deserializer);
+                let mut var_target =
+                    <crate::api::studio::types::settings::LspProjectResetTargetInput>::sse_decode(
+                        deserializer,
+                    );
                 let mut var_serverId = <String>::sse_decode(deserializer);
                 return crate::api::studio::types::settings::LspScopeInput::Server {
-                    workspace_id: var_workspaceId,
+                    target: var_target,
                     server_id: var_serverId,
                 };
             }
             1 => {
-                let mut var_workspaceId = <String>::sse_decode(deserializer);
+                let mut var_target =
+                    <crate::api::studio::types::settings::LspProjectResetTargetInput>::sse_decode(
+                        deserializer,
+                    );
                 return crate::api::studio::types::settings::LspScopeInput::Workspace {
-                    workspace_id: var_workspaceId,
+                    target: var_target,
                 };
             }
             2 => {
@@ -44279,7 +44334,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::runtime::Bridg
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.active_lsp_servers.into_into_dart().into_dart(),
-            self.lsp_servers.into_into_dart().into_dart(),
+            self.workspaces.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -44451,6 +44506,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::response::Brid
     for crate::api::studio::types::response::BridgeLspStateSnapshot
 {
     fn into_into_dart(self) -> crate::api::studio::types::response::BridgeLspStateSnapshot {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::studio::types::runtime::BridgeLspWorkspaceDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.executor_id.into_into_dart().into_dart(),
+            self.workspace_root.into_into_dart().into_dart(),
+            self.project_ids.into_into_dart().into_dart(),
+            self.servers.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::runtime::BridgeLspWorkspaceDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::runtime::BridgeLspWorkspaceDto>
+    for crate::api::studio::types::runtime::BridgeLspWorkspaceDto
+{
+    fn into_into_dart(self) -> crate::api::studio::types::runtime::BridgeLspWorkspaceDto {
         self
     }
 }
@@ -54674,20 +54752,43 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::response::Dele
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::settings::LspProjectResetTargetInput
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.workspace_id.into_into_dart().into_dart(),
+            self.executor_id.into_into_dart().into_dart(),
+            self.workspace_root.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::settings::LspProjectResetTargetInput
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::settings::LspProjectResetTargetInput,
+    > for crate::api::studio::types::settings::LspProjectResetTargetInput
+{
+    fn into_into_dart(self) -> crate::api::studio::types::settings::LspProjectResetTargetInput {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::studio::types::settings::LspScopeInput {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            crate::api::studio::types::settings::LspScopeInput::Server {
-                workspace_id,
-                server_id,
-            } => [
+            crate::api::studio::types::settings::LspScopeInput::Server { target, server_id } => [
                 0.into_dart(),
-                workspace_id.into_into_dart().into_dart(),
+                target.into_into_dart().into_dart(),
                 server_id.into_into_dart().into_dart(),
             ]
             .into_dart(),
-            crate::api::studio::types::settings::LspScopeInput::Workspace { workspace_id } => {
-                [1.into_dart(), workspace_id.into_into_dart().into_dart()].into_dart()
+            crate::api::studio::types::settings::LspScopeInput::Workspace { target } => {
+                [1.into_dart(), target.into_into_dart().into_dart()].into_dart()
             }
             crate::api::studio::types::settings::LspScopeInput::All => [2.into_dart()].into_dart(),
             _ => {
@@ -62740,8 +62841,8 @@ impl SseEncode for crate::api::studio::types::runtime::BridgeLspHealthDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <Vec<String>>::sse_encode(self.active_lsp_servers, serializer);
-        <Vec<crate::api::studio::types::runtime::BridgeLspServerDto>>::sse_encode(
-            self.lsp_servers,
+        <Vec<crate::api::studio::types::runtime::BridgeLspWorkspaceDto>>::sse_encode(
+            self.workspaces,
             serializer,
         );
     }
@@ -62893,6 +62994,19 @@ impl SseEncode for crate::api::studio::types::response::BridgeLspStateSnapshot {
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseEncode for crate::api::studio::types::runtime::BridgeLspWorkspaceDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.executor_id, serializer);
+        <String>::sse_encode(self.workspace_root, serializer);
+        <Vec<String>>::sse_encode(self.project_ids, serializer);
+        <Vec<crate::api::studio::types::runtime::BridgeLspServerDto>>::sse_encode(
+            self.servers,
+            serializer,
+        );
     }
 }
 
@@ -70163,6 +70277,18 @@ impl SseEncode for Vec<crate::api::studio::types::runtime::BridgeLspServerDto> {
     }
 }
 
+impl SseEncode for Vec<crate::api::studio::types::runtime::BridgeLspWorkspaceDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::studio::types::runtime::BridgeLspWorkspaceDto>::sse_encode(
+                item, serializer,
+            );
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::studio::types::mcp::BridgeMcpCatalogEntry> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -70985,21 +71111,31 @@ impl SseEncode for Vec<crate::api::studio::types::ssh::SshServerDto> {
     }
 }
 
+impl SseEncode for crate::api::studio::types::settings::LspProjectResetTargetInput {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.workspace_id, serializer);
+        <String>::sse_encode(self.executor_id, serializer);
+        <String>::sse_encode(self.workspace_root, serializer);
+    }
+}
+
 impl SseEncode for crate::api::studio::types::settings::LspScopeInput {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         match self {
-            crate::api::studio::types::settings::LspScopeInput::Server {
-                workspace_id,
-                server_id,
-            } => {
+            crate::api::studio::types::settings::LspScopeInput::Server { target, server_id } => {
                 <i32>::sse_encode(0, serializer);
-                <String>::sse_encode(workspace_id, serializer);
+                <crate::api::studio::types::settings::LspProjectResetTargetInput>::sse_encode(
+                    target, serializer,
+                );
                 <String>::sse_encode(server_id, serializer);
             }
-            crate::api::studio::types::settings::LspScopeInput::Workspace { workspace_id } => {
+            crate::api::studio::types::settings::LspScopeInput::Workspace { target } => {
                 <i32>::sse_encode(1, serializer);
-                <String>::sse_encode(workspace_id, serializer);
+                <crate::api::studio::types::settings::LspProjectResetTargetInput>::sse_encode(
+                    target, serializer,
+                );
             }
             crate::api::studio::types::settings::LspScopeInput::All => {
                 <i32>::sse_encode(2, serializer);

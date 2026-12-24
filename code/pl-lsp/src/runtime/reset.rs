@@ -1,5 +1,6 @@
 //! Explicit retry invalidates only selected members and schedules background work.
 use super::{LspResult, LspRuntimeError, LspRuntimeRegistry, LspScope};
+use std::{path::Path, sync::Arc};
 impl LspRuntimeRegistry {
     pub async fn reset_lsp(&self, scope: LspScope) -> LspResult<()> {
         if self.is_global && scope == LspScope::All {
@@ -10,6 +11,43 @@ impl LspRuntimeRegistry {
             }
             return Ok(());
         }
+        self.reset_partition(&scope).await
+    }
+
+    /// Reset this exact directory only, and never a directory in use by a
+    /// different product owner. No lease or executor is created for an idle root.
+    pub async fn reset_owned_workspace(
+        &self,
+        root: &Path,
+        owner: &str,
+        server_id: Option<String>,
+    ) -> LspResult<()> {
+        if self.execution_closed() {
+            return Err(LspRuntimeError::Unavailable(
+                "LSP executor is closed".into(),
+            ));
+        }
+        let Some(lease) = self.directory_lease(root) else {
+            return Ok(());
+        };
+        let _gate = lease.lock_admission().await;
+        if !self
+            .directory_lease(root)
+            .is_some_and(|current| Arc::ptr_eq(&current, &lease))
+        {
+            return Err(LspRuntimeError::Unavailable(
+                "LSP workspace binding changed".into(),
+            ));
+        }
+        lease.check_mutation_owner(owner)?;
+        let workspace_root = root.to_owned();
+        let scope = match server_id {
+            Some(server_id) => LspScope::Server {
+                workspace_root,
+                server_id,
+            },
+            None => LspScope::Workspace { workspace_root },
+        };
         self.reset_partition(&scope).await
     }
 

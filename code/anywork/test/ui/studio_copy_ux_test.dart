@@ -14,6 +14,7 @@ import 'package:anywork/src/features/settings/settings_lsp_tab.dart';
 import 'package:anywork/src/features/settings/mcp_catalog_view.dart';
 import 'package:anywork/src/features/settings/settings_views.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/presentation/providers/project_store.dart';
 import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/studio_messages.dart';
@@ -293,6 +294,10 @@ void main() {
         matching: find.byTooltip('Copy'),
       ),
     );
+    expect(find.text(info), findsNothing);
+    await tester.ensureVisible(find.text('disabled'));
+    await tester.tap(find.text('disabled'));
+    await tester.pumpAndSettle();
     await _copySelection(tester, find.text(info));
     expect(
       find.descendant(
@@ -310,6 +315,86 @@ void main() {
     ]);
   });
 
+  testWidgets(
+    'narrow project MCP keeps searchable details folded and copyable',
+    (tester) async {
+      final clipboard = _recordClipboard();
+      await tester.binding.setSurfaceSize(const Size(320, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const scope = SshMcpScope(sshAlias: 'gpu-box');
+      final path = 'mcp/host/${List.filled(3, 'abcdef0123456789').join()}.toml';
+      final command =
+          '/opt/tools/${List.filled(3, 'long-command-argument').join()}';
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(1.5)),
+              child: McpCatalogView.readOnly(
+                scope: scope,
+                ready: true,
+                onManage: () {},
+                diagnostics: const [],
+                entries: [
+                  McpCatalogEntry(
+                    id: 'docs',
+                    document: McpDocumentRef(
+                      scope: const HostMcpScope(),
+                      relativePath: path,
+                    ),
+                    configStatus: McpConfigStatusKind.disabled,
+                    effectiveSource: McpEffectiveSource.inheritedHostServer,
+                    inheritedFromHost: true,
+                    executionLocation: const HostLocalMcpExecutionLocation(),
+                    transport: 'stdio',
+                    endpointSummary: command,
+                  ),
+                  const McpCatalogEntry(
+                    id: 'other',
+                    configStatus: McpConfigStatusKind.enabled,
+                    effectiveSource: McpEffectiveSource.sshOverrideServer,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(path), findsNothing);
+      expect(find.text(command), findsNothing);
+      expect(find.byType(Switch), findsNothing);
+      expect(find.byKey(const ValueKey('mcp-more-docs')), findsNothing);
+      expect(find.byKey(const ValueKey('mcp-create-document')), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('mcp-search')),
+        'long-command-argument',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('other'), findsNothing);
+      expect(find.text('From this computer'), findsOneWidget);
+      expect(find.text('Disabled'), findsOneWidget);
+      expect(find.text(command), findsNothing);
+      await tester.tap(find.text('docs'));
+      await tester.pumpAndSettle();
+
+      for (final value in [path, command]) {
+        final detail = find.ancestor(
+          of: find.text(value),
+          matching: find.byType(StudioDiagnosticText),
+        );
+        await _tapCopy(
+          tester,
+          find.descendant(of: detail, matching: find.byTooltip('Copy')),
+        );
+      }
+      expect(clipboard, [path, command]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('LSP diagnostics select text and copy unavailable errors', (
     tester,
   ) async {
@@ -322,49 +407,57 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          settingsLspViewProvider(false).overrideWithValue(
-            SettingsLspView(
-              workspaceId: null,
-              runtimeRevision: 0,
-              sync: DomainSyncStatus.ready,
-              runtime: LspStateSnapshot(
-                servers: const [
-                  LspServerStateView(
-                    id: 'broken',
-                    displayName: 'Broken server',
-                    configurationPath: '/config/broken.toml',
-                    phase: 'ready',
-                    state: LspUnavailableState(
-                      checkedAt: 0,
-                      code: 'missing',
-                      message: error,
-                      retryable: false,
-                    ),
+          projectStoreProvider.overrideWithValue(const ProjectStoreState()),
+          settingsLspViewProvider((visible: true, workspaceId: null))
+              .overrideWithValue(
+                SettingsLspView(
+                  workspaceId: null,
+                  runtimeRevision: 0,
+                  sync: DomainSyncStatus.ready,
+                  runtime: LspStateSnapshot(
+                    workspaces: const [
+                      LspWorkspaceStateView(
+                        executorId: 'host',
+                        workspaceRoot: '/workspace',
+                        servers: [
+                          LspServerStateView(
+                            id: 'broken',
+                            displayName: 'Broken server',
+                            configurationPath: '/config/broken.toml',
+                            phase: 'ready',
+                            state: LspUnavailableState(
+                              checkedAt: 0,
+                              code: 'missing',
+                              message: error,
+                              retryable: false,
+                            ),
+                          ),
+                          LspServerStateView(
+                            id: 'busy',
+                            displayName: 'Busy server',
+                            configurationPath: '/config/busy.toml',
+                            phase: 'ready',
+                            state: LspAvailableState(
+                              checkedAt: 0,
+                              diagnosticCount: 0,
+                              activity: LspIndexingActivity(message: activity),
+                            ),
+                          ),
+                          LspServerStateView(
+                            id: 'checking',
+                            displayName: 'Checking server',
+                            configurationPath: '/config/checking.toml',
+                            phase: 'initializing',
+                            state: LspCheckingState(message: info),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                  LspServerStateView(
-                    id: 'busy',
-                    displayName: 'Busy server',
-                    configurationPath: '/config/busy.toml',
-                    phase: 'ready',
-                    state: LspAvailableState(
-                      checkedAt: 0,
-                      diagnosticCount: 0,
-                      activity: LspIndexingActivity(message: activity),
-                    ),
-                  ),
-                  LspServerStateView(
-                    id: 'checking',
-                    displayName: 'Checking server',
-                    configurationPath: '/config/checking.toml',
-                    phase: 'initializing',
-                    state: LspCheckingState(message: info),
-                  ),
-                ],
+                ),
               ),
-            ),
-          ),
         ],
-        child: _app(const LspTab(tabIndex: 4)),
+        child: _app(const LspTab(visible: true)),
       ),
     );
 

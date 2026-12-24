@@ -1200,6 +1200,57 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get settingsScopeGlobal => 'Global';
+
+  @override
+  String get settingsScopeProject => 'Project';
+
+  @override
+  String get settingsProjectTitle => 'Project settings';
+
+  @override
+  String get settingsSelectProject => 'Select a project';
+
+  @override
+  String get settingsNoProjects => 'No open projects';
+
+  @override
+  String get settingsProjectUnavailable =>
+      'This project is no longer available. Select another project.';
+
+  @override
+  String get settingsSkillDiscoveryProject => 'Discovery project';
+
+  @override
+  String get settingsChooseSkillDiscoveryProject =>
+      'Select a project to discover skills';
+
+  @override
+  String get settingsProjectSkillsEmpty => 'No skills discovered';
+
+  @override
+  String get settingsSkillUnknownSource => 'Unknown source';
+
+  @override
+  String get settingsSkillDisabledGlobally => 'Disabled globally';
+
+  @override
+  String get settingsSkillGlobalSwitch => 'Global skill switch';
+
+  @override
+  String get settingsManageGlobal => 'Manage in global settings';
+
+  @override
+  String get settingsMcpScopeUnavailable =>
+      'This SSH environment is unavailable.';
+
+  @override
+  String get settingsMcpConfiguredOnSsh => 'Configured on SSH';
+
+  @override
+  String get settingsMcpEntryEnabled => 'Enabled';
+
+  @override
   String get settingsBack => 'Back';
 
   @override
@@ -3494,13 +3545,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsLspRefresh => 'Refresh';
 
   @override
-  String get settingsLspReload => 'Reload and initialize';
+  String get settingsLspReload => 'Probe project';
 
   @override
   String get settingsLspReset => 'Reset';
 
   @override
-  String get settingsLspResetWorkspace => 'Reset workspace';
+  String get settingsLspResetWorkspace => 'Reset project root';
 
   @override
   String get settingsLspConfigurationMissing => 'Configuration file not found';

@@ -6702,24 +6702,24 @@ class DemoStudioTransport extends StudioTransport
   Future<LspStateSnapshot> readLspState() async => _demoLspState();
 
   @override
-  Future<LspStateSnapshot> probeLspServer(String workspaceId) async {
+  Future<void> probeLspServer(String workspaceId) async {
     _lspRevision += 1;
-    return _lspWriteResult();
+    _publishLspWrite();
   }
 
   @override
-  Future<LspStateSnapshot> resetLspServer(
-    String workspaceId,
+  Future<void> resetLspServer(
+    LspProjectResetTarget target,
     String serverId,
   ) async {
     _lspRevision += 1;
-    return _lspWriteResult();
+    _publishLspWrite();
   }
 
   @override
-  Future<LspStateSnapshot> resetLspWorkspace(String workspaceId) async {
+  Future<void> resetLspWorkspace(LspProjectResetTarget target) async {
     _lspRevision += 1;
-    return _lspWriteResult();
+    _publishLspWrite();
   }
 
   BotsStateSnapshot _demoBotsState() {
@@ -7206,48 +7206,52 @@ class DemoStudioTransport extends StudioTransport
       threadId: threadId,
       revision: _threadLspRevisions[threadId] ?? 1,
       bindingId: fixtureExists ? 'demo-binding-thread-main' : null,
-      servers: fixtureExists ? _demoLspState().servers : const [],
+      servers: fixtureExists ? _demoLspServers() : const [],
     );
   }
 
-  LspStateSnapshot _lspWriteResult() {
+  void _publishLspWrite() {
     _lspActivityPercentage = 40;
-    final state = _demoLspState();
     _publishObservation(StudioObservation.lsp);
-    return state;
+  }
+
+  List<LspServerStateView> _demoLspServers() {
+    final percentage = _lspActivityPercentage;
+    if (percentage == null) return const [];
+    return [
+      LspServerStateView(
+        id: 'rust-analyzer',
+        displayName: 'rust-analyzer',
+        configurationPath: '.anywork/lsp/rust-analyzer.toml',
+        phase: 'ready',
+        state: LspAvailableState(
+          checkedAt: 0,
+          diagnosticCount: 0,
+          activity: LspIndexingActivity(
+            title: 'Roots Scanned',
+            message: '${(408 * percentage / 100).round()}/408',
+            percentage: percentage,
+          ),
+        ),
+      ),
+    ];
   }
 
   LspStateSnapshot _demoLspState() {
-    final percentage = _lspActivityPercentage;
-    if (percentage == null) {
-      return LspStateSnapshot.fromState(
-        state: _demoReadyResource(_lspRevision, const LspStateData()),
-      );
-    }
-    return LspStateSnapshot.fromState(
-      state: _demoReadyResource(
-        _lspRevision,
-        LspStateData(
-          activeServers: const ['rust-analyzer'],
-          servers: [
-            LspServerStateView(
-              id: 'rust-analyzer',
-              displayName: 'rust-analyzer',
-              configurationPath: '.anywork/lsp/rust-analyzer.toml',
-              phase: 'ready',
-              state: LspAvailableState(
-                checkedAt: 0,
-                diagnosticCount: 0,
-                activity: LspIndexingActivity(
-                  title: 'Roots Scanned',
-                  message: '${(408 * percentage / 100).round()}/408',
-                  percentage: percentage,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    final servers = _demoLspServers();
+    final project = _ensureWorkspaceFixture().project;
+    return LspStateSnapshot(
+      revision: _lspRevision,
+      activeServers: [for (final server in servers) server.id],
+      workspaces: [
+        if (servers.isNotEmpty)
+          LspWorkspaceStateView(
+            executorId: 'demo-local',
+            workspaceRoot: project.path,
+            projectIds: [project.id],
+            servers: servers,
+          ),
+      ],
     );
   }
 

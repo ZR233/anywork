@@ -200,7 +200,6 @@ impl StudioRuntime {
     pub async fn archive_project(&self, workspace_id: &str) -> Result<Option<WorkspaceRecord>> {
         let sessions = self.session_commands.domain.clone();
         let host = self.archive_host();
-        let lsp = self.project_lsp();
         let workspace_id = workspace_id.to_owned();
         let archived = self
             .session_commands
@@ -218,7 +217,7 @@ impl StudioRuntime {
         // Clean up the workspace LSP probe AFTER releasing lifecycle admission so a slow LSP
         // operation can never block unrelated sessions or circular-wait with shutdown.
         if let Some(project) = &archived {
-            lsp.forget_project_lsp_probe(project).await;
+            self.forget_archived_project_lsp_probe(&project.id).await;
         }
         Ok(archived)
     }

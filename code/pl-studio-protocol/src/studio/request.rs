@@ -70,14 +70,24 @@ pub struct ResolveInteractionRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LspProjectResetTarget {
+    pub workspace_id: String,
+    /// The executor generation shown when the caller requested the reset.
+    pub executor_id: String,
+    /// The observed canonical registration, checked as an identity, never used to choose a path.
+    pub workspace_root: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "scope", deny_unknown_fields)]
 pub enum LspResetRequest {
     Server {
-        workspace_id: String,
+        target: LspProjectResetTarget,
         server_id: String,
     },
     Workspace {
-        workspace_id: String,
+        target: LspProjectResetTarget,
     },
     All,
 }

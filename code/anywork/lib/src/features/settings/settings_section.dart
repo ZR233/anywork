@@ -1,3 +1,5 @@
+enum SettingsScope { global, project }
+
 /// The route-controlled settings section, in the existing navigation order.
 enum SettingsSection {
   accounts,
@@ -11,5 +13,10 @@ enum SettingsSection {
   statistics,
   security,
   general,
-  bots,
+  bots;
+
+  static const projectSections = [skills, mcp, lsp];
+
+  SettingsSection get inProject =>
+      projectSections.contains(this) ? this : skills;
 }

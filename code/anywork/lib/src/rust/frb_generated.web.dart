@@ -1736,6 +1736,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
+  LspProjectResetTargetInput
+  dco_decode_box_autoadd_lsp_project_reset_target_input(dynamic raw);
+
+  @protected
   LspScopeInput dco_decode_box_autoadd_lsp_scope_input(dynamic raw);
 
   @protected
@@ -3209,6 +3213,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeLspStateSnapshot dco_decode_bridge_lsp_state_snapshot(dynamic raw);
+
+  @protected
+  BridgeLspWorkspaceDto dco_decode_bridge_lsp_workspace_dto(dynamic raw);
 
   @protected
   BridgeMcpCatalogEntry dco_decode_bridge_mcp_catalog_entry(dynamic raw);
@@ -4815,6 +4822,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeLspServerDto> dco_decode_list_bridge_lsp_server_dto(dynamic raw);
 
   @protected
+  List<BridgeLspWorkspaceDto> dco_decode_list_bridge_lsp_workspace_dto(
+    dynamic raw,
+  );
+
+  @protected
   List<BridgeMcpCatalogEntry> dco_decode_list_bridge_mcp_catalog_entry(
     dynamic raw,
   );
@@ -5104,6 +5116,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SshServerDto> dco_decode_list_ssh_server_dto(dynamic raw);
+
+  @protected
+  LspProjectResetTargetInput dco_decode_lsp_project_reset_target_input(
+    dynamic raw,
+  );
 
   @protected
   LspScopeInput dco_decode_lsp_scope_input(dynamic raw);
@@ -7899,6 +7916,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  LspProjectResetTargetInput
+  sse_decode_box_autoadd_lsp_project_reset_target_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LspScopeInput sse_decode_box_autoadd_lsp_scope_input(
     SseDeserializer deserializer,
   );
@@ -9844,6 +9867,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeLspStateSnapshot sse_decode_bridge_lsp_state_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeLspWorkspaceDto sse_decode_bridge_lsp_workspace_dto(
     SseDeserializer deserializer,
   );
 
@@ -11830,6 +11858,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeLspWorkspaceDto> sse_decode_list_bridge_lsp_workspace_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<BridgeMcpCatalogEntry> sse_decode_list_bridge_mcp_catalog_entry(
     SseDeserializer deserializer,
   );
@@ -12179,6 +12212,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SshServerDto> sse_decode_list_ssh_server_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LspProjectResetTargetInput sse_decode_lsp_project_reset_target_input(
     SseDeserializer deserializer,
   );
 
@@ -15456,6 +15494,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_lsp_project_reset_target_input(
+    LspProjectResetTargetInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_lsp_scope_input(
     LspScopeInput self,
     SseSerializer serializer,
@@ -17822,6 +17866,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_lsp_state_snapshot(
     BridgeLspStateSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_lsp_workspace_dto(
+    BridgeLspWorkspaceDto self,
     SseSerializer serializer,
   );
 
@@ -20226,6 +20276,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_bridge_lsp_workspace_dto(
+    List<BridgeLspWorkspaceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_bridge_mcp_catalog_entry(
     List<BridgeMcpCatalogEntry> self,
     SseSerializer serializer,
@@ -20642,6 +20698,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ssh_server_dto(
     List<SshServerDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_lsp_project_reset_target_input(
+    LspProjectResetTargetInput self,
     SseSerializer serializer,
   );
 

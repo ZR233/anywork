@@ -1140,6 +1140,54 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get settingsScopeGlobal => '全局';
+
+  @override
+  String get settingsScopeProject => '项目';
+
+  @override
+  String get settingsProjectTitle => '项目设置';
+
+  @override
+  String get settingsSelectProject => '选择项目';
+
+  @override
+  String get settingsNoProjects => '没有已打开的项目';
+
+  @override
+  String get settingsProjectUnavailable => '此项目已不可用，请重新选择项目。';
+
+  @override
+  String get settingsSkillDiscoveryProject => '发现来源项目';
+
+  @override
+  String get settingsChooseSkillDiscoveryProject => '选择项目以发现技能';
+
+  @override
+  String get settingsProjectSkillsEmpty => '尚未发现技能';
+
+  @override
+  String get settingsSkillUnknownSource => '未知来源';
+
+  @override
+  String get settingsSkillDisabledGlobally => '已全局停用';
+
+  @override
+  String get settingsSkillGlobalSwitch => '全局技能开关';
+
+  @override
+  String get settingsManageGlobal => '在全局设置中管理';
+
+  @override
+  String get settingsMcpScopeUnavailable => '此 SSH 环境不可用。';
+
+  @override
+  String get settingsMcpConfiguredOnSsh => 'SSH 环境配置';
+
+  @override
+  String get settingsMcpEntryEnabled => '已启用';
+
+  @override
   String get settingsBack => '返回';
 
   @override
@@ -3341,13 +3389,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsLspRefresh => '刷新';
 
   @override
-  String get settingsLspReload => '重载并初始化';
+  String get settingsLspReload => '探测项目';
 
   @override
   String get settingsLspReset => '重置';
 
   @override
-  String get settingsLspResetWorkspace => '重置工作区';
+  String get settingsLspResetWorkspace => '重置项目根目录';
 
   @override
   String get settingsLspConfigurationMissing => '未找到配置文件';

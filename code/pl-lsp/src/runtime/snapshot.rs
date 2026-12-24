@@ -1,20 +1,57 @@
 //! Snapshot reads only clone already-published owner state; no I/O or lifecycle work.
 use super::{LspRuntimeRegistry, LspServerSnapshot, workspace_key};
 use crate::client::LspClientRuntimeStatus;
-use std::path::Path;
+use pl_remote_helper::ExecutorId;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// The observed directory as seen by its actual executor partition.
+#[derive(Debug)]
+pub struct LspWorkspaceSnapshot {
+    pub executor_id: Option<ExecutorId>,
+    pub workspace_root: PathBuf,
+    pub owners: Vec<Arc<str>>,
+    pub servers: Vec<LspServerSnapshot>,
+}
+
 impl LspRuntimeRegistry {
     pub async fn snapshots_for_workspace(&self, root: impl AsRef<Path>) -> Vec<LspServerSnapshot> {
-        let root = workspace_key(root.as_ref());
+        self.workspace_snapshot(workspace_key(root.as_ref()), false)
+            .await
+            .map_or_else(Vec::new, |workspace| workspace.servers)
+    }
+
+    async fn workspace_snapshot(
+        &self,
+        root: PathBuf,
+        include_owners: bool,
+    ) -> Option<LspWorkspaceSnapshot> {
+        let mut owners;
         let (members, errors) = {
             let state = self.state.lock().await;
-            let Some(workspace) = state.workspaces.get(&root) else {
-                return Vec::new();
-            };
+            let workspace = state.workspaces.get(&root)?;
             if !workspace.configured
                 && let Some(probe) = &workspace.probe
             {
-                return probe.clone();
+                return Some(LspWorkspaceSnapshot {
+                    executor_id: self.executor_id(),
+                    workspace_root: root,
+                    owners: if include_owners && !self.execution_closed() {
+                        probe.owner.iter().cloned().collect()
+                    } else {
+                        Vec::new()
+                    },
+                    servers: probe.servers.clone(),
+                });
             }
+            owners = if include_owners {
+                self.directory_lease(&root)
+                    .map_or_else(Vec::new, |lease| lease.active_owners())
+            } else {
+                Vec::new()
+            };
             (
                 workspace
                     .servers
@@ -41,9 +78,20 @@ impl LspRuntimeRegistry {
             snapshots.push(snapshot);
         }
         snapshots.extend(errors);
-        snapshots
+        if self.execution_closed() {
+            owners.clear();
+        }
+        Some(LspWorkspaceSnapshot {
+            executor_id: self.executor_id(),
+            workspace_root: root,
+            owners,
+            servers: snapshots,
+        })
     }
-    pub async fn snapshots(&self) -> Vec<LspServerSnapshot> {
+
+    /// All directories with attribution captured beside their state. Does not
+    /// acquire a user, load configuration, or open an execution connection.
+    pub async fn workspace_snapshots(&self) -> Vec<LspWorkspaceSnapshot> {
         let mut snapshots = Vec::new();
         for partition in self.partition_views() {
             let roots: Vec<_> = partition
@@ -55,10 +103,20 @@ impl LspRuntimeRegistry {
                 .cloned()
                 .collect();
             for root in roots {
-                snapshots.extend(partition.snapshots_for_workspace(root).await);
+                if let Some(workspace) = partition.workspace_snapshot(root, true).await {
+                    snapshots.push(workspace);
+                }
             }
         }
         snapshots
+    }
+
+    pub async fn snapshots(&self) -> Vec<LspServerSnapshot> {
+        self.workspace_snapshots()
+            .await
+            .into_iter()
+            .flat_map(|workspace| workspace.servers)
+            .collect()
     }
 }
 fn apply_client_status(snapshot: &mut LspServerSnapshot, status: LspClientRuntimeStatus) {

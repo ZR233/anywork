@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../presentation/providers/client_provider.dart';
+import '../../presentation/providers/project_store.dart';
 import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
@@ -14,10 +15,10 @@ import 'settings_scope.dart';
 import 'settings_views.dart';
 
 class LspTab extends ConsumerStatefulWidget {
-  const LspTab({super.key, required this.tabIndex});
+  const LspTab({super.key, required this.visible, this.project});
 
-  /// 本页在设置壳中的 tab 索引，用于「仅在可见时做显示观察」。
-  final int tabIndex;
+  final bool visible;
+  final StudioProject? project;
 
   @override
   ConsumerState<LspTab> createState() => _LspTabState();
@@ -25,70 +26,106 @@ class LspTab extends ConsumerStatefulWidget {
 
 class _LspTabState extends ConsumerState<LspTab> {
   String? _error;
+  bool _busy = false;
 
   @override
   Widget build(BuildContext context) {
-    // 只在 LSP tab 可见时观察 LSP topic；隐藏页不因 keep-alive 保持显示观察。
-    final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
-    final lsp = ref.watch(settingsLspViewProvider(visible));
-    final workspaceId = lsp.workspaceId;
-    final servers = lsp.servers;
+    final project = widget.project;
+    final workspaceId = project?.id;
+    final lsp = ref.watch(
+      settingsLspViewProvider((
+        visible: widget.visible,
+        workspaceId: workspaceId,
+      )),
+    );
+    final workspaces = lsp.workspaces;
+    final resetTarget = project == null
+        ? null
+        : _resetTargetFor(project, lsp.runtime);
+    final projectLabels = workspaceId == null && workspaces.isNotEmpty
+        ? {
+            for (final project
+                in ref
+                        .watch(projectStoreProvider.select((s) => s.projects))
+                        ?.values ??
+                    const <StudioProject>[])
+              project.id: [
+                project.name,
+                if (project.sshAlias case final alias?) 'SSH · $alias',
+              ].join(' · '),
+          }
+        : const <String, String>{};
     return SettingsPane(
       header: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SettingsHeader(
             title: context.l10n.settingsLspTitle,
-            subtitle: context.l10n.settingsLspSubtitle,
-            trailing: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                OutlinedButton.icon(
-                  key: StudioDriverKeys.lspRefresh,
-                  onPressed: () => unawaited(_run(_refresh)),
-                  icon: const Icon(Icons.refresh, size: 17),
-                  label: Text(context.l10n.settingsLspRefresh),
-                ),
-                FilledButton.tonalIcon(
-                  key: StudioDriverKeys.lspProbe,
-                  onPressed: workspaceId == null
-                      ? null
-                      : () => unawaited(_run(_probe)),
-                  icon: const Icon(Icons.monitor_heart_outlined, size: 17),
-                  label: Text(context.l10n.settingsLspReload),
-                ),
-                TextButton.icon(
-                  key: StudioDriverKeys.lspResetWorkspace,
-                  onPressed: workspaceId == null || servers.isEmpty
-                      ? null
-                      : () => unawaited(_run(_resetWorkspace)),
-                  icon: const Icon(Icons.restart_alt, size: 17),
-                  label: Text(context.l10n.settingsLspResetWorkspace),
-                ),
-              ],
-            ),
+            subtitle: '',
+            trailing: workspaceId == null
+                ? OutlinedButton.icon(
+                    key: StudioDriverKeys.lspRefresh,
+                    onPressed: () => ref
+                        .read(anyworkClientProvider)
+                        .retryResource<LspStateSnapshot>(),
+                    icon: const Icon(Icons.refresh, size: 17),
+                    label: Text(context.l10n.settingsLspRefresh),
+                  )
+                : Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        key: StudioDriverKeys.lspProbe,
+                        onPressed: _busy
+                            ? null
+                            : () => unawaited(_run(workspaceId)),
+                        icon: const Icon(
+                          Icons.monitor_heart_outlined,
+                          size: 17,
+                        ),
+                        label: Text(context.l10n.settingsLspReload),
+                      ),
+                      TextButton.icon(
+                        key: StudioDriverKeys.lspResetWorkspace,
+                        onPressed: _busy || resetTarget == null
+                            ? null
+                            : () => unawaited(
+                                _run(workspaceId, reset: resetTarget),
+                              ),
+                        icon: const Icon(Icons.restart_alt, size: 17),
+                        label: Text(context.l10n.settingsLspResetWorkspace),
+                      ),
+                    ],
+                  ),
           ),
-          if (visible)
+          if (widget.visible)
             SettingsObservationStatus<LspStateSnapshot>(sync: lsp.sync),
+          if (_busy) const LinearProgressIndicator(),
         ],
       ),
       children: [
         const SizedBox(height: 16),
-        if (servers.isNotEmpty)
-          SettingsGroup(
-            children: [
-              for (final server in servers)
-                _LspSettingsRow(
-                  server: server,
-                  onReset: workspaceId == null
-                      ? null
-                      : () => unawaited(_run(() => _resetServer(server.id))),
+        if (workspaces.isNotEmpty)
+          for (final workspace in workspaces)
+            SettingsSectionPanel(
+              key: ValueKey((workspace.executorId, workspace.workspaceRoot)),
+              title: [
+                if (workspaceId == null)
+                  for (final id in workspace.projectIds)
+                    projectLabels[id] ?? id,
+                workspace.workspaceRoot,
+              ].join(' · '),
+              children: [
+                SettingsGroup(
+                  children: [
+                    for (final server in workspace.servers)
+                      _LspSettingsRow(server: server),
+                  ],
                 ),
-            ],
-          )
-        else
+              ],
+            )
+        else if (lsp.runtime?.state.value != null)
           SettingsEmptyMessage(
             icon: Icons.code_outlined,
             title: context.l10n.settingsLspEmptyTitle,
@@ -104,58 +141,63 @@ class _LspTabState extends ConsumerState<LspTab> {
     );
   }
 
-  Future<void> _refresh() async {
-    ref.read(anyworkClientProvider).retryResource<LspStateSnapshot>();
+  LspProjectResetTarget? _resetTargetFor(
+    StudioProject project,
+    LspStateSnapshot? snapshot,
+  ) {
+    // Only the observed project root qualifies. A worktree lease is not a
+    // substitute, and two observed generations are not a choice we can guess.
+    final root = snapshot?.workspaces
+        .where(
+          (workspace) =>
+              workspace.workspaceRoot == project.path &&
+              workspace.projectIds.contains(project.id),
+        )
+        .singleOrNull;
+    final executorId = root?.executorId;
+    if (root == null || executorId == null) return null;
+    return LspProjectResetTarget(
+      workspaceId: project.id,
+      executorId: executorId,
+      workspaceRoot: root.workspaceRoot,
+    );
   }
 
-  Future<void> _probe() {
-    return ref.read(anyworkClientProvider).directoryCommands.probeLspServer();
-  }
-
-  Future<void> _resetServer(String serverId) {
-    return ref
-        .read(anyworkClientProvider)
-        .directoryCommands
-        .resetLspServer(serverId);
-  }
-
-  Future<void> _resetWorkspace() {
-    return ref
-        .read(anyworkClientProvider)
-        .directoryCommands
-        .resetLspWorkspace();
-  }
-
-  Future<void> _run(Future<void> Function() operation) async {
+  Future<void> _run(String workspaceId, {LspProjectResetTarget? reset}) async {
+    if (_busy || !widget.visible || widget.project?.id != workspaceId) return;
+    final commands = ref.read(anyworkClientProvider).directoryCommands;
+    setState(() {
+      _error = null;
+      _busy = true;
+    });
     try {
-      setState(() => _error = null);
-      await operation();
+      if (reset == null) {
+        await commands.probeLspServer(workspaceId);
+      } else {
+        await commands.resetLspWorkspace(reset);
+      }
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted && widget.project?.id == workspaceId) {
+        setState(() => _error = error.toString());
+      }
+    } finally {
+      if (mounted && widget.project?.id == workspaceId) {
+        setState(() => _busy = false);
+      }
     }
   }
 }
 
 class _LspSettingsRow extends StatelessWidget {
-  const _LspSettingsRow({required this.server, required this.onReset});
+  const _LspSettingsRow({required this.server});
 
   final LspServerStateView server;
-  final VoidCallback? onReset;
 
   @override
   Widget build(BuildContext context) {
     return SettingsResourceRow(
       title: server.displayName,
       icon: Icons.code_outlined,
-      actions: [
-        const SizedBox(width: 8),
-        TextButton.icon(
-          key: StudioDriverKeys.lspResetServer(server.id),
-          onPressed: onReset,
-          icon: const Icon(Icons.restart_alt),
-          label: Text(context.l10n.settingsLspReset),
-        ),
-      ],
       children: [
         const SizedBox(height: 8),
         Wrap(
