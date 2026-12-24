@@ -1,9 +1,11 @@
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../domain/models/composer_primary_action.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/clipboard_image_preprocessor.dart';
-import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/composer_exceptions.dart';
+import '../../../../shared/composer_notice.dart';
 import '../../../../shared/composer_configuration_bar.dart';
 import '../../../status/session_selectors.dart';
 import '../../../shell/thread_preparation_card.dart';
@@ -21,10 +23,9 @@ import 'composer_dock_view.dart';
 import 'composer_route_selectors.dart';
 import 'composer_support_views.dart';
 import 'composer_submission_body.dart';
-import 'composer_submission_status.dart';
 import 'prompt_composer_view.dart';
+import 'prompt_composer_exceptions.dart';
 import 'start_environment_bar.dart';
-import 'start_page_composer_view.dart';
 
 /// Layout and selectors only. No Client lookup, observation or business awaits.
 class ComposerContentView extends StatefulWidget {
@@ -33,6 +34,7 @@ class ComposerContentView extends StatefulWidget {
     required this.state,
     required this.actions,
     this.compact = false,
+    this.liveStorage,
     this.onAddProject,
     super.key,
   });
@@ -41,25 +43,24 @@ class ComposerContentView extends StatefulWidget {
   final ComposerViewState state;
   final ComposerViewModel actions;
   final bool compact;
+  final ThreadStorageStateView? liveStorage;
   final VoidCallback? onAddProject;
 
   @override
   State<ComposerContentView> createState() => _ComposerContentViewState();
 }
 
-class _ComposerContentViewState extends State<ComposerContentView> {
-  String? _notice;
-
-  @override
-  void didUpdateWidget(covariant ComposerContentView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.target != widget.target ||
-        oldWidget.state.thread?.row?.backend !=
-            widget.state.thread?.row?.backend ||
-        oldWidget.state.thread?.displayRoute !=
-            widget.state.thread?.displayRoute) {
-      _notice = null;
-    }
+class _ComposerContentViewState extends State<ComposerContentView>
+    with ComposerNotice<ComposerContentView> {
+  void _pasteFailed(Object error) {
+    if (!mounted) return;
+    final l10n = context.l10n;
+    showComposerNotice(switch (error) {
+      ComposerClipboardFailure.readFailed => l10n.composerClipboardReadFailed,
+      ClipboardImageProcessingException() =>
+        l10n.composerClipboardImageProcessingFailed,
+      _ => '$error',
+    });
   }
 
   @override
@@ -67,45 +68,69 @@ class _ComposerContentViewState extends State<ComposerContentView> {
     final state = widget.state;
     final actions = widget.actions;
     final thread = state.thread;
+    final storage = thread?.storage;
     final start = state.start;
-    final error = switch (state.actionFailure) {
-      ComposerClipboardFailure.readFailed =>
-        context.l10n.composerClipboardReadFailed,
-      ClipboardImageProcessingException() =>
-        context.l10n.composerClipboardImageProcessingFailed,
-      final failure? => '$failure',
-      null => null,
-    };
-    final input = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_notice case final notice?)
-          Row(
-            children: [
-              Expanded(child: Text(notice)),
-              IconButton(
-                key: const ValueKey('model-notice-dismiss'),
-                tooltip: context.l10n.statusModelNoticeDismiss,
-                onPressed: () => setState(() => _notice = null),
-                icon: const Icon(Icons.close, size: 18),
-              ),
-            ],
+    final preparation = start?.preparation;
+    final diagnostics = PromptComposerDiagnostics(
+      storagePresented:
+          widget.liveStorage != null && thread?.storage == widget.liveStorage,
+      storageDetail: storage?.blockingReason,
+      recoveryIssue: thread?.recoveryIssue,
+      modelBlocker: switch (thread) {
+        final thread? when thread.modelUnavailable => ComposerModelBlocker(
+          accountDisabled: thread.accounts.any(
+            (account) =>
+                account.id == thread.displayRoute?.accountId &&
+                !account.enabled,
           ),
-        if (error != null) Text(error, key: StudioDriverKeys.composerError),
-        PromptComposerView(
-          state: state.input,
-          actions: actions,
-          targetKey: widget.target,
-          creationCard: start != null,
-          compact: widget.compact,
-          selectorBar: _selectors(context),
         ),
+        _ => null,
+      },
+      modelDetail:
+          thread?.displayRoute?.unavailableReason ??
+          (state.actionFailure == null ? thread?.routeFailure : null),
+      modelControl: _changeModel(context),
+      onRetryRecovery: actions.retryRecovery,
+      onRecoverEditor:
+          start == null &&
+              !state.input.enabled &&
+              thread?.activeInteraction == null
+          ? actions.refresh
+          : null,
+      operationFailure: thread?.continueCommand?.error,
+      actionFailure: state.actionFailure,
+      preparationActionFailure:
+          start?.sessionDraft.frozen == true && preparation != null
+          ? state.submissionFailures[preparation.inputId]
+          : null,
+      presentedFailures: [
+        if (storage != null && (storage.hasFault || storage.resumeRequired))
+          threadStorageContinuationFailure(storage),
+        if (preparation?.failure case final failure?
+            when start?.project != null)
+          failure,
+        for (final submission in state.submissions) ?submission.error,
       ],
     );
+
+    Widget input({
+      Widget? environmentBar,
+      bool modelBlockerPresented = false,
+    }) => PromptComposerView(
+      key: ValueKey(widget.target),
+      state: state.input,
+      actions: actions,
+      targetKey: widget.target,
+      creationCard: start != null,
+      compact: widget.compact,
+      selectorBar: _selectors(context, diagnostics, modelBlockerPresented),
+      environmentBar: environmentBar,
+      diagnostics: diagnostics,
+      onPasteFailure: _pasteFailed,
+    );
+
     if (start != null) {
       final project = start.project;
-      final preparation = start.preparation;
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -118,7 +143,9 @@ class _ComposerContentViewState extends State<ComposerContentView> {
                   ? actions.cancelPreparation
                   : null,
               onRecover:
-                  !start.sessionDraft.submitting && start.sessionDraft.frozen
+                  !start.sessionDraft.submitting &&
+                      start.sessionDraft.frozen &&
+                      !state.submissionOperations.contains(preparation.inputId)
                   ? () => actions.retrySubmission(preparation.inputId)
                   : null,
               onReopen: !start.sessionDraft.submitting && preparation.canReopen
@@ -134,34 +161,40 @@ class _ComposerContentViewState extends State<ComposerContentView> {
                   : null,
             ),
           for (final submission in state.submissions)
-            Padding(
-              padding: const EdgeInsets.all(8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ComposerSubmissionBody(
-                    submission: submission,
-                    isSafeLink: actions.isSafeExternalLink,
-                    onLink: actions.openExternalLink,
-                  ),
-                  for (final attachment in submission.attachments)
-                    Text(attachment.filename),
-                  ComposerSubmissionStatus(phase: submission.phase),
-                  if (submission.error case final failure?) Text('$failure'),
-                  ComposerSubmissionControls(
-                    target: widget.target,
-                    submission: submission,
-                  ),
-                ],
+            if (submission.inputId != preparation?.inputId ||
+                project == null ||
+                (submission.phase == ComposerSubmissionPhase.failed &&
+                    !start.sessionDraft.frozen))
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ComposerSubmissionBody(
+                      submission: submission,
+                      isSafeLink: actions.isSafeExternalLink,
+                      onLink: actions.openExternalLink,
+                    ),
+                    for (final attachment in submission.attachments)
+                      Text(attachment.filename),
+                    ComposerSubmissionControls(
+                      target: widget.target,
+                      submission: submission,
+                      describedByPreparation:
+                          project != null &&
+                              preparation?.inputId == submission.inputId
+                          ? preparation?.failure
+                          : null,
+                    ),
+                  ],
+                ),
               ),
-            ),
-          StartPageComposerView(
+          input(
             environmentBar: StartEnvironmentBar(
               workspaceId: (widget.target as StartComposerTarget).workspaceId,
               onAddProject: widget.onAddProject,
             ),
-            composer: input,
           ),
         ],
       );
@@ -171,10 +204,25 @@ class _ComposerContentViewState extends State<ComposerContentView> {
       return const SizedBox.shrink();
     }
     final interaction = thread.activeInteraction;
+    final (:items, :primaryControl, :modelIsFirst) = diagnostics.describe(
+      context,
+      state.input,
+      includeDraftDiagnostics: interaction == null && !state.input.enabled,
+    );
     return ComposerDockView(
       compact: widget.compact,
       additionalDiagnostics: [
-        if (thread.interactionReadError case final error?) Text('$error'),
+        if (thread.interactionReadError case final error?)
+          ComposerExceptionStrip(
+            exceptions: [
+              ComposerException(summary: '$error', detail: '$error'),
+            ],
+          ),
+        if (row.isRootRow && interaction != null)
+          ComposerExceptionStrip(
+            exceptions: items,
+            primaryControl: primaryControl,
+          ),
       ],
       childInteractions: row.isChildRow
           ? null
@@ -193,23 +241,59 @@ class _ComposerContentViewState extends State<ComposerContentView> {
           : row.isChildRow
           ? AgentReadOnlyDockView(view: thread)
           : interaction != null
-          ? _interaction(row.threadId, interaction, thread.interactionStop)
-          : !state.input.enabled
-          ? Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (thread.composer.error case final error?) Text(error),
-                TextButton(
-                  onPressed: actions.refresh,
-                  child: Text(context.l10n.runtimeFatalRetry),
-                ),
-              ],
+          ? _interaction(
+              row.threadId,
+              interaction,
+              thread.interactionStop,
+              diagnostics,
             )
-          : input,
+          : !state.input.enabled
+          ? ComposerExceptionStrip(
+              exceptions: items,
+              primaryControl: primaryControl,
+            )
+          : input(modelBlockerPresented: modelIsFirst),
     );
   }
 
-  Widget _selectors(BuildContext context) {
+  Widget? _changeModel(BuildContext context) {
+    final thread = widget.state.thread;
+    if (thread == null ||
+        !thread.modelUnavailable ||
+        !thread.settingsLoaded ||
+        _modelSelectionBlocked(context, thread) != null) {
+      return null;
+    }
+    final route = thread.displayRoute;
+    if (route == null) return null;
+    return composerModelRecoveryControl(
+      context: context,
+      accounts: thread.accounts,
+      accountId: route.accountId,
+      modelId: route.modelId,
+      onSelected: widget.actions.setModel,
+    );
+  }
+
+  String? _modelSelectionBlocked(
+    BuildContext context,
+    ComposerDockViewState thread,
+  ) => switch (thread.row?.backend) {
+    NativeAgentBackendView(
+      status: ThreadStatusView.closing ||
+          ThreadStatusView.closed ||
+          ThreadStatusView.closeFailed ||
+          ThreadStatusView.faulted,
+    ) =>
+      context.l10n.statusModelSwitchWhileInactive,
+    _ => null,
+  };
+
+  Widget _selectors(
+    BuildContext context,
+    PromptComposerDiagnostics diagnostics,
+    bool modelBlockerPresented,
+  ) {
     final actions = widget.actions;
     final start = widget.state.start;
     if (start != null) {
@@ -225,13 +309,7 @@ class _ComposerContentViewState extends State<ComposerContentView> {
       throw StateError('Native prompt composer cannot consume an ACP session');
     }
     final route = view.displayRoute;
-    final blockedReason = switch (backend.status) {
-      ThreadStatusView.closing ||
-      ThreadStatusView.closed ||
-      ThreadStatusView.closeFailed ||
-      ThreadStatusView.faulted => context.l10n.statusModelSwitchWhileInactive,
-      _ => null,
-    };
+    final blockedReason = _modelSelectionBlocked(context, view);
     SessionModeSelector modeSelector(bool inMenu) => SessionModeSelector(
       inMenu: inMenu,
       catalog: widget.state.modeCatalog,
@@ -242,7 +320,7 @@ class _ComposerContentViewState extends State<ComposerContentView> {
           !view.hasActiveWorkflow &&
           backend.status == ThreadStatusView.idle &&
           view.activeInteraction == null,
-      onExplain: (message) => setState(() => _notice = message),
+      onExplain: showComposerNotice,
       onSelected: actions.setMode,
     );
     final inlineMode = row.mode == null ? null : modeSelector(false);
@@ -265,12 +343,22 @@ class _ComposerContentViewState extends State<ComposerContentView> {
           enabled: view.settingsLoaded,
           pending: view.routePending,
           available: route?.available ?? false,
+          routeBlockerPresented: modelBlockerPresented,
           routeUnavailableReason: route?.unavailableReason,
           unavailableReason:
               view.routeFailure ??
               context.l10n.statusModelRouteUnavailableFallback,
           blockedReason: blockedReason,
-          onExplain: (message) => setState(() => _notice = message),
+          onExplain: showComposerNotice,
+          onRouteWarning: view.modelUnavailable
+              ? () {
+                  final display = diagnostics.describe(
+                    context,
+                    widget.state.input,
+                  );
+                  ComposerExceptionStrip.showDetails(context, display.items);
+                }
+              : null,
           onModelSelected: actions.setModel,
           onEffortSelected: actions.setEffort,
           onServiceTierSelected: actions.setServiceTier,
@@ -283,6 +371,7 @@ class _ComposerContentViewState extends State<ComposerContentView> {
     String threadId,
     PendingInteraction interaction,
     InteractionStopViewState stop,
+    PromptComposerDiagnostics diagnostics,
   ) {
     final plan = interaction.planConfirmation;
     final payload = InteractionPayloadSnapshot.from(interaction);
@@ -315,6 +404,7 @@ class _ComposerContentViewState extends State<ComposerContentView> {
         content,
         InteractionStopView(
           state: stop,
+          failureAlreadyPresented: diagnostics.recoveryIssue?.blockedFailure(),
           onStop: stop.executionId == null
               ? null
               : () => widget.actions.stop(stop.executionId!),

@@ -802,6 +802,7 @@ class _Footer extends ConsumerWidget {
     final missing = worktree != null && showsMissingWorktreeBanner(worktree);
     final composer = Composer(
       target: ComposerTarget.thread(threadId: threadId),
+      hasLiveStatusBar: true,
       compact: compact,
     );
     final footer = DecoratedBox(

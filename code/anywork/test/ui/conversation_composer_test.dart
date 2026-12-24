@@ -4,6 +4,8 @@ import 'package:anywork/src/shared/composer_action_button.dart';
 import 'package:anywork/src/shared/composer_input_frame.dart';
 import 'package:anywork/src/shared/conversation_composer.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork_client/models.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -319,6 +321,83 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('primary')));
     expect(primaryActions, 0);
     expect(submissions, 2);
+  });
+
+  testWidgets('移除失败只标记对应附件，随后仍可移除', (tester) async {
+    var attachments = const [
+      AttachmentRef(
+        id: 'a',
+        modality: AttachmentModalityView.file,
+        mediaType: 'text/plain',
+        filename: 'notes.txt',
+        source: AttachmentSource.localFile('/fixtures/notes.txt'),
+      ),
+      AttachmentRef(
+        id: 'b',
+        modality: AttachmentModalityView.file,
+        mediaType: 'text/plain',
+        filename: 'review.txt',
+        source: AttachmentSource.localFile('/fixtures/review.txt'),
+      ),
+    ];
+    var attempts = 0;
+    const failure = 'The attachment store did not accept this removal';
+    await tester.pumpWidget(
+      _testApp(
+        StatefulBuilder(
+          builder: (context, update) => ConversationComposer(
+            identity: 'attachments',
+            text: 'keep the draft',
+            inputKey: const ValueKey('input'),
+            onTextChanged: (_) {},
+            attachments: attachments,
+            onRemoveAttachment: (id) async {
+              expect(id, 'a');
+              if (++attempts == 1) throw StateError(failure);
+              update(
+                () => attachments = [
+                  for (final attachment in attachments)
+                    if (attachment.id != id) attachment,
+                ],
+              );
+            },
+            primaryAction: const ComposerActionPresentation(
+              state: ComposerActionButtonState.send,
+              tooltip: '发送',
+            ),
+          ),
+        ),
+      ),
+    );
+    final remove = find.byKey(StudioDriverKeys.attachmentRemove('a'));
+    final failedAttachment = find.byKey(StudioDriverKeys.attachmentDraft('a'));
+    await tester.tap(remove);
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: failedAttachment,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Tooltip && (widget.message?.contains(failure) ?? false),
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining(failure), findsNothing);
+    await tester.tap(find.text('notes.txt'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(failure), findsOneWidget);
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+
+    await tester.tap(remove);
+    await tester.pump();
+    expect(failedAttachment, findsNothing);
+    expect(find.byKey(StudioDriverKeys.attachmentDraft('b')), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'keep the draft',
+    );
   });
 
   testWidgets('共享输入框使用统一装饰且只有一个编辑器和稳定主按钮', (tester) async {

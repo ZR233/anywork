@@ -1,10 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/composer_action_button.dart';
 import '../../../../shared/conversation_composer.dart';
-import '../../../../shared/studio_chrome.dart';
+import '../../../../shared/composer_exceptions.dart';
+import '../../composer/views/start_page_composer_view.dart';
 import '../state/acp_view_state.dart';
 
 /// Binds ACP draft eligibility and diagnostics to the shared conversation editor.
@@ -15,6 +15,7 @@ class AcpStartComposerView extends StatelessWidget {
     required this.onDraftChanged,
     required this.onSubmit,
     this.configurationBar,
+    this.environmentBar,
     this.onRetryPreparation,
     this.onCancelFirstInput,
     this.onRecoverFirstInput,
@@ -31,12 +32,13 @@ class AcpStartComposerView extends StatelessWidget {
   final ValueChanged<String> onDraftChanged;
   final VoidCallback onSubmit;
   final Widget? configurationBar;
+  final Widget? environmentBar;
   final VoidCallback? onRetryPreparation;
   final VoidCallback? onCancelFirstInput;
   final VoidCallback? onRecoverFirstInput;
   final VoidCallback? onAbandonFirstInput;
   final VoidCallback? onSignIn;
-  final ValueChanged<String>? onRemoveAttachment;
+  final Future<void> Function(String)? onRemoveAttachment;
   final Future<void> Function(bool Function())? onPickLocal;
   final Future<void> Function(String, bool Function())? onAddUrl;
   final void Function(Future<void> Function(), bool Function())? onPaste;
@@ -45,7 +47,7 @@ class AcpStartComposerView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    return ConversationComposer(
+    final editor = ConversationComposer(
       identity: ('acp-start', state.workspaceId),
       text: state.text,
       inputKey: ValueKey(AcpViewKeyValues.startInput(state.workspaceId)),
@@ -74,72 +76,73 @@ class AcpStartComposerView extends StatelessWidget {
             : l10n.composerSend,
         onPressed: state.canCreate ? onSubmit : null,
       ),
-      diagnostics: [
-        if (state.authenticationRequired)
-          Row(
-            children: [
-              Expanded(child: Text(l10n.acpAuthRequiredTitle)),
-              if (onSignIn != null)
-                TextButton(onPressed: onSignIn, child: Text(l10n.acpAuthLogin)),
-            ],
-          ),
-        if (state.configurationStale)
-          Row(
-            children: [
-              Expanded(child: Text(l10n.acpInitialConfigurationStale)),
-              if (onRetryPreparation != null)
-                IconButton(
-                  tooltip: l10n.acpHistoryRefresh,
-                  onPressed: onRetryPreparation,
-                  icon: const Icon(Icons.refresh),
-                ),
-            ],
-          ),
-        if (state.failureMessage case final failure?)
-          Row(
-            children: [
-              Expanded(
-                child: StudioInlineMessage(
-                  icon: Icons.error_outline_rounded,
-                  message: failure,
-                  color: context.colors.error,
-                ),
-              ),
-              if (onRetryPreparation != null &&
-                  !state.configurationStale &&
-                  !state.authenticationRequired &&
-                  onRecoverFirstInput == null)
-                IconButton(
-                  tooltip: l10n.composerRetrySubmission,
-                  onPressed: onRetryPreparation,
-                  icon: const Icon(Icons.refresh),
-                ),
-            ],
-          ),
-        if (onCancelFirstInput != null ||
-            onRecoverFirstInput != null ||
-            onAbandonFirstInput != null)
-          Wrap(
-            spacing: 8,
-            children: [
-              if (onCancelFirstInput != null)
-                TextButton(
-                  onPressed: onCancelFirstInput,
-                  child: Text(l10n.composerCancelPreparation),
-                ),
-              if (onRecoverFirstInput != null)
-                TextButton(
-                  onPressed: onRecoverFirstInput,
-                  child: Text(l10n.sessionDraftRecover),
-                ),
-              if (onAbandonFirstInput != null)
-                TextButton(
-                  onPressed: onAbandonFirstInput,
-                  child: Text(l10n.sessionDraftAbandon),
-                ),
-            ],
-          ),
-      ],
     );
+
+    final failure = state.failureMessage;
+    final recover = onRecoverFirstInput;
+    final retry = onRetryPreparation;
+    final signIn = onSignIn;
+    final cancel = onCancelFirstInput;
+    final abandon = onAbandonFirstInput;
+    final recovery = [
+      if (recover != null)
+        ComposerExceptionAction(l10n.sessionDraftRecover, recover),
+      if (abandon != null)
+        ComposerExceptionAction(l10n.sessionDraftAbandon, abandon),
+      if (cancel != null)
+        ComposerExceptionAction(l10n.composerCancelPreparation, cancel),
+    ];
+    final exceptions = [
+      if (state.authenticationRequired)
+        ComposerException(
+          summary: l10n.acpAuthRequiredTitle,
+          detail: failure,
+          primary: signIn == null
+              ? null
+              : ComposerExceptionAction(l10n.acpAuthLogin, signIn),
+          secondary: recovery,
+        )
+      else if (state.configurationStale)
+        ComposerException(
+          summary: l10n.acpInitialConfigurationStale,
+          detail: failure,
+          primary: retry == null
+              ? null
+              : ComposerExceptionAction(l10n.acpHistoryRefresh, retry),
+          secondary: recovery,
+        )
+      else if (failure != null || recover != null)
+        ComposerException(
+          summary: failure ?? l10n.preparationUnknownTitle,
+          detail: failure,
+          primary: recover != null
+              ? ComposerExceptionAction(l10n.sessionDraftRecover, recover)
+              : retry != null
+              ? ComposerExceptionAction(l10n.composerRetrySubmission, retry)
+              : null,
+          secondary: [
+            if (abandon != null)
+              ComposerExceptionAction(l10n.sessionDraftAbandon, abandon),
+            if (cancel != null)
+              ComposerExceptionAction(l10n.composerCancelPreparation, cancel),
+          ],
+        )
+      else if (cancel != null)
+        ComposerException(
+          summary: l10n.acpStartCreatingAction,
+          primary: ComposerExceptionAction(
+            l10n.composerCancelPreparation,
+            cancel,
+          ),
+        ),
+    ];
+    if (environmentBar case final environment?) {
+      return StartPageComposerView(
+        environmentBar: environment,
+        composer: editor,
+        exceptions: exceptions,
+      );
+    }
+    return ComposerInputSection(composer: editor, exceptions: exceptions);
   }
 }

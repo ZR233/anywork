@@ -11,6 +11,7 @@ import 'package:anywork/src/features/conversation/acp/connectors/acp_workspace_c
 import 'package:anywork/src/features/conversation/acp/view_models/acp_configuration_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_plan_card_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_status_bar_view_model.dart';
+import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork/src/platform/clipboard_attachments.dart';
 import 'package:anywork/src/shared/composer_configuration_bar.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -173,7 +174,7 @@ void main() {
           onCancelPreparation: () => cancelled++,
           onPickLocalAttachments: () async {},
           onAddRemoteAttachment: (_) async {},
-          onRemoveAttachment: (_) {},
+          onRemoveAttachment: (_) async {},
         ),
       ),
     );
@@ -543,7 +544,7 @@ void main() {
           onCancelPreparation: () => cancellations++,
           onPickLocalAttachments: () async {},
           onAddRemoteAttachment: (_) async {},
-          onRemoveAttachment: (_) {},
+          onRemoveAttachment: (_) async {},
         ),
       ),
     );
@@ -1303,6 +1304,93 @@ void main() {
       harness.port.calls.any((call) => call.$1 == 'submitComposer'),
       isFalse,
     );
+
+    final draft = harness.client.drafts.composer('thread');
+    final configFailure = harness.owner.state.configError!;
+    final detailsButton = find.byKey(
+      const ValueKey('composer-exception-details'),
+    );
+    Finder diagnostics(bool Function(String?) matches) => find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is SelectableText && matches(widget.data),
+      ),
+    );
+
+    draft.reportFailure(configFailure);
+    await tester.pumpAndSettle();
+    await tester.tap(detailsButton);
+    await tester.pumpAndSettle();
+    expect(
+      diagnostics((text) => text?.contains('$configFailure') ?? false),
+      findsOneWidget,
+      reason: '同一个配置失败对象被草稿记录时只呈现一次',
+    );
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+
+    final independentFailure = StateError('server rejected config');
+    expect('$independentFailure', '$configFailure');
+    draft.reportFailure(independentFailure);
+    await tester.pumpAndSettle();
+    await tester.tap(detailsButton);
+    await tester.pumpAndSettle();
+    expect(
+      diagnostics((text) => text == '$independentFailure'),
+      findsOneWidget,
+      reason: '独立的草稿失败即使与配置失败的原文相同也可查看',
+    );
+    expect(
+      diagnostics((text) => text?.contains('$configFailure') ?? false),
+      findsNWidgets(2),
+    );
+    expect(draft.state.draft, '不能丢失的输入');
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('实时栏接管 ACP 断线时，不隐藏文案相同的独立草稿失败', (tester) async {
+    await tester.pumpWidget(
+      acpTestApp(
+        Builder(
+          builder: (context) => AcpConversationComposerView(
+            connectionStatusPresented: true,
+            state: AcpComposerViewState(
+              threadId: 'thread',
+              draftText: '保留草稿',
+              blocker: const AcpComposerBlocker(
+                kind: AcpComposerBlockerKind.disconnected,
+              ),
+              draftError: context.l10n.acpComposerBlockerDisconnected,
+            ),
+            onDraftChanged: (_) {},
+            onSubmit: () => fail('A diagnostic must not submit the draft'),
+            onInterrupt: () {},
+            onPickLocalAttachments: () async {},
+            onAddRemoteAttachment: (_) async {},
+            onRemoveAttachment: (_) async {},
+          ),
+        ),
+      ),
+    );
+    final view = tester.element(find.byType(AcpConversationComposerView));
+    final draftError = view.l10n.acpComposerBlockerDisconnected;
+    expect(find.text(draftError), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('composer-exception-details')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is SelectableText && widget.data == draftError,
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '保留草稿',
+    );
   });
 
   testWidgets('ACP 输入保留编辑值并遵循平台提交与焦点行为', (tester) async {
@@ -1319,7 +1407,7 @@ void main() {
         onInterrupt: () {},
         onPickLocalAttachments: () async {},
         onAddRemoteAttachment: (_) async {},
-        onRemoveAttachment: (_) {},
+        onRemoveAttachment: (_) async {},
       ),
     );
     await tester.pumpWidget(input());

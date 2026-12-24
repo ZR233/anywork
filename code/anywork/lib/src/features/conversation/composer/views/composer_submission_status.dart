@@ -2,28 +2,43 @@ import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/composer_exceptions.dart';
+import 'prompt_composer_exceptions.dart';
 
-/// Normal delivery stages stay compact; uncertain or failed outcomes stay visible.
-/// This describes only submission, never execution or durable storage.
+/// Only delivery facts for this immutable submission, not the next draft.
 class ComposerSubmissionStatus extends StatelessWidget {
-  const ComposerSubmissionStatus({required this.phase, super.key});
+  const ComposerSubmissionStatus({
+    required this.phase,
+    this.error,
+    this.operationFailure,
+    this.onRetry,
+    this.onRemove,
+    this.pending = false,
+    this.reasonPresented = false,
+    super.key,
+  });
 
   final ComposerSubmissionPhase phase;
+  final Object? error;
+  final Object? operationFailure;
+  final VoidCallback? onRetry;
+  final VoidCallback? onRemove;
+  final bool pending;
+  final bool reasonPresented;
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final label = switch (phase) {
-      ComposerSubmissionPhase.sending => context.l10n.composerSubmissionSending,
-      ComposerSubmissionPhase.accepted =>
-        context.l10n.composerSubmissionAccepted,
-      ComposerSubmissionPhase.failed => context.l10n.composerSubmissionFailed,
-      ComposerSubmissionPhase.unknownOutcome =>
-        context.l10n.composerSubmissionUnknown,
+      ComposerSubmissionPhase.sending => l10n.composerSubmissionSending,
+      ComposerSubmissionPhase.accepted => l10n.composerSubmissionAccepted,
+      ComposerSubmissionPhase.failed => l10n.composerSubmissionFailed,
+      ComposerSubmissionPhase.unknownOutcome => l10n.composerSubmissionUnknown,
     };
-    return SelectionContainer.disabled(
-      child: switch (phase) {
-        ComposerSubmissionPhase.sending ||
-        ComposerSubmissionPhase.accepted => Tooltip(
+    if (phase == ComposerSubmissionPhase.sending ||
+        phase == ComposerSubmissionPhase.accepted) {
+      return SelectionContainer.disabled(
+        child: Tooltip(
           message: label,
           child: Icon(
             Icons.schedule_rounded,
@@ -31,13 +46,54 @@ class ComposerSubmissionStatus extends StatelessWidget {
             color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
         ),
-        ComposerSubmissionPhase.failed ||
-        ComposerSubmissionPhase.unknownOutcome => Text(
-          label,
-          style: Theme.of(context).textTheme.labelSmall
-              ?.copyWith(color: Theme.of(context).colorScheme.error),
-        ),
-      },
+      );
+    }
+
+    final failure = error;
+    final actionError = operationFailure;
+    final hasOperationFailure =
+        actionError != null &&
+        (failure == null || !sameComposerFailure(failure, actionError));
+    final showOperationFirst =
+        (reasonPresented || failure == null) && hasOperationFailure;
+    return SelectionContainer.disabled(
+      child: ComposerExceptionStrip(
+        showReason: !reasonPresented || hasOperationFailure,
+        primaryControl: pending
+            ? const Padding(
+                padding: EdgeInsets.all(12),
+                child: SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            : null,
+        exceptions: [
+          ComposerException(
+            summary: showOperationFirst ? '$actionError' : label,
+            detail: showOperationFirst
+                ? context.recoveryIssueFailureLabel(actionError)
+                : failure == null
+                ? null
+                : context.recoveryIssueFailureLabel(failure),
+            primary: onRetry == null
+                ? null
+                : ComposerExceptionAction(
+                    l10n.composerRetrySubmission,
+                    onRetry!,
+                  ),
+            secondary: [
+              if (onRemove case final remove?)
+                ComposerExceptionAction(l10n.composerRemoveSubmission, remove),
+            ],
+          ),
+          if (hasOperationFailure && !showOperationFirst)
+            ComposerException(
+              summary: '$actionError',
+              detail: context.recoveryIssueFailureLabel(actionError),
+            ),
+        ],
+      ),
     );
   }
 }

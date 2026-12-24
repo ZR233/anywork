@@ -129,6 +129,7 @@ class ModelRouteSelector extends StatefulWidget {
     this.unresolvedLabel,
     this.enabled = true,
     this.tooltip,
+    this.triggerLabel,
     this.onBlockedTap,
     this.labelMaxWidth = 180,
     this.inMenu = false,
@@ -148,6 +149,7 @@ class ModelRouteSelector extends StatefulWidget {
   final String? unresolvedLabel;
   final bool enabled;
   final String? tooltip;
+  final String? triggerLabel;
   final VoidCallback? onBlockedTap;
 
   /// Caps the quiet trigger label so long model names ellipsize instead of
@@ -181,7 +183,7 @@ class ModelRouteSelector extends StatefulWidget {
       canSelect: canSelect,
       label: StudioMenuLabel(
         leading: selected == null ? unresolvedLeading : null,
-        label: selectedLabel,
+        label: triggerLabel ?? selectedLabel,
         enabled: canSelect,
         maxWidth: labelMaxWidth,
       ),

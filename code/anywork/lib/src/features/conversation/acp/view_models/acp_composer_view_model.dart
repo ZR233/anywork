@@ -95,6 +95,12 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
           );
     final canAttach =
         session.ready && !session.disconnected && !session.observationEnded;
+    // The ACP owner records a configuration failure before rethrowing the same
+    // object to the draft. Only suppress that exact failure when the visible
+    // blocker describes it; a matching message does not identify an error.
+    final draftErrorAlreadyPresented =
+        blocker?.kind == AcpComposerBlockerKind.configError &&
+        identical(draft.failure, session.configError);
 
     return AcpComposerViewState(
       threadId: threadId,
@@ -120,7 +126,7 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
         state?.availableCommands ?? const [],
       ),
       blocker: blocker,
-      draftError: draft.error,
+      draftError: draftErrorAlreadyPresented ? null : draft.error,
     );
   }
 
@@ -218,14 +224,11 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
     }
   }
 
-  Future<void> removeAttachment(String draftId) async {
-    final original = ref.read(anyworkClientProvider).drafts.composer(threadId);
-    try {
-      await original.removeAttachment(draftId);
-    } catch (error) {
-      original.reportFailure(error);
-    }
-  }
+  Future<void> removeAttachment(String draftId) => ref
+      .read(anyworkClientProvider)
+      .drafts
+      .composer(threadId)
+      .removeAttachment(draftId);
 
   Future<void> pasteImage(Uint8List pngBytes) async {
     final original = ref.read(anyworkClientProvider).drafts.composer(threadId);

@@ -30,6 +30,7 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
   final _submissionOperations = <String>{};
   final _submissionFailures = <String, Object>{};
   Object? _actionFailure;
+  bool _retryingRecovery = false;
 
   AnyworkClient get _client => ref.read(anyworkClientProvider);
 
@@ -152,11 +153,13 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
     bool ownerReportsFailure = false,
   }) async {
     if (!ref.mounted) return;
+    final clearingFailure = _actionFailure != null;
     _actionFailure = null;
-    // Invoke before yielding so Client can freeze/clear synchronously. Awaiting
-    // here also normalizes actions whose Future carries a command receipt.
+    // Invoke before notifying listeners so Client still freezes synchronously.
     try {
-      await action();
+      final completion = action();
+      if (clearingFailure && ref.mounted) ref.invalidateSelf();
+      await completion;
     } catch (error) {
       if (ref.mounted && !ownerReportsFailure) {
         _actionFailure = error;
@@ -400,6 +403,15 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
     }
   }
 
+  void retryRecovery() {
+    if (_retryingRecovery) return;
+    _retryingRecovery = true;
+    unawaited(
+      _run(_client.directoryCommands.retryRecovery)
+          .whenComplete(() => _retryingRecovery = false),
+    );
+  }
+
   ComposerAttachmentIntents get _attachments => ComposerAttachmentIntents(
     target: target,
     client: _client,
@@ -409,8 +421,7 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
     mode: _current?.start?.mode,
   );
   @override
-  void removeAttachment(String draftId) =>
-      _run(() => _attachments.remove(draftId));
+  Future<void> removeAttachment(String draftId) => _attachments.remove(draftId);
   @override
   void addUrl(String url) => _run(() => _attachments.addUrl(url));
   @override
@@ -431,7 +442,24 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
   @override
   void paste(ComposerTextPaste textPaste) {
     final intents = _attachments;
-    _run(() => intents.paste(textPaste));
+    unawaited(
+      _run(() async {
+        try {
+          await intents.paste(textPaste);
+        } catch (error) {
+          if (!textPaste.isCurrent()) return;
+          if (error is! ComposerClipboardFailure &&
+              error is! ClipboardImageProcessingException) {
+            rethrow;
+          }
+          if (textPaste.onFailure case final notify?) {
+            notify(error);
+          } else {
+            rethrow;
+          }
+        }
+      }),
+    );
   }
 
   void retrySubmission(String inputId) =>

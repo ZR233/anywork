@@ -544,16 +544,11 @@ class _ComposerSubmissionCard extends StatelessWidget {
                 ),
               ),
             const SizedBox(height: 4),
-            ComposerSubmissionStatus(phase: submission.phase),
-            if (submission.error case final error?) ...[
-              const SizedBox(height: 4),
-              Text(
-                error.toString(),
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: Theme.of(context).colorScheme.error),
-              ),
-            ],
-            ?controls,
+            controls ??
+                ComposerSubmissionStatus(
+                  phase: submission.phase,
+                  error: submission.error,
+                ),
           ],
         ),
       ),

@@ -191,35 +191,57 @@ void main() {
     expect(find.byKey(const ValueKey('plan-document-retry')), findsOneWidget);
   });
 
-  testWidgets('stop failure stays selectable at its existing driver key', (
+  testWidgets('composer details stay within a narrow, localized nested app', (
     tester,
   ) async {
     final clipboard = _recordClipboard();
     const error = 'Stop failed';
+    const surfaceKey = ValueKey('composer-preview-surface');
+    final copy = find.byKey(const ValueKey('composer-exception-copy'));
     await tester.pumpWidget(
-      _app(
-        const InteractionStopView(
-          state: InteractionStopViewState(
-            executionId: null,
-            pending: false,
-            stopping: false,
-            failure: StudioFailure(
-              code: StudioFailureCode.conflict,
-              message: error,
-              retryable: true,
-              correlationId: '',
+      MaterialApp(
+        home: Align(
+          alignment: Alignment.centerLeft,
+          child: SizedBox(
+            key: surfaceKey,
+            width: 320,
+            height: 450,
+            child: _app(
+              const InteractionStopView(
+                state: InteractionStopViewState(
+                  executionId: null,
+                  pending: false,
+                  stopping: false,
+                  failure: StudioFailure(
+                    code: StudioFailureCode.conflict,
+                    message: error,
+                    retryable: true,
+                    correlationId: '',
+                  ),
+                ),
+                onStop: null,
+              ),
             ),
           ),
-          onStop: null,
         ),
       ),
     );
 
-    await _copySelection(
-      tester,
+    expect(
       find.byKey(const ValueKey('interaction-stop-failure')),
+      findsOneWidget,
     );
+    await tester.tap(find.byKey(const ValueKey('composer-exception-details')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final viewport = tester.getRect(find.byKey(surfaceKey));
+    final dialog = tester.getRect(find.byType(AlertDialog));
+    expect(dialog.left, greaterThanOrEqualTo(viewport.left));
+    expect(dialog.right, lessThanOrEqualTo(viewport.right));
+    await tester.tap(copy);
+    await tester.pump();
     expect(clipboard, [error]);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('MCP diagnostics select and copy; server error keeps its key', (

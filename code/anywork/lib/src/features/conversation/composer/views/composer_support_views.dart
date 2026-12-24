@@ -5,53 +5,57 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_child_readonly_panel.dart';
 import '../../../../shared/studio_driver_keys.dart';
-import '../../../../shared/studio_messages.dart';
+import '../../../../shared/composer_exceptions.dart';
 import '../../../../shared/composer_action_button.dart';
 import '../../interactions/widgets/interaction_widgets.dart';
 import '../../timeline/connectors/interaction_details_connector.dart';
 import '../state/composer_view_state.dart';
+import 'prompt_composer_exceptions.dart';
 
 /// The interaction dock owns one visible outlet for its SDK stop command.
 class InteractionStopView extends StatelessWidget {
   const InteractionStopView({
     required this.state,
     required this.onStop,
+    this.failureAlreadyPresented,
     super.key,
   });
 
   final InteractionStopViewState state;
   final VoidCallback? onStop;
+  final StudioFailure? failureAlreadyPresented;
 
   @override
   Widget build(BuildContext context) {
     final failure = state.failure;
-    if (state.executionId == null && failure == null) {
+    final previous = failureAlreadyPresented;
+    final issue = recoveryIssueFromFailure(failure);
+    final diagnostic =
+        failure == null ||
+            (previous != null && sameComposerFailure(failure, previous))
+        ? null
+        : ComposerException(
+            summary: issue != null
+                ? switch (issue.impact) {
+                    RecoveryIssueImpact.accessBlocked =>
+                      context.l10n.recoveryImpactAccessBlocked,
+                    RecoveryIssueImpact.executionBlocked =>
+                      context.l10n.recoveryImpactExecutionBlocked,
+                    RecoveryIssueImpact.advisory => issue.detail,
+                  }
+                : failure.reason != null || failure.message.trim().isEmpty
+                ? context.composerFailureReasonLabel(failure.reason)
+                : failure.message,
+            detail: issue != null
+                ? context.recoveryIssueFailureLabel(failure)
+                : failure.correlationId.isEmpty
+                ? failure.message
+                : '$failure',
+            summaryKey: const ValueKey('interaction-stop-failure'),
+          );
+    if (state.executionId == null && diagnostic == null) {
       return const SizedBox.shrink();
     }
-    // 停止失败同样优先保留 typed Recovery 语义；无结构化 issue 才落到 reason/原文。
-    final recoveryIssue = failure == null
-        ? null
-        : recoveryIssueFromFailure(failure);
-    final failureText = failure == null
-        ? null
-        : recoveryIssue != null
-        ? context.recoveryIssueFailureLabel(failure)
-        : failure.reason != null || failure.message.trim().isEmpty
-        ? context.composerFailureReasonLabel(failure.reason)
-        : failure.message;
-    final diagnostic = failureText == null
-        ? null
-        : StudioSelectable(
-            child: Text(
-              failureText,
-              key: const ValueKey('interaction-stop-failure'),
-              maxLines: recoveryIssue == null ? 3 : null,
-              overflow: recoveryIssue == null ? TextOverflow.ellipsis : null,
-              style: context.text.bodySmall?.copyWith(
-                color: context.colors.error,
-              ),
-            ),
-          );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -76,16 +80,7 @@ class InteractionStopView extends StatelessWidget {
             ],
           ),
         if (diagnostic != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            // Recovery 诊断完整保留并通过区内滚动访问；普通原因仍限三行省略。
-            child: recoveryIssue == null
-                ? diagnostic
-                : ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 84),
-                    child: SingleChildScrollView(child: diagnostic),
-                  ),
-          ),
+          ComposerExceptionStrip(exceptions: [diagnostic]),
       ],
     );
   }

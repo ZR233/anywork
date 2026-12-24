@@ -575,7 +575,7 @@ class _EditorHostState extends State<_EditorHost> implements ComposerActions {
   @override
   void addUrl(String url) {}
   @override
-  void removeAttachment(String draftId) {}
+  Future<void> removeAttachment(String draftId) async {}
   @override
   void pickAttachments(bool Function() isCurrent) {}
   @override

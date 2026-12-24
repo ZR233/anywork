@@ -3461,6 +3461,12 @@ abstract class AppLocalizations {
   /// **'Main agent model'**
   String get statusPlannerModel;
 
+  /// No description provided for @composerChangeModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Change model'**
+  String get composerChangeModel;
+
   /// No description provided for @statusModelRouteUnavailable.
   ///
   /// In en, this message translates to:
