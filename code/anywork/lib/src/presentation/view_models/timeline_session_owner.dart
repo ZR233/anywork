@@ -131,11 +131,11 @@ final class TimelineDisplayLease implements TimelineUiControllers {
     retirement.dispose();
   }
 
-  Future<void> _mutate(Future<void> Function() operation) async {
+  Future<T> _mutate<T>(Future<T> Function() operation) async {
     if (!canRead) throw StateError('Timeline display retired');
     _mutations++;
     try {
-      await operation();
+      return await operation();
     } finally {
       _mutations--;
       _releaseIfUnused();
@@ -289,7 +289,7 @@ final class TimelineDisplayLease implements TimelineUiControllers {
     }
   }
 
-  Future<void> _reset(TimelineReset patch) => _mutate(() async {
+  Future<int> _reset(TimelineReset patch) => _mutate(() async {
     _reports.clear();
     _completed.clear();
     final rows = _foldWithin(_indexReports(patch.items, {}));
@@ -298,7 +298,7 @@ final class TimelineDisplayLease implements TimelineUiControllers {
       for (final row in rows) _project(row.item, incident: row.incident),
     ];
     await _controller.setMessages(messages, animated: false);
-    if (!canRead) return;
+    if (!canRead) return 0;
     for (final id in _expansions.keys.toList()) {
       if (!retained.contains(id)) _discardExpansion(id);
     }
@@ -307,6 +307,7 @@ final class TimelineDisplayLease implements TimelineUiControllers {
     olderCursor = patch.olderCursor;
     hasOlder = patch.hasMoreOlder;
     _clearPaused();
+    return messages.length;
   });
 
   Future<void> _insert(List<TimelineItem> items, {bool prepend = false}) =>
@@ -343,10 +344,7 @@ final class TimelineDisplayLease implements TimelineUiControllers {
         } else {
           appliedAppends++;
         }
-        _recordApplied(
-          prepend ? 'prepend' : 'append',
-          folded.length + messages.length,
-        );
+        _recordApplied(prepend ? 'prepend' : 'append', messages.length);
       });
 
   /// Folds the adjacent connection facts of one contiguous batch into one row.
@@ -699,8 +697,9 @@ final class TimelineSessionOwner {
       final display = replacing
           ? TimelineDisplayLease._(read, _selectionId, _selectionStarted)
           : previous!;
+      final int acceptedMessages;
       try {
-        await display._reset(patch);
+        acceptedMessages = await display._reset(patch);
       } catch (_) {
         if (replacing) _retireDisplay(display);
         rethrow;
@@ -711,7 +710,7 @@ final class TimelineSessionOwner {
       }
       display.generation = ++_displayGeneration;
       _lease = display;
-      display._recordApplied('set', patch.items.length);
+      display._recordApplied('set', acceptedMessages);
       if (replacing && previous != null) _retireDisplay(previous);
       if (!_owns(read)) return;
       if (read.resetWaiter case final waiter?) {
