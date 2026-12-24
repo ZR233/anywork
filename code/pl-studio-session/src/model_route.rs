@@ -224,6 +224,10 @@ pub fn unavailable_placeholder(
         context,
         effort,
         service_tier: None,
+        response_idle_timeout: account.map_or(
+            pl_model::config::DEFAULT_RESPONSE_IDLE_TIMEOUT,
+            pl_model::config::AccountConfig::response_idle_timeout,
+        ),
         remote_compaction_policy,
         compaction_mode,
     })

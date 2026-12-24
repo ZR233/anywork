@@ -33,6 +33,7 @@ pub struct AccountEdit {
     pub bearer_token: Option<String>,
     /// 只用于新账号；已有账号的计费类别由独立窄命令修改。
     pub initial_billing_policy: Option<crate::BillingPolicy>,
+    pub response_idle_timeout_secs: Option<u64>,
     pub remote_compaction_policy: pl_model::config::RemoteCompactionPolicy,
     pub custom_models: Vec<AccountModelEdit>,
     pub model_connection_modes: BTreeMap<String, ConnectionMode>,
@@ -195,6 +196,7 @@ impl AccountEdit {
             }
         };
         config.remote_compaction_policy = self.remote_compaction_policy;
+        config.response_idle_timeout_secs = self.response_idle_timeout_secs;
         let default_protocol = config
             .discovery_profile()?
             .map(|discovery| discovery.transport.protocol)

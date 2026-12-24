@@ -432,6 +432,7 @@ mod contract_tests {
             context: runtime.context().clone(),
             effort: None,
             service_tier: None,
+            response_idle_timeout: pl_model_wire::transport::HTTP_REQUEST_TIMEOUT,
             remote_compaction_policy: crate::config::RemoteCompactionPolicy::Auto,
             compaction_mode: crate::config::ResolvedCompactionMode::TextSummary,
         };
@@ -499,6 +500,7 @@ mod contract_tests {
             context: legacy.context().clone(),
             effort: None,
             service_tier: None,
+            response_idle_timeout: pl_model_wire::transport::HTTP_REQUEST_TIMEOUT,
             remote_compaction_policy: crate::config::RemoteCompactionPolicy::Auto,
             compaction_mode: crate::config::ResolvedCompactionMode::TextSummary,
         };

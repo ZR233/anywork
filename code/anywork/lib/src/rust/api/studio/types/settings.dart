@@ -20,6 +20,7 @@ class AccountInput {
   final String accountId;
   final BridgeAccountAuthenticationIntent authentication;
   final BridgeRemoteCompactionPolicy? remoteCompactionPolicy;
+  final BigInt? responseIdleTimeoutSecs;
   final String? templateId;
   final String protocol;
   final String name;
@@ -36,6 +37,7 @@ class AccountInput {
     required this.accountId,
     required this.authentication,
     this.remoteCompactionPolicy,
+    this.responseIdleTimeoutSecs,
     this.templateId,
     required this.protocol,
     required this.name,
@@ -52,6 +54,7 @@ class AccountInput {
       accountId.hashCode ^
       authentication.hashCode ^
       remoteCompactionPolicy.hashCode ^
+      responseIdleTimeoutSecs.hashCode ^
       templateId.hashCode ^
       protocol.hashCode ^
       name.hashCode ^
@@ -70,6 +73,7 @@ class AccountInput {
           accountId == other.accountId &&
           authentication == other.authentication &&
           remoteCompactionPolicy == other.remoteCompactionPolicy &&
+          responseIdleTimeoutSecs == other.responseIdleTimeoutSecs &&
           templateId == other.templateId &&
           protocol == other.protocol &&
           name == other.name &&
@@ -223,6 +227,7 @@ class BridgeAccountSettingsDto {
   final bool enabled;
   final BridgeAccountAuthenticationMethod authentication;
   final BridgeRemoteCompactionPolicy remoteCompactionPolicy;
+  final BigInt? responseIdleTimeoutSecs;
   final bool hasResponsesModels;
   final BridgeChatGptAccountInfo? chatgptAccount;
   final BridgeChatGptConnectionState? chatgptConnection;
@@ -261,6 +266,7 @@ class BridgeAccountSettingsDto {
     required this.enabled,
     required this.authentication,
     required this.remoteCompactionPolicy,
+    this.responseIdleTimeoutSecs,
     required this.hasResponsesModels,
     this.chatgptAccount,
     this.chatgptConnection,
@@ -295,6 +301,7 @@ class BridgeAccountSettingsDto {
       enabled.hashCode ^
       authentication.hashCode ^
       remoteCompactionPolicy.hashCode ^
+      responseIdleTimeoutSecs.hashCode ^
       hasResponsesModels.hashCode ^
       chatgptAccount.hashCode ^
       chatgptConnection.hashCode ^
@@ -331,6 +338,7 @@ class BridgeAccountSettingsDto {
           enabled == other.enabled &&
           authentication == other.authentication &&
           remoteCompactionPolicy == other.remoteCompactionPolicy &&
+          responseIdleTimeoutSecs == other.responseIdleTimeoutSecs &&
           hasResponsesModels == other.hasResponsesModels &&
           chatgptAccount == other.chatgptAccount &&
           chatgptConnection == other.chatgptConnection &&

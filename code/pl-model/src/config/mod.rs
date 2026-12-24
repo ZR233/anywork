@@ -12,6 +12,9 @@ pub use auth::*;
 pub use catalog::*;
 pub use descriptor::*;
 pub use pl_model_wire::config::*;
+pub use pl_model_wire::transport::{
+    DEFAULT_RESPONSE_IDLE_TIMEOUT_SECS, HTTP_REQUEST_TIMEOUT as DEFAULT_RESPONSE_IDLE_TIMEOUT,
+};
 pub use route::*;
 
 mod model_override;

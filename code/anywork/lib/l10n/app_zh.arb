@@ -4316,5 +4316,8 @@
   "remoteCompactionAuto": "自动（默认）",
   "remoteCompactionEnabled": "启用",
   "remoteCompactionDisabled": "禁用",
-  "remoteCompactionResponsesOnly": "仅影响 Responses 模型。"
+  "remoteCompactionResponsesOnly": "仅影响 Responses 模型。",
+  "accountResponseIdleTimeout": "响应空闲超时（秒）",
+  "accountResponseIdleTimeoutUnit": "秒",
+  "accountResponseIdleTimeoutRange": "请输入 15–3600 秒之间的整数。"
 }

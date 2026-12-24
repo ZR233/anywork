@@ -430,6 +430,7 @@ impl AgentModelConfig {
             model,
             effort,
             service_tier: None,
+            response_idle_timeout: account.response_idle_timeout(),
             remote_compaction_policy,
             compaction_mode,
         })

@@ -3620,6 +3620,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeResourceWindow dco_decode_bridge_resource_window(dynamic raw);
 
   @protected
+  BridgeResponseIdleTimeoutPatch dco_decode_bridge_response_idle_timeout_patch(
+    dynamic raw,
+  );
+
+  @protected
   BridgeRetryBotConnectionRequest
   dco_decode_bridge_retry_bot_connection_request(dynamic raw);
 
@@ -10376,6 +10381,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeResourceWindow sse_decode_bridge_resource_window(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeResponseIdleTimeoutPatch sse_decode_bridge_response_idle_timeout_patch(
     SseDeserializer deserializer,
   );
 
@@ -18488,6 +18498,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_resource_window(
     BridgeResourceWindow self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_response_idle_timeout_patch(
+    BridgeResponseIdleTimeoutPatch self,
     SseSerializer serializer,
   );
 

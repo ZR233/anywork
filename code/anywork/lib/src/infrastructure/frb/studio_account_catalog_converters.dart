@@ -67,6 +67,7 @@ NativeAccountDetails _nativeAccountDetailsFromFrb(
       RemoteCompactionPolicy.disabled,
   },
   hasResponsesModels: value.hasResponsesModels,
+  responseIdleTimeoutSecs: value.responseIdleTimeoutSecs?.toInt(),
   protocol: value.protocol,
   templateId: value.templateId,
   baseUrl: value.baseUrl,

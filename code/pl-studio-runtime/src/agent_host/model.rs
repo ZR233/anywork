@@ -42,6 +42,9 @@ pub(crate) fn model_identity(route: &ResolvedModelRoute) -> String {
         "effort": route.effort, "billingContext": route.billing_context, "contextPolicy": route.context,
         "modelDefinition": route.model, "remoteCompactionPolicy": route.remote_compaction_policy,
     });
+    if route.response_idle_timeout != pl_model::config::DEFAULT_RESPONSE_IDLE_TIMEOUT {
+        identity["responseIdleTimeout"] = serde_json::json!(route.response_idle_timeout.as_secs());
+    }
     if let Some(service_tier) = &route.service_tier {
         identity["serviceTier"] = serde_json::Value::String(service_tier.clone());
     }

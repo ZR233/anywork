@@ -130,6 +130,7 @@ final class NativeAccountDetails extends AccountDetails {
     required Iterable<AccountModelCommand> customModels,
     this.remoteCompactionPolicy = RemoteCompactionPolicy.auto,
     this.hasResponsesModels = false,
+    this.responseIdleTimeoutSecs,
   }) : customModels = List.unmodifiable(customModels);
 
   @override
@@ -141,6 +142,7 @@ final class NativeAccountDetails extends AccountDetails {
   final ChatGptConnectionState? chatgptConnection;
   final RemoteCompactionPolicy remoteCompactionPolicy;
   final bool hasResponsesModels;
+  final int? responseIdleTimeoutSecs;
   final String protocol;
   final String? templateId;
   final String baseUrl;

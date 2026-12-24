@@ -262,9 +262,6 @@ macro_rules! frozen_account {
             pub enabled: bool,
             #[serde(default)]
             pub authentication: AccountAuthenticationMethod,
-            /// The registration metadata did not change since schema 30.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub chatgpt_account: Option<ChatGptAccountInfo30>,
             #[serde(default = "default_protocol")]
             pub protocol: ProtocolId,
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,11 +290,27 @@ macro_rules! frozen_account {
     };
 }
 
-frozen_account!(Account36,);
+frozen_account!(
+    Account36,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatgpt_account: Option<ChatGptAccountInfo30>,
+);
 frozen_account!(
     Account37,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatgpt_account: Option<ChatGptAccountInfo30>,
     #[serde(default, skip_serializing_if = "pl_model::config::RemoteCompactionPolicy::is_auto")]
     pub remote_compaction_policy: pl_model::config::RemoteCompactionPolicy,
+);
+
+frozen_account!(
+    Account38,
+    #[serde(default, skip_serializing_if = "pl_model::config::RemoteCompactionPolicy::is_auto")]
+    pub remote_compaction_policy: pl_model::config::RemoteCompactionPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatgpt_account: Option<pl_studio_protocol::ChatGptAccountInfo>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chatgpt_needs_migration: bool,
 );
 
 fn default_enabled() -> bool {
