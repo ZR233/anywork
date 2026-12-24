@@ -22,6 +22,26 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.114.0](https://github.com/ZR233/anywork/compare/v6.113.0...v6.114.0) (2026-12-24)
+
+
+### Features
+
+* **studio:** 区分全局与项目设置并支持从项目菜单直达 ([#993](https://github.com/ZR233/anywork/issues/993)) ([871eb46](https://github.com/ZR233/anywork/commit/871eb46f01b41ac18d41878f84c9e7d68e447899))
+
+
+### Bug Fixes
+
+* **model:** 隔离 WebSocket 续接状态并区分 OpenAI 请求与会话标识 ([#992](https://github.com/ZR233/anywork/issues/992)) ([bec9cb6](https://github.com/ZR233/anywork/commit/bec9cb64b6376e60bec4be852f645e6913f563aa))
+* **studio:** loop 等待新事件时显示等待中 ([#990](https://github.com/ZR233/anywork/issues/990)) ([7c731d8](https://github.com/ZR233/anywork/commit/7c731d8da990aec7b5c3fae506be38e8bd9a0d79))
+* **studio:** 精简会话时间线并按需显示最终回复操作栏 ([#995](https://github.com/ZR233/anywork/issues/995)) ([f549633](https://github.com/ZR233/anywork/commit/f549633f355ab0b16bb6f5d134f433e25d847812))
+* **studio:** 避免清理其他工作树时阻塞同一主机上的会话恢复 ([#994](https://github.com/ZR233/anywork/issues/994)) ([9247397](https://github.com/ZR233/anywork/commit/92473979b1b8aff667d751ce19cbaf1c9d862a75))
+
+
+### Refactoring
+
+* **studio:** 按调用明细查询用量、费用与模型性能 ([#996](https://github.com/ZR233/anywork/issues/996)) ([cb1a5f7](https://github.com/ZR233/anywork/commit/cb1a5f773c6e78c4575d10c2a69d33f798593e41))
+
 ## [6.113.0](https://github.com/ZR233/anywork/compare/v6.112.0...v6.113.0) (2026-12-24)
 
 
