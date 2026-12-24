@@ -17,7 +17,7 @@ mod state;
 
 pub use capability::*;
 pub use error::*;
-pub use lease::LspWorkspaceLease;
+pub use lease::{LspWorkspaceLease, LspWorkspaceRelease};
 pub use membership::{MAX_LSP_CONFIGURATION_BYTES, MAX_LSP_CONFIGURATION_FILES};
 pub use registry::LspRuntimeRegistry;
 pub use snapshot::LspWorkspaceSnapshot;

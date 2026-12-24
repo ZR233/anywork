@@ -9,6 +9,7 @@ use futures::{
     FutureExt,
     future::{BoxFuture, Shared},
 };
+use pl_remote_helper::Executor;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -63,21 +64,8 @@ impl WorkspaceUser {
             .members
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if members.closed {
-            self.closed.store(true, Ordering::Release);
-            return if members.closing {
-                Some(start_release(
-                    &self.registry,
-                    &self.root,
-                    &self.directory,
-                    &self.runtime,
-                    &mut members,
-                ))
-            } else {
-                members.release.clone()
-            };
-        }
-        if !self.closed.swap(true, Ordering::AcqRel) {
+        let first_release = !self.closed.swap(true, Ordering::AcqRel);
+        if first_release {
             members.users -= 1;
             if let Some(owner) = &self.owner {
                 let count = members.owners.get_mut(owner).expect("registered LSP user");
@@ -87,12 +75,23 @@ impl WorkspaceUser {
                     self.registry.emit_update();
                 }
             }
-            if members.users != 0 {
-                return None;
-            }
+        }
+        if !members.closing && members.release.is_some() {
+            // A completed release belongs to this directory generation. Never
+            // reclaim a later directory just because this old user is closed again.
+            return members.release.clone();
+        }
+        if !members.closed && self.registry.execution_closed() {
+            // An individual close can race ahead of the disconnect observer.
+            // Join the directory drain rather than treating this as a healthy
+            // non-last user release on a still usable workspace.
+            members.closed = true;
             members.closing = true;
-        } else if !members.closing {
-            return None;
+        } else if first_release && !members.closed && members.users == 0 {
+            members.closing = true;
+        }
+        if !members.closing {
+            return members.release.clone();
         }
         Some(start_release(
             &self.registry,
@@ -114,6 +113,18 @@ impl Drop for WorkspaceUser {
 /// of them. A distinct acquisition is required for each independent Thread.
 #[derive(Clone)]
 pub struct LspWorkspaceLease(Arc<WorkspaceUser>);
+
+#[derive(Debug)]
+pub enum LspWorkspaceRelease {
+    Released,
+    ReleasedWithIssues {
+        issue_count: usize,
+    },
+    DisconnectedProcessRetained {
+        executor_id: pl_remote_helper::ExecutorId,
+        issue_count: usize,
+    },
+}
 
 impl std::fmt::Debug for LspWorkspaceLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -180,6 +191,38 @@ impl LspWorkspaceLease {
                 Some(task) => task.wait().await,
                 None => Ok(()),
             }
+        }
+    }
+
+    /// Retire a workspace user, distinguishing release with diagnostics from
+    /// unconfirmed release. Pass the original executor only after revoking the
+    /// user's access and establishing that this is an ordinary shared workspace
+    /// with no private LSP-owned resources to release. Only lost process receipts
+    /// after the local drain can remain with the original global partition.
+    pub async fn retire_user(
+        &self,
+        disconnected_shared_executor: Option<&Executor>,
+    ) -> LspResult<LspWorkspaceRelease> {
+        match self.close().await {
+            Ok(()) => Ok(LspWorkspaceRelease::Released),
+            Err(LspRuntimeError::ReleasedWithIssues { issues }) => {
+                Ok(LspWorkspaceRelease::ReleasedWithIssues {
+                    issue_count: issues.len(),
+                })
+            }
+            Err(LspRuntimeError::ReleaseUnconfirmed {
+                issues,
+                disconnected_process_executor: Some(id),
+            }) if disconnected_shared_executor.is_some_and(|executor| {
+                !executor.is_local() && executor.id() == id && executor.is_closed()
+            }) && self.0.registry.owns_disconnected_partition(id) =>
+            {
+                Ok(LspWorkspaceRelease::DisconnectedProcessRetained {
+                    executor_id: id,
+                    issue_count: issues.len(),
+                })
+            }
+            Err(error) => Err(error),
         }
     }
 
@@ -461,7 +504,7 @@ impl LspRuntimeRegistry {
                 drop(gate);
                 continue;
             }
-            if self.state.lock().await.closed {
+            if self.state.lock().await.closed || self.execution_closed() {
                 return Err(LspRuntimeError::Unavailable(
                     "LSP runtime is stopped".into(),
                 ));
@@ -513,7 +556,7 @@ impl LspRuntimeRegistry {
             // A partition shutdown may have started while this directory was admitted.
             // Dropping the lease releases the user again instead of handing out a
             // directory that is already being reclaimed.
-            if self.state.lock().await.closed {
+            if self.state.lock().await.closed || self.execution_closed() {
                 drop(lease);
                 return Err(LspRuntimeError::Unavailable(
                     "LSP runtime is stopped".into(),

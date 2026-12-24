@@ -43,6 +43,7 @@ pub struct LspHostProcessExit {
 pub struct LspHostError {
     message: String,
     reclaimed_start_failure: bool,
+    disconnected_executor: Option<pl_remote_helper::ExecutorId>,
 }
 
 impl LspHostError {
@@ -50,6 +51,7 @@ impl LspHostError {
         Self {
             message: message.into(),
             reclaimed_start_failure: false,
+            disconnected_executor: None,
         }
     }
 
@@ -61,7 +63,23 @@ impl LspHostError {
         Self {
             message: message.into(),
             reclaimed_start_failure: true,
+            disconnected_executor: None,
         }
+    }
+
+    pub(super) fn disconnected(
+        executor: pl_remote_helper::ExecutorId,
+        error: pl_remote_helper::ExecutionError,
+    ) -> Self {
+        Self {
+            message: error.to_string(),
+            reclaimed_start_failure: false,
+            disconnected_executor: Some(executor),
+        }
+    }
+
+    pub(crate) fn disconnected_executor(&self) -> Option<pl_remote_helper::ExecutorId> {
+        self.disconnected_executor
     }
 }
 

@@ -5,6 +5,23 @@ use pl_protocol::AgentBackendKind;
 use pl_studio_protocol::prelude::StudioError;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeletionCloseReason {
+    LspReleaseUnconfirmed,
+    McpReleaseUnconfirmed,
+    PreparationOwnerRemaining,
+}
+
+impl DeletionCloseReason {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LspReleaseUnconfirmed => "lsp_release_unconfirmed",
+            Self::McpReleaseUnconfirmed => "mcp_release_unconfirmed",
+            Self::PreparationOwnerRemaining => "preparation_owner_remaining",
+        }
+    }
+}
+
 fn native_model_rejection(error: &pl_studio_config::ConfigRuntimeError) -> String {
     match error {
         pl_studio_config::ConfigRuntimeError::NativeModelRejected(error) => {
@@ -31,6 +48,16 @@ pub enum ThreadAssemblyError {
     #[error("Studio resource operation failed: {operation}")]
     Resource {
         operation: &'static str,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    #[error("member language-service release is unconfirmed")]
+    LspRelease {
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    #[error("member MCP release is unconfirmed")]
+    McpRelease {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
@@ -108,6 +135,28 @@ pub enum ThreadAssemblyError {
 }
 
 impl ThreadAssemblyError {
+    /// Safe close-owner diagnostic, including failures outside the `Error::source`
+    /// chain of a subtree or a failed preparation's cleanup.
+    pub fn deletion_close_reason(&self) -> Option<DeletionCloseReason> {
+        match self {
+            Self::LspRelease { .. } => Some(DeletionCloseReason::LspReleaseUnconfirmed),
+            Self::McpRelease { .. } => Some(DeletionCloseReason::McpReleaseUnconfirmed),
+            Self::Preparing(_) => Some(DeletionCloseReason::PreparationOwnerRemaining),
+            Self::ActivationFailed(error) => error.deletion_close_reason(),
+            Self::Cleanup { setup, cleanup, .. } => cleanup
+                .deletion_close_reason()
+                .or_else(|| setup.deletion_close_reason()),
+            Self::SubtreeClose { first, others, .. } => {
+                first.deletion_close_reason().or_else(|| {
+                    others
+                        .iter()
+                        .find_map(|(_, error)| error.deletion_close_reason())
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub fn acp_close_error(&self) -> Option<&StudioError> {
         match self {
             Self::AcpClose(error) => Some(error),

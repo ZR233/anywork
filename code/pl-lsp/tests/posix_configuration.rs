@@ -194,7 +194,11 @@ async fn client_exit_during_shutdown(exit: Result<LspHostProcessExit, LspHostErr
 
         let result = shutdown.await.unwrap();
         if let Some(expected_error) = expected_error {
-            let LspRuntimeError::ReleaseUnconfirmed { issues } = result.unwrap_err() else {
+            let LspRuntimeError::ReleaseUnconfirmed {
+                issues,
+                disconnected_process_executor: None,
+            } = result.unwrap_err()
+            else {
                 panic!("a retained client must prevent a released outcome");
             };
             assert!(issues.iter().any(|issue| {
@@ -204,7 +208,7 @@ async fn client_exit_during_shutdown(exit: Result<LspHostProcessExit, LspHostErr
             }));
             assert!(!active.snapshots_for_workspace(root).await.is_empty());
             assert!(matches!(
-                active_lease.close().await,
+                active_lease.retire_user(Some(&active_executor)).await,
                 Err(LspRuntimeError::ReleaseUnconfirmed { .. })
             ));
         } else {

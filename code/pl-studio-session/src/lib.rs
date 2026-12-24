@@ -86,7 +86,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use any_agent::thread::AgentHost;
 
-pub use assembly_contract::{ThreadAssemblyError, ThreadPreparationGuard};
+pub use assembly_contract::{DeletionCloseReason, ThreadAssemblyError, ThreadPreparationGuard};
 pub use media_host::MediaHost;
 pub use pl_protocol::{AgentId, SessionId, ThreadId};
 
