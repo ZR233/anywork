@@ -86,7 +86,7 @@ mod schema_admission_tests {
                 } else if fault == "missing_table" {
                     db.execute_unprepared(match family {
                         "product" => "DROP TABLE seaql_migrations; DROP TABLE studio_objects",
-                        "calls" => "DROP TABLE seaql_migrations; DROP TABLE agent_statistics",
+                        "calls" => "DROP TABLE seaql_migrations; DROP TABLE call_agent_revisions",
                         _ => "DROP TABLE history_events",
                     })
                     .await?;
