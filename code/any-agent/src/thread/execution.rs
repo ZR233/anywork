@@ -147,7 +147,7 @@ pub(super) struct ActiveRun {
     pub(super) operation_id: Option<String>,
     pub(super) start_stops: u64,
     pub(super) restored: bool,
-    pub(super) recovery_context: Option<ContextRecord>,
+    pub(super) recovery_context: Vec<ContextRecord>,
     // A primary future owns the suspended step until its completion restores the next phase.
     phase: Option<RunPhase>,
     // Own the cancellation installation until all primary work really returns.
@@ -555,7 +555,7 @@ impl Owner {
             operation_id: None,
             start_stops: self.interrupt.stops(),
             restored: false,
-            recovery_context: self.continuation_context(),
+            recovery_context: self.continuation_context().into_iter().collect(),
             next_attempt: Some(first.attempt_id),
             recovery_used: false,
             recovering_request: false,

@@ -2,7 +2,7 @@ use crate::preparation;
 use crate::support;
 
 use any_agent::{
-    context::ContextSnapshot,
+    context::{ContextSnapshot, ContextSource},
     model::{
         DynModelSession, ModelError, ModelRequest, ModelSession, ModelToolCall, PreparedModelCall,
     },
@@ -100,35 +100,48 @@ async fn empty_pending_resume_uses_confirmed_context_and_replays_only_the_receip
         ContinuationRead::NotAccepted
     );
     let receipt = thread
-        .resume_execution(request.clone(), options())
+        .resume_execution(
+            request.clone(),
+            InputDriverOptions {
+                max_model_steps: ModelStepLimit::Limited(2.try_into().unwrap()),
+            },
+        )
         .await
         .unwrap();
     assert_eq!(receipt.disposition, ContinuationDisposition::Scheduled);
     settled(&thread).await;
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     let snapshots = requests.lock().unwrap().clone();
     assert_eq!(
         snapshots[0]
             .records
             .iter()
-            .filter(|r| matches!(r.source, any_agent::context::ContextSource::User))
+            .filter(|r| matches!(r.source, ContextSource::User))
             .count(),
         snapshots[1]
             .records
             .iter()
-            .filter(|r| matches!(r.source, any_agent::context::ContextSource::User))
+            .filter(|r| matches!(r.source, ContextSource::User))
             .count()
     );
-    let resumed_note = snapshots[1]
-        .records
-        .iter()
-        .filter(|r| {
-            matches!(&r.source, any_agent::context::ContextSource::RuntimeFact { source_id }
-            if source_id == "execution-continuation")
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(resumed_note.len(), 1);
-    assert!(resumed_note[0].tool_calls.is_empty());
+    let last = snapshots[1].records.last().expect("resume instruction");
+    assert!(
+        matches!(&last.source, ContextSource::Runtime { source_id } if source_id == "execution-resume")
+    );
+    assert_eq!(last.turn_id.as_deref(), Some(receipt.turn_id.as_str()));
+    assert!(last.tool_calls.is_empty());
+    assert_eq!(
+        snapshots[2]
+            .records
+            .iter()
+            .filter(|r| r.source == last.source)
+            .collect::<Vec<_>>(),
+        [last],
+        "a second step must reuse the original instruction"
+    );
+    assert_eq!(snapshots[1].records.iter().filter(|record| {
+        matches!(&record.source, ContextSource::RuntimeFact { source_id } if source_id == "execution-continuation")
+    }).count(), 1);
     assert!(thread.snapshot().inputs.is_empty());
     assert!(thread.snapshot().terminal_inputs.is_empty());
     let replay = thread
@@ -137,7 +150,7 @@ async fn empty_pending_resume_uses_confirmed_context_and_replays_only_the_receip
         .unwrap();
     assert_eq!(replay.execution_id, receipt.execution_id);
     assert_eq!(replay.accepted_revision, receipt.accepted_revision);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     let mut conflicting = request.clone();
     conflicting.expected_continuation_token.push('x');
     assert!(matches!(
@@ -267,7 +280,7 @@ async fn cold_resume_accepts_only_the_matching_checkpoint_and_keeps_original_ope
         current,
         Some(DynModelSession::new(ContinuingModel {
             calls: calls.clone(),
-            requests,
+            requests: requests.clone(),
         })),
     )
     .await
@@ -296,6 +309,10 @@ async fn cold_resume_accepts_only_the_matching_checkpoint_and_keeps_original_ope
     else {
         panic!("original receipt was not retained");
     };
+    assert_eq!(requests.lock().unwrap()[1].records.iter().filter(|record| {
+        record.turn_id.as_ref() == Some(&accepted.turn_id)
+            && matches!(&record.source, ContextSource::Runtime { source_id } if source_id == "execution-resume")
+    }).count(), 1);
     assert_eq!(accepted.execution_id, seen.execution_id);
     assert_eq!(seen.disposition, ContinuationDisposition::Effective);
     assert_eq!(seen.request, original);

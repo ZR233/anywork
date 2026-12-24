@@ -1,6 +1,6 @@
 #![cfg(feature = "live-tests")]
 
-//! Paid Native Studio probe for inserting a user input into a running Turn (issue #961).
+//! Paid Native Studio probes for mid-turn input, explicit stop, and continuation.
 //!
 //! Authorization and selection; credentials are never read into the harness output:
 //! * `ANYWORK_LIVE_STEER=1` authorizes the paid requests.
@@ -20,6 +20,9 @@
     reason = "reuse the shared terminal Turn read and public event material reader"
 )]
 mod support;
+
+#[path = "live_steer_during_streaming/resume.rs"]
+mod resume;
 
 use std::{
     num::NonZeroU32,
@@ -301,7 +304,7 @@ fn installed_account(id: &AccountId) -> Result<AccountConfig> {
 
 /// One isolated Studio, its temporary project and the ceiling of the paid attempts it may make.
 struct Live {
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
     runtime: StudioRuntime,
     budget: RunBudget,
     route: NewThreadModelRoute,
@@ -319,7 +322,27 @@ impl Live {
             NonZeroU32::new(MAX_REQUESTS.saturating_mul(MAX_PHYSICAL_ATTEMPTS_PER_REQUEST)),
             None,
         );
-        let runtime = Box::pin(StudioRuntime::initialize(StudioRuntimeOptions {
+        let runtime = Self::initialize(&temp, config, &budget).await?;
+        let opened = runtime
+            .open_project(&project)
+            .await
+            .ok()
+            .context("open temporary project")?;
+        Ok(Self {
+            temp,
+            runtime,
+            budget,
+            route,
+            project_id: opened.id,
+        })
+    }
+
+    async fn initialize(
+        temp: &tempfile::TempDir,
+        config: StudioConfig,
+        budget: &RunBudget,
+    ) -> Result<StudioRuntime> {
+        Box::pin(StudioRuntime::initialize(StudioRuntimeOptions {
             studio_home: Some(temp.path().join("home")),
             host: StudioHostKind::Test,
             configuration: StudioConfigurationSource::Transient(Box::new(config)),
@@ -333,19 +356,7 @@ impl Live {
         }))
         .await
         .ok()
-        .context("initialize isolated Studio")?;
-        let opened = runtime
-            .open_project(&project)
-            .await
-            .ok()
-            .context("open temporary project")?;
-        Ok(Self {
-            _temp: temp,
-            runtime,
-            budget,
-            route,
-            project_id: opened.id,
-        })
+        .context("initialize isolated Studio")
     }
 
     /// Creates the Thread and starts its bootstrap Turn, so all probes insert into a Turn that
@@ -565,8 +576,9 @@ struct HistoryFacts {
     consumed: Vec<ConsumedInput>,
     final_texts: Vec<(u64, String)>,
     interrupted_texts: Vec<String>,
-    tool_started: Vec<(u64, String)>,
+    tool_started: Vec<(u64, String, String)>,
     tool_completed: Vec<(u64, String)>,
+    tool_cancelled: Vec<String>,
     turns: Vec<(String, Option<String>)>,
 }
 
@@ -620,24 +632,29 @@ async fn read_history(runtime: &StudioRuntime, id: &str) -> Result<HistoryFacts>
                         event.tool_name
                     );
                     if event.kind == HistoryEventKind::ToolCalled {
-                        facts.tool_started.push((event.seq, call));
+                        facts.tool_started.push((
+                            event.seq,
+                            call,
+                            event.turn_id.context("tool turn")?,
+                        ));
                     } else {
                         let state = decode_event_envelope(&event)
                             .ok()
                             .context("decode tool result")?
                             .meta
                             .state;
-                        ensure!(
-                            matches!(
-                                state,
-                                HistoryEntityState::KnownTerminal {
-                                    outcome: ChatTerminalOutcome::Completed
-                                }
+                        match state {
+                            HistoryEntityState::KnownTerminal {
+                                outcome: ChatTerminalOutcome::Completed,
+                            } => facts.tool_completed.push((event.seq, call)),
+                            HistoryEntityState::KnownTerminal {
+                                outcome: ChatTerminalOutcome::Cancelled,
+                            } => facts.tool_cancelled.push(call),
+                            _ => bail!(
+                                "tool {:?} did not complete successfully: {state:?}",
+                                event.tool_name
                             ),
-                            "tool {:?} did not complete successfully: {state:?}",
-                            event.tool_name
-                        );
-                        facts.tool_completed.push((event.seq, call));
+                        }
                     }
                 }
                 HistoryEventKind::TextCompleted
@@ -1022,6 +1039,10 @@ fn check_insertion(
     first: &str,
     second: &str,
 ) -> Result<()> {
+    ensure!(
+        facts.tool_cancelled.is_empty(),
+        "unexpected tool cancellation"
+    );
     let (original, inserted) = check_inputs(facts, &terminal.id, FIRST_INPUT, SECOND_INPUT)?;
     ensure!(
         original.attempt_id == first && inserted.attempt_id == second && inserted.injected_mid_turn,
@@ -1115,7 +1136,7 @@ async fn tool_scenario(live: &Live) -> Result<()> {
         .ok()
         .context("synchronize History")?;
     let facts = read_history(runtime, &id).await?;
-    let ([(start, call)], [(end, completed)]) = (
+    let ([(start, call, turn)], [(end, completed)]) = (
         facts.tool_started.as_slice(),
         facts.tool_completed.as_slice(),
     ) else {
@@ -1123,6 +1144,7 @@ async fn tool_scenario(live: &Live) -> Result<()> {
     };
     ensure!(
         tool_name == "run_code"
+            && turn == &terminal.id
             && call == completed
             && facts
                 .accepted

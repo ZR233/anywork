@@ -218,6 +218,20 @@ impl Owner {
         let run = self.active.as_mut().expect("resumed run");
         run.restored = restored;
         run.operation_id = Some(operation.request.operation_id.clone());
+        // Only an explicit Continue carries this intent. A new message can also
+        // start from the same recovery point, with its own instructions.
+        run.recovery_context.push(ContextRecord {
+            id: format!("resume:{}", operation.turn_id),
+            turn_id: Some(operation.turn_id.clone()),
+            source: ContextSource::Runtime {
+                source_id: "execution-resume".into(),
+            },
+            content: vec![ContextContent::Text {
+                text: "The user has chosen to continue. Please resume the previous task from where it left off.".into(),
+            }],
+            tool_data: Default::default(),
+            tool_calls: Vec::new(),
+        });
         self.state.continuation = None;
         Ok(())
     }
@@ -415,7 +429,9 @@ impl Owner {
         if cancellation {
             text.push_str(" Cancellation does not undo effects already produced.");
         }
-        text.push_str(" Use confirmed results and new user input; verify actual side effects before repeating unfinished operations.");
+        if unknown || cancellation {
+            text.push_str(" Before repeating unfinished operations, verify actual side effects.");
+        }
         Some(ContextRecord {
             id: format!("continuation-context:{source}"),
             turn_id: None,
