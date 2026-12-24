@@ -6,7 +6,6 @@ pub(super) struct StepSeed {
     pub(super) content: Vec<ContextContent>,
     pub(super) retry_of: Option<String>,
     pub(super) recovery_error: Option<Arc<ModelError>>,
-    pub(super) protect_from_steer: bool,
 }
 
 impl StepSeed {
@@ -15,7 +14,6 @@ impl StepSeed {
             content,
             retry_of,
             recovery_error: None,
-            protect_from_steer: false,
         }
     }
 
@@ -360,14 +358,13 @@ impl Owner {
             (Vec::new(), Vec::new())
         };
         let mut frozen_input = messages;
-        if collect_pending
-            && let Some(record) = self
-                .active
-                .as_ref()
-                .and_then(|run| run.recovery_context.as_ref())
-            && !self.state.context.records.contains_id(&record.id)
-        {
-            frozen_input.push(record.clone());
+        if collect_pending && let Some(run) = &self.active {
+            frozen_input.extend(
+                run.recovery_context
+                    .iter()
+                    .filter(|record| !self.state.context.records.contains_id(&record.id))
+                    .cloned(),
+            );
         }
         if !input.content.is_empty() {
             frozen_input.push(ContextRecord {
@@ -660,15 +657,9 @@ impl Owner {
             return Err(error);
         }
         drop((previous, previous_retry_plan));
-        if let Some(run) = self.active.as_mut()
-            && run.recovery_context.as_ref().is_some_and(|note| {
-                step.inputs
-                    .records
-                    .iter()
-                    .any(|record| record.id == note.id)
-            })
-        {
-            run.recovery_context = None;
+        if let Some(run) = self.active.as_mut() {
+            run.recovery_context
+                .retain(|note| !self.state.context.records.contains_id(&note.id));
         }
         let model = self.model.take().ok_or(ThreadError::ModelUnavailable)?;
         let available = model.is_available();
@@ -714,6 +705,13 @@ impl Owner {
         let (outcome, result) = self.classify_response(step, exit.result, failure);
         if let AttemptOutcome::Committed(output) = &outcome {
             self.commit_model_output(step, &facts, output, output_revision);
+        } else if matches!(&result, Ok(ReducedModel::Steered))
+            || (matches!(&result, Err(ThreadError::Cancelled))
+                && self.stopping_turn.as_deref() == Some(&input.turn_id)
+                && self.is_user_stop_settling())
+        {
+            self.current_call = None;
+            self.retain_interrupted_reply(input, output_revision);
         }
         self.record_attempt_outcome(input, facts, outcome);
         self.publish_model_result(&input.attempt_id)?;
@@ -810,6 +808,57 @@ impl Owner {
             AttemptOutcome::Committed(output.clone()),
             Ok(ReducedModel::Output(Box::new(output))),
         )
+    }
+
+    /// Keep the public prefix in the assistant role. Never replay the cancelled
+    /// request's private state, reasoning, or speculative tool arguments.
+    fn retain_interrupted_reply(&mut self, input: &StepInput, revision: u64) {
+        use crate::model::{
+            AggregateChannel, ModelTextChannel, ObservedItemKind, ObservedPartIdentity,
+            ObservedPartKind,
+        };
+        let Some((_, receiver)) = self
+            .model_progress
+            .as_ref()
+            .filter(|(attempt, _)| attempt == &input.attempt_id)
+        else {
+            return;
+        };
+        let progress = receiver.borrow().clone();
+        let mut text = String::new();
+        for part in progress.parts() {
+            let public = match part.identity() {
+                ObservedPartIdentity::Aggregate { channel } => *channel == AggregateChannel::Text,
+                ObservedPartIdentity::Provider(item) => {
+                    item.part == ObservedPartKind::OutputText
+                        && matches!(
+                            item.item_kind,
+                            ObservedItemKind::Text(
+                                ModelTextChannel::Commentary | ModelTextChannel::Final
+                            )
+                        )
+                }
+            };
+            if public && !part.is_empty() {
+                if text.is_empty() {
+                    text.push_str("[未完成回复]");
+                }
+                text.push('\n');
+                text.push_str(&part.text());
+            }
+        }
+        if text.is_empty() {
+            return;
+        }
+        self.state.context.records.push(ContextRecord {
+            id: format!("{}:output", input.attempt_id),
+            turn_id: Some(input.turn_id.clone()),
+            source: ContextSource::Assistant,
+            content: vec![ContextContent::Text { text: text.into() }],
+            tool_calls: Vec::new(),
+            tool_data: Default::default(),
+        });
+        self.state.context.revision = revision;
     }
 
     fn commit_model_output(

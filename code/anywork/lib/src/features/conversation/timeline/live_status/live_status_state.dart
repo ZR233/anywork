@@ -62,6 +62,7 @@ final class LiveStatusWorkingState extends LiveStatusState {
   LiveStatusWorkingState({
     required this.threadId,
     required List<WorkGroupMember> items,
+    this.activityKind,
     this.waitingForEvent = false,
     this.reasoningPreview,
     this.startedAtMs,
@@ -69,6 +70,7 @@ final class LiveStatusWorkingState extends LiveStatusState {
 
   final String threadId;
   final List<WorkGroupMember> items;
+  final ConversationActivityKind? activityKind;
   final bool waitingForEvent;
   final String? reasoningPreview;
   final int? startedAtMs;
@@ -79,6 +81,7 @@ final class LiveStatusWorkingState extends LiveStatusState {
       other is LiveStatusWorkingState &&
           threadId == other.threadId &&
           listEquals(items, other.items) &&
+          activityKind == other.activityKind &&
           waitingForEvent == other.waitingForEvent &&
           reasoningPreview == other.reasoningPreview &&
           startedAtMs == other.startedAtMs;
@@ -88,6 +91,7 @@ final class LiveStatusWorkingState extends LiveStatusState {
     LiveStatusWorkingState,
     threadId,
     Object.hashAll(items),
+    activityKind,
     waitingForEvent,
     reasoningPreview,
     startedAtMs,
@@ -100,12 +104,14 @@ final class LiveStatusStreamingState extends LiveStatusState {
     required this.attemptId,
     required this.itemId,
     required this.text,
+    this.steering = false,
     this.startedAtMs,
   });
 
   final String attemptId;
   final String itemId;
   final String text;
+  final bool steering;
   final int? startedAtMs;
 
   @override
@@ -115,6 +121,7 @@ final class LiveStatusStreamingState extends LiveStatusState {
           attemptId == other.attemptId &&
           itemId == other.itemId &&
           text == other.text &&
+          steering == other.steering &&
           startedAtMs == other.startedAtMs;
 
   @override
@@ -123,6 +130,7 @@ final class LiveStatusStreamingState extends LiveStatusState {
     attemptId,
     itemId,
     text,
+    steering,
     startedAtMs,
   );
 }

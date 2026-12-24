@@ -70,16 +70,6 @@ impl MemberCall {
             .is_empty()
     }
 
-    pub(super) fn retains_content_members(&self) -> bool {
-        let seen = self
-            .seen
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Connection recovery facts retain resources but do not expose model content.
-        !seen.started.is_empty() || !seen.completed.is_empty()
-    }
-
     pub(super) fn new(
         receiver: tokio::sync::mpsc::Receiver<ModelMemberAdmission>,
         input: &StepInput,

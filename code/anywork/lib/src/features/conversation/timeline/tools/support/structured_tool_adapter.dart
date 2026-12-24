@@ -162,7 +162,12 @@ abstract class StructuredTimelineToolAdapter extends TimelineToolItemAdapter {
       icon: buildIcon(context),
       label: target ?? displayName(l10n, item),
       essentialMeta: state,
-      keepEssentialMetaExpanded: state != null,
+      // The expanded body already owns the full diagnostic or its structured
+      // equivalent. Keep non-diagnostic states (e.g. cancellation) in the row.
+      keepEssentialMetaExpanded:
+          state != null &&
+          !(isTimelineToolIssue(item.statusString) &&
+              item.error?.trim().isNotEmpty == true),
       meta: elapsed == null
           ? null
           : activityDurationLabel(context.buildContext, elapsed.inSeconds),

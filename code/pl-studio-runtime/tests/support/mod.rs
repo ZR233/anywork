@@ -498,7 +498,9 @@ impl Environment {
                 "runtime resource cleanup failed; root request count={root:?}; child request count={child:?}"
             )
         })?;
-        root.with_context(|| format!("root provider script failed; child request count={child:?}"))?;
+        root.with_context(|| {
+            format!("root provider script failed; child request count={child:?}")
+        })?;
         child.context("child provider script failed")?;
         Ok(())
     }

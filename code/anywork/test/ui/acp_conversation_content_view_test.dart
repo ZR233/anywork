@@ -66,7 +66,8 @@ void main() {
             widget.language == 'lua' &&
             widget.code == lua,
       );
-      expect(find.textContaining('已完成'), findsOneWidget);
+      expect(find.text('运行代码'), findsOneWidget);
+      expect(find.textContaining('已完成'), findsNothing);
       expect(luaBlock, findsNothing);
       expect(find.text(result), findsNothing);
       await tester.tap(find.byType(TimelineActivityRow));

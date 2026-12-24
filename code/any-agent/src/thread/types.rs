@@ -368,10 +368,8 @@ pub(crate) fn recent_effect_fact<T>(
 /// missing fact. It is cleared as soon as the step returns, so it never describes a finished step.
 ///
 /// The phases describe *where the driver is in the model call*, not how far the response has
-/// streamed: streaming progress is observed separately through the model progress sender. Only
-/// [`Self::Running`] means the prepared provider call is executing, so it is the only phase that may
-/// be read as "waiting for the model implementation"; every earlier phase is still local
-/// preparation or admission.
+/// streamed: streaming progress is observed separately through the model progress sender.
+/// Running awaits the provider, while Steering awaits cancellation settlement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelExecutionPhase {
@@ -394,6 +392,8 @@ pub enum ModelExecutionPhase {
     /// The prepared provider call is executing and may stream output. Until an observation arrives
     /// this is the only phase that means the driver is waiting on the model implementation.
     Running,
+    /// A new input requested sampling cancellation; the Turn remains active.
+    Steering,
 }
 
 /// One already-admitted context compaction visible to the current owner.

@@ -9,6 +9,7 @@ ThreadActivityKind _threadActivityKindFromFrb(
     ThreadActivityKind.compacting,
   frb_activity.BridgeThreadActivityKind.waitingApi =>
     ThreadActivityKind.waitingApi,
+  frb_activity.BridgeThreadActivityKind.steering => ThreadActivityKind.steering,
   frb_activity.BridgeThreadActivityKind.thinking => ThreadActivityKind.thinking,
   frb_activity.BridgeThreadActivityKind.responding =>
     ThreadActivityKind.responding,

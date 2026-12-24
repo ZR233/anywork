@@ -20,6 +20,9 @@ enum ThreadActivityKind {
   /// 已提交模型请求但尚无任何流式事实（等待 API）。
   waitingApi,
 
+  /// 已发出中断请求，正在接续本轮消息。
+  steering,
+
   /// 已开始产出 reasoning。
   thinking,
 

@@ -589,7 +589,7 @@ async fn progress_ticks_and_agent_reports_do_not_cancel_sampling_but_user_input_
     observe(&thread, |s| task_is_terminal(s, "task:ticker")).await;
     assert!(
         !replacement.request.cancellation.is_cancelled(),
-        "a background result must not preempt the protected replacement"
+        "a background result must not interrupt the replacement"
     );
     replacement.respond.send(vec![]).unwrap();
     let terminal = next_step(&mut steps).await;
@@ -601,10 +601,9 @@ async fn progress_ticks_and_agent_reports_do_not_cancel_sampling_but_user_input_
 }
 
 #[tokio::test(start_paused = true)]
-async fn connection_facts_allow_steer_while_started_completed_and_nonempty_parts_disable_it() {
+async fn connection_events_and_content_do_not_block_request_interruption() {
     use crate::model::{ModelConnectionEventKind, ModelConnectionFact};
     for content_kind in ["none", "completed", "started", "parts"] {
-        let content_member = content_kind != "none";
         let (thread, mut steps) = model_thread();
         install_idle_controls(&thread).await;
         let running = run(&thread);
@@ -676,15 +675,8 @@ async fn connection_facts_allow_steer_while_started_completed_and_nonempty_parts
             .submit_input(steer_input("after-connection"), None)
             .await
             .unwrap();
-        if content_member {
-            assert!(!sampling.request.cancellation.is_cancelled());
-            sampling.respond.send(vec![]).unwrap();
-        }
         let next = next_step(&mut steps).await;
-        assert_eq!(
-            sampling.request.cancellation.is_cancelled(),
-            !content_member
-        );
+        assert!(sampling.request.cancellation.is_cancelled());
         assert_eq!(next.request.turn_id, sampling.request.turn_id);
         assert_eq!(
             user_occurrences(&next.request.context, "after-connection"),

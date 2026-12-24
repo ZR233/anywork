@@ -10125,6 +10125,18 @@ abstract class AppLocalizations {
   /// **'Stopped'**
   String get timelineWaitStatusInterrupted;
 
+  /// No description provided for @conversationActivityWaitingApi.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for response'**
+  String get conversationActivityWaitingApi;
+
+  /// No description provided for @conversationActivitySteering.
+  ///
+  /// In en, this message translates to:
+  /// **'Resuming with new input'**
+  String get conversationActivitySteering;
+
   /// No description provided for @conversationActivityWaitingTools.
   ///
   /// In en, this message translates to:

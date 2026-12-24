@@ -103,6 +103,7 @@ enum BridgeThreadActivityKind {
   preparing,
   compacting,
   waitingApi,
+  steering,
   thinking,
   responding,
   planning,

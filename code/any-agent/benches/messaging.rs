@@ -559,9 +559,7 @@ impl ModelSession for SteerProvider {
                 .collect();
             match role {
                 SteerRole::Landing => {
-                    // Only the replacement of the withdrawn request is protected from a second
-                    // steering cancellation. Later steps keep the ordinary steering rules, so
-                    // only the first landing request is checked here.
+                    // Track cancellation at entry separately from later user interruptions.
                     let first_landing = {
                         let mut marks = probe.marks.lock().unwrap();
                         let first = !marks.landing_seen;
@@ -615,13 +613,6 @@ async fn old_steer_request(
                 rejection: None,
             }],
         )),
-        SteerGroup::StreamingText => {
-            publish_steer_output(request, 1);
-            probe.content_ready.notify_one();
-            tokio::time::sleep(old_delay).await;
-            probe.marks.lock().unwrap().old_settled = Some(Instant::now());
-            Ok(response(request, Vec::new()))
-        }
         SteerGroup::ProgressUpdates => {
             // Absolute deadlines against a monotonic clock: a relative sleep after each publish
             // drifts with the publish cost and never reaches 1000 updates per second.
@@ -651,25 +642,31 @@ async fn old_steer_request(
             }
             Ok(response(request, Vec::new()))
         }
-        // The remaining scenarios model a provider that honors its request token, so the owner
-        // can withdraw the candidate before its first output.
-        _ => tokio::select! {
-            () = request.cancellation.cancelled() => {
-                probe.cancels.fetch_add(1, Ordering::SeqCst);
-                probe.marks.lock().unwrap().cancel_observed = Some(Instant::now());
-                Err(ModelError {
-                    context_recovery: None,
-                    kind: ModelFailureKind::Cancelled,
-                    details: None,
-                    usage: Default::default(),
-                    source: None,
-                })
+        _ => {
+            if group == SteerGroup::StreamingText {
+                publish_steer_output(request, 1);
+                probe.content_ready.notify_one();
             }
-            () = tokio::time::sleep(old_delay) => {
-                probe.marks.lock().unwrap().old_settled = Some(Instant::now());
-                Ok(response(request, Vec::new()))
+            tokio::select! {
+                () = request.cancellation.cancelled() => {
+                    probe.cancels.fetch_add(1, Ordering::SeqCst);
+                    let mut marks = probe.marks.lock().unwrap();
+                    marks.cancel_observed = Some(Instant::now());
+                    marks.old_settled = marks.cancel_observed;
+                    Err(ModelError {
+                        context_recovery: None,
+                        kind: ModelFailureKind::Cancelled,
+                        details: None,
+                        usage: Default::default(),
+                        source: None,
+                    })
+                }
+                () = tokio::time::sleep(old_delay) => {
+                    probe.marks.lock().unwrap().old_settled = Some(Instant::now());
+                    Ok(response(request, Vec::new()))
+                }
             }
-        },
+        }
     }
 }
 
@@ -1154,16 +1151,13 @@ async fn run_steer_group(
         samples.accept.percentile_ns(0.99),
         true,
     );
-    // T2/T3 are acceptance thresholds only where the measured message is supposed to preempt an
-    // old request that is still waiting, preparing or parked. When the old request already
-    // published streamed text or progress, or when twenty messages arrive back to back, the old
-    // request finishes on its own schedule; the issue states those groups' own limits instead of a
-    // first-packet deadline, so a check there would fail by design.
+    // ProgressUpdates deliberately ignores cancellation. Measure its full producer lifetime.
     let preemption_expected = matches!(
         group,
         SteerGroup::IdleWait
             | SteerGroup::Preparing
             | SteerGroup::FirstPacket
+            | SteerGroup::StreamingText
             | SteerGroup::Backoff
             | SteerGroup::EntrySupplement
     );
@@ -1201,9 +1195,9 @@ async fn run_steer_group(
     }
     ledger.check(
         &format!("{label}/Tc_p95"),
-        Duration::from_millis(100),
+        Duration::from_millis(20),
         samples.cancel.percentile_ns(0.95),
-        false,
+        matches!(group, SteerGroup::FirstPacket | SteerGroup::StreamingText),
     );
     if group == SteerGroup::Backoff {
         // The insertion must wake the parked turn and reach the next model call.
@@ -1925,6 +1919,7 @@ fn model_execution_phase_name(phase: any_agent::thread::ModelExecutionPhase) -> 
         ModelExecutionPhase::PreparingRequest => "preparing_request",
         ModelExecutionPhase::Admitting => "admitting",
         ModelExecutionPhase::Running => "running",
+        ModelExecutionPhase::Steering => "steering",
     }
 }
 

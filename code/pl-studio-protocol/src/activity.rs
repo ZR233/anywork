@@ -35,6 +35,8 @@ pub enum ThreadActivityKind {
     /// provider 调用已经真正开始执行，但还没有任何已观测的流式事实：attempt 运行中，或 core 报告
     /// provider 调用已经在执行（`Running`）。
     WaitingApi,
+    /// 已请求中断当前采样，等待同一轮次携带追加消息接续。
+    Steering,
     /// attempt 运行中且只观测到 reasoning。
     Thinking,
     /// attempt 运行中且已观测到输出正文，或最新 attempt 已提交且无 tool call。
@@ -61,6 +63,7 @@ impl ThreadActivityKind {
         match self {
             Self::Preparing => "preparing",
             Self::Compacting => "compacting",
+            Self::Steering => "steering",
             Self::WaitingApi => "waitingApi",
             Self::Thinking => "thinking",
             Self::Responding => "responding",

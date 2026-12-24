@@ -1367,7 +1367,7 @@ async fn request_token_cancels_websocket_first_content_and_backoff_and_isolates_
 }
 
 #[tokio::test]
-async fn controlled_http_idle_remains_180_seconds() {
+async fn controlled_http_idle_defaults_to_300_seconds() {
     let fixture = FixtureServer::start(vec![
         Step::prompt(
             Protocol::ResponsesHttp,
@@ -1404,7 +1404,7 @@ async fn controlled_http_idle_remains_180_seconds() {
         } }
     }).await.unwrap();
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(179)).await;
+    tokio::time::advance(Duration::from_secs(299)).await;
     assert_eq!(fixture.recorded().len(), 1);
     tokio::time::advance(Duration::from_secs(1)).await;
     tokio::time::resume();

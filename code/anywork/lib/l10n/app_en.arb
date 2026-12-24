@@ -2705,6 +2705,8 @@
   "timelineWaitStatusFailed": "Failed",
   "timelineWaitStatusCancelled": "Cancelled",
   "timelineWaitStatusInterrupted": "Stopped",
+  "conversationActivityWaitingApi": "Waiting for response",
+  "conversationActivitySteering": "Resuming with new input",
   "conversationActivityWaitingTools": "Waiting for tools",
   "conversationActivityWaitingMessages": "Waiting for a subagent or new message",
   "conversationActivityWaitingTimer": "Timer",

@@ -34,7 +34,7 @@ import 'support/presentation_capture.dart';
 import 'support/timeline_observation.dart';
 
 const _first = '请保持第一轮运行，我将继续发送一条消息。';
-const _firstReply = '第一轮处理完成。';
+const _firstReply = '我先说明第一点，';
 const _second = '这是运行中的第二条消息，请确认收到。';
 const _secondReply = '第二条消息已处理。';
 const _stage = 'submission-first-running';
@@ -367,11 +367,7 @@ void main() {
     expect(firstTurn!.inputId, isNotNull);
     expect(firstTurn!.state.status, StudioTurnStatus.running);
     record('first-model-gate-reached', {'turnId': firstTurn!.turnId});
-    // The gate wrote `response.created`, `output_item.added` and a non-empty
-    // `output_text.delta` before it held the response. Waiting for the real
-    // response stream to surface proves this product observed visible content,
-    // which is the protected case: the next input must continue the Turn on its
-    // next Step instead of preempting the running sampling.
+    // Ensure the first public delta has reached the product before steering.
     await until(() {
       final activity = graph.client.conversations
           .session(threadId)
@@ -511,15 +507,7 @@ void main() {
       'heldFeedEvent': transport.lastHeldEvent,
     });
     await capturePresentation(tester, 'submission-canonical.png');
-    // The second input has reached canonical History while the first model
-    // response is still held after visible content started. Once content was
-    // observed the running sampling is not preempted: Native consumes the input
-    // on the next Step of this Turn.
-    expect(activeTurn()?.turnId, firstTurn!.turnId);
-    expect(activeTurn()?.state.status, StudioTurnStatus.running);
-    await fixtureGate(tester, provider, _stage, release: true);
-    firstGateReleased = true;
-    record('first-model-response-released', {'turnId': firstTurn!.turnId});
+    // Completion must not depend on releasing the original HTTP response.
     final completedTurn = await waitForCompletedTurn(
       feeds: transport,
       threadId: threadId,
@@ -528,6 +516,8 @@ void main() {
       timeout: const Duration(minutes: 2),
     );
     expect(completedTurn.inputId, firstTurn!.inputId);
+    await fixtureGate(tester, provider, _stage, release: true);
+    firstGateReleased = true;
     await until(
       () {
         final replies = observed.main.whereType<TimelineAssistantText>().where(
@@ -545,7 +535,7 @@ void main() {
                   item.isFinalTurnDelivery,
             );
       },
-      'both model replies completed in order in the same Turn',
+      'interrupted prefix and final delivery are retained in the same Turn',
       failureFacts: () => {
         'expectedTurnId': completedTurn.turnId,
         'canonicalInputSeq': canonical.seq,
@@ -570,10 +560,13 @@ void main() {
     final answers = observed.main.whereType<TimelineAssistantText>().where(
       (item) => item.turnId == completedTurn.turnId,
     );
-    final progress = answers.firstWhere(
+    final progress = answers.singleWhere(
       (item) => item.text.contains(_firstReply),
     );
-    final answer = answers.firstWhere(
+    expect(progress.isFinalTurnDelivery, isFalse);
+    expect(progress.outcome, 'cancelled');
+    expect(progress.modelRecovery, isNull);
+    final answer = answers.singleWhere(
       (item) => item.text.contains(_secondReply),
     );
     await observed.revealSingle(progress);

@@ -1443,7 +1443,7 @@ impl LiveStatusDataLayer {
                 match &record.kind {
                     HistoryEventKind::InputAccepted | HistoryEventKind::InboxMessageReceived => {
                         if state.owner_activity_observed {
-                            // An insertion does not interrupt the model stream already in progress.
+                            // Only the owner can interrupt sampling. Input acceptance alone leaves the stream active.
                             return None;
                         }
                         state.turn_active = true;

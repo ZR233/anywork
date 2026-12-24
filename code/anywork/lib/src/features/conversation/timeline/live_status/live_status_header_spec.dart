@@ -184,6 +184,8 @@ final class LiveStatusHeaderSpec {
         false,
         false,
       ),
+      ConversationActivityKind.waitingApi ||
+      ConversationActivityKind.steering ||
       ConversationActivityKind.preparing ||
       ConversationActivityKind.thinking => (
         view.kind.icon,

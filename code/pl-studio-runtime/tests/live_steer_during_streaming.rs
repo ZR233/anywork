@@ -1,15 +1,16 @@
 #![cfg(feature = "live-tests")]
 
-//! Paid Native Studio probe for inserting a user input into a running Turn (issue #961).
+//! Paid Native Studio probes for mid-turn input, explicit stop, and continuation.
 //!
 //! Authorization and selection; credentials are never read into the harness output:
 //! * `ANYWORK_LIVE_STEER=1` authorizes the paid requests.
-//! * `ANYWORK_LIVE_LUNA_ACCOUNT_ID` selects one installed API-key account.
+//! * `ANYWORK_LIVE_LUNA_ACCOUNT_ID` selects one enabled API-key or ChatGPT account.
+//!   Subscription calls use normal session authentication, including token refresh.
 //! * `ANYWORK_LIVE_LUNA_MODEL_ID` must be `gpt-6-luna`.
 //!
 //! Only the selected account is hydrated into a transient isolated Studio, and the installed
 //! configuration is read without recovery. Output carries identifiers, durations, counts and
-//! truncated answer previews only; no configuration, credential or full model answer is printed.
+//! outcomes only. Configuration, credentials and model answers stay out of the output.
 //!
 //! Example:
 //! `cargo test --locked -p pl-studio-runtime --features live-tests --test live_steer_during_streaming -- --ignored --exact insert_during_streaming_answer_continues_the_same_turn --nocapture`
@@ -20,6 +21,9 @@
 )]
 mod support;
 
+#[path = "live_steer_during_streaming/resume.rs"]
+mod resume;
+
 use std::{
     num::NonZeroU32,
     sync::Arc,
@@ -27,23 +31,24 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use pl_model::config::{AccountAuthenticationMethod, AccountCapabilitySelection, ModelRouteConfig};
+use pl_model::config::{AccountCapabilitySelection, AccountConfig, ModelRouteConfig};
 use pl_studio_config::{
     credential::SystemCredentialStore,
     credential_commit::{CredentialDocument, recovery_required},
-    current_document::store::read_current_main,
     ports::AgentDefinitionCatalog,
 };
+use pl_studio_protocol::prelude::ThreadActivityKind;
 use pl_studio_runtime::{
-    AccountId, AgentKey, ConfigStore, CreateThreadRequest, HistoryQuery, NewThreadModelRoute,
-    ObservationUnit, RunBudget, SkillSearchOptions, Source, StudioConfig,
+    AccountId, AgentKey, ChatTerminalOutcome, ConfigStore, CreateThreadRequest, HistoryQuery,
+    NewThreadModelRoute, ObservationUnit, RunBudget, SkillSearchOptions, Source, StudioConfig,
     StudioConfigurationSource, StudioHostKind, StudioPaths, StudioPromptInput, StudioRuntime,
     StudioRuntimeOptions, SubmitPromptRequest, ThreadTextChannel, ThreadWorkspaceMode, Turn,
     TurnState, WebSearchMode,
     config::BuiltinAgentIds,
     history::{
         EVENT_SCHEMA, HISTORY_PROTOCOL_VERSION, HistoryBusinessRowHead, HistoryDemand,
-        HistoryEventKind, HistoryEventsQuery, HistorySource, decode_event_envelope,
+        HistoryEntityState, HistoryEventKind, HistoryEventsQuery, HistorySource,
+        decode_event_envelope,
     },
     mode::ThreadModeId,
     timeline::{ConversationEvent, ConversationFeed, LiveStatusPhase, WorkGroupMember},
@@ -55,6 +60,8 @@ const LUNA_MODEL: &str = "gpt-6-luna";
 const BOOTSTRAP_INPUT: &str = "live-steer-bootstrap";
 const FIRST_INPUT: &str = "live-steer-first";
 const SECOND_INPUT: &str = "live-steer-second";
+const THIRD_INPUT: &str = "live-steer-third";
+const THINK_PROMPT: &str = "Solve this carefully without tools: how many arrangements of the numbers 1 through 12 have no adjacent numbers differing by one? Explain the recurrence and check the result.";
 const MARKER: &str = "INSERT-OK";
 const BOOTSTRAP_PROMPT: &str = "Reply with exactly one word: READY. Do not call any tools.";
 const STREAM_PROMPT: &str = "Print the numbers 1 through 80, one number per line, as plain \
@@ -65,11 +72,11 @@ const TOOL_PROMPT: &str = "Call the run_code tool exactly once with this Lua pro
      sleep(8000)\nreturn 'waited'\n\
      Do not call any other tool and never call tools in parallel. After the tool returns, \
      summarize what happened in one short sentence.";
-const TOOL_INSERT_PROMPT: &str = "Additional instruction from the user: your final answer must \
-     contain the exact token INSERT-OK.";
+const TOOL_INSERT_PROMPT: &str = "Let the current program finish. Do not start, cancel, or poll \
+     any tools. Include the exact token INSERT-OK in your final answer after its result arrives.";
 /// Bootstrap plus the steps of one inserted Turn. Every request may still spend the runtime's
 /// bounded retry allowance, so the ceiling counts physical attempts, not domain requests.
-const MAX_REQUESTS: u32 = 4;
+const MAX_REQUESTS: u32 = 5;
 const MAX_PHYSICAL_ATTEMPTS_PER_REQUEST: u32 = 6;
 /// The probe waits for the Turn to become idle with this ceiling, as required by the scenario.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -77,7 +84,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const OBSERVE_WINDOW: Duration = Duration::from_secs(90);
 /// Committed attempt rows are written independently of History; allow them to settle.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
-/// `completed_at` is recorded in whole seconds, so sequential attempts can appear to overlap by
+/// The native billing timestamp is recorded in whole seconds, so sequential attempts can appear to overlap by
 /// up to one second; one second plus slack is therefore not evidence of concurrency.
 const CONCURRENCY_TOLERANCE_MS: i64 = 1_500;
 
@@ -85,7 +92,7 @@ const CONCURRENCY_TOLERANCE_MS: i64 = 1_500;
 #[ignore = "paid insertion probe; requires ANYWORK_LIVE_STEER=1 and a selected gpt-6-luna account"]
 async fn insert_during_streaming_answer_continues_the_same_turn() -> Result<()> {
     let live = Live::start().await?;
-    let result = streaming_scenario(&live).await;
+    let result = insertion_scenario(&live, Insertion::Text).await;
     live.finish(result).await
 }
 
@@ -94,6 +101,56 @@ async fn insert_during_streaming_answer_continues_the_same_turn() -> Result<()> 
 async fn insert_while_a_tool_runs_is_delivered_in_the_next_step_of_the_same_turn() -> Result<()> {
     let live = Live::start().await?;
     let result = tool_scenario(&live).await;
+    live.finish(result).await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Insertion {
+    Immediate,
+    Waiting,
+    Thinking,
+    Text,
+    Repeat,
+    Stop,
+}
+
+#[tokio::test]
+#[ignore = "paid GPT-6 Luna probe"]
+async fn insert_as_soon_as_waiting_is_published() -> Result<()> {
+    let live = Live::start().await?;
+    let result = insertion_scenario(&live, Insertion::Immediate).await;
+    live.finish(result).await
+}
+
+#[tokio::test]
+#[ignore = "paid GPT-6 Luna probe"]
+async fn insert_while_waiting_for_response() -> Result<()> {
+    let live = Live::start().await?;
+    let result = insertion_scenario(&live, Insertion::Waiting).await;
+    live.finish(result).await
+}
+
+#[tokio::test]
+#[ignore = "paid GPT-6 Luna probe"]
+async fn insert_during_observed_reasoning() -> Result<()> {
+    let live = Live::start().await?;
+    let result = insertion_scenario(&live, Insertion::Thinking).await;
+    live.finish(result).await
+}
+
+#[tokio::test]
+#[ignore = "paid GPT-6 Luna probe"]
+async fn insert_again_during_replacement() -> Result<()> {
+    let live = Live::start().await?;
+    let result = insertion_scenario(&live, Insertion::Repeat).await;
+    live.finish(result).await
+}
+
+#[tokio::test]
+#[ignore = "paid GPT-6 Luna probe"]
+async fn stop_during_replacement() -> Result<()> {
+    let live = Live::start().await?;
+    let result = insertion_scenario(&live, Insertion::Stop).await;
     live.finish(result).await
 }
 
@@ -118,59 +175,26 @@ fn luna_route() -> Result<NewThreadModelRoute> {
     })
 }
 
-fn isolated_config(route: &NewThreadModelRoute) -> Result<StudioConfig> {
-    // ConfigStore::load may replay a credential transaction. Read the current document
-    // without recovery, then hydrate only the selected account using the normal guards.
-    // Never propagate config, provider, tool or response payloads to the test harness.
-    let paths = StudioPaths::resolve(None)
-        .ok()
-        .context("resolve Studio home")?
-        .config_paths();
-    ConfigStore::check_schema_journal(&paths)
-        .ok()
-        .context("pending config migration")?;
-    let installed = read_current_main(paths.config_file(), false, true)
-        .ok()
-        .flatten()
-        .context("read current installed config")?
-        .into_desired_config(|| BuiltinAgentIds.child_ids())
-        .ok()
-        .context("validate installed config")?;
+async fn isolated_config(route: &NewThreadModelRoute) -> Result<StudioConfig> {
     let mut config = StudioConfig::default_config()?;
     config.models.accounts.clear();
     let id = AccountId::new(&route.account_id)
         .ok()
         .context("invalid account ID")?;
-    let model = &route.model_id;
-    installed
-        .models
-        .validate_model_selection(&id, model)
-        .ok()
-        .with_context(|| format!("check installed account and enabled model for {model}"))?;
-    let mut selected = installed
-        .models
-        .accounts
-        .get(&id)
-        .context("missing account")?
-        .clone();
-    // A ChatGPT login may refresh and persist OAuth tokens even during inference.
-    ensure!(
-        selected.authentication == AccountAuthenticationMethod::ApiKey,
-        "{model} requires an API-key account; OAuth refresh could modify credentials"
+    let mut account = installed_account(&id)?;
+    println!(
+        "selected model={} authentication={:?}",
+        route.model_id, account.authentication
     );
-    let mut services = selected
-        .service_capabilities()
-        .ok()
-        .context("read account capabilities")?;
-    services.image_generation = None;
-    selected.capabilities = AccountCapabilitySelection::Explicit(services);
-    config.models.accounts.insert(id, selected);
+    prepare_account(&mut account).await?;
+    config.models.accounts.insert(id.clone(), account);
+    config
+        .models
+        .validate_model_selection(&id, &route.model_id)?;
     config.mode_model_routes.insert(
         ThreadModeId::auto(),
         ModelRouteConfig {
-            account_id: AccountId::new(&route.account_id)
-                .ok()
-                .context("initial account")?,
+            account_id: id.clone(),
             model_id: route.model_id.clone(),
             effort: None,
         },
@@ -189,6 +213,78 @@ fn isolated_config(route: &NewThreadModelRoute) -> Result<StudioConfig> {
     config.web_search.mode = WebSearchMode::Disabled;
     config.deepseek_web_search.enabled = false;
     config.deepseek_web_search.fetch_enabled = false;
+    Ok(config)
+}
+
+async fn prepare_account(account: &mut AccountConfig) -> Result<()> {
+    let mut services = account
+        .service_capabilities()
+        .ok()
+        .context("read account capabilities")?;
+    services.image_generation = None;
+    account.capabilities = AccountCapabilitySelection::Explicit(services);
+    if account.uses_chatgpt_subscription() {
+        // Transient hosts have no on-disk discovery cache. Stage this registration's
+        // current inventory and let startup commit it after validating declarations.
+        use pl_model::protocol::discovery::{ModelCatalogQuery, ModelCatalogQueryResult};
+        let query = ModelCatalogQuery::for_account(account)
+            .ok()
+            .context("subscription catalog query")?;
+        let ModelCatalogQueryResult::Updated {
+            identity, models, ..
+        } = query
+            .execute(None)
+            .await
+            .ok()
+            .context("subscription model discovery")?
+        else {
+            bail!("missing subscription inventory");
+        };
+        account.set_chatgpt_catalog_overlay(&identity, models)?;
+    } else {
+        ensure!(account.resolved_bearer_token().is_some(), "missing API key");
+    }
+    Ok(())
+}
+
+fn installed_account(id: &AccountId) -> Result<AccountConfig> {
+    // ConfigStore::load may replay a credential transaction. Read the current document
+    // without recovery, then hydrate only the selected account using the normal guards.
+    // Never propagate config, provider, tool or response payloads to the test harness.
+    let paths = StudioPaths::resolve(None)
+        .ok()
+        .context("resolve Studio home")?
+        .config_paths();
+    ConfigStore::check_schema_journal(&paths)
+        .ok()
+        .context("pending config migration")?;
+    let path = paths.config_file();
+    #[cfg(feature = "config-document-migration")]
+    let document = pl_studio_migration::config::document_migration::load_main(
+        path,
+        &std::fs::read_to_string(path).context("read installed config")?,
+    )
+    .ok()
+    .context("decode installed config in memory")?
+    .document;
+    #[cfg(not(feature = "config-document-migration"))]
+    let document = pl_studio_config::current_document::store::read_current_main(path, false, true)
+        .ok()
+        .flatten()
+        .context("read current installed config")?;
+    let mut config = document
+        .into_desired_config(|| BuiltinAgentIds.child_ids())
+        .ok()
+        .context("validate installed config")?;
+    config.models.accounts.retain(|key, _| key == id);
+    ensure!(
+        config
+            .models
+            .accounts
+            .get(id)
+            .is_some_and(|account| account.enabled),
+        "missing or disabled account"
+    );
     CredentialDocument::new(
         paths.config_dir().to_owned(),
         false,
@@ -199,20 +295,16 @@ fn isolated_config(route: &NewThreadModelRoute) -> Result<StudioConfig> {
     .hydrate_credentials(&mut config)
     .ok()
     .context("read selected credentials without recovery")?;
-    ensure!(
-        config
-            .models
-            .accounts
-            .values()
-            .all(|account| account.resolved_bearer_token().is_some()),
-        "missing credential for the selected account"
-    );
-    Ok(config)
+    config
+        .models
+        .accounts
+        .remove(id)
+        .context("missing selected account")
 }
 
 /// One isolated Studio, its temporary project and the ceiling of the paid attempts it may make.
 struct Live {
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
     runtime: StudioRuntime,
     budget: RunBudget,
     route: NewThreadModelRoute,
@@ -222,7 +314,7 @@ struct Live {
 impl Live {
     async fn start() -> Result<Self> {
         let route = luna_route()?;
-        let config = isolated_config(&route)?;
+        let config = isolated_config(&route).await?;
         let temp = tempfile::tempdir()?;
         let project = temp.path().join("project");
         std::fs::create_dir(&project)?;
@@ -230,7 +322,27 @@ impl Live {
             NonZeroU32::new(MAX_REQUESTS.saturating_mul(MAX_PHYSICAL_ATTEMPTS_PER_REQUEST)),
             None,
         );
-        let runtime = Box::pin(StudioRuntime::initialize(StudioRuntimeOptions {
+        let runtime = Self::initialize(&temp, config, &budget).await?;
+        let opened = runtime
+            .open_project(&project)
+            .await
+            .ok()
+            .context("open temporary project")?;
+        Ok(Self {
+            temp,
+            runtime,
+            budget,
+            route,
+            project_id: opened.id,
+        })
+    }
+
+    async fn initialize(
+        temp: &tempfile::TempDir,
+        config: StudioConfig,
+        budget: &RunBudget,
+    ) -> Result<StudioRuntime> {
+        Box::pin(StudioRuntime::initialize(StudioRuntimeOptions {
             studio_home: Some(temp.path().join("home")),
             host: StudioHostKind::Test,
             configuration: StudioConfigurationSource::Transient(Box::new(config)),
@@ -244,22 +356,10 @@ impl Live {
         }))
         .await
         .ok()
-        .context("initialize isolated Studio")?;
-        let opened = runtime
-            .open_project(&project)
-            .await
-            .ok()
-            .context("open temporary project")?;
-        Ok(Self {
-            _temp: temp,
-            runtime,
-            budget,
-            route,
-            project_id: opened.id,
-        })
+        .context("initialize isolated Studio")
     }
 
-    /// Creates the Thread and starts its bootstrap Turn, so both probes insert into a Turn that
+    /// Creates the Thread and starts its bootstrap Turn, so all probes insert into a Turn that
     /// an explicit submitPrompt started rather than into the Thread's first input.
     async fn create_thread(&self, input_id: &str, text: &str) -> Result<String> {
         let created = Box::pin(self.runtime.create_thread_command(
@@ -307,13 +407,8 @@ impl Live {
     }
 }
 
-/// Submits one input and returns its accepted receipt cursor plus the time the submission took.
-async fn submit(
-    runtime: &StudioRuntime,
-    id: &str,
-    input_id: &str,
-    text: &str,
-) -> Result<(u64, Duration)> {
+/// Measure time to a receipt for this specific input.
+async fn submit(runtime: &StudioRuntime, id: &str, input_id: &str, text: &str) -> Result<Duration> {
     let revision = runtime
         .thread_snapshot(id)
         .await
@@ -344,7 +439,7 @@ async fn submit(
         receipt.thread_id == id && receipt.input_id == input_id,
         "submitPrompt acknowledged a different input"
     );
-    Ok((receipt.cursor, elapsed))
+    Ok(elapsed)
 }
 
 fn turn_terminal(feed: &ConversationFeed, input_id: &str) -> Option<Turn> {
@@ -364,14 +459,9 @@ async fn next_event_or_bail(feed: &ConversationFeed) -> Result<()> {
 }
 
 /// Waits for the Turn that owns `input_id` to reach a terminal state through the live snapshot.
-async fn wait_idle(
-    feed: &ConversationFeed,
-    input_id: &str,
-    mut observe: impl FnMut(&ConversationFeed),
-) -> Result<Turn> {
+async fn wait_idle(feed: &ConversationFeed, input_id: &str) -> Result<Turn> {
     tokio::time::timeout(IDLE_TIMEOUT, async {
         loop {
-            observe(feed);
             if let Some(turn) = turn_terminal(feed, input_id) {
                 return Ok::<_, anyhow::Error>(turn);
             }
@@ -382,37 +472,58 @@ async fn wait_idle(
     .context("the Turn did not become idle within the probe window")?
 }
 
-/// Returns a preview of the first visible streamed text, or `None` when the Turn ended or the
-/// window elapsed before any content became observable.
-async fn wait_for_streaming_text(
+/// A receipt alone cannot distinguish an insertion during a request from one
+/// that raced ahead of admission. Require the owner to identify the exact attempt.
+async fn wait_for_attempt(
     feed: &ConversationFeed,
-    input_id: &str,
-    window: Duration,
-) -> Result<Option<String>> {
-    let observed = tokio::time::timeout(window, async {
+    phase: ThreadActivityKind,
+    previous: Option<&str>,
+) -> Result<String> {
+    tokio::time::timeout(OBSERVE_WINDOW, async {
         loop {
-            let phase = feed.live_status_snapshot().phase;
-            if let LiveStatusPhase::StreamingText { text, .. } = &phase
-                && !text.is_empty()
+            let meta = feed.session_meta_snapshot();
+            if let Some(turn) = meta.active_turn
+                && turn.input_id.as_deref() == Some(FIRST_INPUT)
+                && let Some(activity) = meta.activity
+                && activity.turn_id.as_ref() == Some(&turn.id)
+                && activity.kind == phase
+                && let Some(attempt) = activity.attempt_id
+                && previous != Some(attempt.as_str())
+                && (phase != ThreadActivityKind::Responding
+                    || matches!(feed.live_status_snapshot().phase,
+                        LiveStatusPhase::StreamingText { attempt_id, text, .. }
+                            if attempt_id == attempt && !text.is_empty()))
             {
-                return Ok::<_, anyhow::Error>(Some(preview(text)));
+                println!(
+                    "observed phase={} attempt={}",
+                    phase.label(),
+                    short(&attempt)
+                );
+                return Ok(attempt);
             }
-            if turn_terminal(feed, input_id).is_some() {
-                return Ok(None);
-            }
+            ensure!(
+                turn_terminal(feed, FIRST_INPUT).is_none(),
+                "Turn ended before observing {phase:?}"
+            );
             next_event_or_bail(feed).await?;
         }
     })
-    .await;
-    match observed {
-        Ok(result) => result,
-        Err(_) => Ok(None),
-    }
+    .await
+    .with_context(|| format!("did not observe {phase:?}"))?
 }
 
-enum ToolWait {
-    Running { name: String },
-    TurnEnded,
+// WaitingApi can precede physical dispatch. Target the middle of the first-packet
+// wait and verify the physical cancellation against the ledger after settlement.
+async fn stay_in_flight(feed: &ConversationFeed, attempt: &str) -> Result<()> {
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    ensure!(
+        feed.session_meta_snapshot()
+            .activity
+            .is_some_and(|a| a.kind == ThreadActivityKind::WaitingApi
+                && a.attempt_id.as_deref() == Some(attempt)),
+        "request left the waiting phase before insertion"
+    );
+    Ok(())
 }
 
 fn running_tool(feed: &ConversationFeed) -> Option<String> {
@@ -434,14 +545,14 @@ async fn wait_for_running_tool(
     feed: &ConversationFeed,
     input_id: &str,
     window: Duration,
-) -> Result<ToolWait> {
+) -> Result<String> {
     tokio::time::timeout(window, async {
         loop {
             if let Some(name) = running_tool(feed) {
-                return Ok::<_, anyhow::Error>(ToolWait::Running { name });
+                return Ok::<_, anyhow::Error>(name);
             }
             if turn_terminal(feed, input_id).is_some() {
-                return Ok(ToolWait::TurnEnded);
+                bail!("Turn ended before a running tool was observed");
             }
             next_event_or_bail(feed).await?;
         }
@@ -464,7 +575,10 @@ struct HistoryFacts {
     accepted: Vec<(u64, String)>,
     consumed: Vec<ConsumedInput>,
     final_texts: Vec<(u64, String)>,
-    tool_events: Vec<(u64, String, Option<String>)>,
+    interrupted_texts: Vec<String>,
+    tool_started: Vec<(u64, String, String)>,
+    tool_completed: Vec<(u64, String)>,
+    tool_cancelled: Vec<String>,
     turns: Vec<(String, Option<String>)>,
 }
 
@@ -507,11 +621,41 @@ async fn read_history(runtime: &StudioRuntime, id: &str) -> Result<HistoryFacts>
                     });
                 }
                 HistoryEventKind::ToolCalled | HistoryEventKind::ToolCompleted => {
-                    facts.tool_events.push((
+                    let call = event
+                        .call_id
+                        .clone()
+                        .context("missing tool invocation id")?;
+                    println!(
+                        "tool seq={} kind={} tool={:?}",
                         event.seq,
-                        event.kind.as_str().to_owned(),
-                        event.tool_name.clone(),
-                    ));
+                        event.kind.as_str(),
+                        event.tool_name
+                    );
+                    if event.kind == HistoryEventKind::ToolCalled {
+                        facts.tool_started.push((
+                            event.seq,
+                            call,
+                            event.turn_id.context("tool turn")?,
+                        ));
+                    } else {
+                        let state = decode_event_envelope(&event)
+                            .ok()
+                            .context("decode tool result")?
+                            .meta
+                            .state;
+                        match state {
+                            HistoryEntityState::KnownTerminal {
+                                outcome: ChatTerminalOutcome::Completed,
+                            } => facts.tool_completed.push((event.seq, call)),
+                            HistoryEntityState::KnownTerminal {
+                                outcome: ChatTerminalOutcome::Cancelled,
+                            } => facts.tool_cancelled.push(call),
+                            _ => bail!(
+                                "tool {:?} did not complete successfully: {state:?}",
+                                event.tool_name
+                            ),
+                        }
+                    }
                 }
                 HistoryEventKind::TextCompleted
                     if event.original.is_some() && event.payload_schema == EVENT_SCHEMA =>
@@ -527,6 +671,18 @@ async fn read_history(runtime: &StudioRuntime, id: &str) -> Result<HistoryFacts>
                             .ok()
                             .flatten()
                             .context("final text material")?;
+                        if matches!(
+                            envelope.meta.state,
+                            HistoryEntityState::KnownTerminal {
+                                outcome: ChatTerminalOutcome::Cancelled
+                            }
+                        ) {
+                            ensure!(!bytes.is_empty(), "empty interrupted text");
+                            facts
+                                .interrupted_texts
+                                .push(event.attempt_id.context("missing interrupted attempt")?);
+                            continue;
+                        }
                         facts.final_texts.push((
                             event.seq,
                             String::from_utf8(bytes)
@@ -576,7 +732,6 @@ async fn read_history(runtime: &StudioRuntime, id: &str) -> Result<HistoryFacts>
     facts.accepted.sort_by_key(|entry| entry.0);
     facts.consumed.sort_by_key(|entry| entry.seq);
     facts.final_texts.sort_by_key(|entry| entry.0);
-    facts.tool_events.sort_by_key(|entry| entry.0);
     Ok(facts)
 }
 
@@ -660,9 +815,8 @@ fn check_final_answer(facts: &HistoryFacts, after_seq: u64) -> Result<()> {
     );
     ensure!(
         text.contains(MARKER),
-        "the final answer must contain {MARKER}; observed a {}-byte answer starting with {:?}",
-        text.len(),
-        preview(&text)
+        "the final answer must contain {MARKER}; observed {} bytes",
+        text.len()
     );
     Ok(())
 }
@@ -672,13 +826,18 @@ struct AttemptRow {
     record_id: String,
     outcome: Outcome,
     turn_id: Option<String>,
-    completed_at: i64,
+    started_at: i64,
     response_millis: Option<u64>,
 }
 
 /// Committed attempt rows of one Turn. Calls and History are independent writers, so the read
-/// waits until the ledger stops being empty.
-async fn turn_attempts(runtime: &StudioRuntime, id: &str, turn: &str) -> Result<Vec<AttemptRow>> {
+/// waits for the expected number of physical requests.
+async fn turn_attempts(
+    runtime: &StudioRuntime,
+    id: &str,
+    turn: &str,
+    minimum: usize,
+) -> Result<Vec<AttemptRow>> {
     let identity = runtime
         .sessions()
         .read_lease()
@@ -713,15 +872,22 @@ async fn turn_attempts(runtime: &StudioRuntime, id: &str, turn: &str) -> Result<
                     record_id: observation.record_id.clone(),
                     outcome: observation.outcome,
                     turn_id: observation.correlation.turn_id.clone(),
-                    completed_at: observation.completed_at,
+                    // Native billing receipts use BillingContext.started_at as recorded_at.
+                    // The statistics read model exposes that field under completed_at.
+                    started_at: observation.completed_at,
                     response_millis: observation.timing.response_millis,
                 }
             })
             .filter(|row| row.turn_id.as_deref() == Some(turn))
             .collect::<Vec<_>>();
-        if !rows.is_empty() || Instant::now() >= deadline {
+        if rows.len() >= minimum {
             return Ok(rows);
         }
+        ensure!(
+            Instant::now() < deadline,
+            "expected {minimum} committed attempts, got {}",
+            rows.len()
+        );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -732,8 +898,8 @@ fn check_no_concurrent_requests(rows: &[AttemptRow]) -> Result<()> {
         .iter()
         .filter_map(|row| {
             row.response_millis.map(|millis| {
-                let end = row.completed_at.saturating_mul(1000);
-                (end.saturating_sub(millis as i64), end)
+                let start = row.started_at.saturating_mul(1000);
+                (start, start.saturating_add(millis as i64))
             })
         })
         .collect::<Vec<_>>();
@@ -745,10 +911,10 @@ fn check_no_concurrent_requests(rows: &[AttemptRow]) -> Result<()> {
     }
     for row in rows {
         println!(
-            "attempt record={} outcome={:?} completed_at={} response_ms={:?}",
+            "attempt record={} outcome={:?} started_at={} response_ms={:?}",
             short(&row.record_id),
             row.outcome,
-            row.completed_at,
+            row.started_at,
             row.response_millis
         );
     }
@@ -764,19 +930,6 @@ fn check_no_concurrent_requests(rows: &[AttemptRow]) -> Result<()> {
     Ok(())
 }
 
-fn branch_of(rows: &[AttemptRow], streamed_before_insert: bool) -> &'static str {
-    if rows
-        .iter()
-        .any(|row| matches!(row.outcome, Outcome::Cancelled))
-    {
-        "sampling_cancelled_before_observed_output"
-    } else if streamed_before_insert {
-        "delivered_in_next_step_after_observed_output"
-    } else {
-        "delivered_without_observed_output"
-    }
-}
-
 fn short(id: &str) -> String {
     id.chars()
         .rev()
@@ -787,16 +940,7 @@ fn short(id: &str) -> String {
         .collect()
 }
 
-fn preview(text: &str) -> String {
-    let trimmed = text.trim();
-    let mut out = trimmed.chars().take(60).collect::<String>();
-    if trimmed.chars().count() > 60 {
-        out.push('…');
-    }
-    out
-}
-
-async fn streaming_scenario(live: &Live) -> Result<()> {
+async fn bootstrap(live: &Live) -> Result<(String, ConversationFeed)> {
     let runtime = &live.runtime;
     let id = live
         .create_thread(BOOTSTRAP_INPUT, BOOTSTRAP_PROMPT)
@@ -806,24 +950,71 @@ async fn streaming_scenario(live: &Live) -> Result<()> {
         .context("the bootstrap Turn did not settle")?;
     ensure!(
         matches!(bootstrap.state, TurnState::Completed(_)),
-        "the bootstrap Turn did not complete: {:?}",
-        bootstrap.state
+        "the bootstrap Turn did not complete"
     );
     let feed = runtime
         .open_conversation_feed(&id, 64)
         .await
         .ok()
         .context("open ConversationFeed")?;
+    Ok((id, feed))
+}
+
+async fn insertion_scenario(live: &Live, scenario: Insertion) -> Result<()> {
+    let runtime = &live.runtime;
+    let (id, feed) = bootstrap(live).await?;
+    let (phase, prompt) = match scenario {
+        Insertion::Immediate | Insertion::Waiting | Insertion::Stop => {
+            (ThreadActivityKind::WaitingApi, STREAM_PROMPT)
+        }
+        Insertion::Thinking => (ThreadActivityKind::Thinking, THINK_PROMPT),
+        Insertion::Text | Insertion::Repeat => (ThreadActivityKind::Responding, STREAM_PROMPT),
+    };
     let started = Instant::now();
-    let (_, first_receipt) = submit(runtime, &id, FIRST_INPUT, STREAM_PROMPT).await?;
-    let streamed = wait_for_streaming_text(&feed, FIRST_INPUT, OBSERVE_WINDOW).await?;
-    let (_, insert_receipt) = submit(runtime, &id, SECOND_INPUT, INSERT_PROMPT).await?;
-    let terminal = wait_idle(&feed, FIRST_INPUT, |_| {}).await?;
-    ensure!(
-        matches!(terminal.state, TurnState::Completed(_)),
-        "the inserted Turn did not complete: {:?}",
-        terminal.state
+    submit(runtime, &id, FIRST_INPUT, prompt).await?;
+    let first = wait_for_attempt(&feed, phase, None).await?;
+    if matches!(scenario, Insertion::Waiting | Insertion::Stop) {
+        stay_in_flight(&feed, &first).await?;
+    }
+    let insertion = Instant::now();
+    let extra = if matches!(scenario, Insertion::Repeat | Insertion::Stop) {
+        "Continue the list up to 120 instead."
+    } else if scenario == Insertion::Thinking {
+        "Stop solving that problem. Reply only with INSERT-OK."
+    } else {
+        INSERT_PROMPT
+    };
+    let receipt = submit(runtime, &id, SECOND_INPUT, extra).await?;
+    let second = wait_for_attempt(&feed, ThreadActivityKind::WaitingApi, Some(&first)).await?;
+    println!(
+        "scenario={scenario:?} receipt_ms={} next_request_observed_ms={}",
+        receipt.as_millis(),
+        insertion.elapsed().as_millis()
     );
+    if matches!(scenario, Insertion::Repeat | Insertion::Stop) {
+        stay_in_flight(&feed, &second).await?;
+    }
+    if scenario == Insertion::Repeat {
+        submit(runtime, &id, THIRD_INPUT, INSERT_PROMPT).await?;
+        wait_for_attempt(&feed, ThreadActivityKind::WaitingApi, Some(&second)).await?;
+    } else if scenario == Insertion::Stop {
+        let execution = feed
+            .session_meta_snapshot()
+            .activity
+            .and_then(|activity| activity.execution_id)
+            .context("missing execution for stop")?;
+        runtime
+            .sessions()
+            .stop_thread(
+                id.clone(),
+                pl_studio_runtime::StopThreadRequest {
+                    operation_id: "live-steer-stop".into(),
+                    expected_execution_id: execution,
+                },
+            )
+            .await?;
+    }
+    let terminal = wait_idle(&feed, FIRST_INPUT).await?;
     feed.close().await;
     runtime
         .synchronize_thread_observation(&id)
@@ -831,97 +1022,112 @@ async fn streaming_scenario(live: &Live) -> Result<()> {
         .ok()
         .context("synchronize History")?;
     let facts = read_history(runtime, &id).await?;
-    let (original, inserted) = check_inputs(&facts, &terminal.id, FIRST_INPUT, SECOND_INPUT)?;
-    check_final_answer(&facts, inserted.seq)?;
-    let attempts = turn_attempts(runtime, &id, &terminal.id).await?;
-    check_no_concurrent_requests(&attempts)?;
+    check_insertion(&facts, &terminal, scenario, &first, &second)?;
+    let cancellations = check_interrupted_attempts(runtime, &id, &terminal.id, scenario).await?;
     println!(
-        "scenario=A branch={} streamed_before_insert={} first_receipt_ms={} insert_receipt_ms={} \
-         total_ms={} turn={} turn_rows={} tool_events={}",
-        branch_of(&attempts, streamed.is_some()),
-        streamed.is_some(),
-        first_receipt.as_millis(),
-        insert_receipt.as_millis(),
+        "scenario={scenario:?} total_ms={} turn={} cancellations={cancellations}",
         started.elapsed().as_millis(),
-        short(&terminal.id),
-        facts.turns.len(),
-        facts.tool_events.len()
+        short(&terminal.id)
     );
-    println!(
-        "consumed original=(seq={}, attempt={}) inserted=(seq={}, attempt={}, injected_mid_turn={})",
-        original.seq,
-        short(&original.attempt_id),
-        inserted.seq,
-        short(&inserted.attempt_id),
-        inserted.injected_mid_turn
+    Ok(())
+}
+
+fn check_insertion(
+    facts: &HistoryFacts,
+    terminal: &Turn,
+    scenario: Insertion,
+    first: &str,
+    second: &str,
+) -> Result<()> {
+    ensure!(
+        facts.tool_cancelled.is_empty(),
+        "unexpected tool cancellation"
     );
-    if let Some(observed) = &streamed {
-        println!("streamed_text_preview={observed:?}");
-    }
-    for (seq, text) in &facts.final_texts {
-        println!(
-            "final_text seq={seq} bytes={} preview={:?}",
-            text.len(),
-            preview(text)
+    let (original, inserted) = check_inputs(facts, &terminal.id, FIRST_INPUT, SECOND_INPUT)?;
+    ensure!(
+        original.attempt_id == first && inserted.attempt_id == second && inserted.injected_mid_turn,
+        "input consumption differs from observed attempts"
+    );
+    if matches!(scenario, Insertion::Text | Insertion::Repeat) {
+        ensure!(
+            facts.interrupted_texts == [first],
+            "expected exactly one interrupted reply for the original attempt"
         );
+    }
+    if scenario == Insertion::Stop {
+        ensure!(
+            matches!(terminal.state, TurnState::Cancelled(_)),
+            "explicit stop must cancel the Turn without another request"
+        );
+    } else {
+        ensure!(
+            matches!(terminal.state, TurnState::Completed(_)),
+            "inserted Turn did not complete"
+        );
+        let last = if scenario == Insertion::Repeat {
+            check_inputs(facts, &terminal.id, FIRST_INPUT, THIRD_INPUT)?.1
+        } else {
+            inserted
+        };
+        check_final_answer(facts, last.seq)?;
     }
     Ok(())
 }
 
+async fn check_interrupted_attempts(
+    runtime: &StudioRuntime,
+    id: &str,
+    turn: &str,
+    scenario: Insertion,
+) -> Result<usize> {
+    // Immediate insertion may precede transport dispatch, in which case there
+    // is no physical request to bill. Input history still proves replacement.
+    let minimum = match scenario {
+        Insertion::Immediate => 1,
+        Insertion::Repeat => 3,
+        _ => 2,
+    };
+    let attempts = turn_attempts(runtime, id, turn, minimum).await?;
+    check_no_concurrent_requests(&attempts)?;
+    let cancellations = attempts
+        .iter()
+        .filter(|row| matches!(row.outcome, Outcome::Cancelled))
+        .count();
+    let required = match scenario {
+        Insertion::Immediate => usize::from(attempts.len() > 1),
+        Insertion::Repeat | Insertion::Stop => 2,
+        _ => 1,
+    };
+    ensure!(
+        attempts
+            .iter()
+            .filter(|row| row.outcome == Outcome::Succeeded)
+            .count()
+            == usize::from(scenario != Insertion::Stop),
+        "unexpected number of successful requests"
+    );
+    ensure!(
+        cancellations == required,
+        "expected {required} interrupted requests, got {cancellations}"
+    );
+    ensure!(
+        attempts.len() == required + usize::from(scenario != Insertion::Stop),
+        "unexpected extra request"
+    );
+    Ok(cancellations)
+}
+
 async fn tool_scenario(live: &Live) -> Result<()> {
     let runtime = &live.runtime;
-    let id = live
-        .create_thread(BOOTSTRAP_INPUT, BOOTSTRAP_PROMPT)
-        .await?;
-    let bootstrap = support::terminal(runtime, &id, Some(BOOTSTRAP_INPUT))
-        .await
-        .context("the bootstrap Turn did not settle")?;
-    ensure!(
-        matches!(bootstrap.state, TurnState::Completed(_)),
-        "the bootstrap Turn did not complete: {:?}",
-        bootstrap.state
-    );
-    let feed = runtime
-        .open_conversation_feed(&id, 64)
-        .await
-        .ok()
-        .context("open ConversationFeed")?;
+    let (id, feed) = bootstrap(live).await?;
     let started = Instant::now();
-    let (_, first_receipt) = submit(runtime, &id, FIRST_INPUT, TOOL_PROMPT).await?;
-    let tool_name = match wait_for_running_tool(&feed, FIRST_INPUT, OBSERVE_WINDOW).await? {
-        ToolWait::Running { name } => name,
-        ToolWait::TurnEnded => {
-            // The isolated Studio produced no observable long-running tool. Report the real
-            // outcome and skip instead of fabricating an insertion the probe never performed.
-            let turn = wait_idle(&feed, FIRST_INPUT, |_| {}).await?;
-            feed.close().await;
-            runtime
-                .synchronize_thread_observation(&id)
-                .await
-                .ok()
-                .context("synchronize History")?;
-            let facts = read_history(runtime, &id).await?;
-            println!(
-                "SKIP scenario B: no running tool became observable in this isolated Studio, so \
-                 no input was inserted while a tool ran; turn_state={:?} tool_events={:?}",
-                turn.state, facts.tool_events
-            );
-            return Ok(());
-        }
-    };
-    let tool_seen_at = Instant::now();
-    let (_, insert_receipt) = submit(runtime, &id, SECOND_INPUT, TOOL_INSERT_PROMPT).await?;
-    let mut tool_end_at: Option<Instant> = None;
-    let terminal = wait_idle(&feed, FIRST_INPUT, |feed| {
-        if tool_end_at.is_none() && running_tool(feed).is_none() {
-            tool_end_at = Some(Instant::now());
-        }
-    })
-    .await?;
+    let first_receipt = submit(runtime, &id, FIRST_INPUT, TOOL_PROMPT).await?;
+    let tool_name = wait_for_running_tool(&feed, FIRST_INPUT, OBSERVE_WINDOW).await?;
+    let insert_receipt = submit(runtime, &id, SECOND_INPUT, TOOL_INSERT_PROMPT).await?;
+    let terminal = wait_idle(&feed, FIRST_INPUT).await?;
     ensure!(
         matches!(terminal.state, TurnState::Completed(_)),
-        "the inserted Turn did not complete: {:?}",
-        terminal.state
+        "the inserted Turn did not complete"
     );
     feed.close().await;
     runtime
@@ -930,49 +1136,40 @@ async fn tool_scenario(live: &Live) -> Result<()> {
         .ok()
         .context("synchronize History")?;
     let facts = read_history(runtime, &id).await?;
+    let ([(start, call, turn)], [(end, completed)]) = (
+        facts.tool_started.as_slice(),
+        facts.tool_completed.as_slice(),
+    ) else {
+        bail!("expected one tool invocation and one completion");
+    };
     ensure!(
-        !facts.tool_events.is_empty(),
-        "the probe observed a running tool but History recorded no tool event"
+        tool_name == "run_code"
+            && turn == &terminal.id
+            && call == completed
+            && facts
+                .accepted
+                .iter()
+                .any(|(seq, input)| input == SECOND_INPUT && start < seq && seq < end),
+        "insertion must occur inside the same run_code invocation"
     );
     let (original, inserted) = check_inputs(&facts, &terminal.id, FIRST_INPUT, SECOND_INPUT)?;
     ensure!(
-        original.attempt_id != inserted.attempt_id,
+        original.attempt_id != inserted.attempt_id && inserted.injected_mid_turn,
         "the inserted input must reach a later model step, not the step whose tool was running"
     );
     check_final_answer(&facts, inserted.seq)?;
-    let attempts = turn_attempts(runtime, &id, &terminal.id).await?;
+    let attempts = turn_attempts(runtime, &id, &terminal.id, 2).await?;
     check_no_concurrent_requests(&attempts)?;
+    ensure!(
+        attempts.iter().all(|row| row.outcome == Outcome::Succeeded),
+        "tool scenario contains a failed or interrupted request"
+    );
     println!(
-        "scenario=B tool={tool_name} first_receipt_ms={} insert_receipt_ms={} \
-         tool_observed_window_ms={} total_ms={} turn={} turn_rows={} attempts={}",
+        "scenario=Tool tool={tool_name} first_receipt_ms={} insert_receipt_ms={} total_ms={} attempts={} start_seq={start} end_seq={end}",
         first_receipt.as_millis(),
         insert_receipt.as_millis(),
-        tool_end_at.map_or_else(
-            || tool_seen_at.elapsed().as_millis(),
-            |end| end.duration_since(tool_seen_at).as_millis()
-        ),
         started.elapsed().as_millis(),
-        short(&terminal.id),
-        facts.turns.len(),
         attempts.len()
     );
-    println!(
-        "consumed original=(seq={}, attempt={}) inserted=(seq={}, attempt={}, injected_mid_turn={})",
-        original.seq,
-        short(&original.attempt_id),
-        inserted.seq,
-        short(&inserted.attempt_id),
-        inserted.injected_mid_turn
-    );
-    for (seq, kind, name) in &facts.tool_events {
-        println!("tool_event seq={seq} kind={kind} name={name:?}");
-    }
-    for (seq, text) in &facts.final_texts {
-        println!(
-            "final_text seq={seq} bytes={} preview={:?}",
-            text.len(),
-            preview(text)
-        );
-    }
     Ok(())
 }

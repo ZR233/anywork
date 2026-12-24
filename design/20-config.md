@@ -423,6 +423,8 @@ Studio home 的 `lsp/host/<server-id>.toml` 是本地默认配置，格式相同
 
 订阅登录和适用范围遵循 OpenAI [Sign in with ChatGPT 开源客户端协议](https://developers.openai.com/siwc/token-sharing-open-source)。Anywork 使用自己的注册与受保护凭据，不启动额外的 Codex 服务或读取其凭据。登录成功、取得订阅权限与推理成功分别验证。
 
+隔离运行时不读取用户的模型目录缓存。启动时可使用调用方在内存中提供的订阅目录，前提是目录与当前注册和查询身份匹配，且通过模型声明校验。常规启动仍按当前身份读取持久化缓存。
+
 ### 注册、身份与保存
 
 - 账号显式保存 `authentication`，取值为 `apiKey` 或 `chatGpt`，与计费类别正交。旧配置通过版本迁移成为 `apiKey`，保留账号 ID、路由、模型覆盖、端点与原凭据关联，不从订阅计费标记或 URL 猜认证方式。
