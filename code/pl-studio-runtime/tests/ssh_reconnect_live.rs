@@ -782,7 +782,7 @@ async fn run_runtime(ssh: &Ssh, socket: &Path, root: &str, bundle: PathBuf) -> R
         let deleted = env.runtime.delete_thread("ssh-live-delete".into(), thread.clone()).await?
             .context("delete returned no result for the existing SSH session")?;
         ensure!(deleted.result.deleted_root_id == thread);
-        ensure!(deleted.result.deleted_thread_ids == [thread.clone()]);
+        ensure!(deleted.result.deleted_thread_ids == std::slice::from_ref(&thread));
         ensure!(env.runtime.thread_snapshot(&thread).await.is_err());
         support::submit(&env, &neighbor, "neighbor-after").await?;
         ssh.run(&format!(
