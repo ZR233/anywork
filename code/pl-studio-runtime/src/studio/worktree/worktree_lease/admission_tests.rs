@@ -89,6 +89,39 @@ async fn restored_ssh_cleanup_authority_requires_the_saved_endpoint_and_an_idle_
         let owner = WorktreeLeaseOwner::new(writer.clone());
         owner.restore(&store, load_leases(&store).await?).await?;
         assert_eq!(writer.admitted_ticket(), 0, "restore must not write leases");
+        // A startup cleanup can still be running when another project on this host resumes.
+        let other = WorkspaceIdentity::canonical(
+            identity.endpoint.clone(),
+            "/other/worktrees/retiring".into(),
+        )?;
+        let cleanup = owner.begin_workspace_cleanup("retiring", &other, None)?;
+        let resume = owner.reserve_workspace(&active.owner_thread_id, identity.endpoint.clone());
+        let Err(blocked) = owner.reserve_workspace("new", identity.endpoint.clone()) else {
+            panic!("unresolved workspace must wait for removal");
+        };
+        let failure = crate::session::ThreadAssemblyError::ActivationFailed(std::sync::Arc::new(
+            crate::studio::StudioThreadFactory::workspace_usage_error(blocked),
+        ));
+        let mapped = crate::error_mapping::studio_error_from_anyhow(failure.into());
+        assert_eq!(mapped.code, crate::StudioErrorCode::Busy);
+        assert!(mapped.retryable);
+        assert!(!mapped.message.contains("retiring"));
+        drop(cleanup);
+        if has_binding {
+            let usage = resume?;
+            assert!(owner.assign_workspace(&usage, other.clone()).is_err());
+            owner.assign_workspace(&usage, identity.clone())?;
+            assert!(
+                owner
+                    .begin_workspace_cleanup(&active.owner_thread_id, &identity, None)
+                    .is_err()
+            );
+        } else {
+            assert!(
+                resume.is_err(),
+                "an SSH alias alone cannot narrow the reservation"
+            );
+        }
         if has_binding {
             let borrower = owner.reserve_workspace("borrower", identity.endpoint.clone())?;
             owner.assign_workspace(&borrower, identity.clone())?;
@@ -116,6 +149,11 @@ async fn restored_ssh_cleanup_authority_requires_the_saved_endpoint_and_an_idle_
             // No execution owner or SSH connection is needed to recover cleanup authority.
             let removal =
                 owner.begin_workspace_cleanup(&active.owner_thread_id, &identity, None)?;
+            assert!(
+                owner
+                    .reserve_workspace(&active.owner_thread_id, identity.endpoint.clone())
+                    .is_err()
+            );
             drop(removal);
             owner
                 .begin_workspace_cleanup(&active.owner_thread_id, &identity, None)?

@@ -54,6 +54,7 @@ pub use startup::{StudioStartupError, StudioStartupErrorKind, StudioStartupRecov
 pub(crate) use storage::thread_writer::HistoryChannel;
 pub use store::attachment::authority::HostAttachmentAuthorization;
 pub use store::{StudioDatabaseError, StudioStore};
+pub(crate) use worktree::worktree_lease::WorkspaceRemovalBusy;
 pub use worktree::worktree_lease::WorkspaceUsageLease;
 
 pub(crate) use thread_factory::StudioThreadFactory;
