@@ -1325,3 +1325,86 @@ async fn websocket_affinity_matches_body_and_reconnects_when_scope_changes() {
     .unwrap();
     session.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn websocket_scope_change_discards_continuation_even_without_cache_headers() {
+    assert_independent_continuations(("fixture", Some("parent")), ("fixture", Some("branch")))
+        .await;
+}
+
+#[tokio::test]
+async fn websocket_account_change_discards_unscoped_continuation() {
+    assert_independent_continuations(("first", None), ("second", None)).await;
+}
+
+async fn assert_independent_continuations(
+    first_owner: (&str, Option<&str>),
+    second_owner: (&str, Option<&str>),
+) {
+    use pl_model::runtime::{CacheScopeId, PromptCacheScope};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut endpoint = pl_model::protocol::providers::openai::endpoint(Some(format!(
+        "http://{}",
+        listener.local_addr().unwrap()
+    )));
+    endpoint.service_capabilities.prompt_cache.dialect =
+        pl_model::protocol::PromptCacheDialect::None;
+    let mut model = ModelDefinition::compatible("recovery-model");
+    model
+        .extra
+        .binding
+        .set_transport(ModelTransportProfile::responses_websocket());
+    let session = ModelSession::default();
+    let binding = |(account, thread): (&str, Option<&str>)| {
+        let runtime =
+            pl_model::runtime::new_with_account_id(account, endpoint.clone(), model.clone())
+                .unwrap();
+        let mut context = ModelInvocationContext::new(session.clone());
+        if let Some(thread) = thread {
+            context = context.with_prompt_cache_scope(PromptCacheScope::conversation(
+                CacheScopeId::for_thread(thread),
+            ));
+        }
+        (runtime, context)
+    };
+    let (parent, parent_context) = binding(first_owner);
+    let (branch, branch_context) = binding(second_owner);
+    let client = async {
+        let mut history = request("first");
+        let first = parent
+            .complete(history.clone(), parent_context)
+            .await
+            .unwrap();
+        history.append_response(&first).unwrap();
+        history.input.extend(request("second").input);
+        branch.complete(history, branch_context).await.unwrap();
+    };
+    let server = async {
+        let mut parent = accept_websocket(&listener).await;
+        let first = websocket_request(&mut parent).await;
+        assert!(first.get("prompt_cache_key").is_none());
+        websocket_events(
+            &mut parent,
+            responses_text("one", "parent-response", "recovery-model"),
+        )
+        .await;
+        assert_websocket_retired(&mut parent).await;
+        let mut branch = accept_websocket(&listener).await;
+        let second = websocket_request(&mut branch).await;
+        assert!(second.get("prompt_cache_key").is_none());
+        assert!(second.get("previous_response_id").is_none());
+        assert!(second["input"].as_array().unwrap().len() > 1);
+        websocket_events(
+            &mut branch,
+            responses_text("done", "branch-response", "recovery-model"),
+        )
+        .await;
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(client, server);
+    })
+    .await
+    .unwrap();
+    session.close().await.unwrap();
+}

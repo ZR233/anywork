@@ -119,7 +119,7 @@ async fn reply(listener: &TcpListener, status: &str, mime: Option<&str>, body: &
     request
 }
 
-fn assert_subscription_wire(request: &str) -> Option<String> {
+fn assert_subscription_wire(request: &str) -> Option<(String, uuid::Uuid)> {
     let (headers, body) = request.split_once("\r\n\r\n").unwrap();
     let body: serde_json::Value = serde_json::from_str(body).unwrap();
     let key = body["prompt_cache_key"].as_str();
@@ -137,13 +137,15 @@ fn assert_subscription_wire(request: &str) -> Option<String> {
             .collect();
         assert_eq!(values, [expected], "{name}");
     }
-    for header in ["session-id", "x-client-request-id"] {
-        let values: Vec<_> = fields
+    let values = |header: &str| {
+        fields
             .iter()
             .filter_map(|(name, value)| (*name == header).then_some(*value))
-            .collect();
-        assert_eq!(values, key.as_slice(), "{header}");
-    }
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("session-id"), key.as_slice());
+    let request_ids = values("x-client-request-id");
+    assert_eq!(request_ids.len(), usize::from(key.is_some()));
     assert!(fields.iter().all(|(name, _)| matches!(
         *name,
         "session-id"
@@ -155,7 +157,12 @@ fn assert_subscription_wire(request: &str) -> Option<String> {
             | "content-length"
             | "accept-encoding"
     )));
-    key.map(str::to_owned)
+    key.map(|key| {
+        (
+            key.to_owned(),
+            uuid::Uuid::parse_str(request_ids[0]).unwrap(),
+        )
+    })
 }
 
 #[tokio::test]
@@ -210,9 +217,11 @@ async fn siwc_responses_headers_are_canonical_for_completion_retry_title_and_sum
         let first = assert_subscription_wire(&record(&listener, true).await).unwrap();
         let retry = assert_subscription_wire(&record(&listener, false).await).unwrap();
         let title = assert_subscription_wire(&record(&listener, false).await).unwrap();
-        assert_eq!(first, retry);
-        assert_ne!(first, title);
-        assert!(!first.contains("fixture-thread"));
+        assert_eq!(first.0, retry.0);
+        assert_ne!(first.0, title.0);
+        assert_ne!(first.1, retry.1);
+        assert_ne!(retry.1, title.1);
+        assert!(!first.0.contains("fixture-thread"));
         assert_eq!(
             assert_subscription_wire(&record(&listener, false).await),
             None
@@ -638,26 +647,35 @@ async fn chat_affinity_uses_scoped_headers_without_a_body_key() {
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n"
     );
-    let context = ModelInvocationContext::default().with_prompt_cache_scope(
-        crate::runtime::PromptCacheScope::auxiliary("fixture-thread", "title"),
-    );
-    let (response, wire) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(
-            runtime.complete(prompt(), context),
-            reply(&listener, "200 OK", Some("text/event-stream"), body)
-        )
-    })
-    .await
-    .unwrap();
-    assert_eq!(response.unwrap().content.as_deref(), Some("ok"));
-    let (headers, body) = wire.split_once("\r\n\r\n").unwrap();
-    assert!(!body.contains("prompt_cache_key"));
-    assert!(!headers.contains("\r\nsession-id:"));
-    let key = headers
-        .lines()
-        .find_map(|line| line.strip_prefix("session_id: "))
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let context = ModelInvocationContext::default().with_prompt_cache_scope(
+            crate::runtime::PromptCacheScope::auxiliary("fixture-thread", "title"),
+        );
+        let (response, wire) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                runtime.complete(prompt(), context),
+                reply(&listener, "200 OK", Some("text/event-stream"), body)
+            )
+        })
+        .await
         .unwrap();
-    assert_eq!(key.len(), 64);
-    assert!(headers.contains(&format!("\r\nx-client-request-id: {key}")));
-    assert!(headers.contains(&format!("\r\nx-session-affinity: {key}")));
+        assert_eq!(response.unwrap().content.as_deref(), Some("ok"));
+        let (headers, body) = wire.split_once("\r\n\r\n").unwrap();
+        assert!(!body.contains("prompt_cache_key"));
+        assert!(!headers.contains("\r\nsession-id:"));
+        let header = |prefix: &str| {
+            headers
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap()
+                .to_owned()
+        };
+        let key = header("session_id: ");
+        assert_eq!(key.len(), 64);
+        assert_eq!(header("x-session-affinity: "), key);
+        ids.push((key, header("x-client-request-id: ")));
+    }
+    assert_eq!(ids[0].0, ids[1].0);
+    assert_ne!(ids[0].1, ids[1].1);
 }

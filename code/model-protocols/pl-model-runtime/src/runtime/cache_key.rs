@@ -146,8 +146,9 @@ pub fn binding_cache_namespace(
 }
 
 /// HTTP and WebSocket handshakes share one transport-owned affinity policy.
-#[derive(Default, Hash)]
+#[derive(Default, PartialEq, Eq)]
 pub(super) struct SessionAffinity {
+    unique_request_id: bool,
     names: &'static [&'static str],
     value: String,
 }
@@ -156,13 +157,15 @@ impl SessionAffinity {
     pub(super) fn for_request(
         runtime: &super::ModelRuntime,
         scope: Option<&PromptCacheScope>,
+        transport: crate::protocol::ConnectionMode,
         prepared: &pl_model_wire::wire_codec::PreparedHttpRequest,
     ) -> Self {
         let Some(scope) = scope else {
             return Self::default();
         };
         let names = runtime.endpoint.session_affinity_headers(&runtime.model);
-        if names.is_empty() {
+        // Even when no headers are sent, a socket owns a private response continuation.
+        if names.is_empty() && transport != crate::protocol::ConnectionMode::WebSocket {
             return Self::default();
         }
         // Chat Completions can use affinity without accepting prompt_cache_key.
@@ -174,7 +177,13 @@ impl SessionAffinity {
             .unwrap_or_else(|| {
                 scope.digest(&runtime.account_id, &runtime.endpoint, &runtime.model)
             });
-        Self { names, value }
+        let unique_request_id = runtime.endpoint.base_url.trim_end_matches('/')
+            == pl_model_wire::protocol::chatgpt::RESOURCE;
+        Self {
+            names,
+            value,
+            unique_request_id,
+        }
     }
 
     pub(super) fn apply(
@@ -182,7 +191,15 @@ impl SessionAffinity {
         headers: &mut reqwest::header::HeaderMap,
     ) -> pl_protocol::Result<()> {
         for &name in self.names {
-            let mut value = reqwest::header::HeaderValue::from_str(&self.value).map_err(|_| {
+            // Generate per HTTP attempt or handshake, outside the socket reuse key.
+            let request_id;
+            let raw = if name == "x-client-request-id" && self.unique_request_id {
+                request_id = uuid::Uuid::new_v4().to_string();
+                &request_id
+            } else {
+                &self.value
+            };
+            let mut value = reqwest::header::HeaderValue::from_str(raw).map_err(|_| {
                 pl_protocol::PureError::Protocol("Invalid session affinity value".into())
             })?;
             value.set_sensitive(true);

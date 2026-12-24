@@ -49,8 +49,12 @@ impl ModelRuntime {
         let api = self.model.extra.binding.transport.protocol;
         prepared.validate_route(&self.endpoint, api, transport, model_headers)?;
         let token = self.endpoint.resolve_bearer_token().await?;
-        let affinity =
-            SessionAffinity::for_request(self, context.prompt_cache_scope.as_ref(), &prepared);
+        let affinity = SessionAffinity::for_request(
+            self,
+            context.prompt_cache_scope.as_ref(),
+            transport,
+            &prepared,
+        );
         let connection = Connection {
             affinity,
             runtime: self,

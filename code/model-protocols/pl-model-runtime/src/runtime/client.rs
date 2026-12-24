@@ -203,6 +203,7 @@ impl ModelRuntime {
 
         let model_info = &self.model;
         let mut hasher = DefaultHasher::new();
+        self.account_id.hash(&mut hasher);
         self.endpoint.connection_fingerprint().hash(&mut hasher);
         model_info.base.slug.hash(&mut hasher);
         model_info
