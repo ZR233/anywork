@@ -596,10 +596,12 @@ fn live_status_phase(value: protocol::LiveStatusPhase) -> BridgeLiveStatusPhase 
         protocol::LiveStatusPhase::Idle => BridgeLiveStatusPhase::Idle,
         protocol::LiveStatusPhase::Working {
             items,
+            waiting_for_event,
             reasoning_preview,
             started_at_ms,
         } => BridgeLiveStatusPhase::Working {
             items: items.into_iter().map(work_group_member).collect(),
+            waiting_for_event,
             reasoning_preview,
             started_at_ms,
         },

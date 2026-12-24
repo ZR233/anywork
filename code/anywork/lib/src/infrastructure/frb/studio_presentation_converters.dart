@@ -473,6 +473,7 @@ LiveStatusSnapshot _liveStatusFromFrb(
     final frb_presentation.BridgeLiveStatusPhase_Working phase =>
       LiveStatusWorking(
         items: phase.items.map(_workGroupMemberFromFrb),
+        waitingForEvent: phase.waitingForEvent,
         reasoningPreview: phase.reasoningPreview,
         startedAtMs: _timelineMillisFromFrb(phase.startedAtMs),
       ),

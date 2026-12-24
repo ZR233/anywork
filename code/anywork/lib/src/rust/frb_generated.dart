@@ -19521,8 +19521,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 1:
         return BridgeLiveStatusPhase_Working(
           items: dco_decode_list_bridge_work_group_member(raw[1]),
-          reasoningPreview: dco_decode_opt_String(raw[2]),
-          startedAtMs: dco_decode_opt_box_autoadd_i_64(raw[3]),
+          waitingForEvent: dco_decode_bool(raw[2]),
+          reasoningPreview: dco_decode_opt_String(raw[3]),
+          startedAtMs: dco_decode_opt_box_autoadd_i_64(raw[4]),
         );
       case 2:
         return BridgeLiveStatusPhase_StreamingText(
@@ -39704,10 +39705,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeLiveStatusPhase_Idle();
       case 1:
         var var_items = sse_decode_list_bridge_work_group_member(deserializer);
+        var var_waitingForEvent = sse_decode_bool(deserializer);
         var var_reasoningPreview = sse_decode_opt_String(deserializer);
         var var_startedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         return BridgeLiveStatusPhase_Working(
           items: var_items,
+          waitingForEvent: var_waitingForEvent,
           reasoningPreview: var_reasoningPreview,
           startedAtMs: var_startedAtMs,
         );
@@ -62056,11 +62059,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_i_32(0, serializer);
       case BridgeLiveStatusPhase_Working(
         items: final items,
+        waitingForEvent: final waitingForEvent,
         reasoningPreview: final reasoningPreview,
         startedAtMs: final startedAtMs,
       ):
         sse_encode_i_32(1, serializer);
         sse_encode_list_bridge_work_group_member(items, serializer);
+        sse_encode_bool(waitingForEvent, serializer);
         sse_encode_opt_String(reasoningPreview, serializer);
         sse_encode_opt_box_autoadd_i_64(startedAtMs, serializer);
       case BridgeLiveStatusPhase_StreamingText(

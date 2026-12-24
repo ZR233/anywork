@@ -199,9 +199,13 @@ class _WorkingCard extends StatelessWidget {
                 seconds,
                 kind: ActivityDurationKind.executing,
               );
-        final preview = working.reasoningPreview?.trim();
+        final preview = working.waitingForEvent
+            ? null
+            : working.reasoningPreview?.trim();
         final hasSummary = preview != null && preview.isNotEmpty;
-        final fallbackTitle = context.l10n.timelineReasoningActive;
+        final fallbackTitle = working.waitingForEvent
+            ? context.l10n.timelineToolStateWaiting
+            : context.l10n.timelineReasoningActive;
         final titleStyle = context.text.bodySmall!.copyWith(
           color: context.colors.onSurface,
           fontSize: TimelineActivityRow.headerFontSize,

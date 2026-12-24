@@ -385,6 +385,7 @@ pub enum BridgeLiveStatusPhase {
     Idle,
     Working {
         items: Vec<BridgeWorkGroupMember>,
+        waiting_for_event: bool,
         reasoning_preview: Option<String>,
         started_at_ms: Option<i64>,
     },
