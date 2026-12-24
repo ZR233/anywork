@@ -122,6 +122,10 @@ impl State {
         }
         self.phase = Some(LiveStatusPhase::Working {
             items: self.working_items.clone(),
+            waiting_for_event: self
+                .execution
+                .as_ref()
+                .is_some_and(|run| run.phase == ExecutionPhase::Waiting),
             reasoning_preview: self.reasoning_preview.clone(),
             started_at_ms: self.working_started_at_ms,
         });
@@ -233,6 +237,16 @@ impl State {
             true
         } else {
             self.turn_active = true;
+            if let Some(LiveStatusPhase::Working {
+                waiting_for_event, ..
+            }) = &mut self.phase
+            {
+                let waiting = exec.phase == ExecutionPhase::Waiting;
+                if *waiting_for_event != waiting {
+                    *waiting_for_event = waiting;
+                    return true;
+                }
+            }
             false
         }
     }

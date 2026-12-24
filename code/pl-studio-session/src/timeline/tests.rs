@@ -1584,6 +1584,68 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
 }
 
 #[test]
+fn live_status_event_wait_preserves_work_and_publishes_only_transitions() {
+    use any_agent::thread::{ActiveExecution, ExecutionPhase, ThreadSnapshot};
+    let layer = LiveStatusDataLayer::new();
+    let execution = |phase| ActiveExecution {
+        id: "exec".into(),
+        phase,
+        turn_id: Some("turn".into()),
+    };
+    let waiting = ThreadSnapshot {
+        execution: Some(execution(ExecutionPhase::Waiting)),
+        ..Default::default()
+    };
+    let initial = layer.update_from_snapshot(&waiting).unwrap();
+    assert!(matches!(
+        initial.phase,
+        LiveStatusPhase::Working {
+            waiting_for_event: true,
+            ..
+        }
+    ));
+    assert!(layer.update_from_snapshot(&waiting).is_none());
+
+    let activity = |phase| CoreLiveEvent::RunActivity {
+        execution: Some(execution(phase)),
+    };
+    let running = activity(ExecutionPhase::Running);
+    layer.on_live_event(&running).unwrap();
+    layer.on_live_event(&CoreLiveEvent::ReasoningDelta {
+        attempt_id: "a".into(),
+        item_id: "r".into(),
+        text: "整理结果".into(),
+        replace: false,
+        generation: 0,
+        is_summary: true,
+    });
+    let before = layer.flush_coalesced().unwrap();
+    let mut expected = before.phase.clone();
+    let LiveStatusPhase::Working {
+        waiting_for_event,
+        reasoning_preview,
+        ..
+    } = &mut expected
+    else {
+        panic!("expected working");
+    };
+    assert!(!*waiting_for_event);
+    assert_eq!(reasoning_preview.as_deref(), Some("整理结果"));
+    *waiting_for_event = true;
+    let parked = layer.update_from_snapshot(&waiting).unwrap();
+    assert_eq!(parked.phase, expected);
+    assert_eq!(parked.revision, before.revision + 1);
+    assert!(
+        layer
+            .on_live_event(&activity(ExecutionPhase::Waiting))
+            .is_none()
+    );
+    let resumed = layer.on_live_event(&running).unwrap();
+    assert_eq!(resumed.phase, before.phase);
+    assert_eq!(resumed.revision, parked.revision + 1);
+}
+
+#[test]
 fn old_execution_settlement_cannot_clear_or_reopen_the_new_status() {
     use any_agent::thread::{ActiveExecution, ExecutionPhase};
     let layer = LiveStatusDataLayer::new();

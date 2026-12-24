@@ -450,6 +450,9 @@ pub enum LiveStatusPhase {
     Idle,
     Working {
         items: imbl::Vector<WorkGroupMember>,
+        /// The execution loop is parked until an event arrives.
+        #[serde(default)]
+        waiting_for_event: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning_preview: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -352,6 +352,87 @@ void main() {
     },
   );
 
+  testWidgets('only the loop wait flag changes the empty working title', (
+    tester,
+  ) async {
+    for (final kind in [
+      feed.ThreadActivityKind.waitingApi,
+      feed.ThreadActivityKind.waiting,
+    ]) {
+      await tester.pumpWidget(
+        _host(
+          _project(
+            feed.LiveStatusWorking(items: const []),
+            activity: feed.ThreadActivityView(
+              threadId: 'thread-1',
+              identity: 'thread-1',
+              revision: 1,
+              turnId: 'turn-a',
+              kind: kind,
+              summary: '',
+            ),
+          ),
+        ),
+      );
+      expect(find.text('思考中'), findsOneWidget);
+    }
+    await tester.pumpWidget(
+      _host(
+        _project(
+          feed.LiveStatusWorking(items: const [], waitingForEvent: true),
+        ),
+      ),
+    );
+    expect(find.text('等待中'), findsOneWidget);
+    final header = tester.widget<TimelineActivityRow>(
+      find.byKey(const ValueKey('live-work-header:thread-1')),
+    );
+    expect(header.expandable, isFalse);
+  });
+
+  testWidgets('event wait overrides the summary until the loop resumes', (
+    tester,
+  ) async {
+    const member = feed.WorkGroupReasoning(
+      payloadJson: '{}',
+      id: 'reasoning:1',
+      seq: 1,
+      text: '整理结果',
+      summary: '整理结果',
+      outcome: 'completed',
+    );
+    Future<void> show(bool waiting) => tester.pumpWidget(
+      _host(
+        _project(
+          feed.LiveStatusWorking(
+            items: const [member],
+            waitingForEvent: waiting,
+            reasoningPreview: '整理结果',
+            startedAtMs: 100000,
+          ),
+        ),
+        now: () => DateTime.fromMillisecondsSinceEpoch(115000),
+      ),
+    );
+    TimelineActivityRow header() => tester.widget<TimelineActivityRow>(
+      find.byKey(const ValueKey('live-work-header:thread-1')),
+    );
+    await show(false);
+    final original = header();
+    expect(original.label, '整理结果');
+    final shell = tester.element(find.byType(TimelineWorkGroupShell));
+    await show(true);
+    expect(find.text('等待中'), findsOneWidget);
+    expect(header().semanticsLabel, startsWith('等待中'));
+    expect(header().labelWidget, isNull);
+    expect(header().meta, original.meta);
+    expect(header().indicatorStyle, TimelineActivityIndicatorStyle.restingCat);
+    expect(find.byType(WorkGroupMemberView), findsOneWidget);
+    await show(false);
+    expect(header().label, '整理结果');
+    expect(tester.element(find.byType(TimelineWorkGroupShell)), same(shell));
+  });
+
   testWidgets(
     'expanded Working keeps shell Element, expansion, details, and 0 rebuilds on untouched siblings',
     (tester) async {

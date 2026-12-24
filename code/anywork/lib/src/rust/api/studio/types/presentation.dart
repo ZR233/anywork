@@ -122,6 +122,7 @@ sealed class BridgeLiveStatusPhase with _$BridgeLiveStatusPhase {
   const factory BridgeLiveStatusPhase.idle() = BridgeLiveStatusPhase_Idle;
   const factory BridgeLiveStatusPhase.working({
     required List<BridgeWorkGroupMember> items,
+    required bool waitingForEvent,
     String? reasoningPreview,
     PlatformInt64? startedAtMs,
   }) = BridgeLiveStatusPhase_Working;

@@ -489,6 +489,30 @@ Widget conversationLiveStatusWaitingPreview() => liveStatusPreviewHost(
   ),
 );
 
+@Preview(name: '等待中 · Loop 等待新事件', group: '实时状态栏', size: Size(760, 110))
+Widget conversationLiveStatusEventWaitPreview() => liveStatusPreviewHost(
+  _liveMachineSurface(
+    snapshot: LiveStatusSnapshot(
+      revision: 1,
+      phase: LiveStatusWorking(
+        waitingForEvent: true,
+        startedAtMs: 210000,
+        reasoningPreview: '整理结果',
+        items: const [
+          WorkGroupReasoning(
+            payloadJson: '{}',
+            id: 'preview-wait-reasoning',
+            seq: 1,
+            text: '整理结果',
+            summary: '整理结果',
+            outcome: 'completed',
+          ),
+        ],
+      ),
+    ),
+  ),
+);
+
 @Preview(name: '正在压缩上下文', group: '实时状态栏', size: Size(760, 110))
 Widget conversationLiveStatusCompactingPreview() => liveStatusPreviewHost(
   _liveMachineSurface(

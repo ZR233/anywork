@@ -1001,11 +1001,11 @@ return stopping(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  idle,TResult Function( List<BridgeWorkGroupMember> items,  String? reasoningPreview,  PlatformInt64? startedAtMs)?  working,TResult Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)?  streamingText,TResult Function( bool manual,  PlatformInt64? startedAtMs)?  compacting,TResult Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts,  String? transport,  String? fallbackTransport,  String? reasonKind,  PlatformInt64? startedAtMs)?  reconnecting,TResult Function( PlatformInt64? startedAtMs)?  stopping,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  idle,TResult Function( List<BridgeWorkGroupMember> items,  bool waitingForEvent,  String? reasoningPreview,  PlatformInt64? startedAtMs)?  working,TResult Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)?  streamingText,TResult Function( bool manual,  PlatformInt64? startedAtMs)?  compacting,TResult Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts,  String? transport,  String? fallbackTransport,  String? reasonKind,  PlatformInt64? startedAtMs)?  reconnecting,TResult Function( PlatformInt64? startedAtMs)?  stopping,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeLiveStatusPhase_Idle() when idle != null:
 return idle();case BridgeLiveStatusPhase_Working() when working != null:
-return working(_that.items,_that.reasoningPreview,_that.startedAtMs);case BridgeLiveStatusPhase_StreamingText() when streamingText != null:
+return working(_that.items,_that.waitingForEvent,_that.reasoningPreview,_that.startedAtMs);case BridgeLiveStatusPhase_StreamingText() when streamingText != null:
 return streamingText(_that.attemptId,_that.itemId,_that.text,_that.startedAtMs);case BridgeLiveStatusPhase_Compacting() when compacting != null:
 return compacting(_that.manual,_that.startedAtMs);case BridgeLiveStatusPhase_Reconnecting() when reconnecting != null:
 return reconnecting(_that.attemptId,_that.message,_that.retryAfterMs,_that.attempt,_that.maxAttempts,_that.transport,_that.fallbackTransport,_that.reasonKind,_that.startedAtMs);case BridgeLiveStatusPhase_Stopping() when stopping != null:
@@ -1027,11 +1027,11 @@ return stopping(_that.startedAtMs);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  idle,required TResult Function( List<BridgeWorkGroupMember> items,  String? reasoningPreview,  PlatformInt64? startedAtMs)  working,required TResult Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)  streamingText,required TResult Function( bool manual,  PlatformInt64? startedAtMs)  compacting,required TResult Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts,  String? transport,  String? fallbackTransport,  String? reasonKind,  PlatformInt64? startedAtMs)  reconnecting,required TResult Function( PlatformInt64? startedAtMs)  stopping,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  idle,required TResult Function( List<BridgeWorkGroupMember> items,  bool waitingForEvent,  String? reasoningPreview,  PlatformInt64? startedAtMs)  working,required TResult Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)  streamingText,required TResult Function( bool manual,  PlatformInt64? startedAtMs)  compacting,required TResult Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts,  String? transport,  String? fallbackTransport,  String? reasonKind,  PlatformInt64? startedAtMs)  reconnecting,required TResult Function( PlatformInt64? startedAtMs)  stopping,}) {final _that = this;
 switch (_that) {
 case BridgeLiveStatusPhase_Idle():
 return idle();case BridgeLiveStatusPhase_Working():
-return working(_that.items,_that.reasoningPreview,_that.startedAtMs);case BridgeLiveStatusPhase_StreamingText():
+return working(_that.items,_that.waitingForEvent,_that.reasoningPreview,_that.startedAtMs);case BridgeLiveStatusPhase_StreamingText():
 return streamingText(_that.attemptId,_that.itemId,_that.text,_that.startedAtMs);case BridgeLiveStatusPhase_Compacting():
 return compacting(_that.manual,_that.startedAtMs);case BridgeLiveStatusPhase_Reconnecting():
 return reconnecting(_that.attemptId,_that.message,_that.retryAfterMs,_that.attempt,_that.maxAttempts,_that.transport,_that.fallbackTransport,_that.reasonKind,_that.startedAtMs);case BridgeLiveStatusPhase_Stopping():
@@ -1049,11 +1049,11 @@ return stopping(_that.startedAtMs);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  idle,TResult? Function( List<BridgeWorkGroupMember> items,  String? reasoningPreview,  PlatformInt64? startedAtMs)?  working,TResult? Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)?  streamingText,TResult? Function( bool manual,  PlatformInt64? startedAtMs)?  compacting,TResult? Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts,  String? transport,  String? fallbackTransport,  String? reasonKind,  PlatformInt64? startedAtMs)?  reconnecting,TResult? Function( PlatformInt64? startedAtMs)?  stopping,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  idle,TResult? Function( List<BridgeWorkGroupMember> items,  bool waitingForEvent,  String? reasoningPreview,  PlatformInt64? startedAtMs)?  working,TResult? Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)?  streamingText,TResult? Function( bool manual,  PlatformInt64? startedAtMs)?  compacting,TResult? Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts,  String? transport,  String? fallbackTransport,  String? reasonKind,  PlatformInt64? startedAtMs)?  reconnecting,TResult? Function( PlatformInt64? startedAtMs)?  stopping,}) {final _that = this;
 switch (_that) {
 case BridgeLiveStatusPhase_Idle() when idle != null:
 return idle();case BridgeLiveStatusPhase_Working() when working != null:
-return working(_that.items,_that.reasoningPreview,_that.startedAtMs);case BridgeLiveStatusPhase_StreamingText() when streamingText != null:
+return working(_that.items,_that.waitingForEvent,_that.reasoningPreview,_that.startedAtMs);case BridgeLiveStatusPhase_StreamingText() when streamingText != null:
 return streamingText(_that.attemptId,_that.itemId,_that.text,_that.startedAtMs);case BridgeLiveStatusPhase_Compacting() when compacting != null:
 return compacting(_that.manual,_that.startedAtMs);case BridgeLiveStatusPhase_Reconnecting() when reconnecting != null:
 return reconnecting(_that.attemptId,_that.message,_that.retryAfterMs,_that.attempt,_that.maxAttempts,_that.transport,_that.fallbackTransport,_that.reasonKind,_that.startedAtMs);case BridgeLiveStatusPhase_Stopping() when stopping != null:
@@ -1101,7 +1101,7 @@ String toString() {
 
 
 class BridgeLiveStatusPhase_Working extends BridgeLiveStatusPhase {
-  const BridgeLiveStatusPhase_Working({required  List<BridgeWorkGroupMember> items, this.reasoningPreview, this.startedAtMs}): _items = items,super._();
+  const BridgeLiveStatusPhase_Working({required  List<BridgeWorkGroupMember> items, required this.waitingForEvent, this.reasoningPreview, this.startedAtMs}): _items = items,super._();
 
 
  final  List<BridgeWorkGroupMember> _items;
@@ -1111,6 +1111,7 @@ class BridgeLiveStatusPhase_Working extends BridgeLiveStatusPhase {
   return EqualUnmodifiableListView(_items);
 }
 
+ final  bool waitingForEvent;
  final  String? reasoningPreview;
  final  PlatformInt64? startedAtMs;
 
@@ -1124,18 +1125,18 @@ $BridgeLiveStatusPhase_WorkingCopyWith<BridgeLiveStatusPhase_Working> get copyWi
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeLiveStatusPhase_Working&&const DeepCollectionEquality().equals(other.items, _items)&&(identical(other.reasoningPreview, reasoningPreview) || other.reasoningPreview == reasoningPreview)&&(identical(other.startedAtMs, startedAtMs) || other.startedAtMs == startedAtMs));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeLiveStatusPhase_Working&&const DeepCollectionEquality().equals(other.items, _items)&&(identical(other.waitingForEvent, waitingForEvent) || other.waitingForEvent == waitingForEvent)&&(identical(other.reasoningPreview, reasoningPreview) || other.reasoningPreview == reasoningPreview)&&(identical(other.startedAtMs, startedAtMs) || other.startedAtMs == startedAtMs));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_items),reasoningPreview,startedAtMs);
+    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_items),waitingForEvent,reasoningPreview,startedAtMs);
 }
 
 @override
 String toString() {
-    return 'BridgeLiveStatusPhase.working(items: $items, reasoningPreview: $reasoningPreview, startedAtMs: $startedAtMs)';
+    return 'BridgeLiveStatusPhase.working(items: $items, waitingForEvent: $waitingForEvent, reasoningPreview: $reasoningPreview, startedAtMs: $startedAtMs)';
 }
 
 
@@ -1146,7 +1147,7 @@ abstract mixin class $BridgeLiveStatusPhase_WorkingCopyWith<$Res> implements $Br
   factory $BridgeLiveStatusPhase_WorkingCopyWith(BridgeLiveStatusPhase_Working value, $Res Function(BridgeLiveStatusPhase_Working) _then) = _$BridgeLiveStatusPhase_WorkingCopyWithImpl;
 @useResult
 $Res call({
- List<BridgeWorkGroupMember> items, String? reasoningPreview, PlatformInt64? startedAtMs
+ List<BridgeWorkGroupMember> items, bool waitingForEvent, String? reasoningPreview, PlatformInt64? startedAtMs
 });
 
 
@@ -1163,10 +1164,11 @@ class _$BridgeLiveStatusPhase_WorkingCopyWithImpl<$Res>
 
 /// Create a copy of BridgeLiveStatusPhase
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? items = null,Object? reasoningPreview = freezed,Object? startedAtMs = freezed,}) {
+@pragma('vm:prefer-inline') $Res call({Object? items = null,Object? waitingForEvent = null,Object? reasoningPreview = freezed,Object? startedAtMs = freezed,}) {
   return _then(BridgeLiveStatusPhase_Working(
 items: null == items ? _self._items : items // ignore: cast_nullable_to_non_nullable
-as List<BridgeWorkGroupMember>,reasoningPreview: freezed == reasoningPreview ? _self.reasoningPreview : reasoningPreview // ignore: cast_nullable_to_non_nullable
+as List<BridgeWorkGroupMember>,waitingForEvent: null == waitingForEvent ? _self.waitingForEvent : waitingForEvent // ignore: cast_nullable_to_non_nullable
+as bool,reasoningPreview: freezed == reasoningPreview ? _self.reasoningPreview : reasoningPreview // ignore: cast_nullable_to_non_nullable
 as String?,startedAtMs: freezed == startedAtMs ? _self.startedAtMs : startedAtMs // ignore: cast_nullable_to_non_nullable
 as PlatformInt64?,
   ));

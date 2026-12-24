@@ -111,6 +111,7 @@ abstract final class LiveStatusMachine {
         );
       case feed.LiveStatusWorking(
         :final items,
+        :final waitingForEvent,
         :final reasoningPreview,
         :final startedAtMs,
       ):
@@ -120,6 +121,7 @@ abstract final class LiveStatusMachine {
             items,
             activity?.activeTools ?? const <feed.ThreadActivityToolEntry>[],
           ),
+          waitingForEvent: waitingForEvent,
           reasoningPreview: reasoningPreview,
           startedAtMs: startedAtMs,
         );
@@ -276,6 +278,11 @@ abstract final class LiveStatusMachine {
     );
 
     return switch (state) {
+      LiveStatusWorkingState(waitingForEvent: true, :final items) => activity(
+        feed.ConversationActivityKind.waiting,
+        id: 'live-work:$threadId',
+        activeToolCount: items.where(isLiveWorkMemberActive).length,
+      ),
       LiveStatusWorkingState(:final items, :final reasoningPreview) => activity(
         items.isEmpty
             ? feed.ConversationActivityKind.thinking

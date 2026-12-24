@@ -1250,10 +1250,12 @@ final class LiveStatusIdle extends LiveStatusPhase {
 final class LiveStatusWorking extends LiveStatusPhase {
   LiveStatusWorking({
     required Iterable<WorkGroupMember> items,
+    this.waitingForEvent = false,
     this.reasoningPreview,
     this.startedAtMs,
   }) : items = List.unmodifiable(items);
   final List<WorkGroupMember> items;
+  final bool waitingForEvent;
   final String? reasoningPreview;
   final int? startedAtMs;
   @override
@@ -1261,12 +1263,14 @@ final class LiveStatusWorking extends LiveStatusPhase {
       identical(this, other) ||
       other is LiveStatusWorking &&
           listEquals(items, other.items) &&
+          waitingForEvent == other.waitingForEvent &&
           reasoningPreview == other.reasoningPreview &&
           startedAtMs == other.startedAtMs;
   @override
   int get hashCode => Object.hashAll([
     LiveStatusWorking,
     Object.hashAll(items),
+    waitingForEvent,
     reasoningPreview,
     startedAtMs,
   ]);

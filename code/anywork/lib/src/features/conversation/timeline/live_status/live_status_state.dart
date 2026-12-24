@@ -44,7 +44,7 @@ bool isLiveWorkMemberActive(WorkGroupMember member) => switch (member) {
 ///
 /// 与主时间线 `Work`（折叠过程）vs `Boundary`（直接展示）切分完全对齐：
 /// - 所有过程工作（准备、等待模型 API、思考、工具、运行中 `Program`/`Process`）统一归入
-///   [LiveStatusWorkingState]（顶行固定「思考中」，出现思考摘要即替换为最新摘要）。
+///   [LiveStatusWorkingState]（事件等待时显示「等待中」，其余时间显示最新摘要或「思考中」）。
 /// - 遇到不相容的独立边界/相位时立即互斥切换；非 `Working` 态不展示脱离的运行中进程，
 ///   下次重新进入 `Working` 时再从工作组内恢复展示。
 @immutable
@@ -62,12 +62,14 @@ final class LiveStatusWorkingState extends LiveStatusState {
   LiveStatusWorkingState({
     required this.threadId,
     required List<WorkGroupMember> items,
+    this.waitingForEvent = false,
     this.reasoningPreview,
     this.startedAtMs,
   }) : items = List.unmodifiable(items);
 
   final String threadId;
   final List<WorkGroupMember> items;
+  final bool waitingForEvent;
   final String? reasoningPreview;
   final int? startedAtMs;
 
@@ -77,6 +79,7 @@ final class LiveStatusWorkingState extends LiveStatusState {
       other is LiveStatusWorkingState &&
           threadId == other.threadId &&
           listEquals(items, other.items) &&
+          waitingForEvent == other.waitingForEvent &&
           reasoningPreview == other.reasoningPreview &&
           startedAtMs == other.startedAtMs;
 
@@ -85,6 +88,7 @@ final class LiveStatusWorkingState extends LiveStatusState {
     LiveStatusWorkingState,
     threadId,
     Object.hashAll(items),
+    waitingForEvent,
     reasoningPreview,
     startedAtMs,
   );

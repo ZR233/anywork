@@ -18805,10 +18805,12 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeLiveStatusPhas
                 let mut var_items = <Vec<
                     crate::api::studio::types::presentation::BridgeWorkGroupMember,
                 >>::sse_decode(deserializer);
+                let mut var_waitingForEvent = <bool>::sse_decode(deserializer);
                 let mut var_reasoningPreview = <Option<String>>::sse_decode(deserializer);
                 let mut var_startedAtMs = <Option<i64>>::sse_decode(deserializer);
                 return crate::api::studio::types::presentation::BridgeLiveStatusPhase::Working {
                     items: var_items,
+                    waiting_for_event: var_waitingForEvent,
                     reasoning_preview: var_reasoningPreview,
                     started_at_ms: var_startedAtMs,
                 };
@@ -44049,11 +44051,13 @@ impl flutter_rust_bridge::IntoDart
             }
             crate::api::studio::types::presentation::BridgeLiveStatusPhase::Working {
                 items,
+                waiting_for_event,
                 reasoning_preview,
                 started_at_ms,
             } => [
                 1.into_dart(),
                 items.into_into_dart().into_dart(),
+                waiting_for_event.into_into_dart().into_dart(),
                 reasoning_preview.into_into_dart().into_dart(),
                 started_at_ms.into_into_dart().into_dart(),
             ]
@@ -62566,6 +62570,7 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeLiveStatusPhas
             }
             crate::api::studio::types::presentation::BridgeLiveStatusPhase::Working {
                 items,
+                waiting_for_event,
                 reasoning_preview,
                 started_at_ms,
             } => {
@@ -62573,6 +62578,7 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeLiveStatusPhas
                 <Vec<crate::api::studio::types::presentation::BridgeWorkGroupMember>>::sse_encode(
                     items, serializer,
                 );
+                <bool>::sse_encode(waiting_for_event, serializer);
                 <Option<String>>::sse_encode(reasoning_preview, serializer);
                 <Option<i64>>::sse_encode(started_at_ms, serializer);
             }
